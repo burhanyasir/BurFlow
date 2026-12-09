@@ -25,6 +25,10 @@ async function api(path, options = {}) {
   }
 }
 
+function esc(s) {
+  if (s === null || s === undefined) return "";
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
 function $(sel) { return document.querySelector(sel); }
 function $$(sel) { return document.querySelectorAll(sel); }
 
@@ -79,7 +83,7 @@ function renderAnalytics() {
   const tbody = document.querySelector("#revenue-tbody");
   if (tbody && a.topServices) {
     tbody.innerHTML = a.topServices.map(s =>
-      `<tr><td>${s.name}</td><td>${s.bookings}</td><td>$${s.revenue}</td></tr>`
+      `<tr><td>${esc(s.name)}</td><td>${esc(s.bookings)}</td><td>$${esc(s.revenue)}</td></tr>`
     ).join("");
   }
 
@@ -213,8 +217,8 @@ function renderFAQs() {
   if (!container || !clientState.faqs) return;
   container.innerHTML = clientState.faqs.map((f, i) =>
     `<div class="faq-item">
-      <div class="faq-question" onclick="toggleFaq(${i})">${f.question}</div>
-      <div class="faq-answer">${f.answer}</div>
+      <div class="faq-question" onclick="toggleFaq(${i})">${esc(f.question)}</div>
+      <div class="faq-answer">${esc(f.answer)}</div>
     </div>`
   ).join("");
 }
@@ -235,7 +239,7 @@ function initChat() {
     div.className = `msg msg-${role}`;
     const roleLabel = role === "visitor" ? "You" : "BrightSmile AI";
     const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    div.innerHTML = `<div class="msg-label">${roleLabel}</div>${text.replace(/\n/g, "<br>")}<div class="msg-time">${time}</div>`;
+    div.innerHTML = `<div class="msg-label">${esc(roleLabel)}</div>${esc(text).replace(/\n/g, "<br>")}<div class="msg-time">${esc(time)}</div>`;
     messagesEl.appendChild(div);
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
@@ -335,7 +339,7 @@ function loadScenario(id) {
     const div = document.createElement("div");
     div.className = `msg msg-${m.role}`;
     const roleLabel = m.role === "visitor" ? conv.visitorName || "Visitor" : "BrightSmile AI";
-    div.innerHTML = `<div class="msg-label">${roleLabel}</div>${m.text}`;
+    div.innerHTML = `<div class="msg-label">${esc(roleLabel)}</div>${esc(m.text)}`;
     messagesEl.appendChild(div);
   });
   messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -350,9 +354,9 @@ function loadScenarioList() {
   const list = document.getElementById("scenario-list");
   if (!list || !clientState.conversations) return;
   list.innerHTML = clientState.conversations.map(c =>
-    `<div class="scenario-item" data-id="${c.id}" onclick="loadScenario('${c.id}')">
-      <div class="scenario-name">${c.visitorName}</div>
-      <div class="scenario-desc">${c.summary}</div>
+    `<div class="scenario-item" data-id="${esc(c.id)}" onclick="loadScenario('${esc(c.id)}')">
+      <div class="scenario-name">${esc(c.visitorName)}</div>
+      <div class="scenario-desc">${esc(c.summary)}</div>
     </div>`
   ).join("");
 }
@@ -405,6 +409,7 @@ async function submitAppointment(e) {
   };
   if (!data.name || !data.date || !data.time) return alert("Please fill in required fields");
   const res = await api("/api/appointments", { method: "POST", body: JSON.stringify(data) });
+  if (res && res.error) { showToast(res.error, "error"); return; }
   if (res && res.success) {
     showToast("Appointment booked! Check the analytics dashboard.", "success");
     closeAppointmentForm();

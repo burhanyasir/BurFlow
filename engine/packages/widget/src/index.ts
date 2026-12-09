@@ -107,27 +107,62 @@ if (typeof window !== 'undefined') {
       if (tenantId) {
         // MOUNT IMMEDIATELY — the bubble appears instantly using embed
         // attributes (color, position, title) without waiting for a network
-        // round-trip. The token is fetched in the background; once it arrives
-        // the widget fetches remote config and upgrades to full functionality.
-        const widget = initChatWidget({ apiUrl, primaryColor, position, title, locale: lang });
+        // round-trip. tenantId is passed up front so the widget generates and
+        // persists a sessionId keyed by tenant (session continuity across
+        // page loads) instead of starting a fresh, unpersisted session.
+        const widget = initChatWidget({ apiUrl, tenantId, primaryColor, position, title, locale: lang });
 
-        // Background token exchange — runs after the bubble is already visible.
-        fetch(`${apiUrl}/api/widget/public-token?tenantId=${encodeURIComponent(tenantId)}`)
-          .then((res) => {
-            if (!res.ok) throw new Error(`public-token request failed (${res.status})`);
-            return res.json();
-          })
-          .then((data) => {
-            if (data && data.token) {
-              // Apply the token and fetch remote config (branding, greeting, etc.)
+        // Background token exchange — runs after the bubble is already
+        // visible. Widget tokens live 30 minutes (expiresIn from the API),
+        // so schedule a refresh shortly before expiry and keep refreshing;
+        // a failed exchange surfaces a visible error state on the widget
+        // (never a silent dead bubble) and retries.
+        let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+        const schedule = (delayMs: number) => {
+          if (refreshTimer) clearTimeout(refreshTimer);
+          refreshTimer = setTimeout(exchangeToken, delayMs);
+        };
+        const exchangeToken = () => {
+          // Stop if this widget was torn down / replaced on the page.
+          if ((window as any).__BurFlowWidgetInstance !== widget) return;
+          // Empty apiUrl = same-origin: relative /api/... resolves against
+          // the page origin. Guard against a fetch that throws synchronously
+          // or resolves with no response so the retry path below runs
+          // instead of an unhandled throw (also on refresh-timer calls).
+          let pending: Promise<Response>;
+          try {
+            pending = Promise.resolve(
+              fetch(`${apiUrl}/api/widget/public-token?tenantId=${encodeURIComponent(tenantId)}`),
+            );
+          } catch (err) {
+            pending = Promise.reject(err);
+          }
+          pending
+            .then((res) => {
+              if (!res?.ok) throw new Error(`public-token request failed (${res?.status})`);
+              return res.json();
+            })
+            .then((data) => {
+              if (!data || !data.token) throw new Error('public-token response missing token');
               (widget as any).fetchTokenInBackground(data.token, data.tenantId || tenantId);
-            }
-          })
-          .catch(() => {
-            // Backend unreachable — bubble already visible in degraded mode.
-          });
+              const ttlSeconds = typeof data.expiresIn === 'number' && data.expiresIn > 0
+                ? data.expiresIn
+                : 1800;
+              // Refresh 2 minutes before expiry (floor 30s for short TTLs).
+              schedule(Math.max(30_000, ttlSeconds * 1000 - 120_000));
+            })
+            .catch(() => {
+              (widget as any).setConnectionError?.(
+                'This chat is temporarily unavailable. Please try again shortly.',
+              );
+              schedule(60_000);
+            });
+        };
+        exchangeToken();
       }
-    } catch {}
+    } catch {} finally {
+      _autoInitRunning = false;
+    }
   }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', autoInit);

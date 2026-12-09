@@ -288,7 +288,7 @@ export async function executePipeline(input: PipelineInput): Promise<PipelineRes
 
   const rawResponse = brainOutput?.responseText || '';
   if (TRACE_LOG) {
-    console.log(`[ORCH:${traceId}] RAW(${policyDecision.strategy}): "${rawResponse.slice(0, 150)}"`);
+    console.log(`[ORCH:${traceId}] RAW(${policyDecision.strategy}): ${rawResponse.length} chars`);
     logBrainTrace(traceId, brainOutput);
   }
 

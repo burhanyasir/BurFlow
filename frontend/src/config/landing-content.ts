@@ -115,8 +115,8 @@ export const PLANS: LandingPlan[] = [
   },
   {
     name: 'Advanced', price: '$99', period: '/ month',
-    description: 'For regulated industries and enterprise deployments.',
-    features: ['25,000 conversations / mo', '1,000 documents', '50 knowledge bases', '50 team members', 'SSO & SLA', 'Dedicated support'],
+    description: 'For larger sites with higher conversation volume.',
+    features: ['25,000 conversations / mo', '1,000 documents', '50 knowledge bases', '50 team members', 'Advanced controls', 'Dedicated support'],
     cta: 'Contact Sales',
   },
 ];
@@ -125,8 +125,8 @@ export const FAQS: LandingFAQ[] = [
   { question: 'How does BurFlow actually work?', answer: 'BurFlow scans your website and learns from your pages, documents, and offers so it can answer product questions, qualify interest, and guide visitors toward the best next step.' },
   { question: 'What happens when the AI isn\'t confident?', answer: 'Low-confidence answers never reach your customer. BurFlow routes the conversation to a human agent with full context, transcript, and suggested reply, so handoffs feel seamless.' },
   { question: 'Which knowledge sources can we connect?', answer: 'PDFs, help centers, Notion, Confluence, Google Drive, SharePoint, Zendesk, and any public URL. Changes sync automatically — no retraining required.' },
-  { question: 'Is BurFlow secure enough for regulated industries?', answer: 'Yes. BurFlow supports SSO, SCIM, audit logs, regional data residency, and signed DPAs. Enterprise deployments include dedicated infrastructure and custom SLAs.' },
-  { question: 'How long does it take to go live?', answer: 'Most teams launch a production sales agent within a single afternoon. Enterprise rollouts typically take 1–2 weeks including SSO, custom domains, and knowledge sync.' },
+  { question: 'How is workspace data handled?', answer: 'Each workspace has its own knowledge base, conversations, and team roles. See the trust center for current data-handling details, and contact us about requirements for regulated industries before relying on BurFlow for them.' },
+  { question: 'How long does it take to go live?', answer: 'Start with a website scan, review what BurFlow learned, then add the widget snippet to your site.' },
   { question: 'Can we keep our existing CRM?', answer: 'Absolutely. BurFlow can plug into your existing stack and hand off qualified leads to your team when the conversation is ready for follow-up.' },
 ];
 

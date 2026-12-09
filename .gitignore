@@ -58,3 +58,27 @@ frontend/public/demo-*.html
 .obsidian/
 Untitled.canvas
 preview-live.html
+
+# Secrets / key material
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+id_rsa*
+id_ed25519*
+
+# Build source maps (regenerated; tracked widget maps stay tracked)
+*.js.map
+*.css.map
+
+# QA / fuzz run output
+fuzz-output/
+qa-report*.json
+qa-report*.txt
+qa-report*.html
+*-qa-report.json
+*-qa-report.txt
+*-qa-report.html
+fuzz-report*.json
+fuzz-report*.txt

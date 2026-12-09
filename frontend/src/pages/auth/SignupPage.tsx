@@ -106,7 +106,7 @@ export default function SignupPage() {
       />
       <AuthLayout
         title="Create your account"
-        subtitle="Start your free trial — no credit card required. Join 1,200+ teams."
+        subtitle="Start your free trial — no credit card required."
         showTrustBadges
       >
       <form onSubmit={handleSubmit} className="space-y-4">

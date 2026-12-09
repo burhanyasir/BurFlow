@@ -4,11 +4,12 @@ import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, Panel, StatCard } from '../../../components/dash/ui';
 import { useAuth } from '../../../lib/auth-context';
 import { useToast } from '../../../components/ui/Toast';
+import { API_BASE } from '../../../lib/api-client';
 import { Users, Calendar, Globe, TrendingUp, Search, ChevronLeft, ChevronRight, RefreshCw, ExternalLink, Scan } from 'lucide-react';
 
 function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('owner_token');
-  return fetch(`/api/owner${path}`, {
+  return fetch(`${API_BASE}/owner${path}`, {
     ...init,
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...init?.headers },
   }).then(async (res) => {
@@ -24,7 +25,7 @@ const NAV_ITEMS = [
   { label: 'Knowledge', href: '/dashboard/knowledge' },
   { label: 'Widget', href: '/dashboard/widget' },
   { label: 'Billing', href: '/dashboard/billing' },
-  { label: 'Owner', href: '/dashboard/owner' },
+  { label: 'Owner', href: '/owner' },
 ];
 
 interface SignupItem {

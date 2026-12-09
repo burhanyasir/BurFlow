@@ -214,6 +214,8 @@ export class SetupWizard extends Component {
           <p style="font-size:12px;color:#6b7280;margin:0 0 8px 0;">Format: Q: question? A: answer. One per line or paragraph.</p>
           <textarea class="form-textarea" data-testid="textarea-faq" id="wizard-faq" rows="5" placeholder="Q: What are your business hours?\nA: We are open 9 AM to 6 PM EST." style="width:100%;padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;font-family:inherit;box-sizing:border-box;resize:vertical;">${this.esc(this.knowledgeContent)}</textarea>
         </div>`;
+      default:
+        return '';
     }
   }
 

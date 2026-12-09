@@ -42,6 +42,35 @@ export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string):
     }
   });
 
+  // Unauthenticated resend by email — required so enforcing verification
+  // at login can never lock a user out with an expired link. Response is
+  // generic (no account enumeration); mount point rate-limits auth routes.
+  router.post('/resend-verification-by-email', requireJsonObject, (req: Request, res: Response) => {
+    try {
+      const { email } = req.body;
+      const errors = [validateEmail(email, 'email')].filter(Boolean);
+      if (errors.length > 0) return validationError(res, errors as any);
+      const generic = { message: 'If that email is registered and unverified, a verification link has been sent.' };
+      const user = userRepo.findByEmail(email);
+      if (!user || user.emailVerified) return res.json(generic);
+      const { token, expiresAt } = generateVerificationToken();
+      userRepo.update(user.id, { verificationToken: token, verificationTokenExpiry: expiresAt });
+      getEmailService().send({
+        to: user.email,
+        subject: 'Verify your email',
+        text: `Use this link to verify your email:\n\n${process.env.APP_URL}/verify-email?token=${token}\n\nThis link expires in 24 hours.`,
+        html: `<p>Use this link to verify your email:</p><p><a href="${process.env.APP_URL}/verify-email?token=${token}">Verify Email</a></p><p>This link expires in 24 hours.</p>`,
+      }).catch((err: any) => {
+        createContextLogger(baseLogger).error({ err }, 'Verification email failed (non-fatal)');
+      });
+      logAuditEvent(createContextLogger(baseLogger), { event: 'resend_verification', success: true, userId: user.id });
+      return res.json(generic);
+    } catch (err: any) {
+      createContextLogger(baseLogger).error({ err }, 'Resend verification by email failed');
+      return res.status(500).json({ error: 'Failed to send verification email' });
+    }
+  });
+
   router.post('/resend-verification', auth, requireJsonObject, (req: Request, res: Response) => {
     if (!req.user) {
       return res.status(401).json({ error: 'Not authenticated' });

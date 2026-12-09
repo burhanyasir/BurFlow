@@ -1,6 +1,5 @@
 import { storage } from './storage';
-
-const API_BASE = import.meta.env.VITE_API_URL || '/api';
+import { API_BASE } from './api-client';
 
 class AuthClient {
   private getHeaders(): Record<string, string> {
@@ -35,15 +34,15 @@ class AuthClient {
   }
 
   signup(email: string, password: string, name: string, companyName?: string) {
-    return this.request<{ user: { id: string; email: string; name: string }; token: string; tenant: { id: string; name: string; slug: string; plan: string } }>('POST', '/auth/signup', { email, password, name, companyName });
+    return this.request<{ user: { id: string; email: string; name: string; emailVerified?: boolean }; token: string; tenant: { id: string; name: string; slug: string; plan: string } }>('POST', '/auth/signup', { email, password, name, companyName });
   }
 
   login(email: string, password: string) {
-    return this.request<{ user: { id: string; email: string; name: string }; token: string; tenant: { id: string; name: string; slug: string; plan: string } | null }>('POST', '/auth/login', { email, password });
+    return this.request<{ user: { id: string; email: string; name: string; emailVerified?: boolean }; token: string; tenant: { id: string; name: string; slug: string; plan: string } | null }>('POST', '/auth/login', { email, password });
   }
 
   getMe() {
-    return this.request<{ user: { id: string; email: string; name: string; avatarUrl?: string }; tenants: Array<{ id: string; name: string; slug: string; plan: string; subscriptionStatus?: string }> }>('GET', '/auth/me');
+    return this.request<{ user: { id: string; email: string; name: string; avatarUrl?: string; emailVerified?: boolean }; tenants: Array<{ id: string; name: string; slug: string; plan: string; subscriptionStatus?: string }> }>('GET', '/auth/me');
   }
 
   updateProfile(name?: string, avatarUrl?: string) {

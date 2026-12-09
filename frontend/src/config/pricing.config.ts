@@ -83,7 +83,7 @@ export const PRICING_TIERS: PricingTier[] = [
       '50 knowledge bases',
       '50 team members',
       'White-label branding',
-      'SSO & SLA',
+      'Advanced controls',
       'Dedicated support',
     ],
     ctaText: 'Contact Sales',

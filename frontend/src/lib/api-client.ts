@@ -1,6 +1,9 @@
 import { storage } from './storage';
 
-export const API_BASE = import.meta.env.VITE_API_URL || '/api';
+// Canonical meaning of VITE_API_URL: the API base INCLUDING the /api suffix
+// (e.g. "https://api.example.com/api"). Leave it unset/empty for same-origin
+// "/api" (Vercel/nginx proxy). Callers append paths like "/auth/login".
+export const API_BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/+$/, '') || '/api';
 
 export interface ApiResponse<T = unknown> {
   data?: T;

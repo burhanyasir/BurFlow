@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
 import { authClient } from './auth-client';
+import { API_BASE } from './api-client';
 import { storage } from './storage';
 import type { AuthState, AuthUser, AuthTenant } from './auth-types';
 
@@ -51,7 +52,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const applyUser = (data: any) => {
       const primaryTenant = data.tenants?.[0] || null;
       setUser(
-        { ...data.user, emailVerified: true, role: decodeTokenRole(token) },
+        { ...data.user, emailVerified: data.user.emailVerified ?? false, role: decodeTokenRole(token) },
         primaryTenant ? { id: primaryTenant.id, name: primaryTenant.name, slug: primaryTenant.slug, plan: primaryTenant.plan, subscriptionStatus: primaryTenant.subscriptionStatus } : null,
       );
     };
@@ -89,7 +90,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const data = await authClient.login(email, password);
-    const user = { id: data.user.id, email: data.user.email, name: data.user.name, emailVerified: true, role: decodeTokenRole(data.token) };
+    const user = { id: data.user.id, email: data.user.email, name: data.user.name, emailVerified: data.user.emailVerified ?? false, role: decodeTokenRole(data.token) };
     const tenant = data.tenant ? { id: data.tenant.id, name: data.tenant.name, slug: data.tenant.slug, plan: data.tenant.plan } : null;
     storage.setAuthSession(data.token, user, tenant);
     setUser(user, tenant);
@@ -97,7 +98,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signup = useCallback(async (email: string, password: string, name: string, companyName?: string) => {
     const data = await authClient.signup(email, password, name, companyName);
-    const user = { id: data.user.id, email: data.user.email, name: data.user.name, emailVerified: false, role: decodeTokenRole(data.token) };
+    const user = { id: data.user.id, email: data.user.email, name: data.user.name, emailVerified: data.user.emailVerified ?? false, role: decodeTokenRole(data.token) };
     const tenant = data.tenant ? { id: data.tenant.id, name: data.tenant.name, slug: data.tenant.slug, plan: data.tenant.plan } : null;
     storage.setAuthSession(data.token, user, tenant);
     setUser(user, tenant);
@@ -108,7 +109,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const token = storage.getToken();
       if (token) {
-        fetch('/api/auth/logout', {
+        fetch(`${API_BASE}/auth/logout`, {
           method: 'POST',
           headers: { 'Authorization': `Bearer ${token}` },
         }).catch(() => {});

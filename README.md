@@ -28,7 +28,7 @@ letting them leave silently.
 | `frontend/` | BurFlow web app — marketing site and dashboard. React + Vite + Tailwind CSS. |
 | `engine/` | BurFlow backend — TypeScript monorepo (npm workspaces). Key packages: `saas-api` (API), `widget` (embeddable chat widget), `knowledge-pipeline` (website ingestion/indexing), `conversation-orchestrator` (dialogue flow), `grounding-verifier`, `input-guardrail` / `output-guardrail`, `pii-detector`, `tenant-onboarding` / `tenant-registry`, `session-store`. |
 | `docs/` | Architecture, deployment, onboarding, and user guides. |
-| Root `server.js` + `lib/` | **Legacy demo** — the earlier AI Lead Generation / BrightSmile dental-clinic demo. It is a deterministic, rule-based intent system (not an LLM chatbot) kept for reference; it is not the BurFlow SaaS product. |
+| Root `server.js` + `lib/` | **Legacy demo** — the earlier AI Lead Generation / BrightSmile dental-clinic demo. It is a deterministic, rule-based intent system (not an LLM) kept for reference; it is not the BurFlow SaaS product. |
 
 ## Development
 
@@ -61,8 +61,10 @@ npm start          # node server.js
 ```
 
 Environment variables are required for the SaaS API (see the engine
-packages and `docs/deployment-guide.md`); never commit `.env` files,
-databases, or logs.
+packages' own configuration and the root `.env.example` for the legacy
+server). Note: `docs/deployment-guide.md` is the legacy BrightSmile demo
+guide, not BurFlow SaaS deployment documentation. Never commit `.env`
+files, databases, or logs.
 
 ## Status
 

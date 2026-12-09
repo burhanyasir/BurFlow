@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { Container } from '../../layouts/Container';
 import { PricingCard, type PricingTier } from '../../components/ui/PricingCard';
 import { cn } from '../../utils/cn';
+import { API_BASE } from '../../lib/api-client';
 
 // Tokenless bootstrap: the widget exchanges the public tenant id for a fresh
 // token at runtime (GET /api/widget/public-token). Override via
@@ -12,13 +13,14 @@ import { cn } from '../../utils/cn';
 const DEV_WIDGET_TENANT_ID = import.meta.env.DEV ? 'burflow-saas' : undefined;
 const WIDGET_TENANT_ID = (import.meta.env.VITE_WIDGET_TENANT_ID as string | undefined) || DEV_WIDGET_TENANT_ID;
 const WIDGET_CDN = import.meta.env.VITE_WIDGET_CDN_URL || 'https://burflow.onrender.com/widget/widget.js';
-const WIDGET_API_URL = import.meta.env.VITE_API_URL || '';
+// Widget data-api-url is an origin; VITE_API_URL includes /api, so it must not be reused here.
+const WIDGET_API_URL = import.meta.env.VITE_WIDGET_API_URL || '';
 
 const fadeUp = { initial: { opacity: 0, y: 24 }, whileInView: { opacity: 1, y: 0 }, viewport: { once: true, margin: '-60px' } };
 
 const proofItems = [
   'No training required on your data',
-  'Live in under 10 minutes',
+  'Guided setup from a website scan',
   'Sales conversations, not generic replies',
   'Built for demo booking and lead qualification',
 ];
@@ -30,19 +32,19 @@ const trustBadges = [
 ];
 
 const roiStats = [
-  { value: '2-5x', label: 'more qualified conversations' },
-  { value: '12 hrs', label: 'saved weekly on repetitive follow-up' },
-  { value: '34%', label: 'higher demo conversion from site visitors' },
+  { value: 'Scan', label: 'your site to learn products and pricing' },
+  { value: 'Qualify', label: 'visitor intent before handoff' },
+  { value: 'Capture', label: 'leads and demo requests' },
 ];
 
 const socialProof = [
   {
-    quote: 'BurFlow feels like a premium sales rep on our site. Visitors get the right answer faster and we see more qualified demos.',
-    author: 'Mina, VP Growth',
+    quote: 'Answers grounded in your own website content instead of generic replies.',
+    author: 'Grounded answers',
   },
   {
-    quote: 'The widget is thoughtful, grounded, and helpful. It turns passive traffic into real conversations instead of dead-end chats.',
-    author: 'Jordan, RevOps Lead',
+    quote: 'Guided next steps that move visitors toward a demo or purchase.',
+    author: 'Guided conversion',
   },
 ];
 
@@ -72,7 +74,7 @@ const comparisonItems = [
 const faqItems = [
   {
     question: 'How long does setup take?',
-    answer: 'Most teams are live in under 10 minutes. Start with a website scan, add the widget snippet, and let BurFlow begin guiding visitors right away.',
+    answer: 'Start with a website scan, add the widget snippet, and let BurFlow begin guiding visitors from your own content.',
   },
   {
     question: 'What does BurFlow learn from my site?',
@@ -113,11 +115,11 @@ function WidgetHealthIndicator() {
       setStatus('loading');
       try {
         // Tokenless: exchange the public tenant id for a short-lived token first.
-        const tokenRes = await fetch(`/api/widget/public-token?tenantId=${encodeURIComponent(WIDGET_TENANT_ID)}`);
+        const tokenRes = await fetch(`${API_BASE}/widget/public-token?tenantId=${encodeURIComponent(WIDGET_TENANT_ID)}`);
         if (!tokenRes.ok) throw new Error(`${tokenRes.status} ${tokenRes.statusText}`);
         const { token } = await tokenRes.json();
         if (!token) throw new Error('No token returned');
-        const response = await fetch('/api/widget/config', { headers: { 'x-widget-token': token } });
+        const response = await fetch(`${API_BASE}/widget/config`, { headers: { 'x-widget-token': token } });
         if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
         const payload = await response.json();
         setConfig(payload);
@@ -607,7 +609,7 @@ export default function LandingPage() {
         <Container>
           <motion.div {...fadeUp} transition={{ duration: 0.5 }} className="text-center max-w-3xl mx-auto">
             <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--color-accent-600)]">Social proof</p>
-            <h2 className="mt-3 text-3xl font-bold tracking-tight text-[var(--color-neutral-900)]">Trusted by teams that need conversion, not just chat.</h2>
+            <h2 className="mt-3 text-3xl font-bold tracking-tight text-[var(--color-neutral-900)]">Built for conversion, not just chat.</h2>
           </motion.div>
           <div className="mt-10 grid gap-6 lg:grid-cols-2">
             {socialProof.map((item) => (

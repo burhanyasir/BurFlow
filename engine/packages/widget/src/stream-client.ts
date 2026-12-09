@@ -28,17 +28,25 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       signal,
     });
   } catch (err: any) {
-    if (err.name === 'AbortError') return;
+    if (err?.name === 'AbortError') return;
     console.error('[BurFlow Widget] Fetch error:', err);
-    onError(err.message || 'Network error');
+    onError(err?.message || 'Network error');
+    return;
+  }
+
+  // A fetch implementation / interceptor can resolve with no response at
+  // all; surface that through onError instead of throwing into the caller
+  // (which would leave the UI stuck in its streaming state).
+  if (!response) {
+    onError('No response from server');
     return;
   }
 
   if (!response.ok) {
     let errorMsg = `HTTP ${response.status}`;
     try {
-      const data = await response.json();
-      errorMsg = data.error || errorMsg;
+      const data = typeof response.json === 'function' ? await response.json() : null;
+      errorMsg = data?.error || errorMsg;
     } catch {}
     console.error('[BurFlow Widget] HTTP error:', errorMsg, 'status:', response.status);
     onError(errorMsg);
@@ -66,7 +74,19 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
     }
   }
 
-  const reader = response.body?.getReader();
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    // getReader() throws if the body is already locked (e.g. another
+    // consumer grabbed it first) — route that to onError, never throw.
+    reader = typeof response.body?.getReader === 'function'
+      ? response.body.getReader()
+      : undefined;
+  } catch (err: any) {
+    if (err?.name !== 'AbortError') {
+      onError(err?.message || 'Stream error');
+    }
+    return;
+  }
   if (!reader) {
     onError('No response body');
     return;
@@ -137,10 +157,10 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       onComplete(fullContent, lastTurnId);
     }
   } catch (err: any) {
-    if (err.name !== 'AbortError') {
-      onError(err.message || 'Stream error');
+    if (err?.name !== 'AbortError') {
+      onError(err?.message || 'Stream error');
     }
   } finally {
-    reader.releaseLock();
+    try { reader.releaseLock(); } catch { /* already released */ }
   }
 }

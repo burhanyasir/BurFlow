@@ -3,24 +3,24 @@ import { Link } from 'react-router-dom';
 
 const sections = [
   {
-    title: 'SOC 2 Type II',
-    body: 'BurFlow is audited annually against SOC 2 Type II criteria. This certification verifies that our controls for security, availability, and confidentiality are not only properly designed but also operating effectively over a sustained period. Type II certification goes beyond a point-in-time audit — it validates our operational discipline over months of continuous monitoring.',
+    title: 'Current Status',
+    body: 'BurFlow does not currently hold SOC 2, HIPAA, or similar certifications, and we do not claim them. If a certification is a hard requirement for your organisation, contact us before relying on BurFlow so we can discuss what is and is not in place.',
   },
   {
-    title: 'GDPR Compliance',
-    body: 'We comply with the General Data Protection Regulation (GDPR) for all users in the European Economic Area. This includes lawful data processing, data subject access requests (DSARs), the right to erasure, data portability, and breach notification within 72 hours. We act as a data processor for customer conversation data and as a data controller for account information.',
+    title: 'Data Processing',
+    body: 'BurFlow processes workspace conversation and knowledge-base data to provide the service. Customers can request information about data handling, export, and deletion through the contact page.',
   },
   {
     title: 'Data Processing Transparency',
-    body: 'Our Data Processing Agreement (DPA) clearly defines the scope, nature, and purpose of data processing. We maintain a current subprocessor list and notify customers of any changes. Data is processed only in accordance with documented instructions from our customers.',
+    body: 'We maintain a subprocessor list at /trust/subprocessors and describe data-handling practices in our privacy policy. Data is processed to deliver the service you configure.',
   },
   {
     title: 'Compliance Documentation',
-    body: 'Customers can request our SOC 2 Type II report, penetration test results, and compliance documentation by signing a standard NDA. These documents are provided through a secure portal to authorized personnel. Contact compliance@conversationengine.com to initiate a request.',
+    body: 'We do not publish audit reports or penetration-test results, because we have not commissioned them. Questions about security documentation can be sent through the contact page and we will answer with what actually exists.',
   },
   {
     title: 'Regional Data Residency',
-    body: 'Data is processed and stored in the US (us-east-1) by default. For Enterprise customers, data residency in the EU (eu-west-1) is available upon request. We ensure that all subprocessors are contractually bound to maintain equivalent data protection standards.',
+    body: 'We do not currently offer selectable data-residency regions. Contact us if data location is a requirement for your deployment.',
   },
 ];
 
@@ -75,7 +75,7 @@ export default function CompliancePage() {
             Compliance
           </h1>
           <p className="mt-4 text-base sm:text-lg text-white/70 max-w-2xl leading-relaxed">
-            Certifications, standards, and regulatory alignment that underpin our commitment to data protection.
+            An honest summary of our current compliance status and data-handling practices.
           </p>
         </motion.div>
 

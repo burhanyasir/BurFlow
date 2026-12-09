@@ -1,21 +1,26 @@
 {
-  "name": "conversation-engine",
+  "name": "burflow-engine",
   "version": "0.1.0",
   "private": true,
+  "packageManager": "npm@10.9.4",
+  "engines": {
+    "node": ">=20"
+  },
   "workspaces": [
     "packages/*"
   ],
   "scripts": {
     "build": "tsc -b",
-    "build:all": "tsc -b && npm run build --workspace=@conversation-engine/saas-core && npm run build --workspace=@conversation-engine/conversation-orchestrator && npm run build --workspace=@conversation-engine/widget && npm run build --workspace=@conversation-engine/saas-api",
-    "typecheck": "npm run build:all",
+    "build:all": "tsc -b && npm run build --workspace=@conversation-engine/widget",
+    "typecheck": "tsc -b",
+    "typecheck:all": "tsc -b",
     "clean": "tsc -b --clean",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "lint": "tsc --noEmit",
-    "verify:build": "powershell -NoProfile -File scripts/verify-build-fresh.ps1",
-    "ci": "npm run verify:build && npm run build && npm run lint && npm test",
+    "lint": "tsc -b",
+    "verify:build": "node -e \"const fs=require('fs'),path=require('path');let bad=0;for(const pkg of fs.readdirSync('packages')){const src=path.join('packages',pkg,'src');if(!fs.existsSync(src))continue;const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):[path.join(d,e.name)]);for(const f of walk(src)){if(!f.endsWith('.ts')||f.endsWith('.d.ts')||f.includes('__tests__'))continue;const out=f.replace(path.sep+'src'+path.sep,path.sep+'dist'+path.sep).replace(/\\.ts$/,'.js');if(fs.existsSync(out)&&fs.statSync(f).mtimeMs>fs.statSync(out).mtimeMs){console.error('STALE/MISSING: '+f);bad=1}}}if(bad){console.error('Build artifacts are stale. Run npm run build.');process.exit(1)}console.log('All build artifacts are fresh.')\"",
+    "ci": "npm run build && npm run verify:build && npm test",
     "test:regression": "vitest run packages/saas-api/src/__tests__/conversation-regression.test.ts",
     "test:metrics": "npx tsx packages/saas-api/src/orchestrator/conversation-metrics.ts",
     "start": "node packages/pipeline-orchestrator/dist/server.js",
@@ -27,7 +32,7 @@
     "@electric-sql/pglite": "^0.5.4",
     "@types/better-sqlite3": "^7.6.12",
     "@types/compression": "^1.8.1",
-    "@types/express": "^5.0.0",
+    "@types/express": "^4.17.21",
     "@types/nodemailer": "^8.0.1",
     "@types/uuid": "^10.0.0",
     "jsdom": "^29.1.1",

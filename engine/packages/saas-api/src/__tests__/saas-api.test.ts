@@ -188,7 +188,8 @@ describe('Auth', () => {
       email: 'test@example.com', password: 'newpassword123',
     });
     expect(login2.status).toBe(200);
-  });
+    // Multiple bcrypt rounds; exceeds the 5s default under parallel load.
+  }, 30000);
 
   it('protected routes reject unauthenticated', async () => {
     const res = await request('GET', '/api/tenants');

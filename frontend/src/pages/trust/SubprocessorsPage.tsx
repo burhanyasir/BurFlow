@@ -130,7 +130,7 @@ export default function SubprocessorsPage() {
           >
             <h3 className="text-lg font-bold text-white mb-3">Subprocessor Vetting and Notification</h3>
             <p className="text-sm text-white/70 leading-relaxed">
-              All subprocessors undergo a security review before engagement, including review of their SOC 2 reports, penetration test results, and data protection agreements. Each subprocessor is contractually bound to process data only as instructed by BurFlow and to maintain equivalent security standards.
+              Subprocessors are used only to provide parts of the service described on this page.
               Customers will be notified via email at least 30 days before any new subprocessor is engaged. Customers who object to a new subprocessor may terminate their agreement without penalty.
             </p>
           </div>

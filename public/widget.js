@@ -4,9 +4,12 @@
   var apiUrl = cfg.apiUrl || "/api/chat";
   var title = cfg.chatbotTitle || "AI Assistant";
   var greeting = cfg.greeting || "Hi! How can I help you today?";
-  var primary = cfg.primaryColor || "#0a66c2";
-  var secondary = cfg.secondaryColor || "#00b894";
-  var sessionId = "widget-" + Math.random().toString(36).slice(2);
+  var safeColor = function (c, fallback) { return /^#[0-9a-fA-F]{3,8}$/.test(c || "") ? c : fallback; };
+  var primary = safeColor(cfg.primaryColor, "#0a66c2");
+  var secondary = safeColor(cfg.secondaryColor, "#00b894");
+  var sessionId = "widget-" + (window.crypto && crypto.getRandomValues
+    ? Array.from(crypto.getRandomValues(new Uint8Array(16)), function (b) { return b.toString(16).padStart(2, "0"); }).join("")
+    : Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
 
   function injectStyles() {
     var s = document.createElement("style");
@@ -35,12 +38,13 @@
     root.id = "bsw-root";
     root.innerHTML = `
       <div id="bsw-panel">
-        <div id="bsw-header"><span>${title}</span><span class="x" id="bsw-close">×</span></div>
+        <div id="bsw-header"><span></span><span class="x" id="bsw-close">×</span></div>
         <div id="bsw-msgs"></div>
         <div id="bsw-typing" style="display:none">Assistant is typing…</div>
         <div id="bsw-input"><input id="bsw-field" placeholder="Type your message…" autocomplete="off"><button id="bsw-send">Send</button></div>
       </div>
       <button id="bsw-bubble" aria-label="Open chat">💬</button>`;
+    root.querySelector("#bsw-header span").textContent = title;
     document.body.appendChild(root);
 
     var panel = root.querySelector("#bsw-panel");
@@ -88,7 +92,7 @@
           if (!r.ok) return { error: "assistant_unavailable" };
           return r.json().catch(function () { return { error: "assistant_unavailable" }; });
         })
-        .then(function (data) { typing.style.display = "none"; addBubble(getFriendlyReply(data), "bot"); })
+        .then(function (data) { if (data && data.sessionId) sessionId = data.sessionId; typing.style.display = "none"; addBubble(getFriendlyReply(data), "bot"); })
         .catch(function () { typing.style.display = "none"; addBubble("I’m here to help, but the assistant is temporarily unavailable. Please try again in a moment.", "bot"); });
     }
   }

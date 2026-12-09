@@ -51,7 +51,7 @@ export class UsersPage extends Component {
     const columns: TableColumn[] = [
       { key: 'name', label: 'Name', width: '200px' },
       { key: 'email', label: 'Email', width: '250px' },
-      { key: 'role', label: 'Role', render: (v: string) => { const b = new RoleBadge({ role: v }); b.render(); return b.getElement(); }, width: '120px' },
+      { key: 'role', label: 'Role', render: (v: string) => { const b = RoleBadge({ role: v }); b.render(); return b.getElement(); }, width: '120px' },
     ];
 
     const table = new Table({

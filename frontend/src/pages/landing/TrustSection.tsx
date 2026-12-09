@@ -40,8 +40,8 @@ const trustSignals = [
         <polygon points="12 2 2 7 12 12 22 7 12 2" /><polyline points="2 17 12 22 22 17" /><polyline points="2 12 12 17 22 12" />
       </svg>
     ),
-    title: 'Multi-tenant, audit-ready',
-    description: 'Manage multiple workspaces. Granular roles. SOC 2 and GDPR compliant.'
+    title: 'Multi-tenant workspaces',
+    description: 'Manage multiple workspaces with role-based access for your team.'
   }
 ];
 

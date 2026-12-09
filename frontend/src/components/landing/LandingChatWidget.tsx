@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { X, MessagesSquare, Send, Sparkles, FileText, ChevronUp, ShieldCheck, Lock } from 'lucide-react';
 
-const API_BASE = import.meta.env.VITE_API_URL || '/api';
+import { API_BASE } from '../../lib/api-client';
 
 function generateSessionId(): string {
   return crypto.randomUUID?.() || Math.random().toString(36).slice(2, 15);

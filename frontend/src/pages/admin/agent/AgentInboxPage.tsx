@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { API_BASE } from '../../../lib/api-client';
 import { useNavigate } from 'react-router-dom';
 import { AppLayout } from '../../../layouts/AppLayout';
 import { Badge } from '../../../components/ui/Badge';
@@ -90,7 +91,7 @@ export default function AgentInboxPage() {
     if (tenantId) return;
     const ownerToken = localStorage.getItem('owner_token');
     if (ownerToken) {
-      fetch('/api/owner/tenants', {
+      fetch(`${API_BASE}/owner/tenants`, {
         headers: { Authorization: `Bearer ${ownerToken}` },
       })
         .then(r => r.json())

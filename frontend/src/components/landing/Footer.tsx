@@ -28,7 +28,7 @@ export function Footer() {
             </p>
             <div className="mt-6 inline-flex items-center gap-2 text-xs text-muted-foreground">
               <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400 pulse-dot" />
-              All systems operational
+              Service status
             </div>
           </div>
           {FOOTER_COLUMNS.map((col) => (
@@ -47,10 +47,10 @@ export function Footer() {
           ))}
         </div>
         <div className="mt-14 flex flex-col items-start justify-between gap-4 border-t border-hairline pt-6 text-xs text-muted-foreground md:flex-row md:items-center">
-          <div>&copy; {new Date().getFullYear()} {BRAND.name}, Inc. All rights reserved.</div>
+          <div>&copy; {new Date().getFullYear()} {BRAND.name}. All rights reserved.</div>
           <div className="flex items-center gap-4">
-            <span>SOC 2 Type II — in progress</span>
-            <span>GDPR ready</span>
+            <span>Trust center</span>
+            <span>Privacy</span>
             <span>Made with care</span>
           </div>
         </div>

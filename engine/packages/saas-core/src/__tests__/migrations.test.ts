@@ -46,12 +46,20 @@ describe('migration runner — initial schema', () => {
   it('applies all pending migrations on an empty database', async () => {
     const res = await migrate(adapter, REAL_MIGRATION_DIR);
     expect(res.error).toBeNull();
-    expect(res.executed).toEqual(['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012']);
+    // Derive the expected set from the migration directory so adding a
+    // migration does not silently stale this test again.
+    const expected = fs.readdirSync(REAL_MIGRATION_DIR)
+      .filter((f) => f.endsWith('.sql'))
+      .map((f) => f.split('_')[0])
+      .sort();
+    expect(expected.length).toBeGreaterThanOrEqual(16);
+    expect(res.executed).toEqual(expected);
   });
 
   it('records all migrations in schema_migrations', async () => {
     const r = await adapter.query('SELECT version, name, applied_at FROM schema_migrations ORDER BY version');
-    expect(r.rows).toHaveLength(12);
+    const expectedCount = fs.readdirSync(REAL_MIGRATION_DIR).filter((f) => f.endsWith('.sql')).length;
+    expect(r.rows).toHaveLength(expectedCount);
     expect(r.rows[0].version).toBe('001');
     expect(r.rows[0].name).toBe('initial_schema');
     expect(r.rows[0].applied_at).toBeTruthy();
@@ -64,10 +72,10 @@ describe('migration runner — initial schema', () => {
     expect(res.pending).toEqual([]);
   });
 
-  it('verification passes: 45 tables, 505 columns, 78 explicit indexes', async () => {
+  it('verification passes: 46 tables, 521 columns, 81 explicit indexes', async () => {
     const check = await verifySchema(adapter);
     expect(check.errors).toEqual([]);
-    expect(check.summary).toEqual({ tables: 45, columns: 507, indexes: 79 });
+    expect(check.summary).toEqual({ tables: 46, columns: 521, indexes: 81 });
   });
 });
 

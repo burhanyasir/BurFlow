@@ -1,4 +1,4 @@
-import { Suspense, lazy } from 'react';
+import { Suspense, lazy, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -6,7 +6,8 @@ import { ThemeProvider } from './theme/ThemeProvider';
 import { ToastProvider } from './components/ui/Toast';
 import { AuthProvider } from './lib/auth-context';
 import { PublicLayout } from './layouts/PublicLayout';
-import { ProtectedRoute, PublicOnlyRoute, AdminRoute } from './lib/protected-route';
+import { ProtectedRoute, PublicOnlyRoute, AdminRoute, OwnerRoute } from './lib/protected-route';
+import { ErrorBoundary } from './components/ErrorBoundary';
 // The landing page is eager — it's the first paint. Everything else loads on
 // demand so the marketing site ships a fraction of the JavaScript.
 import LandingPage from './pages/landing/LandingPageV3';
@@ -153,6 +154,14 @@ function PageLoader() {
   );
 }
 
+function ScrollRestoration() {
+  const { pathname, hash } = useLocation();
+  useEffect(() => {
+    if (!hash) window.scrollTo(0, 0);
+  }, [pathname, hash]);
+  return null;
+}
+
 function RoutesWithAnimation() {
   const location = useLocation();
   return (
@@ -272,7 +281,8 @@ function RoutesWithAnimation() {
         <Route path="/dashboard/billing" element={<ProtectedRoute><BillingDashboard /></ProtectedRoute>} />
         <Route path="/dashboard/billing/manual" element={<ProtectedRoute><AdminManualBilling /></ProtectedRoute>} />
         <Route path="/owner" element={<OwnerAdminPanel />} />
-        <Route path="/owner/signups" element={<SignupDashboard />} />
+        <Route path="/owner/signups" element={<OwnerRoute><SignupDashboard /></OwnerRoute>} />
+        <Route path="/dashboard/owner" element={<Navigate to="/owner" replace />} />
         <Route path="/dashboard/widget" element={<ProtectedRoute><WidgetDashboard /></ProtectedRoute>} />
         <Route path="/dashboard/unanswered" element={<ProtectedRoute><AdminRoute><UnansweredDashboard /></AdminRoute></ProtectedRoute>} />
         <Route path="/dashboard/citations" element={<ProtectedRoute><AdminRoute><CitationDashboard /></AdminRoute></ProtectedRoute>} />
@@ -302,7 +312,10 @@ export default function App() {
       <AuthProvider>
         <ToastProvider>
           <BrowserRouter>
-            <RoutesWithAnimation />
+            <ErrorBoundary>
+              <ScrollRestoration />
+              <RoutesWithAnimation />
+            </ErrorBoundary>
           </BrowserRouter>
         </ToastProvider>
       </AuthProvider>

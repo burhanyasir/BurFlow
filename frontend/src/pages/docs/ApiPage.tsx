@@ -10,7 +10,7 @@ const ENDPOINTS = [
     endpoint: '/api/chat',
     method: 'POST',
     description: 'Send a message and receive a grounded AI response with citations.',
-    curl: `curl -X POST https://api.conversationengine.com/api/chat \\
+    curl: `curl -X POST /api/chat \\
   -H "Authorization: Bearer sk_YOUR_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -23,7 +23,7 @@ const ENDPOINTS = [
     endpoint: '/api/knowledge/upload',
     method: 'POST',
     description: 'Upload a document to be parsed, chunked, embedded, and indexed.',
-    curl: `curl -X POST https://api.conversationengine.com/api/knowledge/upload \\
+    curl: `curl -X POST /api/knowledge/upload \\
   -H "Authorization: Bearer sk_YOUR_API_KEY" \\
   -F "file=@/path/to/document.pdf" \\
   -F "metadata={\\"title\\":\\"Product Guide\\",\\"category\\":\\"support\\"}"`,
@@ -32,14 +32,14 @@ const ENDPOINTS = [
     endpoint: '/api/widget/config',
     method: 'GET',
     description: 'Retrieve the current widget configuration for your workspace.',
-    curl: `curl -X GET https://api.conversationengine.com/api/widget/config \\
+    curl: `curl -X GET /api/widget/config \\
   -H "Authorization: Bearer sk_YOUR_API_KEY"`,
   },
   {
     endpoint: '/api/conversations',
     method: 'GET',
     description: 'List all conversations with pagination, filters, and status.',
-    curl: `curl -X GET "https://api.conversationengine.com/api/conversations?limit=20&status=active" \\
+    curl: `curl -X GET "/api/conversations?limit=20&status=active" \\
   -H "Authorization: Bearer sk_YOUR_API_KEY"`,
   },
 ];
@@ -74,8 +74,8 @@ export default function ApiPage() {
 
         <h2 className="text-2xl font-bold text-white mb-4">Base URL</h2>
         <GlassPanel className="p-6 md:p-8 mb-8">
-          <pre className="text-sm text-[#e4e4f0] bg-[#16162a] p-4 rounded-xl border border-[rgba(255,255,255,0.08)]">https://api.conversationengine.com</pre>
-          <p className="mt-3 text-sm text-white/60">All endpoints are served over HTTPS. Requests over plain HTTP will be rejected.</p>
+          <pre className="text-sm text-[#e4e4f0] bg-[#16162a] p-4 rounded-xl border border-[rgba(255,255,255,0.08)]">/api (same origin as the dashboard)</pre>
+          <p className="mt-3 text-sm text-white/60">Endpoints are served from the same origin as the dashboard under /api. Use your deployed BurFlow origin in place of the relative paths in these examples.</p>
         </GlassPanel>
 
         <h2 className="text-2xl font-bold text-white mb-8">Endpoints</h2>

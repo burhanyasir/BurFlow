@@ -8,7 +8,12 @@
     s = s.replace(/`([^`]+)`/g, function (_, c) { return "<code>" + c + "</code>"; });
     s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-    s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, function (_, t, h) { return '<a href="' + h + '" target="_blank" rel="noopener">' + t + "</a>"; });
+    s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, function (_, t, h) {
+      // Only web/mail/relative links; never javascript:/data: hrefs.
+      var href = h.trim();
+      if (!/^(https?:|mailto:|\/|#)/i.test(href)) return t;
+      return '<a href="' + href + '" target="_blank" rel="noopener noreferrer">' + t + "</a>";
+    });
     return s;
   }
   function render(md) {

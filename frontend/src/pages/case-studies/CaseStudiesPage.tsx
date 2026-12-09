@@ -3,57 +3,59 @@ import { motion } from 'framer-motion';
 import { SEO } from '../../components/SEO';
 import { Helmet } from 'react-helmet-async';
 
+// Illustrative scenarios only — these are example use cases, not customer
+// results. Replace with verified customer stories (with permission) when available.
 const caseStudies = [
   {
-    slug: 'saas-startup-3x-demo-bookings',
-    company: 'CloudMetrics',
-    industry: 'SaaS Analytics',
-    metric: '3x',
-    metricLabel: 'more demo bookings',
-    title: 'How CloudMetrics 3x-ed Demo Bookings in 2 Weeks',
-    excerpt: 'A B2B SaaS startup replaced their static demo form with BurFlow and saw demo bookings triple within two weeks of launch.',
+    slug: 'saas-demo-booking-scenario',
+    company: 'Example: B2B SaaS site',
+    industry: 'SaaS',
+    metric: '01',
+    metricLabel: 'illustrative scenario',
+    title: 'Guiding pricing-page visitors toward a demo',
+    excerpt: 'A visitor comparing plans can ask questions in context and be guided to book a demo instead of leaving a static form unfilled.',
     results: [
-      { label: 'Demo bookings', before: '12/mo', after: '38/mo' },
-      { label: 'Conversion rate', before: '1.8%', after: '5.2%' },
-      { label: 'Time to first demo', before: '3 days', after: 'Same session' },
+      { label: 'Visitor path', before: 'Static form', after: 'Guided conversation' },
+      { label: 'Answers', before: 'Search the site', after: 'Grounded in site content' },
+      { label: 'Next step', before: 'Unclear', after: 'Demo or lead capture' },
     ],
-    quote: 'BurFlow understood our pricing tiers better than our sales team. Visitors get the right answer instantly and book before they even think about leaving.',
-    author: 'Sarah Chen',
-    role: 'Head of Growth',
+    quote: 'Example scenario — not a customer quote or measured result.',
+    author: 'Illustrative',
+    role: 'Example use case',
   },
   {
-    slug: 'agency-reduced-support-40-percent',
-    company: 'NorthStar Digital',
-    industry: 'Digital Agency',
-    metric: '40%',
-    metricLabel: 'support cost reduction',
-    title: 'NorthStar Digital Cut Support Costs by 40% With AI Qualification',
-    excerpt: 'A 25-person agency was drowning in repetitive prospect questions. BurFlow handles initial qualification and common questions automatically.',
+    slug: 'agency-qualification-scenario',
+    company: 'Example: services agency',
+    industry: 'Agency',
+    metric: '02',
+    metricLabel: 'illustrative scenario',
+    title: 'Qualifying enquiries before they reach the team',
+    excerpt: 'Common questions about services and fit can be handled in the conversation, with qualified enquiries handed to the team with context.',
     results: [
-      { label: 'Support hours/week', before: '35h', after: '21h' },
-      { label: 'Qualified leads/month', before: '8', after: '24' },
-      { label: 'Cost per lead', before: '$120', after: '$35' },
+      { label: 'First response', before: 'Wait for email', after: 'In-conversation' },
+      { label: 'Qualification', before: 'Manual', after: 'Intent signals captured' },
+      { label: 'Handoff', before: 'No context', after: 'Transcript included' },
     ],
-    quote: 'Our team spends time on real conversations instead of answering "what services do you offer?" for the hundredth time. BurFlow handles the top of the funnel so we can focus on closing.',
-    author: 'Marcus Rodriguez',
-    role: 'Agency Director',
+    quote: 'Example scenario — not a customer quote or measured result.',
+    author: 'Illustrative',
+    role: 'Example use case',
   },
   {
-    slug: 'ecommerce-52-percent-more-leads',
-    company: 'StyleHub',
+    slug: 'ecommerce-product-scenario',
+    company: 'Example: online store',
     industry: 'Ecommerce',
-    metric: '52%',
-    metricLabel: 'more qualified leads',
-    title: 'StyleHub Captured 52% More Qualified Leads From Product Pages',
-    excerpt: 'An online fashion retailer added BurFlow to product pages and captured buying intent signals that forms never revealed.',
+    metric: '03',
+    metricLabel: 'illustrative scenario',
+    title: 'Answering product questions on product pages',
+    excerpt: 'Shoppers can ask about sizing, delivery, or returns and get answers grounded in the store content, with a clear next step.',
     results: [
-      { label: 'Qualified leads/month', before: '45', after: '68' },
-      { label: 'Average order value', before: '$89', after: '$112' },
-      { label: 'Cart abandonment recovery', before: '0%', after: '18%' },
+      { label: 'Product questions', before: 'Leave to search', after: 'Answered in context' },
+      { label: 'Recommendations', before: 'Generic', after: 'Based on catalogue content' },
+      { label: 'Next step', before: 'Unclear', after: 'Guided to purchase' },
     ],
-    quote: 'The AI understood our sizing guides and could recommend products. Visitors who engaged with BurFlow spent 25% more on average.',
-    author: 'Emily Watson',
-    role: 'Ecommerce Manager',
+    quote: 'Example scenario — not a customer quote or measured result.',
+    author: 'Illustrative',
+    role: 'Example use case',
   },
 ];
 
@@ -61,16 +63,16 @@ export default function CaseStudiesPage() {
   return (
     <>
       <SEO
-        title="Customer Case Studies | How Teams Convert More Visitors With BurFlow"
-        description="See real results from teams using BurFlow to convert website visitors into qualified leads. 3x demo bookings, 40% cost reduction, 52% more leads."
+        title="Use Cases | How BurFlow Guides Website Visitors"
+        description="Illustrative scenarios showing how BurFlow guides website visitors toward demos, leads, and purchases."
         canonicalPath="/case-studies"
       />
       <Helmet>
         <script type="application/ld+json">{JSON.stringify({
           '@context': 'https://schema.org',
           '@type': 'CollectionPage',
-          name: 'BurFlow Customer Case Studies',
-          description: 'Real results from teams using BurFlow to convert website visitors into qualified pipeline.',
+          name: 'BurFlow Use Cases',
+          description: 'Illustrative BurFlow use-case scenarios.',
           mainEntity: {
             '@type': 'ItemList',
             itemListElement: caseStudies.map((cs, i) => ({
@@ -89,10 +91,10 @@ export default function CaseStudiesPage() {
       <div className="mx-auto max-w-4xl px-6 pt-24 pb-20">
         <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5 }}>
           <h1 className="text-4xl font-bold tracking-tight text-[var(--color-neutral-900)] md:text-5xl">
-            Customer Case Studies
+            Use Cases
           </h1>
           <p className="mt-4 text-lg text-[var(--color-neutral-500)]">
-            Real results from teams that replaced dead-end forms with AI-guided conversion.
+            Illustrative scenarios — examples of how BurFlow can guide visitors, not measured customer results.
           </p>
 
           <div className="mt-12 space-y-8">
@@ -143,8 +145,8 @@ export default function CaseStudiesPage() {
 
           {/* CTA */}
           <div className="mt-14 rounded-2xl bg-[var(--color-accent-600)] p-8 text-center">
-            <h2 className="text-2xl font-bold text-white">Ready to be our next success story?</h2>
-            <p className="mt-2 text-white/80">Start free. See results in your first week.</p>
+            <h2 className="text-2xl font-bold text-white">Try it on your own site</h2>
+            <p className="mt-2 text-white/80">Start free and run a scan of your website.</p>
             <Link
               to="/signup"
               className="mt-6 inline-flex h-11 items-center justify-center rounded-full bg-white px-6 text-sm font-semibold text-[var(--color-accent-600)] transition-all hover:-translate-y-0.5 hover:shadow-lg"

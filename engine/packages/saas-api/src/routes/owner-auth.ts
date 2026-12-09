@@ -17,7 +17,17 @@ export function createOwnerAuthRoutes(
   if (!OWNER_PASSWORD) {
     throw new Error('OWNER_PASSWORD environment variable is required for owner authentication');
   }
-  const OWNER_EMAIL = process.env.OWNER_EMAIL || 'burhanyasir82@gmail.com';
+  // No hardcoded fallback identity: the owner account is whoever the
+  // operator configures. OWNER_PASSWORD must be a bcrypt hash (see
+  // engine/.env.example) — a plaintext value would silently never match
+  // comparePassword, so fail loudly at startup instead.
+  const OWNER_EMAIL = process.env.OWNER_EMAIL;
+  if (!OWNER_EMAIL) {
+    throw new Error('OWNER_EMAIL environment variable is required for owner authentication');
+  }
+  if (!/^\$2[aby]\$\d{2}\$/.test(OWNER_PASSWORD)) {
+    throw new Error('OWNER_PASSWORD must be a bcrypt hash of the owner password, not plaintext (see engine/.env.example)');
+  }
 
   router.post('/login', (req: Request, res: Response) => {
     try {
@@ -27,7 +37,7 @@ export function createOwnerAuthRoutes(
         return res.status(400).json({ error: 'Email and password required' });
       }
 
-      if (email !== OWNER_EMAIL) {
+      if (typeof email !== 'string' || email.toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
         return res.status(403).json({ error: 'Forbidden' });
       }
 

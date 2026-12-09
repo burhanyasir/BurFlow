@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
-import { isPostgresDatabase } from '@conversation-engine/saas-core';
+import { isPostgresDatabase, assertPublicUrl } from '@conversation-engine/saas-core';
 import {
   KnowledgePipeline, ContentNormalizer, ContentChunker,
   MockEmbeddingProvider, OpenAIEmbeddingProvider,
@@ -210,6 +210,14 @@ export class KbIndexWorker {
     if (!parsedUrl.protocol.startsWith('http')) {
       throw new Error(`URL must use http/https protocol: ${url}`);
     }
+    // SSRF: this URL is tenant-supplied at signup. Block private literal
+    // hosts and public names resolving to private addresses before the
+    // crawler touches it. (Redirect hops inside WebsiteCrawler remain
+    // literal-checked there; see ssrf-guard residual-risk note.)
+    await assertPublicUrl(parsedUrl, {
+      allowPrivateHosts: process.env.NODE_ENV === 'development'
+        || process.env.ALLOW_LOCALHOST_CRAWL === 'true',
+    });
 
     // 2. Crawl the website
     const crawler = new WebsiteCrawler();

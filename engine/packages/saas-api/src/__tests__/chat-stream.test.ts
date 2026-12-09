@@ -21,7 +21,7 @@ describe('chat streaming route', () => {
 
   const conversationRepo = new MemoryRepo();
   const messageRepo = new MemoryRepo();
-  const usageRepo = { incrementMessages: vi.fn() };
+  const usageRepo = { incrementMessages: vi.fn(), getOrCreate: vi.fn(() => ({ messagesUsed: 0 })), getCostUsd: vi.fn(() => 0), incrementTokens: vi.fn(), incrementCost: vi.fn() };
 
   let server: http.Server | undefined;
   let port = 0;
