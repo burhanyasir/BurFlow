@@ -40,7 +40,7 @@ The architecture is straightforward: a lightweight scorer runs alongside the gen
 
 For support teams, this means no more "hallucinated" policy quotes, no more confident-sounding but wrong answers. Your customers get responses that are either correct or explicitly flagged as uncertain — with a clear path to resolution.
 
-We open-sourced the scoring core at github.com/conversationengine/confidence-guard. The integration guide covers the three deployment modes: inline (same-process), sidecar (local network), and remote (API gateway).`,
+The approach is to score confidence against retrieved sources and route low-confidence answers to a human instead of guessing.`,
     author: 'Product Team',
     authorTitle: 'Product Team, BurFlow',
     date: 'July 15, 2026',
@@ -57,7 +57,7 @@ Our grounding architecture takes a different approach. Instead of treating retri
 
 The pipeline has three stages: retrieval, constraint encoding, and verified generation. Retrieval identifies the top-k relevant chunks from the knowledge base. Constraint encoding converts these into structured fact triples that the verifier understands. Verified generation runs the model with active constraint enforcement — if a generated token would produce a claim unsupported by the triples, the verifier suppresses it and the model must either cite a source or rephrase.
 
-Benchmarks show a 99.7% reduction in hallucinated claims across 10,000 test queries. False negatives (correct answers blocked) sit at 0.3%. We consider this production-ready for any support domain with a maintained knowledge base.
+We do not publish benchmark figures for this yet. The practical test is your own content: run a scan, ask the questions your visitors ask, and check the answers against your site.
 
 The full grounding specification is available in our documentation. Implementation requires Python 3.11+ and integrates with any OpenAI-compatible chat endpoint.`,
     author: 'Engineering Team',
@@ -67,9 +67,9 @@ The full grounding specification is available in our documentation. Implementati
   },
   {
     slug: 'soc-2-compliance',
-    title: 'SOC 2 Compliance: What It Means for Our Customers',
+    title: 'Our Current Compliance Status',
     category: 'Security',
-    excerpt: 'We completed our SOC 2 Type II audit. Here is what the certification covers, how it protects your data, and why it matters for AI-powered support.',
+    excerpt: 'An honest summary: BurFlow does not currently hold SOC 2 or similar certifications, and we do not claim them.',
     body: 'A Data Processing Agreement (DPA) is a legally binding contract that defines how a data processor handles personal data on behalf of a data controller. Under GDPR Article 28, a DPA is required whenever a processor handles personal data of EU residents. Our DPA ensures that both parties understand their obligations regarding data protection, security, and confidentiality.',
     author: 'Security Team',
     authorTitle: 'Security Team, BurFlow',
@@ -81,15 +81,15 @@ The full grounding specification is available in our documentation. Implementati
     title: 'The State of AI Customer Support in 2026',
     category: 'Company',
     excerpt: 'An analysis of where the AI support industry stands mid-year — adoption rates, emerging patterns, and the growing demand for grounded, verifiable answers.',
-    content: `Mid-2026 marks a pivotal moment for AI-powered customer support. Adoption has crossed 45% of mid-market companies, up from 22% in 2024. But the conversation has shifted — from "should we use AI?" to "how do we trust AI?"
+    content: `Mid-2026 marks a pivotal moment for AI-powered customer support. Adoption keeps growing. But the conversation has shifted — from "should we use AI?" to "how do we trust AI?"
 
 Three trends define the current landscape.
 
 First, the grounding imperative. Early adopters who deployed ungrounded chatbots in 2024 are now replacing them with grounded alternatives. The cost of hallucinated answers — lost customers, compliance risk, brand damage — has proven too high. Grounded AI support is no longer a differentiator; it is table stakes.
 
-Second, the human-AI hybrid model is winning. Pure automation (no human in the loop) peaked at 30% of deployments in 2025 and is declining. The most effective support teams use AI as a force multiplier — handling routine queries with grounded confidence scoring while escalating nuanced cases with full context to human agents.
+Second, the human-AI hybrid model is winning. Pure automation (no human in the loop) has limits. The most effective support teams use AI as a force multiplier — handling routine queries with grounded confidence scoring while escalating nuanced cases with full context to human agents.
 
-Third, compliance is driving procurement. SOC 2, GDPR, and HIPAA compliance are now mandatory requirements in 70% of enterprise RFPs for AI support platforms. The market is consolidating around vendors who can prove audit readiness.
+Third, compliance questions come up early in procurement. Vendors should state plainly which certifications they hold — BurFlow does not currently hold SOC 2 or HIPAA certification, and says so in its trust center.
 
 At BurFlow, we built for this reality from day one. Every feature — from token-level confidence scoring to tenant-isolated encryption — is designed to make compliance a side effect of good engineering.`,
     author: 'CEO',
@@ -104,15 +104,15 @@ At BurFlow, we built for this reality from day one. Every feature — from token
     excerpt: 'Best practices for structuring your knowledge base so your AI assistant surfaces the right answer every time — with less maintenance overhead.',
     content: `Your knowledge base is the single largest determinant of AI support quality. A well-structured KB produces accurate, grounded responses. A neglected KB produces hallucinations, frustrated customers, and escalations.
 
-Here are the optimization principles we have developed working with 200+ production deployments.
+Here are practical optimization principles for a knowledge base.
 
 Principle 1: Atomicity. Each KB article should cover exactly one concept. An article about "refund policy" should not also cover "shipping times." Atomic articles improve retrieval precision and make confidence scoring more reliable.
 
-Principle 2: Structured metadata. Tag every article with intent categories (e.g., billing, troubleshooting, account), audience segments, and associated product versions. The grounding verifier uses metadata to weight sources — metadata-rich KBs show 34% higher first-response accuracy.
+Principle 2: Structured metadata. Tag every article with intent categories (e.g., billing, troubleshooting, account), audience segments, and associated product versions. The grounding verifier uses metadata to weight sources — metadata helps the retriever rank the right article first.
 
 Principle 3: Regular freshness audits. Set up automated checks that flag articles older than 90 days for review. Stale content is the leading cause of grounded-but-wrong answers where the model correctly cites an outdated policy.
 
-Principle 4: Synonym enrichment. Add common alternative phrasings to article titles. If your official term is "termination," but customers say "cancellation" or "closing account," add those as aliases. This lifts retrieval recall by 22% on average.
+Principle 4: Synonym enrichment. Add common alternative phrasings to article titles. If your official term is "termination," but customers say "cancellation" or "closing account," add those as aliases. This improves retrieval recall for everyday phrasing.
 
 We built KB optimization tools directly into the BurFlow dashboard — freshness scoring, coverage maps, and synonym suggestions are available in the Knowledge section.`,
     author: 'Product Team',
@@ -135,9 +135,9 @@ Layer 2 — Encrypted tenant silos. Each tenant's knowledge base is encrypted wi
 
 Layer 3 — Audit logging. Every data access — read, write, or inference — is logged with tenant ID, user ID, resource type, and operation timestamp. Logs are immutable and retained for 12 months. Automated anomaly detection alerts on patterns that suggest cross-tenant access attempts.
 
-We also offer dedicated tenant isolation (physical infrastructure) for enterprise customers with regulatory requirements. This is managed via the same control plane but provisions separate compute clusters, databases, and key hierarchies.
+Dedicated physical isolation is not currently offered; workspaces share infrastructure with application-layer partitioning.
 
-The isolation model is documented in our SOC 2 report and available for architecture review under NDA.`,
+Questions about the isolation model can be sent through the contact page.`,
     author: 'Engineering Team',
     authorTitle: 'Engineering Team, BurFlow',
     date: 'June 12, 2026',
@@ -157,9 +157,9 @@ const relatedArticles = [
   },
   {
     slug: 'soc-2-compliance',
-    title: 'SOC 2 Compliance: What It Means for Our Customers',
+    title: 'Our Current Compliance Status',
     category: 'Security',
-    excerpt: 'We completed our SOC 2 Type II audit.',
+    excerpt: 'BurFlow does not currently hold SOC 2 or similar certifications.',
     author: 'Security Team',
     date: 'July 5, 2026',
     readingTime: '5 min read',

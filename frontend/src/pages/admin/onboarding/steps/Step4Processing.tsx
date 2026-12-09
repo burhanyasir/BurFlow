@@ -182,7 +182,7 @@ export function Step4Processing({ knowledge, processing, onCheckStatus }: Props)
           {allReady && (
             <div className="p-4 rounded-xl bg-[var(--color-success-50)] border border-[var(--color-success-100)] text-center">
               <p className="text-sm font-semibold text-[var(--color-success-700)]">✓ All content indexed and ready</p>
-              <p className="text-xs text-[var(--color-success-600)] mt-1">Your chatbot can now answer questions from {knowledge.files.length} file(s), {knowledge.websites.length} website(s), and {knowledge.faqs ? 'FAQs' : 'no FAQs'}.</p>
+              <p className="text-xs text-[var(--color-success-600)] mt-1">Your AI sales agent can now answer questions from {knowledge.files.length} file(s), {knowledge.websites.length} website(s), and {knowledge.faqs ? 'FAQs' : 'no FAQs'}.</p>
             </div>
           )}
         </div>

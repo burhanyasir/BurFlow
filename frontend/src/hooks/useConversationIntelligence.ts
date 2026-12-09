@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import type { SessionsResponse, SessionDetail, AnalyticsResponse, DashboardMetrics, SessionSummary, LeadSummary, FollowUpSummary, Note, TimelineEvent } from '../types/conversation-intelligence';
 import { storage } from '../lib/storage';
 
-const API_BASE = '/api';
+import { API_BASE } from '../lib/api-client';
 
 async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
   const token = storage.getToken();

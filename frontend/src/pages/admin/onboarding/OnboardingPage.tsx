@@ -34,7 +34,7 @@ function HelpPanel({ stepId }: { stepId: string }) {
         </svg>
         <div>
           <p className="text-sm font-medium text-[var(--color-accent-800)]">Need help?</p>
-          <p className="text-xs text-[var(--color-accent-600)] mt-1">{tips[stepId] || 'Follow the steps below to set up your chatbot.'}</p>
+          <p className="text-xs text-[var(--color-accent-600)] mt-1">{tips[stepId] || 'Follow the steps below to set up your widget.'}</p>
         </div>
       </div>
     </div>
@@ -53,7 +53,7 @@ export function OnboardingPage() {
 
   useEffect(() => {
     if (!authLoading && isAuthenticated) {
-      state.restoreWorkspace();
+      state.restoreWorkspace().catch(() => {});
     }
   }, [authLoading, isAuthenticated, state.restoreWorkspace]);
 
@@ -89,6 +89,7 @@ export function OnboardingPage() {
       case 6: return <Step7Verify
         verified={state.data.embed.widgetVerified}
         snippet={state.data.embed.snippet}
+        website={state.data.workspace.website}
         onVerify={state.verifyInstallation}
       />;
       case 7: return <Step8FirstChat

@@ -6,19 +6,21 @@ import { Progress } from '../../../../components/ui/Progress';
 interface Props {
   verified: boolean;
   snippet: string | null;
-  onVerify: () => Promise<boolean>;
+  website?: string;
+  onVerify: (siteUrl?: string) => Promise<boolean>;
 }
 
-export function Step7Verify({ verified, snippet, onVerify }: Props) {
+export function Step7Verify({ verified, snippet, website, onVerify }: Props) {
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [attempts, setAttempts] = useState(0);
+  const [siteUrl, setSiteUrl] = useState(website || '');
 
   const handleVerify = async () => {
     setVerifying(true);
     setError(null);
     try {
-      await onVerify();
+      await onVerify(siteUrl);
       setAttempts(a => a + 1);
     } catch (err: any) {
       setError(err.message || 'Verification failed. Make sure the snippet is installed on your website.');
@@ -52,6 +54,19 @@ export function Step7Verify({ verified, snippet, onVerify }: Props) {
         </div>
 
         <div className="rounded-xl border border-[var(--color-neutral-200)] p-6">
+          <label className="block text-sm font-medium text-[var(--color-neutral-700)] mb-1.5" htmlFor="verify-site-url">
+            Website where you installed the snippet
+          </label>
+          <input
+            id="verify-site-url"
+            value={siteUrl}
+            onChange={e => setSiteUrl(e.target.value)}
+            placeholder="https://your-website.com"
+            className="w-full rounded-lg border border-[var(--color-neutral-200)] px-3 py-2 text-sm mb-4 outline-none focus:border-[var(--color-accent-500)]"
+          />
+          <p className="text-xs text-[var(--color-neutral-500)] mb-4">
+            We fetch this page and check it contains the BurFlow widget script with your tenant slug before marking the install verified.
+          </p>
           <div className="flex items-center gap-4">
             <Button onClick={handleVerify} disabled={verifying || verified} size="lg" className="flex-1">
               {verifying ? (
@@ -73,7 +88,7 @@ export function Step7Verify({ verified, snippet, onVerify }: Props) {
                 </div>
                 <div>
                   <p className="text-sm font-semibold text-[var(--color-success-700)]">Widget is Active</p>
-                  <p className="text-xs text-[var(--color-success-600)] mt-0.5">Your chatbot widget is live and responding on your website.</p>
+                  <p className="text-xs text-[var(--color-success-600)] mt-0.5">Your BurFlow widget was found and responding on your website.</p>
                 </div>
               </div>
             </motion.div>

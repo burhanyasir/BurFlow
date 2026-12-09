@@ -50,7 +50,7 @@ export function Step2Workspace({ data, onChange, onCreateWorkspace }: Props) {
             value={data.website}
             onChange={e => onChange('website', e.target.value)}
           />
-          <p className="text-xs text-[var(--color-neutral-400)] mt-1">This website is the source of product, pricing, and qualification information for your chatbot.</p>
+          <p className="text-xs text-[var(--color-neutral-400)] mt-1">This website is the source of product, pricing, and qualification information for your AI sales agent.</p>
         </div>
 
         <div>

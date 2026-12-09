@@ -3,10 +3,9 @@ import { Link } from 'react-router-dom';
 import { Sparkles } from 'lucide-react';
 
 const trustItems = [
-  { label: 'SOC 2', desc: 'Certified' },
-  { label: 'GDPR', desc: 'Compliant' },
-  { label: 'AES-256', desc: 'Encryption' },
-  { label: '99.9%', desc: 'Uptime SLA' },
+  { label: 'Workspace', desc: 'Access controls' },
+  { label: 'Tenant', desc: 'Data isolation' },
+  { label: 'Answers', desc: 'Grounded in your content' },
 ];
 
 export function AuthLayout({

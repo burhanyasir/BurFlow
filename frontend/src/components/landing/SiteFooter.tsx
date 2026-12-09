@@ -59,7 +59,7 @@ export function SiteFooter() {
             AI website sales agents that turn traffic into qualified pipeline.
           </p>
           <div className="mt-5 flex gap-2">
-            {['SOC 2', 'GDPR', 'HIPAA'].map((b) => (
+            {['Grounded answers', 'Lead capture', 'Demo booking'].map((b) => (
               <span
                 key={b}
                 className="rounded-full border border-hairline px-3 py-1 text-xs text-muted-foreground"
