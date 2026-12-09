@@ -20,20 +20,54 @@ export const DEMO_TENANT_IDS = new Set([
   'burflow-store-212de6',
 ]);
 
+/**
+ * Owner-panel tokens are the only JWTs allowed to select a tenant via
+ * params/query/header: they are issued by the owner panel login with
+ * role 'owner' + panel 'owner' and deliberately carry no tenantId, so the
+ * panel can work across tenants. This mirrors the check in the owner
+ * admin routes.
+ */
+function isOwnerPanelUser(user: any): boolean {
+  return !!user && user.role === 'owner' && user.panel === 'owner';
+}
+
 export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTenants?: boolean }) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    // Owner JWTs may not carry a tenantId; allow query/header fallback so the
-    // agent inbox and other admin routes can work across tenants.
-    const tenantId = req.tenantId
-      || req.params.tenantId
+    const requestedTenantId = req.params.tenantId
       || (typeof req.query?.tenantId === 'string' ? req.query.tenantId : undefined)
       || req.headers['x-tenant-id'] as string | undefined;
+    const user: any = (req as any).user;
+    const panel = isOwnerPanelUser(user);
+
+    let tenantId: string | undefined;
+    if (panel) {
+      // Owner panel: cross-tenant selection via params/query/header.
+      tenantId = requestedTenantId || req.tenantId || user.tenantId;
+    } else if (user) {
+      // Regular JWT: tenant comes from the signed claim only. A
+      // client-supplied tenant that differs from the claim (including a
+      // tenant-less token trying to select one) is rejected outright —
+      // previously any authenticated user could pick any tenant this way.
+      const claimTenantId = user.tenantId || req.tenantId;
+      if (requestedTenantId && requestedTenantId !== claimTenantId) {
+        logger.warn({ userId: user.sub, requestedTenantId }, 'Tenant selection does not match JWT claim');
+        res.status(403).json({ error: 'Cross-tenant access denied' });
+        return;
+      }
+      tenantId = claimTenantId;
+    } else {
+      // No JWT user: req.tenantId was set by an upstream authenticator
+      // (widget token / API key in publicChatAuth). That server-side value
+      // is authoritative; client-supplied tenant selection is ignored.
+      tenantId = req.tenantId;
+    }
+
     if (!tenantId) {
       res.status(400).json({ error: 'Tenant context required' });
       return;
     }
     // Ensure req.tenantId is set for downstream handlers (e.g. agent-chat).
-    if (!req.tenantId) req.tenantId = tenantId;
+    req.tenantId = tenantId;
     let tenant = tenantRepo.findById(tenantId);
     if (!tenant) {
       // Public demo tenants may operate before their row is seeded (e.g. the
@@ -64,6 +98,26 @@ export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTe
       res.status(404).json({ error: 'Tenant not found' });
       return;
     }
+
+    // Membership/ownership verification for regular JWTs: the claim alone
+    // is not enough (e.g. a removed team member's still-valid token, or a
+    // token minted for a tenant the user no longer belongs to). Owner-panel
+    // tokens and upstream-authenticated widget/API-key requests skip this.
+    // Public demo tenants are exempt on demo-enabled routes — they are
+    // intentionally reachable by widget visitors.
+    const isPublicDemo = !!opts?.allowDemoTenants && DEMO_TENANT_IDS.has(tenantId);
+    if (user && !panel && !isPublicDemo) {
+      const repo: any = tenantRepo as any;
+      const hasAccess = typeof repo.hasTenantAccess === 'function'
+        ? repo.hasTenantAccess(tenantId, user.sub)
+        : (tenant as any).ownerId === user.sub;
+      if (!hasAccess) {
+        logger.warn({ userId: user.sub, tenantId }, 'User is not a member of the claimed tenant');
+        res.status(403).json({ error: 'Cross-tenant access denied' });
+        return;
+      }
+    }
+
     (req as any).tenant = tenant;
     next();
   };
@@ -73,6 +127,10 @@ export function enforceTenantAccess(paramName = 'tenantId') {
   return (req: Request, res: Response, next: NextFunction): void => {
     const resourceTenantId = req.params[paramName] || req.body?.tenantId;
     const userTenantId = req.tenantId;
+    if (resourceTenantId && !userTenantId && (req as any).user && !isOwnerPanelUser((req as any).user)) {
+      res.status(403).json({ error: 'Cross-tenant access denied' });
+      return;
+    }
     if (resourceTenantId && userTenantId && resourceTenantId !== userTenantId) {
       res.status(403).json({ error: 'Cross-tenant access denied' });
       return;

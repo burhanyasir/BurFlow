@@ -212,6 +212,9 @@ describe('repo parity — users, tenants, api keys', () => {
       repo.ensureDemoTenant('burflow-saas');
       const afterSecond = repo.findById('burflow-saas');
       const bySlug = repo.findBySlug('burflow-saas');
+      // The bootstrap system user must not be a login-able verified account.
+      const ownerRow = db.prepare('SELECT email_verified FROM users WHERE id = ?')
+        .get(afterFirst!.ownerId) as any;
       // The demo tenant must be usable by child tables — conversations FK.
       const convRepo = new ConversationRepository(db);
       const conv = convRepo.create('burflow-saas', 'demo-session');
@@ -225,6 +228,7 @@ describe('repo parity — users, tenants, api keys', () => {
         stableAfterRerun: afterFirst?.id === afterSecond?.id && afterFirst?.name === afterSecond?.name,
         bySlugId: bySlug?.id,
         convPersisted: found?.id === conv.id,
+        ownerEmailVerified: !!ownerRow?.email_verified,
       };
     });
     expect(out).toEqual({
@@ -236,6 +240,7 @@ describe('repo parity — users, tenants, api keys', () => {
       stableAfterRerun: true,
       bySlugId: 'burflow-saas',
       convPersisted: true,
+      ownerEmailVerified: false,
     });
   });
 });

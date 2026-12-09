@@ -42,6 +42,15 @@ services:
         sync: false
       - key: INTERNAL_SYNC_KEY
         sync: false
+      # Required unconditionally at startup; must be a bcrypt HASH of the
+      # owner password, never the plaintext password.
+      - key: OWNER_PASSWORD
+        sync: false
+      - key: OWNER_EMAIL
+        sync: false
+      # Demo/seed data stays off in production.
+      - key: ALLOW_DEMO_SEED
+        value: "false"
 
       # --- URLs / CORS ---
       - key: APP_URL
@@ -64,6 +73,10 @@ services:
         sync: false
       - key: LLM_PROVIDER
         value: ""
+      - key: LLM_API_KEY
+        sync: false
+      - key: SITE_URL
+        value: https://bur-flow.vercel.app
 
       # --- Email (Resend; optional until a verified domain exists) ---
       - key: RESEND_API_KEY
@@ -81,7 +94,7 @@ services:
       - key: PADDLE_WEBHOOK_SECRET
         sync: false
       # Price/product IDs — create with:
-      #   PADDLE_API_KEY=<key> node engine/scripts/provision-paddle-catalog.js
+      #   PADDLE_API_KEY=... node engine/scripts/provision-paddle-catalog.js
       # (sandbox IDs are non-secret but left blank so the provisioner is the source)
       - key: PADDLE_PRODUCT_STARTER
         sync: false
@@ -105,3 +118,15 @@ services:
       # --- Knowledge pipeline (internal SQLite store; leave unset for default) ---
       - key: KNOWLEDGE_DB_PATH
         value: ""
+
+      # --- WhatsApp (Meta) webhooks (optional) ---
+      - key: WHATSAPP_VERIFY_TOKEN
+        sync: false
+      - key: WHATSAPP_APP_SECRET
+        sync: false
+      - key: WHATSAPP_TENANT_ID
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: WHATSAPP_TOKEN
+        sync: false

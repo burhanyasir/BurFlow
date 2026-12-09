@@ -25,6 +25,7 @@ WORKDIR /app/engine
 # Install dependencies first for optimal layer caching
 COPY engine/package.json engine/package-lock.json ./
 COPY engine/packages ./packages
+COPY engine/tsconfig.json engine/tsconfig.base.json ./
 # Migration SQL + CLI runners ship in the image so deployments can run
 # `npm run db:migrate` as an explicit step (the app never auto-migrates).
 COPY engine/migrations ./migrations
@@ -46,6 +47,25 @@ COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 
 COPY frontend/ ./
+# VITE_* are inlined into the public bundle at build time (no real secrets).
+ARG VITE_API_URL
+ARG VITE_WIDGET_TENANT_ID
+ARG VITE_WIDGET_API_URL
+ARG VITE_WIDGET_CDN_URL
+ARG VITE_PADDLE_ENV
+ARG VITE_PADDLE_CLIENT_TOKEN
+ARG VITE_POSTHOG_API_KEY
+ARG VITE_POSTHOG_REGION
+ARG VITE_DEMO_API_KEY
+ENV VITE_API_URL=$VITE_API_URL \
+    VITE_WIDGET_TENANT_ID=$VITE_WIDGET_TENANT_ID \
+    VITE_WIDGET_API_URL=$VITE_WIDGET_API_URL \
+    VITE_WIDGET_CDN_URL=$VITE_WIDGET_CDN_URL \
+    VITE_PADDLE_ENV=$VITE_PADDLE_ENV \
+    VITE_PADDLE_CLIENT_TOKEN=$VITE_PADDLE_CLIENT_TOKEN \
+    VITE_POSTHOG_API_KEY=$VITE_POSTHOG_API_KEY \
+    VITE_POSTHOG_REGION=$VITE_POSTHOG_REGION \
+    VITE_DEMO_API_KEY=$VITE_DEMO_API_KEY
 RUN npm run build
 
 # ─── Stage 4: runner (saas-api server + background worker) ────────

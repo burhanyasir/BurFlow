@@ -1,4 +1,7 @@
-version: "3.8"
+# Local development stack. No secrets are committed here: set JWT_SECRET,
+# WIDGET_SECRET, INTERNAL_SYNC_KEY and OWNER_PASSWORD (a bcrypt hash) in a
+# local .env (gitignored) or the shell — compose fails fast without them.
+# See engine/.env.example.
 
 services:
   saas-api:
@@ -13,15 +16,25 @@ services:
       - PORT=3000
       - NODE_ENV=development
       - LOG_LEVEL=debug
-      - JWT_SECRET=burflow-local-dev-secret-change-in-production-2024
-      - CORS_ORIGIN=*
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required - set it in engine/.env}
+      - CORS_ORIGIN=${CORS_ORIGIN:-http://localhost:5173}
       - DATABASE_PATH=/app/data/saas.db
-      - APP_URL=http://localhost:5173
-      - WIDGET_SECRET=dev-widget-secret
+      - APP_URL=${APP_URL:-http://localhost:5173}
+      - WIDGET_SECRET=${WIDGET_SECRET:?WIDGET_SECRET is required - set it in engine/.env}
+      # Required unconditionally at startup; must be a bcrypt hash.
+      - OWNER_PASSWORD=${OWNER_PASSWORD:?OWNER_PASSWORD (bcrypt hash) is required - set it in engine/.env}
+      - OWNER_EMAIL=${OWNER_EMAIL:-}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - XAI_API_KEY=${XAI_API_KEY:-}
+      - LLM_PROVIDER=${LLM_PROVIDER:-}
+      - LLM_API_KEY=${LLM_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - EMBEDDING_DIMENSION=128
       - PIPELINE_URL=http://pipeline-orchestrator:3456
-      - INTERNAL_SYNC_KEY=dev-sync-key
+      - INTERNAL_SYNC_KEY=${INTERNAL_SYNC_KEY:?INTERNAL_SYNC_KEY is required - set it in engine/.env}
+      - ALLOW_DEMO_SEED=${ALLOW_DEMO_SEED:-false}
       - RATE_LIMIT_WINDOW_MS=60000
       - RATE_LIMIT_MAX=1000
       - EMAIL_PROVIDER=CONSOLE
@@ -50,8 +63,13 @@ services:
       - NODE_ENV=development
       - LOG_LEVEL=debug
       - DATA_DIR=/app/data
+      - DATABASE_PATH=/app/data/pipeline.db
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required - set it in engine/.env}
       - LLM_API_KEY=${LLM_API_KEY:-}
-      - INTERNAL_SYNC_KEY=dev-sync-key
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - ALLOW_DEMO_SEED=${ALLOW_DEMO_SEED:-false}
+      - INTERNAL_SYNC_KEY=${INTERNAL_SYNC_KEY:?INTERNAL_SYNC_KEY is required - set it in engine/.env}
     volumes:
       - dev-data:/app/data
     restart: unless-stopped

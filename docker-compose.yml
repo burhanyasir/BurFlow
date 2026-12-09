@@ -1,4 +1,10 @@
-version: "3.9"
+# Single-container deployment (root Dockerfile runner target:
+# saas-api on :3000 + pipeline-orchestrator on :3456).
+# For the full production stack (migrate job + nginx) use
+# docker-compose.prod.yml instead.
+#
+# Required variables fail fast via ${VAR:?...} — set them in a local .env
+# (gitignored) or the shell. See engine/.env.example. Never commit real values.
 
 services:
   BurFlow:
@@ -6,10 +12,69 @@ services:
     container_name: BurFlow-ai
     ports:
       - "3456:3456"
+      - "3000:3000"
     environment:
-      - NODE_ENV=production
-      - PORT=3456
-      - LOG_LEVEL=info
+      - NODE_ENV=${NODE_ENV:-production}
+      - PORT=3000
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      - DATABASE_URL=${DATABASE_URL:?DATABASE_URL (Neon PostgreSQL) is required}
+      - KNOWLEDGE_DB_PATH=/app/data/knowledge-saas.db
+      - DATA_DIR=/app/data
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required}
+      - WIDGET_SECRET=${WIDGET_SECRET:?WIDGET_SECRET is required}
+      - INTERNAL_SYNC_KEY=${INTERNAL_SYNC_KEY:?INTERNAL_SYNC_KEY is required}
+      # OWNER_PASSWORD is required unconditionally at startup and must be a
+      # bcrypt hash of the owner password, never the plaintext password.
+      - OWNER_PASSWORD=${OWNER_PASSWORD:?OWNER_PASSWORD (bcrypt hash) is required}
+      - OWNER_EMAIL=${OWNER_EMAIL:-}
+      - CORS_ORIGIN=${CORS_ORIGIN:?CORS_ORIGIN is required}
+      - APP_URL=${APP_URL:?APP_URL is required}
+      - PIPELINE_URL=${PIPELINE_URL:-http://127.0.0.1:3456}
+      # Chat/LLM providers: GROQ_API_KEY is the primary chat key; without any
+      # provider key answers fall back to heuristics. OPENROUTER_API_KEY is
+      # required in production (embeddings + chat fallback provider).
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:?OPENROUTER_API_KEY is required in production}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_API_KEY_2=${GROQ_API_KEY_2:-}
+      - GROQ_API_KEY_3=${GROQ_API_KEY_3:-}
+      - GROQ_API_KEY_4=${GROQ_API_KEY_4:-}
+      - GROQ_API_KEY_5=${GROQ_API_KEY_5:-}
+      - GROQ_MODEL=${GROQ_MODEL:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - XAI_API_KEY=${XAI_API_KEY:-}
+      - GEMINI_API_KEY_1=${GEMINI_API_KEY_1:-}
+      - GEMINI_API_KEY_2=${GEMINI_API_KEY_2:-}
+      - LLM_PROVIDER=${LLM_PROVIDER:-}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - EMBEDDING_DIMENSION=${EMBEDDING_DIMENSION:-1536}
+      # One of RESEND_API_KEY / SENDGRID_API_KEY (legacy fallback) is required
+      # in production; the app enforces this at startup.
+      - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - SENDGRID_API_KEY=${SENDGRID_API_KEY:-}
+      - EMAIL_FROM=${EMAIL_FROM:-}
+      - SALES_NOTIFY_EMAIL=${SALES_NOTIFY_EMAIL:-}
+      - PADDLE_API_KEY=${PADDLE_API_KEY:?PADDLE_API_KEY is required}
+      - PADDLE_WEBHOOK_SECRET=${PADDLE_WEBHOOK_SECRET:?PADDLE_WEBHOOK_SECRET is required}
+      - PADDLE_ENVIRONMENT=${PADDLE_ENVIRONMENT:-sandbox}
+      - PADDLE_PRODUCT_STARTER=${PADDLE_PRODUCT_STARTER:-}
+      - PADDLE_PRODUCT_PRO=${PADDLE_PRODUCT_PRO:-}
+      - PADDLE_PRODUCT_ADVANCED=${PADDLE_PRODUCT_ADVANCED:-}
+      - PADDLE_PRICE_STARTER_MONTHLY=${PADDLE_PRICE_STARTER_MONTHLY:?PADDLE_PRICE_STARTER_MONTHLY is required}
+      - PADDLE_PRICE_STARTER_YEARLY=${PADDLE_PRICE_STARTER_YEARLY:?PADDLE_PRICE_STARTER_YEARLY is required}
+      - PADDLE_PRICE_PRO_MONTHLY=${PADDLE_PRICE_PRO_MONTHLY:?PADDLE_PRICE_PRO_MONTHLY is required}
+      - PADDLE_PRICE_PRO_YEARLY=${PADDLE_PRICE_PRO_YEARLY:?PADDLE_PRICE_PRO_YEARLY is required}
+      - PADDLE_PRICE_ADVANCED_MONTHLY=${PADDLE_PRICE_ADVANCED_MONTHLY:?PADDLE_PRICE_ADVANCED_MONTHLY is required}
+      - PADDLE_PRICE_ADVANCED_YEARLY=${PADDLE_PRICE_ADVANCED_YEARLY:?PADDLE_PRICE_ADVANCED_YEARLY is required}
+      - ALLOW_DEMO_SEED=${ALLOW_DEMO_SEED:-false}
+      - SITE_URL=${SITE_URL:-}
+      # Legacy root server (server.js): admin endpoints stay closed unless a
+      # token is set, and CORS defaults to localhost only — never open (*).
+      - LEGACY_ADMIN_TOKEN=${LEGACY_ADMIN_TOKEN:-}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-http://localhost:3456}
+    volumes:
+      - BurFlow-data:/app/data
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3456/api/health"]
@@ -17,24 +82,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
-    # Uncomment for persistent storage:
-    # volumes:
-    #   - BurFlow-data:/app/data
-    # depends_on:
-    #   - postgres
 
-  # Uncomment when PostgreSQL is needed:
-  # postgres:
-  #   image: postgres:16-alpine
-  #   container_name: BurFlow-db
-  #   environment:
-  #     - POSTGRES_DB=BurFlow
-  #     - POSTGRES_USER=BurFlow
-  #     - POSTGRES_PASSWORD=change-me
-  #   volumes:
-  #     - pgdata:/var/lib/postgresql/data
-  #   restart: unless-stopped
-
-# volumes:
-#   BurFlow-data:
-#   pgdata:
+volumes:
+  BurFlow-data:

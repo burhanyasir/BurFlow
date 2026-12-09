@@ -1,10 +1,19 @@
 # ─── SaaS API ────────────────────────────────────────────────────
+# Standalone saas-api image. Prefer engine/Dockerfile (target: runner),
+# which the compose files use; this file is kept working for direct builds:
+#   docker build -f Dockerfile.saas-api -t burflow/saas-api .
+# NOTE: `npm run build` (tsc -b) alone does NOT build saas-api/saas-core —
+# they are not in the root tsconfig references — so build:all is required,
+# and the root tsconfigs must be copied (package tsconfigs extend the base).
 FROM node:20-alpine AS build
 WORKDIR /app
 RUN apk add --no-cache python3 make g++
 COPY package.json package-lock.json ./
 COPY packages packages/
-RUN npm ci && npm run build && npm prune --production
+COPY tsconfig.json tsconfig.base.json ./
+COPY migrations migrations/
+COPY scripts scripts/
+RUN npm ci && npm run build:all && npm prune --omit=dev
 
 FROM node:20-alpine
 WORKDIR /app
@@ -12,13 +21,16 @@ RUN apk add --no-cache tini curl && addgroup -S app && adduser -S app -G app
 COPY --from=build /app/node_modules node_modules/
 COPY --from=build /app/packages packages/
 COPY --from=build /app/package.json .
-RUN mkdir -p /data && chown -R app:app /data
+COPY --from=build /app/migrations migrations/
+COPY --from=build /app/scripts scripts/
+RUN mkdir -p /app/data && chown -R app:app /app
 ENV NODE_ENV=production \
-    PORT=3457 \
-    DB_PATH=/data/saas.db
+    PORT=3000 \
+    DATABASE_PATH=/app/data/saas.db \
+    DATA_DIR=/app/data
 USER app
-EXPOSE 3457
+EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=5s --retries=3 --start-period=15s \
-  CMD curl -f http://localhost:3457/api/health || exit 1
+  CMD curl -fsS http://127.0.0.1:3000/ready || exit 1
 ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["node", "packages/saas-api/dist/index.js"]

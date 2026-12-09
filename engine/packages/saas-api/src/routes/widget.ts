@@ -6,7 +6,7 @@ import { isPostgresDatabase } from '@conversation-engine/saas-core';
 import jwt from 'jsonwebtoken';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validationError, LABEL_MAX } from '../middleware/validate';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, isDemoSeedAllowed } from '../middleware/auth';
 import { DEMO_TENANT_IDS } from '../middleware/tenant';
 import { createHmac, timingSafeEqual } from 'crypto';
 
@@ -446,6 +446,7 @@ export function createWidgetRoutes(widgetConfigRepo: WidgetConfigRepository, jwt
         const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString()) as WidgetTokenPayload;
         if (payload.type !== 'widget' || payload.exp < Math.floor(Date.now() / 1000)) return null;
         // Origin binding: if token has aud, verify it matches request origin
+        if (payload.aud && !requestOrigin) return null;
         if (payload.aud && requestOrigin) {
           const tokenOrigin = new URL(payload.aud).origin;
           const reqOrigin = new URL(requestOrigin).origin;
@@ -538,7 +539,7 @@ export function createWidgetRoutes(widgetConfigRepo: WidgetConfigRepository, jwt
       const tenant = tenantRepo.findById(tenantId) || tenantRepo.findBySlug(tenantId);
       if (tenant) {
         resolvedTenantId = tenant.id;
-      } else if (!DEMO_TENANT_IDS.has(tenantId)) {
+      } else if (!DEMO_TENANT_IDS.has(tenantId) || !isDemoSeedAllowed()) {
         return res.status(404).json({ error: 'Tenant not found' });
       }
       // Known demo tenants (e.g. `burflow-saas` on a fresh database before
@@ -546,12 +547,18 @@ export function createWidgetRoutes(widgetConfigRepo: WidgetConfigRepository, jwt
       // requested demo tenant id instead of failing the bootstrap.
 
       // Domain allowlist: fail closed if configured and origin doesn't match
-      if (widgetConfigRepo && origin) {
+      if (widgetConfigRepo) {
         const config = widgetConfigRepo.get(resolvedTenantId);
         const allowed = config?.allowedDomains;
         if (Array.isArray(allowed) && allowed.length > 0) {
-          const originHost = new URL(origin).hostname;
-          const matched = allowed.some(d => originHost === d || originHost.endsWith('.' + d));
+          if (!origin) {
+            return res.status(403).json({ error: 'Origin not allowed' });
+          }
+          let originHost: string;
+          try { originHost = new URL(origin).hostname; } catch {
+            return res.status(403).json({ error: 'Origin not allowed' });
+          }
+          const matched = allowed.some(d => originHost === d || originHost.endsWith('.' + d.replace(/^\*\./, '')));
           if (!matched) {
             return res.status(403).json({ error: 'Origin not allowed' });
           }
@@ -602,7 +609,7 @@ export function createWidgetRoutes(widgetConfigRepo: WidgetConfigRepository, jwt
       }
       const config = widgetConfigRepo.get(tenantId);
       if (!config) {
-        if (DEMO_TENANT_IDS.has(tenantId)) {
+        if (DEMO_TENANT_IDS.has(tenantId) && isDemoSeedAllowed()) {
           const demoConfig = getDemoWidgetConfig(tenantId);
           return res.json(demoConfig);
         }
@@ -635,7 +642,10 @@ export function createWidgetRoutes(widgetConfigRepo: WidgetConfigRepository, jwt
         ? config.suggestedActions
         : derived?.suggestedActions || [];
       const origin = req.get('Origin') || req.get('Referer') || '';
-      if (config.allowedDomains.length > 0 && origin) {
+      if (config.allowedDomains.length > 0) {
+        if (!origin) {
+          return res.status(403).json({ error: 'Domain not allowed' });
+        }
         try {
           const originHost = new URL(origin).hostname;
           const allowed = config.allowedDomains.some((d: string) => {
@@ -646,7 +656,7 @@ export function createWidgetRoutes(widgetConfigRepo: WidgetConfigRepository, jwt
             return res.status(403).json({ error: 'Domain not allowed' });
           }
         } catch {
-          // ignore URL parse errors
+          return res.status(403).json({ error: 'Domain not allowed' });
         }
       }
       res.json({
@@ -687,7 +697,7 @@ export function createWidgetRoutes(widgetConfigRepo: WidgetConfigRepository, jwt
       const { tenantId } = req.params;
       const config = widgetConfigRepo.get(tenantId);
       if (!config) {
-        if (DEMO_TENANT_IDS.has(tenantId)) {
+        if (DEMO_TENANT_IDS.has(tenantId) && isDemoSeedAllowed()) {
           return res.json(getDemoWidgetConfig(tenantId));
         }
         return res.status(404).json({ error: 'Widget not configured' });
@@ -697,7 +707,10 @@ export function createWidgetRoutes(widgetConfigRepo: WidgetConfigRepository, jwt
       const effectiveHeaderBg = config.customHeaderBg || config.detectedHeaderBg || effectivePrimary;
 
       const origin = req.get('Origin') || req.get('Referer') || '';
-      if (config.allowedDomains.length > 0 && origin) {
+      if (config.allowedDomains.length > 0) {
+        if (!origin) {
+          return res.status(403).json({ error: 'Domain not allowed' });
+        }
         try {
           const originHost = new URL(origin).hostname;
           const allowed = config.allowedDomains.some((d: string) => {
@@ -707,7 +720,9 @@ export function createWidgetRoutes(widgetConfigRepo: WidgetConfigRepository, jwt
           if (!allowed) {
             return res.status(403).json({ error: 'Domain not allowed' });
           }
-        } catch { /* ignore parse error */ }
+        } catch {
+          return res.status(403).json({ error: 'Domain not allowed' });
+        }
       }
 
       let derived: WidgetDerivedDefaults | undefined;

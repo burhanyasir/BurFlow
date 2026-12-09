@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { JwtPayload, verifyApiKey, TenantRepository, WidgetConfigRepository } from '@conversation-engine/saas-core';
 import type { ApiKeyRepository } from '@conversation-engine/saas-core';
 import { createHmac, timingSafeEqual } from 'crypto';
+import { DEMO_TENANT_IDS } from './tenant';
 
 function verifyTokenWithAlg(token: string, secret: string): JwtPayload | null {
   try {
@@ -48,8 +49,147 @@ function signWidgetToken(encoded: string, secret: string): string {
 interface WidgetTokenPayload {
   tenantId: string;
   type: 'widget';
+  aud?: string;
   iat: number;
   exp: number;
+}
+
+/**
+ * Demo/hardcoded tenants may only be bootstrapped or served outside
+ * production, or in production when the operator explicitly opts in with
+ * ALLOW_DEMO_SEED=true. In production without that opt-in they are treated
+ * as nonexistent (404), so a fresh deploy can never silently serve demo
+ * branding or mint tokens for a hardcoded tenant id.
+ */
+export function isDemoSeedAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.NODE_ENV !== 'production') return true;
+  const flag = (env.ALLOW_DEMO_SEED || '').trim().toLowerCase();
+  return flag === 'true' || flag === '1';
+}
+
+export function isDemoTenantId(idOrSlug: string | undefined | null): boolean {
+  return !!idOrSlug && DEMO_TENANT_IDS.has(idOrSlug);
+}
+
+type TenantLike = {
+  id: string;
+  slug?: string;
+  subscriptionStatus?: string;
+};
+
+/** Statuses that may still serve public widget traffic. */
+const SERVABLE_SUBSCRIPTION_STATUSES = new Set(['active', 'trialing', 'past_due']);
+
+function isServableTenant(tenant: TenantLike): boolean {
+  // Rows from the real repository always carry a status; a missing status
+  // (partial stub) is not treated as a suspension signal.
+  if (!tenant.subscriptionStatus) return true;
+  return SERVABLE_SUBSCRIPTION_STATUSES.has(tenant.subscriptionStatus);
+}
+
+function isDemoTenant(tenant: TenantLike, requestedId?: string): boolean {
+  return isDemoTenantId(requestedId) || isDemoTenantId(tenant.id) || isDemoTenantId(tenant.slug);
+}
+
+function resolveTenant(tenantRepo: TenantRepository, idOrSlug: string): TenantLike | null {
+  return (tenantRepo.findById(idOrSlug) || tenantRepo.findBySlug(idOrSlug)) as TenantLike | null;
+}
+
+/** Hostname from Origin, falling back to Referer. Null when absent/unparseable. */
+function requestOriginHost(req: Request): string | null {
+  const raw = req.get('Origin') || req.get('Referer') || '';
+  if (!raw || raw === 'null') return null;
+  try {
+    return new URL(raw).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function normalizeAllowedDomain(entry: string): string {
+  let d = entry.trim().toLowerCase();
+  d = d.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+  d = d.split('/')[0];
+  if (!d.startsWith('*.')) d = d.split(':')[0];
+  return d.replace(/\.$/, '');
+}
+
+function originMatchesAllowlist(host: string, allowedDomains: string[]): boolean {
+  return allowedDomains.some((entry) => {
+    if (typeof entry !== 'string') return false;
+    const d = normalizeAllowedDomain(entry);
+    if (!d) return false;
+    if (d.startsWith('*.')) {
+      const suffix = d.slice(1); // ".example.com"
+      return host.length > suffix.length && host.endsWith(suffix);
+    }
+    return host === d;
+  });
+}
+
+type OriginCheck =
+  | { ok: true }
+  | { ok: false; status: number; error: string };
+
+/**
+ * Fail-closed origin check for one tenant.
+ *
+ * Decision for tenants with NO allowlist configured: allow. Legitimate
+ * embeds may not have configured one yet, and breaking them would take
+ * real stores offline; the exposure is bounded by requiring the tenant to
+ * exist and be servable (enforced by callers via the tenant repository),
+ * short token TTLs, and rate limiting. Once an allowlist IS configured it
+ * is strict: a missing/unparseable Origin (e.g. curl) or a non-matching
+ * Origin is 403, and a config lookup error is 503 — never an allow.
+ */
+function checkAllowedOrigin(
+  widgetConfigRepo: WidgetConfigRepository,
+  tenantId: string,
+  req: Request,
+): OriginCheck {
+  let config: { allowedDomains?: unknown } | null;
+  try {
+    config = widgetConfigRepo.get(tenantId) as { allowedDomains?: unknown } | null;
+  } catch {
+    return { ok: false, status: 503, error: 'Widget configuration unavailable' };
+  }
+  const allowed = config?.allowedDomains;
+  if (!Array.isArray(allowed) || allowed.length === 0) return { ok: true };
+  const host = requestOriginHost(req);
+  if (!host) return { ok: false, status: 403, error: 'Domain not allowed' };
+  if (!originMatchesAllowlist(host, allowed as string[])) {
+    return { ok: false, status: 403, error: 'Domain not allowed' };
+  }
+  return { ok: true };
+}
+
+/**
+ * Validates that a public widget request targets a real, servable tenant
+ * (not a demo/hardcoded id in production) and satisfies its domain
+ * allowlist. Returns the resolved tenant id, or an error to send.
+ */
+function validatePublicWidgetTenant(
+  tenantRepo: TenantRepository,
+  widgetConfigRepo: WidgetConfigRepository,
+  requestedId: string,
+  req: Request,
+): { ok: true; tenantId: string } | { ok: false; status: number; error: string } {
+  let tenant: TenantLike | null;
+  try {
+    tenant = resolveTenant(tenantRepo, requestedId);
+  } catch {
+    return { ok: false, status: 503, error: 'Tenant lookup unavailable' };
+  }
+  if (!tenant) return { ok: false, status: 404, error: 'Tenant not found' };
+  if (isDemoTenant(tenant, requestedId) && !isDemoSeedAllowed()) {
+    return { ok: false, status: 404, error: 'Tenant not found' };
+  }
+  if (!isServableTenant(tenant)) {
+    return { ok: false, status: 403, error: 'Tenant is not active' };
+  }
+  const origin = checkAllowedOrigin(widgetConfigRepo, tenant.id, req);
+  if (!origin.ok) return origin;
+  return { ok: true, tenantId: tenant.id };
 }
 
 export function verifyWidgetToken(token: string, requestOrigin?: string): { tenantId: string } | null {
@@ -64,6 +204,12 @@ export function verifyWidgetToken(token: string, requestOrigin?: string): { tena
     if (sigBuf.length === expectedBuf.length && timingSafeEqual(sigBuf, expectedBuf)) {
       const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString()) as WidgetTokenPayload;
       if (payload.type !== 'widget' || payload.exp < Math.floor(Date.now() / 1000)) return null;
+      // Origin binding: a token minted for one origin must not be replayable
+      // from another origin, or with no Origin/Referer at all (e.g. curl).
+      if (payload.aud) {
+        if (!requestOrigin) return null;
+        if (new URL(payload.aud).origin !== new URL(requestOrigin).origin) return null;
+      }
       return { tenantId: payload.tenantId };
     }
     return null;
@@ -112,16 +258,27 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
       if (result) {
         let tenantId = result.tenantId;
         if (tenantRepo) {
-          // Resolve slug to UUID if the token carries a slug, not an id
-          if (tenantId === 'demo-tenant') {
-            const demoTenant = tenantRepo.findBySlug('demo-tenant')
-              || tenantRepo.findBySlugLike('%demo%')
-              || tenantRepo.findByNameLike('%Demo%');
-            if (demoTenant) tenantId = demoTenant.id;
-          } else {
-            const resolved = tenantRepo.findById(tenantId) || tenantRepo.findBySlug(tenantId);
-            if (resolved) tenantId = resolved.id;
+          // Exact id/slug resolution only — never fuzzy-match a demo token
+          // onto some other tenant. The tenant must actually exist, be
+          // servable, and not be a demo/hardcoded tenant in production.
+          let resolved: TenantLike | null;
+          try {
+            resolved = resolveTenant(tenantRepo, tenantId);
+          } catch {
+            return res.status(503).json({ error: 'Tenant lookup unavailable' });
           }
+          if (!resolved) {
+            return res.status(401).json({ error: 'Invalid or expired token' });
+          }
+          if (isDemoTenant(resolved, tenantId) && !isDemoSeedAllowed()) {
+            return res.status(401).json({ error: 'Invalid or expired token' });
+          }
+          if (!isServableTenant(resolved)) {
+            return res.status(403).json({ error: 'Tenant is not active' });
+          }
+          tenantId = resolved.id;
+        } else if (isDemoTenantId(tenantId) && !isDemoSeedAllowed()) {
+          return res.status(401).json({ error: 'Invalid or expired token' });
         }
         req.tenantId = tenantId;
         return next();
@@ -135,6 +292,17 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
       try {
         const record = apiKeyRepo.findByPrefix(prefix);
         if (record && verifyApiKey(apiKey, record.keyHash)) {
+          if (tenantRepo) {
+            const tenant = resolveTenant(tenantRepo, record.tenantId);
+            if (!tenant || !isServableTenant(tenant)) {
+              return res.status(403).json({ error: 'Tenant is not active' });
+            }
+            if (isDemoTenant(tenant, record.tenantId) && !isDemoSeedAllowed()) {
+              return res.status(403).json({ error: 'Tenant is not active' });
+            }
+          } else if (isDemoTenantId(record.tenantId) && !isDemoSeedAllowed()) {
+            return res.status(403).json({ error: 'Tenant is not active' });
+          }
           apiKeyRepo.updateLastUsed(record.id);
           req.tenantId = record.tenantId;
           return next();
@@ -169,43 +337,123 @@ export function requireTenant(req: Request, res: Response, next: NextFunction) {
 
 /**
  * Middleware that checks Origin/Referer against the tenant's allowed domains.
- * Enforced on POST /chat and token issuance to prevent unauthenticated LLM spend.
+ * Enforced on POST /chat to prevent unauthenticated LLM spend.
  *
- * Grace period: if the tenant has no widget_config yet (new sign-up before
- * setup wizard completes), allow the request so the widget still works during
- * onboarding. The dashboard shows a setup wizard; the 7-day grace window is
- * handled there.
+ * Fail-closed: a configured allowlist requires a matching Origin (Referer
+ * fallback) — a missing header no longer bypasses it — and lookup errors
+ * return 503 instead of allowing. When a tenant repository is supplied the
+ * tenant must also exist, be servable, and not be a demo/hardcoded tenant
+ * in production. Tenants with no allowlist configured are allowed (see
+ * checkAllowedOrigin for the rationale), so legitimate embeds that have not
+ * configured domains yet keep working.
  */
-export function requireAllowedOrigin(widgetConfigRepo: WidgetConfigRepository) {
+export function requireAllowedOrigin(
+  widgetConfigRepo: WidgetConfigRepository,
+  tenantRepo?: TenantRepository,
+) {
   return (req: Request, res: Response, next: NextFunction) => {
     const tenantId = req.tenantId;
-    if (!tenantId) return next();
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required' });
+    }
 
-    try {
-      const config = widgetConfigRepo.get(tenantId);
-      if (!config || !config.allowedDomains || config.allowedDomains.length === 0) {
-        // No domain restriction configured — allow during grace period.
-        // Prevents 403 for new tenants whose widget_config hasn't been seeded yet.
-        return next();
-      }
-
-      const origin = req.get('Origin') || req.get('Referer') || '';
-      if (!origin) return next(); // No origin header — allow (server-to-server, curl, etc.)
-
-      const originHost = new URL(origin).hostname;
-      const allowed = config.allowedDomains.some((d: string) => {
-        if (d.startsWith('*.')) return originHost.endsWith(d.slice(1));
-        return originHost === d;
-      });
-
-      if (!allowed) {
-        return res.status(403).json({ error: 'Domain not allowed' });
-      }
-      next();
-    } catch {
-      // Fail open on errors — the request already passed publicChatAuth,
-      // so the tenant is authenticated. Domain check is defense-in-depth.
+    if (tenantRepo) {
+      const result = validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, tenantId, req);
+      if (!result.ok) return res.status(result.status).json({ error: result.error });
+      req.tenantId = result.tenantId;
       return next();
     }
+
+    if (isDemoTenantId(tenantId) && !isDemoSeedAllowed()) {
+      return res.status(404).json({ error: 'Tenant not found' });
+    }
+    const origin = checkAllowedOrigin(widgetConfigRepo, tenantId, req);
+    if (!origin.ok) return res.status(origin.status).json({ error: origin.error });
+    return next();
+  };
+}
+
+/**
+ * Guard mounted in front of the widget router. The public token-minting and
+ * config endpoints live in routes/widget.ts; this guard enforces, before
+ * they run, that the target tenant exists and is servable, that demo or
+ * hardcoded tenant ids are never minted for or served demo branding in
+ * production (unless ALLOW_DEMO_SEED=true), and that a configured domain
+ * allowlist is satisfied at mint/config time — including when the request
+ * carries no Origin header at all. All other widget paths pass through to
+ * their own auth.
+ */
+export function guardPublicWidgetRoutes(
+  tenantRepo: TenantRepository,
+  widgetConfigRepo: WidgetConfigRepository,
+) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const path = req.path;
+
+    // GET /public-token?tenantId=... — unauthenticated token minting.
+    if (req.method === 'GET' && path === '/public-token') {
+      const requestedId = typeof req.query.tenantId === 'string' ? req.query.tenantId : '';
+      if (!requestedId) return next(); // route returns the 400 for a missing id
+      const result = validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, requestedId, req);
+      if (!result.ok) return res.status(result.status).json({ error: result.error });
+      req.tenantId = result.tenantId;
+      return next();
+    }
+
+    // GET /config/:tenantId — public config by tenant id/slug.
+    const configById = req.method === 'GET' ? path.match(/^\/config\/([^/]+)$/) : null;
+    if (configById) {
+      let requestedId = configById[1];
+      try { requestedId = decodeURIComponent(requestedId); } catch { /* keep raw */ }
+      const result = validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, requestedId, req);
+      if (!result.ok) return res.status(result.status).json({ error: result.error });
+      req.tenantId = result.tenantId;
+      // The route looks config up by the path segment; rewrite a slug to the
+      // resolved id so it cannot fall back to demo branding for a real tenant.
+      if (result.tenantId !== requestedId) {
+        const queryIndex = req.url.indexOf('?');
+        const query = queryIndex >= 0 ? req.url.slice(queryIndex) : '';
+        req.url = `/config/${encodeURIComponent(result.tenantId)}${query}`;
+      }
+      return next();
+    }
+
+    // GET /config and POST /verify — config by widget token. A Bearer JWT is
+    // an authenticated dashboard request and keeps its own auth path; an
+    // invalid/missing widget token is left for the route to reject. A valid
+    // token must still target a real, servable, non-demo (in production)
+    // tenant and satisfy its allowlist.
+    const isTokenConfig = (req.method === 'GET' && path === '/config')
+      || (req.method === 'POST' && path === '/verify');
+    if (isTokenConfig && !req.headers.authorization?.startsWith('Bearer ')) {
+      const token = (typeof req.query.token === 'string' ? req.query.token : '')
+        || (req.headers['x-widget-token'] as string)
+        || (typeof (req.body as any)?.token === 'string' ? (req.body as any).token : '');
+      if (!token) return next();
+      const origin = req.get('Origin') || req.get('Referer') || undefined;
+      const payload = verifyWidgetToken(token, origin);
+      // Even when verification fails here (e.g. an origin-bound token sent
+      // with no Origin), still validate the claimed tenant so the route's
+      // own checks can never serve demo branding or bypass an allowlist.
+      // The route remains responsible for rejecting a bad signature.
+      let claimedTenantId = payload?.tenantId;
+      if (!claimedTenantId) {
+        try {
+          const decoded = JSON.parse(
+            Buffer.from(token.split('.')[0], 'base64url').toString(),
+          ) as WidgetTokenPayload;
+          if (decoded.type === 'widget' && typeof decoded.tenantId === 'string') {
+            claimedTenantId = decoded.tenantId;
+          }
+        } catch { /* undecodable — route returns 401 */ }
+      }
+      if (!claimedTenantId) return next();
+      const result = validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, claimedTenantId, req);
+      if (!result.ok) return res.status(result.status).json({ error: result.error });
+      req.tenantId = result.tenantId;
+      return next();
+    }
+
+    return next();
   };
 }

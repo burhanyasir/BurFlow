@@ -58,10 +58,42 @@ services:
       - CORS_ORIGIN=${CORS_ORIGIN:?CORS_ORIGIN is required}
       - APP_URL=${APP_URL:?APP_URL is required}
       - PIPELINE_URL=${PIPELINE_URL:-http://127.0.0.1:3456}
-      - OPENAI_API_KEY=${OPENAI_API_KEY:?OPENAI_API_KEY is required}
-      - LLM_API_KEY=${LLM_API_KEY:?LLM_API_KEY is required}
+      # OWNER_PASSWORD is required unconditionally at startup and must be a
+      # bcrypt hash of the owner password, never the plaintext password.
+      - OWNER_PASSWORD=${OWNER_PASSWORD:?OWNER_PASSWORD (bcrypt hash) is required}
+      - OWNER_EMAIL=${OWNER_EMAIL:-}
+      # Chat/LLM providers: GROQ_API_KEY is the primary chat key; without any
+      # provider key answers fall back to heuristics. OPENROUTER_API_KEY is
+      # required in production (embeddings + chat fallback provider).
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:?OPENROUTER_API_KEY is required in production}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_API_KEY_2=${GROQ_API_KEY_2:-}
+      - GROQ_API_KEY_3=${GROQ_API_KEY_3:-}
+      - GROQ_API_KEY_4=${GROQ_API_KEY_4:-}
+      - GROQ_API_KEY_5=${GROQ_API_KEY_5:-}
+      - GROQ_MODEL=${GROQ_MODEL:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - XAI_API_KEY=${XAI_API_KEY:-}
+      - GEMINI_API_KEY_1=${GEMINI_API_KEY_1:-}
+      - GEMINI_API_KEY_2=${GEMINI_API_KEY_2:-}
+      - LLM_PROVIDER=${LLM_PROVIDER:-}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - EMBEDDING_DIMENSION=${EMBEDDING_DIMENSION:-1536}
-      - SENDGRID_API_KEY=${SENDGRID_API_KEY:?SENDGRID_API_KEY is required}
+      # One of RESEND_API_KEY / SENDGRID_API_KEY (legacy fallback) is required
+      # in production; the app enforces this at startup.
+      - SENDGRID_API_KEY=${SENDGRID_API_KEY:-}
+      - ALLOW_DEMO_SEED=${ALLOW_DEMO_SEED:-false}
+      - SITE_URL=${SITE_URL:-}
+      - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - EMAIL_FROM=${EMAIL_FROM:-}
+      - SALES_NOTIFY_EMAIL=${SALES_NOTIFY_EMAIL:-}
+      - WHATSAPP_VERIFY_TOKEN=${WHATSAPP_VERIFY_TOKEN:-}
+      - WHATSAPP_APP_SECRET=${WHATSAPP_APP_SECRET:-}
+      - WHATSAPP_TENANT_ID=${WHATSAPP_TENANT_ID:-}
+      - WHATSAPP_PHONE_NUMBER_ID=${WHATSAPP_PHONE_NUMBER_ID:-}
+      - WHATSAPP_TOKEN=${WHATSAPP_TOKEN:-}
       - SENDGRID_FROM_EMAIL=${SENDGRID_FROM_EMAIL:-noreply@yourdomain.com}
       - PADDLE_API_KEY=${PADDLE_API_KEY:?PADDLE_API_KEY is required}
       - PADDLE_WEBHOOK_SECRET=${PADDLE_WEBHOOK_SECRET:?PADDLE_WEBHOOK_SECRET is required}
