@@ -65,6 +65,18 @@
       "destination": "https://burflow.onrender.com/api/auth/:match*"
     },
     {
+      "source": "/api/agency/:match*",
+      "destination": "https://burflow.onrender.com/api/agency/:match*"
+    },
+    {
+      "source": "/api/audit",
+      "destination": "https://burflow.onrender.com/api/audit"
+    },
+    {
+      "source": "/api/audit/:match*",
+      "destination": "https://burflow.onrender.com/api/audit/:match*"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

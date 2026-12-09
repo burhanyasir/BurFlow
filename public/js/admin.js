@@ -36,7 +36,7 @@
   function openModal(innerHtml, opts = {}) {
     const root = document.getElementById("modal-root");
     root.innerHTML = `<div class="modal-overlay" id="modal-overlay"><div class="modal ${opts.large ? "modal-lg" : ""}">
-      <div class="modal-header"><h3>${opts.title || ""}</h3><button class="modal-close" onclick="window.__closeModal()">×</button></div>
+      <div class="modal-header"><h3>${esc(opts.title || "")}</h3><button class="modal-close" onclick="window.__closeModal()">×</button></div>
       <div class="modal-body">${innerHtml}</div>
       ${opts.hideFooter ? "" : `<div class="modal-footer" id="modal-footer"></div>`}
     </div></div>`;
@@ -50,7 +50,7 @@
     openModal(`<p style="margin:0;color:var(--text-light)">${esc(message)}</p>`, { title, hideFooter: false });
     const f = modalFooter();
     f.innerHTML = `<button class="btn btn-secondary" onclick="window.__closeModal()">Cancel</button>
-      <button class="btn btn-danger" id="confirm-btn">${confirmLabel || "Confirm"}</button>`;
+      <button class="btn btn-danger" id="confirm-btn">${esc(confirmLabel || "Confirm")}</button>`;
     f.querySelector("#confirm-btn").onclick = () => { window.__closeModal(); onConfirm(); };
   }
 
@@ -59,7 +59,7 @@
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
   function fmtMoney(cents) { return "$" + ((cents || 0) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
-  function fmtDate(s) { if (!s) return "—"; const d = new Date(s); return isNaN(d) ? s : d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }); }
+  function fmtDate(s) { if (!s) return "—"; const d = new Date(s); return isNaN(d) ? esc(s) : d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }); }
 
   const STATUS_BADGE = {
     lead: "gray", prospect: "blue", onboarding: "amber", active: "green", suspended: "red", churned: "red",
@@ -67,7 +67,7 @@
   const PIPE_BADGE = {
     discovery: "gray", proposal: "blue", negotiation: "amber", closed_won: "green", closed_lost: "red",
   };
-  function badge(label, kind) { return `<span class="badge badge-${kind || "gray"}">${esc(label)}</span>`; }
+  function badge(label, kind) { const safeKind = ["gray", "blue", "amber", "green", "red"].includes(kind) ? kind : "gray"; return `<span class="badge badge-${safeKind}">${esc(label)}</span>`; }
 
   // ---------------------------------------------------------
   // Router & State

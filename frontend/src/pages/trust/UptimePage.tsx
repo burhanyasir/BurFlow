@@ -3,33 +3,24 @@ import { Link } from 'react-router-dom';
 
 const sections = [
   {
-    title: 'Service Availability Commitment',
-    body: 'BurFlow is architected for high availability across multiple availability zones. Our Enterprise plan includes a 99.9% uptime SLA, calculated on a monthly basis. If we fail to meet this commitment, customers are eligible for service credits as outlined in their subscription agreement.',
+    title: 'Service Availability',
+    body: 'We work to keep BurFlow available, but we do not currently offer a contractual uptime SLA or service credits. Any availability commitment would be stated in a signed agreement.',
   },
   {
     title: 'Current Status',
-    body: 'All systems are currently operational. For real-time status updates, incident reports, and historical uptime data, visit our status page at status.conversationengine.com.',
-    status: 'operational' as const,
+    body: 'We do not operate a separate public status page yet. If the service is unreachable, please contact us through the contact page.',
   },
   {
-    title: 'Uptime SLA',
-    body: 'Enterprise customers receive a 99.9% monthly uptime SLA. This excludes planned maintenance windows (notified at least 7 days in advance) and outages caused by factors outside our reasonable control, including customer infrastructure, third-party services, or force majeure events.',
-  },
-  {
-    title: 'Maintenance Windows',
-    body: 'Planned maintenance is scheduled during low-traffic periods and communicated at least 7 days in advance via email and status page. We strive for zero-downtime deployments through our blue-green architecture. Emergency patches are applied with minimal disruption and communicated post-event.',
+    title: 'Maintenance',
+    body: 'Maintenance may occasionally require brief downtime. We aim to keep interruptions short.',
   },
   {
     title: 'Incident History',
-    body: 'We maintain a publicly available incident history on our status page. Each incident includes the timeline, root cause analysis, and corrective actions taken. Our goal is full transparency — we publish post-mortems for all significant incidents.',
-  },
-  {
-    title: 'Status Page',
-    body: 'Monitor real-time availability, subscribe to notifications via email or Slack, and review historical uptime at status.conversationengine.com. We also publish a status API endpoint for integration with your own monitoring systems.',
+    body: 'We do not publish a formal incident history yet.',
   },
 ];
 
-function Section({ title, body, index, status }: { title: string; body: string; index: number; status?: 'operational' }) {
+function Section({ title, body, index }: { title: string; body: string; index: number }) {
   return (
     <motion.div
       initial={{ opacity: 0, y: 12 }}
@@ -47,12 +38,6 @@ function Section({ title, body, index, status }: { title: string; body: string; 
         }}
       >
         <h3 className="text-lg font-bold text-white mb-3">{title}</h3>
-        {status === 'operational' && (
-          <div className="flex items-center gap-2 mb-4">
-            <span className="h-2.5 w-2.5 rounded-full" style={{ background: '#1F9D6B' }} />
-            <span className="text-sm font-semibold" style={{ color: '#1F9D6B' }}>All systems operational</span>
-          </div>
-        )}
         <p className="text-sm text-white/70 leading-relaxed">{body}</p>
       </div>
     </motion.div>
@@ -92,7 +77,7 @@ export default function UptimePage() {
 
         <div className="space-y-5">
           {sections.map((s, i) => (
-            <Section key={s.title} title={s.title} body={s.body} index={i} status={s.status} />
+            <Section key={s.title} title={s.title} body={s.body} index={i} />
           ))}
         </div>
       </div>

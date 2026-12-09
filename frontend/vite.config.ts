@@ -7,10 +7,10 @@ export default defineConfig({
   server: {
     proxy: {
       // Dev proxy for all API traffic. The SaaS API's dev default port is 3457
-      // (engine/packages/saas-api/src/index.ts). Override with VITE_API_URL only
-      // when pointing at a different backend.
+      // (engine/packages/saas-api/src/index.ts). VITE_API_URL is the API base
+      // INCLUDING /api; the proxy target is its origin, so strip the suffix.
       '/api': {
-        target: process.env.VITE_API_URL || 'http://localhost:3457',
+        target: (process.env.VITE_API_URL || 'http://localhost:3457').replace(/\/api\/?$/, ''),
         changeOrigin: true,
         secure: false,
       },
