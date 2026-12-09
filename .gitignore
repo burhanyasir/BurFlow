@@ -53,3 +53,8 @@ frontend/e2e-widget-proof.png
 frontend/e2e-chat-open-proof.png
 frontend/public/demo-*.html
 .vercel
+
+# Local notes / preview artifacts
+.obsidian/
+Untitled.canvas
+preview-live.html
