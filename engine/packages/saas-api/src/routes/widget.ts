@@ -1,8 +1,8 @@
 import { Router, Request, Response } from 'express';
-import { WidgetConfigRepository, TenantRepository, deriveWidgetDefaults } from '@conversation-engine/saas-core';
+import { WidgetConfigRepository, TenantRepository, deriveWidgetDefaults, assertPublicUrl } from '@conversation-engine/saas-core';
 import type { WidgetDerivedDefaults } from '@conversation-engine/saas-core';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
-import { isPostgresDatabase } from '@conversation-engine/saas-core';
+import { loadWidgetKnowledgeChunks } from '../utils/knowledge-chunks';
 import jwt from 'jsonwebtoken';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validationError, LABEL_MAX } from '../middleware/validate';
@@ -290,29 +290,34 @@ function signWidgetToken(encoded: string, secret: string): string {
   return createHmac('sha256', secret).update(encoded).digest('hex');
 }
 
-export function createWidgetRoutes(widgetConfigRepo: WidgetConfigRepository, jwtSecret?: string, tenantRepo?: TenantRepository, knowledgeDb?: SqlDatabase): Router {
+export interface WidgetRouteDbs {
+  /** Primary SaaS db — holds kb_chunks (PostgreSQL in production). */
+  primaryDb?: SqlDatabase;
+  /** Dedicated SQLite knowledge-pipeline db — holds knowledge_snapshots. */
+  knowledgeDb?: SqlDatabase;
+}
+
+export function createWidgetRoutes(
+  widgetConfigRepo: WidgetConfigRepository,
+  jwtSecret?: string,
+  tenantRepo?: TenantRepository,
+  dbs?: WidgetRouteDbs | SqlDatabase,
+): Router {
+  // Legacy callers passed a bare db handle; that was always the primary db.
+  const primaryDb = dbs && typeof dbs === 'object' && 'prepare' in dbs ? dbs : dbs?.primaryDb;
+  const knowledgeDb = dbs && typeof dbs === 'object' && 'prepare' in dbs ? undefined : dbs?.knowledgeDb;
   const router = Router();
   const widgetAuth = jwtSecret ? authMiddleware(jwtSecret) : undefined;
 
   /**
-   * Best-effort loader of the tenant's published knowledge chunks. The
-   * knowledge pipeline keeps snapshots on the primary SQLite db (or a
-   * dedicated SQLite file for Postgres deployments); derivation is skipped
-   * when the chunks are unreachable.
+   * Best-effort loader of the tenant's published knowledge chunks for
+   * starter-option / business-profile derivation.
    */
   function loadKnowledgeChunks(tenantId: string): Array<{ content?: string; metadata?: Record<string, unknown> }> {
-    if (!knowledgeDb || isPostgresDatabase(knowledgeDb)) return [];
-    try {
-      const rows = knowledgeDb.prepare(
-        `SELECT chunk_data FROM knowledge_snapshots WHERE tenant_id = ? ORDER BY published_at DESC LIMIT 10`
-      ).all(tenantId) as Array<{ chunk_data: string }>;
-      const chunks = rows.flatMap((row) => {
-        try { return JSON.parse(row.chunk_data || '[]'); } catch { return []; }
-      });
-      return chunks.filter((c: any) => c && typeof c.content === 'string');
-    } catch {
-      return [];
-    }
+    // kb_chunks lives on the primary db (PostgreSQL in production);
+    // knowledge_snapshots on the SQLite knowledge db. Query each store on
+    // the database that holds it — see utils/knowledge-chunks.
+    return loadWidgetKnowledgeChunks(primaryDb, knowledgeDb, tenantId);
   }
 
   function generateWidgetToken(tenantId: string, origin?: string): string {
@@ -421,10 +426,10 @@ export function createWidgetRoutes(widgetConfigRepo: WidgetConfigRepository, jwt
         autoOpenDelay: 3,
         starterOptions: ['How can you help me?', 'What do you offer?', 'View pricing'],
         suggestedActions: [],
-        notificationEmail: 'burflow2026@gmail.com',
+        notificationEmail: process.env.DEMO_NOTIFICATION_EMAIL || undefined,
         slackWebhookUrl: undefined,
         customWebhookUrl: undefined,
-        alertEmails: ['burflow2026@gmail.com'],
+        alertEmails: process.env.DEMO_NOTIFICATION_EMAIL ? [process.env.DEMO_NOTIFICATION_EMAIL] : [],
         notifyThreshold: 'all',
       },
     };
@@ -826,6 +831,80 @@ export function createWidgetRoutes(widgetConfigRepo: WidgetConfigRepository, jwt
     }
   });
 
+
+  // POST /verify-install — real install check: fetch the customer page
+  // server-side (SSRF-guarded) and require BOTH the widget script tag and
+  // this tenant's slug before reporting the widget as installed.
+  router.post('/verify-install', widgetAuth || ((_req, _res, next) => next()), requireJsonObject, async (req: Request, res: Response) => {
+    try {
+      if (!req.user?.sub) return res.status(401).json({ error: 'Authentication required' });
+      const { url, tenantId: requested } = (req.body as any) || {};
+      if (typeof url !== 'string' || !url) return res.status(400).json({ error: 'url required' });
+      let tenant: any = null;
+      if (tenantRepo) {
+        const key = typeof requested === 'string' && requested ? requested : req.tenantId;
+        if (key) tenant = tenantRepo.findById(key) || tenantRepo.findBySlug(key);
+        if (!tenant) {
+          const owned = tenantRepo.findByOwner(req.user.sub);
+          tenant = owned[0] || null;
+        }
+        if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+        if (tenant.ownerId && tenant.ownerId !== req.user.sub && req.tenantId !== tenant.id) {
+          return res.status(403).json({ error: 'You do not have access to this tenant' });
+        }
+      }
+      const slug = tenant?.slug || tenant?.id || requested;
+      if (!slug) return res.status(400).json({ error: 'Tenant context required' });
+
+      let current = url;
+      let html = '';
+      let status = 0;
+      for (let hop = 0; hop <= 3; hop++) {
+        await assertPublicUrl(current);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        let resp: any;
+        try {
+          resp = await fetch(current, { redirect: 'manual', signal: controller.signal, headers: { 'User-Agent': 'BurFlow-Install-Check/1.0', Accept: 'text/html' } });
+        } finally { clearTimeout(timer); }
+        status = resp.status;
+        if (status >= 300 && status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc || hop === 3) break;
+          current = new URL(loc, current).toString();
+          continue;
+        }
+        const ctype = resp.headers.get('content-type') || '';
+        if (!ctype.includes('text/html') && !ctype.includes('application/xhtml')) {
+          return res.json({ installed: false, scriptFound: false, tenantFound: false, status });
+        }
+        const reader = resp.body?.getReader();
+        if (!reader) break;
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > 2 * 1024 * 1024) { await reader.cancel(); break; }
+          chunks.push(value);
+        }
+        html = Buffer.concat(chunks).toString('utf8');
+        break;
+      }
+      const scriptFound = /<script[^>]+src=["'][^"']*\/widget\/widget\.js/i.test(html) || /widget\/widget\.js/.test(html);
+      const escSlug = String(slug).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const tenantFound = new RegExp(`data-tenant-id\\s*=\\s*["']${escSlug}["']|setAttribute\\(\\s*["']data-tenant-id["']\\s*,\\s*["']${escSlug}["']|dataset\\.tenantId\\s*=\\s*["']${escSlug}["']`).test(html);
+      res.json({ installed: scriptFound && tenantFound, scriptFound, tenantFound, status });
+    } catch (err: any) {
+      if (err?.name === 'SsrfBlockedError' || /private|blocked/i.test(String(err?.message || ''))) {
+        return res.status(400).json({ installed: false, scriptFound: false, tenantFound: false, error: 'URL is not a public address' });
+      }
+      createContextLogger(logger).error({ err }, 'Install verification failed');
+      res.status(502).json({ installed: false, scriptFound: false, tenantFound: false, error: 'Could not fetch the page to verify installation' });
+    }
+  });
+
   router.get('/snippet', (req: Request, res: Response) => {
     try {
       let tenantId: string | null = tryJwtAuth(req);
@@ -844,21 +923,37 @@ export function createWidgetRoutes(widgetConfigRepo: WidgetConfigRepository, jwt
       // The snippet carries the public tenant identifier only; the widget
       // exchanges it for a fresh token at runtime via /api/widget/public-token,
       // so an expiring JWT is never hardcoded into the customer's site.
-      const apiUrl = (process.env.APP_URL || '').replace(/\/+$/, '');
-      // Escape tenantId for safe interpolation in JS string literal
-      const safeTenantId = tenantId.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-      const snippet = `<!-- BurFlow Chatbot -->
+      // Canonical absolute base: APP_URL when configured (production
+      // requires it), otherwise the origin this request arrived on. A
+      // relative snippet would break on every customer site, so never
+      // emit one.
+      let apiUrl = '';
+      const configured = (process.env.APP_URL || '').replace(/\/+$/, '');
+      try {
+        const parsed = new URL(configured);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') apiUrl = parsed.origin;
+      } catch { /* fall through to request origin */ }
+      if (!apiUrl) {
+        const host = req.get('host');
+        if (!host) return res.status(500).json({ error: 'APP_URL is not configured' });
+        apiUrl = `${req.protocol}://${host}`;
+      }
+      // Escape values for safe interpolation in JS string literals
+      const esc = (v: string) => v.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      const safeTenantId = esc(tenantId);
+      const safeApiUrl = esc(apiUrl);
+      const snippet = `<!-- BurFlow Widget -->
 <script>
 (function() {
   var t=document.createElement('script');t.type='text/javascript';t.async=true;
-  t.src='${apiUrl}/widget/widget.js';
+  t.src='${safeApiUrl}/widget/widget.js';
   t.setAttribute('data-tenant-id', '${safeTenantId}');
-  t.setAttribute('data-api-url', '${apiUrl}');
+  t.setAttribute('data-api-url', '${safeApiUrl}');
   var s=document.getElementsByTagName('script')[0];s.parentNode.insertBefore(t,s);
 })();
 </script>
 <link rel="stylesheet" href="${apiUrl}/widget/styles.css">
-<!-- End BurFlow Chatbot -->`;
+<!-- End BurFlow Widget -->`;
       res.setHeader('Content-Type', 'text/plain');
       res.send(snippet);
     } catch (err: any) {

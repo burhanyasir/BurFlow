@@ -35,7 +35,11 @@ export function createOwnerAdminRoutes(
 ): Router {
   const router = Router();
 
-  const OWNER_EMAIL = process.env.OWNER_EMAIL || 'burhanyasir82@gmail.com';
+  // No hardcoded fallback identity — see owner-auth.
+  const OWNER_EMAIL = process.env.OWNER_EMAIL;
+  if (!OWNER_EMAIL) {
+    throw new Error('OWNER_EMAIL environment variable is required for owner authentication');
+  }
 
   const ownerOnly = (req: Request, res: Response, next: Function) => {
     const authHeader = req.headers.authorization;
@@ -47,7 +51,7 @@ export function createOwnerAdminRoutes(
       if (payload.role !== 'owner' || payload.panel !== 'owner') {
         return res.status(403).json({ error: 'Owner panel access required' });
       }
-      if (payload.email !== OWNER_EMAIL) {
+      if (typeof payload.email !== 'string' || payload.email.toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
         return res.status(403).json({ error: 'Forbidden' });
       }
       req.user = payload;

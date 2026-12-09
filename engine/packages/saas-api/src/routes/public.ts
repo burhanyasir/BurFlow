@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { LeadRepository, TenantRepository } from '@conversation-engine/saas-core';
+import { LeadRepository, TenantRepository, assertPublicUrl, SsrfBlockedError } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validateRequiredEnum, validationError } from '../middleware/validate';
 import { isDemoSeedAllowed } from '../middleware/auth';
@@ -156,30 +156,50 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
         return res.status(400).json({ error: 'Invalid URL' });
       }
 
-      // Block private/internal networks
-      const hostname = parsedUrl.hostname.toLowerCase();
-      if (/^(localhost|127\.|10\.|192\.168|172\.(1[6-9]|2|3[01])\.|0\.|::1)/.test(hostname)) {
-        return res.status(400).json({ error: 'Private network URLs are not allowed' });
+      // Block private/internal networks, including public names that
+      // resolve to private addresses (DNS checked in assertPublicUrl).
+      try {
+        await assertPublicUrl(parsedUrl);
+      } catch (err) {
+        if (err instanceof SsrfBlockedError) {
+          return res.status(400).json({ error: 'Private network URLs are not allowed' });
+        }
+        throw err;
       }
 
       const fetchPage = async (pageUrl: string, timeoutMs = 6000): Promise<string> => {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
-        try {
-          const res = await fetch(pageUrl, {
-            signal: controller.signal,
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-              Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-              'Accept-Language': 'en-US,en;q=0.9',
-            },
-            redirect: 'follow',
-          });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return await res.text();
-        } finally {
-          clearTimeout(timer);
+        // Manual redirects: every hop is re-validated (protocol, private
+        // hosts, DNS answers) so a public URL cannot bounce the scanner
+        // into the internal network.
+        let currentUrl = pageUrl;
+        for (let hop = 0; hop <= 5; hop++) {
+          await assertPublicUrl(currentUrl);
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), timeoutMs);
+          try {
+            const res = await fetch(currentUrl, {
+              signal: controller.signal,
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+                Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                'Accept-Language': 'en-US,en;q=0.9',
+              },
+              redirect: 'manual',
+            });
+            if (res.status >= 300 && res.status < 400) {
+              const location = res.headers.get('location');
+              if (!location) throw new Error(`HTTP ${res.status}`);
+              currentUrl = new URL(location, currentUrl).toString();
+              continue;
+            }
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const text = await res.text();
+            return text.slice(0, 5 * 1024 * 1024);
+          } finally {
+            clearTimeout(timer);
+          }
         }
+        throw new Error('Too many redirects');
       };
 
       /** Classify a fetch failure so the client can show a helpful message

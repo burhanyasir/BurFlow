@@ -58,7 +58,7 @@ async function dispatchWebhook(url: string, payload: LeadAlertPayload): Promise<
     body: JSON.stringify(payload),
   });
   if (!response.ok) {
-    console.error(`Lead alert webhook returned ${response.status}`, await response.text());
+    console.error(`Lead alert webhook returned ${response.status}`);
   }
 }
 

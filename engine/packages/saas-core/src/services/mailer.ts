@@ -283,11 +283,11 @@ export function createResendTransport(config: ResendConfig): MailTransport {
 export function createConsoleMailTransport(): MailTransport {
   return {
     async sendEmail(message: MailMessage): Promise<void> {
-      console.log('=== Mailer ===');
+      // Never log email bodies (may carry lead details / links).
+      console.log('=== Mailer (console transport, body not logged) ===');
       console.log(`To: ${Array.isArray(message.to) ? message.to.join(', ') : message.to}`);
       console.log(`Subject: ${message.subject}`);
-      if (message.text) console.log(`Body:\n${message.text}`);
-      else console.log(`HTML:\n${message.html}`);
+      console.log(`Body: ${(message.text || message.html || '').length} chars (redacted)`);
       console.log('=== End Mailer ===');
     },
   };

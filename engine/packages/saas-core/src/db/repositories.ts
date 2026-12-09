@@ -13,13 +13,21 @@ const DEFAULT_SETTINGS: TenantSettings = {
 export class UserRepository {
   constructor(private db: SqlDatabase) {}
 
+  // Verification/reset tokens are stored only as SHA-256 hashes (same
+  // treatment as refresh tokens): a database leak must not hand out live
+  // account-takeover links. Callers pass and receive the raw token only
+  // via email; lookups hash before querying. Rows written before this
+  // change hold plaintext — lookups fall back to a plaintext match so
+  // in-flight links (1h reset / 24h verification) keep working until
+  // they expire; every new write is hashed, so plaintext ages out.
+
   create(data: { email: string; password: string; name: string; verificationToken?: string; verificationTokenExpiry?: string }): User {
     const id = generateId();
     const now = new Date().toISOString();
     const passwordHash = hashPassword(data.password);
     this.db.prepare(
       'INSERT INTO users (id, email, password_hash, name, verification_token, verification_token_expiry, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(id, data.email, passwordHash, data.name, data.verificationToken || null, data.verificationTokenExpiry || null, now, now);
+    ).run(id, data.email, passwordHash, data.name, data.verificationToken ? hashToken(data.verificationToken) : null, data.verificationTokenExpiry || null, now, now);
     return this.findById(id)!;
   }
 
@@ -40,9 +48,9 @@ export class UserRepository {
     if (data.avatarUrl !== undefined) { sets.push('avatar_url = ?'); vals.push(data.avatarUrl); }
     if (data.emailVerified !== undefined) { sets.push('email_verified = ?'); vals.push(data.emailVerified ? 1 : 0); }
     if (data.passwordHash !== undefined) { sets.push('password_hash = ?'); vals.push(data.passwordHash); }
-    if (data.verificationToken !== undefined) { sets.push('verification_token = ?'); vals.push(data.verificationToken); }
+    if (data.verificationToken !== undefined) { sets.push('verification_token = ?'); vals.push(data.verificationToken ? hashToken(data.verificationToken) : null); }
     if (data.verificationTokenExpiry !== undefined) { sets.push('verification_token_expiry = ?'); vals.push(data.verificationTokenExpiry); }
-    if (data.resetToken !== undefined) { sets.push('reset_token = ?'); vals.push(data.resetToken); }
+    if (data.resetToken !== undefined) { sets.push('reset_token = ?'); vals.push(data.resetToken ? hashToken(data.resetToken) : null); }
     if (data.resetTokenExpiry !== undefined) { sets.push('reset_token_expiry = ?'); vals.push(data.resetTokenExpiry); }
     if (sets.length === 0) return this.findById(id);
     sets.push('updated_at = ?');
@@ -53,12 +61,16 @@ export class UserRepository {
   }
 
   findByVerificationToken(token: string): User | null {
-    const row = this.db.prepare('SELECT * FROM users WHERE verification_token = ?').get(token) as any;
+    const row = this.db.prepare('SELECT * FROM users WHERE verification_token = ?').get(hashToken(token)) as any
+      // Legacy plaintext rows (pre-hashing); expires within 24h of issue.
+      || this.db.prepare('SELECT * FROM users WHERE verification_token = ?').get(token) as any;
     return row ? this.mapRow(row) : null;
   }
 
   findByResetToken(token: string): User | null {
-    const row = this.db.prepare('SELECT * FROM users WHERE reset_token = ?').get(token) as any;
+    const row = this.db.prepare('SELECT * FROM users WHERE reset_token = ?').get(hashToken(token)) as any
+      // Legacy plaintext rows (pre-hashing); expires within 1h of issue.
+      || this.db.prepare('SELECT * FROM users WHERE reset_token = ?').get(token) as any;
     return row ? this.mapRow(row) : null;
   }
 
