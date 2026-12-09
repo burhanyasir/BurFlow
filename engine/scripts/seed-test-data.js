@@ -5,7 +5,10 @@
  * Usage:
  *   npm run seed
  *   DATABASE_PATH=/path/to/saas.db npm run seed
- *   SEED_EMAIL=dev@example.com SEED_PASSWORD=ChangeMe123! npm run seed
+ *   SEED_EMAIL=dev@example.com SEED_PASSWORD=<choose-a-password> npm run seed
+ *
+ * SEED_PASSWORD is required (no default credential) and seeding is
+ * refused when NODE_ENV=production.
  *
  * Idempotent: existing demo user is skipped, remaining records are created.
  */
@@ -16,8 +19,17 @@ const { createDatabase, UserRepository, TenantRepository, ApiKeyRepository, Widg
 const ENGINE_ROOT = path.join(__dirname, '..');
 const DB_PATH = process.env.DATABASE_PATH || process.env.DB_PATH || path.join(ENGINE_ROOT, 'data', 'saas.db');
 const DEMO_EMAIL = process.env.SEED_EMAIL || 'demo@burflow.ai';
-const DEMO_PASSWORD = process.env.SEED_PASSWORD || 'DemoPass!123';
+const DEMO_PASSWORD = process.env.SEED_PASSWORD;
 const DEMO_COMPANY = process.env.SEED_COMPANY || 'Demo Company';
+
+if (process.env.NODE_ENV === 'production') {
+  console.error('Refusing to seed demo data in production.');
+  process.exit(1);
+}
+if (!DEMO_PASSWORD) {
+  console.error('SEED_PASSWORD env var is required (no default demo credential).');
+  process.exit(1);
+}
 
 function main() {
   fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
@@ -57,7 +69,6 @@ const widget = widgetRepo.upsert(tenant.id, {
   console.log(`Database : ${DB_PATH}`);
   console.log(`Tenant   : ${tenant.name} (${tenant.slug}) [${tenant.id}]`);
   console.log(`Email    : ${DEMO_EMAIL}`);
-  console.log(`Password : ${DEMO_PASSWORD}`);
   console.log(`API Key  : ${created.key}`);
   console.log(`Widget   : ${widget.theme} theme, primary color ${widget.primaryColor}, starter options seeded`);
   console.log('──────────────────────────────────────');

@@ -1,9 +1,9 @@
 # ─── Mock LLM Service (Development) ─────────────────────────────
+# mock-llm-server.js uses only the Node standard library, so no
+# `npm ci` (which would need the workspace packages/ tree) is run.
 FROM node:20-alpine
 WORKDIR /app
 RUN apk add --no-cache tini curl
-COPY package.json package-lock.json ./
-RUN npm ci --production
 COPY mock-llm-server.js .
 ENV PORT=3458
 EXPOSE 3458

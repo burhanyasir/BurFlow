@@ -34,7 +34,7 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost/health"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -56,7 +56,10 @@ services:
       - NODE_ENV=${NODE_ENV:-production}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - DATA_DIR=/app/data
-      - LLM_API_KEY=${LLM_API_KEY:?LLM_API_KEY is required}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:?OPENROUTER_API_KEY is required in production}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - ALLOW_DEMO_SEED=${ALLOW_DEMO_SEED:-false}
       - INTERNAL_SYNC_KEY=${INTERNAL_SYNC_KEY:?INTERNAL_SYNC_KEY is required}
       # Shared primary SaaS database — same selection as saas-api so the
       # orchestrator never splits state into its own SQLite saas.db.
@@ -100,7 +103,28 @@ services:
       - CORS_ORIGIN=${CORS_ORIGIN:?CORS_ORIGIN is required}
       - APP_URL=${APP_URL:?APP_URL is required}
       - WIDGET_SECRET=${WIDGET_SECRET:?WIDGET_SECRET is required}
-      - OPENAI_API_KEY=${OPENAI_API_KEY:?OPENAI_API_KEY is required}
+      # OWNER_PASSWORD is required unconditionally at startup and must be a
+      # bcrypt hash of the owner password, never the plaintext password.
+      - OWNER_PASSWORD=${OWNER_PASSWORD:?OWNER_PASSWORD (bcrypt hash) is required}
+      - OWNER_EMAIL=${OWNER_EMAIL:-}
+      # Chat/LLM providers: GROQ_API_KEY is the primary chat key; without any
+      # provider key answers fall back to heuristics. OPENROUTER_API_KEY is
+      # required in production (embeddings + chat fallback provider).
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:?OPENROUTER_API_KEY is required in production}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_API_KEY_2=${GROQ_API_KEY_2:-}
+      - GROQ_API_KEY_3=${GROQ_API_KEY_3:-}
+      - GROQ_API_KEY_4=${GROQ_API_KEY_4:-}
+      - GROQ_API_KEY_5=${GROQ_API_KEY_5:-}
+      - GROQ_MODEL=${GROQ_MODEL:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - XAI_API_KEY=${XAI_API_KEY:-}
+      - GEMINI_API_KEY_1=${GEMINI_API_KEY_1:-}
+      - GEMINI_API_KEY_2=${GEMINI_API_KEY_2:-}
+      - LLM_PROVIDER=${LLM_PROVIDER:-}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - EMBEDDING_DIMENSION=${EMBEDDING_DIMENSION:-1536}
       - PIPELINE_URL=http://pipeline-orchestrator:${PIPELINE_PORT:-3456}
       - INTERNAL_SYNC_KEY=${INTERNAL_SYNC_KEY:?INTERNAL_SYNC_KEY is required}
@@ -116,7 +140,19 @@ services:
       - PADDLE_PRICE_PRO_YEARLY=${PADDLE_PRICE_PRO_YEARLY:?PADDLE_PRICE_PRO_YEARLY is required}
       - PADDLE_PRICE_ADVANCED_MONTHLY=${PADDLE_PRICE_ADVANCED_MONTHLY:?PADDLE_PRICE_ADVANCED_MONTHLY is required}
       - PADDLE_PRICE_ADVANCED_YEARLY=${PADDLE_PRICE_ADVANCED_YEARLY:?PADDLE_PRICE_ADVANCED_YEARLY is required}
-      - SENDGRID_API_KEY=${SENDGRID_API_KEY:?SENDGRID_API_KEY is required}
+      # One of RESEND_API_KEY / SENDGRID_API_KEY (legacy fallback) is required
+      # in production; the app enforces this at startup.
+      - SENDGRID_API_KEY=${SENDGRID_API_KEY:-}
+      - ALLOW_DEMO_SEED=${ALLOW_DEMO_SEED:-false}
+      - SITE_URL=${SITE_URL:-}
+      - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - EMAIL_FROM=${EMAIL_FROM:-}
+      - SALES_NOTIFY_EMAIL=${SALES_NOTIFY_EMAIL:-}
+      - WHATSAPP_VERIFY_TOKEN=${WHATSAPP_VERIFY_TOKEN:-}
+      - WHATSAPP_APP_SECRET=${WHATSAPP_APP_SECRET:-}
+      - WHATSAPP_TENANT_ID=${WHATSAPP_TENANT_ID:-}
+      - WHATSAPP_PHONE_NUMBER_ID=${WHATSAPP_PHONE_NUMBER_ID:-}
+      - WHATSAPP_TOKEN=${WHATSAPP_TOKEN:-}
       - SENDGRID_FROM_EMAIL=${SENDGRID_FROM_EMAIL:-noreply@yourdomain.com}
       - RATE_LIMIT_WINDOW_MS=${RATE_LIMIT_WINDOW_MS:-60000}
       - RATE_LIMIT_MAX=${RATE_LIMIT_MAX:-100}
@@ -150,6 +186,14 @@ services:
         # /api (nginx proxies to saas-api); set to an absolute URL only when
         # the dashboard must call the API on a different origin.
         VITE_API_URL: ${VITE_API_URL:-}
+        VITE_WIDGET_TENANT_ID: ${VITE_WIDGET_TENANT_ID:-}
+        VITE_WIDGET_API_URL: ${VITE_WIDGET_API_URL:-}
+        VITE_WIDGET_CDN_URL: ${VITE_WIDGET_CDN_URL:-}
+        VITE_PADDLE_ENV: ${VITE_PADDLE_ENV:-}
+        VITE_PADDLE_CLIENT_TOKEN: ${VITE_PADDLE_CLIENT_TOKEN:-}
+        VITE_POSTHOG_API_KEY: ${VITE_POSTHOG_API_KEY:-}
+        VITE_POSTHOG_REGION: ${VITE_POSTHOG_REGION:-}
+        VITE_DEMO_API_KEY: ${VITE_DEMO_API_KEY:-}
     container_name: ce-frontend
     expose:
       - "80"
@@ -157,7 +201,7 @@ services:
       - "${FRONTEND_PORT:-8080}:80"
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost/"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost/"]
       interval: 30s
       timeout: 5s
       retries: 3

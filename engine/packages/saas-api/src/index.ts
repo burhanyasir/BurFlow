@@ -33,7 +33,7 @@ import {
   SignupEventRepository,
 } from '@conversation-engine/saas-core';
 import { createLogger, generateRequestId, runWithContext, RequestContext, createContextLogger, metrics } from '@conversation-engine/logger';
-import { authMiddleware, publicChatAuth, requireAllowedOrigin } from './middleware/auth';
+import { authMiddleware, publicChatAuth, requireAllowedOrigin, guardPublicWidgetRoutes, isDemoSeedAllowed } from './middleware/auth';
 import { createRateLimit } from './middleware/rate-limit';
 import { requireTenant, enforceTenantAccess } from './middleware/tenant';
 import { createAuthRoutes } from './routes/auth';
@@ -397,8 +397,15 @@ app.use('/api/auth', createAuthRoutes(userRepo, tenantRepo, refreshTokenRepo, JW
 app.use('/api/auth', createPasswordResetRoutes(userRepo));
 app.use('/api/auth', createVerifyRoutes(userRepo, JWT_SECRET));
 
-// Widget public routes
-app.use('/api/widget', createWidgetRoutes(widgetConfigRepo, JWT_SECRET, tenantRepo, db));
+// Widget public routes. Token minting is rate-limited per IP+tenant, and the
+// guard fail-closes mint/config for nonexistent, inactive, or (in
+// production) demo tenants and for configured domain allowlists.
+app.use('/api/widget/public-token', createRateLimit({
+  windowMs: 60_000,
+  max: 60,
+  keyFn: (req) => `widget-token:${req.ip || 'unknown'}:${typeof req.query.tenantId === 'string' ? req.query.tenantId : ''}`,
+}));
+app.use('/api/widget', guardPublicWidgetRoutes(tenantRepo, widgetConfigRepo), createWidgetRoutes(widgetConfigRepo, JWT_SECRET, tenantRepo, db));
 
 // Protected routes
 const auth = authMiddleware(JWT_SECRET);
@@ -412,7 +419,7 @@ const chatQuotaGuard = createQuotaGuard({
 
 // Widget handoff route (uses widget token auth like /api/chat)
 const widgetHandoffAuth = publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo);
-app.post('/api/widget/handoff', widgetHandoffAuth, (req: Request, res: Response) => {
+app.post('/api/widget/handoff', widgetHandoffAuth, requireAllowedOrigin(widgetConfigRepo, tenantRepo), (req: Request, res: Response) => {
   try {
     const tenantId = req.tenantId;
     if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
@@ -528,7 +535,7 @@ const notifyLeadCaptured = (lead: Lead, context: { message: string }) => {
 // rate-limited so marketing traffic can never drown the API.
 app.use('/api/public', createRateLimit({ windowMs: 60_000, max: 30, keyFn: (req) => `public:${req.ip || 'unknown'}` }), createPublicRoutes(leadRepo, tenantRepo));
 
-app.use('/api/chat', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo), requireTenant(tenantRepo, { allowDemoTenants: true }), requireAllowedOrigin(widgetConfigRepo), chatQuotaGuard, createChatRoutes(conversationRepo, messageRepo, usageRepo, chatKbProvider, {
+app.use('/api/chat', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed() }), requireAllowedOrigin(widgetConfigRepo, tenantRepo), chatQuotaGuard, createChatRoutes(conversationRepo, messageRepo, usageRepo, chatKbProvider, {
   leadService,
   webhookRepo,
   webhookDeliveryRepo,

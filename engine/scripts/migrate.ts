@@ -23,6 +23,18 @@ function migrateDown(): void {
 }
 
 function seed(): void {
+  // Demo seeding is a local-dev convenience only: never in production, and
+  // never with a hardcoded/default credential.
+  if (process.env.NODE_ENV === 'production') {
+    console.error('[seed] Refusing to seed demo data in production.');
+    process.exit(1);
+  }
+  const seedPassword = process.env.SEED_PASSWORD;
+  if (!seedPassword) {
+    console.error('[seed] SEED_PASSWORD env var is required (no default demo credential).');
+    process.exit(1);
+  }
+  const seedEmail = process.env.SEED_EMAIL || 'admin@example.com';
   console.log('[seed] Seeding database...');
   const db = createDatabase(DB_PATH);
   const { hashPassword, generateId } = require('@conversation-engine/saas-core');
@@ -31,10 +43,10 @@ function seed(): void {
   try {
     const adminId = generateId();
     const tenantId = generateId();
-    const passwordHash = hashPassword('admin123');
+    const passwordHash = hashPassword(seedPassword);
 
     db.prepare(`INSERT OR IGNORE INTO users (id, email, password_hash, name, email_verified, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 1, ?, ?)`).run(adminId, 'admin@example.com', passwordHash, 'Admin', now, now);
+      VALUES (?, ?, ?, ?, 1, ?, ?)`).run(adminId, seedEmail, passwordHash, 'Admin', now, now);
     db.prepare(`INSERT OR IGNORE INTO tenants (id, name, slug, owner_id, plan, subscription_status, trial_ends_at, settings, created_at, updated_at)
       VALUES (?, ?, ?, ?, 'professional', 'active', ?, '{}', ?, ?)`)
       .run(tenantId, 'Demo Company', `demo-${tenantId.slice(0, 6)}`, adminId,
@@ -42,7 +54,7 @@ function seed(): void {
     db.prepare(`INSERT OR IGNORE INTO subscriptions (id, tenant_id, plan, status, current_period_start, current_period_end, created_at, updated_at)
       VALUES (?, ?, 'professional', 'active', ?, ?, ?, ?)`)
       .run(generateId(), tenantId, now, new Date(Date.now() + 30 * 86400000).toISOString(), now, now);
-    console.log('[seed] Created admin user: admin@example.com / admin123');
+    console.log(`[seed] Created admin user: ${seedEmail} (password from SEED_PASSWORD)`);
     console.log(`[seed] Created tenant: Demo Company (${tenantId})`);
   } catch (err: any) {
     console.error('[seed] Error:', err.message);

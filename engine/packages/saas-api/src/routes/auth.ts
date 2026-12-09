@@ -186,7 +186,10 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       }
 
       const tenants = tenantRepo.findByOwner(user.id);
-      const primaryTenant = tenants[0];
+      // Team-only members own no tenant; fall back to a tenant they belong
+      // to so their JWT carries a claim (the tenant guard no longer accepts
+      // client-selected tenants for regular tokens).
+      const primaryTenant = tenants[0] || tenantRepo.findByMember(user.id)[0];
 
       const accessToken = generateToken({
         sub: user.id,
@@ -303,7 +306,10 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       const tokenHash = hashToken(refreshToken);
       const found = refreshTokenRepo.findByTokenHash(tokenHash);
 
-      if (!found) {
+      // findByTokenHash already filters revoked/expired rows; the explicit
+      // expiry check is defense-in-depth so this handler stays correct even
+      // if the repository query changes.
+      if (!found || new Date(found.expiresAt).getTime() <= Date.now()) {
         return res.status(401).json({ error: 'Invalid or expired refresh token' });
       }
 
@@ -315,7 +321,10 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       }
 
       const tenants = tenantRepo.findByOwner(user.id);
-      const primaryTenant = tenants[0];
+      // Team-only members own no tenant; fall back to a tenant they belong
+      // to so their JWT carries a claim (the tenant guard no longer accepts
+      // client-selected tenants for regular tokens).
+      const primaryTenant = tenants[0] || tenantRepo.findByMember(user.id)[0];
 
       const accessToken = generateToken({
         sub: user.id,

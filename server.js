@@ -9,14 +9,126 @@ const { createConversationManager } = require("./lib/conversation-manager");
 const { createConversationRecorder } = require("./lib/conversation-recorder");
 const { createFuzzerCampaign } = require("./lib/fuzzer");
 const agencyRoutes = require("./lib/agency/routes");
+const { requireAdmin, warnIfUnconfigured } = require("./lib/admin-auth");
 const demoSeed = require("./lib/agency/demo-data");
 
 const app = express();
 const PORT = process.env.PORT || 3456;
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 
-app.use(cors());
-app.use(express.json());
+// ---------------------------------------------------------------------------
+// Security hardening (P0)
+//
+// Route classification:
+//   PUBLIC (rate-limited, no token):
+//     GET  /api/health, /api/demo/status          - liveness / demo state
+//     GET  /api/clinic, /api/services, /api/faqs  - seeded demo catalogue
+//     POST /api/chat                              - public demo conversation
+//     GET  /api/session                           - caller's own session only
+//                                                   (unguessable x-session-id)
+//     POST /api/leads, /api/appointments          - write-only intake; the
+//                                                   response no longer echoes
+//                                                   submitted contact details
+//     POST /api/contact                           - write-only contact intake
+//     GET  /api/agency/widget/:subdomain          - public install snippet;
+//                                                   tenant row is stripped
+//     Static SPA assets and /docs, /sales markdown (see report note).
+//   PROTECTED (LEGACY_ADMIN_TOKEN via x-admin-token or Authorization: Bearer;
+//   fail-closed 503 in production when the token is unset):
+//     GET  /api/analytics, /api/conversations, /api/conversations/:id
+//     POST /api/reset
+//     ALL  /api/admin/*        (conversations, replay, export, analytics, status)
+//     ALL  /api/fuzzer/*       (run, stop, status, results, report, tests)
+//     ALL  /api/agency/*       (dashboard, clients/CRM incl. deletion,
+//                               tenants, scanner, onboarding, proposals,
+//                               invoices, deployment) - guarded in the router
+// ---------------------------------------------------------------------------
+
+app.disable("x-powered-by");
+
+// Only trust X-Forwarded-For when explicitly configured (e.g. behind nginx);
+// otherwise req.ip is the socket address and cannot be spoofed for the
+// rate limiter. TRUST_PROXY accepts "true", "false" or a hop count.
+if (process.env.TRUST_PROXY) {
+  const tp = process.env.TRUST_PROXY.trim().toLowerCase();
+  if (tp === "true") app.set("trust proxy", true);
+  else if (/^\d+$/.test(tp)) app.set("trust proxy", parseInt(tp, 10));
+}
+
+// CORS allowlist. CORS_ALLOWED_ORIGINS is a comma-separated list of exact
+// origins (scheme + host + port). Default: production reflects nothing
+// (same-origin only); non-production reflects localhost origins for the demo.
+// A "*" entry is ignored on purpose - there is no wildcard mode.
+const corsAllowlist = (process.env.CORS_ALLOWED_ORIGINS || "")
+  .split(",")
+  .map((o) => o.trim().replace(/\/$/, ""))
+  .filter((o) => o && o !== "*");
+function isOriginAllowed(origin) {
+  if (!origin) return true; // same-origin / non-browser clients send no Origin
+  if (corsAllowlist.includes(origin.replace(/\/$/, ""))) return true;
+  if (!IS_PRODUCTION && process.env.CORS_ALLOWED_ORIGINS === undefined) {
+    try {
+      const { hostname } = new URL(origin);
+      return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+    } catch (e) {
+      return false;
+    }
+  }
+  return false;
+}
+app.use(cors({
+  origin: (origin, callback) => callback(null, isOriginAllowed(origin)),
+  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Admin-Token", "X-Session-Id"]
+}));
+
+// Request body size limit (default 1mb, override with REQUEST_BODY_LIMIT).
+const BODY_LIMIT = process.env.REQUEST_BODY_LIMIT || "1mb";
+app.use(express.json({ limit: BODY_LIMIT }));
+app.use(express.urlencoded({ extended: false, limit: BODY_LIMIT }));
+
+// Basic in-memory per-IP rate limiting (no new dependencies). Fixed window;
+// counters reset each window. RATE_LIMIT_WINDOW_MS / RATE_LIMIT_MAX tune the
+// general API limit; PUBLIC_WRITE_RATE_LIMIT_MAX is stricter for the public
+// write-only intake endpoints. Single-process only - use a shared store or
+// the reverse proxy if this ever runs as multiple instances.
+function createRateLimiter({ windowMs, max }) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const now = Date.now();
+    if (hits.size > 10000) {
+      for (const [key, entry] of hits) {
+        if (entry.resetAt <= now) hits.delete(key);
+      }
+    }
+    const key = req.ip || req.socket.remoteAddress || "unknown";
+    let entry = hits.get(key);
+    if (!entry || entry.resetAt <= now) {
+      entry = { count: 0, resetAt: now + windowMs };
+      hits.set(key, entry);
+    }
+    entry.count += 1;
+    res.setHeader("X-RateLimit-Limit", String(max));
+    res.setHeader("X-RateLimit-Remaining", String(Math.max(0, max - entry.count)));
+    if (entry.count > max) {
+      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((entry.resetAt - now) / 1000))));
+      return res.status(429).json({ error: "Too many requests" });
+    }
+    return next();
+  };
+}
+const RATE_WINDOW_MS = parseInt(process.env.RATE_LIMIT_WINDOW_MS, 10) || 60000;
+const apiRateLimiter = createRateLimiter({
+  windowMs: RATE_WINDOW_MS,
+  max: parseInt(process.env.RATE_LIMIT_MAX, 10) || 300
+});
+const publicWriteLimiter = createRateLimiter({
+  windowMs: RATE_WINDOW_MS,
+  max: parseInt(process.env.PUBLIC_WRITE_RATE_LIMIT_MAX, 10) || 60
+});
+// Health checks (container/orchestrator) are exempt so liveness probes can
+// never be throttled into a restart loop.
+app.use("/api", (req, res, next) => (req.path === "/health" ? next() : apiRateLimiter(req, res, next)));
 
 let state = JSON.parse(JSON.stringify(demoData));
 const cm = createConversationManager(demoData);
@@ -54,7 +166,7 @@ app.get("/api/faqs", (req, res) => {
   res.json(state.faqs);
 });
 
-app.get("/api/analytics", (req, res) => {
+app.get("/api/analytics", requireAdmin, (req, res) => {
   state.analytics.estimatedMonthlyRevenue = state.analytics.appointmentsBooked * state.analytics.estimatedValuePerAppointment;
   state.analytics.conversionRate = state.analytics.totalConversations > 0
     ? state.analytics.leadsCaptured / state.analytics.totalConversations
@@ -62,17 +174,17 @@ app.get("/api/analytics", (req, res) => {
   res.json(state.analytics);
 });
 
-app.get("/api/conversations", (req, res) => {
+app.get("/api/conversations", requireAdmin, (req, res) => {
   res.json(state.conversations);
 });
 
-app.get("/api/conversations/:id", (req, res) => {
+app.get("/api/conversations/:id", requireAdmin, (req, res) => {
   const conv = state.conversations.find(c => c.id === req.params.id);
   if (!conv) return res.status(404).json({ error: "Conversation not found" });
   res.json(conv);
 });
 
-app.post("/api/chat", (req, res) => {
+app.post("/api/chat", publicWriteLimiter, (req, res) => {
   const { message } = req.body;
   if (!message) {
     return res.status(400).json({ error: "Message is required" });
@@ -175,7 +287,7 @@ app.get("/api/session", (req, res) => {
   res.json({ sessionId, state: ss });
 });
 
-app.post("/api/leads", (req, res) => {
+app.post("/api/leads", publicWriteLimiter, (req, res) => {
   const { name, email, phone, service, message } = req.body;
   const newLead = {
     id: "lead-" + Date.now(),
@@ -205,10 +317,10 @@ app.post("/api/leads", (req, res) => {
   state.conversations.unshift(newConv);
   state.analytics.totalConversations += 1;
   state.analytics.leadsCaptured += 1;
-  res.json({ success: true, lead: newLead, conversation: newConv });
+  res.json({ success: true, id: newLead.id });
 });
 
-app.post("/api/appointments", (req, res) => {
+app.post("/api/appointments", publicWriteLimiter, (req, res) => {
   const { name, email, phone, service, date, time } = req.body;
   const newAppointment = {
     id: "apt-" + Date.now(),
@@ -241,10 +353,10 @@ app.post("/api/appointments", (req, res) => {
   state.analytics.totalConversations += 1;
   state.analytics.leadsCaptured += 1;
   state.analytics.appointmentsBooked += 1;
-  res.json({ success: true, appointment: newAppointment, conversation: newConv });
+  res.json({ success: true, id: newAppointment.id });
 });
 
-app.post("/api/reset", (req, res) => {
+app.post("/api/reset", requireAdmin, (req, res) => {
   state = JSON.parse(JSON.stringify(demoData));
   state.demoMode.startedAt = new Date().toISOString();
   cm.resetAll();
@@ -253,7 +365,7 @@ app.post("/api/reset", (req, res) => {
   res.json({ success: true, message: "Demo has been reset to initial state." });
 });
 
-app.get("/api/admin/conversations", (req, res) => {
+app.get("/api/admin/conversations", requireAdmin, (req, res) => {
   const { outcome, workflow, search, from, to, page, limit } = req.query;
   const filters = {};
   if (outcome) filters.outcome = outcome;
@@ -278,14 +390,14 @@ app.get("/api/admin/conversations", (req, res) => {
   });
 });
 
-app.get("/api/admin/conversations/:id", (req, res) => {
+app.get("/api/admin/conversations/:id", requireAdmin, (req, res) => {
   const conv = recorder.getAllConversations().find(c => c.id === req.params.id);
   if (!conv) return res.status(404).json({ error: "Conversation not found" });
   const ws = cm.getSessionState(conv.sessionId);
   res.json({ conversation: conv, currentState: ws });
 });
 
-app.get("/api/admin/conversations/:id/replay", (req, res) => {
+app.get("/api/admin/conversations/:id/replay", requireAdmin, (req, res) => {
   const conv = recorder.getAllConversations().find(c => c.id === req.params.id);
   if (!conv) return res.status(404).json({ error: "Conversation not found" });
   res.json({
@@ -305,7 +417,7 @@ app.get("/api/admin/conversations/:id/replay", (req, res) => {
   });
 });
 
-app.get("/api/admin/conversations/export/:format", (req, res) => {
+app.get("/api/admin/conversations/export/:format", requireAdmin, (req, res) => {
   const format = req.params.format === "csv" ? "csv" : "json";
   const data = recorder.exportConversations(format);
   const ext = format === "csv" ? "csv" : "json";
@@ -314,12 +426,12 @@ app.get("/api/admin/conversations/export/:format", (req, res) => {
   res.send(data);
 });
 
-app.get("/api/admin/analytics", (req, res) => {
+app.get("/api/admin/analytics", requireAdmin, (req, res) => {
   const analytics = recorder.computeAnalytics();
   res.json(analytics);
 });
 
-app.get("/api/admin/status", (req, res) => {
+app.get("/api/admin/status", requireAdmin, (req, res) => {
   const sessions = cm.getSessionState ? Array.from(sessionMap.keys()).length : 0;
   res.json({
     uptime: process.uptime(),
@@ -331,7 +443,7 @@ app.get("/api/admin/status", (req, res) => {
   });
 });
 
-app.post("/api/fuzzer/run", async (req, res) => {
+app.post("/api/fuzzer/run", requireAdmin, async (req, res) => {
   if (fuzzerCampaign && fuzzerCampaign.status === "running") {
     return res.status(409).json({ error: "Fuzzer is already running", status: "running" });
   }
@@ -351,7 +463,7 @@ app.post("/api/fuzzer/run", async (req, res) => {
   }
 });
 
-app.get("/api/fuzzer/status", (req, res) => {
+app.get("/api/fuzzer/status", requireAdmin, (req, res) => {
   if (!fuzzerCampaign) return res.json({ status: "idle" });
   res.json({
     status: fuzzerCampaign.status,
@@ -362,7 +474,7 @@ app.get("/api/fuzzer/status", (req, res) => {
   });
 });
 
-app.get("/api/fuzzer/results", (req, res) => {
+app.get("/api/fuzzer/results", requireAdmin, (req, res) => {
   if (!fuzzerCampaign || fuzzerCampaign.status !== "completed") {
     return res.status(400).json({ error: "No completed fuzzer results available" });
   }
@@ -389,14 +501,14 @@ app.get("/api/fuzzer/results", (req, res) => {
   });
 });
 
-app.get("/api/fuzzer/report", (req, res) => {
+app.get("/api/fuzzer/report", requireAdmin, (req, res) => {
   if (!fuzzerCampaign || !fuzzerCampaign.report) {
     return res.status(400).json({ error: "No fuzzer report available" });
   }
   res.json(fuzzerCampaign.report);
 });
 
-app.get("/api/fuzzer/regression-tests", (req, res) => {
+app.get("/api/fuzzer/regression-tests", requireAdmin, (req, res) => {
   if (!fuzzerCampaign || !fuzzerCampaign.regressionTests) {
     return res.status(400).json({ error: "No regression tests available" });
   }
@@ -404,26 +516,16 @@ app.get("/api/fuzzer/regression-tests", (req, res) => {
 });
 
 app.get("/api/health", (req, res) => {
-  const memUsage = process.memoryUsage();
+  // Public liveness probe: keep the payload minimal (no pid/memory/session
+  // internals). Detailed status lives behind the token at /api/admin/status.
   res.json({
     status: "ok",
     uptime: process.uptime(),
-    pid: process.pid,
-    version: process.env.npm_package_version || "1.0.0",
-    environment: IS_PRODUCTION ? "production" : "development",
-    memory: {
-      heapUsed: Math.round(memUsage.heapUsed / 1024 / 1024) + "MB",
-      heapTotal: Math.round(memUsage.heapTotal / 1024 / 1024) + "MB",
-      rss: Math.round(memUsage.rss / 1024 / 1024) + "MB"
-    },
-    fuzzerStatus: fuzzerCampaign ? fuzzerCampaign.status : "idle",
-    activeSessions: sessionMap.size,
-    sessionMapSize: sessionMap.size,
-    uptimeMinutes: Math.floor(process.uptime() / 60)
+    environment: IS_PRODUCTION ? "production" : "development"
   });
 });
 
-app.post("/api/fuzzer/stop", (req, res) => {
+app.post("/api/fuzzer/stop", requireAdmin, (req, res) => {
   if (fuzzerCampaign && fuzzerCampaign.status === "running") {
     fuzzerCampaign.status = "stopped";
     res.json({ status: "stopped" });
@@ -432,11 +534,22 @@ app.post("/api/fuzzer/stop", (req, res) => {
   }
 });
 
+// Public widget snippet lookup by subdomain (used by client install page).
+// Registered BEFORE the agency router so it stays public while every other
+// /api/agency/* route requires the admin token. Only the snippet fields are
+// returned - never the full tenant row.
+const agencyDeployment = require("./lib/agency/deployment");
+app.get("/api/agency/widget/:subdomain", (req, res) => {
+  const widget = agencyDeployment.getWidgetBySubdomain(req.params.subdomain);
+  if (!widget) return res.status(404).json({ error: "Tenant not found" });
+  res.json({ subdomain: widget.subdomain, brandName: widget.brandName, snippet: widget.snippet });
+});
+
 app.use("/api/agency", agencyRoutes);
 
 // Contact / demo-request intake (persists into CRM as a lead)
 const crm = require("./lib/agency/client-crm");
-app.post("/api/contact", (req, res) => {
+app.post("/api/contact", publicWriteLimiter, (req, res) => {
   const { name, email, phone, industry, website, message } = req.body || {};
   if (!name || !email) return res.status(400).json({ error: "Name and email are required" });
   let lead = null;
@@ -445,7 +558,7 @@ app.post("/api/contact", (req, res) => {
   } catch (err) {
     logger.error({ err: err.message }, "Failed to persist contact lead");
   }
-  logger.info({ name, email, industry, website, leadId: lead && lead.id }, "Demo request received");
+  logger.info({ industry, leadId: lead && lead.id }, "Demo request received");
   res.json({ ok: true, message: "Thanks! Our team will reach out within one business day." });
 });
 
@@ -469,16 +582,16 @@ function serveMarkdown(dir) {
     res.sendFile(filePath);
   };
 }
-app.get("/docs/:file", serveMarkdown("docs"));
-app.get("/sales/:file", serveMarkdown("sales"));
+// Internal markdown (admin/deployment guides, sales material) requires the
+// admin token; only the customer-facing trust page stays public.
+const PUBLIC_MARKDOWN = new Set(["trust-page-customer-facing.md"]);
+function guardMarkdown(req, res, next) {
+  if (PUBLIC_MARKDOWN.has(req.params.file)) return next();
+  return requireAdmin(req, res, next);
+}
+app.get("/docs/:file", guardMarkdown, serveMarkdown("docs"));
+app.get("/sales/:file", guardMarkdown, serveMarkdown("sales"));
 
-// Public widget snippet lookup by subdomain (used by client install page)
-const agencyDeployment = require("./lib/agency/deployment");
-app.get("/api/agency/widget/:subdomain", (req, res) => {
-  const widget = agencyDeployment.getWidgetBySubdomain(req.params.subdomain);
-  if (!widget) return res.status(404).json({ error: "Tenant not found" });
-  res.json(widget);
-});
 
 app.use(express.static(path.join(__dirname, "frontend", "dist"), { index: false }));
 
@@ -498,6 +611,21 @@ app.get("*", (req, res) => {
   if (req.path.startsWith("/api/")) return res.status(404).json({ error: "Not found" });
   res.sendFile(spaIndex);
 });
+
+// Body-parser errors (oversized or malformed payloads) as JSON, no stacks.
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  if (err && err.type === "entity.too.large") {
+    return res.status(413).json({ error: "Request body too large" });
+  }
+  if (err && (err.type === "entity.parse.failed" || err instanceof SyntaxError)) {
+    return res.status(400).json({ error: "Invalid request body" });
+  }
+  logger.error({ err: err && err.message }, "Unhandled error");
+  return res.status(500).json({ error: "Internal server error" });
+});
+
+warnIfUnconfigured(logger);
 
 app.listen(PORT, () => {
   logger.info({ port: PORT, env: IS_PRODUCTION ? "production" : "development" }, `AI Lead Platform - Demo Mode running at http://localhost:${PORT}`);

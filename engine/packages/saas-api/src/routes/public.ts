@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { LeadRepository, TenantRepository } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validateRequiredEnum, validationError } from '../middleware/validate';
+import { isDemoSeedAllowed } from '../middleware/auth';
 import { getEmailService } from '../services/email';
 
 const logger = createLogger('saas-api:public');
@@ -64,11 +65,27 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
 
       if (errors.length > 0) return validationError(res, errors as any);
 
-      // Ensure BurFlow's own tenant exists (idempotent, SQLite + PostgreSQL).
-      tenantRepo.ensureDemoTenant(SALES_TENANT_ID);
+      // BurFlow's own sales tenant must be seeded deliberately. Outside
+      // production (or with ALLOW_DEMO_SEED=true) bootstrap it idempotently;
+      // in production never create a demo/hardcoded tenant row from a public
+      // request — if it has not been seeded, fail closed instead.
+      let salesTenantId = SALES_TENANT_ID;
+      if (isDemoSeedAllowed()) {
+        tenantRepo.ensureDemoTenant(SALES_TENANT_ID);
+      } else {
+        const existing = tenantRepo.findById(SALES_TENANT_ID) || tenantRepo.findBySlug(SALES_TENANT_ID);
+        if (!existing) {
+          createContextLogger(logger).error(
+            { tenantId: SALES_TENANT_ID },
+            'Sales tenant is not seeded in production; refusing to bootstrap a demo tenant from a public request',
+          );
+          return res.status(503).json({ error: 'Lead capture is not configured' });
+        }
+        salesTenantId = existing.id;
+      }
 
       const lead = leadRepo.create({
-        tenantId: SALES_TENANT_ID,
+        tenantId: salesTenantId,
         sessionId: `public-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
         email: email || undefined,
         name: name || undefined,

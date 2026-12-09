@@ -1,6 +1,7 @@
 import type { SqlDatabase } from './types';
 import { User, Tenant, TenantApiKey, Conversation, Message, UsageRecord, TenantSettings, KnowledgeBase, KbDocument, OnboardingProgress, OnboardingStatus, WidgetConfig, RefreshToken, AnalyticsEvent, Subscription, SubscriptionPlan, Invoice, Payment, BillingEvent, PaddleCustomer, UnansweredQuestion, UnansweredQuestionCluster, KnowledgeSuggestion, CitationAnalytics, ConversationInsights, UnansweredQuestionStats, UsageAlert, TeamMember, Invitation, ActivityEvent, AuditLogEntry, EnhancedApiKey, ApiKeyPermission, ApiKeyUsageStats, Webhook, WebhookDelivery, UptimeHistory, SecurityStatus, Incident, ComplianceDocument, DpaDocument, Subprocessor, TopicResponseTemplate, TeamRole, WebhookEvent, SecurityStatusType, IncidentSeverity, IncidentStatus, Lead, QualificationStatus, BuyingIntentLevel, LeadSource, SessionState, SessionNote, WebsiteScan, ScannedPage, ScanStatus, ScanCrawlMode, ScanSchedule, ScannedPageStatus } from '../types';
 import { generateId, hashPassword, generateApiKey, slugify, hashToken } from '../auth';
+import { randomBytes } from 'crypto';
 
 const DEFAULT_SETTINGS: TenantSettings = {
   branding: { primaryColor: '#006248', companyName: 'My Company', welcomeMessage: 'Hello! How can I help you today?', offlineMessage: 'We are currently offline. Please leave a message.' },
@@ -87,26 +88,69 @@ export class TenantRepository {
   }
 
   /**
-   * Idempotently bootstraps a demo tenant row (and its owner user) so public
-   * demo widgets — e.g. `burflow-saas` on the landing page — can persist
-   * conversations before the seed script has run. Safe to call on every demo
-   * request; becomes a no-op once the row exists. Uses `ON CONFLICT DO NOTHING`
-   * so it is safe to rerun on both SQLite and PostgreSQL.
+   * Idempotently bootstraps a demo tenant row so public demo widgets —
+   * e.g. `burflow-saas` on the landing page — can persist conversations
+   * before any seed has run. Safe to call on every demo request; becomes a
+   * no-op once the row exists. Uses `ON CONFLICT DO NOTHING` so it is safe
+   * to rerun on both SQLite and PostgreSQL.
+   *
+   * Security: the tenant row needs an owner (owner_id NOT NULL FK), but the
+   * bootstrap must never create a login-able account. The system user is
+   * therefore created unverified with a hash of a random, discarded
+   * password — nobody knows a password that matches it, in any
+   * environment. (Previously a committed hash for a known password was
+   * used, giving anyone with repo access a verified login.)
+   *
+   * Self-healing: databases bootstrapped by the old code may still hold
+   * that placeholder user as verified with the known-password hash. When
+   * the default placeholder user is found verified, its password is
+   * rotated to a random unknown one and it is unverified, exactly once
+   * (afterwards email_verified = 0 and this is a plain lookup). Custom
+   * opts identities are never touched.
    */
   ensureDemoTenant(demoTenantId: string, opts?: { demoUserId?: string; demoUserEmail?: string; tenantName?: string }): void {
-    if (this.findById(demoTenantId)) return;
     const demoUserId = opts?.demoUserId || 'user-burflow-demo';
     const demoUserEmail = opts?.demoUserEmail || 'burflow-demo@internal.local';
+    const isDefaultPlaceholder = !opts?.demoUserId && !opts?.demoUserEmail;
+    if (isDefaultPlaceholder) {
+      const placeholder = this.db.prepare(
+        'SELECT email, email_verified FROM users WHERE id = ?'
+      ).get(demoUserId) as any;
+      if (placeholder && placeholder.email === demoUserEmail && placeholder.email_verified) {
+        this.db.prepare(
+          'UPDATE users SET password_hash = ?, email_verified = 0, updated_at = ? WHERE id = ?'
+        ).run(hashPassword(randomBytes(32).toString('hex')), new Date().toISOString(), demoUserId);
+      }
+    }
+    if (this.findById(demoTenantId)) return;
     const tenantName = opts?.tenantName || 'BurFlow AI';
     const now = new Date().toISOString();
+    // Hash of a random password that is immediately discarded: the system
+    // user exists only to satisfy the owner FK and can never log in.
+    const unusablePasswordHash = hashPassword(randomBytes(32).toString('hex'));
     this.db.transaction(() => {
       this.db.prepare(
-        'INSERT INTO users (id, email, password_hash, name, email_verified, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?) ON CONFLICT (id) DO NOTHING'
-      ).run(demoUserId, demoUserEmail, '$2a$12$s3tAbmUDd9kEiRsUJhkthODr.sYmix9JuKTn4.0EmgMc9keqUBI8y', 'BurFlow Demo', now, now);
+        'INSERT INTO users (id, email, password_hash, name, email_verified, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?) ON CONFLICT (id) DO NOTHING'
+      ).run(demoUserId, demoUserEmail, unusablePasswordHash, 'BurFlow Demo', now, now);
       this.db.prepare(
         'INSERT INTO tenants (id, name, slug, owner_id, plan, subscription_status, settings, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING'
       ).run(demoTenantId, tenantName, demoTenantId, demoUserId, 'free', 'trialing', JSON.stringify(DEFAULT_SETTINGS), now, now);
     })();
+  }
+
+  /**
+   * True when the user owns the tenant or is a team member of it. Used by
+   * the tenant guard to verify JWT tenant claims against the database
+   * instead of trusting the claim alone.
+   */
+  hasTenantAccess(tenantId: string, userId: string): boolean {
+    const row = this.db.prepare(
+      `SELECT 1 AS ok FROM tenants WHERE id = ? AND owner_id = ?
+       UNION ALL
+       SELECT 1 AS ok FROM team_members WHERE tenant_id = ? AND user_id = ?
+       LIMIT 1`
+    ).get(tenantId, userId, tenantId, userId) as any;
+    return !!row;
   }
 
   findById(id: string): Tenant | null {
@@ -131,6 +175,14 @@ export class TenantRepository {
 
   findByOwner(ownerId: string): Tenant[] {
     const rows = this.db.prepare('SELECT * FROM tenants WHERE owner_id = ?').all(ownerId) as any[];
+    return rows.map(r => this.mapRow(r));
+  }
+
+  /** Tenants the user belongs to as a team member (not owner). */
+  findByMember(userId: string): Tenant[] {
+    const rows = this.db.prepare(
+      'SELECT t.* FROM tenants t JOIN team_members tm ON tm.tenant_id = t.id WHERE tm.user_id = ? ORDER BY tm.created_at ASC'
+    ).all(userId) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
@@ -936,7 +988,13 @@ export class RefreshTokenRepository {
   }
 
   findByTokenHash(tokenHash: string): RefreshToken | null {
-    const row = this.db.prepare('SELECT * FROM refresh_tokens WHERE token_hash = ? AND revoked_at IS NULL').get(tokenHash) as any;
+    // Expiry is enforced here (not just revocation) so an expired refresh
+    // token can never be exchanged, regardless of caller. expires_at is an
+    // ISO-8601 UTC string, so lexical comparison against now is exact on
+    // both SQLite and PostgreSQL.
+    const row = this.db.prepare(
+      'SELECT * FROM refresh_tokens WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?'
+    ).get(tokenHash, new Date().toISOString()) as any;
     return row ? this.mapRow(row) : null;
   }
 
