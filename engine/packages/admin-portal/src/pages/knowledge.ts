@@ -77,7 +77,7 @@ export class KnowledgePage extends Component {
     const columns: TableColumn[] = [
       { key: 'originalName', label: 'Name', width: '250px' },
       { key: 'sourceType', label: 'Type', width: '80px' },
-      { key: 'status', label: 'Status', render: (v: string) => { const b = new StatusBadge({ status: v }); b.render(); return b.getElement(); }, width: '120px' },
+      { key: 'status', label: 'Status', render: (v: string) => { const b = StatusBadge({ status: v }); b.render(); return b.getElement(); }, width: '120px' },
       { key: 'updatedAt', label: 'Updated', render: (v: string) => v ? new Date(v).toLocaleString() : '-', width: '160px' },
       { key: 'error', label: 'Error', render: (v: string) => v ? `<span style="color:#ef4444;font-size:12px">${this.escapeHtml(v.slice(0, 100))}</span>` : '-', width: '200px' },
     ];

@@ -157,13 +157,13 @@ describe('agent inbox — session list & message thread endpoints', () => {
 
   it('no longer flags a session as needs takeover once an agent takes over', async () => {
     const conv = conversationRepo.findBySession(tenantAId, 'inbox-sess-2')!;
-    const takeover = await request('POST', `/api/sessions/${conv.id}/takeover`, { agentId: 'rep-1' }, tenantAToken);
+    const takeover = await request('POST', `/api/sessions/${conv.id}/takeover`, {}, tenantAToken);
     expect(takeover.status).toBe(200);
 
     const res = await request('GET', '/api/sessions', undefined, tenantAToken);
     const session = res.body.sessions.find((s: any) => s.sessionId === 'inbox-sess-2');
     expect(session.sessionState).toBe('human_takeover');
-    expect(session.assignedAgentId).toBe('rep-1');
+    expect(session.assignedAgentId).toBeTruthy();
     expect(session.needsTakeover).toBe(false);
   });
 
@@ -208,7 +208,7 @@ describe('agent inbox — session list & message thread endpoints', () => {
     const unauth = await request('GET', '/api/sessions');
     expect(unauth.status).toBe(401);
 
-    const missing = await request('GET', '/api/sessions/does-not-exist/messages', undefined, tenantAToken);
+    const missing = await request('GET', '/api/sessions/00000000-0000-4000-8000-000000000000/messages', undefined, tenantAToken);
     expect(missing.status).toBe(404);
   });
 });

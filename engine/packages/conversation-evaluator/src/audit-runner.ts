@@ -2,7 +2,7 @@ import {
   ConversationIntelligenceMemory, PersonaType as CIPersonaType,
   FunnelStage as CIFunnelStage,
 } from '@conversation-engine/conversation-orchestrator';
-import { processConversationBrain, BrainOutput } from '@conversation-engine/conversation-orchestrator';
+import { processConversationBrain, BrainOutput, DefaultKnowledgeBaseProvider } from '@conversation-engine/conversation-orchestrator';
 import { ConversationScript, ALL_CONVERSATIONS } from './conversation-scripts';
 import { analyzeTurn, resetPhraseTracking, TurnAnalysis } from './auto-scorer';
 import { turnAnalysisToEvaluation, detectLoops, extractCTAs } from './auto-scorer';
@@ -40,7 +40,7 @@ export interface ConversationResult {
   report: EvaluationReport;
 }
 
-function runConversation(script: ConversationScript): ConversationResult {
+async function runConversation(script: ConversationScript): Promise<ConversationResult> {
   resetPhraseTracking();
   const legacyMemory = makeLegacyMemory(script.persona);
 
@@ -50,7 +50,9 @@ function runConversation(script: ConversationScript): ConversationResult {
     const message = script.userMessages[i];
     const responseText = getBaseResponse(script.userMessages, i, script);
 
-    const brainOutput = processConversationBrain({
+    const brainOutput = await processConversationBrain({
+      knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(),
+      tenantId: 'evaluator',
       message,
       responseText,
       legacyMemory,
@@ -96,11 +98,11 @@ function runConversation(script: ConversationScript): ConversationResult {
   return { script, analyses, report };
 }
 
-export function runAllConversations(): ConversationResult[] {
+export async function runAllConversations(): Promise<ConversationResult[]> {
   const results: ConversationResult[] = [];
   for (const script of ALL_CONVERSATIONS) {
     try {
-      const result = runConversation(script);
+      const result = await runConversation(script);
       results.push(result);
       console.log(`  ✓ ${script.label} (${script.id}) — score: ${result.report.overallScore}`);
     } catch (err: any) {
@@ -406,8 +408,14 @@ export function generateConsolidatedReport(results: ConversationResult[]): strin
 // Entry point
 if (require.main === module) {
   console.log('\nStarting 50-conversation audit...\n');
-  const results = runAllConversations();
-  console.log(`\nCompleted ${results.length} conversations. Generating report...\n`);
-  const report = generateConsolidatedReport(results);
-  console.log(report);
+  runAllConversations()
+    .then((results) => {
+      console.log(`\nCompleted ${results.length} conversations. Generating report...\n`);
+      const report = generateConsolidatedReport(results);
+      console.log(report);
+    })
+    .catch((err) => {
+      console.error(err);
+      process.exitCode = 1;
+    });
 }

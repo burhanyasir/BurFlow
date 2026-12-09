@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { detectBuyingSignal, DefaultKnowledgeBaseProvider, KnowledgeBaseProvider, DiscernedTopic, processConversationBrain } from '@conversation-engine/conversation-orchestrator';
+import { detectBuyingSignal, DefaultKnowledgeBaseProvider, KnowledgeBaseProvider, DiscernedTopic, processConversationBrain, fromLegacyMemory } from '@conversation-engine/conversation-orchestrator';
 import {
   processRapportRepair,
   createInitialState,
@@ -485,7 +485,7 @@ describe('Knowledge base provider', () => {
     const dp = new DefaultKnowledgeBaseProvider();
     const r = dp.getTopicResponse('pricing', 't1', 0);
     expect(r).not.toBeNull();
-    expect(r!.answer).toContain('pricing');
+    expect(r!.answer.toLowerCase()).toContain('pricing');
   });
 
   it('DefaultKnowledgeBaseProvider returns null for unknown depth', () => {
@@ -539,7 +539,7 @@ describe('Knowledge base provider', () => {
     };
     const output = await processConversationBrain(brainInput as any);
     // Short-circuit: no LLM call, deterministic lead-capture response
-    expect(output.responseText).toContain('connect you with our team');
+    expect(output.responseText).toContain('connect you directly with our team');
     expect(output.cta?.primaryCTA).toBe('contact_sales');
     expect(output.ciResult.isFallback).toBe(true);
   });
@@ -559,7 +559,7 @@ describe('Knowledge base provider', () => {
     const output = await processConversationBrain(brainInput as any);
     expect(output.responseText).toBeTruthy();
     // Short-circuit: no LLM call, deterministic lead-capture response
-    expect(output.responseText).toContain('connect you with our team');
+    expect(output.responseText).toContain('connect you directly with our team');
     expect(output.cta?.primaryCTA).toBe('contact_sales');
   });
 });
@@ -619,7 +619,8 @@ describe('DbKnowledgeBaseProvider', () => {
       const provider = new DbKnowledgeBaseProvider(repo);
       const r = provider.getTopicResponse('features', 'nonexistent-tenant', 0);
       expect(r).not.toBeNull();
-      expect(r!.answer).toContain('workflow automation');
+      expect(r!.answer.length).toBeGreaterThan(0);
+      expect(r!.answer).not.toContain('workflow automation');
     } finally {
       try { require('fs').unlinkSync(path); } catch {}
     }
@@ -673,7 +674,6 @@ describe('Claim 4 — fromLegacyMemory reconstructs real topic counts', () => {
       decisionTimeline: undefined,
     };
 
-    const { fromLegacyMemory } = require('@conversation-engine/conversation-orchestrator');
     const memory = fromLegacyMemory(legacy);
 
     const featuresRecord = memory.topicsExplained.find((t: any) => t.topic === 'features');
@@ -684,8 +684,6 @@ describe('Claim 4 — fromLegacyMemory reconstructs real topic counts', () => {
   });
 
   it('prepareLegacyMemory produces repeated entries matching counts', async () => {
-    const { processConversationBrain } = require('@conversation-engine/conversation-orchestrator');
-
     const legacy = {
       turns: [
         { message: 'hi', response: 'hello', polarity: 0, frustration: 0, urgency: 0, timestamp: Date.now() },

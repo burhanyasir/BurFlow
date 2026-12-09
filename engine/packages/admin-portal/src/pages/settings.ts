@@ -119,7 +119,7 @@ export class SettingsPage extends Component {
       if (!settings[section]) settings[section] = {};
       if (el instanceof HTMLInputElement && el.type === 'checkbox') settings[section][key] = el.checked;
       else if (el instanceof HTMLInputElement && el.type === 'number') settings[section][key] = parseFloat(el.value);
-      else settings[section][key] = el.value;
+      else settings[section][key] = (el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement).value;
     });
     try {
       await this.api.updateTenant(auth.tenantId, { settings });

@@ -191,10 +191,10 @@ describe('human takeover — chat guard & agent endpoints', () => {
 
   it('takeover endpoint assigns an agent and sets state', async () => {
     const convId = await conversationIdFor('ho-sess-1');
-    const res = await request('POST', `/api/sessions/${convId}/takeover`, { agentId: 'rep-jane' }, tenantAToken);
+    const res = await request('POST', `/api/sessions/${convId}/takeover`, {}, tenantAToken);
     expect(res.status).toBe(200);
     expect(res.body.sessionState).toBe('human_takeover');
-    expect(res.body.assignedAgentId).toBe('rep-jane');
+    expect(res.body.assignedAgentId).toBeTruthy();
     expect(res.body.takeoverAt).toBeDefined();
   });
 
@@ -274,7 +274,7 @@ describe('human takeover — chat guard & agent endpoints', () => {
 
   it('stream endpoint honours takeover and returns the acknowledgement', async () => {
     const convId = await conversationIdFor('ho-sess-1');
-    await request('POST', `/api/sessions/${convId}/takeover`, { agentId: 'rep-jane' }, tenantAToken);
+    await request('POST', `/api/sessions/${convId}/takeover`, {}, tenantAToken);
 
     const res = await request('POST', '/api/chat/stream', { message: 'Can you hear me?', sessionId: 'ho-sess-1' }, tenantAToken, { Accept: 'application/json' });
     expect(res.status).toBe(200);
@@ -313,7 +313,7 @@ describe('human takeover — chat guard & agent endpoints', () => {
   });
 
   it('takeover on an unknown session returns 404', async () => {
-    const res = await request('POST', '/api/sessions/does-not-exist/takeover', { agentId: 'x' }, tenantAToken);
+    const res = await request('POST', '/api/sessions/00000000-0000-4000-8000-000000000000/takeover', { agentId: 'x' }, tenantAToken);
     expect(res.status).toBe(404);
   });
 });

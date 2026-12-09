@@ -47,7 +47,7 @@ export class ApiKeysPage extends Component {
     const columns: TableColumn[] = [
       { key: 'label', label: 'Label', width: '200px' },
       { key: 'keyPrefix', label: 'Key Prefix', width: '150px', render: (v: string) => `<code>${v}</code>` },
-      { key: 'role', label: 'Role', render: (v: string) => { const b = new RoleBadge({ role: v }); b.render(); return b.getElement(); }, width: '120px' },
+      { key: 'role', label: 'Role', render: (v: string) => { const b = RoleBadge({ role: v }); b.render(); return b.getElement(); }, width: '120px' },
       { key: 'lastUsedAt', label: 'Last Used', render: (v: string) => v ? new Date(v).toLocaleString() : 'Never', width: '160px' },
       { key: 'createdAt', label: 'Created', render: (v: string) => new Date(v).toLocaleString(), width: '160px' },
     ];
