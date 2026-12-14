@@ -68,18 +68,25 @@ export function createOwnerAdminRoutes(
       const page = Math.max(1, Number(req.query.page) || 1);
       const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
       const search = (req.query.search as string || '').toLowerCase();
+      const planFilter = (req.query.plan as string || '').toLowerCase();
+      const statusFilter = (req.query.status as string || '').toLowerCase();
+      const sort = (req.query.sort as string || 'newest').toLowerCase();
 
       // Drive the list from tenants, not subscriptions: a tenant without a
       // subscription row (seeded/manually created, or signup sub-init
       // skipped) was invisible here. Subscription is a left join.
       // Search must run before pagination, so fetch wide when searching.
-      const result = search ? tenantRepo.list(1, 1000) : tenantRepo.list(page, limit);
+      const filtering = Boolean(search || planFilter || statusFilter || sort !== 'newest');
+      const result = filtering ? tenantRepo.list(1, 1000) : tenantRepo.list(page, limit);
       let tenants = result.tenants.map(tenant => {
         const s = subRepo.findByTenant(tenant.id);
         const owner = userRepo.findById(tenant.ownerId);
         const convs = conversationRepo.listByTenant(tenant.id, 1, 1);
         const teamCount = teamMemberRepo.findByTenant(tenant.id).length;
         const kbCount = kbRepo.listByTenant(tenant.id).length;
+        const leads = leadRepo.findByTenant(tenant.id, 1, 1);
+        const docStatus = docRepo.countByStatus(tenant.id);
+        const usageMonth = usageRepo.getCurrentMonthConversations(tenant.id);
 
         return {
           id: tenant.id,
@@ -94,18 +101,32 @@ export function createOwnerAdminRoutes(
           conversationsCount: convs.total,
           teamMembersCount: teamCount,
           knowledgeBasesCount: kbCount,
+          leadsCount: leads.total,
+          documentsCount: docStatus.total,
+          chunksCount: docStatus.totalChunks,
+          failedDocuments: docStatus.failed,
+          usageThisMonth: usageMonth,
+          usageLimit: getPlanLimits(s?.plan || tenant.plan || 'free').conversations,
           createdAt: tenant.createdAt || null,
         };
       });
 
       let total = result.total;
-      if (search) {
+      if (filtering) {
         tenants = tenants.filter(t =>
-          t.name.toLowerCase().includes(search) ||
-          t.ownerEmail.toLowerCase().includes(search) ||
-          t.id.toLowerCase().includes(search) ||
-          t.slug.toLowerCase().includes(search)
+          (!search || t.name.toLowerCase().includes(search) ||
+            t.ownerEmail.toLowerCase().includes(search) ||
+            t.ownerName.toLowerCase().includes(search) ||
+            t.id.toLowerCase().includes(search) ||
+            t.slug.toLowerCase().includes(search)) &&
+          (!planFilter || t.plan.toLowerCase() === planFilter) &&
+          (!statusFilter || t.subscriptionStatus.toLowerCase() === statusFilter)
         );
+        if (sort === 'conversations') tenants.sort((a, b) => b.conversationsCount - a.conversationsCount);
+        else if (sort === 'leads') tenants.sort((a, b) => b.leadsCount - a.leadsCount);
+        else if (sort === 'usage') tenants.sort((a, b) => b.usageThisMonth - a.usageThisMonth);
+        else if (sort === 'name') tenants.sort((a, b) => a.name.localeCompare(b.name));
+        else tenants.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
         total = tenants.length;
         tenants = tenants.slice((page - 1) * limit, page * limit);
       }
@@ -412,37 +433,19 @@ export function createOwnerAdminRoutes(
   // ─── PLATFORM STATS ─────────────────────────────────────────────────
   router.get('/stats', ownerOnly, (_req: Request, res: Response) => {
     try {
-      const allSubs = subRepo.list(1, 10000);
-      let mrr = 0;
-      let activeSubscriptions = 0;
-      let trialSubscriptions = 0;
-      let totalConversations = 0;
-      let totalTeamMembers = 0;
-
-      for (const s of allSubs.subscriptions) {
-        if (s.status === 'active') {
-          activeSubscriptions++;
-          mrr += getPlanPrice(s.plan);
-        }
-        if (s.status === 'trialing') {
-          trialSubscriptions++;
-        }
-        const convs = conversationRepo.listByTenant(s.tenantId, 1, 1);
-        totalConversations += convs.total;
-        const members = teamMemberRepo.findByTenant(s.tenantId);
-        totalTeamMembers += members.length;
-      }
-
-      res.json({
-        totalTenants: allSubs.total,
-        mrr,
-        activeSubscriptions,
-        trialSubscriptions,
-        totalConversations,
-        totalTeamMembers,
-      });
+      res.json(buildOverview(db, tenantRepo, subRepo, conversationRepo, leadRepo, teamMemberRepo));
     } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner stats failed');
       res.status(500).json({ error: 'Failed to get stats' });
+    }
+  });
+
+  router.get('/overview', ownerOnly, (_req: Request, res: Response) => {
+    try {
+      res.json(buildOverview(db, tenantRepo, subRepo, conversationRepo, leadRepo, teamMemberRepo));
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner overview failed');
+      res.status(500).json({ error: 'Failed to get overview' });
     }
   });
 
@@ -491,4 +494,108 @@ function getPlanPrice(plan: string): number {
   const normalizedPlan = plan === 'professional' ? 'pro' : plan === 'enterprise' ? 'advanced' : plan;
   const prices: Record<string, number> = { free: 0, starter: 29, pro: 49, advanced: 99 };
   return prices[normalizedPlan] || 0;
+}
+
+// Aggregate owner overview from live rows only — every number below is a
+// COUNT/SUM over tenant data or an env-config boolean. No placeholders.
+function buildOverview(db: any, tenantRepo: any, subRepo: any, conversationRepo: any, leadRepo: any, teamMemberRepo: any) {
+  const count = (sql: string, ...params: any[]): number => {
+    try { return Number((db.prepare(sql).get(...params) as any)?.c || 0); } catch { return 0; }
+  };
+  const rows = (sql: string, ...params: any[]): any[] => {
+    try { return db.prepare(sql).all(...params) as any[]; } catch { return []; }
+  };
+  const day = 24 * 60 * 60 * 1000;
+  const since7 = new Date(Date.now() - 7 * day).toISOString();
+  const since30 = new Date(Date.now() - 30 * day).toISOString();
+
+  const tenants = tenantRepo.list(1, 10000).tenants;
+  const subs = subRepo.list(1, 10000).subscriptions;
+  const subByTenant = new Map(subs.map((s: any) => [s.tenantId, s]));
+  let mrr = 0, activeSubscriptions = 0, trialSubscriptions = 0, pastDue = 0, cancelled = 0;
+  const planDistribution: Record<string, number> = {};
+  for (const t of tenants) {
+    const s: any = subByTenant.get(t.id);
+    const plan = (s?.plan || t.plan || 'free').toLowerCase();
+    const status = (s?.status || t.subscriptionStatus || 'none').toLowerCase();
+    planDistribution[plan] = (planDistribution[plan] || 0) + 1;
+    if (status === 'active') { activeSubscriptions++; mrr += getPlanPrice(plan); }
+    if (status === 'trialing') trialSubscriptions++;
+    if (status === 'past_due') pastDue++;
+    if (status === 'cancelled' || status === 'expired') cancelled++;
+  }
+
+  const totalConversations = count('SELECT COUNT(*) as c FROM conversations');
+  const totalLeads = count('SELECT COUNT(*) as c FROM leads');
+  const documentsTotal = count('SELECT COUNT(*) as c FROM kb_documents');
+  const documentsFailed = count("SELECT COUNT(*) as c FROM kb_documents WHERE status = 'failed'");
+  const documentsProcessing = count("SELECT COUNT(*) as c FROM kb_documents WHERE status IN ('queued','processing','parsing','embedding','pending')");
+  const chunksTotal = count('SELECT COUNT(*) as c FROM kb_chunks');
+  const tenantsWithKnowledge = count('SELECT COUNT(DISTINCT tenant_id) as c FROM kb_chunks');
+  const tenantsWithoutKnowledge = Math.max(0, tenants.length - tenantsWithKnowledge);
+
+  const whopKeys = ['STARTER_MONTHLY','STARTER_YEARLY','PRO_MONTHLY','PRO_YEARLY','ADVANCED_MONTHLY','ADVANCED_YEARLY'];
+  const checkoutConfigured = whopKeys.filter(k => Boolean(process.env[`WHOP_CHECKOUT_${k}`])).length;
+  const planIdsConfigured = whopKeys.filter(k => Boolean(process.env[`WHOP_PLAN_${k}`])).length;
+
+  const bridgeDead = (db as any)?.bridgeDead === true;
+  let dbLatencyMs: number | null = null;
+  if (!bridgeDead) {
+    const start = Date.now();
+    try { db.prepare('SELECT 1').get(); dbLatencyMs = Date.now() - start; } catch { dbLatencyMs = null; }
+  }
+
+  return {
+    totalTenants: tenants.length,
+    mrr,
+    activeSubscriptions,
+    trialSubscriptions,
+    pastDueSubscriptions: pastDue,
+    cancelledSubscriptions: cancelled,
+    planDistribution,
+    totalConversations,
+    conversations7d: count('SELECT COUNT(*) as c FROM conversations WHERE started_at >= ?', since7),
+    conversations30d: count('SELECT COUNT(*) as c FROM conversations WHERE started_at >= ?', since30),
+    activeConversations: count("SELECT COUNT(*) as c FROM conversations WHERE status = 'active'"),
+    totalLeads,
+    leads7d: count('SELECT COUNT(*) as c FROM leads WHERE created_at >= ?', since7),
+    leads30d: count('SELECT COUNT(*) as c FROM leads WHERE created_at >= ?', since30),
+    totalTeamMembers: tenants.reduce((n: number, t: any) => n + teamMemberRepo.findByTenant(t.id).length, 0),
+    knowledge: {
+      documentsTotal, documentsFailed, documentsProcessing, chunksTotal,
+      tenantsWithKnowledge, tenantsWithoutKnowledge,
+      healthy: documentsFailed === 0,
+    },
+    recentLeads: rows(
+      `SELECT l.id, l.email, l.phone, l.name, l.lead_score, l.buying_intent, l.created_at, t.name as tenant_name
+       FROM leads l LEFT JOIN tenants t ON t.id = l.tenant_id ORDER BY l.created_at DESC LIMIT 8`,
+    ).map(r => ({ id: r.id, email: r.email, phone: r.phone, name: r.name, leadScore: r.lead_score, buyingIntent: r.buying_intent, createdAt: r.created_at, tenantName: r.tenant_name })),
+    recentConversations: rows(
+      `SELECT c.id, c.status, c.message_count, c.started_at, t.name as tenant_name,
+        (SELECT m.content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.sequence_number DESC LIMIT 1) as last_message
+       FROM conversations c LEFT JOIN tenants t ON t.id = c.tenant_id ORDER BY c.started_at DESC LIMIT 8`,
+    ).map(r => ({ id: r.id, status: r.status, messageCount: r.message_count, startedAt: r.started_at, tenantName: r.tenant_name, lastMessage: r.last_message ? String(r.last_message).slice(0, 140) : null })),
+    topTenants: rows(
+      `SELECT t.id, t.name, COUNT(c.id) as conversations FROM tenants t
+       LEFT JOIN conversations c ON c.tenant_id = t.id GROUP BY t.id, t.name
+       ORDER BY conversations DESC LIMIT 5`,
+    ).map(r => ({ id: r.id, name: r.name, conversations: Number(r.conversations || 0) })),
+    whop: {
+      checkoutConfigured,
+      checkoutTotal: whopKeys.length,
+      planIdsConfigured,
+      webhookSecretSet: Boolean(process.env.WHOP_WEBHOOK_SECRET),
+      portalUrl: process.env.WHOP_PORTAL_URL || 'https://whop.com/hub',
+      ready: checkoutConfigured === whopKeys.length && planIdsConfigured === whopKeys.length && Boolean(process.env.WHOP_WEBHOOK_SECRET),
+    },
+    system: {
+      status: bridgeDead || dbLatencyMs === null ? 'degraded' : 'ok',
+      database: bridgeDead || dbLatencyMs === null ? 'disconnected' : 'connected',
+      dbLatencyMs,
+      uptimeSeconds: Math.round(process.uptime()),
+      nodeEnv: process.env.NODE_ENV || 'development',
+      version: process.env.APP_VERSION || '1.0.0',
+    },
+    generatedAt: new Date().toISOString(),
+  };
 }
