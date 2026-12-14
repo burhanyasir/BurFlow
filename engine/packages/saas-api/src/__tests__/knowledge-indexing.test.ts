@@ -7,6 +7,7 @@ import {
   persistCrawledPages,
   rankChunks,
   sliceChunkToBudget,
+  sweepStaleCrawlPages,
 } from '../utils/knowledge-indexing';
 import { DbKnowledgeBaseProvider } from '../orchestrator/knowledge-base-db-provider';
 import { KbJobQueue } from '../workers/kb-job-queue';
@@ -104,6 +105,21 @@ describe('persistCrawledPages', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].content).toContain('64.95');
     expect(rows[0].content).not.toContain('59.95');
+  });
+
+  it('sweeps deleted same-host pages on rescan, keeps uploads/other hosts', async () => {
+    await persistCrawledPages({
+      db: db as any, tenantId: TENANT, crawledBy: 'test',
+      pages: [
+        { content: 'Old product page that was removed from the store.', title: 'Old', sourceUrl: 'https://shop.example/products/old' },
+        { content: 'Current product page still in the store today.', title: 'New', sourceUrl: 'https://shop.example/products/new' },
+      ],
+    });
+    const swept = sweepStaleCrawlPages(db as any, TENANT, 'https://shop.example/', ['https://shop.example/products/new']);
+    expect(swept).toBe(1);
+    const rows = db.prepare('SELECT content FROM kb_chunks WHERE tenant_id = ?').all(TENANT) as any[];
+    expect(rows.map((r) => r.content).join(' ')).not.toContain('Old product');
+    expect(rows.map((r) => r.content).join(' ')).toContain('Current product');
   });
 
   it('stores chunks without embeddings when no provider is configured', async () => {

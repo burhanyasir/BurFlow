@@ -338,6 +338,37 @@ export function deleteChunksForSourceUrl(db: SqlDatabase, tenantId: string, sour
   }
 }
 
+/**
+ * Rescan sweep: pages on the crawled host that this crawl no longer
+ * sees are deleted (chunks + document), so removed products/policies
+ * stop answering. Uploaded documents (no source_url / other host)
+ * are never touched. Returns pages swept.
+ */
+export function sweepStaleCrawlPages(
+  db: SqlDatabase,
+  tenantId: string,
+  crawlUrl: string,
+  seenSourceUrls: string[],
+): number {
+  let host = '';
+  try { host = new URL(crawlUrl).hostname; } catch { return 0; }
+  if (!host || seenSourceUrls.length === 0) return 0;
+  const seen = new Set(seenSourceUrls);
+  const rows = db.prepare(
+    "SELECT id, source_url FROM kb_documents WHERE tenant_id = ? AND source_type = 'url' AND source_url IS NOT NULL",
+  ).all(tenantId) as Array<{ id: string; source_url: string }>;
+  let swept = 0;
+  for (const row of rows) {
+    let rowHost = '';
+    try { rowHost = new URL(row.source_url).hostname; } catch { continue; }
+    if (rowHost !== host || seen.has(row.source_url)) continue;
+    db.prepare('DELETE FROM kb_chunks WHERE tenant_id = ? AND document_id = ?').run(tenantId, row.id);
+    db.prepare('DELETE FROM kb_documents WHERE tenant_id = ? AND id = ?').run(tenantId, row.id);
+    swept++;
+  }
+  return swept;
+}
+
 function ensureKnowledgeBase(db: SqlDatabase, tenantId: string): string {
   const row = db.prepare(
     'SELECT id FROM knowledge_bases WHERE tenant_id = ? ORDER BY created_at ASC LIMIT 1',

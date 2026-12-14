@@ -13,11 +13,13 @@ import {
   sliceChunkToBudget,
 } from '../utils/knowledge-indexing';
 
-/** Module-level tenant cache invalidation — called on source deletion. */
+/** Registry of live provider instances so invalidation actually clears. */
+const providerRegistry = new Set<DbKnowledgeBaseProvider>();
+
+/** Module-level tenant cache invalidation — called on source deletion/rescan. */
 export function clearTenantKnowledgeCache(tenantId: string): void {
+  for (const provider of providerRegistry) provider.clearTenant(tenantId);
   console.log(`[KnowledgeLookup] Cache invalidated for tenant ${tenantId}`);
-  // The instance caches are cleared via the 60s TTL; this log signals intent.
-  // Future: maintain a registry of provider instances for direct cache clearing.
 }
 
 interface TenantChunk {
@@ -61,6 +63,12 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     private pgDb?: SqlDatabase,
   ) {
     this.fallback = fallback || new DefaultKnowledgeBaseProvider();
+    providerRegistry.add(this);
+  }
+
+  clearTenant(tenantId: string): void {
+    this.chunkCache.delete(tenantId);
+    this.topicCache.delete(tenantId);
   }
 
   /** Primary kb_chunks db; falls back to the snapshot db for old wiring. */
@@ -335,6 +343,6 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
 
   /** Immediately clear cached knowledge for a tenant (called on deletion). */
   static clearTenantCache(tenantId: string): void {
-    console.log(`[KnowledgeLookup] Cache invalidated for tenant ${tenantId}`);
+    clearTenantKnowledgeCache(tenantId);
   }
 }
