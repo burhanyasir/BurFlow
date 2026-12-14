@@ -350,6 +350,7 @@ export function buildGroundedExtractiveAnswer(message: string, knowledge: string
     ...INTENT_SYNONYMS.flatMap((i) => i.terms),
     'price', 'cost', 'charge', 'fee', 'ship', 'shipping', 'deliver', 'delivery',
     'exchange', 'return', 'refund', 'size', 'stock', 'available', 'colour', 'color',
+    'sell', 'selling', 'buy', 'offer', 'offers', 'have', 'get',
   ]);
   const namedTerms = queryTerms.filter((t) => !intentVocab.has(t));
 
@@ -436,7 +437,10 @@ export function buildGroundedExtractiveAnswer(message: string, knowledge: string
   // else. Multi-sentence quote dumps read messy and bury the price.
   const shippingAlsoAsked = /\b(ship|shipping|deliver|delivery|postage)\b/i.test(message);
   if (priceQuestion && !shippingAlsoAsked) {
-    const bestPriced = scored.find((s) => s.priced && (namedTerms.length === 0 || s.namedHits > 0));
+    // Require at least half the named product terms: "cooling vest
+    // 2-pack" must not be answered by a bandana 2-pack (1 of 3 hits).
+    const minNamedHits = namedTerms.length >= 2 ? Math.ceil(namedTerms.length / 2) : namedTerms.length;
+    const bestPriced = scored.find((s) => s.priced && s.namedHits >= minNamedHits);
     if (bestPriced) {
       const amounts = unitAmounts(bestPriced.unit.text);
       let amount = amounts[0];
@@ -460,6 +464,10 @@ export function buildGroundedExtractiveAnswer(message: string, knowledge: string
   for (const candidate of scored) {
     if (picked.length >= 3) break;
     if (candidate.score < Math.max(3, best.score - 4)) continue;
+    // Named-thing questions: quoted units must mention the thing.
+    // "Do you sell laptops?" quoted privacy-policy "we do not sell"
+    // text because only the intent word matched.
+    if (namedTerms.length > 0 && candidate.namedHits === 0 && !shippingAlsoAsked) continue;
     if (priceQuestion && picked.length > 0 && !candidate.priced && candidate.namedHits === 0) continue;
     const key = candidate.unit.text.toLowerCase().replace(/\s+/g, ' ').trim();
     // Duplicate/overlapping units (same sentence in policy + FAQ chunks)
