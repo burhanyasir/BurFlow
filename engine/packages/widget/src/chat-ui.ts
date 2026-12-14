@@ -1602,6 +1602,7 @@ export class ChatWidget {
         // Render chips directly on the assistant message
         const msgEl = this.messagesEl?.querySelector(`[data-message-id="${assistantMsg.id}"]`) as HTMLDivElement;
         if (msgEl) {
+          this.renderProductCards(msgEl);
           this.renderMessageChips(msgEl, this.quickReplies, this.suggestedOptions);
         }
 
@@ -1785,6 +1786,81 @@ export class ChatWidget {
     el.addEventListener('mouseleave', () => { ts.style.opacity = '0.5'; });
 
     this.messagesEl.appendChild(el);
+  }
+
+
+  /** Product cards + source citations from the tenant's own chunks,
+   *  rendered under the answer: image, title, price, view link. */
+  private renderProductCards(msgEl: HTMLDivElement): void {
+    msgEl.querySelectorAll('.cw-product-cards,.cw-citations').forEach((el) => el.remove());
+    const cards: any[] = Array.isArray((this.uiState as any)?.productCards)
+      ? (this.uiState as any).productCards : [];
+    const citations: any[] = Array.isArray((this.uiState as any)?.citations)
+      ? (this.uiState as any).citations : [];
+    if (cards.length > 0) {
+      const wrap = document.createElement('div');
+      wrap.className = 'cw-product-cards';
+      wrap.style.cssText = 'display:flex;gap:8px;margin-top:8px;overflow-x:auto;width:100%;padding-bottom:2px;';
+      for (const card of cards.slice(0, 3)) {
+        const el = document.createElement(card.url ? 'a' : 'div') as HTMLElement;
+        if (card.url) {
+          (el as HTMLAnchorElement).href = card.url;
+          (el as HTMLAnchorElement).target = '_blank';
+          (el as HTMLAnchorElement).rel = 'noopener noreferrer';
+        }
+        el.style.cssText = 'flex:0 0 148px;border:1px solid #E5E7EB;border-radius:12px;overflow:hidden;background:#fff;text-decoration:none;color:#111827;display:flex;flex-direction:column;';
+        if (card.imageUrl) {
+          const img = document.createElement('img');
+          img.src = card.imageUrl; img.alt = card.title || '';
+          img.loading = 'lazy';
+          img.style.cssText = 'width:100%;height:92px;object-fit:cover;display:block;';
+          el.appendChild(img);
+        }
+        const body = document.createElement('div');
+        body.style.cssText = 'padding:8px;display:flex;flex-direction:column;gap:2px;';
+        const title = document.createElement('div');
+        title.textContent = card.title || '';
+        title.style.cssText = 'font-size:12px;font-weight:600;line-height:1.3;';
+        body.appendChild(title);
+        if (card.price) {
+          const price = document.createElement('div');
+          price.textContent = card.compareAtPrice ? `${card.price}  ${card.compareAtPrice}` : card.price;
+          price.style.cssText = 'font-size:12.5px;font-weight:700;color:#0f766e;';
+          body.appendChild(price);
+        }
+        if (card.availability) {
+          const avail = document.createElement('div');
+          avail.textContent = card.availability;
+          avail.style.cssText = 'font-size:11px;color:#6B7280;';
+          body.appendChild(avail);
+        }
+        if (card.url) {
+          const view = document.createElement('div');
+          view.textContent = 'View product →';
+          view.style.cssText = 'font-size:11.5px;font-weight:600;color:#0f766e;margin-top:2px;';
+          body.appendChild(view);
+        }
+        el.appendChild(body);
+        wrap.appendChild(el);
+      }
+      msgEl.appendChild(wrap);
+    }
+    if (citations.length > 0) {
+      const cite = document.createElement('div');
+      cite.className = 'cw-citations';
+      cite.style.cssText = 'margin-top:6px;font-size:11px;color:#6B7280;display:flex;gap:8px;flex-wrap:wrap;';
+      const label = document.createElement('span');
+      label.textContent = 'Source:';
+      cite.appendChild(label);
+      for (const c of citations.slice(0, 3)) {
+        const a = document.createElement('a');
+        a.href = c.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+        a.textContent = c.label || c.url;
+        a.style.cssText = 'color:#0f766e;text-decoration:underline;';
+        cite.appendChild(a);
+      }
+      msgEl.appendChild(cite);
+    }
   }
 
   private renderMessageChips(msgEl: HTMLDivElement, chips: any[], options: string[]): void {
