@@ -228,27 +228,29 @@ describe('PgDatabase bridge — error handling', () => {
     )).toThrow();
   });
 
-  it('unexpected connection loss wakes waiters instead of hanging', () => {
+  it('unexpected connection loss wakes waiters and the bridge self-heals', () => {
     const db = fresh();
     db.prepare('CREATE TABLE kill_t (v INT)').run();
     // The kill op itself throws once the worker marks the bridge dead.
     expect(() => db.killConnection()).toThrow(/connection lost/i);
-    // Subsequent ops fail fast (dead flag), not hang again.
-    expect(() => db.prepare('SELECT 1 AS x').get()).toThrow(/connection lost/i);
-    db.close(); // must be safe on a dead bridge
+    // Regression (prod outage): a dropped connection used to mark the
+    // bridge dead forever — every tenant lookup 503'd until restart.
+    // The next op must respawn the worker/connection and succeed.
+    // (PGlite respawn is a fresh in-memory DB; real pg reconnects to
+    // the same database.)
+    expect(db.prepare('SELECT 1 AS x').get()).toEqual({ x: 1 });
+    db.close(); // must be safe after a respawn
   });
 
-  it('watchdog timeout declares the bridge dead and never hangs', () => {
+  it('watchdog timeout never hangs and the bridge self-heals', () => {
     const db = fresh({ opTimeoutMs: 250 });
     db.prepare('CREATE TABLE sleep_t (v INT)').run();
     // Worker sleeps 5s; main thread must give up after ~250ms.
     const started = Date.now();
     expect(() => db.sleep(5000)).toThrow(/timed out/);
     expect(Date.now() - started).toBeLessThan(3000);
-    // Subsequent ops fail fast (dead flag), not hang again.
-    const t2 = Date.now();
-    expect(() => db.prepare('SELECT 1 AS x').get()).toThrow();
-    expect(Date.now() - t2).toBeLessThan(500);
+    // Subsequent ops respawn instead of failing forever.
+    expect(db.prepare('SELECT 1 AS x').get()).toEqual({ x: 1 });
     db.close();
   });
 });

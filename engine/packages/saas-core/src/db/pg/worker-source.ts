@@ -59,8 +59,15 @@ export const PG_WORKER_SOURCE = `
     var client = new pg.Client({
       connectionString: url,
       connectionTimeoutMillis: connectionTimeoutMillis || 10000,
-      query_timeout: 8000,
-      statement_timeout: 8000
+      // Server-side cancel only. query_timeout is deliberately NOT set:
+      // pg destroys the client when it fires, so one slow query would
+      // kill the whole bridge. statement_timeout cancels the statement
+      // and keeps the connection usable.
+      statement_timeout: 8000,
+      // Managed poolers drop idle sockets; TCP keepalive keeps this
+      // single long-lived connection from going silently stale.
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10000
       // sslmode is honored from the connection string (e.g. ?sslmode=require)
     });
     client.on('error', function (err) {

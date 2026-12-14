@@ -91,8 +91,31 @@ function isDemoTenant(tenant: TenantLike, requestedId?: string): boolean {
   return isDemoTenantId(requestedId) || isDemoTenantId(tenant.id) || isDemoTenantId(tenant.slug);
 }
 
+// Last-known tenant rows, served stale when the DB lookup throws so a
+// Postgres stall does not take every store's widget offline (token mint
+// + chat auth keep working from cache while the bridge reconnects).
+// Only positive hits are cached; a suspended tenant is re-checked
+// within the TTL and stale-served for at most the stale window.
+const tenantCache = new Map<string, { tenant: TenantLike; ts: number }>();
+const widgetConfigCache = new Map<string, { config: { allowedDomains?: unknown }; ts: number }>();
+const TENANT_CACHE_TTL_MS = 60_000;
+const TENANT_CACHE_STALE_MS = 15 * 60_000;
+
 function resolveTenant(tenantRepo: TenantRepository, idOrSlug: string): TenantLike | null {
-  return (tenantRepo.findById(idOrSlug) || tenantRepo.findBySlug(idOrSlug)) as TenantLike | null;
+  const cached = tenantCache.get(idOrSlug);
+  if (cached && Date.now() - cached.ts < TENANT_CACHE_TTL_MS) return cached.tenant;
+  try {
+    const tenant = (tenantRepo.findById(idOrSlug) || tenantRepo.findBySlug(idOrSlug)) as TenantLike | null;
+    if (tenant) tenantCache.set(idOrSlug, { tenant, ts: Date.now() });
+    else tenantCache.delete(idOrSlug);
+    return tenant;
+  } catch (err) {
+    if (cached && Date.now() - cached.ts < TENANT_CACHE_STALE_MS) {
+      console.error(`[auth] tenant lookup failed, serving cached tenant ${idOrSlug}:`, err instanceof Error ? err.message : err);
+      return cached.tenant;
+    }
+    throw err;
+  }
 }
 
 /** Hostname from Origin, falling back to Referer. Null when absent/unparseable. */
@@ -185,8 +208,15 @@ export function checkAllowedOrigin(
   let config: { allowedDomains?: unknown } | null;
   try {
     config = widgetConfigRepo.get(tenantId) as { allowedDomains?: unknown } | null;
+    if (config) widgetConfigCache.set(tenantId, { config, ts: Date.now() });
   } catch {
-    return { ok: false, status: 503, error: 'Widget configuration unavailable' };
+    // Serve last-known allowlist during a DB stall; never widen to allow-all.
+    const cached = widgetConfigCache.get(tenantId);
+    if (cached && Date.now() - cached.ts < TENANT_CACHE_STALE_MS) {
+      config = cached.config;
+    } else {
+      return { ok: false, status: 503, error: 'Widget configuration unavailable' };
+    }
   }
   const allowed = config?.allowedDomains;
   if (!Array.isArray(allowed) || allowed.length === 0) return { ok: true };

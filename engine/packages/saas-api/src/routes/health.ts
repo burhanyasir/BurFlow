@@ -30,12 +30,17 @@ export function createHealthRoutes(db: SqlDatabase): Router {
 
   const uptimeSeconds = (): number => Math.round(process.uptime());
 
-  // GET /health — Liveness probe
+  // GET /health — Liveness probe. Stays 200 while the process is up,
+  // but reports database state honestly (non-blocking flag read — a
+  // sync SELECT here would freeze the loop during a DB stall, and a
+  // green health hid a dead database during the chat outage).
   router.get('/health', (_req: Request, res: Response) => {
+    const bridgeDead = (db as { bridgeDead?: boolean }).bridgeDead === true;
     res.status(200).json({
-      status: 'ok',
+      status: bridgeDead ? 'degraded' : 'ok',
       service: SERVICE_NAME,
       version: APP_VERSION,
+      database: bridgeDead ? 'disconnected' : 'connected',
       uptime: uptimeSeconds(),
       timestamp: new Date().toISOString(),
     });

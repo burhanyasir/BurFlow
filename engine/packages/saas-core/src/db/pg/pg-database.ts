@@ -52,11 +52,11 @@ const FLAG_DEAD = 2;
 export class PgDatabase implements SqlDatabase {
   readonly dialect = 'postgres' as const;
 
-  private worker: Worker;
-  private flag: Int32Array;
-  private deadMsg: Uint8Array;
-  private reqView: Uint8Array;
-  private replyView: Uint8Array;
+  private worker!: Worker;
+  private flag!: Int32Array;
+  private deadMsg!: Uint8Array;
+  private reqView!: Uint8Array;
+  private replyView!: Uint8Array;
   // Init handshake occupies seq 1; the first real op must be 2+ so it can
   // never read the stale init reply.
   private seq = 1;
@@ -65,6 +65,8 @@ export class PgDatabase implements SqlDatabase {
   private deadMessage: string | null = null;
   private opTimeoutMs: number;
   private initTimeoutMs: number;
+  private readonly backend: { url: string } | { pglite: true };
+  private readonly connectionTimeoutMillis: number;
   private readonly statements = new Map<string, PgStatementCached>();
 
   constructor(
@@ -76,12 +78,29 @@ export class PgDatabase implements SqlDatabase {
     // up to a minute per query. Chat-path queries are milliseconds.
     this.opTimeoutMs = opts.opTimeoutMs ?? 10_000;
     this.initTimeoutMs = opts.initTimeoutMs ?? 30_000;
+    this.backend = backend;
+    this.connectionTimeoutMillis = opts.connectionTimeoutMillis ?? 10_000;
+    this.spawnWorker();
+  }
 
+  /**
+   * (Re)create the worker + connection and run the init handshake.
+   *
+   * Self-healing is load-bearing in production: managed Postgres (Neon
+   * pooler) drops idle connections and suspends compute, and one dropped
+   * connection previously marked this bridge dead FOREVER — every tenant
+   * lookup then 503'd and every visitor got the unavailable fallback
+   * until the process restarted, while /api/health stayed green.
+   */
+  private spawnWorker(): void {
     const sab = new SharedArrayBuffer(CHANNEL_BYTES);
     this.flag = new Int32Array(sab, 0, 3);
     this.deadMsg = new Uint8Array(sab, HEADER_BYTES, DEAD_MSG_BYTES);
     this.reqView = new Uint8Array(sab, REQ_START, REQ_CAP);
     this.replyView = new Uint8Array(sab, REPLY_START);
+    this.seq = 1;
+    this.dead = false;
+    this.deadMessage = null;
 
     const workerData: Record<string, unknown> = {
       flag: this.flag,
@@ -89,21 +108,22 @@ export class PgDatabase implements SqlDatabase {
       reqView: this.reqView,
       replyView: this.replyView,
     };
-    if ('url' in backend) {
-      workerData.url = backend.url;
-      workerData.connectionTimeoutMillis = opts.connectionTimeoutMillis ?? 10_000;
+    if ('url' in this.backend) {
+      workerData.url = this.backend.url;
+      workerData.connectionTimeoutMillis = this.connectionTimeoutMillis;
     } else {
       workerData.pglite = true;
     }
 
-    this.worker = new Worker(PG_WORKER_SOURCE, { eval: true, workerData });
-    this.worker.unref();
+    const worker = new Worker(PG_WORKER_SOURCE, { eval: true, workerData });
+    this.worker = worker;
+    worker.unref();
 
-    this.worker.on('error', (err: Error) => {
-      this.markDead('worker error: ' + (err?.message || String(err)));
+    worker.on('error', (err: Error) => {
+      if (this.worker === worker) this.markDead('worker error: ' + (err?.message || String(err)));
     });
-    this.worker.on('exit', () => {
-      if (!this.closed) this.markDead('worker exited unexpectedly');
+    worker.on('exit', () => {
+      if (!this.closed && this.worker === worker) this.markDead('worker exited unexpectedly');
     });
 
     try {
@@ -114,8 +134,16 @@ export class PgDatabase implements SqlDatabase {
       }
     } catch (err) {
       this.destroyWorker();
+      this.markDead(err instanceof Error ? err.message : String(err));
       throw err;
     }
+  }
+
+  /** Replace a dead bridge with a fresh worker/connection. */
+  private respawn(reason: string): void {
+    console.error(`[db] PostgreSQL bridge respawning (${reason})`);
+    this.destroyWorker();
+    this.spawnWorker();
   }
 
   prepare(sql: string): SqlStatement {
@@ -164,13 +192,19 @@ export class PgDatabase implements SqlDatabase {
 
   close(): void {
     if (this.closed) return;
+    const wasDead = this.dead;
     this.closed = true;
     try {
-      this.syncCall({ type: 'close' });
+      if (!wasDead) this.executeOp({ type: 'close' });
     } catch {
       // Even if the worker is unresponsive, tear it down below.
     }
     this.destroyWorker();
+  }
+
+  /** Non-blocking bridge state for health checks (never runs a query). */
+  get bridgeDead(): boolean {
+    return this.dead || Atomics.load(this.flag, FLAG_DEAD) === 1;
   }
 
   /** Test hook: simulate an unexpected async connection loss (no reply). */
@@ -185,21 +219,42 @@ export class PgDatabase implements SqlDatabase {
 
   private syncCall(op: Omit<WorkerOp, 'id'>): unknown {
     if (this.closed) throw new Error('Database is closed');
-    if (this.dead) throw new Error(this.deadMessage || 'PostgreSQL connection lost');
+    // Bridge died between ops (idle connection dropped by the pooler):
+    // reconnect first, then run the op on the fresh connection.
+    if (this.dead || Atomics.load(this.flag, FLAG_DEAD) === 1) {
+      this.respawn(this.deadMessage || this.readDeadMessage() || 'connection lost');
+    }
+    try {
+      return this.executeOp(op);
+    } catch (err) {
+      const bridgeLost = this.dead
+        || Atomics.load(this.flag, FLAG_DEAD) === 1
+        || (err instanceof Error && /timed out/.test(err.message));
+      if (!bridgeLost) throw err;
+      // One retry on a fresh connection for plain reads only — a write
+      // whose reply was lost may already have committed, so it must
+      // surface its error instead of silently duplicating.
+      const sql = (op as { sql?: string }).sql || '';
+      const isRead = op.type === 'query' && /^\s*select\b/i.test(sql);
+      if (!isRead) throw err; // stays dead; the next op respawns first
+      this.respawn(err instanceof Error ? err.message : String(err));
+      return this.executeOp(op);
+    }
+  }
 
+  private executeOp(op: Omit<WorkerOp, 'id'>): unknown {
     const id = ++this.seq;
     this.sendRequest({ id, ...op } as WorkerOp);
-
     try {
       this.waitForDone(id, this.opTimeoutMs, `database operation timed out after ${this.opTimeoutMs}ms`);
       const reply = this.readReply();
       if (!reply.ok) throw deserializeError(reply.error!);
       return reply.result;
     } catch (err) {
-      // A timeout means the worker is wedged — terminate it so nothing leaks.
+      // A timeout means the worker is wedged — mark dead so syncCall
+      // respawns it instead of leaking a stuck connection.
       if (err instanceof Error && /timed out/.test(err.message)) {
         this.markDead(err.message);
-        this.destroyWorker();
       }
       throw err;
     }
@@ -246,6 +301,9 @@ export class PgDatabase implements SqlDatabase {
     if (this.dead) return;
     this.dead = true;
     this.deadMessage = message;
+    // Never silent: a dead bridge previously took chat down with no log
+    // line at all while health stayed green.
+    console.error(`[db] PostgreSQL bridge dead: ${message}`);
   }
 
   private destroyWorker(): void {

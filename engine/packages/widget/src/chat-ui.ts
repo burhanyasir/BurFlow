@@ -1628,6 +1628,7 @@ export class ChatWidget {
       this.isStreaming = false;
       this.updateSendButton();
     }
+    this.hideTypingIndicator();
   }
 
   abort(): void {
@@ -2084,9 +2085,10 @@ export class ChatWidget {
   }
 
   private hideTypingIndicator(): void {
-    if (!this.isStreaming) {
-      this.renderUiState();
-    }
+    // Unconditional: onComplete/onError call this BEFORE clearing
+    // isStreaming, so gating on !isStreaming left "Thinking…" on screen
+    // forever next to the finished/fallback answer.
+    this.renderUiState();
   }
 
   private createCtaButton(cta: Record<string, unknown>): HTMLDivElement | null {

@@ -61,6 +61,7 @@ export class KbIndexWorker {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private cleanupTimer: ReturnType<typeof setInterval> | null = null;
   private activeJobs = new Map<string, AbortController>();
+  private consecutivePollFailures = 0;
 
   constructor(deps: KbIndexWorkerDeps) {
     this.deps = deps;
@@ -133,6 +134,7 @@ export class KbIndexWorker {
   private poll(): void {
     if (!this.running) return;
 
+    let delay = POLL_INTERVAL_MS;
     try {
       while (this.activeJobs.size < MAX_CONCURRENCY) {
         const job = this.queue.claimNext();
@@ -143,11 +145,21 @@ export class KbIndexWorker {
           createContextLogger(baseLogger).error({ err, jobId: job.id }, 'Unhandled error in processJob');
         });
       }
+      this.consecutivePollFailures = 0;
     } catch (err) {
-      createContextLogger(baseLogger).error({ err }, 'Poll cycle error');
+      // Circuit breaker: claimNext is a sync DB call — during a Postgres
+      // stall each poll froze the whole server for the 10s op watchdog,
+      // every 5s, starving chat. Back off exponentially (cap 5 min) so
+      // the visitor path keeps the event loop while the DB recovers.
+      this.consecutivePollFailures += 1;
+      delay = Math.min(300_000, POLL_INTERVAL_MS * 2 ** Math.min(this.consecutivePollFailures, 6));
+      createContextLogger(baseLogger).error(
+        { err, consecutivePollFailures: this.consecutivePollFailures, nextPollMs: delay },
+        'Poll cycle error — backing off',
+      );
     }
 
-    this.pollTimer = setTimeout(() => this.poll(), POLL_INTERVAL_MS);
+    this.pollTimer = setTimeout(() => this.poll(), delay);
     if (this.pollTimer.unref) this.pollTimer.unref(); // Don't block process exit
   }
 
