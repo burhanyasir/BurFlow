@@ -83,7 +83,11 @@ function stripGenericFiller(text: string): string {
 }
 
 function deduplicateSentences(text: string): string {
-  const sentences = text.match(/[^.!?]+[.!?]+/g) || [text];
+  // Protect decimal points (A$59.95) — splitting there dropped the
+  // "95." fragment as a too-short sentence and quoted A$59. live.
+  const protectedText = text.replace(/(\d)\.(\d)/g, '$1\u0001$2');
+  const sentences = (protectedText.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [protectedText])
+    .map((s) => s.replace(/\u0001/g, '.'));
   const seen = new Set<string>();
   const unique: string[] = [];
 
