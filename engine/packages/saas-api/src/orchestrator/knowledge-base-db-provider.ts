@@ -44,7 +44,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   private fallback: KnowledgeBaseProvider;
   private chunkCache = new Map<string, { chunks: TenantChunk[]; ts: number }>();
   private queryEmbeddingCache = new Map<string, { vector: number[] | null; ts: number }>();
-  private CACHE_TTL = 60_000;
+  private CACHE_TTL = 300_000;
   /** Hard cap on knowledge text injected into the LLM prompt (~2-3k tokens). */
   private static KNOWLEDGE_CHAR_BUDGET = 10_000;
   /** Max chunks to inject per answer. */
@@ -185,8 +185,11 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     // DB stall: serve the last good corpus instead of overwriting the
     // cache with empty — chat keeps answering from cached knowledge
     // while Postgres recovers.
-    if (loadFailed && chunks.length === 0 && cached && cached.chunks.length > 0) {
-      return cached.chunks;
+    if (loadFailed && chunks.length === 0) {
+      if (cached && cached.chunks.length > 0) return cached.chunks;
+      // Never cache an empty corpus from a failed load — it poisoned
+      // answers for the whole TTL after one DB stall.
+      return chunks;
     }
     this.chunkCache.set(tenantId, { chunks, ts: Date.now() });
     return chunks;
