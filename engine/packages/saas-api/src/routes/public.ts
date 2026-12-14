@@ -65,7 +65,7 @@ export function computeScanReadiness(e: ScanEvidence): { score: number; factors:
   const pol = e.policies.filter((x) => x.found).length;
   if (pol > 0) add(Math.min(15, pol * 3), 'Policy pages found');
   if (e.faqCount > 0) add(10, 'FAQ content found');
-  return { score: Math.min(100, score), factors };
+  return { score: Math.min(95, score), factors };
 }
 
 export function buildScanGaps(e: ScanEvidence, failedPages: number): string[] {
@@ -94,7 +94,8 @@ export function buildSampleQuestions(input: {
   if (input.products.length > 1) qs.push(`Which should I choose: ${input.products[0]} or ${input.products[1]}?`);
   if (has('shipping')) qs.push('How much is shipping and how long does delivery take?');
   if (has('returns')) qs.push('What is your returns or exchange policy?');
-  if (input.services[0]) qs.push(`Do you offer ${input.services[0]}?`);
+  const service = input.services.find((x) => !/delivery|shipping|help|support|terms|privacy/i.test(x));
+  if (service) qs.push(`Do you offer ${service}?`);
   for (const q of input.faqQuestions) { if (qs.length < 5) qs.push(q); }
   if (has('contact')) qs.push('How can I contact your team?');
   return [...new Set(qs)].slice(0, 5);
