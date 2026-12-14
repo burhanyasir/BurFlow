@@ -307,11 +307,13 @@ export function buildGroundedExtractiveAnswer(message: string, knowledge: string
     let score = 0;
     let distinctiveHits = 0;
     let namedHits = 0;
+    const hit = (term: string) =>
+      haystack.includes(term) || (term.endsWith('s') && haystack.includes(term.slice(0, -1)));
     for (const term of queryTerms) {
-      if (haystack.includes(term)) { score += 3; distinctiveHits++; }
+      if (hit(term)) { score += 3; distinctiveHits++; }
     }
     for (const term of namedTerms) {
-      if (haystack.includes(term)) namedHits++;
+      if (hit(term)) namedHits++;
     }
     for (const term of intentTerms) {
       if (lower.includes(term)) score += 2;
