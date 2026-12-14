@@ -187,7 +187,7 @@ export function relevantProductCards(
 
 export interface Citation { label: string; url: string }
 
-export function extractCitations(knowledge: string, cards: ProductCard[]): Citation[] {
+export function extractCitations(knowledge: string, cards: ProductCard[], message = ''): Citation[] {
   const seen = new Set<string>();
   const citations: Citation[] = [];
   for (const card of cards) {
@@ -197,9 +197,19 @@ export function extractCitations(knowledge: string, cards: ProductCard[]): Citat
     }
   }
   if (citations.length === 0) {
+    // No card in play: only cite a page that matches the question's
+    // topic. Live, a shipping answer cited a lick-mat product page
+    // because it was simply the first URL in the corpus.
+    const topicTerms = /\b(ship|shipping|deliver|delivery|postage|dispatch)\b/i.test(message)
+      ? ['ship', 'deliver', 'faq']
+      : /\b(return|exchange|refund)\b/i.test(message) ? ['return', 'exchange', 'refund', 'faq']
+      : /\b(size|sizing|measure)\b/i.test(message) ? ['size', 'sizing', 'measure', 'faq']
+      : [];
     for (const match of (knowledge || '').match(URL_RE) || []) {
       const url = cleanUrl(match);
       if (seen.has(url) || IMAGE_RE.test(url)) continue;
+      if (topicTerms.length && !topicTerms.some((t) => url.toLowerCase().includes(t))) continue;
+      if (!topicTerms.length && /\/products\//i.test(url)) continue;
       seen.add(url);
       const label = url.replace(/^https?:\/\//, '').split('/').slice(1).join(' ')
         .replace(/[-_]/g, ' ').trim().slice(0, 48) || 'Source';
@@ -439,6 +449,19 @@ export function buildObjectionAnswer(
   const single = cards.find((c) => !/2[- ]?pack|bundle/i.test(c.title) && c.price);
   const bundle = cards.find((c) => /2[- ]?pack|bundle/i.test(c.title) && c.price);
   const facts: string[] = [];
+  // Verified sale: compare-at above price in the tenant's own chunks,
+  // or a named sale in the knowledge. Only then mention it.
+  const saleCard = cards.find((c) => c.price && c.compareAtPrice
+    && (moneyValue(c.compareAtPrice) || 0) > (moneyValue(c.price) || 0));
+  if (saleCard) {
+    facts.push(language === 'roman-urdu'
+      ? `${saleCard.title} is waqt sale par ${saleCard.price} hai, pehle ${saleCard.compareAtPrice} tha.`
+      : `The ${saleCard.title} is currently on sale at ${saleCard.price}, down from ${saleCard.compareAtPrice}.`);
+  } else if (/\b(christmas sale|sale is on|on sale now)\b/i.test(knowledge) && single?.price) {
+    facts.push(language === 'roman-urdu'
+      ? `Is waqt sale chal rahi hai aur ${single.title} ${single.price} mein mil raha hai.`
+      : `A sale is on right now, and the ${single.title} is ${single.price}.`);
+  }
   if (single && bundle) {
     const s = moneyValue(single.price); const b = moneyValue(bundle.price);
     if (s !== null && b !== null && b < s * 2) {

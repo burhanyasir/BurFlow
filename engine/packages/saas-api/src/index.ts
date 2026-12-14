@@ -106,28 +106,29 @@ if (NODE_ENV === 'production') {
     { key: 'DATABASE_URL', purpose: 'PostgreSQL connection string (production uses Neon; the app refuses to fall back to SQLite)' },
     { key: 'APP_URL', purpose: 'Public URL for email links and webhook redirects (no localhost fallback in production)' },
     { key: 'PIPELINE_URL', purpose: 'Internal URL for pipeline-orchestrator sync (no localhost fallback in production)' },
-    { key: 'WHOP_WEBHOOK_SECRET', purpose: 'Whop webhook signature verification' },
     { key: 'OPENROUTER_API_KEY', purpose: 'OpenRouter embeddings for knowledge pipeline (fallback: OPENAI_API_KEY)' },
     { key: 'INTERNAL_SYNC_KEY', purpose: 'Secure sync between API and pipeline services' },
     // NOTE: email API key (RESEND_API_KEY, with SENDGRID_API_KEY accepted as a
     // legacy fallback) is enforced in the Email Provider section below, since
     // either variable satisfies the production requirement.
-    { key: 'WHOP_CHECKOUT_STARTER_MONTHLY', purpose: 'Whop checkout URL for Starter monthly' },
-    { key: 'WHOP_PLAN_STARTER_MONTHLY', purpose: 'Whop plan ID for Starter monthly webhook mapping' },
-    { key: 'WHOP_CHECKOUT_STARTER_YEARLY', purpose: 'Whop checkout URL for Starter yearly' },
-    { key: 'WHOP_PLAN_STARTER_YEARLY', purpose: 'Whop plan ID for Starter yearly webhook mapping' },
-    { key: 'WHOP_CHECKOUT_PRO_MONTHLY', purpose: 'Whop checkout URL for Pro monthly' },
-    { key: 'WHOP_PLAN_PRO_MONTHLY', purpose: 'Whop plan ID for Pro monthly webhook mapping' },
-    { key: 'WHOP_CHECKOUT_PRO_YEARLY', purpose: 'Whop checkout URL for Pro yearly' },
-    { key: 'WHOP_PLAN_PRO_YEARLY', purpose: 'Whop plan ID for Pro yearly webhook mapping' },
-    { key: 'WHOP_CHECKOUT_ADVANCED_MONTHLY', purpose: 'Whop checkout URL for Advanced monthly' },
-    { key: 'WHOP_PLAN_ADVANCED_MONTHLY', purpose: 'Whop plan ID for Advanced monthly webhook mapping' },
-    { key: 'WHOP_CHECKOUT_ADVANCED_YEARLY', purpose: 'Whop checkout URL for Advanced yearly' },
-    { key: 'WHOP_PLAN_ADVANCED_YEARLY', purpose: 'Whop plan ID for Advanced yearly webhook mapping' },
   );
 }
 
-const OPTIONAL_WARN_ENV_VARS: { key: string; purpose: string }[] = [];
+const OPTIONAL_WARN_ENV_VARS: { key: string; purpose: string }[] = [
+  { key: 'WHOP_WEBHOOK_SECRET', purpose: 'Whop webhook signature verification — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_CHECKOUT_STARTER_MONTHLY', purpose: 'Whop checkout URL for Starter monthly — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_PLAN_STARTER_MONTHLY', purpose: 'Whop plan ID for Starter monthly webhook mapping — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_CHECKOUT_STARTER_YEARLY', purpose: 'Whop checkout URL for Starter yearly — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_PLAN_STARTER_YEARLY', purpose: 'Whop plan ID for Starter yearly webhook mapping — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_CHECKOUT_PRO_MONTHLY', purpose: 'Whop checkout URL for Pro monthly — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_PLAN_PRO_MONTHLY', purpose: 'Whop plan ID for Pro monthly webhook mapping — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_CHECKOUT_PRO_YEARLY', purpose: 'Whop checkout URL for Pro yearly — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_PLAN_PRO_YEARLY', purpose: 'Whop plan ID for Pro yearly webhook mapping — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_CHECKOUT_ADVANCED_MONTHLY', purpose: 'Whop checkout URL for Advanced monthly — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_PLAN_ADVANCED_MONTHLY', purpose: 'Whop plan ID for Advanced monthly webhook mapping — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_CHECKOUT_ADVANCED_YEARLY', purpose: 'Whop checkout URL for Advanced yearly — checkout/webhook degraded until set, app still starts' },
+  { key: 'WHOP_PLAN_ADVANCED_YEARLY', purpose: 'Whop plan ID for Advanced yearly webhook mapping — checkout/webhook degraded until set, app still starts' },
+];
 
 for (const { key, purpose } of REQUIRED_ENV_VARS) {
   if (!process.env[key]) {
@@ -144,7 +145,7 @@ if (NODE_ENV === 'production') {
   assertStrongProductionSecret('INTERNAL_SYNC_KEY', process.env.INTERNAL_SYNC_KEY);
 }
 
-for (const { key, purpose } of OPTIONAL_WARN_ENV_VARS) {
+for (const { key, purpose } of NODE_ENV === 'production' ? OPTIONAL_WARN_ENV_VARS : []) {
   if (!process.env[key]) {
     logger.warn({ key, purpose }, `Missing optional environment variable ${key} — ${purpose}`);
   }
