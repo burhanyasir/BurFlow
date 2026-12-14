@@ -87,7 +87,7 @@ interface CurrentPlan {
   // interval are display fields the API also returns).
   planId?: string; planName?: string;
   id?: string; name?: string; price?: number; currency?: string; interval?: string;
-  paddleSubscriptionId?: string | null;
+  whopMembershipId?: string | null;
   features: string[];
   conversationsLimit: number; conversationsUsed: number;
   documentsLimit: number; documentsUsed: number;
@@ -819,8 +819,8 @@ function BillingSection() {
 
   const usagePct = (used: number, limit: number) => limit > 0 ? Math.min(Math.round((used / limit) * 100), 100) : 0;
 
-  // Real subscription management: ask the API for a Paddle customer-portal
-  // session. Workspaces without a Paddle subscription land on the billing
+  // Real subscription management: ask the API for a Whop customer-portal
+  // session. Workspaces without a Whop subscription land on the billing
   // page instead of a dead route.
   const handleManageSubscription = async () => {
     try {
@@ -897,8 +897,8 @@ function BillingSection() {
               </div>
               <div className="pt-2">
                 <p className="text-sm text-[rgba(255,255,255,0.5)] text-center">
-                  {plan.paddleSubscriptionId
-                    ? 'Payment details are managed securely in the Paddle customer portal.'
+                  {plan.whopMembershipId
+                    ? 'Payment details are managed securely in the Whop customer portal.'
                     : 'No payment method on file — you will be asked at checkout when you upgrade.'}
                 </p>
               </div>
@@ -915,9 +915,9 @@ function BillingSection() {
         </PremiumCardHeader>
         <PremiumCardContent>
           <p className="text-sm text-[rgba(255,255,255,0.5)]">
-            {plan?.paddleSubscriptionId
-              ? 'Your card is held by Paddle, our payment provider — use Manage Subscription above to view or update it. We never store card details.'
-              : 'No payment method on file. When you upgrade, checkout is handled securely by Paddle.'}
+            {plan?.whopMembershipId
+              ? 'Your card is held by Whop, our payment provider — use Manage Subscription above to view or update it. We never store card details.'
+              : 'No payment method on file. When you upgrade, checkout is handled securely by Whop.'}
           </p>
         </PremiumCardContent>
       </PremiumCard>

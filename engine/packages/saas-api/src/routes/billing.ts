@@ -1,12 +1,12 @@
 import { Router, Request, Response } from 'express';
-import { PaddleClient, SubscriptionRepository, TenantRepository, InvoiceRepository, PaymentRepository, BillingEventRepository, getPlanConfig, getTierById, PADDLE_TIERS, PADDLE_TRIAL_DAYS, ConversationRepository, UsageRepository, KbDocumentRepository } from '@conversation-engine/saas-core';
+import { SubscriptionRepository, TenantRepository, InvoiceRepository, PaymentRepository, BillingEventRepository, getPlanConfig, getTierById, WHOP_TIERS, WHOP_TRIAL_DAYS, getTierCheckoutUrl, isWhopConfigured, ConversationRepository, UsageRepository, KbDocumentRepository } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validationError, validateRequiredEnum, VALID_SUBSCRIPTION_PLANS } from '../middleware/validate';
 import type { SubscriptionPlan } from '@conversation-engine/saas-core';
 
 const logger = createLogger('saas-api:billing');
 
-/** Feature list for the free plan (Paddle catalog covers paid tiers only). */
+/** Feature list for the free plan (Whop catalog covers paid tiers only). */
 const FREE_PLAN_FEATURES = ['100 conversations/month', '5 documents', '1 knowledge base', '1 team member', 'Basic analytics'];
 
 export interface BillingRoutesDeps {
@@ -29,11 +29,9 @@ export function createBillingRoutes(
   conversationRepo: ConversationRepository,
   usageRepo: UsageRepository,
   docRepo: KbDocumentRepository,
-  paddle?: PaddleClient,
 ): Router {
   const router = Router();
-  // Paddle is the sole billing provider. The client is injectable for tests.
-  const client = paddle || new PaddleClient();
+  // Whop is the sole billing provider (checkout links + webhooks).
 
   function planDisplay(planId: string): { name: string; features: string[] } {
     if (planId === 'free') return { name: 'Free', features: FREE_PLAN_FEATURES };
@@ -52,26 +50,26 @@ export function createBillingRoutes(
           priceYearly: 0,
           currency: 'USD',
           interval: 'month' as const,
-          paddlePriceIds: { monthly: '', yearly: '' },
-          paddleProductId: '',
+          whopCheckoutUrls: { monthly: '', yearly: '' },
+          checkoutConfigured: false,
           features: FREE_PLAN_FEATURES,
           limits: getPlanConfig('free'),
         },
-        ...PADDLE_TIERS.map(t => ({
+        ...WHOP_TIERS.map(t => ({
           id: t.id,
           name: t.name,
           price: t.monthly.price,
           priceYearly: t.yearly.price,
           currency: 'USD',
           interval: 'month' as const,
-          paddlePriceIds: { monthly: t.monthly.paddlePriceId, yearly: t.yearly.paddlePriceId },
-          paddleProductId: t.paddleProductId,
+          whopCheckoutUrls: { monthly: t.monthly.checkoutUrl, yearly: t.yearly.checkoutUrl },
+          checkoutConfigured: Boolean(t.monthly.checkoutUrl || t.yearly.checkoutUrl),
           trialDays: t.monthly.trialDays,
           features: t.features,
           limits: getPlanConfig(t.id),
         })),
       ];
-      res.json({ plans, trialDays: PADDLE_TRIAL_DAYS });
+      res.json({ plans, trialDays: WHOP_TRIAL_DAYS, provider: 'whop', checkoutConfigured: isWhopConfigured() });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Plans fetch failed');
       res.status(500).json({ error: 'Failed to fetch plans' });
@@ -100,6 +98,7 @@ export function createBillingRoutes(
         currency: 'USD',
         interval: 'month',
         status: sub?.status || 'active',
+        whopMembershipId: sub?.paddleSubscriptionId || null,
         paddleSubscriptionId: sub?.paddleSubscriptionId || null,
         currentPeriodStart: sub?.currentPeriodStart || null,
         currentPeriodEnd: sub?.currentPeriodEnd || null,
@@ -158,11 +157,16 @@ export function createBillingRoutes(
     }
   });
 
-  // Paddle is the sole billing provider. Checkout is opened client-side via
-  // @paddle/paddle-js (openPaddleCheckout); there is deliberately no
-  // server-side redirect checkout anymore.
-  router.post('/checkout', (_req: Request, res: Response) => {
-    res.status(410).json({ error: 'Server-side checkout is discontinued. Subscriptions are managed through Paddle checkout from the dashboard.' });
+  // Whop-hosted checkout: return the configured purchase URL for the
+  // requested tier/interval, or an honest not-configured error.
+  router.post('/checkout', requireJsonObject, (req: Request, res: Response) => {
+    const plan = String(req.body?.plan || '');
+    const interval = req.body?.billingPeriod === 'annual' || req.body?.interval === 'year' ? 'year' : 'month';
+    const error = validateRequiredEnum(plan, 'plan', VALID_SUBSCRIPTION_PLANS);
+    if (error) return validationError(res, [error]);
+    const url = getTierCheckoutUrl(plan, interval as 'month' | 'year');
+    if (!url) return res.status(503).json({ error: 'Online checkout is not configured yet. Submit a plan request and the owner will activate it after review.', provider: 'whop', checkoutConfigured: false });
+    res.json({ url, provider: 'whop' });
   });
 
   router.post('/change-plan', requireJsonObject, async (req: Request, res: Response) => {
@@ -180,29 +184,13 @@ export function createBillingRoutes(
       }
 
       const newPlan = plan as SubscriptionPlan;
-      const tier = getTierById(newPlan);
-      const priceId = tier?.monthly.paddlePriceId || '';
-      if (!priceId) {
-        return res.status(400).json({ error: `Plan "${newPlan}" is not configured with a Paddle price ID` });
+      const url = getTierCheckoutUrl(newPlan, 'month');
+      if (!url) {
+        return res.status(503).json({ error: `Plan "${newPlan}" checkout is not configured yet on Whop` });
       }
-
-      if (sub.paddleSubscriptionId) {
-        try {
-          await client.updateSubscriptionItems(sub.paddleSubscriptionId, [{ priceId, quantity: 1 }]);
-        } catch (err: any) {
-          createContextLogger(logger).error({ err }, 'Paddle subscription update failed');
-          return res.status(502).json({ error: 'Failed to update subscription with Paddle' });
-        }
-      }
-
-      subRepo.update(req.tenantId!, {
-        plan: newPlan,
-        paddlePriceId: priceId || undefined,
-        currentPeriodEnd: sub.currentPeriodEnd,
-      });
-      tenantRepo.update(req.tenantId!, { plan: newPlan });
-
-      res.json({ message: `Plan changed to ${tier?.name || newPlan}`, plan: newPlan });
+      // Plan changes happen by purchasing the new tier on Whop; the webhook
+      // activates it. Never flip the plan locally without payment.
+      return res.status(409).json({ error: 'Change plan through Whop checkout', checkoutUrl: url, plan: newPlan });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Plan change failed');
       res.status(500).json({ error: 'Failed to change plan' });
@@ -215,12 +203,7 @@ export function createBillingRoutes(
       if (!sub) return res.status(404).json({ error: 'No active subscription' });
 
       if (sub.paddleSubscriptionId) {
-        try {
-          await client.cancelSubscription(sub.paddleSubscriptionId);
-        } catch (err: any) {
-          createContextLogger(logger).error({ err }, 'Paddle cancellation failed');
-          return res.status(502).json({ error: 'Failed to cancel subscription with Paddle' });
-        }
+        return res.status(409).json({ error: 'Cancel your membership in Whop', portalUrl: process.env.WHOP_PORTAL_URL || 'https://whop.com/hub' });
       }
 
       subRepo.update(req.tenantId!, {
@@ -243,12 +226,7 @@ export function createBillingRoutes(
       if (!sub) return res.status(404).json({ error: 'No subscription found' });
 
       if (sub.paddleSubscriptionId) {
-        try {
-          await client.resumeSubscription(sub.paddleSubscriptionId);
-        } catch (err: any) {
-          createContextLogger(logger).error({ err }, 'Paddle resume failed');
-          return res.status(502).json({ error: 'Failed to resume subscription with Paddle' });
-        }
+        return res.status(409).json({ error: 'Resume your membership in Whop', portalUrl: process.env.WHOP_PORTAL_URL || 'https://whop.com/hub' });
       }
 
       subRepo.update(req.tenantId!, { status: 'active', cancelledAt: undefined });
@@ -269,20 +247,8 @@ export function createBillingRoutes(
       const tenant = tenantRepo.findById(req.tenantId!);
       if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
 
-      const customerId = tenant.paddleCustomerId || sub.paddleCustomerId;
-      if (!customerId) {
-        return res.status(400).json({ error: 'No Paddle customer linked to this workspace' });
-      }
-      const subscriptionIds = [sub.paddleSubscriptionId].filter((x): x is string => Boolean(x));
-
-      try {
-        const portalSession = await client.createPortalSession(customerId, subscriptionIds);
-        // Paddle returns the portal URL under urls.general.overview.
-        res.json({ url: portalSession?.urls?.general?.overview || '' });
-      } catch (err: any) {
-        createContextLogger(logger).error({ err }, 'Paddle portal session failed');
-        res.status(502).json({ error: 'Failed to create customer portal session' });
-      }
+      void tenant;
+      res.json({ url: process.env.WHOP_PORTAL_URL || 'https://whop.com/hub', provider: 'whop' });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Manage billing failed');
       res.status(500).json({ error: 'Failed to open billing management' });

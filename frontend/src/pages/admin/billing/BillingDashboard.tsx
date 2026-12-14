@@ -8,7 +8,7 @@ import { apiClient } from '../../../lib/api-client';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
 import { Check, CreditCard, FileText, MessageSquare, RefreshCw, Zap, AlertTriangle, Clock, Send, Inbox } from 'lucide-react';
-import { isPaddleConfigured, openPaddleCheckout, onPaddleCheckoutEvent } from '../../../lib/paddle';
+import { isWhopConfigured, openWhopCheckout } from '../../../lib/whop';
 
 const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', href: '/dashboard' },
@@ -29,7 +29,7 @@ interface PlanLimits {
 interface Plan {
   id: string; name: string; price: number; priceYearly: number; currency: string;
   interval: string; trialDays?: number;
-  paddlePriceIds?: { monthly: string; yearly: string };
+  whopCheckoutUrls?: { monthly: string; yearly: string };
   features: string[]; limits: PlanLimits;
 }
 interface CurrentSubscription { planId: string; planName: string; status: string; currentPeriodStart: string; currentPeriodEnd: string; trialEnd: string | null; cancelledAt: string | null; onTrial: boolean; daysLeftInTrial: number | null; conversationsLimit: number; conversationsUsed: number; documentsLimit: number; documentsUsed: number; teamMembers: number; features: string[]; }
@@ -61,7 +61,7 @@ export default function BillingDashboard() {
   const [pendingRequest, setPendingRequest] = useState<PendingRequest | null>(null);
   const [requestingPlan, setRequestingPlan] = useState<string | null>(null);
   const [checkoutPlan, setCheckoutPlan] = useState<string | null>(null);
-  const checkoutConfigured = isPaddleConfigured();
+  const checkoutConfigured = isWhopConfigured();
 
   const [supportSubject, setSupportSubject] = useState('');
   const [supportMessage, setSupportMessage] = useState('');
@@ -105,50 +105,17 @@ export default function BillingDashboard() {
     } finally { setRequestingPlan(null); }
   };
 
-  // Paid upgrades go through Paddle checkout when it is configured; the
-  // webhook activates the plan server-side, so poll /billing/current after
-  // checkout.completed until the new plan shows up.
+  // Paid upgrades go through Whop-hosted checkout; the webhook activates
+  // the plan server-side after payment.
   const handleUpgrade = (plan: Plan) => {
-    const priceId = billingPeriod === 'year' ? plan.paddlePriceIds?.yearly : plan.paddlePriceIds?.monthly;
-    if (!checkoutConfigured || !priceId) {
+    const serverUrl = billingPeriod === 'year' ? plan.whopCheckoutUrls?.yearly : plan.whopCheckoutUrls?.monthly;
+    if (!openWhopCheckout(plan.id, billingPeriod, serverUrl)) {
       addToast('Online checkout is not configured yet — submit a plan request and the owner will activate it after review.', 'info');
       return;
     }
     setCheckoutPlan(plan.id);
-    openPaddleCheckout({
-      priceId,
-      email: user?.email,
-      customData: tenant?.id ? { tenantId: tenant.id } : undefined,
-    });
   };
 
-  useEffect(() => {
-    const offCompleted = onPaddleCheckoutEvent('checkout.completed', () => {
-      addToast('Checkout complete — activating your plan…', 'success');
-      let attempts = 0;
-      const poll = async () => {
-        attempts += 1;
-        try {
-          const current = await apiClient.get<CurrentSubscription>('/billing/current');
-          setCurrentSub(current);
-          if (current.planId !== 'free' || attempts >= 10) {
-            setCheckoutPlan(null);
-            if (current.planId !== 'free') addToast(`Your ${current.planName} plan is active.`, 'success');
-            return;
-          }
-        } catch { /* keep polling briefly */ }
-        if (attempts < 10) setTimeout(poll, 3000);
-        else setCheckoutPlan(null);
-      };
-      void poll();
-    });
-    const offClosed = onPaddleCheckoutEvent('checkout.closed', () => setCheckoutPlan(null));
-    const offError = onPaddleCheckoutEvent('checkout.error', () => {
-      setCheckoutPlan(null);
-      addToast('Checkout could not be opened. Please try again or submit a plan request.', 'error');
-    });
-    return () => { offCompleted(); offClosed(); offError(); };
-  }, [addToast]);
 
   const handleSendSupport = async () => {
     if (!supportSubject.trim() || !supportMessage.trim()) { addToast('Please enter a subject and message.', 'error'); return; }
@@ -282,7 +249,7 @@ export default function BillingDashboard() {
                   <p className="mt-1 text-sm text-muted-foreground">
                     Scale your digital sales employee as conversation volume grows.
                     {checkoutConfigured
-                      ? ' Upgrades activate instantly after secure Paddle checkout.'
+                      ? ' Upgrades activate after secure Whop checkout.'
                       : ' Online checkout is not configured yet — submit a plan request and the owner will review and activate it.'}
                   </p>
                 </div>
@@ -335,7 +302,7 @@ export default function BillingDashboard() {
                           <DashButton variant="ghost" className="pointer-events-none w-full opacity-60">Request pending</DashButton>
                         ) : plan.price === 0 ? (
                           <DashButton variant="ghost" className="w-full" disabled>Free plan</DashButton>
-                        ) : checkoutConfigured && (billingPeriod === 'year' ? plan.paddlePriceIds?.yearly : plan.paddlePriceIds?.monthly) ? (
+                        ) : (checkoutConfigured || (billingPeriod === 'year' ? plan.whopCheckoutUrls?.yearly : plan.whopCheckoutUrls?.monthly)) ? (
                           <DashButton
                             variant="primary"
                             className="w-full"

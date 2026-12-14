@@ -7,7 +7,7 @@ import { cn } from '../../utils/cn';
 import { SITE_URL } from '../../lib/site';
 import { storage } from '../../lib/storage';
 import { API_BASE } from '../../lib/api-client';
-import { isPaddleConfigured, openPaddleCheckout, onPaddleCheckoutEvent } from '../../lib/paddle';
+import { isWhopConfigured, openWhopCheckout } from '../../lib/whop';
 
 const monthlyTiers: PricingTier[] = [
   { name: 'Free', price: '$0', period: '/ mo', variant: 'free', features: ['100 conversations / mo', '5 documents', '1 knowledge base', '1 team member'], cta: 'Get Started', ctaVariant: 'ghost' },
@@ -29,32 +29,9 @@ export default function PricingPage() {
   const [requestResult, setRequestResult] = useState<{ plan: string; message: string } | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
 
-  const checkoutConfigured = isPaddleConfigured();
+  const checkoutConfigured = isWhopConfigured();
 
-  // After Paddle checkout completes the webhook activates the plan; poll
-  // /billing/current briefly so the page can confirm it.
-  useEffect(() => {
-    const off = onPaddleCheckoutEvent('checkout.completed', () => {
-      setRequestResult({ plan: '', message: 'Checkout complete — activating your plan…' });
-      let attempts = 0;
-      const poll = async () => {
-        attempts += 1;
-        try {
-          const res = await fetch(`${API_BASE}/billing/current`, {
-            headers: { Authorization: `Bearer ${storage.getToken()}` },
-          });
-          const data = await res.json();
-          if (data.planId && data.planId !== 'free') {
-            setRequestResult({ plan: data.planName || data.planId, message: `Your ${data.planName || data.planId} plan is active. Your AI sales agent is ready in the dashboard.` });
-            return;
-          }
-        } catch { /* keep polling briefly */ }
-        if (attempts < 10) setTimeout(poll, 3000);
-      };
-      void poll();
-    });
-    return off;
-  }, []);
+  // Whop checkout is hosted; the webhook activates the plan after payment.
 
   const handleRequestPlan = async (plan: string) => {
     if (plan === 'free') {
@@ -71,28 +48,18 @@ export default function PricingPage() {
     setRequestError(null);
     setRequestResult(null);
 
-    // Preferred path: real Paddle checkout, attributed to the workspace via
-    // customData so the webhook activates the right tenant.
-    if (checkoutConfigured) {
-      try {
-        const plansRes = await fetch(`${API_BASE}/billing/plans`, {
-          headers: { Authorization: `Bearer ${storage.getToken()}` },
-        });
-        const plansData = await plansRes.json();
-        const match = (plansData.plans || []).find((pl: any) => pl.id === plan);
-        const priceId = annual ? match?.paddlePriceIds?.yearly : match?.paddlePriceIds?.monthly;
-        if (priceId) {
-          const session = storage.getAuthSession() as any;
-          openPaddleCheckout({
-            priceId,
-            email: session?.user?.email,
-            customData: session?.tenant?.id ? { tenantId: session.tenant.id } : undefined,
-          });
-          setRequesting(null);
-          return;
-        }
-      } catch { /* fall through to the request flow below */ }
-    }
+    // Preferred path: Whop-hosted checkout (server returns the configured
+    // purchase URL; frontend env is the fallback). Webhook activates plan.
+    try {
+      const res = await fetch(`${API_BASE}/billing/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${storage.getToken()}` },
+        body: JSON.stringify({ plan, billingPeriod: annual ? 'annual' : 'monthly' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && openWhopCheckout(plan, annual ? 'year' : 'month', data.url)) return;
+      if (openWhopCheckout(plan, annual ? 'year' : 'month')) return;
+    } catch { /* fall through to the request flow below */ }
 
     // Fallback when online checkout is not configured: an owner-reviewed
     // plan request (no payment details are collected on this page).
