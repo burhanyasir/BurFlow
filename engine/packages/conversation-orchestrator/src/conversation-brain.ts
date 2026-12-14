@@ -2835,11 +2835,21 @@ buyingIntentDetected: memory.buyingIntentDetected,
     && (salesIntent === 'comparison' || salesIntent === 'objection')
     && (allCards.filter((c) => c.price).length < 2
       || (salesIntent === 'comparison' && !genericCheapest && boundCards.length < 2)
-      || (salesIntent === 'objection' && boundCards.length === 0))) {
+      || (salesIntent === 'objection' && (boundCards.length === 0
+        || !allCards.some((c) => c.compareAtPrice || /2[- ]?pack|bundle/i.test(c.title)))))) {
     try {
-      const namedTerms = effectiveQuery.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
-        .filter((w) => w.length > 2 && !/^(what|your|cheapest|compare|comparison|expensive|cheaper|discount|bundle|price|cost|the|and|for|product|products)$/.test(w));
-      const cardQuery = namedTerms.length ? `${namedTerms.join(' ')} price` : 'product price';
+      const cleanTerms = (text: string) => text.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 2 && !/^(what|your|cheapest|compare|comparison|expensive|cheaper|discount|bundle|price|cost|the|and|for|product|products|too|any)$/.test(w));
+      // One retrieval per named product: a combined "vest hammock
+      // price" query live returned prose guides, not product records.
+      const segments = effectiveQuery.split(/\b(?:and|vs\.?|versus|or)\b/i)
+        .map((seg) => cleanTerms(seg)).filter((terms) => terms.length >= 2);
+      const cardQueries = salesIntent === 'comparison' && segments.length >= 2
+        ? segments.slice(0, 3).map((terms) => `${terms.join(' ')} price`)
+        : [boundCards[0] ? `${boundCards[0].title} price`
+          : cleanTerms(effectiveQuery).length ? `${cleanTerms(effectiveQuery).join(' ')} price`
+          : 'product price'];
+      for (const cardQuery of cardQueries) {
       const cardKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge(cardQuery, tenantId || 'default'),
         new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
@@ -2858,6 +2868,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         // Verifier grounds claims against groundingKnowledge; the
         // card prices came from this retrieval, so it joins the corpus.
         groundingKnowledge = `${groundingKnowledge}\n${cardKnowledge}`;
+      }
       }
     } catch {}
   }
@@ -2957,17 +2968,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
-  if (salesIntent === 'objection' && tenantOwnKnowledge && !declineReply
+  if (salesIntent === 'objection' && tenantOwnKnowledge
     && advancedAnswer && !/on sale|sale par|2-pack|bachat|saving/i.test(advancedAnswer)
     && kbProvider?.getRelevantKnowledge) {
     try {
       const saleKnowledge = await Promise.race([
-        kbProvider.getRelevantKnowledge(`${effectiveQuery} price compare-at sale bundle`, tenantId || 'default'),
+        kbProvider.getRelevantKnowledge(`${historyTexts.join(' ')} price compare-at sale free shipping exchange`, tenantId || 'default'),
         new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
       ]);
       if (saleKnowledge) {
         const retry = buildObjectionAnswer(message, saleKnowledge, extractProductCards(saleKnowledge, 12), visitorLanguage, historyTexts);
-        if (retry && /on sale|sale par|2-pack|bachat|saving/i.test(retry)) {
+        if (retry && !/do not have a discount|koi discount/i.test(retry)) {
           advancedAnswer = retry;
           groundingKnowledge = `${groundingKnowledge}\n${saleKnowledge}`;
         }

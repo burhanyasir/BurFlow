@@ -171,3 +171,18 @@ describe('live misses: 2-pack vs bundle, objection verified sale', () => {
     expect(cites.every((c) => !c.url.includes('privacy.shopify'))).toBe(true);
   });
 });
+
+describe('live miss round 2: name/amount coherence', () => {
+  it('bandana title never quoted with bundle amount for vest 2-pack', () => {
+    const K3 = [
+      '[Cooling Bandana 2-Pack] Product: Cooling Bandana 2-Pack | Price: AUD 24.95 | Pairs with the dog cooling vest bundle A$74.90',
+      '[Dog Cooling Vest] Product: Dog Cooling Vest — Wet, Wring & Wear | Price: AUD 59.95',
+      '[Dog Cooling Vest] Variant: 2-Pack | Price: AUD 99.95',
+      '[Cooling Vest + Cooling Bandana Bundle] Product: Cooling Vest + Cooling Bandana Bundle | Price: AUD 74.90',
+    ].join('\n');
+    const a = buildGroundedExtractiveAnswer('How much is the 2-pack? How much is the dog cooling vest?', K3, 'en')!;
+    expect(a).toContain('99.95');
+    expect(a).not.toContain('Bandana');
+    expect(a).not.toContain('74.90');
+  });
+});
