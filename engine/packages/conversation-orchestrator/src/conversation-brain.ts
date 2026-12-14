@@ -2882,7 +2882,6 @@ buyingIntentDetected: memory.buyingIntentDetected,
       const priceLine = priceKnowledge
         ? buildGroundedExtractiveAnswer(`${named.join(' ')} price`, priceKnowledge, visitorLanguage)
         : null;
-      console.warn(`[MultiIntent] named=${named.join(',')} priceKnowledgeLen=${priceKnowledge.length} priceLine=${priceLine ? 'yes' : 'no'}`);
       if (priceLine) {
         fastFactualAnswer = `${priceLine} ${fastFactualAnswer}`;
         groundingKnowledge = `${groundingKnowledge}\n${priceKnowledge}`;

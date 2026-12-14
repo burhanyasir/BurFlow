@@ -139,3 +139,35 @@ describe('multi-intent dump empty, second retrieval', () => {
     expect(out.productCards?.length).toBeGreaterThan(0);
   });
 });
+
+describe('live misses: 2-pack vs bundle, objection verified sale', () => {
+  const K2 = [
+    '[Dog Cooling Vest] Product: Dog Cooling Vest — Wet, Wring & Wear | Price: AUD 59.95 | URL: https://wagbreeze-au.myshopify.com/products/dog-cooling-vest',
+    '[Dog Cooling Vest] Product: Dog Cooling Vest — Wet, Wring & Wear | Compare-at price: AUD 84.95 | URL: https://wagbreeze-au.myshopify.com/products/dog-cooling-vest',
+    '[Cooling Vest + Cooling Bandana Bundle] Product: Cooling Vest + Cooling Bandana Bundle | Price: AUD 74.90 | Compare-at price: AUD 84.90 | URL: https://wagbreeze-au.myshopify.com/products/bundle',
+    '[Dog Cooling Vest 2-Pack] Product: Dog Cooling Vest 2-Pack | Price: AUD 99.95 | URL: https://wagbreeze-au.myshopify.com/products/vest-2-pack',
+    '[Cat Window Hammock] Product: Cat Window Hammock | Price: AUD 44.95 | Compare-at price: AUD 69.95 | URL: https://wagbreeze-au.myshopify.com/products/cat-hammock',
+    '[Shipping] Free shipping Australia-wide — no shipping charge at checkout.',
+    '[Returns] Wrong-size exchange is available within 30 days of delivery.',
+  ].join('\n');
+
+  it('cooling vest 2-pack quotes 99.95, never the bundle', () => {
+    const a = buildGroundedExtractiveAnswer('How much is the cooling vest 2-pack?', K2, 'en')!;
+    expect(a).toContain('99.95');
+    expect(a).not.toContain('74.90');
+  });
+
+  it('card merge keeps compare-at so objection quotes verified vest sale', () => {
+    const cards = extractProductCards(K2, 12);
+    const vest = cards.find((c) => /Wet, Wring/.test(c.title))!;
+    expect(vest.compareAtPrice).toContain('84.95');
+    const a = buildObjectionAnswer("That's too expensive", K2, cards, 'en', ['How much is the dog cooling vest?'])!;
+    expect(a).toMatch(/on sale at .*59\.95.*84\.95/);
+    expect(a).not.toContain('Cat Window Hammock');
+  });
+
+  it('citations skip platform privacy boilerplate', () => {
+    const cites = extractCitations(K2 + '\nhttps://privacy.shopify.com/en', [], "That's too expensive");
+    expect(cites.every((c) => !c.url.includes('privacy.shopify'))).toBe(true);
+  });
+});
