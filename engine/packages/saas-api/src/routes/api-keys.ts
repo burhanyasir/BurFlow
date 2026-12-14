@@ -47,7 +47,14 @@ export function createApiKeyRoutes(
   const safeAuditRepo = auditRepo ?? ({ record: () => undefined } as unknown as AuditLogRepository);
 
   const adminOnly = (req: Request, res: Response, next: Function) => {
-    if (!req.user?.role || !['admin', 'owner'].includes(req.user.role)) {
+    // Database role wins over the JWT claim (older tokens stamped every
+    // team member as owner).
+    let role = req.user?.role || '';
+    const tenantId = req.tenantId || req.user?.tenantId;
+    if (req.user?.sub && tenantId) {
+      try { role = tenantRepo.roleForUser(tenantId, req.user.sub) || 'viewer'; } catch { /* keep claim */ }
+    }
+    if (!['admin', 'owner'].includes(role)) {
       return res.status(403).json({ error: 'Admin access required' });
     }
     next();
@@ -65,7 +72,7 @@ export function createApiKeyRoutes(
     permissions: k.permissions,
   });
 
-  router.get('/', (req: Request, res: Response) => {
+  router.get('/', adminOnly, (req: Request, res: Response) => {
     try {
       if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
       const keys = apiKeyRepo.findByTenant(req.user.tenantId);
@@ -137,7 +144,7 @@ export function createApiKeyRoutes(
     }
   });
 
-  router.get('/:id', (req: Request, res: Response) => {
+  router.get('/:id', adminOnly, (req: Request, res: Response) => {
     try {
       if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
       const idErr = validateUUID(req.params.id, 'id');

@@ -100,7 +100,9 @@ export function createAgencyRoutes({ tenantRepo, jwtSecret }: AgencyRouteDeps): 
         email: req.user!.email,
         name: req.user!.name,
         tenantId: sub.id,
-        role: req.user!.role || 'owner',
+        // Real role in the target workspace; agency admins who are not
+        // members of the client workspace keep their agency role.
+        role: tenantRepo.roleForUser(sub.id, req.user!.sub) || req.user!.role || 'viewer',
       }, jwtSecret);
       res.json({
         token,

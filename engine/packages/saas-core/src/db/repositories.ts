@@ -177,6 +177,23 @@ export class TenantRepository {
     return !!row;
   }
 
+  /**
+   * The user's actual role in a tenant: 'owner' for the tenant owner,
+   * otherwise their team_members role, otherwise null. JWTs must carry
+   * this value — hardcoding 'owner' at login let viewer/support members
+   * invite people, mint API keys, reconfigure the widget and transfer
+   * ownership.
+   */
+  roleForUser(tenantId: string, userId: string): TeamRole | null {
+    const tenant = this.db.prepare('SELECT owner_id FROM tenants WHERE id = ?').get(tenantId) as any;
+    if (!tenant) return null;
+    if (tenant.owner_id === userId) return 'owner';
+    const member = this.db.prepare(
+      'SELECT role FROM team_members WHERE tenant_id = ? AND user_id = ?'
+    ).get(tenantId, userId) as any;
+    return member?.role || null;
+  }
+
   findById(id: string): Tenant | null {
     const row = this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(id) as any;
     return row ? this.mapRow(row) : null;

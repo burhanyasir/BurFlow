@@ -1,5 +1,7 @@
-// Whop tier catalog. Checkout URLs and Whop plan ids come from env
-// (WHOP_CHECKOUT_<TIER>_<INTERVAL> / WHOP_PLAN_<TIER>_<INTERVAL>);
+// Whop tier catalog. Checkout URLs and Whop variant ids come from env
+// (WHOP_CHECKOUT_<TIER>_<INTERVAL> / WHOP_PLAN_<TIER>_<INTERVAL>, with
+// WHOP_VARIANT_<TIER>_<INTERVAL> accepted as an alias — current Whop
+// payloads call the price a variant, and its id keeps the plan_ prefix);
 // unset values mean checkout is not configured for that tier yet.
 export interface WhopPriceConfig {
   price: number;
@@ -15,6 +17,7 @@ export interface WhopCountryPriceOverride {
 
 export interface WhopTierConfig {
   id: string;
+  envKey: string;
   name: string;
   features: string[];
   monthly: WhopPriceConfig;
@@ -33,18 +36,19 @@ function tier(
 ): WhopTierConfig {
   return {
     id,
+    envKey,
     name,
     features,
     monthly: {
       price: monthlyPrice,
       checkoutUrl: process.env[`WHOP_CHECKOUT_${envKey}_MONTHLY`] || '',
-      whopPlanId: process.env[`WHOP_PLAN_${envKey}_MONTHLY`] || '',
+      whopPlanId: process.env[`WHOP_PLAN_${envKey}_MONTHLY`] || process.env[`WHOP_VARIANT_${envKey}_MONTHLY`] || '',
       trialDays: WHOP_TRIAL_DAYS,
     },
     yearly: {
       price: monthlyPrice * 10,
       checkoutUrl: process.env[`WHOP_CHECKOUT_${envKey}_YEARLY`] || '',
-      whopPlanId: process.env[`WHOP_PLAN_${envKey}_YEARLY`] || '',
+      whopPlanId: process.env[`WHOP_PLAN_${envKey}_YEARLY`] || process.env[`WHOP_VARIANT_${envKey}_YEARLY`] || '',
       trialDays: WHOP_TRIAL_DAYS,
     },
   };
@@ -73,7 +77,14 @@ export function getTierWhopPlanId(id: string, interval: 'month' | 'year'): strin
 export function findPlanByWhopPlanId(whopPlanId: string): string | null {
   if (!whopPlanId) return null;
   for (const t of WHOP_TIERS) {
-    if (t.monthly.whopPlanId === whopPlanId || t.yearly.whopPlanId === whopPlanId) return t.id;
+    // Read env at call time as well as the import-time snapshot, so a
+    // variant id configured after process start still maps to its tier.
+    const ids = [
+      t.monthly.whopPlanId, t.yearly.whopPlanId,
+      process.env[`WHOP_PLAN_${t.envKey}_MONTHLY`], process.env[`WHOP_PLAN_${t.envKey}_YEARLY`],
+      process.env[`WHOP_VARIANT_${t.envKey}_MONTHLY`], process.env[`WHOP_VARIANT_${t.envKey}_YEARLY`],
+    ];
+    if (ids.includes(whopPlanId)) return t.id;
   }
   return null;
 }
