@@ -149,3 +149,45 @@ describe('buildGroundedExtractiveAnswer — WagBreeze chunks, no LLM', () => {
     expect(isGenericSalesSpeech('The vest is A$59.95 with free shipping.')).toBe(false);
   });
 });
+
+describe('buildGroundedExtractiveAnswer — realistic crawl chunk shapes', () => {
+  // Exactly what the Shopify feed writer emits when no currency is
+  // configured: labelled lines, bare amounts, long description, no
+  // sentence punctuation around the price.
+  const productRecord = [
+    '[Dog Cooling Vest — Wet, Wring & Wear] Product: Dog Cooling Vest — Wet, Wring & Wear',
+    'URL: https://wagbreeze-au.myshopify.com/products/dog-cooling-vest',
+    'Type: Dog Apparel',
+    'Brand: WagBreeze Australia',
+    `Description: ${'Evaporative cooling technology keeps your dog comfortable on hot summer walks without ice packs or batteries, just wet it, wring it and wear it for hours of cooling relief on the beach, at the park or on the trail. '.repeat(3)}`,
+    'Price: 59.95',
+    'Variant: Small | Price: 59.95 | Availability: In stock',
+    'Variant: Medium | Price: 59.95 | Availability: In stock',
+    'Availability: In stock',
+  ].join('\n');
+  const pdpText = '[Dog Cooling Vest] Home Dogs Summer Cooling Dog Cooling Vest — Wet, Wring & Wear A$59.95 AUD Tax included. Shipping calculated at checkout. Size Small Medium Large Colour Mint Grey Order now Buy it now Wet it. Wring it. Walk cooler.';
+  const policy = '[Shipping Policy] We offer free shipping Australia-wide on all orders. Orders are usually dispatched within 1-3 business days.';
+  const knowledge = [policy, productRecord, pdpText].join('\n\n');
+
+  it('answers vest price from a bare-price product record', () => {
+    const answer = buildGroundedExtractiveAnswer('How much is the dog cooling vest?', knowledge);
+    expect(answer).toContain('59.95');
+    expect(answer).toMatch(/cooling vest/i);
+    expect(answer).not.toMatch(/connect you|team reach out/i);
+  });
+
+  it('answers vest price from PDP text alone', () => {
+    const answer = buildGroundedExtractiveAnswer('How much is the dog cooling vest?', pdpText);
+    expect(answer).toContain('A$59.95');
+  });
+
+  it('still answers shipping from the policy page', () => {
+    const answer = buildGroundedExtractiveAnswer('Do you ship to Australia and how much is shipping?', knowledge);
+    expect(answer).toMatch(/free shipping Australia-wide/i);
+  });
+
+  it('still declines laptops despite priced chunks existing', () => {
+    expect(buildGroundedExtractiveAnswer('How much is a laptop?', knowledge)).toBeNull();
+    expect(buildGroundedExtractiveAnswer('Do you sell laptops?', knowledge)).toBeNull();
+  });
+});

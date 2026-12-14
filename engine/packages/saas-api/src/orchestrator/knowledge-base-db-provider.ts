@@ -227,7 +227,14 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     let vector: number[] | null = null;
     if (embed) {
       try {
-        const [v] = await embed([query.slice(0, 8000)]);
+        // Query embedding is an enhancement, never a gate: keyword ranking
+        // answers alone, so cap the wait at 2.5s. The provider fetch has a
+        // 30s timeout sized for indexing batches — awaiting it here held
+        // the session lock and queued the visitor's next message behind it.
+        const [v] = await Promise.race([
+          embed([query.slice(0, 8000)]),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('query embedding timeout')), 2500)),
+        ]);
         vector = Array.isArray(v) && v.length > 0 ? v : null;
       } catch (err) {
         console.error('[KnowledgeLookup] Query embedding failed; keyword ranking only:', err);

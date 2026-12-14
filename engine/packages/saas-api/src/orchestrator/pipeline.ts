@@ -323,7 +323,9 @@ export async function executePipeline(input: PipelineInput): Promise<PipelineRes
   // which gates on isNew / qualificationChanged and honors notifyThreshold.
   // Plumb the tenant config into this call and every turn double-alerts.
   try {
-    await maybeTrigger(
+    // Fire-and-forget: a slow webhook/email must never hold the visitor's
+    // turn (or the session lock) hostage.
+    void maybeTrigger(
       state.tenantId ?? input.tenantId,
       state.stage,
       brainOutput?.extractedLead
@@ -331,7 +333,7 @@ export async function executePipeline(input: PipelineInput): Promise<PipelineRes
         : null,
       state.knownFacts.useCase || state.knownFacts.industry || '',
       [...state.ledger.topicsCovered, ...state.ledger.topicsPending]
-    );
+    ).catch(() => {});
   } catch {}
 
   // Log metrics

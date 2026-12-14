@@ -160,7 +160,7 @@ export interface RankedChunk<T extends RankableChunk> {
 }
 
 const PRICE_INTENT_RE = /\b(price|pricing|cost|how much|fee|fees|rate|rates|charge|discount|sale|offer|deal)\b/i;
-const CURRENCY_AMOUNT_RE = /(?:A\$|US\$|NZ\$|CA\$|\$|€|£|₹|Rs\.?|AUD|USD|EUR|GBP|PKR)\s?\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*(?:\.\d{1,2})?\s?(?:dollars?|aud|usd|eur|gbp|pkr|rupees?)\b/i;
+const CURRENCY_AMOUNT_RE = /(?:A\$|US\$|NZ\$|CA\$|\$|€|£|₹|Rs\.?|AUD|USD|EUR|GBP|PKR)\s?\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*(?:\.\d{1,2})?\s?(?:dollars?|aud|usd|eur|gbp|pkr|rupees?)\b|\bprice:\s*(?:[A-Z]{3}\s*)?\d[\d,]*(?:\.\d{1,2})?\b/i;
 
 /**
  * Rank chunks against a query with BM25 over the tenant's own corpus.
@@ -221,6 +221,15 @@ export function rankChunks<T extends RankableChunk>(
     }
     if (priceIntent && CURRENCY_AMOUNT_RE.test(chunk.content)) {
       keywordScore += 1.5;
+      // A priced chunk that also names the asked-about product must beat
+      // generic pages that merely mention it (nav/collection text): the
+      // product record is where the exact price lives.
+      const namedTerms = queryTerms.filter((t) => !/^(price|pricing|cost|fee|rate|charge|discount|sale|offer|deal|much)$/.test(t));
+      const haystack = `${chunk.title || ''} ${chunk.content}`.toLowerCase();
+      const namedHits = namedTerms.filter((t) => haystack.includes(t)).length;
+      if (namedTerms.length > 0 && namedHits === namedTerms.length) keywordScore += 4;
+      else if (namedHits > 0) keywordScore += 2;
+      if (/^Product:/m.test(chunk.content)) keywordScore += 1.5;
     }
     const vectorScore = queryEmbedding && chunk.embedding && chunk.embedding.length > 0
       ? cosineSimilarity(queryEmbedding, chunk.embedding)
