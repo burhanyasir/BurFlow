@@ -127,7 +127,7 @@ export class KbJobQueue {
          FOR UPDATE SKIP LOCKED
        )
        RETURNING *`
-    ).get(now, now) as Record<string, unknown> | undefined;
+    ).get(now, now, now) as Record<string, unknown> | undefined;
 
     return row ? this.rowToJob(row) : null;
   }
