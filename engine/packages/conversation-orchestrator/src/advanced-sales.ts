@@ -868,7 +868,10 @@ export function buildObjectionAnswer(
     single = priced.find((c) => !isBundleForm(c.title)
       && baseProductTitle(c.title) === baseProductTitle(namedBundle.title));
   }
-  if (!single && named.length === 0) {
+  // Unambiguous-pair fallback only with no product in history: live it
+  // quoted a paw cleaner sale during a vest conversation because the
+  // vest card was absent from the retrieved pool.
+  if (!single && named.length === 0 && !(history || []).some((h) => h && h.trim())) {
     const singlesWithPair = priced.filter((c) => !isBundleForm(c.title)
       && priced.some((b) => isBundleForm(b.title)
         && baseProductTitle(b.title) === baseProductTitle(c.title)));
