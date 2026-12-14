@@ -63,7 +63,7 @@ export const PG_WORKER_SOURCE = `
       // pg destroys the client when it fires, so one slow query would
       // kill the whole bridge. statement_timeout cancels the statement
       // and keeps the connection usable.
-      statement_timeout: 8000,
+      statement_timeout: 4000,
       // Managed poolers drop idle sockets; TCP keepalive keeps this
       // single long-lived connection from going silently stale.
       keepAlive: true,
