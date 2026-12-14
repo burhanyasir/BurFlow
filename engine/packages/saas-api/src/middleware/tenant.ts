@@ -116,6 +116,14 @@ export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTe
         res.status(403).json({ error: 'Cross-tenant access denied' });
         return;
       }
+      // Refresh the role from the database: tokens minted before team
+      // roles were honoured carry role 'owner' for every member, and a
+      // member demoted since login must lose the old role immediately,
+      // not at token expiry.
+      const repoRole = typeof repo.roleForUser === 'function'
+        ? repo.roleForUser(tenantId, user.sub)
+        : null;
+      user.role = repoRole || 'viewer';
     }
 
     (req as any).tenant = tenant;

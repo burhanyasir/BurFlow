@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { SubscriptionRepository, TenantRepository, InvoiceRepository, PaymentRepository, BillingEventRepository, getPlanConfig, getTierById, WHOP_TIERS, WHOP_TRIAL_DAYS, getTierCheckoutUrl, isWhopConfigured, ConversationRepository, UsageRepository, KbDocumentRepository } from '@conversation-engine/saas-core';
+import { SubscriptionRepository, TenantRepository, InvoiceRepository, PaymentRepository, BillingEventRepository, getPlanConfig, getTierById, WHOP_TIERS, WHOP_TRIAL_DAYS, getTierCheckoutUrl, getTierWhopPlanId, isWhopConfigured, ConversationRepository, UsageRepository, KbDocumentRepository } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validationError, validateRequiredEnum, VALID_SUBSCRIPTION_PLANS } from '../middleware/validate';
 import type { SubscriptionPlan } from '@conversation-engine/saas-core';
@@ -157,16 +157,58 @@ export function createBillingRoutes(
     }
   });
 
-  // Whop-hosted checkout: return the configured purchase URL for the
-  // requested tier/interval, or an honest not-configured error.
-  router.post('/checkout', requireJsonObject, (req: Request, res: Response) => {
+  // Whop-hosted checkout. When a Whop API key + account id are
+  // configured, create a checkout configuration carrying the tenant id
+  // in metadata — Whop copies that metadata onto the payment and
+  // membership, so the webhook can bind the purchase to this workspace
+  // even when the buyer pays with a different email. Without API
+  // credentials, fall back to the static purchase URL (the webhook then
+  // binds by membership/customer link or buyer email, and dead-letters
+  // anything it cannot attribute).
+  async function tenantBoundCheckoutUrl(plan: string, interval: 'month' | 'year', tenantId: string): Promise<string> {
+    const apiKey = process.env.WHOP_API_KEY;
+    const accountId = process.env.WHOP_ACCOUNT_ID;
+    const variantId = getTierWhopPlanId(plan, interval)
+      || process.env[`WHOP_VARIANT_${plan.toUpperCase()}_${interval === 'year' ? 'YEARLY' : 'MONTHLY'}`]
+      || process.env[`WHOP_PLAN_${plan.toUpperCase()}_${interval === 'year' ? 'YEARLY' : 'MONTHLY'}`]
+      || '';
+    if (!apiKey || !accountId || !variantId || !tenantId) return '';
+    try {
+      const resp = await fetch('https://api.whop.com/api/v1/checkout_configurations', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'api-version-date': process.env.WHOP_API_VERSION_DATE || '2026-10-27-2',
+        },
+        body: JSON.stringify({
+          account_id: accountId,
+          variant_id: variantId,
+          metadata: { tenant_id: tenantId },
+        }),
+      });
+      if (!resp.ok) {
+        createContextLogger(logger).warn({ status: resp.status, plan }, 'Whop checkout configuration failed — falling back to static URL');
+        return '';
+      }
+      const body: any = await resp.json().catch(() => null);
+      const url = typeof body?.purchase_url === 'string' ? body.purchase_url : '';
+      return /^https:\/\/(sandbox\.)?whop\.com\//.test(url) ? url : '';
+    } catch (err: any) {
+      createContextLogger(logger).warn({ err, plan }, 'Whop checkout configuration error — falling back to static URL');
+      return '';
+    }
+  }
+
+  router.post('/checkout', requireJsonObject, async (req: Request, res: Response) => {
     const plan = String(req.body?.plan || '');
     const interval = req.body?.billingPeriod === 'annual' || req.body?.interval === 'year' ? 'year' : 'month';
     const error = validateRequiredEnum(plan, 'plan', VALID_SUBSCRIPTION_PLANS);
     if (error) return validationError(res, [error]);
-    const url = getTierCheckoutUrl(plan, interval as 'month' | 'year');
+    const boundUrl = await tenantBoundCheckoutUrl(plan, interval as 'month' | 'year', req.tenantId || '');
+    const url = boundUrl || getTierCheckoutUrl(plan, interval as 'month' | 'year');
     if (!url) return res.status(503).json({ error: 'Online checkout is not configured yet. Submit a plan request and the owner will activate it after review.', provider: 'whop', checkoutConfigured: false });
-    res.json({ url, provider: 'whop' });
+    res.json({ url, provider: 'whop', tenantBound: Boolean(boundUrl) });
   });
 
   router.post('/change-plan', requireJsonObject, async (req: Request, res: Response) => {

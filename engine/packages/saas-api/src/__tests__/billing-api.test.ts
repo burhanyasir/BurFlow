@@ -375,23 +375,31 @@ describe('Whop webhook', () => {
     const res = await whopRequest({ type: 'payment.succeeded', data: {} }, { sign: false });
     expect(res.status).toBe(401);
   });
-  it('activates plan on membership.activated via buyer email', async () => {
-    const res = await whopRequest({ type: 'membership.activated', data: { id: 'mem_test1', user: { id: 'user_whop1', email: 'billing-a@test.com' }, plan: { id: process.env.WHOP_PLAN_PRO_MONTHLY || 'plan_unconfigured' } } });
-    expect(res.status).toBe(200);
-    expect(res.body.received).toBe(true);
-    const sub = subRepo.findByTenant(tenantAId)!;
-    expect(sub.status).toBe('active');
-    expect(sub.paddleSubscriptionId).toBe('mem_test1');
+  it('activates plan on membership.activated via buyer email (flat Whop payload)', async () => {
+    process.env.WHOP_PLAN_PRO_MONTHLY = 'plan_pro_billing_test';
+    try {
+      const res = await whopRequest({ type: 'membership.activated', data: { membership_id: 'mem_test1', member_id: 'user_whop1', customer_email: 'billing-a@test.com', variant_id: 'plan_pro_billing_test' } });
+      expect(res.status).toBe(200);
+      expect(res.body.received).toBe(true);
+      const sub = subRepo.findByTenant(tenantAId)!;
+      expect(sub.status).toBe('active');
+      expect(sub.plan).toBe('pro');
+      expect(sub.paddleSubscriptionId).toBe('mem_test1');
+    } finally {
+      delete process.env.WHOP_PLAN_PRO_MONTHLY;
+    }
   });
   it('is idempotent on webhook-id', async () => {
-    const body = { type: 'payment.succeeded', data: { id: 'pay_test1', total: 49, currency: 'usd', user: { id: 'user_whop1', email: 'billing-a@test.com' } } };
+    process.env.WHOP_PLAN_PRO_MONTHLY = 'plan_pro_billing_test';
+    const body = { type: 'payment.succeeded', data: { id: 'pay_test1', total: 49, currency: 'usd', variant_id: 'plan_pro_billing_test', membership_id: 'mem_test1', customer_email: 'billing-a@test.com' } };
     const first = await whopRequest(body, { id: 'msg_idem1' });
     const second = await whopRequest(body, { id: 'msg_idem1' });
+    delete process.env.WHOP_PLAN_PRO_MONTHLY;
     expect(first.status).toBe(200);
     expect(second.body.duplicate).toBe(true);
   });
   it('downgrades on membership.deactivated', async () => {
-    const res = await whopRequest({ type: 'membership.deactivated', data: { id: 'mem_test1', user: { email: 'billing-a@test.com' } } });
+    const res = await whopRequest({ type: 'membership.deactivated', data: { membership_id: 'mem_test1', customer_email: 'billing-a@test.com' } });
     expect(res.status).toBe(200);
     expect(subRepo.findByTenant(tenantAId)!.plan).toBe('free');
   });

@@ -307,6 +307,62 @@ function sanitizeWidgetConfig(body: unknown): SanitizeResult {
   return { ok: true, data };
 }
 
+/**
+ * Public widget config whitelist. The widget token is minted for any
+ * visitor of the tenant's site, so anything returned alongside it is
+ * effectively public. Only display fields may leave the server here —
+ * never notification/alert emails, Slack or custom webhook URLs, the
+ * domain allowlist, or internal business-profile keys. Returning the
+ * raw stored config from POST /verify leaked exactly those fields to
+ * anyone holding the public tenant slug.
+ */
+const PUBLIC_BUSINESS_PROFILE_KEYS = [
+  'business_type', 'businessType', 'company_name', 'companyName',
+  'description', 'domain', 'locale', 'ctaTexts',
+  'industry', 'products', 'services', 'pricing', 'hours', 'location',
+] as const;
+
+export function publicBusinessProfile(profile: unknown): Record<string, unknown> {
+  if (!profile || typeof profile !== 'object' || Array.isArray(profile)) return {};
+  const raw = profile as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of PUBLIC_BUSINESS_PROFILE_KEYS) {
+    if (typeof raw[key] === 'string') out[key] = raw[key];
+    else if (Array.isArray(raw[key]) && (raw[key] as unknown[]).every(v => typeof v === 'string')) out[key] = raw[key];
+  }
+  return out;
+}
+
+export function publicWidgetConfig(config: any): Record<string, unknown> | null {
+  if (!config || typeof config !== 'object') return null;
+  const effectivePrimary = config.customPrimaryColor || config.primaryColor || config.detectedPrimaryColor || '#006248';
+  return {
+    theme: config.theme,
+    position: config.position,
+    primaryColor: config.primaryColor,
+    accentColor: config.accentColor,
+    logoUrl: config.logoUrl,
+    avatarUrl: config.avatarUrl,
+    companyName: config.companyName,
+    greeting: config.greeting,
+    launcherText: config.launcherText,
+    businessProfile: publicBusinessProfile(config.businessProfile),
+    starterOptions: Array.isArray(config.starterOptions) ? config.starterOptions : [],
+    suggestedActions: Array.isArray(config.suggestedActions) ? config.suggestedActions : [],
+    customCss: config.customCss,
+    autoOpen: config.autoOpen,
+    autoOpenDelay: config.autoOpenDelay,
+    locale: config.locale,
+    effectivePrimary,
+    effectiveHeaderBg: config.customHeaderBg || config.detectedHeaderBg || effectivePrimary,
+    detectedPrimaryColor: config.detectedPrimaryColor,
+    detectedHeaderBg: config.detectedHeaderBg,
+    customPrimaryColor: config.customPrimaryColor,
+    customHeaderBg: config.customHeaderBg,
+    autoDetectTheme: config.autoDetectTheme,
+  };
+}
+
 function signWidgetToken(encoded: string, secret: string): string {
   return createHmac('sha256', secret).update(encoded).digest('hex');
 }
@@ -498,11 +554,6 @@ export function createWidgetRoutes(
         autoOpenDelay: 3,
         starterOptions: ['How can you help me?', 'What do you offer?', 'View pricing'],
         suggestedActions: [],
-        notificationEmail: process.env.DEMO_NOTIFICATION_EMAIL || undefined,
-        slackWebhookUrl: undefined,
-        customWebhookUrl: undefined,
-        alertEmails: process.env.DEMO_NOTIFICATION_EMAIL ? [process.env.DEMO_NOTIFICATION_EMAIL] : [],
-        notifyThreshold: 'all',
       },
     };
 
@@ -537,6 +588,21 @@ export function createWidgetRoutes(
     }
   }
 
+// Effective dashboard role: database role wins over the JWT claim, so
+  // a viewer/support member holding an older owner-stamped token still
+  // cannot mint widget tokens or reconfigure the widget.
+  function effectiveRole(req: Request): string {
+    const claimed = req.user?.role || '';
+    if (!req.user?.sub || !tenantRepo) return claimed;
+    const tenantId = req.tenantId || req.user.tenantId;
+    if (!tenantId) return claimed;
+    try {
+      return tenantRepo.roleForUser(tenantId, req.user.sub) || 'viewer';
+    } catch {
+      return claimed;
+    }
+  }
+
   function tryJwtAuth(req: Request): string | null {
     if (!jwtSecret) return null;
     const header = req.headers.authorization;
@@ -551,7 +617,7 @@ export function createWidgetRoutes(
   router.post('/token', widgetAuth || ((_req, _res, next) => next()), requireJsonObject, (req: Request, res: Response) => {
     try {
       const allowed = ['admin', 'owner'];
-      if (!req.user?.role || !allowed.includes(req.user.role)) {
+      if (!req.user || !allowed.includes(effectiveRole(req))) {
         return res.status(403).json({ error: 'Insufficient permissions' });
       }
 
@@ -662,7 +728,7 @@ export function createWidgetRoutes(
         return res.status(401).json({ error: 'Invalid or expired widget token' });
       }
       const config = getConfigCached(payload.tenantId);
-      res.json({ valid: true, tenantId: payload.tenantId, config });
+      res.json({ valid: true, tenantId: payload.tenantId, config: publicWidgetConfig(config) });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Widget token verification failed');
       res.status(500).json({ error: 'Failed to verify widget token' });
@@ -705,9 +771,7 @@ export function createWidgetRoutes(
       } catch {
         // derivation is best-effort — fall through to configured/default values
       }
-      const businessProfile = config.businessProfile
-        ? { ...config.businessProfile }
-        : {};
+      const businessProfile: Record<string, unknown> = publicBusinessProfile(config.businessProfile);
       if (derived?.businessType && !businessProfile.businessType && !businessProfile.business_type) {
         businessProfile.businessType = derived.businessType;
         businessProfile.business_type = derived.businessType;
@@ -808,7 +872,7 @@ export function createWidgetRoutes(
         if (chunks.length) derived = deriveWidgetDefaults(chunks);
       } catch {}
 
-      const businessProfile = config.businessProfile ? { ...config.businessProfile } : {};
+      const businessProfile: Record<string, unknown> = publicBusinessProfile(config.businessProfile);
       if (derived?.businessType && !businessProfile.businessType && !businessProfile.business_type) {
         businessProfile.businessType = derived.businessType;
         businessProfile.business_type = derived.businessType;
@@ -847,7 +911,7 @@ export function createWidgetRoutes(
   router.put('/config', widgetAuth || ((_req, _res, next) => next()), requireJsonObject, (req: Request, res: Response) => {
     try {
       const allowed = ['admin', 'owner'];
-      if (!req.user?.role || !allowed.includes(req.user.role)) {
+      if (!req.user || !allowed.includes(effectiveRole(req))) {
         return res.status(403).json({ error: 'Insufficient permissions' });
       }
       // Owner JWTs may not carry tenantId. Resolve from first owned tenant — never from request body.
@@ -878,7 +942,7 @@ export function createWidgetRoutes(
   router.patch('/config', widgetAuth || ((_req, _res, next) => next()), requireJsonObject, (req: Request, res: Response) => {
     try {
       const allowed = ['admin', 'owner'];
-      if (!req.user?.role || !allowed.includes(req.user.role)) {
+      if (!req.user || !allowed.includes(effectiveRole(req))) {
         return res.status(403).json({ error: 'Insufficient permissions' });
       }
       if (!req.tenantId) {

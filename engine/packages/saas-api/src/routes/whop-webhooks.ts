@@ -16,9 +16,25 @@ const logger = createLogger('saas-api:whop-webhook');
  * ws_... secret bytes (prefix included, not base64-decoded).
  * Events: payment.succeeded, membership.activated / membership.went_valid
  * activate; membership.deactivated / membership.went_invalid downgrade.
- * Tenant attribution: metadata.tenantId when present, else buyer email
- * matched to the workspace owner, else prior membership/customer link.
- * Legacy paddle_* columns store Whop ids (no schema migration needed).
+ *
+ * Current Whop payloads are flat: `variant_id` (the price id, still
+ * plan_-prefixed), `customer_email`, `membership_id`, `user_id` /
+ * `member_id`. Older payloads nest `plan.id`, `user.email`,
+ * `membership.id`. Both shapes are parsed — reading only the nested
+ * shape meant a real purchase returned 200 while the workspace stayed
+ * on the free plan.
+ *
+ * Tenant attribution, strongest first:
+ *   1. checkout metadata tenant id (metadata.tenant_id / tenantId),
+ *      validated against an existing tenant row;
+ *   2. prior membership link (subscriptions.paddle_subscription_id);
+ *   3. prior customer link (subscriptions.paddle_customer_id);
+ *   4. buyer email matched to a workspace owner, then to a team member.
+ * Anything that cannot be attributed, or whose variant maps to no known
+ * tier, is written to billing_events as a dead letter (status
+ * 'dead_letter:<reason>') instead of being silently dropped, so a paid
+ * purchase is always recoverable by hand. Legacy paddle_* columns store
+ * Whop ids (no schema migration needed).
  */
 export interface WhopWebhookDeps {
   subRepo: SubscriptionRepository;
@@ -44,28 +60,106 @@ export function verifyWhopSignature(secret: string, id: string, timestamp: strin
 const ACTIVATE = new Set(['payment.succeeded', 'membership.activated', 'membership.went_valid']);
 const DEACTIVATE = new Set(['membership.deactivated', 'membership.went_invalid']);
 
+function str(...values: unknown[]): string {
+  for (const v of values) {
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  return '';
+}
+
+export interface ParsedWhopEvent {
+  type: string;
+  variantId: string;
+  membershipId: string;
+  customerId: string;
+  customerEmail: string;
+  metadataTenantId: string;
+}
+
+/** Parse both the current flat Whop payload and the older nested shape. */
+export function parseWhopEvent(event: any): ParsedWhopEvent {
+  const type = str(event?.type, event?.event);
+  const data = event?.data && typeof event.data === 'object' ? event.data : {};
+  const membership = data.membership && typeof data.membership === 'object' ? data.membership : {};
+  const meta = {
+    ...(membership.metadata && typeof membership.metadata === 'object' ? membership.metadata : {}),
+    ...(data.metadata && typeof data.metadata === 'object' ? data.metadata : {}),
+  };
+  return {
+    type,
+    variantId: str(
+      data.variant_id, data.variant?.id,
+      data.plan_id, data.plan?.id,
+      membership.variant_id, membership.variant?.id,
+      membership.plan_id, membership.plan?.id,
+    ),
+    membershipId: str(
+      data.membership_id, membership.id,
+      type.startsWith('membership.') ? data.id : '',
+    ),
+    customerId: str(
+      data.member_id, data.user_id, data.customer_id,
+      data.member?.id, data.user?.id, data.customer?.id,
+      membership.member_id, membership.user_id,
+    ),
+    customerEmail: str(
+      data.customer_email, data.member?.email, data.user?.email,
+      data.customer?.email, data.email,
+      membership.customer_email, membership.member?.email, membership.user?.email,
+    ).toLowerCase(),
+    metadataTenantId: str(meta.tenant_id, meta.tenantId, meta.workspace_id, meta.workspaceId),
+  };
+}
+
 export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSecret?: string } = {}): Router {
   const router = Router();
   const secret = opts.webhookSecret || process.env.WHOP_WEBHOOK_SECRET;
   if (!secret) console.error('[Whop Webhooks] WHOP_WEBHOOK_SECRET is not set — refusing all webhook requests.');
 
-  function resolveTenantId(data: any): string | null {
-    const meta = data?.metadata || {};
-    if (typeof meta.tenantId === 'string' && meta.tenantId) return meta.tenantId;
-    const membershipId = data?.membership?.id || data?.id;
-    if (membershipId) {
-      const bySub = deps.subRepo.findByPaddleSubscriptionId(membershipId);
+  function resolveTenantId(parsed: ParsedWhopEvent): string | null {
+    if (parsed.metadataTenantId) {
+      // Metadata is buyer-influenced input: only trust it when the tenant
+      // row actually exists.
+      const tenant = deps.tenantRepo.findById(parsed.metadataTenantId)
+        || deps.tenantRepo.findBySlug(parsed.metadataTenantId);
+      if (tenant) return tenant.id;
+    }
+    if (parsed.membershipId) {
+      const bySub = deps.subRepo.findByPaddleSubscriptionId(parsed.membershipId);
       if (bySub) return bySub.tenantId;
     }
-    const email = data?.user?.email || data?.email || data?.member?.email;
-    if (email) {
-      const user = deps.userRepo.findByEmail(String(email).toLowerCase());
+    if (parsed.customerId) {
+      const byCustomer = deps.subRepo.findByPaddleCustomerId(parsed.customerId);
+      if (byCustomer) return byCustomer.tenantId;
+    }
+    if (parsed.customerEmail) {
+      const user = deps.userRepo.findByEmail(parsed.customerEmail);
       if (user) {
-        const tenants = deps.tenantRepo.findByOwner(user.id);
-        if (tenants.length) return tenants[0].id;
+        const owned = deps.tenantRepo.findByOwner(user.id);
+        if (owned.length) return owned[0].id;
+        const memberOf = deps.tenantRepo.findByMember(user.id);
+        if (memberOf.length) return memberOf[0].id;
       }
     }
     return null;
+  }
+
+  function deadLetter(eventId: string, type: string, reason: string, tenantId: string | null, event: any): void {
+    createContextLogger(logger).error(
+      { type, reason, tenantId, eventId },
+      'Whop event dead-lettered — manual recovery required',
+    );
+    try {
+      deps.eventRepo.create({
+        tenantId: tenantId || undefined,
+        paddleEventId: eventId,
+        eventType: type,
+        status: `dead_letter:${reason}`,
+        payload: JSON.stringify(event).slice(0, 8000),
+      } as any);
+    } catch (err: any) {
+      createContextLogger(logger).error({ err, eventId }, 'Whop dead-letter write failed');
+    }
   }
 
   router.post('/', (req: Request, res: Response) => {
@@ -79,44 +173,55 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
     }
     let event: any;
     try { event = JSON.parse(raw.toString('utf8')); } catch { return res.status(400).json({ error: 'Invalid JSON' }); }
-    const type = event.type || event.event || '';
+    const parsed = parseWhopEvent(event);
+    const { type } = parsed;
     const data = event.data || {};
     const eventId = id || event.id || `${type}-${data.id || ''}`;
     try {
       if (deps.eventRepo.findByPaddleEventId(eventId)) return res.json({ received: true, duplicate: true });
     } catch { /* idempotency best-effort */ }
 
-    const tenantId = resolveTenantId(data);
-    if (!tenantId) {
-      createContextLogger(logger).warn({ type }, 'Whop event without resolvable tenant');
-      return res.json({ received: true, ignored: 'tenant-unresolved' });
+    if (!ACTIVATE.has(type) && !DEACTIVATE.has(type)) {
+      try { deps.eventRepo.create({ paddleEventId: eventId, eventType: type, status: 'ignored', payload: JSON.stringify(event).slice(0, 8000) } as any); } catch { /* best-effort */ }
+      return res.json({ received: true, ignored: 'unhandled-event' });
     }
-    const planWhopId = data.plan?.id || data.plan_id || data.membership?.plan?.id || '';
-    const planId = findPlanByWhopPlanId(planWhopId);
-    const membershipId = data.membership?.id || (String(type).startsWith('membership.') ? data.id : '') || '';
-    const customerId = data.user?.id || data.member?.id || data.user_id || '';
-    const email = data.user?.email || data.email || '';
 
-    if (!deps.subRepo.findByTenant(tenantId)) deps.subRepo.init(tenantId, 'free');
+    const tenantId = resolveTenantId(parsed);
+    if (!tenantId) {
+      deadLetter(eventId, type, 'tenant-unresolved', null, event);
+      return res.json({ received: true, ignored: 'tenant-unresolved', deadLetter: true });
+    }
+
+    const planId = findPlanByWhopPlanId(parsed.variantId);
+
     if (ACTIVATE.has(type)) {
+      // Never activate (or keep) a paid tier we cannot map to a known
+      // variant: an unmapped variant means env/config drift, and guessing
+      // a tier either gives away the top plan or under-delivers a paying
+      // customer. Dead-letter it for manual recovery instead.
+      if (!planId) {
+        deadLetter(eventId, type, parsed.variantId ? 'unknown-variant' : 'missing-variant', tenantId, event);
+        return res.json({ received: true, ignored: 'unknown-variant', deadLetter: true });
+      }
+      if (!deps.subRepo.findByTenant(tenantId)) deps.subRepo.init(tenantId, 'free');
       deps.subRepo.update(tenantId, {
-        plan: (planId || undefined) as SubscriptionPlan | undefined,
+        plan: planId as SubscriptionPlan,
         status: 'active',
-        paddleSubscriptionId: membershipId || undefined,
-        paddleCustomerId: customerId || undefined,
-        paddlePriceId: planWhopId || undefined,
+        paddleSubscriptionId: parsed.membershipId || undefined,
+        paddleCustomerId: parsed.customerId || undefined,
+        paddlePriceId: parsed.variantId || undefined,
         cancelledAt: undefined,
       } as any);
       deps.tenantRepo.update(tenantId, {
-        plan: (planId || undefined) as SubscriptionPlan | undefined,
+        plan: planId as SubscriptionPlan,
         subscriptionStatus: 'active',
-        paddleCustomerId: customerId || undefined,
+        paddleCustomerId: parsed.customerId || undefined,
       } as any);
       if (type === 'payment.succeeded' && data.id) {
         const amount = typeof data.total === 'number' ? data.total : (typeof data.amount === 'number' ? data.amount : 0);
         try {
           deps.invoiceRepo.upsert({
-            tenantId, paddleInvoiceId: data.id, subscriptionId: membershipId || '',
+            tenantId, paddleInvoiceId: data.id, subscriptionId: parsed.membershipId || '',
             status: 'paid', amount, currency: (data.currency || 'USD').toUpperCase(),
             paidAt: data.created_at || new Date().toISOString(),
             periodStart: new Date().toISOString(), periodEnd: new Date().toISOString(),
@@ -124,11 +229,21 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
         } catch { /* invoice record best-effort */ }
       }
     } else if (DEACTIVATE.has(type)) {
+      // Only the membership currently bound to the tenant may downgrade
+      // it. A deactivation for an older membership (plan change leaves
+      // two memberships briefly) must not kill the newer paid plan.
+      const sub = deps.subRepo.findByTenant(tenantId);
+      const bound = sub?.paddleSubscriptionId || '';
+      if (bound && parsed.membershipId && bound !== parsed.membershipId) {
+        deadLetter(eventId, type, 'stale-membership', tenantId, event);
+        return res.json({ received: true, ignored: 'stale-membership', deadLetter: true });
+      }
+      if (!sub) deps.subRepo.init(tenantId, 'free');
       deps.subRepo.update(tenantId, { status: 'cancelled', plan: 'free', cancelledAt: new Date().toISOString() } as any);
       deps.tenantRepo.update(tenantId, { plan: 'free', subscriptionStatus: 'cancelled' } as any);
     }
-    if (customerId && email) {
-      try { deps.customerRepo.upsert({ customerId, tenantId, email, name: data.user?.name || undefined }); } catch { /* best-effort */ }
+    if (parsed.customerId && parsed.customerEmail) {
+      try { deps.customerRepo.upsert({ customerId: parsed.customerId, tenantId, email: parsed.customerEmail, name: data.user?.name || data.member?.name || undefined }); } catch { /* best-effort */ }
     }
     try { deps.eventRepo.create({ tenantId, paddleEventId: eventId, eventType: type, status: 'processed', payload: JSON.stringify(event).slice(0, 8000) } as any); } catch { /* best-effort */ }
     return res.json({ received: true });

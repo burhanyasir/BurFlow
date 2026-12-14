@@ -19,16 +19,25 @@ export function createTeamRoutes(
 ): Router {
   const router = Router();
 
-  // Owner-only guard
+  // Database role wins over the JWT claim: older tokens stamped every
+  // team member as owner, and demotions must apply immediately.
+  const effectiveRole = (req: Request): string => {
+    const tenantId = req.tenantId || req.user?.tenantId;
+    if (req.user?.sub && tenantId) {
+      try { return tenantRepo.roleForUser(tenantId, req.user.sub) || 'viewer'; } catch { /* keep claim */ }
+    }
+    return req.user?.role || '';
+  };
+
   const ownerOnly = (req: Request, res: Response, next: Function) => {
-    if (!req.user?.role || !['owner'].includes(req.user.role)) {
+    if (effectiveRole(req) !== 'owner') {
       return res.status(403).json({ error: 'Owner access required' });
     }
     next();
   };
 
   const adminOrOwner = (req: Request, res: Response, next: Function) => {
-    if (!req.user?.role || !['admin', 'owner'].includes(req.user.role)) {
+    if (!['admin', 'owner'].includes(effectiveRole(req))) {
       return res.status(403).json({ error: 'Admin or owner access required' });
     }
     next();

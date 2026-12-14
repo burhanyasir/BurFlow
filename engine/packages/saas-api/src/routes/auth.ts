@@ -63,6 +63,18 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
   const router = Router();
   const auth = authMiddleware(jwtSecret);
 
+// Role for the JWT: the user's real role in the primary tenant.
+  // Team-only members (viewer/support/admin) must never receive an
+  // owner token; a user with no tenant gets the least-privilege role.
+  function roleForTenant(userId: string, tenantId?: string): string {
+    if (!tenantId) return 'viewer';
+    try {
+      return tenantRepo.roleForUser(tenantId, userId) || 'viewer';
+    } catch {
+      return 'viewer';
+    }
+  }
+
   const handleSignup = (req: Request, res: Response) => {
     try {
       const { email, password, name, companyName, websiteUrl } = req.body;
@@ -225,7 +237,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         email: user.email,
         name: user.name,
         tenantId: primaryTenant?.id,
-        role: 'owner',
+        role: roleForTenant(user.id, primaryTenant?.id),
       }, jwtSecret);
 
       const { token: refreshTokenValue, expiresAt } = generateRefreshToken();
@@ -234,7 +246,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       logAuditEvent(createContextLogger(baseLogger), { event: 'login', success: true, userId: user.id, tenantId: primaryTenant?.id, ip: req.ip });
 
       res.json({
-        user: { id: user.id, email: user.email, name: user.name, emailVerified: user.emailVerified },
+        user: { id: user.id, email: user.email, name: user.name, emailVerified: user.emailVerified, role: roleForTenant(user.id, primaryTenant?.id) },
         tenant: primaryTenant ? { id: primaryTenant.id, name: primaryTenant.name, slug: primaryTenant.slug, plan: primaryTenant.plan } : null,
         token: accessToken,
         refreshToken: refreshTokenValue,
@@ -363,7 +375,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         email: user.email,
         name: user.name,
         tenantId: primaryTenant?.id,
-        role: 'owner',
+        role: roleForTenant(user.id, primaryTenant?.id),
       }, jwtSecret);
 
       const newRefresh = generateRefreshToken();
