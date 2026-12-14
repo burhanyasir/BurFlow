@@ -2774,7 +2774,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // is both faster (milliseconds, no provider budget) and more exact
   // (verbatim price/policy) than a model paraphrase — and it cannot be
   // talked into a handoff template by a slow or cautious provider.
-  const FACTUAL_INTENT_RE = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|ship|shipping|deliver|delivery|postage|exchange|return|refund|stock|available|availability|sell|selling|policy|features?|included|warranty|ingredients|hours|open)\b/i;
+  const FACTUAL_INTENT_RE = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|ship|shipping|deliver|delivery|postage|exchange|return|refund|stock|available|availability|sell|selling)\b/i;
   let fastFactualAnswer = tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)
     ? buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage)
     : null;
@@ -2823,10 +2823,23 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       const named = message.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
-        .filter((w) => w.length > 2 && !/^(mujhe|apne|kutte|kutta|liye|chahiye|iski|qeemat|kitni|kitna|hai|aur|shipping|ship|kab|milegi|milega|price|cost|how|much|delivery|deliver|the|for|and)$/.test(w));
-      const priceLine = dump && named.length
+        .filter((w) => w.length > 2 && !/^(mujhe|apne|kutte|kutta|liye|chahiye|iski|qeemat|kitni|kitna|hai|aur|bhi|shipping|ship|kab|milegi|milega|price|cost|how|much|delivery|deliver|the|for|and)$/.test(w));
+      let priceLine = dump && named.length
         ? buildGroundedExtractiveAnswer(`${named.join(' ')} price`, dump, visitorLanguage)
         : null;
+      if (!priceLine && named.length) {
+        // Card fallback: priced record parsed from ranked/dump chunks
+        // whose title carries every named term (not a bundle variant).
+        const pool = [...allCards, ...(dump ? extractProductCards(dump, 12) : [])];
+        const card = pool.find((c) => c.price && !/bundle|2[- ]?pack/i.test(c.title)
+          && named.every((t) => c.title.toLowerCase().includes(t)));
+        if (card) {
+          priceLine = visitorLanguage === 'roman-urdu'
+            ? `${card.title} ki price ${card.price} hai.`
+            : `The ${card.title} is ${card.price}.`;
+          if (!allCards.some((c) => c.title === card.title)) allCards.push(card);
+        }
+      }
       if (priceLine) {
         fastFactualAnswer = `${priceLine} ${fastFactualAnswer}`;
         // Cards/citations for the priced product come from the dump too.
@@ -2852,7 +2865,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump) {
-        const retry = buildObjectionAnswer(message, dump, extractProductCards(dump, 12), visitorLanguage);
+        const merged = [...allCards];
+        const seenTitles = new Set(merged.map((c) => c.title.toLowerCase()));
+        for (const card of extractProductCards(dump, 12)) {
+          const existing = merged.find((c) => c.title.toLowerCase() === card.title.toLowerCase());
+          if (existing) { existing.compareAtPrice = existing.compareAtPrice || card.compareAtPrice; }
+          else if (!seenTitles.has(card.title.toLowerCase())) { merged.push(card); seenTitles.add(card.title.toLowerCase()); }
+        }
+        const retry = buildObjectionAnswer(message, dump, merged, visitorLanguage);
         if (retry && !/do not have a discount|koi discount/i.test(retry)) advancedAnswer = retry;
       }
     } catch {}
