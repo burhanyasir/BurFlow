@@ -943,6 +943,9 @@ export function buildGroundedExtractiveAnswer(
       // live it quoted "Cooling Bandana 2-Pack is A$74.90" — bandana
       // title, bundle amount, matched only via body text.
       if (asksPackQ && /\bbundle\b/i.test(s.unit.context)) return false;
+      // Nameless prose unit ("Christmas Sale: A$74.90") quoted as
+      // "It's A$74.90" for a pack question — no title, no quote.
+      if (asksPackQ && !s.unit.context) return false;
       const title = s.unit.context.toLowerCase();
       const haystack = `${s.unit.context} ${s.unit.text}`.toLowerCase();
       const inHay = (t: string) => haystack.includes(t) || (t.endsWith('s') && haystack.includes(t.slice(0, -1)));
