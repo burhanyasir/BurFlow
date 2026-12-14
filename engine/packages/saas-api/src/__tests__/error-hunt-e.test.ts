@@ -290,5 +290,11 @@ describe('E1: durable knowledge after SQLite wipe', () => {
       primaryDb: db, tenantId: tenantB.id, websiteUrl: null, queue,
     })).toBeNull();
     expect(calls).toHaveLength(1);
+    // Bare host from onboarding (no scheme) still enqueues, normalized.
+    expect(enqueueReindexIfKnowledgeEmpty({
+      primaryDb: db, tenantId: tenantB.id,
+      websiteUrl: 'tenant-b.example.com', queue,
+    })).toBe('job-boot');
+    expect(calls[1].websiteUrl).toBe('https://tenant-b.example.com');
   });
 });

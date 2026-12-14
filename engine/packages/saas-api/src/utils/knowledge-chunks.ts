@@ -112,8 +112,12 @@ export function enqueueReindexIfKnowledgeEmpty(opts: {
   websiteUrl?: string | null;
   queue: { enqueueCrawl: (o: { tenantId: string; websiteUrl: string; maxDepth?: number; maxPages?: number; payload?: Record<string, unknown> }) => { id: string } };
 }): string | null {
-  const url = typeof opts.websiteUrl === 'string' ? opts.websiteUrl.trim() : '';
-  if (!url || !/^https?:\/\//i.test(url)) return null;
+  const raw = typeof opts.websiteUrl === 'string' ? opts.websiteUrl.trim() : '';
+  // Onboarding stores bare hosts ("shop.example.com") as often as full
+  // URLs; rejecting those silently disabled boot reindex for exactly
+  // the tenants whose knowledge was missing.
+  const url = /^https?:\/\//i.test(raw) ? raw : raw ? `https://${raw.replace(/^\/+/, '')}` : '';
+  if (!url || !/^https?:\/\/[^\s/]+\.[^\s/]+/i.test(url)) return null;
   let durable = 0;
   try {
     const row = opts.primaryDb.prepare(

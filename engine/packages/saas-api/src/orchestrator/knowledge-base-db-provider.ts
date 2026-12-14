@@ -8,7 +8,6 @@ import {
 import { TopicResponseTemplateRepository, sanitizeCrawledContent } from '@conversation-engine/saas-core';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
 import {
-  deserializeEmbedding,
   embeddingProviderFromEnv,
   rankChunks,
   sliceChunkToBudget,
@@ -51,7 +50,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   /** Max chunks to inject per answer. */
   private static TOP_K = 6;
   /** Corpus cap loaded per tenant for ranking. */
-  private static MAX_CORPUS_CHUNKS = 1000;
+  private static MAX_CORPUS_CHUNKS = 400;
 
   constructor(
     private repo: TopicResponseTemplateRepository,
@@ -145,12 +144,18 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     const db = this.chunkDb;
     if (db) {
       try {
+        // Content + metadata only: selecting BYTEA embeddings for the
+        // whole corpus made this one sync bridge op megabytes of
+        // base64 JSON, stalling past the op watchdog on the pooled
+        // connection — load failed, corpus read as empty, and every
+        // factual question fell through to a slow LLM decline.
+        // Keyword ranking is the live path; vectors are not needed.
         const rows = db.prepare(
-          `SELECT content, embedding, metadata FROM kb_chunks
+          `SELECT content, metadata FROM kb_chunks
            WHERE tenant_id = ? AND content IS NOT NULL AND LENGTH(content) > 0
            ORDER BY created_at DESC LIMIT ?`,
         ).all(tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS) as Array<{
-          content: string; embedding: Buffer | Uint8Array | null; metadata: string | null;
+          content: string; metadata: string | null;
         }>;
         chunks = rows.map((r) => {
           let title = '';
@@ -164,7 +169,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
             content: sanitizeCrawledContent(r.content),
             title,
             sourceUrl,
-            embedding: deserializeEmbedding(r.embedding),
+            embedding: [],
           };
         }).filter((c) => c.content.trim().length > 0);
       } catch (err) {
@@ -213,12 +218,16 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
         'if this tenant was scanned, check kb_chunks.tenant_id matches the resolved tenant id, not the slug',
       );
     }
-    this.chunkCache.set(tenantId, { chunks, ts: Date.now() });
+    // Never cache an empty corpus: a boot reindex / rescan may land
+    // chunks seconds later, and a cached empty read kept answering
+    // "no details" for the full TTL after knowledge arrived.
+    if (chunks.length > 0) {
+      this.chunkCache.set(tenantId, { chunks, ts: Date.now() });
+    }
     return chunks;
   }
 
-  private assemble(parts: string[]): string {
-    const budget = DbKnowledgeBaseProvider.KNOWLEDGE_CHAR_BUDGET;
+  private assemble(parts: string[], budget = DbKnowledgeBaseProvider.KNOWLEDGE_CHAR_BUDGET): string {
     const kept: string[] = [];
     let total = 0;
     for (const part of parts) {
@@ -258,7 +267,9 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
         ? sliceChunkToBudget(c.content, c.title || '', perChunkCap)
         : c.content),
     );
-    return this.assemble(parts);
+    // Factual extractive matching runs over this dump; a 10k budget
+    // crowded priced product chunks out behind policy pages.
+    return this.assemble(parts, 24_000);
   }
 
   private async embedQuery(query: string): Promise<number[] | null> {
