@@ -65,6 +65,11 @@ export class PgDatabase implements SqlDatabase {
   private deadMessage: string | null = null;
   private opTimeoutMs: number;
   private initTimeoutMs: number;
+  // Circuit breaker: repeated stalls open it for a cooldown during
+  // which ops fail FAST instead of each freezing the event loop for
+  // the op watchdog. Cached tenant/knowledge keeps chat answering.
+  private circuitOpenUntil = 0;
+  private lastStallAt = 0;
   private readonly backend: { url: string } | { pglite: true };
   private readonly connectionTimeoutMillis: number;
   private readonly statements = new Map<string, PgStatementCached>();
@@ -73,13 +78,14 @@ export class PgDatabase implements SqlDatabase {
     backend: { url: string } | { pglite: true },
     opts: PgDatabaseOptions = {},
   ) {
-    // 10s, not 60s: every op blocks the main event loop (Atomics.wait),
-    // so a stalled connection froze health checks and every visitor for
-    // up to a minute per query. Chat-path queries are milliseconds.
-    this.opTimeoutMs = opts.opTimeoutMs ?? 10_000;
-    this.initTimeoutMs = opts.initTimeoutMs ?? 30_000;
+    // Short, not 60s: every op blocks the main event loop (Atomics.wait),
+    // timers included, so a stalled connection freezes health checks,
+    // chat deadlines and every visitor. Chat-path queries are
+    // milliseconds; 5s is already generous for a cold managed Postgres.
+    this.opTimeoutMs = opts.opTimeoutMs ?? 5_000;
+    this.initTimeoutMs = opts.initTimeoutMs ?? 10_000;
     this.backend = backend;
-    this.connectionTimeoutMillis = opts.connectionTimeoutMillis ?? 10_000;
+    this.connectionTimeoutMillis = opts.connectionTimeoutMillis ?? 5_000;
     this.spawnWorker();
   }
 
@@ -143,7 +149,12 @@ export class PgDatabase implements SqlDatabase {
   private respawn(reason: string): void {
     console.error(`[db] PostgreSQL bridge respawning (${reason})`);
     this.destroyWorker();
-    this.spawnWorker();
+    try {
+      this.spawnWorker();
+    } catch (err) {
+      this.noteStall();
+      throw err;
+    }
   }
 
   prepare(sql: string): SqlStatement {
@@ -219,6 +230,9 @@ export class PgDatabase implements SqlDatabase {
 
   private syncCall(op: Omit<WorkerOp, 'id'>): unknown {
     if (this.closed) throw new Error('Database is closed');
+    if (Date.now() < this.circuitOpenUntil) {
+      throw new Error('database unavailable (circuit open after repeated stalls)');
+    }
     // Bridge died between ops (idle connection dropped by the pooler):
     // reconnect first, then run the op on the fresh connection.
     if (this.dead || Atomics.load(this.flag, FLAG_DEAD) === 1) {
@@ -231,15 +245,27 @@ export class PgDatabase implements SqlDatabase {
         || Atomics.load(this.flag, FLAG_DEAD) === 1
         || (err instanceof Error && /timed out/.test(err.message));
       if (!bridgeLost) throw err;
+      this.noteStall();
       // One retry on a fresh connection for plain reads only — a write
       // whose reply was lost may already have committed, so it must
       // surface its error instead of silently duplicating.
       const sql = (op as { sql?: string }).sql || '';
       const isRead = op.type === 'query' && /^\s*select\b/i.test(sql);
       if (!isRead) throw err; // stays dead; the next op respawns first
+      if (Date.now() < this.circuitOpenUntil) throw err;
       this.respawn(err instanceof Error ? err.message : String(err));
       return this.executeOp(op);
     }
+  }
+
+  /** Second stall within 2 minutes opens the circuit for 30s. */
+  private noteStall(): void {
+    const now = Date.now();
+    if (now - this.lastStallAt < 120_000) {
+      this.circuitOpenUntil = now + 30_000;
+      console.error('[db] circuit open 30s after repeated PostgreSQL stalls');
+    }
+    this.lastStallAt = now;
   }
 
   private executeOp(op: Omit<WorkerOp, 'id'>): unknown {
