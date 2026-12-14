@@ -58,7 +58,9 @@ export const PG_WORKER_SOURCE = `
     var pg = require('pg');
     var client = new pg.Client({
       connectionString: url,
-      connectionTimeoutMillis: connectionTimeoutMillis || 10000
+      connectionTimeoutMillis: connectionTimeoutMillis || 10000,
+      query_timeout: 8000,
+      statement_timeout: 8000
       // sslmode is honored from the connection string (e.g. ?sslmode=require)
     });
     client.on('error', function (err) {

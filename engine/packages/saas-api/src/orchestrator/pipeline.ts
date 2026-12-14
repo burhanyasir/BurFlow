@@ -67,11 +67,25 @@ function evictStaleLocks(): void {
   }
 }
 
+const SESSION_LOCK_WAIT_MS = 12_000;
+
 async function acquireSessionLock(sessionId: string): Promise<() => void> {
   evictStaleLocks();
-  // Wait for any existing lock on this session
+  // Bounded wait: a wedged previous turn must not queue this visitor
+  // forever (empty bubble, no error). After the wait budget, proceed
+  // without the lock — a possible state race beats a silent hang.
+  const waitDeadline = Date.now() + SESSION_LOCK_WAIT_MS;
   while (sessionLocks.has(sessionId)) {
-    await sessionLocks.get(sessionId);
+    const remaining = waitDeadline - Date.now();
+    if (remaining <= 0) {
+      console.warn(`[ORCH] session lock wait exceeded ${SESSION_LOCK_WAIT_MS}ms for ${sessionId.slice(-8)} — proceeding unlocked`);
+      break;
+    }
+    await Promise.race([
+      sessionLocks.get(sessionId),
+      new Promise((resolve) => setTimeout(resolve, remaining)),
+    ]);
+    evictStaleLocks();
   }
   // Create a new lock
   let releaseFn: () => void;
@@ -82,8 +96,13 @@ async function acquireSessionLock(sessionId: string): Promise<() => void> {
   sessionLockTimestamps.set(sessionId, Date.now());
   // Return release function
   return () => {
-    sessionLocks.delete(sessionId);
-    sessionLockTimestamps.delete(sessionId);
+    // Identity check: only remove OUR lock. After a wait-timeout takeover
+    // or TTL eviction the map may hold a newer turn's lock — deleting it
+    // would let a third turn run concurrently with the second.
+    if (sessionLocks.get(sessionId) === lockPromise) {
+      sessionLocks.delete(sessionId);
+      sessionLockTimestamps.delete(sessionId);
+    }
     releaseFn!();
   };
 }

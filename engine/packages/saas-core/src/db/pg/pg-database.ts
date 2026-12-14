@@ -71,7 +71,10 @@ export class PgDatabase implements SqlDatabase {
     backend: { url: string } | { pglite: true },
     opts: PgDatabaseOptions = {},
   ) {
-    this.opTimeoutMs = opts.opTimeoutMs ?? 60_000;
+    // 10s, not 60s: every op blocks the main event loop (Atomics.wait),
+    // so a stalled connection froze health checks and every visitor for
+    // up to a minute per query. Chat-path queries are milliseconds.
+    this.opTimeoutMs = opts.opTimeoutMs ?? 10_000;
     this.initTimeoutMs = opts.initTimeoutMs ?? 30_000;
 
     const sab = new SharedArrayBuffer(CHANNEL_BYTES);
