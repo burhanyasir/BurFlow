@@ -285,13 +285,39 @@ function unitHasPrice(text: string): boolean {
     || /\bprice:\s*(?:[A-Z]{3}\s*)?\d[\d,]*(?:\.\d{1,2})?\b/i.test(text);
 }
 
+const FOLLOW_UP_RE = /\b(2[- ]?pack|two[- ]?pack|pack|bundle|kit|set|it|that|this|one|them|those|size|colou?r|variant)\b/i;
+const GENERIC_FOLLOW_TERMS = new Set(['pack','bundle','kit','set','size','colour','color','variant','price','cost','much']);
+
+/**
+ * "How much is the 2-pack?" names no product — without the previous
+ * turn it matched whichever 2-pack ranked first in the corpus. When a
+ * short follow-up carries no distinctive product term, borrow the
+ * last visitor message's terms for retrieval/extractive matching.
+ * The original message still drives intent/LLM turns.
+ */
+export function resolveFollowUpQuery(message: string, history: string[]): string {
+  const terms = contentTerms(message).filter((t) => !GENERIC_FOLLOW_TERMS.has(t));
+  if (terms.length >= 2 || !FOLLOW_UP_RE.test(message)) return message;
+  const last = [...(history || [])].reverse().find((h) => h && h.trim() && h.trim() !== message.trim());
+  if (!last) return message;
+  return `${message} ${last}`;
+}
+
+function unitAmounts(text: string): string[] {
+  const amounts = extractPriceAmounts(text);
+  const bare = text.match(/\bprice:\s*(?:[A-Z]{3}\s*)?(\d[\d,]*(?:\.\d{1,2})?)\b/i);
+  if (bare) amounts.push(normalizeAmount(bare[1]));
+  return amounts;
+}
+
 export function buildGroundedExtractiveAnswer(message: string, knowledge: string): string | null {
   const units = knowledgeUnits(knowledge || '');
   if (units.length === 0) return null;
 
   const queryTerms = contentTerms(message);
   const intentTerms = INTENT_SYNONYMS.filter((i) => i.test.test(message)).flatMap((i) => i.terms);
-  const priceQuestion = /\b(price|cost|how much|charge|fee)\b/i.test(message);
+  const shippingCostQuestion = /\b(how much|what).{0,30}\b(ship|shipping|deliver|delivery|postage)\b|\b(shipping|delivery|postage)\b.{0,20}\b(cost|charge|fee)\b/i.test(message);
+  const priceQuestion = /\b(price|cost|how much|charge|fee)\b/i.test(message) && !shippingCostQuestion;
   if (queryTerms.length === 0 && intentTerms.length === 0) return null;
 
   const intentVocab = new Set([
@@ -320,6 +346,17 @@ export function buildGroundedExtractiveAnswer(message: string, knowledge: string
     }
     const priced = unitHasPrice(unit.text);
     if (priceQuestion && priced) score += 6;
+    // Structured feed line ("Price: 59.95" under a Product: heading)
+    // beats prose mentions, which can carry stale amounts.
+    if (priceQuestion && /^price:/i.test(unit.text.trim())) score += 5;
+    // Bundle/pack/kit variants must not answer a plain single-product
+    // question (vest bundle quoted before the vest itself live).
+    const asksBundle = /\b(bundle|pack|kit|set|combo)\b/i.test(message);
+    if (priceQuestion && !asksBundle && /\b(bundle|2[- ]?pack|two[- ]?pack|kit|combo)\b/i.test(haystack)) score -= 8;
+    if (priceQuestion && asksBundle && /\b(bundle|pack|kit|combo)\b/i.test(haystack)) score += 4;
+    // Shorter product context = closer exact match, not a variant line
+    // of a longer bundle title.
+    if (priceQuestion && unit.context && /^price:/i.test(unit.text.trim())) score += Math.max(0, 3 - Math.floor(unit.context.length / 40));
     // A priced unit about the named product is the answer, not a nearby
     // mention: boost it clear of generic priced sentences.
     if (priceQuestion && priced && namedTerms.length > 0 && namedHits === namedTerms.length) score += 6;
@@ -328,6 +365,25 @@ export function buildGroundedExtractiveAnswer(message: string, knowledge: string
   }).filter((s) => s.score > 0);
 
   if (scored.length === 0) return null;
+  if (priceQuestion) {
+    // Stale chunk amounts (59.90) vs current feed (59.95): the amount
+    // repeated across the product's units wins; a lone minority amount
+    // for the same product is demoted, never quoted first.
+    const amountVotes = new Map<string, number>();
+    for (const s of scored) for (const a of unitAmounts(s.unit.text)) {
+      const key = `${s.unit.context.toLowerCase()}|${a}`;
+      amountVotes.set(key, (amountVotes.get(key) || 0) + 1);
+    }
+    for (const s of scored) {
+      const amounts = unitAmounts(s.unit.text);
+      if (!amounts.length || !s.unit.context) continue;
+      const votes = amounts.map((a) => amountVotes.get(`${s.unit.context.toLowerCase()}|${a}`) || 0);
+      const bestVote = Math.max(...[...amountVotes.entries()]
+        .filter(([k]) => k.startsWith(`${s.unit.context.toLowerCase()}|`)).map(([, v]) => v), 0);
+      if (Math.max(...votes) < bestVote) s.score -= 7;
+      else if (bestVote > 1) s.score += 2;
+    }
+  }
   scored.sort((a, b) => b.score - a.score || a.index - b.index);
 
   const best = scored[0];
@@ -348,6 +404,29 @@ export function buildGroundedExtractiveAnswer(message: string, knowledge: string
     const priced = scored.filter((s) => s.priced);
     if (priced.length === 0) return null;
     if (namedTerms.length > 0 && !priced.some((s) => s.namedHits > 0)) return null;
+  }
+
+  // Pure price question: one clean line, product + amount, nothing
+  // else. Multi-sentence quote dumps read messy and bury the price.
+  const shippingAlsoAsked = /\b(ship|shipping|deliver|delivery|postage)\b/i.test(message);
+  if (priceQuestion && !shippingAlsoAsked) {
+    const bestPriced = scored.find((s) => s.priced && (namedTerms.length === 0 || s.namedHits > 0));
+    if (bestPriced) {
+      const amounts = unitAmounts(bestPriced.unit.text);
+      let amount = amounts[0];
+      if (amounts.length > 1) {
+        const kw = bestPriced.unit.text.toLowerCase().search(/\b(2[- ]?pack|pack|bundle)\b/);
+        const after = kw >= 0 ? unitAmounts(bestPriced.unit.text.slice(kw)) : [];
+        amount = /\b(pack|bundle)\b/i.test(message) && after.length ? after[0] : amounts[0];
+        // Ambiguous multi-price prose without a keyword anchor: let the
+        // quote picker handle it instead of guessing the first amount.
+        if (!/\b(pack|bundle)\b/i.test(message) && !bestPriced.unit.context) amount = '';
+      }
+      const currency = (knowledge.match(/A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$/) || ['$'])[0];
+      const name = bestPriced.unit.context || '';
+      if (amount && name) return `The ${name} is ${currency}${amount}.`;
+      if (amount && !name) return `It's ${currency}${amount}.`;
+    }
   }
 
   const picked: typeof scored = [];

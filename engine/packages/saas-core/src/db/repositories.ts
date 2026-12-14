@@ -615,6 +615,14 @@ export class UsageRepository {
     return row?.cost_usd || 0;
   }
 
+  /** One UPDATE for a whole chat turn instead of three bridge ops. */
+  incrementUsage(tenantId: string, period: string, d: { messages?: number; tokens?: number; costUsd?: number }): void {
+    const sql = 'UPDATE usage_records SET messages_used = messages_used + ?, tokens_used = tokens_used + ?, cost_usd = cost_usd + ? WHERE tenant_id = ? AND period = ?';
+    const args = [d.messages || 0, d.tokens || 0, d.costUsd || 0, tenantId, period];
+    const r = this.db.prepare(sql).run(...args);
+    if (!r.changes) { this.getOrCreate(tenantId, period); this.db.prepare(sql).run(...args); }
+  }
+
   incrementApiCalls(tenantId: string, period: string, count = 1): void {
     const r = this.db.prepare('UPDATE usage_records SET api_calls_used = api_calls_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period);
     if (!r.changes) { this.getOrCreate(tenantId, period); this.db.prepare('UPDATE usage_records SET api_calls_used = api_calls_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period); }

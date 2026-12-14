@@ -62,6 +62,7 @@ import {
 import {
   OUT_OF_KNOWLEDGE_REPLY,
   buildGroundedExtractiveAnswer,
+  resolveFollowUpQuery,
   buildGroundedSystemPrompt,
   isGenericSalesSpeech,
   fallbackSuggestedOptions,
@@ -2726,11 +2727,16 @@ buyingIntentDetected: memory.buyingIntentDetected,
   }
   // ─── END SHORT-CIRCUIT ──────────────────────────────────────────────
 
+  // Follow-ups ("How much is the 2-pack?") borrow the previous turn's
+  // product terms for retrieval + extractive matching only.
+  const historyTexts = (legacyMemory.turns || []).map((t: any) => t.message).filter(Boolean);
+  const effectiveQuery = resolveFollowUpQuery(message, historyTexts);
+
   // Retrieve tenant knowledge up front: the LLM prompt needs it, and so
   // does the extractive fallback if every provider fails.
   if (tenantOwnKnowledge && kbProvider?.getRelevantKnowledge) {
     try {
-      groundingKnowledge = await kbProvider.getRelevantKnowledge(input.message, tenantId || 'default');
+      groundingKnowledge = await kbProvider.getRelevantKnowledge(effectiveQuery, tenantId || 'default');
     } catch (err) {
       console.error(`[Brain] getRelevantKnowledge failed for tenant ${tenantId}:`, err);
     }
@@ -2740,7 +2746,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   }
 
   const groundedFallback = (): string =>
-    buildGroundedExtractiveAnswer(message, groundingKnowledge) || OUT_OF_KNOWLEDGE_REPLY;
+    buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge) || OUT_OF_KNOWLEDGE_REPLY;
 
   // Fast factual path: a price/shipping/exchange/stock question that the
   // tenant's own chunks answer extractively never waits on an LLM. This
@@ -2749,7 +2755,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // talked into a handoff template by a slow or cautious provider.
   const FACTUAL_INTENT_RE = /\b(price|cost|how much|ship|shipping|deliver|delivery|postage|exchange|return|refund|stock|available|availability|sell|selling)\b/i;
   let fastFactualAnswer = tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)
-    ? buildGroundedExtractiveAnswer(message, groundingKnowledge)
+    ? buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge)
     : null;
   if (!fastFactualAnswer && tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message) && kbProvider?.getBusinessKnowledge) {
     // Ranked top-K can miss the priced product chunk (nav/collection
@@ -2759,7 +2765,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump && dump !== groundingKnowledge) {
-        fastFactualAnswer = buildGroundedExtractiveAnswer(message, dump);
+        fastFactualAnswer = buildGroundedExtractiveAnswer(effectiveQuery, dump);
         if (fastFactualAnswer) groundingKnowledge = dump;
       }
     } catch {}
@@ -2859,7 +2865,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
           enrichedResponse.trim() === OUT_OF_KNOWLEDGE_REPLY
           || /connect you (directly )?with (our|the) team|have someone from our team reach out|not fully confident/i.test(enrichedResponse)
         )) {
-          const extractive = buildGroundedExtractiveAnswer(message, groundingKnowledge);
+          const extractive = buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge);
           if (extractive) enrichedResponse = extractive;
         }
         structuredLeadFields = parseStructuredLeadFields(parsed);
