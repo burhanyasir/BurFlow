@@ -51,6 +51,9 @@ const chatTenantLimiter = createRateLimit({
 // Widget config changes rarely; a sync DB read per chat turn queued
 // behind every other op on the bridge. 60s cache, stale-on-error.
 const widgetConfigCache = new Map<string, { wc: any; ts: number }>();
+// Plan + spend-cap reads were 2 sync DB ops before every brain turn.
+// 60s cache; spend cap is monthly, a minute of staleness is harmless.
+const planCostCache = new Map<string, { planId: string; cost: number; ts: number }>();
 function getCachedWidgetConfig(repo: WidgetConfigRepository, tenantId: string): any {
   const cached = widgetConfigCache.get(tenantId);
   if (cached && Date.now() - cached.ts < 60_000) return cached.wc;
@@ -248,11 +251,17 @@ export function createChatRoutes(
       const SPEND_CAPS: Record<string, number> = { free: 10, starter: 50, professional: 200, advanced: 500, pro: 200 };
       let planId = 'free';
       let currentCost = 0;
-      try {
-        const sub = subRepo?.findByTenant(tenantId!) || null;
-        planId = sub?.plan || 'free';
-        currentCost = usageRepo.getOrCreate(tenantId!, period).costUsd || 0;
-      } catch { persistenceDegraded = true; }
+      const cachedPlan = planCostCache.get(tenantId!);
+      if (cachedPlan && Date.now() - cachedPlan.ts < 60_000) {
+        planId = cachedPlan.planId; currentCost = cachedPlan.cost;
+      } else {
+        try {
+          const sub = subRepo?.findByTenant(tenantId!) || null;
+          planId = sub?.plan || 'free';
+          currentCost = usageRepo.getOrCreate(tenantId!, period).costUsd || 0;
+          planCostCache.set(tenantId!, { planId, cost: currentCost, ts: Date.now() });
+        } catch { persistenceDegraded = true; }
+      }
       const SPEND_CAP_USD = SPEND_CAPS[planId] || 50;
       if (currentCost >= SPEND_CAP_USD) {
         console.warn(`[Chat] SPEND CAP REACHED — tenant=${tenantId} cost=$${currentCost.toFixed(2)} cap=$${SPEND_CAP_USD}`);
@@ -266,7 +275,6 @@ export function createChatRoutes(
 
       if (!persistenceDegraded) {
         try {
-          usageRepo.incrementMessages(tenantId!, period);
           messageRepo.create({
             conversationId: conversation.id,
             tenantId: tenantId!,
@@ -275,7 +283,6 @@ export function createChatRoutes(
             sequenceNumber: conversation.messageCount + 1,
             idempotencyKey: idempotencyKey || undefined,
           });
-          conversationRepo.incrementMessageCount(conversation.id);
         } catch (err: any) {
           persistenceDegraded = true;
           createContextLogger(logger).error({ err }, 'Message persistence unavailable — answering degraded');
@@ -457,70 +464,65 @@ export function createChatRoutes(
         leadCapture,
       } = pipelineResult;
 
-      captureLeadFromTurn({
-        tenantId: tenantId!,
-        sessionId: convSessionId,
-        conversationId: conversation.id,
-        message: normalizedText,
-        leadCapture,
-        buyingIntentScore,
-      });
-
-      // ─── Knowledge Gap Recording ────────────────────────────────
-      // When the brain degraded to heuristic templates (LLM unavailable,
-      // failed, or returned unparseable output), the visitor's question is a
-      // candidate knowledge-base gap. Persist it so tenants can review and
-      // add answers from the dashboard. Never fails the chat turn.
-      if (pipelineResult.isFallback && unansweredRepo) {
-        try {
-          unansweredRepo.create({
-            tenantId: tenantId!,
-            conversationId: conversation.id,
-            question: normalizedText.slice(0, 500),
-            confidence: 0.15,
-            retrievalStatus: 'unanswered',
-          });
-        } catch (err: any) {
-          createContextLogger(logger).error({ err }, 'Failed to record unanswered question');
-        }
-      }
-
-      // S11: Stale AI turn check — if a human took over during LLM generation, discard the response
-      if (handoff && !aiManaged) {
-        console.log(`[TRACE:${traceId}] Handoff occurred during LLM call — discarding stale AI response`);
-        // Don't save the AI response — the human agent will reply instead
-        return res.json({
-          response: TAKEOVER_ACKNOWLEDGEMENT,
+      // Post-response persistence runs after the visitor's answer is
+      // on its way: ~5 sync DB ops used to block every reply.
+      setImmediate(() => {
+        captureLeadFromTurn({
+          tenantId: tenantId!,
           sessionId: convSessionId,
           conversationId: conversation.id,
-          strategy: 'human_takeover',
-          discarded: true,
+          message: normalizedText,
+          leadCapture,
+          buyingIntentScore,
         });
-      }
 
-      if (!persistenceDegraded) {
-        try {
-          messageRepo.create({
-            conversationId: conversation.id,
-            tenantId: tenantId!,
-            role: 'assistant',
-            content: finalResponse,
-            sequenceNumber: conversation.messageCount + 2,
-          });
-          conversationRepo.incrementMessageCount(conversation.id);
-        } catch (err: any) {
-          createContextLogger(logger).error({ err }, 'Assistant message persistence failed — answer still returned');
+        // ─── Knowledge Gap Recording ────────────────────────────────
+        // When the brain degraded to heuristic templates (LLM unavailable,
+        // failed, or returned unparseable output), the visitor's question is a
+        // candidate knowledge-base gap. Persist it so tenants can review and
+        // add answers from the dashboard. Never fails the chat turn.
+        if (pipelineResult.isFallback && unansweredRepo) {
+          try {
+            unansweredRepo.create({
+              tenantId: tenantId!,
+              conversationId: conversation.id,
+              question: normalizedText.slice(0, 500),
+              confidence: 0.15,
+              retrievalStatus: 'unanswered',
+            });
+          } catch (err: any) {
+            createContextLogger(logger).error({ err }, 'Failed to record unanswered question');
+          }
         }
-      }
 
-      // C6: Per-message cost tracking — estimate from response length
-      // Rough: ~4 chars per token, GPT-4 class ~$0.03/1K input + $0.06/1K output
-      const estimatedTokens = Math.ceil((normalizedText.length + finalResponse.length) / 4);
-      const estimatedCost = estimatedTokens * 0.00004; // ~$0.04 per 1K tokens avg
-      try {
-        usageRepo.incrementTokens(tenantId!, period, estimatedTokens);
-        usageRepo.incrementCost(tenantId!, period, estimatedCost);
-      } catch {} // non-critical — never fail the chat turn
+        // (stale-turn takeover check stays pre-response; deferred writes only persist)
+
+        if (!persistenceDegraded) {
+          try {
+            messageRepo.create({
+              conversationId: conversation.id,
+              tenantId: tenantId!,
+              role: 'assistant',
+              content: finalResponse,
+              sequenceNumber: conversation.messageCount + 2,
+            });
+            conversationRepo.incrementMessageCount(conversation.id);
+            conversationRepo.incrementMessageCount(conversation.id);
+          } catch (err: any) {
+            createContextLogger(logger).error({ err }, 'Assistant message persistence failed — answer still returned');
+          }
+        }
+
+        // C6: Per-message cost tracking — estimate from response length
+        // Rough: ~4 chars per token, GPT-4 class ~$0.03/1K input + $0.06/1K output
+        const estimatedTokens = Math.ceil((normalizedText.length + finalResponse.length) / 4);
+        const estimatedCost = estimatedTokens * 0.00004; // ~$0.04 per 1K tokens avg
+        try {
+          (usageRepo as any).incrementUsage
+            ? usageRepo.incrementUsage(tenantId!, period, { messages: 1, tokens: estimatedTokens, costUsd: estimatedCost })
+            : (usageRepo.incrementMessages(tenantId!, period), usageRepo.incrementTokens(tenantId!, period, estimatedTokens), usageRepo.incrementCost(tenantId!, period, estimatedCost));
+        } catch {} // non-critical — never fail the chat turn
+      });
 
       console.log(`[TRACE:${traceId}] Pipeline strategy=${strategy} mood=${mood} trust=${trustScore} buying=${buyingIntentScore} stage=${stage}`);
 

@@ -20,6 +20,7 @@ export type { BrainInput, BrainOutput } from './conversation-brain';
 export {
   OUT_OF_KNOWLEDGE_REPLY,
   buildGroundedExtractiveAnswer,
+  resolveFollowUpQuery,
   buildGroundedSystemPrompt,
   isGenericSalesSpeech,
   fallbackSuggestedOptions,

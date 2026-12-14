@@ -191,3 +191,41 @@ describe('buildGroundedExtractiveAnswer — realistic crawl chunk shapes', () =>
     expect(buildGroundedExtractiveAnswer('Do you sell laptops?', knowledge)).toBeNull();
   });
 });
+
+import { resolveFollowUpQuery } from '../tenant-grounding';
+
+describe('answer polish — clean single price, bundle, stale amount, context', () => {
+  const knowledge = [
+    'Product: Dog Cooling Vest + Water Bottle Bundle',
+    'Price: 74.90',
+    'Product: Dog Cooling Vest — Wet, Wring & Wear',
+    'Price: 59.95',
+    'Variant: Small | Price: 59.95 | Availability: In stock',
+    'Variant: Medium | Price: 59.95 | Availability: In stock',
+    '[Old page] The Dog Cooling Vest — Wet, Wring & Wear was A$59.90 last season.',
+    'Product: Dog Cooling Vest 2-Pack',
+    'Price: 99.95',
+    'Product: Cat Window Hammock 2-Pack',
+    'Price: 79.95',
+  ].join('\n');
+
+  it('single vest price first, clean one line, not bundle, not stale', () => {
+    const a = buildGroundedExtractiveAnswer('How much is the dog cooling vest?', knowledge);
+    expect(a).toContain('59.95');
+    expect(a).not.toContain('74.90');
+    expect(a).not.toContain('59.90');
+    expect(a!.length).toBeLessThan(120);
+  });
+
+  it('2-pack follow-up borrows vest context, not cat hammock', () => {
+    const q = resolveFollowUpQuery('How much is the 2-pack?', ['How much is the dog cooling vest?']);
+    const a = buildGroundedExtractiveAnswer(q, knowledge);
+    expect(a).toContain('99.95');
+    expect(a).not.toContain('79.95');
+  });
+
+  it('explicit bundle question still answers bundle', () => {
+    const a = buildGroundedExtractiveAnswer('How much is the cooling vest bundle?', knowledge);
+    expect(a).toContain('74.90');
+  });
+});
