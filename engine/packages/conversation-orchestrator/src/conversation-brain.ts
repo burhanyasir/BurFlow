@@ -2957,17 +2957,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
-  if (salesIntent === 'objection' && tenantOwnKnowledge && !declineReply
+  if (salesIntent === 'objection' && tenantOwnKnowledge
     && advancedAnswer && !/on sale|sale par|2-pack|bachat|saving/i.test(advancedAnswer)
     && kbProvider?.getRelevantKnowledge) {
     try {
       const saleKnowledge = await Promise.race([
-        kbProvider.getRelevantKnowledge(`${effectiveQuery} price compare-at sale bundle`, tenantId || 'default'),
+        kbProvider.getRelevantKnowledge(`${historyTexts.join(' ')} price compare-at sale free shipping exchange`, tenantId || 'default'),
         new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
       ]);
       if (saleKnowledge) {
         const retry = buildObjectionAnswer(message, saleKnowledge, extractProductCards(saleKnowledge, 12), visitorLanguage, historyTexts);
-        if (retry && /on sale|sale par|2-pack|bachat|saving/i.test(retry)) {
+        if (retry && !/do not have a discount|koi discount/i.test(retry)) {
           advancedAnswer = retry;
           groundingKnowledge = `${groundingKnowledge}\n${saleKnowledge}`;
         }

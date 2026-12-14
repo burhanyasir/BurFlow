@@ -934,10 +934,24 @@ export function buildGroundedExtractiveAnswer(
     // "cooling vest 2-pack" must not be answered by a cooling bandana
     // 2-pack, which shares cooling+pack but not vest.
     const distinctive = namedTerms.filter((t) => !/^(pack|bundle|kit|set|combo)$/.test(t));
+    const asksPackQ = /\b(2[- ]?pack|two[- ]?pack|pack)\b/i.test(message)
+      && !/\bbundle\b/i.test(message);
     const bestPriced = scored.find((s) => {
       if (!s.priced) return false;
+      // Bundle-titled unit never answers a pack question, and the
+      // quoted name (unit context) must itself carry the named terms:
+      // live it quoted "Cooling Bandana 2-Pack is A$74.90" — bandana
+      // title, bundle amount, matched only via body text.
+      if (asksPackQ && /\bbundle\b/i.test(s.unit.context)) return false;
+      const title = s.unit.context.toLowerCase();
       const haystack = `${s.unit.context} ${s.unit.text}`.toLowerCase();
-      return distinctive.every((t) => haystack.includes(t) || (t.endsWith('s') && haystack.includes(t.slice(0, -1))));
+      const inHay = (t: string) => haystack.includes(t) || (t.endsWith('s') && haystack.includes(t.slice(0, -1)));
+      if (!distinctive.every(inHay)) return false;
+      if (title && distinctive.length > 1) {
+        const titleHits = distinctive.filter((t) => title.includes(t)).length;
+        if (titleHits < Math.min(2, distinctive.length)) return false;
+      }
+      return true;
     });
     if (bestPriced) {
       const amounts = unitAmounts(bestPriced.unit.text);
