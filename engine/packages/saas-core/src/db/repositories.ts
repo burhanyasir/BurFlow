@@ -88,14 +88,26 @@ export class UserRepository {
 export class TenantRepository {
   constructor(private db: SqlDatabase) {}
 
-  create(data: { name: string; ownerId: string; parentTenantId?: string; customDomain?: string }): Tenant {
+  create(data: { name: string; ownerId: string; parentTenantId?: string; customDomain?: string; website?: string; industry?: string; notificationEmail?: string }): Tenant {
     const id = generateId();
     const now = new Date().toISOString();
     const slug = slugify(data.name) + '-' + id.slice(0, 6);
     const trialEnds = new Date(Date.now() + 14 * 86400000).toISOString();
+    // Persist the onboarding business profile (website + industry) on the
+    // tenant itself, and default lead notifications to the owner email so
+    // captured leads alert someone from day one. tenants.notification_email
+    // already exists in the schema — no migration needed.
+    const settings: TenantSettings = {
+      ...DEFAULT_SETTINGS,
+      branding: { ...DEFAULT_SETTINGS.branding, companyName: data.name },
+      business: {
+        ...(data.website ? { website: data.website } : {}),
+        ...(data.industry ? { industry: data.industry } : {}),
+      },
+    };
     this.db.prepare(
-      'INSERT INTO tenants (id, name, slug, owner_id, trial_ends_at, settings, parent_tenant_id, custom_domain, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(id, data.name, slug, data.ownerId, trialEnds, JSON.stringify(DEFAULT_SETTINGS), data.parentTenantId || null, data.customDomain || null, now, now);
+      'INSERT INTO tenants (id, name, slug, owner_id, trial_ends_at, settings, parent_tenant_id, custom_domain, notification_email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(id, data.name, slug, data.ownerId, trialEnds, JSON.stringify(settings), data.parentTenantId || null, data.customDomain || null, data.notificationEmail || null, now, now);
     return this.findById(id)!;
   }
 
@@ -913,7 +925,7 @@ export class WidgetConfigRepository {
       for (const [key, value] of Object.entries(data)) {
         const col = key.replace(/[A-Z]/g, m => '_' + m.toLowerCase());
         sets.push(`${col} = ?`);
-        vals.push(typeof value === 'boolean' ? (value ? 1 : 0) : typeof value === 'object' ? JSON.stringify(value) : value);
+        vals.push(typeof value === 'boolean' ? (value ? 1 : 0) : value !== null && typeof value === 'object' ? JSON.stringify(value) : value);
       }
       vals.push(tenantId);
       this.db.prepare(`UPDATE widget_configs SET ${sets.join(', ')} WHERE tenant_id = ?`).run(...vals);
@@ -2784,19 +2796,33 @@ export class ScannedPageRepository {
   }
 }
 
+export interface KbChunkInsert {
+  content: string;
+  metadata?: Record<string, unknown>;
+  /** Embedding vector; stored as little-endian float32. Omit when no provider. */
+  embedding?: number[] | Buffer | null;
+}
+
 export class KbChunkRepository {
   constructor(private db: SqlDatabase) {}
 
-  insertMany(knowledgeBaseId: string, tenantId: string, documentId: string, chunks: { content: string; metadata?: Record<string, unknown> }[]): number {
+  insertMany(knowledgeBaseId: string, tenantId: string, documentId: string, chunks: KbChunkInsert[]): number {
     const now = new Date().toISOString();
     const insert = this.db.prepare(
-      `INSERT INTO kb_chunks (id, document_id, knowledge_base_id, tenant_id, content, metadata, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO kb_chunks (id, document_id, knowledge_base_id, tenant_id, content, embedding, metadata, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     );
-    const insertMany = this.db.transaction((rows: { content: string; metadata?: Record<string, unknown> }[]) => {
+    const insertMany = this.db.transaction((rows: KbChunkInsert[]) => {
       for (const chunk of rows) {
+        let embedding: Buffer | null = null;
+        if (Buffer.isBuffer(chunk.embedding)) {
+          embedding = chunk.embedding;
+        } else if (Array.isArray(chunk.embedding) && chunk.embedding.length > 0) {
+          const floats = new Float32Array(chunk.embedding);
+          embedding = Buffer.from(floats.buffer, floats.byteOffset, floats.byteLength);
+        }
         insert.run(generateId(), documentId, knowledgeBaseId, tenantId, chunk.content,
-          JSON.stringify(chunk.metadata || {}), now);
+          embedding, JSON.stringify(chunk.metadata || {}), now);
       }
     });
     insertMany(chunks);
@@ -2808,8 +2834,37 @@ export class KbChunkRepository {
     return result.changes;
   }
 
+  /**
+   * Replace-by-sourceUrl: remove a tenant's chunks for one page URL,
+   * covering both per-page kb_documents and legacy rows whose URL only
+   * lives in chunk metadata.
+   */
+  deleteBySourceUrl(tenantId: string, sourceUrl: string): number {
+    const byDocument = this.db.prepare(
+      `DELETE FROM kb_chunks
+       WHERE tenant_id = ?
+         AND document_id IN (
+           SELECT id FROM kb_documents WHERE tenant_id = ? AND source_url = ?
+         )`,
+    ).run(tenantId, tenantId, sourceUrl);
+    let byMetadata = 0;
+    try {
+      const needle = `"sourceUrl":${JSON.stringify(sourceUrl)}`
+        .replace(/[\\%_]/g, (c) => '\\' + c);
+      byMetadata = this.db.prepare(
+        `DELETE FROM kb_chunks WHERE tenant_id = ? AND metadata LIKE ? ESCAPE '\\'`,
+      ).run(tenantId, `%${needle}%`).changes;
+    } catch { /* legacy cleanup is best-effort */ }
+    return byDocument.changes + byMetadata;
+  }
+
   countByDocument(documentId: string): number {
     const row = this.db.prepare('SELECT COUNT(*) as c FROM kb_chunks WHERE document_id = ?').get(documentId) as any;
+    return row?.c || 0;
+  }
+
+  countByTenant(tenantId: string): number {
+    const row = this.db.prepare('SELECT COUNT(*) as c FROM kb_chunks WHERE tenant_id = ?').get(tenantId) as any;
     return row?.c || 0;
   }
 }

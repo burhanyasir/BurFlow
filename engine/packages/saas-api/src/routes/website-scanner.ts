@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import {
   WebsiteScannerService,
-  WebsiteScanRepository, ScannedPageRepository,
+  WebsiteScanRepository, ScannedPageRepository, KbChunkRepository,
   computeNextScanAt,
 } from '@conversation-engine/saas-core';
 
@@ -9,6 +9,8 @@ export interface WebsiteScannerRouteDeps {
   scanner: WebsiteScannerService;
   scanRepo: WebsiteScanRepository;
   pageRepo: ScannedPageRepository;
+  /** When present, scan status surfaces the tenant's chunk count. */
+  chunkRepo?: KbChunkRepository;
 }
 
 const VALID_SCHEDULES = new Set<string>(['manual', 'daily', 'weekly']);
@@ -76,10 +78,12 @@ export function createWebsiteScannerRoutes(deps: WebsiteScannerRouteDeps): Route
         // Polling without an explicit scan id — a tenant that has never run a
         // scan is a valid state, not an error (avoids 404 noise on the
         // knowledge dashboard).
-        return res.json({ scan: null, pages: [] });
+        return res.json({ scan: null, pages: [], chunk_count: 0 });
       }
       const pages = deps.pageRepo.listByScan(scan.id);
-      res.json({ scan, pages });
+      let chunkCount: number | undefined;
+      try { chunkCount = deps.chunkRepo?.countByTenant(tenantId); } catch { chunkCount = undefined; }
+      res.json({ scan, pages, chunk_count: chunkCount });
     } catch (err: any) {
       res.status(500).json({ error: 'Failed to fetch scan status' });
     }

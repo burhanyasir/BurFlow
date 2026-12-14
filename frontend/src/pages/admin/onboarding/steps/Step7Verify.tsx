@@ -5,12 +5,14 @@ import { Progress } from '../../../../components/ui/Progress';
 
 interface Props {
   verified: boolean;
+  skipped?: boolean;
   snippet: string | null;
   website?: string;
   onVerify: (siteUrl?: string) => Promise<boolean>;
+  onSkip?: () => void;
 }
 
-export function Step7Verify({ verified, snippet, website, onVerify }: Props) {
+export function Step7Verify({ verified, skipped, snippet, website, onVerify, onSkip }: Props) {
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [attempts, setAttempts] = useState(0);
@@ -31,8 +33,8 @@ export function Step7Verify({ verified, snippet, website, onVerify }: Props) {
 
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
-      <h2 className="text-2xl font-bold text-[var(--color-neutral-900)] mb-2">Verify widget installation</h2>
-      <p className="text-sm text-[var(--color-neutral-500)] mb-8">Confirm your BurFlow widget is live so it can start capturing leads, answering questions, and booking demos.</p>
+      <h2 className="text-2xl font-bold text-[var(--color-neutral-900)] mb-2">Verify your sales agent is live</h2>
+      <p className="text-sm text-[var(--color-neutral-500)] mb-8">Confirm the snippet is on your site so your digital sales employee can start qualifying visitors, capturing leads, and booking demos. Continue unlocks only when this is verified — or when you explicitly skip.</p>
 
       <div className="space-y-6">
         <div className="bg-[var(--color-neutral-50)] rounded-xl p-4 border border-[var(--color-neutral-100)]">
@@ -87,8 +89,8 @@ export function Step7Verify({ verified, snippet, website, onVerify }: Props) {
                   </svg>
                 </div>
                 <div>
-                  <p className="text-sm font-semibold text-[var(--color-success-700)]">Widget is Active</p>
-                  <p className="text-xs text-[var(--color-success-600)] mt-0.5">Your BurFlow widget was found and responding on your website.</p>
+                  <p className="text-sm font-semibold text-[var(--color-success-700)]">Sales agent found on your site</p>
+                  <p className="text-xs text-[var(--color-success-600)] mt-0.5">We fetched your page and found the BurFlow snippet with your tenant slug in it.</p>
                 </div>
               </div>
             </motion.div>
@@ -115,6 +117,23 @@ export function Step7Verify({ verified, snippet, website, onVerify }: Props) {
             </div>
           )}
         </div>
+
+        {!verified && (
+          <div className="rounded-xl border border-dashed border-[var(--color-neutral-200)] p-4">
+            {skipped ? (
+              <p className="text-sm text-[var(--color-neutral-600)]">
+                Skipped for now — your install is <span className="font-semibold">not verified yet</span>. You can continue and verify later from the dashboard once the snippet is published.
+              </p>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-sm text-[var(--color-neutral-600)]">Not ready to publish the snippet yet?</p>
+                <Button variant="secondary" size="sm" onClick={onSkip}>
+                  Skip for now — I&apos;ll install it later
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
 
         {snippet && !verified && (
           <details className="rounded-xl border border-[var(--color-neutral-200)]">

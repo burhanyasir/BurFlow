@@ -42,7 +42,7 @@ function metaPayload(overrides: { messages?: any[]; statuses?: any[]; displayPho
   }));
   if (statuses !== undefined) value.statuses = statuses;
   return {
-    object: 'whatsapp',
+    object: 'whatsapp_business_account',
     entry: [{ id: '12345', changes: [{ field: 'messages', value }] }],
   };
 }

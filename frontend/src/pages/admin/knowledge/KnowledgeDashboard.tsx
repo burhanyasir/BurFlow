@@ -185,15 +185,25 @@ export default function KnowledgeDashboard() {
   const handleRefresh = useCallback(() => { loadDocs(); loadMonitoring(); loadScanStatus(); loadGaps(); }, [loadDocs, loadMonitoring, loadScanStatus, loadGaps]);
 
   const handleDelete = async (documentId: string) => {
-    try { await fetchWithAuth(`/api/admin/knowledge/documents/${documentId}`, { method: 'DELETE' }); addToast('Document deleted', 'success'); loadDocs(); loadMonitoring(); }
-    catch { addToast('Failed to delete document', 'error'); }
+    try {
+      const res = await fetchWithAuth(`/api/admin/knowledge/documents/${documentId}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error(`Delete failed (${res.status})`);
+      addToast('Document deleted', 'success'); loadDocs(); loadMonitoring();
+    } catch { addToast('Failed to delete document', 'error'); }
   };
 
   const handleRetry = async (documentId: string) => {
     try {
-      await fetchWithAuth(`/api/admin/knowledge/documents/${documentId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'queued' }) });
+      // Real retry route is POST .../retry (PATCH on the document 404s).
+      // fetchWithAuth does not throw on HTTP errors — check res.ok so a
+      // 404/failure never toasts success.
+      const res = await fetchWithAuth(`/api/admin/knowledge/documents/${documentId}/retry`, { method: 'POST' });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error || `Retry failed (${res.status})`);
+      }
       addToast('Queued for retry', 'success'); loadDocs();
-    } catch { addToast('Failed to retry', 'error'); }
+    } catch (err) { addToast(err instanceof Error ? err.message : 'Failed to retry', 'error'); }
   };
 
   const toggleSelectAll = () => { setSelectedDocs(prev => prev.size === docs.length ? new Set() : new Set(docs.map(d => d.documentId))); };
@@ -201,7 +211,11 @@ export default function KnowledgeDashboard() {
 
   const handleBulkDelete = async () => {
     const ids = Array.from(selectedDocs);
-    try { await Promise.all(ids.map(id => fetchWithAuth(`/api/admin/knowledge/documents/${id}`, { method: 'DELETE' }))); addToast(`${ids.length} deleted`, 'success'); setSelectedDocs(new Set()); loadDocs(); loadMonitoring(); }
+    try {
+      const results = await Promise.all(ids.map(id => fetchWithAuth(`/api/admin/knowledge/documents/${id}`, { method: 'DELETE' })));
+      if (results.some(r => !r.ok)) throw new Error('Some deletes failed');
+      addToast(`${ids.length} deleted`, 'success'); setSelectedDocs(new Set()); loadDocs(); loadMonitoring();
+    }
     catch { addToast('Failed to delete some documents', 'error'); }
   };
 
@@ -268,7 +282,7 @@ export default function KnowledgeDashboard() {
       <div className="space-y-6">
         <PageHead
           title="Knowledge base"
-          sub="Manage the documents and sources your chatbot learns from to answer customer questions."
+          sub="Manage the documents and sources your sales agent learns from to answer customer questions."
           actions={
             <>
               <DashButton variant="ghost" onClick={handleRefresh}>
@@ -433,7 +447,7 @@ export default function KnowledgeDashboard() {
               <div>
                 <h2 className="text-lg font-bold tracking-tight">Unanswered questions</h2>
                 <p className="text-xs text-muted-foreground">
-                  Visitor queries your chatbot couldn't answer from the knowledge base
+                  Visitor queries your sales agent couldn't answer from the knowledge base
                 </p>
               </div>
             </div>
@@ -454,7 +468,7 @@ export default function KnowledgeDashboard() {
                 <HelpCircle className="mx-auto size-5 text-muted-foreground" />
                 <p className="mt-2 text-sm font-medium">No unanswered questions</p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  Gaps appear here when the chatbot can't answer a visitor's question from your knowledge base.
+                  Gaps appear here when the sales agent can't answer a visitor's question from your knowledge base.
                 </p>
               </div>
             ) : (
@@ -483,7 +497,7 @@ export default function KnowledgeDashboard() {
           <EmptyState
             icon={<FileText className="size-6" />}
             title="Upload your first document"
-            body="Add PDFs, text files, or connect a website. Your chatbot learns from these to answer customer questions accurately."
+            body="Add PDFs, text files, or connect a website. Your sales agent learns from these to answer customer questions accurately."
             actions={
               <>
                 <DashButton onClick={() => navigate('/dashboard/onboarding')}>

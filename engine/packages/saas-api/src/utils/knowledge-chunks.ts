@@ -95,3 +95,41 @@ export function countTenantKnowledgeChunks(
   // No durable chunks — snapshots may still serve the tenant locally.
   return loadWidgetKnowledgeChunks(undefined, knowledgeDb || primaryDb, tenantId).length;
 }
+
+/**
+ * Boot reindex-if-empty: a tenant with a known website but zero durable
+ * kb_chunks (e.g. indexed before chunks were persisted to the primary
+ * db, so its knowledge lived only in the ephemeral SQLite snapshot
+ * store) gets a fresh crawl enqueued at startup instead of silently
+ * answering with no knowledge after a deploy. The queue dedupes
+ * pending/running jobs for the same tenant+URL, so repeated boots do
+ * not pile up duplicate crawls. Returns the job id, or null when no
+ * reindex was needed/possible.
+ */
+export function enqueueReindexIfKnowledgeEmpty(opts: {
+  primaryDb: SqlDatabase;
+  tenantId: string;
+  websiteUrl?: string | null;
+  queue: { enqueueCrawl: (o: { tenantId: string; websiteUrl: string; maxDepth?: number; maxPages?: number; payload?: Record<string, unknown> }) => { id: string } };
+}): string | null {
+  const url = typeof opts.websiteUrl === 'string' ? opts.websiteUrl.trim() : '';
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  let durable = 0;
+  try {
+    const row = opts.primaryDb.prepare(
+      'SELECT COUNT(*) AS c FROM kb_chunks WHERE tenant_id = ? AND LENGTH(content) > 0',
+    ).get(opts.tenantId) as any;
+    durable = Number(row?.c || 0);
+  } catch {
+    return null; // kb_chunks table absent — schema problem, not a reindex case
+  }
+  if (durable > 0) return null;
+  const job = opts.queue.enqueueCrawl({
+    tenantId: opts.tenantId,
+    websiteUrl: url,
+    maxDepth: 2,
+    maxPages: 20,
+    payload: { bootReindex: true },
+  });
+  return job.id;
+}

@@ -3,7 +3,7 @@ import jwt from 'jsonwebtoken';
 import { UserRepository, TenantRepository, ConversationRepository, MessageRepository, SubscriptionRepository, WidgetConfigRepository, TeamMemberRepository, type SqlDatabase, MailerService } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { randomBytes } from 'crypto';
-import { verifyWidgetToken } from '../middleware/auth';
+import { verifyWidgetToken, checkAllowedOrigin } from '../middleware/auth';
 import { validateUUID } from '../middleware/validate';
 import { dispatchLeadAlerts, LeadNotificationConfig } from '../services/lead-notifier';
 import { takeoverEvents } from '../services/takeover-events';
@@ -295,19 +295,31 @@ export function createSupportRoutes(
   // ─── WIDGET: Visitor requests human agent ──────────────────────────
   router.post('/request-human', (req: Request, res: Response) => {
     try {
-      let { sessionId, tenantId, message } = req.body;
+      const { sessionId, message } = req.body;
+      const bodyTenantId = typeof req.body.tenantId === 'string' ? req.body.tenantId : undefined;
       if (!sessionId) return res.status(400).json({ error: 'sessionId is required' });
 
-      // Resolve tenantId from widget token header if missing from body
-      if (!tenantId) {
-        const widgetToken = (req.headers['x-widget-token'] as string) || '';
-        if (widgetToken) {
-          const origin = req.get('Origin') || req.get('Referer') || undefined;
-          const result = verifyWidgetToken(widgetToken, origin);
-          if (result) tenantId = result.tenantId;
+      // A valid widget token is always required: a tenantId in the body is
+      // an unauthenticated claim, and accepting it let anyone create
+      // handoff tickets/conversations (and trigger tenant notifications)
+      // for any tenant. The token's tenant is authoritative; a body
+      // tenantId that resolves to a different tenant is rejected.
+      const widgetToken = (req.headers['x-widget-token'] as string) || '';
+      if (!widgetToken) return res.status(401).json({ error: 'Widget token required' });
+      const origin = req.get('Origin') || req.get('Referer') || undefined;
+      const verified = verifyWidgetToken(widgetToken, origin);
+      if (!verified) return res.status(401).json({ error: 'Invalid or expired widget token' });
+      const tenantRow = tenantRepo.findById(verified.tenantId) || tenantRepo.findBySlug(verified.tenantId);
+      if (!tenantRow) return res.status(401).json({ error: 'Invalid or expired widget token' });
+      const tenantId = tenantRow.id;
+      if (bodyTenantId && bodyTenantId !== tenantId) {
+        const claimed = tenantRepo.findById(bodyTenantId) || tenantRepo.findBySlug(bodyTenantId);
+        if (!claimed || claimed.id !== tenantId) {
+          return res.status(403).json({ error: 'tenantId does not match widget token' });
         }
       }
-      if (!tenantId) return res.status(400).json({ error: 'tenantId is required (provide in body or via x-widget-token header)' });
+      const originCheck = checkAllowedOrigin(widgetConfigRepo, tenantId, req);
+      if (!originCheck.ok) return res.status(originCheck.status).json({ error: originCheck.error });
 
       const now = new Date().toISOString();
 

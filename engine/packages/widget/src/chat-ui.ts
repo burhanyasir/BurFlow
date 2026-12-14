@@ -2,6 +2,30 @@ import { WidgetConfig, ChatMessage, ConversationUIState, SmartButton } from './t
 import { streamChat } from './stream-client';
 import { t } from './i18n';
 
+/**
+ * High-intent visitor language: asking for a human/sales contact, a demo,
+ * a call, a quote, or a callback. When a visitor says this (or taps a CTA
+ * that says it), the widget surfaces the handoff form so the sales agent
+ * captures email + phone instead of letting the buying signal evaporate.
+ */
+const HIGH_INTENT_LEAD_RE = /\b(talk|speak|connect|chat|contact|reach|call|email|message)\b[^.!?]{0,40}\b(sales|human|agent|person|team|representative|rep|someone|expert|specialist)\b|\b(book|schedule|arrange|set up|request|get|want|need)\b[^.!?]{0,30}\b(demo|call|meeting|consultation|quote|callback|call back|trial)\b|\b(leave|send) (a |my )?message\b|\bcall me\b|\bget in touch\b|\bsales (team|rep|representative)\b|\bhuman (agent|support)\b/i;
+
+export function isHighIntentLeadMessage(text: string | undefined | null): boolean {
+  return !!text && HIGH_INTENT_LEAD_RE.test(text.trim());
+}
+
+/** Server-driven signals that the visitor should be offered the handoff form. */
+export function shouldShowHandoffForUiState(
+  uiState: ConversationUIState | null | undefined,
+  cta?: Record<string, unknown> | null,
+): boolean {
+  if (uiState?.state === 'handoff') return true;
+  const cardType = uiState?.activeCard?.type;
+  if (cardType === 'lead_form' || cardType === 'demo_booking') return true;
+  if (cta && typeof cta.label === 'string' && isHighIntentLeadMessage(cta.label)) return true;
+  return false;
+}
+
 export interface RecommendationCard {
   type: 'product_recommendation' | 'service_recommendation';
   title: string;
@@ -292,7 +316,7 @@ const DEFAULT_CONFIG: Required<Omit<WidgetConfig, 'tenantId' | 'apiKey' | 'widge
   apiKey: undefined as any,
   sessionId: undefined as any,
   widgetToken: undefined as any,
-  title: 'Chat Assistant',
+  title: '',
   subtitle: '',
   primaryColor: '#006248',
   accentColor: '#006248',
@@ -332,6 +356,14 @@ export class ChatWidget {
   private inputEl: HTMLTextAreaElement | null = null;
   private sendBtnEl: HTMLButtonElement | null = null;
   private bubbleEl: HTMLDivElement | null = null;
+  private bubbleLabelEl: HTMLSpanElement | null = null;
+  private preOpenBrandMarkEl: HTMLSpanElement | null = null;
+  private preOpenBrandTextEl: HTMLSpanElement | null = null;
+  /** Id of the welcome/greeting message, so late-arriving config can refresh it. */
+  private welcomeMessageId: string | null = null;
+  /** Visitor messages sent before the widget token resolved; flushed in order. */
+  private pendingSends: string[] = [];
+  private flushingPendingSends = false;
   private headerTitleEl: HTMLDivElement | null = null;
   private headerSubtitleEl: HTMLDivElement | null = null;
   private headerEl: HTMLDivElement | null = null;
@@ -574,6 +606,62 @@ export class ChatWidget {
   }
 
   /**
+   * True for tenant embeds whose token exchange is still in flight: the
+   * launcher mounts immediately, but the sales agent cannot answer until
+   * the token lands, so sends queue instead of failing unauthenticated.
+   * Embeds with no tenant at all keep the legacy direct-send behaviour.
+   */
+  private isAwaitingToken(): boolean {
+    return Boolean(this.config.tenantId) && !this.hasChatAuth();
+  }
+
+  /** Header shows the business name; an explicit title is only a fallback. */
+  private headerTitleText(): string {
+    return this.config.companyName?.trim() || this.config.title?.trim() || 'AI Sales Agent';
+  }
+
+  /** Visible launcher label: configured text wins over the generic label. */
+  private launcherLabelText(): string {
+    return this.config.launcherText?.trim() || t('bubble.label', this.config.locale);
+  }
+
+  private applyLauncherLabel(): void {
+    if (this.bubbleLabelEl) this.bubbleLabelEl.textContent = this.launcherLabelText();
+    if (this.bubbleEl) {
+      this.bubbleEl.setAttribute('aria-label', this.launcherLabelText());
+      this.bubbleEl.title = this.launcherLabelText();
+    }
+  }
+
+  private applyPreOpenBranding(): void {
+    const name = this.config.companyName?.trim();
+    if (this.preOpenBrandTextEl) this.preOpenBrandTextEl.textContent = name || 'AI Sales Agent';
+    if (this.preOpenBrandMarkEl) {
+      this.preOpenBrandMarkEl.textContent = (name || 'A')[0].toUpperCase();
+      this.preOpenBrandMarkEl.style.background = this.config.primaryColor || '#006248';
+    }
+  }
+
+  /** Queue a visitor message until the token resolves, then send in order. */
+  private queueSend(text: string): void {
+    this.pendingSends.push(text);
+    this.addMessage({ role: 'user', content: text });
+  }
+
+  private async flushPendingSends(): Promise<void> {
+    if (this.flushingPendingSends || this.isAwaitingToken()) return;
+    this.flushingPendingSends = true;
+    try {
+      while (this.pendingSends.length > 0 && !this.isAwaitingToken()) {
+        const next = this.pendingSends.shift()!;
+        await this.streamResponse(next);
+      }
+    } finally {
+      this.flushingPendingSends = false;
+    }
+  }
+
+  /**
    * Safely tear down this widget instance: remove all DOM nodes, cancel timers,
    * and clear the global singleton reference so a new instance can mount.
    */
@@ -590,6 +678,7 @@ export class ChatWidget {
   }
 
   unmount(): void {
+    this.pendingSends = [];
     this.abort();
     this.takeoverEventsController?.abort();
     this.takeoverEventsController = null;
@@ -813,7 +902,7 @@ export class ChatWidget {
     const bubble = document.createElement('div');
     bubble.className = 'cw-bubble';
     bubble.setAttribute('role', 'button');
-    bubble.setAttribute('aria-label', t('bubble.aria', this.config.locale));
+    bubble.setAttribute('aria-label', this.launcherLabelText());
     bubble.setAttribute('tabindex', '0');
     bubble.style.cssText = this.getBubbleStyles();
 
@@ -824,8 +913,9 @@ export class ChatWidget {
 
     const label = document.createElement('span');
     label.className = 'cw-bubble-label';
-    label.textContent = t('bubble.label', this.config.locale);
+    label.textContent = this.launcherLabelText();
     bubble.appendChild(label);
+    this.bubbleLabelEl = label;
 
     const badge = document.createElement('span');
     badge.className = 'cw-bubble-badge';
@@ -854,12 +944,14 @@ export class ChatWidget {
     const brandMark = document.createElement('span');
     const bc = this.config.primaryColor || '#006248';
     brandMark.style.cssText = `width:22px;height:22px;display:grid;place-items:center;border-radius:7px;background:${bc};color:#fff;font-size:13px;font-weight:800;flex-shrink:0;`;
-    brandMark.textContent = (this.config.companyName || 'C')[0].toUpperCase();
+    brandMark.textContent = (this.config.companyName?.trim() || 'A')[0].toUpperCase();
     header.appendChild(brandMark);
+    this.preOpenBrandMarkEl = brandMark;
     const brandText = document.createElement('span');
     brandText.style.cssText = 'font-size:11.5px;font-weight:600;color:#111827;';
-    brandText.textContent = this.config.companyName || 'Chat';
+    brandText.textContent = this.config.companyName?.trim() || 'AI Sales Agent';
     header.appendChild(brandText);
+    this.preOpenBrandTextEl = brandText;
     const statusDot = document.createElement('span');
     statusDot.style.cssText = 'font-size:10px;color:#6B7280;margin-left:auto;';
     statusDot.textContent = t('preopen.status', this.config.locale);
@@ -1030,7 +1122,7 @@ export class ChatWidget {
     const textWrap = document.createElement('div');
     const title = document.createElement('div');
     title.style.cssText = 'font-weight:600;font-size:14px;';
-    title.textContent = this.config.title || this.config.companyName || '';
+    title.textContent = this.headerTitleText();
     this.headerTitleEl = title;
     textWrap.appendChild(title);
     const subtitle = document.createElement('div');
@@ -1185,12 +1277,20 @@ export class ChatWidget {
   }
 
   private updateHandoffVisibility(): void {
-    // Removed: "Talk to a human" link no longer shown automatically
+    // The form is intent-driven (see maybeShowHandoffForm), never ambient:
+    // it appears on talk-to-sales / demo / callback signals, not by default.
+  }
+
+  /** Surface the lead-capture handoff form once per conversation. */
+  private maybeShowHandoffForm(): void {
+    if (this.handoffShown) return;
+    this.showHandoffForm();
   }
 
   private showHandoffForm(): void {
     if (!this.handoffEl) return;
     this.handoffShown = true;
+    this.handoffEl.style.display = 'block';
     const inputStyle = 'border:1.5px solid #E0E4EB;border-radius:10px;padding:8px 12px;font-size:13px;font-family:inherit;outline:none;background:#F8F9FB;width:100%;box-sizing:border-box;';
     const labelStyle = 'font-size:11px;color:#6B7280;margin:0 0 4px;font-weight:500;';
     this.handoffEl.innerHTML = `
@@ -1320,7 +1420,7 @@ export class ChatWidget {
     this.inputEl?.focus();
     const isFirstOpen = this.messages.length === 0;
     if (isFirstOpen) {
-      this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() });
+      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }).id;
       this.renderInitialActions();
     }
     this.renderUiState();
@@ -1335,7 +1435,12 @@ export class ChatWidget {
     this.inputEl!.style.height = 'auto';
     this.clearUiState();
     this.fadeOutStarterChips();
+    if (this.isAwaitingToken()) {
+      this.queueSend(text);
+      return;
+    }
     this.addMessage({ role: 'user', content: text });
+    if (isHighIntentLeadMessage(text)) this.maybeShowHandoffForm();
     this.streamResponse(text);
   }
 
@@ -1354,7 +1459,12 @@ export class ChatWidget {
     if (!text || this.isStreaming) return;
     this.fadeOutStarterChips();
     this.clearUiState();
+    if (this.isAwaitingToken()) {
+      this.queueSend(text);
+      return;
+    }
     this.addMessage({ role: 'user', content: text });
+    if (isHighIntentLeadMessage(text)) this.maybeShowHandoffForm();
     this.streamResponse(text);
   }
 
@@ -1445,6 +1555,7 @@ export class ChatWidget {
         if (Array.isArray(quickReplies) && quickReplies.length > 0) {
           this.quickReplies = quickReplies;
         }
+        if (shouldShowHandoffForUiState(this.uiState, this.cta)) this.maybeShowHandoffForm();
         this.renderUiState();
       },
       onHumanTakeover: () => {
@@ -1528,6 +1639,8 @@ export class ChatWidget {
 
   resetConversation(): void {
     this.abort();
+    this.pendingSends = [];
+    this.welcomeMessageId = null;
     this.messages = [];
     this.uiState = null;
     this.cta = null;
@@ -1557,7 +1670,7 @@ export class ChatWidget {
       try { window.localStorage.removeItem(msgKey); } catch { /* ignore */ }
     }
     this.lastAgentSeq = 0;
-    this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() });
+    this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }).id;
     this.renderInitialActions();
     this.scrollToBottom();
   }
@@ -1932,6 +2045,9 @@ export class ChatWidget {
   }
 
   private handleActionButton(button: SmartButton): void {
+    if (isHighIntentLeadMessage(button.label) || isHighIntentLeadMessage(button.payload)) {
+      this.maybeShowHandoffForm();
+    }
     switch (button.action) {
       case 'send_text':
       case 'select_choice':
@@ -1985,7 +2101,7 @@ export class ChatWidget {
     btn.type = 'button';
     btn.textContent = label;
     btn.style.cssText = `width:100%;padding:10px 14px;border:none;border-radius:10px;background:${this.config.primaryColor || '#006248'};color:#fff;font-weight:700;cursor:pointer;font-size:13px;`;
-    btn.addEventListener('click', () => { if (this.isSafeUrl(link)) window.open(link, '_blank'); });
+    btn.addEventListener('click', () => { if (isHighIntentLeadMessage(label)) this.maybeShowHandoffForm(); if (this.isSafeUrl(link)) window.open(link, '_blank'); });
     wrapper.appendChild(btn);
     return wrapper;
   }
@@ -2133,6 +2249,11 @@ export class ChatWidget {
           this.renderMessage(msg);
         }
       }
+      // A lone restored assistant message is the earlier welcome greeting:
+      // let fresh config refresh it instead of pinning stale copy forever.
+      if (this.messages.length === 1 && this.messages[0].role === 'assistant' && !this.messages[0].sender) {
+        this.welcomeMessageId = this.messages[0].id;
+      }
       this.scrollToBottom();
     } catch { /* ignore parse errors */ }
   }
@@ -2259,6 +2380,10 @@ export class ChatWidget {
 
   private getWelcomeMessage(): string {
     const locale = this.config.locale;
+    // A configured greeting is the business's own words — it wins over the
+    // generated fallback, including when it arrives via remote config.
+    const configured = this.config.greeting?.trim();
+    if (configured) return configured;
     const baseGreeting = buildBusinessGreeting(this.businessProfile, locale);
     const subtitle = this.messages.length === 0 ? t('welcome.choose_path', locale) : '';
     const continuityCue = this.messages.length > 0 ? ` ${buildContinuityCue(this.messages, this.messages[this.messages.length - 1]?.content || '', locale)}` : '';
@@ -2274,10 +2399,10 @@ export class ChatWidget {
       this.headerEl.style.background = `linear-gradient(135deg,${cDark} 0%,${c} 60%,${cLight} 100%)`;
     }
     if (this.headerTitleEl) {
-      this.headerTitleEl.textContent = this.config.title || this.config.companyName || '';
+      this.headerTitleEl.textContent = this.headerTitleText();
     }
     if (this.headerSubtitleEl) {
-      this.headerSubtitleEl.textContent = this.config.subtitle || '';
+      this.headerSubtitleEl.textContent = this.config.subtitle || t('header.subtitle', this.config.locale);
     }
     const logoUrl = this.config.logoUrl || this.config.avatarUrl;
     if (logoUrl) {
@@ -2307,13 +2432,7 @@ export class ChatWidget {
       } else if (this.widgetState === 'closed' && !this.bubbleEl.parentNode) {
         document.body.appendChild(this.bubbleEl);
       }
-      if (this.config.launcherText) {
-        this.bubbleEl.setAttribute('aria-label', this.config.launcherText);
-        this.bubbleEl.title = this.config.launcherText;
-      } else {
-        this.bubbleEl.setAttribute('aria-label', t('bubble.aria', this.config.locale));
-        this.bubbleEl.title = t('bubble.label', this.config.locale);
-      }
+      this.applyLauncherLabel();
     }
     if (this.container) {
       const currentDisplay = this.container.style.display || 'none';
@@ -2343,6 +2462,8 @@ export class ChatWidget {
       }
     }
     this.setConnectionError(null);
+    // Token resolved: release any visitor messages queued while waiting.
+    void this.flushPendingSends();
     // Fetch remote config now that we have a valid token, and keep it fresh.
     // Empty apiUrl = same-origin, so this resolves to /api/widget/config.
     this.fetchRemoteConfig();
@@ -2404,6 +2525,11 @@ export class ChatWidget {
     const prevPosition = this.config.position;
     const prevPrimaryColor = this.config.primaryColor;
     const prevAccentColor = (this.config as any).accentColor;
+    const welcomeSignature = () => JSON.stringify([
+      this.config.greeting, this.config.companyName,
+      this.config.starterOptions, this.config.suggestedActions?.map((a) => a.label),
+    ]);
+    const prevWelcomeSignature = welcomeSignature();
     this.config = { ...this.config, ...merged };
     // Embed primaryColor takes priority — it's the explicit developer choice via data-primary-color attribute.
     // Server config is a fallback when no embed color is set.
@@ -2440,21 +2566,36 @@ export class ChatWidget {
       this.updateHeaderText();
     }
 
-    if (this.config.launcherText && this.bubbleEl) {
-      this.bubbleEl.setAttribute('aria-label', this.config.launcherText);
-      this.bubbleEl.title = this.config.launcherText;
-    } else if (this.bubbleEl) {
-      this.bubbleEl.setAttribute('aria-label', t('bubble.aria', this.config.locale));
-      this.bubbleEl.title = t('bubble.label', this.config.locale);
-    }
+    // Branding that only exists once config lands: visible launcher label,
+    // pre-open panel identity/options, and header (via updateHeaderText).
+    this.applyLauncherLabel();
+    this.applyPreOpenBranding();
+    const welcomeChanged = welcomeSignature() !== prevWelcomeSignature;
+    if (welcomeChanged) this.renderPreOpenOptions();
 
-    if (this.isOpen && this.messages.length === 0 && this.config.greeting) {
-      this.addMessage({ role: 'assistant', content: this.config.greeting });
+    const hasUserMessage = this.messages.some((m) => m.role === 'user');
+    if (this.isOpen && this.messages.length === 0) {
+      this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }).id;
+      this.renderInitialActions();
+    } else if (!hasUserMessage && this.welcomeMessageId) {
+      // The visitor opened the widget before config landed and is still
+      // looking at the generic welcome: swap in the configured greeting
+      // and starter options in place instead of leaving stale copy.
+      const welcome = this.messages.find((m) => m.id === this.welcomeMessageId);
+      if (welcome) {
+        const next = this.getWelcomeMessage();
+        if (welcome.content !== next) {
+          welcome.content = next;
+          this.updateMessageContent(welcome);
+          this.saveMessages();
+        }
+        if (this.isOpen && welcomeChanged) this.renderInitialActions();
+      }
     }
 
     // If chat is open and has content, refresh the action panel UI state
     // to reflect any new suggestedActions or business profile changes
-    if (this.isOpen && this.messages.length > 0) {
+    if (this.isOpen && hasUserMessage) {
       this.clearUiState();
       this.renderUiState();
     }

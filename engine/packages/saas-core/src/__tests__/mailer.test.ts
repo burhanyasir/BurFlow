@@ -257,6 +257,15 @@ describe('MailerService.fromEnv', () => {
     expect(mailer.transport).toBeDefined();
   });
 
+  it('uses EMAIL_FROM as the sender, ahead of legacy aliases', () => {
+    const mailer = MailerService.fromEnv({
+      EMAIL_FROM: 'BurFlow <sales@burflow.example>',
+      MAILER_FROM_EMAIL: 'legacy@example.com',
+      RESEND_API_KEY: 're_test',
+    } as NodeJS.ProcessEnv);
+    expect(mailer.fromEmail).toBe('BurFlow <sales@burflow.example>');
+  });
+
   it('falls back to the console transport when nothing is configured', () => {
     const mailer = MailerService.fromEnv({} as NodeJS.ProcessEnv);
     expect(mailer.transport).toBeDefined();

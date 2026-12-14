@@ -153,7 +153,7 @@ if (typeof window !== 'undefined') {
             })
             .catch(() => {
               (widget as any).setConnectionError?.(
-                'This chat is temporarily unavailable. Please try again shortly.',
+                'Our sales agent is temporarily unavailable. Please try again shortly.',
               );
               schedule(60_000);
             });

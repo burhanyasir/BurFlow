@@ -56,6 +56,8 @@ export interface ActiveCard {
 }
 
 export interface ConversationUIState {
+  /** Server conversation state, e.g. 'handoff' when a human should take over. */
+  state?: string;
   buttons: SmartButton[];
   suggestedActions: SmartButton[];
   activeCard?: ActiveCard;

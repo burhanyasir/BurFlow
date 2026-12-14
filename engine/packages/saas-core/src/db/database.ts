@@ -94,7 +94,7 @@ function migrate(db: Database.Database): void {
       name TEXT NOT NULL,
       slug TEXT UNIQUE NOT NULL,
       owner_id TEXT NOT NULL REFERENCES users(id),
-      plan TEXT DEFAULT 'free' CHECK (plan IN ('free','starter','professional','enterprise')),
+      plan TEXT DEFAULT 'free' CHECK (plan IN ('free','starter','professional','enterprise','pro','advanced')),
       subscription_status TEXT DEFAULT 'trialing' CHECK (subscription_status IN ('active','trialing','past_due','cancelled','expired')),
       stripe_customer_id TEXT,
       stripe_subscription_id TEXT,
@@ -470,6 +470,37 @@ function migrate(db: Database.Database): void {
       CREATE INDEX IF NOT EXISTS idx_subscriptions_tenant ON subscriptions(tenant_id);
       CREATE INDEX IF NOT EXISTS idx_subscriptions_stripe ON subscriptions(stripe_subscription_id);
       CREATE INDEX IF NOT EXISTS idx_subscriptions_paddle ON subscriptions(paddle_subscription_id);
+      COMMIT;
+      PRAGMA foreign_keys=ON;
+    `);
+  }
+
+  // Same relaxation for tenants.plan: it kept the legacy CHECK, so writing
+  // the modern 'pro'/'advanced' ids to the tenant row (manual plan approval,
+  // owner plan changes) failed with a constraint error after the
+  // subscription row had already updated. Rebuild from the live DDL so any
+  // columns added by later ALTERs are preserved verbatim.
+  const tenantDdl = db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='tenants'`).get() as { sql: string } | undefined;
+  if (tenantDdl && tenantDdl.sql.includes(`CHECK (plan IN ('free','starter','professional','enterprise'))`)) {
+    const columns = (db.prepare(`PRAGMA table_info(tenants)`).all() as { name: string }[])
+      .map(c => `"${c.name}"`).join(', ');
+    const indexes = (db.prepare(
+      `SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='tenants' AND sql IS NOT NULL`,
+    ).all() as { sql: string }[]).map(r => r.sql);
+    const migratedDdl = tenantDdl.sql
+      .replace(/CREATE TABLE (?:IF NOT EXISTS )?tenants\b/i, 'CREATE TABLE tenants_migrated')
+      .replace(
+        `CHECK (plan IN ('free','starter','professional','enterprise'))`,
+        `CHECK (plan IN ('free','starter','professional','enterprise','pro','advanced'))`,
+      );
+    db.exec(`
+      PRAGMA foreign_keys=OFF;
+      BEGIN;
+      ${migratedDdl};
+      INSERT INTO tenants_migrated (${columns}) SELECT ${columns} FROM tenants;
+      DROP TABLE tenants;
+      ALTER TABLE tenants_migrated RENAME TO tenants;
+      ${indexes.map(sql => `${sql};`).join('\n      ')}
       COMMIT;
       PRAGMA foreign_keys=ON;
     `);

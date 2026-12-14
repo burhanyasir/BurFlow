@@ -55,6 +55,11 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
     }
   });
 
+  // Registered before /:id so 'events' is not captured as a webhook id.
+  router.get('/events', (_req: Request, res: Response) => {
+    res.json({ events: VALID_WEBHOOK_EVENTS });
+  });
+
   router.get('/:id', (req: Request, res: Response) => {
     try {
       const err = validateUUID(req.params.id, 'id');
@@ -145,10 +150,6 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
       createContextLogger(logger).error({ err }, 'Replay delivery failed');
       res.status(500).json({ error: 'Failed to replay delivery' });
     }
-  });
-
-  router.get('/events', (_req: Request, res: Response) => {
-    res.json({ events: VALID_WEBHOOK_EVENTS });
   });
 
   return router;

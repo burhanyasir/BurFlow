@@ -302,6 +302,10 @@ export class MailerService {
     return this.options.transport;
   }
 
+  get fromEmail(): string {
+    return this.options.fromEmail;
+  }
+
   async send(message: MailMessage): Promise<void> {
     await this.options.transport.sendEmail(message);
   }
@@ -384,7 +388,9 @@ export class MailerService {
    * 3. Console fallback (development)
    */
   static fromEnv(env: NodeJS.ProcessEnv = process.env): MailerService {
-    const fromEmail = env.MAILER_FROM_EMAIL || env.RESEND_FROM_EMAIL || 'noreply@conversationengine.com';
+    // EMAIL_FROM is the documented sender for all transactional mail
+    // (engine/.env.example); the MAILER_/RESEND_ names are legacy aliases.
+    const fromEmail = env.EMAIL_FROM || env.MAILER_FROM_EMAIL || env.RESEND_FROM_EMAIL || 'noreply@conversationengine.com';
 
     const smtpHost = env.MAILER_SMTP_HOST;
     const smtpPort = env.MAILER_SMTP_PORT ? parseInt(env.MAILER_SMTP_PORT, 10) : NaN;

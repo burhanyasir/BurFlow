@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { TenantRepository, UserRepository } from '@conversation-engine/saas-core';
+import { TenantRepository, UserRepository, generateToken } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import {
   requireJsonObject, validateRequiredString, validateOptionalString,
@@ -20,14 +20,37 @@ function validateTenantId(value: unknown, field: string) {
   return null;
 }
 
-export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserRepository): Router {
+function tenantBusiness(tenant: { settings: unknown }): { website?: string; industry?: string } {
+  const settings = (tenant.settings && typeof tenant.settings === 'object' ? tenant.settings : {}) as Record<string, any>;
+  const business = (settings.business && typeof settings.business === 'object' ? settings.business : {}) as Record<string, unknown>;
+  return {
+    website: typeof business.website === 'string' ? business.website : undefined,
+    industry: typeof business.industry === 'string' ? business.industry : undefined,
+  };
+}
+
+/** Accept a bare domain or full URL; store a normalized absolute URL. */
+function normalizeWebsite(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  const raw = value.trim();
+  const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  try {
+    const url = new URL(withScheme);
+    if (!url.hostname.includes('.')) return undefined;
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserRepository, jwtSecret?: string): Router {
   const router = Router();
 
   router.get('/', (req: Request, res: Response) => {
     try {
       if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
       const tenants = tenantRepo.findByOwner(req.user.sub);
-      res.json({ tenants: tenants.map(t => ({ id: t.id, name: t.name, slug: t.slug, plan: t.plan, subscriptionStatus: t.subscriptionStatus, createdAt: t.createdAt })) });
+      res.json({ tenants: tenants.map(t => ({ id: t.id, name: t.name, slug: t.slug, plan: t.plan, subscriptionStatus: t.subscriptionStatus, createdAt: t.createdAt, ...tenantBusiness(t) })) });
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'List tenants failed');
       res.status(500).json({ error: 'Failed to list tenants' });
@@ -44,7 +67,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       const tenant = tenantRepo.findById(req.params.id);
       if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
       if (tenant.ownerId !== req.user.sub) return res.status(403).json({ error: 'Access denied' });
-      res.json({ tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, plan: tenant.plan, subscriptionStatus: tenant.subscriptionStatus, settings: tenant.settings, createdAt: tenant.createdAt } });
+      res.json({ tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, plan: tenant.plan, subscriptionStatus: tenant.subscriptionStatus, settings: tenant.settings, createdAt: tenant.createdAt, ...tenantBusiness(tenant) } });
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'Get tenant failed');
       res.status(500).json({ error: 'Failed to get tenant' });
@@ -54,16 +77,47 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
   router.post('/', requireJsonObject, (req: Request, res: Response) => {
     try {
       if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
-      const { name } = req.body;
+      const { name, website, industry } = req.body;
 
       const errors = [
         validateRequiredString(name, 'name', { maxLength: NAME_MAX }),
+        validateOptionalString(website, 'website', { maxLength: 2048 }),
+        validateOptionalString(industry, 'industry', { maxLength: 120 }),
       ].filter(Boolean);
+
+      const normalizedWebsite = normalizeWebsite(website);
+      if (website && !normalizedWebsite) {
+        errors.push({ field: 'website', message: 'website must be a valid website URL' } as any);
+      }
 
       if (errors.length > 0) return validationError(res, errors as any);
 
-      const tenant = tenantRepo.create({ name, ownerId: req.user.sub });
-      res.status(201).json({ tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, plan: tenant.plan } });
+      const owner = userRepo.findById(req.user.sub);
+      const tenant = tenantRepo.create({
+        name,
+        ownerId: req.user.sub,
+        website: normalizedWebsite,
+        industry: typeof industry === 'string' && industry.trim() ? industry.trim() : undefined,
+        // Lead alerts go to the owner until they configure another address.
+        notificationEmail: owner?.email || req.user.email,
+      });
+      // Fresh JWT scoped to the new tenant: the caller's existing token is
+      // scoped to their previous workspace, so every later onboarding call
+      // (knowledge, widget config, verify) would otherwise hit the wrong
+      // tenant. The frontend swaps its stored token for this one.
+      const token = jwtSecret
+        ? generateToken({
+            sub: req.user.sub,
+            email: owner?.email || req.user.email,
+            name: owner?.name || req.user.name,
+            tenantId: tenant.id,
+            role: 'owner',
+          }, jwtSecret)
+        : undefined;
+      res.status(201).json({
+        tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, plan: tenant.plan, ...tenantBusiness(tenant) },
+        ...(token ? { token } : {}),
+      });
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'Create tenant failed');
       res.status(500).json({ error: 'Failed to create tenant' });
@@ -81,17 +135,39 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
       if (tenant.ownerId !== req.user.sub) return res.status(403).json({ error: 'Access denied' });
 
-      const { name, settings } = req.body;
+      const { name, settings, website, industry } = req.body;
       const errors = [
         validateOptionalString(name, 'name', { maxLength: NAME_MAX }),
         validateOptionalObject(settings, 'settings'),
+        validateOptionalString(website, 'website', { maxLength: 2048 }),
+        validateOptionalString(industry, 'industry', { maxLength: 120 }),
       ].filter(Boolean);
+
+      const normalizedWebsite = normalizeWebsite(website);
+      if (website && !normalizedWebsite) {
+        errors.push({ field: 'website', message: 'website must be a valid website URL' } as any);
+      }
 
       if (errors.length > 0) return validationError(res, errors as any);
 
-      const updated = tenantRepo.update(tenant.id, { name, settings });
+      let nextSettings = settings;
+      if (normalizedWebsite !== undefined || (typeof industry === 'string' && industry.trim())) {
+        const current = (tenant.settings && typeof tenant.settings === 'object' ? tenant.settings : {}) as Record<string, any>;
+        const base = (settings && typeof settings === 'object' ? settings : current) as Record<string, any>;
+        nextSettings = {
+          ...base,
+          business: {
+            ...(current.business || {}),
+            ...(base.business || {}),
+            ...(normalizedWebsite ? { website: normalizedWebsite } : {}),
+            ...(typeof industry === 'string' && industry.trim() ? { industry: industry.trim() } : {}),
+          },
+        };
+      }
+
+      const updated = tenantRepo.update(tenant.id, { name, settings: nextSettings });
       if (!updated) return res.status(500).json({ error: 'Failed to update tenant' });
-      res.json({ tenant: { id: updated.id, name: updated.name, settings: updated.settings } });
+      res.json({ tenant: { id: updated.id, name: updated.name, settings: updated.settings, ...tenantBusiness(updated) } });
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'Update tenant failed');
       res.status(500).json({ error: 'Failed to update tenant' });

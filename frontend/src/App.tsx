@@ -279,7 +279,7 @@ function RoutesWithAnimation() {
         <Route path="/dashboard/leads" element={<ProtectedRoute><LeadInboxPage /></ProtectedRoute>} />
         <Route path="/dashboard/insights" element={<ProtectedRoute><AdminRoute><InsightsDashboard /></AdminRoute></ProtectedRoute>} />
         <Route path="/dashboard/billing" element={<ProtectedRoute><BillingDashboard /></ProtectedRoute>} />
-        <Route path="/dashboard/billing/manual" element={<ProtectedRoute><AdminManualBilling /></ProtectedRoute>} />
+        <Route path="/dashboard/billing/manual" element={<OwnerRoute><AdminManualBilling /></OwnerRoute>} />
         <Route path="/owner" element={<OwnerAdminPanel />} />
         <Route path="/owner/signups" element={<OwnerRoute><SignupDashboard /></OwnerRoute>} />
         <Route path="/dashboard/owner" element={<Navigate to="/owner" replace />} />

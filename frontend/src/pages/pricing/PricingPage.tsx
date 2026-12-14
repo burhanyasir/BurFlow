@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { SEO } from '../../components/SEO';
 import { PageSection } from '../../components/ui/PageSection';
@@ -7,6 +7,7 @@ import { cn } from '../../utils/cn';
 import { SITE_URL } from '../../lib/site';
 import { storage } from '../../lib/storage';
 import { API_BASE } from '../../lib/api-client';
+import { isPaddleConfigured, openPaddleCheckout, onPaddleCheckoutEvent } from '../../lib/paddle';
 
 const monthlyTiers: PricingTier[] = [
   { name: 'Free', price: '$0', period: '/ mo', variant: 'free', features: ['100 conversations / mo', '5 documents', '1 knowledge base', '1 team member'], cta: 'Get Started', ctaVariant: 'ghost' },
@@ -28,6 +29,33 @@ export default function PricingPage() {
   const [requestResult, setRequestResult] = useState<{ plan: string; message: string } | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
 
+  const checkoutConfigured = isPaddleConfigured();
+
+  // After Paddle checkout completes the webhook activates the plan; poll
+  // /billing/current briefly so the page can confirm it.
+  useEffect(() => {
+    const off = onPaddleCheckoutEvent('checkout.completed', () => {
+      setRequestResult({ plan: '', message: 'Checkout complete — activating your plan…' });
+      let attempts = 0;
+      const poll = async () => {
+        attempts += 1;
+        try {
+          const res = await fetch(`${API_BASE}/billing/current`, {
+            headers: { Authorization: `Bearer ${storage.getToken()}` },
+          });
+          const data = await res.json();
+          if (data.planId && data.planId !== 'free') {
+            setRequestResult({ plan: data.planName || data.planId, message: `Your ${data.planName || data.planId} plan is active. Your AI sales agent is ready in the dashboard.` });
+            return;
+          }
+        } catch { /* keep polling briefly */ }
+        if (attempts < 10) setTimeout(poll, 3000);
+      };
+      void poll();
+    });
+    return off;
+  }, []);
+
   const handleRequestPlan = async (plan: string) => {
     if (plan === 'free') {
       window.location.href = '/signup';
@@ -43,6 +71,31 @@ export default function PricingPage() {
     setRequestError(null);
     setRequestResult(null);
 
+    // Preferred path: real Paddle checkout, attributed to the workspace via
+    // customData so the webhook activates the right tenant.
+    if (checkoutConfigured) {
+      try {
+        const plansRes = await fetch(`${API_BASE}/billing/plans`, {
+          headers: { Authorization: `Bearer ${storage.getToken()}` },
+        });
+        const plansData = await plansRes.json();
+        const match = (plansData.plans || []).find((pl: any) => pl.id === plan);
+        const priceId = annual ? match?.paddlePriceIds?.yearly : match?.paddlePriceIds?.monthly;
+        if (priceId) {
+          const session = storage.getAuthSession() as any;
+          openPaddleCheckout({
+            priceId,
+            email: session?.user?.email,
+            customData: session?.tenant?.id ? { tenantId: session.tenant.id } : undefined,
+          });
+          setRequesting(null);
+          return;
+        }
+      } catch { /* fall through to the request flow below */ }
+    }
+
+    // Fallback when online checkout is not configured: an owner-reviewed
+    // plan request (no payment details are collected on this page).
     try {
       const res = await fetch(`${API_BASE}/billing/requests/request`, {
         method: 'POST',
@@ -73,13 +126,13 @@ export default function PricingPage() {
     <>
       <SEO
         title="Pricing | BurFlow"
-        description="Simple, transparent pricing that scales from your first website visitor to millions of monthly conversations. Start free — no credit card required."
+        description="A digital sales employee that qualifies, follows up and books meetings around the clock — priced by conversation volume. Start free, no credit card required."
         canonicalPath="/pricing"
         schema={`{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"${SITE_URL}"},{"@type":"ListItem","position":2,"name":"Pricing","item":"${SITE_URL}/pricing"}]}`}
       />
       <PageSection
-        title="Transparent Plans for Growing Operations."
-        description="Scale seamlessly from your first website visitor to millions of monthly conversations."
+        title="Hire Your Autonomous AI Sales Agent."
+        description="Sales intelligence that works every visitor, day and night — scaling from your first website visitor to millions of monthly conversations. Start free, upgrade when your pipeline outgrows the plan."
         size="lg"
         titleAs="h1"
         className="pt-20 md:pt-28 relative z-10"
@@ -90,15 +143,24 @@ export default function PricingPage() {
             <p className="text-sm font-medium text-[var(--color-accent-700)]">
               ✅ {requestResult.message}
             </p>
-            <p className="mt-1 text-xs text-[var(--color-neutral-500)]">
-              We'll activate your <strong>{requestResult.plan}</strong> plan once reviewed. Check back in your dashboard.
-            </p>
+            {requestResult.plan && (
+              <p className="mt-1 text-xs text-[var(--color-neutral-500)]">
+                Plan: <strong>{requestResult.plan}</strong>. Check your dashboard for status.
+              </p>
+            )}
           </div>
         )}
         {requestError && (
           <div className="mx-auto max-w-xl mb-8 rounded-2xl border border-red-300/30 bg-red-50 px-6 py-4 text-center">
             <p className="text-sm font-medium text-red-700">{requestError}</p>
           </div>
+        )}
+
+        {!checkoutConfigured && (
+          <p className="mx-auto max-w-xl mb-8 text-center text-sm text-[var(--color-neutral-500)]">
+            Online checkout is not configured yet — choosing a paid plan sends an activation
+            request for owner review. No payment details are collected here.
+          </p>
         )}
 
         <div className="flex items-center justify-center gap-3 mb-12">

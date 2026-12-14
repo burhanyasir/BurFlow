@@ -160,7 +160,7 @@ export default function OwnerInbox() {
           <div className="space-y-1">
             {([
               { key: 'tickets' as InboxTab, label: 'Support Tickets', icon: <MessageSquare className="size-3.5" />, badge: openTickets },
-              { key: 'chatbot' as InboxTab, label: 'Chatbot Conversations', icon: <Mail className="size-3.5" />, badge: null },
+              { key: 'chatbot' as InboxTab, label: 'Sales Agent Conversations', icon: <Mail className="size-3.5" />, badge: null },
               { key: 'payments' as InboxTab, label: 'Payments', icon: <CreditCard className="size-3.5" />, badge: pendingPayments },
             ]).map(item => (
               <button
@@ -234,7 +234,7 @@ export default function OwnerInbox() {
               <p className="text-sm text-muted-foreground">Select a conversation from the sidebar</p>
               <p className="mt-1 text-xs text-muted-foreground/60">
                 {tab === 'tickets' && 'View support tickets from dashboard users'}
-                {tab === 'chatbot' && 'Read chatbot conversations from the landing page'}
+                {tab === 'chatbot' && 'Read sales agent conversations from the landing page'}
                 {tab === 'payments' && 'Review payment confirmations and activate plans'}
               </p>
             </div>
@@ -333,7 +333,7 @@ export default function OwnerInbox() {
         ) : selectedConv ? (
           <div className="flex h-full flex-col">
             <div className="border-b border-hairline px-6 py-4">
-              <h3 className="text-sm font-bold">{selectedConv.tenant_name || 'Chatbot'}</h3>
+              <h3 className="text-sm font-bold">{selectedConv.tenant_name || 'Sales Agent'}</h3>
               <p className="text-xs text-muted-foreground">Session: {selectedConv.session_id.slice(0, 12)}... &middot; {selectedConv.message_count} messages</p>
             </div>
             <div className="flex-1 overflow-y-auto px-6 py-4 space-y-3">

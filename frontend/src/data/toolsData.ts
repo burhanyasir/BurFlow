@@ -61,7 +61,7 @@ export const TOOLS: ToolDefinition[] = [
   }),
   live({
     slug: 'chatbot-roi-calculator',
-    name: 'Chatbot ROI Calculator',
+    name: 'Sales Agent ROI Calculator',
     shortDescription: 'Estimate your company’s potential savings with an AI-powered chat solution across your support and sales stack.',
     category: 'sales-roi',
     badges: ['Interactive', 'Free'],

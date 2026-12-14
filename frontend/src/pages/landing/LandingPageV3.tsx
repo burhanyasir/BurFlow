@@ -66,11 +66,11 @@ const steps = [
 const compare = [
   {
     t: 'BurFlow',
-    d: 'Scans your live website, understands products and pricing automatically, and gives visitors a guided path to demo or purchase.',
+    d: 'An autonomous AI sales agent that scans your live website, understands products and pricing, and guides every visitor to a demo or purchase.',
     good: true,
   },
   {
-    t: 'Standard chatbot',
+    t: 'Generic assistant widget',
     d: 'Depends on manual setup, misses pricing context, and leaves visitors with generic answers instead of a real next step.',
   },
   {
@@ -100,7 +100,7 @@ const plans = [
 const faqs = [
   {
     q: 'How long does setup really take?',
-    a: 'Run a website scan, add the widget snippet to your site, and BurFlow can start guiding visitors from your own content.',
+    a: 'Run a website scan, add one snippet to your site, and your AI sales agent starts qualifying and guiding visitors from your own content.',
   },
   {
     q: 'What does BurFlow learn from my site?',
@@ -383,9 +383,9 @@ export default function LandingPageV3() {
                 </span>
               </span>
               <h1 className="mt-5 text-5xl font-bold leading-[0.95] md:text-6xl lg:text-7xl">
-                Your website has
+                Your website
                 <br />
-                already your best
+                already has your best
                 <br />
                 <span className="relative text-primary">
                   salesperson.
@@ -406,8 +406,9 @@ export default function LandingPageV3() {
                 </span>
               </h1>
               <p className="mt-6 max-w-xl text-lg leading-relaxed text-muted-foreground">
-                BurFlow scans your site, learns your offer, and helps visitors compare options,
-                qualify themselves, and book a demo — without friction, forms, or dead-end chat.
+                BurFlow is your autonomous AI sales agent — a digital sales employee that scans your
+                site, learns your offer, and helps visitors compare options, qualify themselves,
+                and book a demo around the clock.
               </p>
 
               <div id="scan" className="mt-9 max-w-lg scroll-mt-24">
@@ -513,11 +514,11 @@ export default function LandingPageV3() {
           <div>
             <Eyebrow>Why teams switch</Eyebrow>
             <h2 className="mt-5 text-4xl font-bold leading-tight md:text-5xl">
-              Most chatbots lose the visitor exactly when they were ready to buy.
+              Most generic assistants lose the visitor exactly when they were ready to buy.
             </h2>
             <p className="mt-5 text-lg text-muted-foreground">
-              BurFlow is built to feel grounded in your business and confident in the offer at the
-              precise moment someone is deciding whether to trust you.
+              BurFlow works as a sales intelligence system grounded in your business and confident
+              in the offer at the precise moment someone is deciding whether to trust you.
             </p>
             <ul className="mt-8 space-y-3">
               {[
@@ -740,8 +741,8 @@ export default function LandingPageV3() {
                 Make your website do the selling for you.
               </h2>
               <p className="mx-auto mt-5 max-w-xl text-primary-foreground/70">
-                Run a free scan, launch the widget, and let visitors find the right plan and next step
-                with confidence. Nothing to install beyond one snippet.
+                Run a free scan, put your digital sales employee to work, and let visitors find the
+                right plan and next step with confidence. Nothing to install beyond one snippet.
               </p>
               <div className="mt-9 flex flex-wrap justify-center gap-3">
                 <CTA>Scan my website free</CTA>
@@ -767,7 +768,7 @@ export default function LandingPageV3() {
                 Free B2B SaaS growth tools
               </h2>
               <p className="mt-4 max-w-xl text-muted-foreground">
-                Calculate your lead leak, model chatbot ROI, or generate conversion-ready AI
+                Calculate your lead leak, model sales-agent ROI, or generate conversion-ready AI
                 prompts — all free, no signup required.
               </p>
             </div>

@@ -64,7 +64,16 @@ export default function SignupPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [companyName, setCompanyName] = useState(scannedUrl ? new URL(scannedUrl).hostname.replace(/^www\./, '') : '');
+  // ?url= may be a bare domain or garbage — never let it white-screen signup.
+  const [companyName, setCompanyName] = useState(() => {
+    if (!scannedUrl) return '';
+    try {
+      const withScheme = /^https?:\/\//i.test(scannedUrl) ? scannedUrl : `https://${scannedUrl}`;
+      return new URL(withScheme).hostname.replace(/^www\./, '');
+    } catch {
+      return '';
+    }
+  });
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});

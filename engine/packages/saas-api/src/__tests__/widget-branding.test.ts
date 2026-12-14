@@ -138,6 +138,51 @@ describe('widget branding & customization API', () => {
     expect(badThreshold.status).toBe(400);
   });
 
+  it('accepts the dashboard save payload including custom branding fields', async () => {
+    const res = await request('PUT', '/api/widget/config', {
+      tenantId: 'routing-hint-only',
+      primaryColor: '#006248',
+      position: 'right',
+      greeting: 'Hi from Branding Corp!',
+      launcherText: 'Talk to sales',
+      starterOptions: ['See pricing'],
+      autoOpen: false,
+      autoOpenDelay: 3,
+      companyName: 'Branding Corp',
+      customPrimaryColor: '#A8244B',
+      customHeaderBg: '#111827',
+      autoDetectTheme: false,
+    }, ownerToken);
+    expect(res.status).toBe(200);
+    expect(res.body.config.customPrimaryColor).toBe('#a8244b');
+    expect(res.body.config.customHeaderBg).toBe('#111827');
+    expect(res.body.config.autoDetectTheme).toBe(false);
+
+    const pub = await request('GET', `/api/widget/config?token=${widgetToken}`, undefined, undefined, { Origin: 'https://example.com' });
+    expect(pub.status).toBe(200);
+    expect(pub.body.customPrimaryColor).toBe('#a8244b');
+    expect(pub.body.customHeaderBg).toBe('#111827');
+    expect(pub.body.autoDetectTheme).toBe(false);
+    expect(pub.body.effectivePrimary).toBe('#a8244b');
+    expect(pub.body.effectiveHeaderBg).toBe('#111827');
+  });
+
+  it('rejects invalid custom branding values but accepts clearing them', async () => {
+    const badColor = await request('PATCH', '/api/widget/config', { customPrimaryColor: 'red' }, ownerToken);
+    expect(badColor.status).toBe(400);
+    expect(badColor.body.error).toContain('customPrimaryColor');
+    const badHeader = await request('PATCH', '/api/widget/config', { customHeaderBg: '#12345' }, ownerToken);
+    expect(badHeader.status).toBe(400);
+    expect(badHeader.body.error).toContain('customHeaderBg');
+    const badToggle = await request('PATCH', '/api/widget/config', { autoDetectTheme: 'yes' }, ownerToken);
+    expect(badToggle.status).toBe(400);
+    expect(badToggle.body.error).toContain('autoDetectTheme');
+    const cleared = await request('PATCH', '/api/widget/config', { customPrimaryColor: '', autoDetectTheme: true }, ownerToken);
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.config.customPrimaryColor).toBeUndefined();
+    expect(cleared.body.config.autoDetectTheme).toBe(true);
+  });
+
   it('rejects unknown fields', async () => {
     const res = await request('PATCH', '/api/widget/config', { hoverColor: '#000000' }, ownerToken);
     expect(res.status).toBe(400);

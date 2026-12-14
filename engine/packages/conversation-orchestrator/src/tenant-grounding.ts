@@ -160,11 +160,47 @@ export function fallbackSuggestedOptions(
   return padded.slice(0, Math.max(2, Math.min(5, padded.length)));
 }
 
+const PRICE_CLAIM_RE =
+  /(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|AUD|USD|EUR|GBP|PKR|INR)\s?(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s?(?:dollars?|aud|usd|eur|gbp|pkr|rupees?|euros?|pounds?)\b/gi;
+
+function normalizeAmount(raw: string): string {
+  const value = parseFloat(raw.replace(/,/g, ''));
+  return Number.isFinite(value) ? value.toFixed(2) : raw;
+}
+
+/** All numeric price amounts mentioned in a text, normalised to 2dp. */
+export function extractPriceAmounts(text: string): string[] {
+  const amounts: string[] = [];
+  PRICE_CLAIM_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = PRICE_CLAIM_RE.exec(text || '')) !== null) {
+    const raw = match[1] || match[2];
+    if (raw) amounts.push(normalizeAmount(raw));
+  }
+  return amounts;
+}
+
 export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string): string {
   if (!reply) return reply;
   const kb = knowledge || '';
   const mentionsBurFlow = /burflow/i.test(reply) && !/burflow/i.test(kb);
   const ungroundedPrice = PLATFORM_PRICE_TOKENS.some((token) => reply.includes(token) && !kb.includes(token));
   if (mentionsBurFlow || ungroundedPrice) return OUT_OF_KNOWLEDGE_REPLY;
+  // Any numeric price claim in the reply must appear in the tenant's own
+  // knowledge. An invented price is worse than no answer: decline with
+  // the out-of-knowledge reply instead of quoting a made-up amount.
+  const claimed = extractPriceAmounts(reply);
+  if (claimed.length > 0) {
+    const known = new Set(extractPriceAmounts(kb));
+    // Bare amounts in knowledge (e.g. variant prices "59.95") also ground
+    // a claim, as long as the exact amount is present.
+    const bareAmountInKb = (amount: string): boolean => {
+      const bare = amount.replace(/\.00$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?<![\\d.,])${bare}(?![\\d])`).test(kb);
+    };
+    if (claimed.some((amount) => !known.has(amount) && !bareAmountInKb(amount))) {
+      return OUT_OF_KNOWLEDGE_REPLY;
+    }
+  }
   return reply;
 }

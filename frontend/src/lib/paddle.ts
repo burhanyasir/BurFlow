@@ -112,6 +112,9 @@ export async function getPaddlePricePreview(priceId: string): Promise<PaddlePric
 export interface OpenCheckoutOptions {
   priceId: string;
   email?: string;
+  /** Passed through to Paddle webhooks (e.g. { tenantId }) so the server can
+   *  attribute the resulting subscription to the right workspace. */
+  customData?: Record<string, string>;
 }
 
 /** Open the Paddle overlay checkout for a single price. */
@@ -130,11 +133,13 @@ export function openPaddleCheckout(opts: OpenCheckoutOptions): void {
         settings: { displayMode: 'overlay', variant: 'one-page' },
         items: [{ priceId: opts.priceId, quantity: 1 }],
         customer: { email: opts.email },
+        customData: opts.customData,
       });
     } else {
       paddle.Checkout.open({
         settings: { displayMode: 'overlay', variant: 'one-page' },
         items: [{ priceId: opts.priceId, quantity: 1 }],
+        customData: opts.customData,
       });
     }
   });

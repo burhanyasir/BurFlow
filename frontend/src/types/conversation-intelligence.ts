@@ -115,6 +115,11 @@ export interface DashboardMetrics {
 export interface LeadSummary extends SessionSummary {
   leadScore: number;
   conversationScore: number;
+  email?: string | null;
+  name?: string | null;
+  phone?: string | null;
+  company?: string | null;
+  qualificationStatus?: string;
 }
 
 export interface FollowUpSummary extends SessionSummary {

@@ -310,7 +310,11 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
   router.post('/', signatureGuard, requireJsonObject, async (req: Request, res: Response) => {
     const payload = req.body as WhatsAppWebhookPayload;
 
-    if (payload?.object !== 'whatsapp' || !Array.isArray(payload.entry)) {
+    // Meta sends object: 'whatsapp_business_account'. The legacy
+    // 'whatsapp' value is still accepted so existing test fixtures and
+    // any older sender keep working; everything else is acknowledged
+    // without processing.
+    if ((payload?.object !== 'whatsapp_business_account' && payload?.object !== 'whatsapp') || !Array.isArray(payload.entry)) {
       return res.status(200).json({ received: false });
     }
 

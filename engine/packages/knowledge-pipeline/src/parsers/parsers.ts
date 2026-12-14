@@ -122,7 +122,13 @@ export class HtmlParser implements DocumentParser {
   async parse(content: Buffer | string, originalName: string, tenantId: string, metadata?: Record<string, unknown>): Promise<ParsedDocument> {
     const html = typeof content === 'string' ? content : content.toString('utf-8');
     const contentHash = createHash('sha256').update(html).digest('hex');
-    const text = this.stripHtml(html);
+    const visibleText = this.stripHtml(html);
+    // Structured facts (product price/availability, FAQ, business
+    // details) often exist only in JSON-LD — append them labelled.
+    const structured = extractJsonLdText(html);
+    const text = structured
+      ? (visibleText ? `${visibleText}\n\n${structured}` : structured)
+      : visibleText;
     const title = this.extractTitle(html) || originalName.replace(/\.\w+$/, '');
     const lines = text.split('\n').filter(l => l.trim());
     const headings = this.extractHeadings(html);
@@ -431,30 +437,265 @@ export class DocxParser implements DocumentParser {
   }
 }
 
-async function parseSitemapUrl(sitemapUrl: string, depth = 0): Promise<string[]> {
-  if (depth > 3) return [];
+
+// ─── Structured data (JSON-LD + Shopify product records) ──────────
+//
+// Product facts (price, variants, availability) often live only in
+// JSON-LD or the storefront product feed, not in visible page text.
+// Extract them as clearly labelled lines so chunking/retrieval can
+// surface an exact price instead of the model guessing one.
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function textOf(value: unknown): string {
+  if (typeof value === 'string') return value.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (typeof value === 'number') return String(value);
+  const rec = asRecord(value);
+  if (rec) return textOf(rec.name ?? rec['@value'] ?? '');
+  return '';
+}
+
+function offerLines(offers: unknown): string[] {
+  const lines: string[] = [];
+  const list = Array.isArray(offers) ? offers : offers ? [offers] : [];
+  for (const raw of list) {
+    const offer = asRecord(raw);
+    if (!offer) continue;
+    const price = textOf(offer.price ?? offer.lowPrice ?? '');
+    const high = textOf(offer.highPrice ?? '');
+    const currency = textOf(offer.priceCurrency ?? '');
+    if (price) {
+      lines.push(`Price: ${currency ? currency + ' ' : ''}${price}${high && high !== price ? ` - ${high}` : ''}`);
+    }
+    const availability = textOf(offer.availability ?? '');
+    if (availability) {
+      lines.push(`Availability: ${availability.split('/').pop()}`);
+    }
+    const url = textOf(offer.url ?? '');
+    if (url) lines.push(`URL: ${url}`);
+  }
+  return lines;
+}
+
+/** Extract labelled product/FAQ/business facts from JSON-LD blocks. */
+export function extractJsonLdText(html: string): string {
+  const blocks = html.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+
+  const pushBlock = (lines: string[]) => {
+    const clean = lines.filter(Boolean);
+    if (clean.length === 0) return;
+    const key = clean.join('|').toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(clean.join('\n'));
+  };
+
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    const obj = asRecord(node);
+    if (!obj) return;
+    const type = textOf(obj['@type']).toLowerCase();
+    const name = textOf(obj.name);
+
+    if (/(^|\b)(product|service|course|menuitem|event|softwareapplication)(\b|$)/.test(type) && name) {
+      const lines = [`Product: ${name}`];
+      const description = textOf(obj.description);
+      if (description) lines.push(`Description: ${description.slice(0, 600)}`);
+      const brand = textOf(obj.brand);
+      if (brand) lines.push(`Brand: ${brand}`);
+      const sku = textOf(obj.sku ?? obj.mpn ?? '');
+      if (sku) lines.push(`SKU: ${sku}`);
+      lines.push(...offerLines(obj.offers));
+      const url = textOf(obj.url);
+      if (url && !lines.some((l) => l.startsWith('URL:'))) lines.push(`URL: ${url}`);
+      pushBlock(lines);
+    } else if (type.includes('faqpage')) {
+      const entities = Array.isArray(obj.mainEntity) ? obj.mainEntity : [];
+      for (const raw of entities) {
+        const qa = asRecord(raw);
+        if (!qa) continue;
+        const question = textOf(qa.name);
+        const answer = textOf(asRecord(qa.acceptedAnswer)?.text ?? '');
+        if (question && answer) pushBlock([`Q: ${question}`, `A: ${answer.slice(0, 800)}`]);
+      }
+    } else if (/(organization|localbusiness|store|restaurant|dentist|clinic|shop)/.test(type) && name) {
+      const lines = [`Business: ${name}`];
+      const description = textOf(obj.description);
+      if (description) lines.push(`Description: ${description.slice(0, 400)}`);
+      const phone = textOf(obj.telephone);
+      if (phone) lines.push(`Phone: ${phone}`);
+      const email = textOf(obj.email);
+      if (email) lines.push(`Email: ${email}`);
+      const address = asRecord(obj.address);
+      if (address) {
+        const parts = [address.streetAddress, address.addressLocality, address.addressRegion, address.postalCode, address.addressCountry]
+          .map(textOf).filter(Boolean);
+        if (parts.length) lines.push(`Address: ${parts.join(', ')}`);
+      }
+      const hours = obj.openingHours;
+      const hoursText = Array.isArray(hours) ? hours.map(textOf).filter(Boolean).join('; ') : textOf(hours);
+      if (hoursText) lines.push(`Opening hours: ${hoursText}`);
+      const url = textOf(obj.url);
+      if (url) lines.push(`URL: ${url}`);
+      pushBlock(lines);
+    } else if (type.includes('offer') && (obj.price !== undefined || obj.lowPrice !== undefined)) {
+      pushBlock([name ? `Offer: ${name}` : 'Offer:', ...offerLines(obj)]);
+    }
+
+    for (const value of Object.values(obj)) walk(value);
+  };
+
+  for (const block of blocks) {
+    const raw = block.replace(/^<script[^>]*>/i, '').replace(/<\/script>$/i, '').trim();
+    try { walk(JSON.parse(raw)); } catch { /* malformed JSON-LD — skip */ }
+  }
+  return out.join('\n\n');
+}
+
+export interface ShopifyProductRecord {
+  title: string;
+  url: string;
+  content: string;
+}
+
+/**
+ * Format a Shopify-style /products.json payload as labelled product
+ * records (title, price, variants, availability, URL). Returns [] for
+ * non-Shopify payloads.
+ */
+export function formatShopifyProducts(payload: unknown, origin: string, currency?: string): ShopifyProductRecord[] {
+  const root = asRecord(payload);
+  const products = root && Array.isArray(root.products) ? root.products : null;
+  if (!products) return [];
+  const records: ShopifyProductRecord[] = [];
+  for (const raw of products) {
+    const product = asRecord(raw);
+    if (!product) continue;
+    const title = textOf(product.title);
+    const handle = textOf(product.handle);
+    if (!title || !handle) continue;
+    const url = `${origin.replace(/\/$/, '')}/products/${handle}`;
+    const lines = [`Product: ${title}`, `URL: ${url}`];
+    const type = textOf(product.product_type);
+    if (type) lines.push(`Type: ${type}`);
+    const vendor = textOf(product.vendor);
+    if (vendor) lines.push(`Brand: ${vendor}`);
+    const tags = Array.isArray(product.tags)
+      ? product.tags.map(textOf).filter(Boolean).join(', ')
+      : textOf(product.tags);
+    if (tags) lines.push(`Tags: ${tags}`);
+    const description = textOf(product.body_html ?? product.description ?? '');
+    if (description) lines.push(`Description: ${description.slice(0, 800)}`);
+
+    const variants = (Array.isArray(product.variants) ? product.variants : [])
+      .map(asRecord).filter((v): v is Record<string, unknown> => !!v);
+    const prices = variants.map((v) => parseFloat(textOf(v.price))).filter((n) => Number.isFinite(n));
+    if (prices.length > 0) {
+      const min = Math.min(...prices);
+      const max = Math.max(...prices);
+      const prefix = currency ? `${currency} ` : '';
+      lines.push(max > min
+        ? `Price: ${prefix}${min.toFixed(2)} - ${prefix}${max.toFixed(2)}`
+        : `Price: ${prefix}${min.toFixed(2)}`);
+    }
+    for (const variant of variants.slice(0, 20)) {
+      const vTitle = textOf(variant.title);
+      const vPrice = textOf(variant.price);
+      const compare = textOf(variant.compare_at_price ?? '');
+      const available = variant.available;
+      const parts = [
+        vTitle && vTitle !== 'Default Title' ? `Variant: ${vTitle}` : 'Variant: Default',
+        vPrice ? `Price: ${currency ? currency + ' ' : ''}${vPrice}` : '',
+        compare && compare !== vPrice ? `Compare-at price: ${currency ? currency + ' ' : ''}${compare}` : '',
+        typeof available === 'boolean' ? `Availability: ${available ? 'In stock' : 'Out of stock'}` : '',
+      ].filter(Boolean);
+      lines.push(parts.join(' | '));
+    }
+    if (variants.length > 0 && variants.every((v) => v.available === false)) {
+      lines.push('Availability: Out of stock');
+    } else if (variants.some((v) => v.available === true)) {
+      lines.push('Availability: In stock');
+    }
+    records.push({ title, url, content: lines.join('\n') });
+  }
+  return records;
+}
+
+async function parseSitemapUrl(
+  sitemapUrl: string,
+  depth = 0,
+  budget: { remaining: number; childSitemapsLeft: number } = { remaining: 1000, childSitemapsLeft: 12 },
+  fetchImpl: typeof fetch = fetch,
+  headers: Record<string, string> = {},
+): Promise<string[]> {
+  if (depth > 3 || budget.remaining <= 0) return [];
   const urls: string[] = [];
   try {
-    const response = await fetch(sitemapUrl, {
+    const response = await fetchImpl(sitemapUrl, {
       signal: AbortSignal.timeout(15000),
-      headers: { 'User-Agent': 'BurFlowBot/1.0 (+https://burflow.com/bot)' },
+      headers: { 'User-Agent': 'BurFlowBot/1.0 (+https://burflow.com/bot)', ...headers },
       redirect: 'follow',
     });
     if (!response.ok) return urls;
     const xml = await response.text();
-    const urlRegex = /<loc[^>]*>([^<]+)<\/loc>/gi;
-    let match: RegExpExecArray | null;
-    while ((match = urlRegex.exec(xml)) !== null) {
-      const href = match[1].trim();
-      if (href.startsWith('http')) urls.push(href);
-    }
+    // Child sitemaps first (index files): product/collection sitemaps
+    // before blog/page sitemaps, and only a bounded number of them, so
+    // a huge sitemap index cannot eat the whole crawl job.
+    const childSitemaps: string[] = [];
     const sitemapRegex = /<sitemap[^>]*>[\s\S]*?<loc[^>]*>([^<]+)<\/loc>[\s\S]*?<\/sitemap>/gi;
+    let match: RegExpExecArray | null;
     while ((match = sitemapRegex.exec(xml)) !== null) {
-      const childUrls = await parseSitemapUrl(match[1].trim(), depth + 1);
-      urls.push(...childUrls);
+      childSitemaps.push(match[1].trim());
+    }
+    if (childSitemaps.length > 0) {
+      const rank = (u: string) => /product/i.test(u) ? 0 : /collection|categor/i.test(u) ? 1 : /page/i.test(u) ? 2 : 3;
+      childSitemaps.sort((a, b) => rank(a) - rank(b));
+      for (const child of childSitemaps) {
+        if (budget.remaining <= 0 || budget.childSitemapsLeft <= 0) break;
+        budget.childSitemapsLeft--;
+        const childUrls = await parseSitemapUrl(child, depth + 1, budget, fetchImpl, headers);
+        urls.push(...childUrls);
+      }
+      return [...new Set(urls)].slice(0, 1000);
+    }
+    const urlRegex = /<loc[^>]*>([^<]+)<\/loc>/gi;
+    while ((match = urlRegex.exec(xml)) !== null && budget.remaining > 0) {
+      const href = match[1].trim();
+      if (href.startsWith('http')) {
+        urls.push(href);
+        budget.remaining--;
+      }
     }
   } catch {}
   return [...new Set(urls)];
+}
+
+export interface CrawlOptions {
+  respectRobotsTxt?: boolean;
+  maxDepth?: number;
+  maxPages?: number;
+  useSitemap?: boolean;
+  onProgress?: (pagesCrawled: number, queueRemaining: number) => void;
+  /** Parallel page fetches (default 4, capped at 8). */
+  concurrency?: number;
+  /** Tenant locale for Accept-Language, e.g. 'en-AU'. */
+  locale?: string;
+  /** Tenant currency, e.g. 'AUD' — sent as storefront currency cookie. */
+  currency?: string;
+  /** Per-page fetch timeout (default 15000ms). */
+  perPageTimeoutMs?: number;
+  /** Try the Shopify-style /products.json feed (default true). */
+  includeProductFeed?: boolean;
+  /** Test seam. */
+  fetchImpl?: typeof fetch;
+  /** Test/dev seam: allow private hosts and skip DNS validation. */
+  allowPrivateHosts?: boolean;
 }
 
 function normalizeUrl(urlStr: string): string {
@@ -491,8 +732,22 @@ function isChallengeOrBlocked(text: string, title: string): boolean {
   return false;
 }
 
+const CURRENCY_AMOUNT_RE = /(?:A\$|US\$|NZ\$|CA\$|\$|€|£|₹|Rs\.?|AUD|USD|EUR|GBP|PKR)\s?\d[\d,]*(?:\.\d{1,2})?/g;
+
+/** Price-table / product-listing pages: short lines, many amounts. */
+export function looksLikePriceTable(text: string, rawHtml?: string): boolean {
+  const amounts = text.match(CURRENCY_AMOUNT_RE) || [];
+  if (amounts.length >= 3) return true;
+  if (amounts.length >= 1 && /<table[\s>]/i.test(rawHtml || '')) return true;
+  if (/^Product:/m.test(text) && amounts.length >= 1) return true;
+  return false;
+}
+
 function contentQualityScore(text: string, rawHtml?: string): { score: number; reason?: string } {
   const len = text.length;
+  // A pricing table is exactly what visitors ask about — never drop it
+  // for being short or nav-heavy.
+  if (looksLikePriceTable(text, rawHtml) && len >= 60) return { score: 5 };
   if (len < 200) return { score: 0, reason: 'too_short' };
   const pTags = (rawHtml?.match(/<p[\s>]/gi) || []).length;
   const wordCount = text.split(/\s+/).length;
@@ -508,7 +763,7 @@ function contentQualityScore(text: string, rawHtml?: string): { score: number; r
 
   const lines = text.split('\n').filter(l => l.trim());
   const shortLines = lines.filter(l => l.split(' ').length <= 2 && l.length < 20).length;
-  if (lines.length > 5 && (shortLines / lines.length) > 0.6) {
+  if (lines.length > 5 && (shortLines / lines.length) > 0.6 && !looksLikePriceTable(text, rawHtml)) {
     return { score: 0, reason: 'nav_heavy' };
   }
 
@@ -538,6 +793,8 @@ export class WebsiteCrawler implements WebCrawler {
   private robotsCache = new Map<string, { rules: RobotsRules; fetchedAt: number }>();
   private contentHashes = new Set<string>();
   private _brandSignals: Record<string, unknown> | null = null;
+  /** Options for the in-flight crawl (one crawl per instance at a time). */
+  private activeOptions: CrawlOptions = {};
 
   private extractBrandSignals(html: string, urlStr: string): Record<string, unknown> {
     const signals: Record<string, unknown> = {};
@@ -674,16 +931,37 @@ export class WebsiteCrawler implements WebCrawler {
     this.hostFailures.set(hostname, 0);
   }
 
-  private lastFetchByHost = new Map<string, number>();
-  private async rateLimit(hostname: string, hostDelay = 250): Promise<void> {
-    const lastFetch = this.lastFetchByHost.get(hostname) || 0;
+  private nextFetchSlotByHost = new Map<string, number>();
+  // Slot spacing between fetch starts per host. Kept well under typical
+  // page latency so bounded parallel fetch actually overlaps, while still
+  // avoiding a same-host burst.
+  private async rateLimit(hostname: string, hostDelay = 15): Promise<void> {
     const now = Date.now();
-    const wait = hostDelay - (now - lastFetch);
+    const slot = Math.max(now, this.nextFetchSlotByHost.get(hostname) || 0);
+    this.nextFetchSlotByHost.set(hostname, slot + hostDelay);
+    const wait = slot - now;
     if (wait > 0) await new Promise(r => setTimeout(r, wait));
-    this.lastFetchByHost.set(hostname, Date.now());
   }
 
-  private async fetchWithLimits(urlStr: string): Promise<{ ok: boolean; status: number; contentType: string; body: string; redirected: boolean } | null> {
+  private requestHeaders(acceptJson = false): Record<string, string> {
+    const { locale, currency } = this.activeOptions;
+    const headers: Record<string, string> = {
+      'User-Agent': 'BurFlowBot/1.0 (+https://burflow.com/bot)',
+      'Accept': acceptJson
+        ? 'application/json'
+        : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Encoding': 'gzip, br',
+      // Tenant locale so prices/content render for their market.
+      'Accept-Language': locale ? `${locale},en;q=0.5` : 'en-US,en;q=0.5',
+    };
+    if (currency) {
+      // Shopify-style storefront currency selection.
+      headers['Cookie'] = `cart_currency=${currency}; localization=${currency}`;
+    }
+    return headers;
+  }
+
+  private async fetchWithLimits(urlStr: string, opts?: { acceptJson?: boolean }): Promise<{ ok: boolean; status: number; contentType: string; body: string; redirected: boolean } | null> {
     let redirected = false;
     let currentUrl = urlStr;
     let redirectCount = 0;
@@ -693,23 +971,22 @@ export class WebsiteCrawler implements WebCrawler {
       const hostname = parsedUrl.hostname;
 
       if (this.isHostCircuitOpen(hostname)) return null;
-      if (!(await this.validateResolvedIp(hostname))) return null;
+      if (!this.activeOptions.allowPrivateHosts && !(await this.validateResolvedIp(hostname))) return null;
 
       await this.rateLimit(hostname);
 
       const controller = new AbortController();
-      const totalTimer = setTimeout(() => controller.abort(), WebsiteCrawler.TOTAL_TIMEOUT_MS);
+      const totalTimer = setTimeout(
+        () => controller.abort(),
+        this.activeOptions.perPageTimeoutMs ?? WebsiteCrawler.TOTAL_TIMEOUT_MS,
+      );
+      const fetchImpl = this.activeOptions.fetchImpl || fetch;
 
       try {
-        const response = await fetch(currentUrl, {
+        const response = await fetchImpl(currentUrl, {
           signal: controller.signal,
           redirect: 'manual',
-          headers: {
-            'User-Agent': 'BurFlowBot/1.0 (+https://burflow.com/bot)',
-            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            'Accept-Encoding': 'gzip, br',
-            'Accept-Language': 'en-US,en;q=0.5',
-          },
+          headers: this.requestHeaders(opts?.acceptJson),
         });
 
         clearTimeout(totalTimer);
@@ -722,14 +999,14 @@ export class WebsiteCrawler implements WebCrawler {
           } catch { break; }
           const nextParsed = new URL(currentUrl);
           if (!WebsiteCrawler.SCHEME_ALLOW.has(nextParsed.protocol)) return null;
-          if (await this.validateResolvedIp(nextParsed.hostname) === false) return null;
+          if (!this.activeOptions.allowPrivateHosts && await this.validateResolvedIp(nextParsed.hostname) === false) return null;
           redirected = true;
           redirectCount++;
           continue;
         }
 
         const contentType = (response.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
-        const ALLOWED_TYPES = ['text/html', 'application/xhtml+xml', 'text/plain', 'application/xml', 'text/xml'];
+        const ALLOWED_TYPES = ['text/html', 'application/xhtml+xml', 'text/plain', 'application/xml', 'text/xml', ...(opts?.acceptJson ? ['application/json'] : [])];
         const isAllowed = ALLOWED_TYPES.some(t => contentType.includes(t));
 
         if (!isAllowed && contentType) {
@@ -738,8 +1015,12 @@ export class WebsiteCrawler implements WebCrawler {
           if (!looksLikeMarkup) return null;
         }
 
-        const reader = response.body?.getReader();
-        if (!reader) return null;
+        const reader = response.body?.getReader?.();
+        if (!reader) {
+          const body = (await response.text()).slice(0, WebsiteCrawler.MAX_RESPONSE_BYTES);
+          clearTimeout(totalTimer);
+          return { ok: response.ok, status: response.status, contentType, body, redirected };
+        }
         const chunks: Uint8Array[] = [];
         let totalBytes = 0;
         const firstByteTimer = setTimeout(() => controller.abort(), WebsiteCrawler.FIRST_BYTE_TIMEOUT_MS);
@@ -842,6 +1123,8 @@ export class WebsiteCrawler implements WebCrawler {
     let score = 0;
     try {
       const path = new URL(urlStr).pathname.toLowerCase();
+      if (/\/products?\//.test(path)) score += 18;
+      else if (/\/(collections?|categor(y|ies)|shop|store)\//.test(path)) score += 14;
       if (/(pricing|plans|services|products|about|faq|contact|how-it-works|solutions|docs|features)/.test(path)) score += 10;
       if (/(blog|news|press|events|author|tag|category|archive|page\/\d)/.test(path)) score -= 5;
       if (/\?.*=/.test(urlStr)) score -= 4;
@@ -858,136 +1141,194 @@ export class WebsiteCrawler implements WebCrawler {
     return score;
   }
 
-  async crawl(url: string, tenantId: string, options?: { respectRobotsTxt?: boolean; maxDepth?: number; maxPages?: number; useSitemap?: boolean; onProgress?: (pagesCrawled: number, queueRemaining: number) => void }): Promise<ParsedDocument[]> {
-    const maxPages = Math.min(options?.maxPages ?? 50, 200);
+  async crawl(url: string, tenantId: string, options?: CrawlOptions): Promise<ParsedDocument[]> {
+    const maxPages = Math.min(Math.max(options?.maxPages ?? 50, 1), 200);
+    // Honour the caller's depth (signup jobs pass 2) instead of crawling
+    // to a hardcoded depth 8 and burning the whole page budget deep in
+    // the site.
+    const maxDepth = Math.min(Math.max(options?.maxDepth ?? 2, 0), 10);
     const respectRobots = options?.respectRobotsTxt ?? true;
     const useSitemap = options?.useSitemap ?? true;
     const onProgress = options?.onProgress;
+    const concurrency = Math.min(Math.max(options?.concurrency ?? 4, 1), 8);
     const wallClockStart = Date.now();
     const WALL_CLOCK_BUDGET_MS = 120000;
+    this.activeOptions = options || {};
 
-    if (WebsiteCrawler.isPrivateUrl(url)) throw new Error('URL points to a private/internal network address');
-
-    const initialParsed = new URL(url);
-    const targetDomain = initialParsed.hostname;
-    const origin = `${initialParsed.protocol}//${initialParsed.host}`;
-
-    if (!(await this.validateResolvedIp(initialParsed.hostname))) {
-      throw new Error('DNS resolution failed or resolved to a private IP');
-    }
-
-    let robotsRules: RobotsRules = { disallowAll: false, rules: [] };
-    if (respectRobots) {
-      robotsRules = await this.checkRobotsTxt(origin);
-    }
-
-    const sitemapUrls = new Set<string>();
-    if (useSitemap) {
-      for (const path of ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']) {
-        const found = await parseSitemapUrl(`${origin}${path}`);
-        for (const u of found) sitemapUrls.add(u);
-      }
-    }
-
-    const visited = new Set<string>();
-    const results: ParsedDocument[] = [];
-    const queue = PriorityQueue<{ url: string; depth: number; score: number }>((a, b) => b.score - a.score);
-    const parser = new HtmlParser();
-
-    if (sitemapUrls.size > 0) {
-      for (const su of sitemapUrls) {
-        if (visited.has(normalizeUrl(su))) continue;
-        const s = this.scoreUrl(su, true, false);
-        queue.push({ url: su, depth: 1, score: s });
-      }
-    } else {
-      queue.push({ url, depth: 0, score: 100 });
-    }
-
-    const consecutiveLowYield: number[] = [];
-
-    while (queue.size() > 0 && results.length < maxPages) {
-      if (Date.now() - wallClockStart > WALL_CLOCK_BUDGET_MS) break;
-
-      const item = queue.pop()!;
-      const normKey = normalizeUrl(item.url);
-      if (visited.has(normKey)) continue;
-      if (WebsiteCrawler.isPrivateUrl(item.url)) continue;
-
-      try {
-        const parsedUrl = new URL(item.url);
-        if (this.isHostCircuitOpen(parsedUrl.hostname)) continue;
-      } catch { continue; }
-
-      if (respectRobots && !this.isAllowedByRobots(item.url, robotsRules)) continue;
-
-      const result = await this.fetchWithLimits(item.url);
-      if (!result || !result.ok) {
-        try { this.recordHostFailure(new URL(item.url).hostname); } catch {}
-        continue;
-      }
-      try { this.resetHostFailure(new URL(item.url).hostname); } catch {}
-
-      const titleMatch = result.body.match(/<title[^>]*>([^<]*)<\/title>/i);
-      const title = titleMatch ? titleMatch[1].trim() : '';
-
-      if (isChallengeOrBlocked(result.body, title)) continue;
-      if (result.status === 403 || result.status === 503) continue;
-
-      const doc = await parser.parse(result.body, item.url, tenantId, {
-        sourceUrl: item.url, crawlDepth: item.depth,
-        fetchedAt: new Date().toISOString(), redirected: result.redirected,
-      });
-
-      const quality = contentQualityScore(doc.content, result.body);
-      if (quality.score === 0) continue;
-
-      const contentHash = createHash('sha256').update(doc.content.toLowerCase().slice(0, 4096)).digest('hex');
-      if (this.contentHashes.has(contentHash)) continue;
-      this.contentHashes.add(contentHash);
-
-      // Store brand signals from the homepage (first or shallowest page)
-      if (item.depth === 0 || (results.length === 0 && !this._brandSignals)) {
-        this._brandSignals = this.extractBrandSignals(result.body, item.url);
-        doc.metadata = { ...doc.metadata, brandSignals: this._brandSignals };
+    try {
+      if (!options?.allowPrivateHosts && WebsiteCrawler.isPrivateUrl(url)) {
+        throw new Error('URL points to a private/internal network address');
       }
 
-      results.push(doc);
-      const docTokens = doc.content.split(/\s+/).length;
-      consecutiveLowYield.push(docTokens);
-      if (consecutiveLowYield.length > 8) consecutiveLowYield.shift();
+      const initialParsed = new URL(url);
+      const targetDomain = initialParsed.hostname;
+      const origin = `${initialParsed.protocol}//${initialParsed.host}`;
 
-      if (onProgress) onProgress(results.length, queue.size());
+      if (!options?.allowPrivateHosts && !(await this.validateResolvedIp(initialParsed.hostname))) {
+        throw new Error('DNS resolution failed or resolved to a private IP');
+      }
 
-      if (item.depth < 8) {
-        const links = this.extractLinks(result.body, item.url);
-        const navLinks = this.extractNavLinks(result.body);
-        for (const link of links) {
-          const linkNorm = normalizeUrl(link);
-          if (visited.has(linkNorm)) continue;
-          try {
-            const linkHost = new URL(link).hostname;
-            if (linkHost !== targetDomain && !linkHost.endsWith('.' + targetDomain)) continue;
-          } catch { continue; }
-          if (this.isHostCircuitOpen(new URL(link).hostname)) continue;
-          if (respectRobots) {
-            const linkOrigin = new URL(link).origin;
-            const linkRules = await this.checkRobotsTxt(linkOrigin);
-            if (!this.isAllowedByRobots(link, linkRules)) continue;
-          }
-          const score = this.scoreUrl(link, sitemapUrls.has(link), navLinks.has(new URL(link).pathname));
-          queue.push({ url: link, depth: item.depth + 1, score });
-          visited.add(linkNorm);
+      let robotsRules: RobotsRules = { disallowAll: false, rules: [] };
+      if (respectRobots) {
+        robotsRules = await this.checkRobotsTxt(origin);
+      }
+
+      // Sitemap discovery is capped and prioritised: product/collection
+      // URLs first, and sitemap entries may fill at most ~3/4 of the page
+      // budget so the homepage and its linked pages always get crawled.
+      const sitemapUrls = new Set<string>();
+      if (useSitemap && maxDepth > 0) {
+        const budget = { remaining: 1000, childSitemapsLeft: 12 };
+        const found: string[] = [];
+        for (const path of ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']) {
+          if (found.length > 0) break;
+          found.push(...await parseSitemapUrl(
+            `${origin}${path}`, 0, budget,
+            options?.fetchImpl || fetch,
+            this.requestHeaders(),
+          ));
         }
+        const sameHost = found.filter((u) => {
+          try {
+            const host = new URL(u).hostname;
+            return host === targetDomain || host.endsWith('.' + targetDomain);
+          } catch { return false; }
+        });
+        sameHost.sort((a, b) => this.scoreUrl(b, true, false) - this.scoreUrl(a, true, false));
+        const sitemapCap = Math.max(5, Math.ceil(maxPages * 0.75));
+        for (const u of sameHost.slice(0, sitemapCap)) sitemapUrls.add(u);
       }
 
-      if (consecutiveLowYield.length >= 8) {
-        const avg = consecutiveLowYield.reduce((a, b) => a + b, 0) / consecutiveLowYield.length;
-        if (avg < 50) break;
+      const visited = new Set<string>();
+      const results: ParsedDocument[] = [];
+      const queue = PriorityQueue<{ url: string; depth: number; score: number }>((a, b) => b.score - a.score);
+      const parser = new HtmlParser();
+      const enqueue = (itemUrl: string, depth: number, score: number) => {
+        const key = normalizeUrl(itemUrl);
+        if (visited.has(key)) return;
+        visited.add(key);
+        queue.push({ url: itemUrl, depth, score });
+      };
+
+      // The homepage is always queued first — previously a sitemap
+      // replaced it entirely, so brand/home content was never indexed.
+      enqueue(url, 0, 1000);
+      for (const su of sitemapUrls) {
+        enqueue(su, 1, this.scoreUrl(su, true, false));
       }
+
+      const processItem = async (item: { url: string; depth: number; score: number }): Promise<void> => {
+        if (!options?.allowPrivateHosts && WebsiteCrawler.isPrivateUrl(item.url)) return;
+        try {
+          const parsedUrl = new URL(item.url);
+          if (this.isHostCircuitOpen(parsedUrl.hostname)) return;
+        } catch { return; }
+        if (respectRobots && !this.isAllowedByRobots(item.url, robotsRules)) return;
+
+        const result = await this.fetchWithLimits(item.url);
+        if (!result || !result.ok) {
+          try { this.recordHostFailure(new URL(item.url).hostname); } catch {}
+          return;
+        }
+        try { this.resetHostFailure(new URL(item.url).hostname); } catch {}
+
+        const titleMatch = result.body.match(/<title[^>]*>([^<]*)<\/title>/i);
+        const title = titleMatch ? titleMatch[1].trim() : '';
+        if (isChallengeOrBlocked(result.body, title)) return;
+        if (result.status === 403 || result.status === 503) return;
+
+        const doc = await parser.parse(result.body, item.url, tenantId, {
+          sourceUrl: item.url, crawlDepth: item.depth,
+          fetchedAt: new Date().toISOString(), redirected: result.redirected,
+        });
+
+        const quality = contentQualityScore(doc.content, result.body);
+        if (quality.score === 0) return;
+
+        const contentHash = createHash('sha256').update(doc.content.toLowerCase().slice(0, 4096)).digest('hex');
+        if (this.contentHashes.has(contentHash)) return;
+        this.contentHashes.add(contentHash);
+
+        if (item.depth === 0 || (results.length === 0 && !this._brandSignals)) {
+          this._brandSignals = this.extractBrandSignals(result.body, item.url);
+          doc.metadata = { ...doc.metadata, brandSignals: this._brandSignals };
+        }
+
+        results.push(doc);
+        if (onProgress) onProgress(results.length, queue.size());
+
+        if (item.depth < maxDepth) {
+          const links = this.extractLinks(result.body, item.url);
+          const navLinks = this.extractNavLinks(result.body);
+          for (const link of links) {
+            try {
+              const linkHost = new URL(link).hostname;
+              if (linkHost !== targetDomain && !linkHost.endsWith('.' + targetDomain)) continue;
+            } catch { continue; }
+            if (this.isHostCircuitOpen(new URL(link).hostname)) continue;
+            if (respectRobots && !this.isAllowedByRobots(link, robotsRules)) continue;
+            const score = this.scoreUrl(link, sitemapUrls.has(link), navLinks.has(new URL(link).pathname));
+            enqueue(link, item.depth + 1, score);
+          }
+        }
+      };
+
+      // Parallel fetch with bounded concurrency; each page fetch has its
+      // own timeout (perPageTimeoutMs) inside fetchWithLimits.
+      while (queue.size() > 0 && results.length < maxPages) {
+        if (Date.now() - wallClockStart > WALL_CLOCK_BUDGET_MS) break;
+        const batch: Array<{ url: string; depth: number; score: number }> = [];
+        while (batch.length < concurrency && queue.size() > 0
+          && results.length + batch.length < maxPages + concurrency) {
+          const item = queue.pop();
+          if (!item) break;
+          batch.push(item);
+        }
+        if (batch.length === 0) break;
+        await Promise.all(batch.map((item) => processItem(item).catch(() => {})));
+      }
+      const pages = results.slice(0, maxPages);
+
+      // Shopify-style product feed: labelled product records with exact
+      // prices/variants/availability, in addition to crawled pages.
+      if ((options?.includeProductFeed ?? true) && pages.length > 0
+        && Date.now() - wallClockStart <= WALL_CLOCK_BUDGET_MS) {
+        try {
+          const feed = await this.fetchWithLimits(`${origin}/products.json?limit=250`, { acceptJson: true });
+          if (feed?.ok && feed.body.trim().startsWith('{')) {
+            const records = formatShopifyProducts(
+              JSON.parse(feed.body), origin, options?.currency,
+            ).slice(0, 100);
+            for (const record of records) {
+              pages.push({
+                documentId: `${tenantId}_product_${createHash('sha256').update(record.url).digest('hex').slice(0, 12)}`,
+                tenantId,
+                sourceType: 'url',
+                originalName: record.url,
+                title: record.title,
+                content: record.content,
+                metadata: {
+                  sourceUrl: record.url,
+                  kind: 'product-record',
+                  fetchedAt: new Date().toISOString(),
+                },
+                contentHash: createHash('sha256').update(record.content).digest('hex'),
+                headings: [],
+                lists: [],
+                tables: [],
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              } as ParsedDocument);
+            }
+            if (records.length > 0 && onProgress) onProgress(pages.length, 0);
+          }
+        } catch { /* not a Shopify storefront — pages already crawled */ }
+      }
+
+      return pages;
+    } finally {
+      this.activeOptions = {};
     }
-
-    return results;
   }
 
   private extractLinks(html: string, baseUrl: string): string[] {

@@ -30,7 +30,7 @@ export function Step2Workspace({ data, onChange, onCreateWorkspace }: Props) {
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
       <h2 className="text-2xl font-bold text-[var(--color-neutral-900)] mb-2">Tell BurFlow about your business</h2>
-      <p className="text-sm text-[var(--color-neutral-500)] mb-8">These details give the agent its first working profile so it can understand your offer and guide visitors more effectively.</p>
+      <p className="text-sm text-[var(--color-neutral-500)] mb-8">These details brief your autonomous AI sales agent — who you sell to, what you offer, and the website it learns from.</p>
 
       <div className="space-y-5">
         <div>
@@ -50,7 +50,7 @@ export function Step2Workspace({ data, onChange, onCreateWorkspace }: Props) {
             value={data.website}
             onChange={e => onChange('website', e.target.value)}
           />
-          <p className="text-xs text-[var(--color-neutral-400)] mt-1">This website is the source of product, pricing, and qualification information for your AI sales agent.</p>
+          <p className="text-xs text-[var(--color-neutral-400)] mt-1">This website becomes your sales agent's source of truth for products, pricing, and qualification — carried into the next step automatically.</p>
         </div>
 
         <div>
@@ -61,7 +61,7 @@ export function Step2Workspace({ data, onChange, onCreateWorkspace }: Props) {
             value={data.industry}
             onChange={e => onChange('industry', e.target.value)}
           />
-          <p className="text-xs text-[var(--color-neutral-400)] mt-1">We'll use this to suggest relevant conversation templates.</p>
+          <p className="text-xs text-[var(--color-neutral-400)] mt-1">We'll tune the sales playbook — qualification questions and handoff timing — to your industry.</p>
         </div>
 
         {error && (
@@ -73,7 +73,7 @@ export function Step2Workspace({ data, onChange, onCreateWorkspace }: Props) {
         {data.tenantId && (
           <div className="p-4 rounded-xl bg-[var(--color-success-50)] border border-[var(--color-success-100)]">
             <p className="text-sm font-medium text-[var(--color-success-700)]">✓ Workspace created</p>
-            <p className="text-xs text-[var(--color-success-600)] mt-1">Your workspace is ready. Continue to add knowledge sources.</p>
+            <p className="text-xs text-[var(--color-success-600)] mt-1">Workspace created and your website + industry saved to it. Continue to train your sales agent.</p>
           </div>
         )}
 
@@ -86,7 +86,7 @@ export function Step2Workspace({ data, onChange, onCreateWorkspace }: Props) {
             </li>
             <li className="flex items-start gap-2">
               <svg className="w-4 h-4 text-[var(--color-accent-500)] shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg>
-              The website URL becomes the primary source for products, pricing, and buyer intent.
+              The website URL becomes the primary sales-knowledge source for products, pricing, and buyer intent.
             </li>
             <li className="flex items-start gap-2">
               <svg className="w-4 h-4 text-[var(--color-accent-500)] shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg>

@@ -15,15 +15,15 @@ import { Button } from '../../../components/ui/Button';
 
 function HelpPanel({ stepId }: { stepId: string }) {
   const tips: Record<string, string> = {
-    welcome: 'Start by teaching BurFlow about your website so it can act as your AI sales agent from day one.',
-    workspace: 'Your workspace is where BurFlow learns your brand, offers, and conversion goals so it can qualify and assist visitors.',
-    knowledge: 'Start with a website scan for your core product and service information. Add documents later as an optional layer of supporting knowledge.',
-    processing: 'BurFlow is indexing your site and preparing a sales-focused knowledge graph for answers, recommendations, and lead capture.',
-    customize: 'Tune the widget to match your brand and guide visitors toward the right next step.',
-    embed: 'Copy the snippet and place it on your site so BurFlow can start engaging visitors immediately.',
-    verify: 'After adding the snippet, verify that the widget is live and responding correctly.',
-    'first-chat': 'Try a real sales question to see how BurFlow handles discovery, qualification, and handoff.',
-    success: 'Your BurFlow sales agent is now ready to assist visitors, capture leads, and guide buying conversations.',
+    welcome: 'Deploy your autonomous AI sales agent: teach it your website once, and it qualifies, answers, and captures leads around the clock.',
+    workspace: 'Your workspace is your digital sales employee\'s home base — brand, offers, industry, and the website it learns from.',
+    knowledge: 'Feed the sales intelligence system your website first — products, pricing, and proof. Documents add depth when you want it.',
+    processing: 'BurFlow is building its sales knowledge from your sources — what to recommend, how to qualify, and when to capture the lead.',
+    customize: 'Dress your digital sales employee in your brand and point visitors toward the right next step.',
+    embed: 'One snippet puts your autonomous sales agent on every page of your site.',
+    verify: 'Prove the snippet is live on your site — or explicitly skip and verify later. No fake green ticks.',
+    'first-chat': 'Put your sales agent through a real buying question — discovery, qualification, and handoff.',
+    success: 'Review exactly what is live, what is still pending, and where your sales agent goes to work next.',
   };
 
   return (
@@ -63,6 +63,8 @@ export function OnboardingPage() {
       case 1: return <Step2Workspace data={state.data.workspace} onChange={state.updateWorkspace} onCreateWorkspace={state.createWorkspace} />;
       case 2: return <Step3Knowledge
         data={state.data.knowledge}
+        workspaceWebsite={state.data.workspace.website}
+        workspaceIndustry={state.data.workspace.industry}
         onRemoveFile={state.removeFile}
         onAddWebsite={state.addWebsite}
         onRemoveWebsite={state.removeWebsite}
@@ -88,9 +90,11 @@ export function OnboardingPage() {
       />;
       case 6: return <Step7Verify
         verified={state.data.embed.widgetVerified}
+        skipped={state.data.embed.verifySkipped}
         snippet={state.data.embed.snippet}
         website={state.data.workspace.website}
         onVerify={state.verifyInstallation}
+        onSkip={state.skipVerification}
       />;
       case 7: return <Step8FirstChat
         agentId={state.data.embed.agentId}
@@ -101,7 +105,6 @@ export function OnboardingPage() {
       case 8: return <Step9Success
         data={state.data}
         onComplete={state.completeOnboarding}
-        onSeedDemo={state.seedDemoData}
         onReset={state.resetOnboarding}
       />;
       default: return null;
@@ -139,6 +142,12 @@ export function OnboardingPage() {
       }
       state.markStepComplete(4);
     } else if (state.data.currentStep === 6) {
+      // Continue is gated: only a verified install or an explicit skip
+      // moves past this step — never a silent pass.
+      if (!state.data.embed.widgetVerified && !state.data.embed.verifySkipped) {
+        addToast('Verify the install, or choose "Skip for now" to continue without verifying.', 'error');
+        return;
+      }
       state.markStepComplete(6);
     } else {
       state.markStepComplete(state.data.currentStep);
@@ -214,7 +223,10 @@ export function OnboardingPage() {
                   </Button>
                   <div className="flex items-center gap-3">
                     <span className="text-xs text-[var(--color-neutral-400)]">Step {state.data.currentStep} of {STEPS.length - 1}</span>
-                    <Button onClick={handleNext}>
+                    <Button
+                      onClick={handleNext}
+                      disabled={state.data.currentStep === 6 && !state.data.embed.widgetVerified && !state.data.embed.verifySkipped}
+                    >
                       {state.data.currentStep === 7 ? 'Finish' : 'Continue →'}
                     </Button>
                   </div>

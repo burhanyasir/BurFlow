@@ -10,6 +10,7 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { parsePagination, requireJsonObject, validationError, validateRequiredString, validateRequiredEnum, validateUUID } from '../middleware/validate';
 import { createTtlCache } from '../utils/ttl-cache';
 import { buildSessionSummary, aggregateAnalytics, computeConversationIntel, buildLeadSummary } from '../services/conversation-intel';
+import type { KbJobQueue } from '../workers/kb-job-queue';
 
 const logger = createLogger('saas-api:admin');
 
@@ -83,6 +84,7 @@ export function createAdminRoutes(
   messageRepo: MessageRepository,
   leadRepo: LeadRepository,
   handoffReqRepo: HandoffRequestRepository,
+  kbJobQueue?: KbJobQueue,
 ): Router {
   const router = Router();
 
@@ -94,6 +96,27 @@ export function createAdminRoutes(
     const tenant = tenantRepo.findById(req.tenantId);
     if (!tenant || tenant.ownerId !== req.user.sub) {
       return res.status(403).json({ error: 'Admin access required' });
+    }
+    next();
+  };
+
+  // Cross-tenant platform operations (listing every tenant, activating any
+  // tenant's plan) are NOT workspace-admin actions: every fresh signup owns
+  // their own tenant, so adminOnly above would let any customer enumerate
+  // all tenants/owner emails and grant themselves a paid plan. These routes
+  // require the platform-owner panel identity instead — role + panel claims
+  // plus the configured OWNER_EMAIL, mirroring owner-admin.ts. Fail closed
+  // when OWNER_EMAIL is unset. The supported owner surface is /api/owner/*;
+  // these legacy paths stay gated rather than silently open.
+  const platformOwnerOnly = (req: Request, res: Response, next: Function) => {
+    const user: any = req.user;
+    const ownerEmail = process.env.OWNER_EMAIL;
+    if (
+      !user || user.role !== 'owner' || user.panel !== 'owner' ||
+      !ownerEmail || typeof user.email !== 'string' ||
+      user.email.toLowerCase() !== ownerEmail.toLowerCase()
+    ) {
+      return res.status(403).json({ error: 'Owner panel access required' });
     }
     next();
   };
@@ -172,7 +195,7 @@ export function createAdminRoutes(
 
   const VALID_MANUAL_PLANS = ['free', 'starter', 'pro', 'professional', 'advanced', 'enterprise'];
 
-  router.post('/billing/activate', adminOnly, (req: Request, res: Response) => {
+  router.post('/billing/activate', platformOwnerOnly, (req: Request, res: Response) => {
     try {
       const { plan, tenantId: targetTenantId } = req.body;
       if (!plan || !VALID_MANUAL_PLANS.includes(plan)) {
@@ -197,7 +220,7 @@ export function createAdminRoutes(
     }
   });
 
-  router.get('/tenants', adminOnly, (_req: Request, res: Response) => {
+  router.get('/tenants', platformOwnerOnly, (_req: Request, res: Response) => {
     try {
       const page = Math.max(1, Number(_req.query.page) || 1);
       const limit = Math.min(100, Math.max(1, Number(_req.query.limit) || 50));
@@ -313,6 +336,8 @@ export function createAdminRoutes(
       const err = validateUUID(req.params.documentId, 'documentId');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
       const { documentId } = req.params;
+      const doc = docRepo.findById(documentId);
+      if (!doc || doc.tenantId !== req.tenantId) return res.status(404).json({ error: 'Document not found' });
       docRepo.updateStatus(documentId, 'deleted' as any);
       res.json({ status: 'deleted' });
     } catch (err: any) {
@@ -321,17 +346,52 @@ export function createAdminRoutes(
     }
   });
 
-  router.post('/knowledge/documents/:documentId/retry', adminOnly, (req: Request, res: Response) => {
+  // Retry a failed document. The dashboard sends
+  // PATCH /knowledge/documents/:id { status: 'queued' }; the original
+  // POST .../retry shape is kept as an alias. For a crawled page the
+  // retry is real work: a crawl job is enqueued for its source URL
+  // (durable queue, survives deploys). An uploaded document's content is
+  // not retained server-side, so it cannot be reprocessed — say so with
+  // a 409 instead of marking it queued and reporting fake success.
+  const retryDocument = (req: Request, res: Response) => {
     try {
       const err = validateUUID(req.params.documentId, 'documentId');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
       const { documentId } = req.params;
+      const doc = docRepo.findById(documentId);
+      if (!doc || doc.tenantId !== req.tenantId) return res.status(404).json({ error: 'Document not found' });
+      if (!doc.sourceUrl || !/^https?:\/\//i.test(doc.sourceUrl)) {
+        return res.status(409).json({
+          error: 'This document cannot be retried automatically because its content is not stored. Please upload it again.',
+          code: 'RETRY_REQUIRES_REUPLOAD',
+        });
+      }
+      if (!kbJobQueue) {
+        return res.status(503).json({ error: 'Knowledge indexing is not available right now. Please try again shortly.' });
+      }
+      const job = kbJobQueue.enqueueCrawl({
+        tenantId: req.tenantId!,
+        websiteUrl: doc.sourceUrl,
+        maxDepth: 1,
+        maxPages: 5,
+        payload: { retryDocumentId: documentId },
+      });
       docRepo.updateStatus(documentId, 'queued' as any);
-      res.json({ status: 'queued' });
+      res.status(202).json({ status: 'queued', documentId, jobId: job.id });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Failed to retry document');
       res.status(500).json({ error: 'Failed to retry document' });
     }
+  };
+
+  router.post('/knowledge/documents/:documentId/retry', adminOnly, retryDocument);
+
+  router.patch('/knowledge/documents/:documentId', adminOnly, (req: Request, res: Response) => {
+    const status = (req.body || {}).status;
+    if (status !== 'queued') {
+      return res.status(400).json({ error: "Only { status: 'queued' } (retry) is supported" });
+    }
+    return retryDocument(req, res);
   });
 
   router.get('/sessions', adminOnly, (req: Request, res: Response) => {

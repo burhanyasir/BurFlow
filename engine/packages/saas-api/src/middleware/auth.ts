@@ -127,6 +127,41 @@ function originMatchesAllowlist(host: string, allowedDomains: string[]): boolean
   });
 }
 
+/**
+ * Default widget domain allowlist for a tenant's own website, used to seed
+ * `allowedDomains` at signup/onboarding so a fresh tenant is not
+ * embeddable from any origin by default. Apex and www forms are both
+ * included (customers paste either); a deeper subdomain is kept exact.
+ * The operator app origin (APP_URL, when configured) is included so the
+ * dashboard widget preview keeps working. Returns [] for an unparseable
+ * or non-http(s) URL — seeding must never invent a domain.
+ */
+export function allowedDomainsForWebsite(websiteUrl: unknown): string[] {
+  if (typeof websiteUrl !== 'string' || !websiteUrl.trim()) return [];
+  let host: string;
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(websiteUrl.trim())
+      ? websiteUrl.trim()
+      : `https://${websiteUrl.trim()}`);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return [];
+    host = url.hostname.toLowerCase().replace(/\.$/, '');
+  } catch {
+    return [];
+  }
+  if (!host || host === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return [];
+  const domains = new Set<string>([host]);
+  if (host.startsWith('www.')) domains.add(host.slice(4));
+  else if (host.split('.').length === 2) domains.add(`www.${host}`);
+  const appUrl = process.env.APP_URL;
+  if (appUrl) {
+    try {
+      const appHost = new URL(appUrl).hostname.toLowerCase();
+      if (appHost && appHost !== 'localhost') domains.add(appHost);
+    } catch { /* APP_URL is operator config; ignore when malformed */ }
+  }
+  return [...domains];
+}
+
 type OriginCheck =
   | { ok: true }
   | { ok: false; status: number; error: string };
@@ -142,7 +177,7 @@ type OriginCheck =
  * is strict: a missing/unparseable Origin (e.g. curl) or a non-matching
  * Origin is 403, and a config lookup error is 503 — never an allow.
  */
-function checkAllowedOrigin(
+export function checkAllowedOrigin(
   widgetConfigRepo: WidgetConfigRepository,
   tenantId: string,
   req: Request,

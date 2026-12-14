@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { PremiumCard, PremiumCardContent, PremiumCardHeader, PremiumCardTitle } from '../../../components/premium/PremiumCard';
 import { Badge } from '../../../components/premium/Badge';
 import { Skeleton } from '../../../components/premium/Skeleton';
@@ -82,7 +83,11 @@ interface Invoice {
 }
 
 interface CurrentPlan {
-  id: string; name: string; price: number; currency: string; interval: string;
+  // Mirrors GET /billing/current (planId/planName are canonical; name/price/
+  // interval are display fields the API also returns).
+  planId?: string; planName?: string;
+  id?: string; name?: string; price?: number; currency?: string; interval?: string;
+  paddleSubscriptionId?: string | null;
   features: string[];
   conversationsLimit: number; conversationsUsed: number;
   documentsLimit: number; documentsUsed: number;
@@ -93,9 +98,33 @@ interface AuditLog {
   resource: string; details: string;
 }
 
-interface SessionActivity {
-  id: string; device: string; location: string; ip: string;
-  timestamp: string; current: boolean;
+type TenantSettings = Record<string, any>;
+
+interface TenantRecord {
+  id: string; name: string; slug: string; settings: TenantSettings;
+}
+
+async function fetchTenant(tenantId: string): Promise<TenantRecord> {
+  const res = await apiClient.get<{ tenant: TenantRecord }>(`/tenants/${tenantId}`);
+  return { ...res.tenant, settings: res.tenant.settings || {} };
+}
+
+/**
+ * PUT /tenants/:id replaces the whole settings object, so every section save
+ * must merge into the freshly-fetched settings — otherwise saving one tab
+ * wipes the others (branding, business profile, widget config, ...).
+ * `name` is only sent when the caller explicitly passes it (Workspace tab).
+ */
+async function saveMergedSettings(
+  tenantId: string,
+  patch: (current: TenantSettings) => TenantSettings,
+  name?: string,
+): Promise<void> {
+  const current = await fetchTenant(tenantId);
+  await apiClient.put(`/tenants/${tenantId}`, {
+    ...(name !== undefined ? { name } : {}),
+    settings: { ...current.settings, ...patch(current.settings) },
+  });
 }
 
 export default function SettingsPage() {
@@ -146,16 +175,35 @@ export default function SettingsPage() {
 function WorkspaceSection() {
   const { addToast } = useToast();
   const { tenant } = useAuth();
-  const [workspaceName, setWorkspaceName] = useState('My Workspace');
-  const [workspaceSlug] = useState('my-workspace');
+  const [workspaceName, setWorkspaceName] = useState('');
+  const [workspaceSlug, setWorkspaceSlug] = useState('');
   const [timezone, setTimezone] = useState('UTC');
   const [language, setLanguage] = useState('en');
+  const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  useEffect(() => {
+    if (!tenant?.id) { setLoading(false); return; }
+    let cancelled = false;
+    fetchTenant(tenant.id)
+      .then(t => {
+        if (cancelled) return;
+        setWorkspaceName(t.name || '');
+        setWorkspaceSlug(t.slug || '');
+        if (typeof t.settings.timezone === 'string') setTimezone(t.settings.timezone);
+        if (typeof t.settings.language === 'string') setLanguage(t.settings.language);
+      })
+      .catch(() => { if (!cancelled) { setLoadFailed(true); addToast('Failed to load workspace settings', 'error'); } })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [tenant?.id, addToast]);
+
   const handleSave = async () => {
+    if (!tenant?.id || loadFailed) return;
     setSaving(true);
     try {
-      await apiClient.put(`/tenants/${tenant?.id}`, { name: workspaceName, settings: { timezone, language } });
+      await saveMergedSettings(tenant.id, () => ({ timezone, language }), workspaceName.trim());
       addToast('Workspace settings saved', 'success');
     } catch {
       addToast('Failed to save workspace settings', 'error');
@@ -170,18 +218,22 @@ function WorkspaceSection() {
         <PremiumCardTitle>Workspace Settings</PremiumCardTitle>
       </PremiumCardHeader>
       <PremiumCardContent>
+        {loading ? (
+          <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
+        ) : (
         <div className="space-y-5 max-w-xl">
           <Input label="Workspace Name" value={workspaceName} onChange={e => setWorkspaceName(e.target.value)} />
           <div>
             <label className="text-sm font-medium text-[var(--color-neutral-700)]">Workspace Slug</label>
             <p className="h-10 flex items-center px-3 mt-1.5 rounded-[var(--radius-md)] bg-[rgba(255,255,255,0.04)] text-sm text-[rgba(255,255,255,0.4)] border border-[rgba(255,255,255,0.06)]">
-              {workspaceSlug}
+              {workspaceSlug || '—'}
             </p>
           </div>
           <Select label="Timezone" options={TIMEZONES} value={timezone} onChange={e => setTimezone(e.target.value)} />
           <Select label="Language" options={LANGUAGES} value={language} onChange={e => setLanguage(e.target.value)} />
-          <Button onClick={handleSave} loading={saving}>Save Changes</Button>
+          <Button onClick={handleSave} loading={saving} disabled={loadFailed || !workspaceName.trim()}>Save Changes</Button>
         </div>
+        )}
       </PremiumCardContent>
     </PremiumCard>
   );
@@ -190,16 +242,41 @@ function WorkspaceSection() {
 function BrandingSection() {
   const { addToast } = useToast();
   const { tenant } = useAuth();
-  const [companyName, setCompanyName] = useState('My Company');
+  const [companyName, setCompanyName] = useState('');
   const [logoUrl, setLogoUrl] = useState('');
   const [primaryColor, setPrimaryColor] = useState('#A8244B');
   const [secondaryColor, setSecondaryColor] = useState('#C94F72');
+  const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  useEffect(() => {
+    if (!tenant?.id) { setLoading(false); return; }
+    let cancelled = false;
+    fetchTenant(tenant.id)
+      .then(t => {
+        if (cancelled) return;
+        const branding = t.settings.branding || {};
+        setCompanyName(branding.companyName || t.settings.companyName || t.name || '');
+        setLogoUrl(branding.logoUrl || t.settings.logoUrl || '');
+        if (branding.primaryColor || t.settings.primaryColor) setPrimaryColor(branding.primaryColor || t.settings.primaryColor);
+        if (branding.secondaryColor || t.settings.secondaryColor) setSecondaryColor(branding.secondaryColor || t.settings.secondaryColor);
+      })
+      .catch(() => { if (!cancelled) { setLoadFailed(true); addToast('Failed to load branding settings', 'error'); } })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [tenant?.id, addToast]);
+
   const handleSave = async () => {
+    if (!tenant?.id || loadFailed) return;
     setSaving(true);
     try {
-      await apiClient.put(`/tenants/${tenant?.id}`, { name: companyName, settings: { logoUrl, primaryColor, secondaryColor } });
+      // Branding must not rename the tenant — company name lives in
+      // settings.branding, and the save merges into existing settings.
+      await saveMergedSettings(tenant.id, current => ({
+        branding: { ...(current.branding || {}), companyName: companyName.trim(), logoUrl, primaryColor, secondaryColor },
+        logoUrl, primaryColor, secondaryColor,
+      }));
       addToast('Branding settings saved', 'success');
     } catch {
       addToast('Failed to save branding settings', 'error');
@@ -214,6 +291,9 @@ function BrandingSection() {
         <PremiumCardTitle>Branding</PremiumCardTitle>
       </PremiumCardHeader>
       <PremiumCardContent>
+        {loading ? (
+          <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
+        ) : (
         <div className="space-y-5 max-w-xl">
           <Input label="Company Name" value={companyName} onChange={e => setCompanyName(e.target.value)} placeholder="Acme Inc." />
           <div>
@@ -243,8 +323,9 @@ function BrandingSection() {
               </div>
             </div>
           </div>
-          <Button onClick={handleSave} loading={saving}>Save Branding</Button>
+          <Button onClick={handleSave} loading={saving} disabled={loadFailed}>Save Branding</Button>
         </div>
+        )}
       </PremiumCardContent>
     </PremiumCard>
   );
@@ -738,6 +819,23 @@ function BillingSection() {
 
   const usagePct = (used: number, limit: number) => limit > 0 ? Math.min(Math.round((used / limit) * 100), 100) : 0;
 
+  // Real subscription management: ask the API for a Paddle customer-portal
+  // session. Workspaces without a Paddle subscription land on the billing
+  // page instead of a dead route.
+  const handleManageSubscription = async () => {
+    try {
+      const res = await apiClient.post<{ url?: string }>('/billing/manage', {});
+      if (res.url) {
+        window.open(res.url, '_blank', 'noopener');
+        return;
+      }
+      throw new Error('No portal URL returned');
+    } catch {
+      addToast('No online subscription to manage yet — opening billing.', 'info');
+      window.location.href = '/dashboard/billing';
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PremiumCard padding="lg">
@@ -749,10 +847,12 @@ function BillingSection() {
             <div className="space-y-5">
               <div className="flex items-center justify-between p-4 rounded-[var(--radius-md)] bg-[rgba(168,36,75,0.08)] border border-[rgba(168,36,75,0.15)]">
                 <div>
-                  <h3 className="text-xl font-bold text-white">{plan.name}</h3>
+                  <h3 className="text-xl font-bold text-white">{plan.planName || plan.name || 'Free'}</h3>
                   <p className="text-2xl font-bold text-white mt-1">
-                    ${plan.price}<span className="text-sm font-normal text-[rgba(255,255,255,0.5)]">/{plan.interval}</span>
+                    {typeof plan.price === 'number' ? `$${plan.price}` : '—'}
+                    <span className="text-sm font-normal text-[rgba(255,255,255,0.5)]">/{plan.interval || 'month'}</span>
                   </p>
+                  <p className="text-sm text-[rgba(255,255,255,0.5)] mt-1">Powering your autonomous AI sales agent</p>
                 </div>
                 <Badge variant="premium" size="md">Current</Badge>
               </div>
@@ -791,12 +891,16 @@ function BillingSection() {
               </div>
 
               <div className="pt-2">
-                <Button variant="secondary" size="sm" onClick={() => window.open('/billing/manage', '_blank')}>
+                <Button variant="secondary" size="sm" onClick={handleManageSubscription}>
                   Manage Subscription
                 </Button>
               </div>
               <div className="pt-2">
-                <p className="text-sm text-[rgba(255,255,255,0.5)] text-center">No payment method saved — you'll be asked at checkout.</p>
+                <p className="text-sm text-[rgba(255,255,255,0.5)] text-center">
+                  {plan.paddleSubscriptionId
+                    ? 'Payment details are managed securely in the Paddle customer portal.'
+                    : 'No payment method on file — you will be asked at checkout when you upgrade.'}
+                </p>
               </div>
             </div>
           ) : (
@@ -810,13 +914,11 @@ function BillingSection() {
           <PremiumCardTitle>Payment Method</PremiumCardTitle>
         </PremiumCardHeader>
         <PremiumCardContent>
-          <div className="flex items-center gap-4 p-4 rounded-[var(--radius-md)] bg-[rgba(255,255,255,0.03)] border border-[rgba(255,255,255,0.06)]">
-            <div className="w-12 h-8 rounded bg-gradient-to-br from-[rgba(168,36,75,0.3)] to-[rgba(201,79,114,0.3)] flex items-center justify-center text-xs text-white font-bold">CC</div>
-            <div>
-              <p className="text-sm text-white font-medium">Visa ending in 4242</p>
-              <p className="text-xs text-[rgba(255,255,255,0.4)]">Expires 12/28</p>
-            </div>
-          </div>
+          <p className="text-sm text-[rgba(255,255,255,0.5)]">
+            {plan?.paddleSubscriptionId
+              ? 'Your card is held by Paddle, our payment provider — use Manage Subscription above to view or update it. We never store card details.'
+              : 'No payment method on file. When you upgrade, checkout is handled securely by Paddle.'}
+          </p>
         </PremiumCardContent>
       </PremiumCard>
 
@@ -860,21 +962,31 @@ function BillingSection() {
 function SecuritySection() {
   const { addToast } = useToast();
   const { tenant } = useAuth();
-  const [twoFactor, setTwoFactor] = useState(false);
   const [sessionTimeout, setSessionTimeout] = useState('60');
   const [allowlistedIPs, setAllowlistedIPs] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const recentSessions: SessionActivity[] = [
-    { id: '1', device: 'Chrome / Windows', location: 'San Francisco, US', ip: '203.0.113.1', timestamp: new Date().toISOString(), current: true },
-    { id: '2', device: 'Safari / macOS', location: 'New York, US', ip: '203.0.113.2', timestamp: new Date(Date.now() - 86400000).toISOString(), current: false },
-    { id: '3', device: 'Firefox / Linux', location: 'Berlin, DE', ip: '203.0.113.3', timestamp: new Date(Date.now() - 172800000).toISOString(), current: false },
-  ];
+  useEffect(() => {
+    if (!tenant?.id) { setLoading(false); return; }
+    let cancelled = false;
+    fetchTenant(tenant.id)
+      .then(t => {
+        if (cancelled) return;
+        if (t.settings.sessionTimeout !== undefined) setSessionTimeout(String(t.settings.sessionTimeout));
+        if (typeof t.settings.allowlistedIPs === 'string') setAllowlistedIPs(t.settings.allowlistedIPs);
+      })
+      .catch(() => { if (!cancelled) { setLoadFailed(true); addToast('Failed to load security settings', 'error'); } })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [tenant?.id, addToast]);
 
   const handleSave = async () => {
+    if (!tenant?.id || loadFailed) return;
     setSaving(true);
     try {
-      await apiClient.put(`/tenants/${tenant?.id}`, { settings: { twoFactor, sessionTimeout, allowlistedIPs } });
+      await saveMergedSettings(tenant.id, () => ({ sessionTimeout, allowlistedIPs }));
       addToast('Security settings saved', 'success');
     } catch {
       addToast('Failed to save security settings', 'error');
@@ -884,75 +996,39 @@ function SecuritySection() {
   };
 
   return (
-    <div className="space-y-6">
-      <PremiumCard padding="lg">
-        <PremiumCardHeader><PremiumCardTitle>Security Settings</PremiumCardTitle></PremiumCardHeader>
-        <PremiumCardContent>
-          <div className="space-y-6 max-w-xl">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-white">Two-Factor Authentication</p>
-                <p className="text-xs text-[rgba(255,255,255,0.4)] mt-0.5">Add an extra layer of security to your account</p>
-              </div>
-              <Switch checked={twoFactor} onChange={setTwoFactor} />
+    <PremiumCard padding="lg">
+      <PremiumCardHeader><PremiumCardTitle>Security Settings</PremiumCardTitle></PremiumCardHeader>
+      <PremiumCardContent>
+        {loading ? (
+          <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
+        ) : (
+        <div className="space-y-6 max-w-xl">
+          <Select label="Session Timeout" options={SESSION_TIMEOUTS} value={sessionTimeout} onChange={e => setSessionTimeout(e.target.value)} />
+
+          <div>
+            <p className="text-sm font-medium text-[var(--color-neutral-700)] mb-1">Password Policy</p>
+            <div className="p-3 rounded-[var(--radius-md)] bg-[rgba(255,255,255,0.03)] border border-[rgba(255,255,255,0.06)] text-sm text-[rgba(255,255,255,0.6)] space-y-1">
+              <p>• Minimum 8 characters</p>
+              <p>• At least one uppercase letter</p>
+              <p>• At least one number</p>
+              <p>• At least one special character</p>
             </div>
-
-            <Select label="Session Timeout" options={SESSION_TIMEOUTS} value={sessionTimeout} onChange={e => setSessionTimeout(e.target.value)} />
-
-            <div>
-              <p className="text-sm font-medium text-[var(--color-neutral-700)] mb-1">Password Policy</p>
-              <div className="p-3 rounded-[var(--radius-md)] bg-[rgba(255,255,255,0.03)] border border-[rgba(255,255,255,0.06)] text-sm text-[rgba(255,255,255,0.6)] space-y-1">
-                <p>• Minimum 8 characters</p>
-                <p>• At least one uppercase letter</p>
-                <p>• At least one number</p>
-                <p>• At least one special character</p>
-              </div>
-            </div>
-
-            <Input label="IP Allowlist (one per line)" value={allowlistedIPs} onChange={e => setAllowlistedIPs(e.target.value)}
-              placeholder="203.0.113.1&#10;198.51.100.0/24" />
-
-            <Button onClick={handleSave} loading={saving}>Save Security Settings</Button>
           </div>
-        </PremiumCardContent>
-      </PremiumCard>
 
-      <PremiumCard padding="lg">
-        <PremiumCardHeader><PremiumCardTitle>Recent Login Activity</PremiumCardTitle></PremiumCardHeader>
-        <PremiumCardContent>
-          <div className="space-y-3">
-            {recentSessions.map(s => (
-              <div key={s.id} className={cn(
-                'flex items-center justify-between p-3 rounded-[var(--radius-md)] transition-colors',
-                s.current ? 'bg-[rgba(31,157,107,0.06)] border border-[rgba(31,157,107,0.12)]' : 'bg-[rgba(255,255,255,0.02)] border border-[rgba(255,255,255,0.04)]'
-              )}>
-                <div className="flex items-center gap-3">
-                  <div className={cn('w-2 h-2 rounded-full shrink-0', s.current ? 'bg-[#3DDC97]' : 'bg-[rgba(255,255,255,0.2)]')} />
-                  <div>
-                    <p className="text-sm text-white font-medium">{s.device}</p>
-                    <p className="text-xs text-[rgba(255,255,255,0.4)]">{s.location} · {s.ip}</p>
-                  </div>
-                </div>
-                <div className="text-right">
-                  <p className="text-xs text-[rgba(255,255,255,0.5)]">{new Date(s.timestamp).toLocaleString()}</p>
-                  {s.current && <Badge variant="success" size="sm">Current session</Badge>}
-                </div>
-              </div>
-            ))}
-          </div>
-        </PremiumCardContent>
-      </PremiumCard>
-    </div>
+          <Input label="IP Allowlist (one per line)" value={allowlistedIPs} onChange={e => setAllowlistedIPs(e.target.value)}
+            placeholder="203.0.113.1&#10;198.51.100.0/24" />
+
+          <Button onClick={handleSave} loading={saving} disabled={loadFailed}>Save Security Settings</Button>
+        </div>
+        )}
+      </PremiumCardContent>
+    </PremiumCard>
   );
 }
 
 function NotificationsSection() {
   const { addToast } = useToast();
   const { tenant } = useAuth();
-  const [emailDigest, setEmailDigest] = useState(true);
-  const [slackWebhook, setSlackWebhook] = useState('');
-  const [dailySummary, setDailySummary] = useState(true);
-  const [weeklyReport, setWeeklyReport] = useState(true);
   const [emailNewConversation, setEmailNewConversation] = useState(true);
   const [emailWeeklySummary, setEmailWeeklySummary] = useState(true);
   const [emailMonthlyReport, setEmailMonthlyReport] = useState(true);
@@ -960,18 +1036,38 @@ function NotificationsSection() {
   const [emailBillingAlerts, setEmailBillingAlerts] = useState(true);
   const [inAppNotifications, setInAppNotifications] = useState(true);
   const [slackWebhookUrl, setSlackWebhookUrl] = useState('');
-  const [conversationAlerts, setConversationAlerts] = useState(false);
-  const [knowledgeAlerts, setKnowledgeAlerts] = useState(false);
-  const [billingAlerts, setBillingAlerts] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  useEffect(() => {
+    if (!tenant?.id) { setLoading(false); return; }
+    let cancelled = false;
+    fetchTenant(tenant.id)
+      .then(t => {
+        if (cancelled) return;
+        const st = t.settings;
+        if (typeof st.emailNewConversation === 'boolean') setEmailNewConversation(st.emailNewConversation);
+        if (typeof st.emailWeeklySummary === 'boolean') setEmailWeeklySummary(st.emailWeeklySummary);
+        if (typeof st.emailMonthlyReport === 'boolean') setEmailMonthlyReport(st.emailMonthlyReport);
+        if (typeof st.emailErrorAlerts === 'boolean') setEmailErrorAlerts(st.emailErrorAlerts);
+        if (typeof st.emailBillingAlerts === 'boolean') setEmailBillingAlerts(st.emailBillingAlerts);
+        if (typeof st.inAppNotifications === 'boolean') setInAppNotifications(st.inAppNotifications);
+        if (typeof st.slackWebhookUrl === 'string') setSlackWebhookUrl(st.slackWebhookUrl);
+      })
+      .catch(() => { if (!cancelled) { setLoadFailed(true); addToast('Failed to load notification settings', 'error'); } })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [tenant?.id, addToast]);
+
   const handleSave = async () => {
+    if (!tenant?.id || loadFailed) return;
     setSaving(true);
     try {
-      await apiClient.put(`/tenants/${tenant?.id}`, { settings: {
+      await saveMergedSettings(tenant.id, () => ({
         emailNewConversation, emailWeeklySummary, emailMonthlyReport,
         emailErrorAlerts, emailBillingAlerts, inAppNotifications, slackWebhookUrl,
-      } });
+      }));
       addToast('Notification settings saved', 'success');
     } catch {
       addToast('Failed to save notification settings', 'error');
@@ -984,6 +1080,9 @@ function NotificationsSection() {
     <PremiumCard padding="lg">
       <PremiumCardHeader><PremiumCardTitle>Notification Preferences</PremiumCardTitle></PremiumCardHeader>
       <PremiumCardContent>
+        {loading ? (
+          <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
+        ) : (
         <div className="space-y-6 max-w-xl">
           <div>
             <p className="text-sm font-semibold text-white mb-3">Email Notifications</p>
@@ -1022,8 +1121,9 @@ function NotificationsSection() {
           <Input label="Slack Webhook URL" value={slackWebhookUrl} onChange={e => setSlackWebhookUrl(e.target.value)}
             placeholder="https://hooks.slack.com/services/..." />
 
-          <Button onClick={handleSave} loading={saving}>Save Notification Settings</Button>
+          <Button onClick={handleSave} loading={saving} disabled={loadFailed}>Save Notification Settings</Button>
         </div>
+        )}
       </PremiumCardContent>
     </PremiumCard>
   );
@@ -1146,35 +1246,23 @@ function AuditLogsSection() {
 
 function DangerZoneSection() {
   const { addToast } = useToast();
-  const { tenant } = useAuth();
+  const { tenant, logout } = useAuth();
+  const navigate = useNavigate();
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [confirmWipe, setConfirmWipe] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [wiping, setWiping] = useState(false);
 
   const handleDeleteWorkspace = async () => {
+    if (!tenant?.id) return;
     setDeleting(true);
     try {
-      await apiClient.delete(`/tenants/${tenant?.id}`);
-      addToast('Workspace deleted', 'error');
+      await apiClient.delete(`/tenants/${tenant.id}`);
+      addToast('Workspace deleted', 'success');
+      logout();
+      navigate('/login', { replace: true });
     } catch {
       addToast('Failed to delete workspace', 'error');
-    } finally {
       setDeleting(false);
       setConfirmDelete(false);
-    }
-  };
-
-  const handleWipeData = async () => {
-    setWiping(true);
-    try {
-      await apiClient.post('/admin/unanswered/record', { action: 'wipe' });
-      addToast('All data wiped', 'success');
-    } catch {
-      addToast('Failed to wipe data', 'error');
-    } finally {
-      setWiping(false);
-      setConfirmWipe(false);
     }
   };
 
@@ -1189,46 +1277,23 @@ function DangerZoneSection() {
             Destructive actions are irreversible. Proceed with caution.
           </p>
 
-          <div className="space-y-4">
-            <div className="p-4 rounded-[var(--radius-md)] border border-[rgba(201,59,59,0.2)] bg-[rgba(201,59,59,0.04)]">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm font-semibold text-white">Delete Workspace</p>
-                  <p className="text-xs text-[rgba(255,255,255,0.4)] mt-0.5">
-                    Permanently delete this workspace and all its data. This action cannot be undone.
-                  </p>
-                </div>
-                <div className="shrink-0 ml-4">
-                  {confirmDelete ? (
-                    <div className="flex items-center gap-2">
-                      <Button size="sm" variant="danger" onClick={handleDeleteWorkspace} loading={deleting}>Confirm</Button>
-                      <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>Cancel</Button>
-                    </div>
-                  ) : (
-                    <Button size="sm" variant="danger" onClick={() => setConfirmDelete(true)}>Delete my workspace</Button>
-                  )}
-                </div>
+          <div className="p-4 rounded-[var(--radius-md)] border border-[rgba(201,59,59,0.2)] bg-[rgba(201,59,59,0.04)]">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-sm font-semibold text-white">Delete Workspace</p>
+                <p className="text-xs text-[rgba(255,255,255,0.4)] mt-0.5">
+                  Permanently delete this workspace and all its data. This action cannot be undone.
+                </p>
               </div>
-            </div>
-
-            <div className="p-4 rounded-[var(--radius-md)] border border-[rgba(201,59,59,0.2)] bg-[rgba(201,59,59,0.04)]">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm font-semibold text-white">Remove All Data</p>
-                  <p className="text-xs text-[rgba(255,255,255,0.4)] mt-0.5">
-                    Wipe all conversations, documents, and analytics data. The workspace structure remains.
-                  </p>
-                </div>
-                <div className="shrink-0 ml-4">
-                  {confirmWipe ? (
-                    <div className="flex items-center gap-2">
-                      <Button size="sm" variant="danger" onClick={handleWipeData} loading={wiping}>Confirm</Button>
-                      <Button size="sm" variant="ghost" onClick={() => setConfirmWipe(false)}>Cancel</Button>
-                    </div>
-                  ) : (
-                    <Button size="sm" variant="danger" onClick={() => setConfirmWipe(true)}>Wipe Data</Button>
-                  )}
-                </div>
+              <div className="shrink-0 ml-4">
+                {confirmDelete ? (
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" variant="danger" onClick={handleDeleteWorkspace} loading={deleting}>Confirm</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>Cancel</Button>
+                  </div>
+                ) : (
+                  <Button size="sm" variant="danger" onClick={() => setConfirmDelete(true)}>Delete my workspace</Button>
+                )}
               </div>
             </div>
           </div>

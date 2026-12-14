@@ -1903,6 +1903,10 @@ function logActiveProvider(): void {
 }
 logActiveProvider();
 
+// Answers must stay grounded in the tenant's own knowledge — keep
+// sampling near-deterministic instead of provider defaults (~1.0).
+const ANSWER_TEMPERATURE = 0.2;
+
 const anthropicClient = process.env.ANTHROPIC_API_KEY
   ? new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 8000 })
   : null;
@@ -1955,6 +1959,7 @@ async function callAnthropic(systemPrompt: string, messages: Anthropic.MessagePa
   const response = await anthropicClient.messages.create({
     model: ANTHROPIC_MODEL,
     max_tokens: 300,
+    temperature: ANSWER_TEMPERATURE,
     system: systemPrompt,
     messages,
   }, { signal });
@@ -1970,9 +1975,10 @@ async function callAnthropic(systemPrompt: string, messages: Anthropic.MessagePa
 
 async function callGemini(client: GoogleGenerativeAI, systemPrompt: string, messages: Anthropic.MessageParam[], signal: AbortSignal): Promise<string> {
   if (!client) throw new Error('Gemini client not configured');
-  const model = client.getGenerativeModel({ 
+  const model = client.getGenerativeModel({
     model: 'gemini-1.5-flash',
     systemInstruction: systemPrompt,
+    generationConfig: { temperature: ANSWER_TEMPERATURE, maxOutputTokens: 300 },
   });
   
   // Build Gemini chat history (all turns except the last user message)
@@ -2004,6 +2010,7 @@ async function callGroq(client: Groq, systemPrompt: string, messages: Anthropic.
   const response = await client.chat.completions.create({
     model: GROQ_MODEL,
     max_tokens: 300,
+    temperature: ANSWER_TEMPERATURE,
     messages: [
       { role: 'system' as const, content: systemPrompt },
       ...mapMessagesForOpenAI(messages),
@@ -2028,6 +2035,7 @@ async function callGrok(apiKey: string, systemPrompt: string, messages: Anthropi
     body: JSON.stringify({
       model: GROK_MODEL,
       max_tokens: 300,
+      temperature: ANSWER_TEMPERATURE,
       messages: [
         { role: 'system' as const, content: systemPrompt },
         ...mapMessagesForOpenAI(messages),
@@ -2063,6 +2071,7 @@ async function callOpenRouter(apiKey: string, systemPrompt: string, messages: An
     body: JSON.stringify({
       model: OPENROUTER_MODEL,
       max_tokens: 300,
+      temperature: ANSWER_TEMPERATURE,
       messages: [
         { role: 'system' as const, content: systemPrompt },
         ...mapMessagesForOpenAI(messages),
@@ -2614,6 +2623,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
   {
     const tenantIdForCheck = tenantId || 'default';
     let hasKnowledge = false;
+    // 0. Providers that can tell tenant-own knowledge apart from generic
+    // templates are the sole authority: a tenant whose site was never
+    // indexed must hit the zero-knowledge path, not answer from generic
+    // template topics.
+    if (kbProvider?.hasOwnKnowledge) {
+      try { hasKnowledge = !!kbProvider.hasOwnKnowledge(tenantIdForCheck); } catch {}
+    } else {
     // 1. DB-backed methods (real knowledge from crawled docs / embeddings)
     if (kbProvider?.getBusinessKnowledge) {
       try { hasKnowledge = !!(kbProvider as any).getBusinessKnowledge(tenantIdForCheck); } catch {}
@@ -2629,6 +2645,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
           try { return !!kbProvider.getTopicResponse!(t, tenantIdForCheck, 0); } catch { return false; }
         });
       }
+    }
     }
     if (!hasKnowledge) {
       const identity = resolveTenantIdentity({

@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
-import { OnboardingProgressRepository, ConversationRepository, MessageRepository, UsageRepository, KbDocumentRepository, UserRepository } from '@conversation-engine/saas-core';
+import { OnboardingProgressRepository, ConversationRepository, MessageRepository, UsageRepository, KbDocumentRepository, KnowledgeBaseRepository, UserRepository, WidgetConfigRepository } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, isDemoSeedAllowed, allowedDomainsForWebsite } from '../middleware/auth';
 import { requireJsonObject, validateRequiredString, validationError } from '../middleware/validate';
 
 const logger = createLogger('saas-api:onboarding');
@@ -23,6 +23,8 @@ export function createOnboardingRoutes(
   kbDocRepo: KbDocumentRepository,
   userRepo: UserRepository,
   jwtSecret: string,
+  kbRepo?: KnowledgeBaseRepository,
+  widgetConfigRepo?: WidgetConfigRepository,
 ): Router {
   const router = Router();
   const auth = authMiddleware(jwtSecret);
@@ -46,6 +48,23 @@ export function createOnboardingRoutes(
         completedSteps, skippedSteps, currentStep, completionPercentage, onboardingStatus,
         businessType, primaryWebsite, businessProfile, demoDataLoaded, widgetInstalled, firstSuccessfulConversation, completedAt,
       });
+      // Seed the widget domain allowlist from the onboarding website when
+      // none is configured yet (signup may not have captured one), so the
+      // widget is not embeddable from any origin by default. A configured
+      // allowlist is never overwritten here.
+      if (widgetConfigRepo && primaryWebsite) {
+        try {
+          const existing = widgetConfigRepo.get(req.user.tenantId!);
+          if (!existing?.allowedDomains?.length) {
+            const seeded = allowedDomainsForWebsite(primaryWebsite);
+            if (seeded.length > 0) {
+              widgetConfigRepo.upsert(req.user.tenantId!, { allowedDomains: seeded });
+            }
+          }
+        } catch (err: any) {
+          createContextLogger(logger).warn({ err, tenantId: req.user.tenantId }, 'Failed to seed widget allowedDomains from onboarding website');
+        }
+      }
       res.json({ progress });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Failed to update onboarding progress');
@@ -109,6 +128,13 @@ export function createOnboardingRoutes(
 
   router.post('/seed-demo-data', auth, async (req: Request, res: Response) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
+    // Sample conversations/documents are fabricated data. They may only be
+    // seeded outside production, or in production when the operator has
+    // explicitly opted in with ALLOW_DEMO_SEED=true (default off in prod),
+    // so a real customer's workspace never fills with fake conversations.
+    if (!isDemoSeedAllowed()) {
+      return res.status(403).json({ error: 'Demo data seeding is disabled in production. Set ALLOW_DEMO_SEED=true to enable it.' });
+    }
     const tenantId = req.user.tenantId;
     try {
       const now = new Date().toISOString();
@@ -127,12 +153,20 @@ export function createOnboardingRoutes(
         { filename: 'FAQ - Common Questions', sourceType: 'faq' as const, content: 'Q: How do I reset my password?\nA: Go to Settings > Security > Change Password.\n\nQ: What are your business hours?\nA: Mon-Fri 9AM-6PM EST.' },
         { filename: 'Pricing Overview', sourceType: 'text' as const, content: 'For pricing information, please contact our sales team for a personalized quote based on your specific needs.' },
       ];
-      for (const doc of demoDocs) {
-        const kb = kbDocRepo.create({ knowledgeBaseId: 'demo', tenantId: tenantId!, filename: doc.filename, sourceType: doc.sourceType });
-        kbDocRepo.updateStatus(kb.id, 'published' as any);
+      // Demo documents need a real knowledge base row: the previous
+      // hardcoded knowledgeBaseId 'demo' violated the FK and 500'd.
+      let seededDocs = 0;
+      if (kbRepo) {
+        const demoKb = kbRepo.listByTenant(tenantId!).find((kb) => kb.name === 'Demo Knowledge')
+          || kbRepo.create(tenantId!, 'Demo Knowledge', 'Sample documents seeded for exploration');
+        for (const doc of demoDocs) {
+          const kb = kbDocRepo.create({ knowledgeBaseId: demoKb.id, tenantId: tenantId!, filename: doc.filename, sourceType: doc.sourceType });
+          kbDocRepo.updateStatus(kb.id, 'published' as any);
+          seededDocs++;
+        }
       }
       onboardingRepo.update(tenantId!, { demoDataLoaded: true });
-      res.json({ message: 'Demo data loaded', conversations: SAMPLE_CONVERSATIONS.length, documents: demoDocs.length });
+      res.json({ message: 'Demo data loaded', conversations: SAMPLE_CONVERSATIONS.length, documents: seededDocs });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Failed to seed demo data');
       res.status(500).json({ error: 'Failed to seed demo data' });

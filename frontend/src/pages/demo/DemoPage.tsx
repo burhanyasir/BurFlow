@@ -123,7 +123,7 @@ export default function DemoPage() {
           <div>
             <h3 className="text-lg font-semibold text-[var(--color-neutral-900)] mb-2">What you'll see</h3>
             <ul className="space-y-2 text-sm text-[var(--color-neutral-500)]">
-              <li className="flex gap-2"><span className="text-[var(--color-accent-600)]">✓</span> The chatbot widget live on your site</li>
+              <li className="flex gap-2"><span className="text-[var(--color-accent-600)]">✓</span> Your digital sales employee live on your site</li>
               <li className="flex gap-2"><span className="text-[var(--color-accent-600)]">✓</span> Knowledge grounding from your own docs</li>
               <li className="flex gap-2"><span className="text-[var(--color-accent-600)]">✓</span> Lead capture and qualification in chat</li>
               <li className="flex gap-2"><span className="text-[var(--color-accent-600)]">✓</span> Seamless handover to your human agents</li>

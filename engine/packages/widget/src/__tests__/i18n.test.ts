@@ -3,7 +3,7 @@ import { t, detectLocale, LOCALES } from '../i18n';
 
 describe('i18n', () => {
   it('returns English text by default', () => {
-    expect(t('bubble.label')).toBe('Chat with us');
+    expect(t('bubble.label')).toBe('Talk to sales');
   });
 
   it('returns translated text for locales with translations', () => {
@@ -12,11 +12,11 @@ describe('i18n', () => {
   });
 
   it('falls back to English for unknown locale', () => {
-    expect(t('bubble.label', 'xx')).toBe('Chat with us');
+    expect(t('bubble.label', 'xx')).toBe('Talk to sales');
   });
 
   it('falls back to English when locale is undefined', () => {
-    expect(t('bubble.label', undefined)).toBe('Chat with us');
+    expect(t('bubble.label', undefined)).toBe('Talk to sales');
   });
 
   it('detectLocale returns config locale when valid', () => {

@@ -1,7 +1,6 @@
-import { randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
-import { isPostgresDatabase, assertPublicUrl } from '@conversation-engine/saas-core';
+import { assertPublicUrl } from '@conversation-engine/saas-core';
 import {
   KnowledgePipeline, ContentNormalizer, ContentChunker,
   MockEmbeddingProvider, OpenAIEmbeddingProvider,
@@ -11,6 +10,15 @@ import {
 import type { ParsedDocument } from '@conversation-engine/knowledge-pipeline';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { KbJobQueue, type KbJob } from './kb-job-queue';
+import { persistCrawledPages, embeddingProviderFromEnv } from '../utils/knowledge-indexing';
+
+/** Deterministic crawl failure: retrying will not produce chunks. */
+export class ZeroChunksError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ZeroChunksError';
+  }
+}
 
 const baseLogger = createLogger('saas-api:kb-index-worker');
 
@@ -176,7 +184,9 @@ export class KbIndexWorker {
 
       const msg = err?.message || String(err);
       log.error({ jobId: job.id, err: msg }, 'Job failed');
-      this.queue.markFailed(job.id, msg.slice(0, 2000));
+      this.queue.markFailed(job.id, msg.slice(0, 2000), {
+        permanent: err instanceof ZeroChunksError,
+      });
     }
   }
 
@@ -219,52 +229,95 @@ export class KbIndexWorker {
         || process.env.ALLOW_LOCALHOST_CRAWL === 'true',
     });
 
-    // 2. Crawl the website
+    // 2. Crawl the website. Locale/currency come from the job payload
+    // when set at enqueue time, else deployment defaults.
+    const payload = (job.payload || {}) as Record<string, unknown>;
     const crawler = new WebsiteCrawler();
     const docs = await crawler.crawl(url, tenantId, {
       respectRobotsTxt: true,
       maxDepth: job.maxDepth,
       maxPages: job.maxPages,
       useSitemap: true,
+      locale: typeof payload.locale === 'string' ? payload.locale : process.env.CRAWL_LOCALE,
+      currency: typeof payload.currency === 'string' ? payload.currency : process.env.CRAWL_CURRENCY,
       onProgress: (pagesCrawled: number, queueRemaining: number) => {
-        log.debug({ jobId: job.id, pagesCrawled, queueRemaining }, 'Crawl progress');
+        this.queue.updateProgress(job.id, {
+          phase: 'crawling', pagesCrawled, queueRemaining, chunksStored: 0,
+        });
       },
     });
 
     if (signal.aborted) throw new Error('Job aborted during crawl');
     if (!docs || docs.length === 0) {
-      return { pagesCrawled: 0, chunksStored: 0, warning: 'No readable content found' };
+      throw new ZeroChunksError(
+        `Crawl of ${url} produced 0 chunks: no readable pages were found. ` +
+        'Check the URL is public and not blocking crawlers, then retry.',
+      );
     }
 
     log.info({ jobId: job.id, pagesFound: docs.length }, 'Crawl complete, processing pages');
+    this.queue.updateProgress(job.id, {
+      phase: 'indexing', pagesCrawled: docs.length, queueRemaining: 0, chunksStored: 0,
+    });
 
-    // 3. Process through the pipeline (chunk + embed + store in SQLite)
+    // 3. Process through the pipeline (chunk + embed + snapshot store).
+    // Each page is enqueued under its OWN url/content — previously every
+    // page was enqueued with the root URL, so the content-hash dedupe
+    // collapsed the whole crawl into a single document.
     const pipeline = this.createPipeline();
     let processed = 0;
     let failed = 0;
 
     for (const doc of docs) {
       if (signal.aborted) throw new Error('Job aborted during processing');
+      const sourceUrl = (doc.metadata?.sourceUrl as string) || url;
       try {
-        const docId = await pipeline.enqueue(tenantId, 'url', doc.title || url, url);
+        // Hash the page content (not just its URL) so a changed page
+        // reprocesses on rescan while an unchanged one dedupes.
+        const docId = await pipeline.enqueue(tenantId, 'url', doc.title || sourceUrl, doc.content);
         await pipeline.processParsedDocument(docId, doc);
         processed++;
       } catch (err: any) {
         failed++;
-        log.warn({ jobId: job.id, err: err?.message, sourceUrl: doc.metadata?.sourceUrl }, 'Failed to process page');
+        log.warn({ jobId: job.id, err: err?.message, sourceUrl }, 'Failed to process page');
       }
     }
 
-    // 4. Persist chunks to PostgreSQL kb_chunks
-    const chunksStored = await this.persistToPostgres(job, docs);
+    // 4. Persist ~1200-char chunks (with embeddings when a real provider
+    // is configured) to kb_chunks on the primary database, replacing
+    // each page's previous chunks by sourceUrl.
+    const persisted = await persistCrawledPages({
+      db: this.deps.db,
+      tenantId,
+      pages: docs.map((doc) => ({
+        content: doc.content,
+        title: doc.title || '',
+        sourceUrl: (doc.metadata?.sourceUrl as string) || url,
+        metadata: doc.metadata?.kind ? { kind: doc.metadata.kind } : undefined,
+      })),
+      embedTexts: embeddingProviderFromEnv(this.deps.embeddingApiKey),
+      crawledBy: 'kb-index-worker',
+      jobId: job.id,
+    });
+
+    if (persisted.chunksStored === 0) {
+      throw new ZeroChunksError(
+        `Crawl of ${url} produced 0 chunks from ${docs.length} page(s): ` +
+        'pages had no indexable text. The assistant has no knowledge from this site yet.',
+      );
+    }
 
     // 5. Generate and store starter options
     const starterOptions = this.generateStarterOptions(docs);
 
     return {
-      pagesCrawled: processed,
+      pagesCrawled: docs.length,
+      pagesProcessed: processed,
       pagesFailed: failed,
-      chunksStored,
+      pagesStored: persisted.pagesStored,
+      chunksStored: persisted.chunksStored,
+      chunkCount: persisted.chunksStored,
+      embeddedChunks: persisted.embeddedChunks,
       totalDocs: docs.length,
       starterOptions,
       completedAt: new Date().toISOString(),
@@ -303,88 +356,6 @@ export class KbIndexWorker {
     pipeline.registerParser(new FaqParser());
 
     return pipeline;
-  }
-
-  // ── PostgreSQL Persistence ────────────────────────────────────
-
-  /**
-   * Persist crawled pages as kb_chunks in PostgreSQL so they survive
-   * Render deploys (SQLite is ephemeral on Render's ephemeral filesystem).
-   */
-  private async persistToPostgres(
-    job: KbJob,
-    docs: ParsedDocument[],
-  ): Promise<number> {
-    const log = createContextLogger(baseLogger);
-    const tenantId = job.tenantId;
-    const url = job.websiteUrl!;
-
-    // Only persist to PostgreSQL (not SQLite primary)
-    if (!isPostgresDatabase(this.deps.db) || docs.length === 0) return 0;
-
-    let storedCount = 0;
-
-    try {
-      const pgDb = this.deps.db;
-
-      // Ensure a knowledge_base exists
-      let kbId: string | null = null;
-      try {
-        const kbRow = pgDb.prepare(
-          'SELECT id FROM knowledge_bases WHERE tenant_id = ? LIMIT 1'
-        ).get(tenantId) as { id: string } | undefined;
-        if (kbRow) kbId = kbRow.id;
-      } catch {}
-
-      if (!kbId) {
-        kbId = randomUUID();
-        try {
-          pgDb.prepare(
-            `INSERT INTO knowledge_bases (id, tenant_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`
-          ).run(kbId, tenantId, 'Website Crawl', new Date().toISOString(), new Date().toISOString());
-        } catch (err: any) {
-          log.warn({ err, tenantId }, 'Failed to create knowledge_base');
-        }
-      }
-
-      // Create a kb_document for this crawl
-      const docId = randomUUID();
-      try {
-        pgDb.prepare(
-          `INSERT INTO kb_documents (id, knowledge_base_id, tenant_id, filename, source_type, source_url, status, chunk_count, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'url', ?, 'published', ?, ?, ?)`
-        ).run(docId, kbId, tenantId, url, url, docs.length, new Date().toISOString(), new Date().toISOString());
-      } catch (err: any) {
-        log.warn({ err, tenantId }, 'Failed to create kb_document');
-      }
-
-      // Insert each page as a chunk
-      for (const doc of docs) {
-        if (!doc.content) continue;
-        const chunkId = randomUUID();
-        const metadata = JSON.stringify({
-          title: doc.title || '',
-          sourceUrl: doc.metadata?.sourceUrl || url,
-          crawledBy: 'kb-index-worker',
-          jobId: job.id,
-        });
-        try {
-          pgDb.prepare(
-            `INSERT INTO kb_chunks (id, document_id, knowledge_base_id, tenant_id, content, metadata, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`
-          ).run(chunkId, docId, kbId, tenantId, doc.content, metadata, new Date().toISOString());
-          storedCount++;
-        } catch (err: any) {
-          log.warn({ err, tenantId, chunkId }, 'Failed to persist chunk');
-        }
-      }
-
-      log.info({ tenantId, chunkCount: storedCount }, 'Persisted chunks to PostgreSQL');
-    } catch (err: any) {
-      log.warn({ err, tenantId }, 'PostgreSQL persistence failed (non-fatal)');
-    }
-
-    return storedCount;
   }
 
   // ── Starter Options ───────────────────────────────────────────

@@ -7,6 +7,13 @@ import { buildWidgetSnippet, htmlHasWidgetInstall } from '../../../lib/widget-sn
 
 const STORAGE_KEY = 'onboarding_v2_progress';
 
+/** Normalize a user-entered website to an absolute URL for carry-over. */
+export function normalizeWebsiteUrl(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+}
+
 export interface KnowledgeFile {
   id: string;
   name: string;
@@ -59,6 +66,8 @@ export interface OnboardingData {
     widgetToken: string | null;
     snippet: string | null;
     widgetVerified: boolean;
+    /** Explicit user choice to continue without verifying the install. */
+    verifySkipped: boolean;
   };
   testMessages: ChatMessage[];
   demoDataLoaded: boolean;
@@ -74,10 +83,10 @@ const defaultData: OnboardingData = {
   custom: {
     primaryColor: '#006248', position: 'bottom-right',
     welcomeMessage: 'Hi! What brings you here today?',
-    placeholder: 'Ask anything about BurFlow...',
+    placeholder: 'Ask about pricing, plans, or booking a demo...',
     suggestedQuestions: [], logo: '',
   },
-  embed: { agentId: '', widgetToken: null, snippet: null, widgetVerified: false },
+  embed: { agentId: '', widgetToken: null, snippet: null, widgetVerified: false, verifySkipped: false },
   testMessages: [],
   demoDataLoaded: false,
   onboardingComplete: false,
@@ -94,7 +103,7 @@ function loadSaved(): OnboardingData {
       // the server, so its snippet could never work. Force re-creation.
       if (typeof merged.workspace?.tenantId === 'string' && merged.workspace.tenantId.startsWith('local-')) {
         merged.workspace = { ...merged.workspace, tenantId: null, slug: null };
-        merged.embed = { ...merged.embed, agentId: '', widgetToken: null, snippet: null, widgetVerified: false };
+        merged.embed = { ...merged.embed, agentId: '', widgetToken: null, snippet: null, widgetVerified: false, verifySkipped: false };
       }
       return merged;
     }
@@ -236,9 +245,18 @@ export function useOnboardingState() {
         await refreshUser();
       } catch {}
       setData(prev => {
+        // Carry the Step 2 website into the knowledge step so the user
+        // never re-enters it: it becomes the first source the sales agent
+        // learns from. Industry already lives on workspace and is shown
+        // alongside it there.
+        const website = normalizeWebsiteUrl(prev.workspace.website);
+        const websites = website && !prev.knowledge.websites.includes(website)
+          ? [website, ...prev.knowledge.websites]
+          : prev.knowledge.websites;
         const next = {
           ...prev,
-          workspace: { ...prev.workspace, tenantId: tenant.id, slug: tenant.slug },
+          workspace: { ...prev.workspace, website: website || prev.workspace.website, tenantId: tenant.id, slug: tenant.slug },
+          knowledge: { ...prev.knowledge, websites },
           embed: { ...prev.embed, agentId: tenant.slug },
         };
         persist(next);
@@ -262,7 +280,7 @@ export function useOnboardingState() {
     if (!token) return;
 
     try {
-      const result = await apiClient.get<{ tenants: Array<{ id: string; name: string; slug: string; autoCreated?: boolean }> }>('/tenants');
+      const result = await apiClient.get<{ tenants: Array<{ id: string; name: string; slug: string; website?: string; industry?: string; autoCreated?: boolean }> }>('/tenants');
       const tenants = result.tenants || [];
       if (tenants.length === 0) return;
       // Prefer the tenant the current session is authenticated against so the
@@ -278,10 +296,19 @@ export function useOnboardingState() {
         tenants[0];
       if (!workspace) return;
       setData(prev => {
-        if (prev.workspace.tenantId === workspace.id && prev.embed.agentId === workspace.slug) return prev;
+        const website = normalizeWebsiteUrl(workspace.website || prev.workspace.website);
+        const industry = workspace.industry || prev.workspace.industry;
+        if (
+          prev.workspace.tenantId === workspace.id && prev.embed.agentId === workspace.slug
+          && prev.workspace.website === website && prev.workspace.industry === industry
+        ) return prev;
+        const websites = website && !prev.knowledge.websites.includes(website)
+          ? [website, ...prev.knowledge.websites]
+          : prev.knowledge.websites;
         const next = {
           ...prev,
-          workspace: { ...prev.workspace, name: workspace.name, tenantId: workspace.id, slug: workspace.slug },
+          workspace: { ...prev.workspace, name: workspace.name, website, industry, tenantId: workspace.id, slug: workspace.slug },
+          knowledge: { ...prev.knowledge, websites },
           embed: { ...prev.embed, agentId: workspace.slug },
         };
         persist(next);
@@ -502,7 +529,7 @@ export function useOnboardingState() {
 
     const setVerified = (active: boolean) => {
       setData(prev => {
-        const next = { ...prev, embed: { ...prev.embed, widgetVerified: active } };
+        const next = { ...prev, embed: { ...prev.embed, widgetVerified: active, verifySkipped: active ? false : prev.embed.verifySkipped } };
         persist(next);
         return next;
       });
@@ -541,6 +568,15 @@ export function useOnboardingState() {
     return installed;
   }, [data.embed.agentId, data.workspace.slug, data.workspace.website, persist]);
 
+  /** Explicit skip: continue onboarding without claiming the install works. */
+  const skipVerification = useCallback(() => {
+    setData(prev => {
+      const next = { ...prev, embed: { ...prev.embed, widgetVerified: false, verifySkipped: true } };
+      persist(next);
+      return next;
+    });
+  }, [persist]);
+
   const sendTestMessage = useCallback(async (message: string): Promise<ChatMessage> => {
     addTestMessage({ role: 'user', content: message });
     const result = await apiClient.post<{ response?: string }>('/chat', {
@@ -568,7 +604,8 @@ export function useOnboardingState() {
       businessType: data.workspace.industry,
       primaryWebsite: data.workspace.website,
       businessProfile: getBusinessProfile(),
-      demoDataLoaded: true,
+      // Only claim demo data if it was actually seeded in this session.
+      demoDataLoaded: data.demoDataLoaded,
       widgetInstalled: data.embed.widgetVerified,
       completedAt: new Date().toISOString(),
     });
@@ -577,7 +614,7 @@ export function useOnboardingState() {
       persist(next);
       return next;
     });
-  }, [getBusinessProfile, persist, data.completedSteps, data.workspace.industry, data.workspace.website, data.embed.widgetVerified]);
+  }, [getBusinessProfile, persist, data.completedSteps, data.workspace.industry, data.workspace.website, data.embed.widgetVerified, data.demoDataLoaded]);
 
   return {
     data,
@@ -589,7 +626,7 @@ export function useOnboardingState() {
     createWorkspace, restoreWorkspace, uploadFile: uploadFile as (file: File) => Promise<void>,
     submitFaqs, crawlWebsites, checkProcessingStatus,
     generateWidgetToken, updateWidgetConfig, getWidgetSnippet,
-    verifyInstallation, sendTestMessage,
+    verifyInstallation, skipVerification, sendTestMessage,
     getBusinessProfile, seedDemoData, completeOnboarding,
   };
 }

@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { UserRepository, TenantRepository, RefreshTokenRepository, WidgetConfigRepository, generateToken, comparePassword, hashPassword, generateVerificationToken, hashToken, SignupEventRepository } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, allowedDomainsForWebsite } from '../middleware/auth';
 import {
   requireJsonObject, validateEmail, validateRequiredString, validateOptionalString,
   validationError, PASSWORD_MIN, PASSWORD_MAX, EMAIL_MAX, NAME_MAX,
@@ -83,7 +83,14 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
 
       const { token: verificationToken, expiresAt: verificationTokenExpiry } = generateVerificationToken();
       const user = userRepo.create({ email, password, name, verificationToken, verificationTokenExpiry });
-      const tenant = tenantRepo.create({ name: companyName || `${name}'s Organization`, ownerId: user.id });
+      const tenant = tenantRepo.create({
+        name: companyName || `${name}'s Organization`,
+        ownerId: user.id,
+        website: typeof websiteUrl === 'string' && websiteUrl.trim() ? websiteUrl.trim() : undefined,
+        // Captured leads alert the owner from day one; they can change the
+        // notification address later in widget settings.
+        notificationEmail: user.email,
+      });
 
       // Create the default widget config so the widget settings page (and the
       // widget itself) never 404 on first visit.
@@ -94,6 +101,10 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         greeting: 'Hi! What brings you here today?',
         launcherText: 'Chat with us',
         starterOptions: [],
+        // Seed the domain allowlist from the signup website so the widget
+        // is not embeddable from any origin by default. Empty when no
+        // usable website was given (unchanged legacy behaviour).
+        allowedDomains: allowedDomainsForWebsite(websiteUrl),
         autoOpen: false,
         autoOpenDelay: 3,
       });

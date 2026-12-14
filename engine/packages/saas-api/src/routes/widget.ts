@@ -81,6 +81,7 @@ function sanitizeWidgetConfig(body: unknown): SanitizeResult {
     'autoOpenDelay', 'customCss', 'notificationEmail', 'slackWebhookUrl',
     'customWebhookUrl', 'alertEmails',
     'notifyThreshold', 'businessProfile', 'suggestedActions',
+    'customPrimaryColor', 'customHeaderBg', 'autoDetectTheme',
   ]);
   for (const key of Object.keys(raw)) {
     if (!KNOWN_KEYS.has(key)) return { ok: false, error: `Unknown field: ${key}` };
@@ -98,6 +99,26 @@ function sanitizeWidgetConfig(body: unknown): SanitizeResult {
       return { ok: false, error: 'accentColor must be a hex color like #3B82F6 or #38f' };
     }
     data.accentColor = raw.accentColor.trim().toLowerCase();
+  }
+
+  // Dashboard branding overrides. An empty string clears the override in
+  // the settings UI, so accept it as "unset" instead of failing the save.
+  for (const field of ['customPrimaryColor', 'customHeaderBg'] as const) {
+    const value = raw[field];
+    if (value !== undefined) {
+      if (typeof value !== 'string' || (value.trim() && !HEX_COLOR_RE.test(value.trim()))) {
+        return { ok: false, error: `${field} must be a hex color like #3B82F6 or #38f` };
+      }
+      // null (not undefined) so the repository actually clears the column.
+      data[field] = value.trim() ? value.trim().toLowerCase() : null;
+    }
+  }
+
+  if (raw.autoDetectTheme !== undefined) {
+    if (typeof raw.autoDetectTheme !== 'boolean') {
+      return { ok: false, error: 'autoDetectTheme must be a boolean' };
+    }
+    data.autoDetectTheme = raw.autoDetectTheme;
   }
 
   const theme = raw.themeMode !== undefined ? raw.themeMode : raw.theme;
