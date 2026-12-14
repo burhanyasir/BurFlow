@@ -128,6 +128,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     if (cached && Date.now() - cached.ts < this.CACHE_TTL) return cached.chunks;
 
     let chunks: TenantChunk[] = [];
+    let loadFailed = false;
     const db = this.chunkDb;
     if (db) {
       try {
@@ -154,6 +155,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
           };
         }).filter((c) => c.content.trim().length > 0);
       } catch (err) {
+        loadFailed = true;
         console.error(`[KnowledgeLookup] kb_chunks load error for tenant ${tenantId}:`, err);
       }
     }
@@ -180,6 +182,12 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       }
     }
 
+    // DB stall: serve the last good corpus instead of overwriting the
+    // cache with empty — chat keeps answering from cached knowledge
+    // while Postgres recovers.
+    if (loadFailed && chunks.length === 0 && cached && cached.chunks.length > 0) {
+      return cached.chunks;
+    }
     this.chunkCache.set(tenantId, { chunks, ts: Date.now() });
     return chunks;
   }
