@@ -305,7 +305,7 @@ export const SAMPLE_INPUTS: Record<Exclude<MdSourceFormat, 'markdown' | 'rtf'>, 
   <ul>
     <li>Deploy in 5 minutes</li>
     <li>No credit card required</li>
-    <li>99.9% uptime</li>
+    <li>Example list item</li>
   </ul>
   <table>
     <tr><th>Plan</th><th>Price</th></tr>

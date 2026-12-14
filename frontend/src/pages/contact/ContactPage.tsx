@@ -7,7 +7,7 @@ export default function ContactPage() {
     <>
       <PageSection
         title="Get in Touch with Our Team"
-        description="Have questions regarding enterprise options, custom SLAs, or system architecture? We are here to assist."
+        description="Have questions about plans, setup, or system architecture? We are here to assist."
         size="md"
         className="pt-20 md:pt-28"
       >

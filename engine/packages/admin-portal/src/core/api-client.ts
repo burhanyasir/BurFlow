@@ -44,7 +44,7 @@ export class ApiClient {
       : await response.text();
 
     if (!response.ok) {
-      throw new ApiError(response.status, typeof data === 'string' ? data : data?.error || 'Request failed', data);
+      throw new ApiError(response.status, typeof data === 'string' ? data : (data as { error?: string })?.error || 'Request failed', data);
     }
     return data as T;
   }

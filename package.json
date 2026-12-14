@@ -1,5 +1,7 @@
 {
-  "name": "ai-lead-platform-demo",
+  "name": "burflow-legacy-demo",
+  "packageManager": "npm@10.9.4",
+  "engines": { "node": ">=20" },
   "version": "1.0.0",
   "description": "AI Lead Generation Platform - Demo Mode for Dental Clinics",
   "main": "server.js",

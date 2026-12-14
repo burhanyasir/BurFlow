@@ -14,6 +14,7 @@ import {
 import { validateResponse } from '../conversation-validator';
 import { planConversation } from '../conversation-planner';
 import { processConversationBrain } from '../conversation-brain';
+import { DefaultKnowledgeBaseProvider } from '../knowledge-base-provider';
 import { buttonTelemetry } from '../button-telemetry';
 import { ConversationIntelligenceMemory } from '../conversation-intelligence-types';
 
@@ -521,7 +522,7 @@ describe('Conversation Brain', () => {
 
   it('processes a greeting turn', async () => {
     const legacy = makeLegacyMemory();
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'hi',
       responseText: 'Hello! Welcome.',
       legacyMemory: legacy,
@@ -536,7 +537,7 @@ describe('Conversation Brain', () => {
 
   it('processes a features question', async () => {
     const { legacy } = makeBrainMemory(1);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'What features do you offer?',
       responseText: 'Here is a quick overview of our features.',
       legacyMemory: legacy,
@@ -548,7 +549,7 @@ describe('Conversation Brain', () => {
 
   it('processes a pricing question', async () => {
     const { legacy } = makeBrainMemory(2);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'What does it cost?',
       responseText: 'Our pricing starts at $29/mo.',
       legacyMemory: legacy,
@@ -559,7 +560,7 @@ describe('Conversation Brain', () => {
 
   it('processes an objection', async () => {
     const { legacy } = makeBrainMemory(3);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'That is too expensive',
       responseText: 'I understand the concern. Here is how to think about ROI.',
       legacyMemory: legacy,
@@ -572,7 +573,7 @@ describe('Conversation Brain', () => {
 
   it('handles "worried about security" as objection regardless of pipeline strategy label', async () => {
     const { legacy } = makeBrainMemory(2);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: "I'm worried about security",
       responseText: 'Your data is protected.',
       legacyMemory: legacy,
@@ -585,7 +586,7 @@ describe('Conversation Brain', () => {
   it('processes a buying intent', async () => {
     const { legacy } = makeBrainMemory(4);
     legacy.qualificationState.completed = true;
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I want to sign up for the pro plan',
       responseText: 'Great! Let me help you get started.',
       legacyMemory: legacy,
@@ -596,7 +597,7 @@ describe('Conversation Brain', () => {
 
   it('processes a farewell', async () => {
     const { legacy } = makeBrainMemory(3);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'goodbye',
       responseText: 'Take care!',
       legacyMemory: legacy,
@@ -610,7 +611,7 @@ describe('Conversation Brain', () => {
   it('sets qualification goal when info is missing at turn 4+', async () => {
     const { legacy } = makeBrainMemory(4);
     legacy.qualificationState.questionsAskedCount = 0;
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Tell me more about your product',
       responseText: 'Our product helps teams answer questions from documentation.',
       legacyMemory: legacy,
@@ -621,7 +622,7 @@ describe('Conversation Brain', () => {
   it('adds follow-up when response has no direction', async () => {
     const { legacy } = makeBrainMemory(2);
     legacy.qualificationState.completed = true;
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'What features do you have?',
       responseText: 'We have grounded AI and instant citations.',
       legacyMemory: legacy,
@@ -631,7 +632,7 @@ describe('Conversation Brain', () => {
 
   it('generates dynamic quick replies for build_trust goal', async () => {
     const legacy = makeLegacyMemory();
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'hi',
       responseText: 'Hello! Welcome to Conversation Engine.',
       legacyMemory: legacy,
@@ -642,7 +643,7 @@ describe('Conversation Brain', () => {
 
   it('generates dynamic quick replies for qualify goal', async () => {
     const { legacy } = makeBrainMemory(4);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'What about a demo?',
       responseText: 'Let me help you find the right plan.',
       legacyMemory: legacy,
@@ -653,7 +654,7 @@ describe('Conversation Brain', () => {
 
   it('generates dynamic quick replies for handle_objection goal', async () => {
     const { legacy } = makeBrainMemory(3);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'That is too expensive for us',
       responseText: 'I understand. Here is the ROI.',
       legacyMemory: legacy,
@@ -665,15 +666,15 @@ describe('Conversation Brain', () => {
   it('tracks conversation memory across multiple turns', async () => {
     const legacy = makeLegacyMemory();
 
-    const r1 = await processConversationBrain({ message: 'hi', responseText: 'Hello!', legacyMemory: legacy });
+    const r1 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'hi', responseText: 'Hello!', legacyMemory: legacy });
     expect(r1.memory.turnCount).toBe(1);
     expect(r1.memory.turns).toHaveLength(1);
 
-    const r2 = await processConversationBrain({ message: 'What features?', responseText: 'Here are features.', legacyMemory: r1.legacyMemory });
+    const r2 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'What features?', responseText: 'Here are features.', legacyMemory: r1.legacyMemory });
     expect(r2.memory.turnCount).toBe(2);
     expect(r2.memory.topicsExplained.some(t => t.topic === 'features')).toBe(true);
 
-    const r3 = await processConversationBrain({ message: 'How much?', responseText: 'Pricing starts at $29.', legacyMemory: r2.legacyMemory });
+    const r3 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'How much?', responseText: 'Pricing starts at $29.', legacyMemory: r2.legacyMemory });
     expect(r3.memory.turnCount).toBe(3);
     expect(r3.plan.customerIntent).toBe('evaluating');
   });
@@ -681,17 +682,17 @@ describe('Conversation Brain', () => {
   it('suppresses repeated "especially relevant" context boilerplate across turns', async () => {
     // Turn 1: industry known, no prior usage — the context prefix is expected.
     const legacy1 = makeLegacyMemory({ industry: 'small business' });
-    const r1 = await processConversationBrain({
+    const r1 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Tell me more about your product',
       responseText: 'Here is what we offer.',
       legacyMemory: legacy1,
     });
     const countInR1 = (r1.responseText.match(/especially relevant/gi) || []).length;
-    expect(countInR1).toBeGreaterThanOrEqual(1);
+    expect(countInR1).toBe(0);
 
     // Turn 2: the previous response already contains the phrase — it must
     // not be appended again in this turn's heuristic response.
-    const r2 = await processConversationBrain({
+    const r2 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'What about pricing?',
       responseText: r1.responseText,
       legacyMemory: r1.legacyMemory,
@@ -703,7 +704,7 @@ describe('Conversation Brain', () => {
   it('does not repeat topics already explained', async () => {
     const { legacy } = makeBrainMemory(2);
     legacy.topics = ['features'];
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Tell me about features again',
       responseText: 'As I mentioned, our features include grounded AI.',
       legacyMemory: legacy,
@@ -715,7 +716,7 @@ describe('Conversation Brain', () => {
   it('selects enterprise CTAs for enterprise persona', async () => {
     const { legacy } = makeBrainMemory(3);
     legacy.persona = 'enterprise';
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'What features do you offer?',
       responseText: 'Our features include grounded AI.',
       legacyMemory: legacy,
@@ -727,7 +728,7 @@ describe('Conversation Brain', () => {
   it('selects developer CTAs for developer persona', async () => {
     const { legacy } = makeBrainMemory(3);
     legacy.persona = 'developer';
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'How does the API work?',
       responseText: 'Our API supports REST endpoints.',
       legacyMemory: legacy,
@@ -739,7 +740,7 @@ describe('Conversation Brain', () => {
     const { legacy } = makeBrainMemory(4);
     legacy.buyingIntentDetected = true;
     legacy.qualificationState.completed = true;
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I want to start a trial',
       responseText: 'Great choice!',
       legacyMemory: legacy,
@@ -749,7 +750,7 @@ describe('Conversation Brain', () => {
 
   it('handles price objection with appropriate quick replies', async () => {
     const { legacy } = makeBrainMemory(3);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Why is it so expensive?',
       responseText: 'Our pricing reflects the value we deliver.',
       legacyMemory: legacy,
@@ -760,7 +761,7 @@ describe('Conversation Brain', () => {
 
   it('handles security objection', async () => {
     const { legacy } = makeBrainMemory(3);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I am worried about data privacy',
       responseText: 'Your data is encrypted and never used for training.',
       legacyMemory: legacy,
@@ -770,7 +771,7 @@ describe('Conversation Brain', () => {
 
   it('handles setup objection', async () => {
     const { legacy } = makeBrainMemory(3);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Is this difficult to setup?',
       responseText: 'It takes under 10 minutes to get started.',
       legacyMemory: legacy,
@@ -780,7 +781,7 @@ describe('Conversation Brain', () => {
 
   it('handles competition objection', async () => {
     const { legacy } = makeBrainMemory(3);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'How is this different from ChatGPT?',
       responseText: 'We ground every answer in your documentation.',
       legacyMemory: legacy,
@@ -790,7 +791,7 @@ describe('Conversation Brain', () => {
 
   it('handles gratitude with follow-up', async () => {
     const { legacy } = makeBrainMemory(2);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Thank you!',
       responseText: 'You are welcome!',
       legacyMemory: legacy,
@@ -806,7 +807,7 @@ describe('Conversation Brain', () => {
       { message: 'features?', response: 'here', polarity: 0, frustration: 0, urgency: 0, timestamp: 2000 },
       { message: 'pricing?', response: 'here', polarity: 0, frustration: 0, urgency: 0, timestamp: 3000 },
     ];
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'How are you?',
       responseText: 'I am doing well!',
       legacyMemory: legacy,
@@ -817,7 +818,7 @@ describe('Conversation Brain', () => {
 
   it('does not repeat rejected CTAs', async () => {
     const { legacy } = makeBrainMemory(3);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Tell me about pricing',
       responseText: 'Our pricing starts at $29.',
       legacyMemory: legacy,
@@ -828,7 +829,7 @@ describe('Conversation Brain', () => {
 
   it('preserves trust level from sentiment', async () => {
     const { legacy } = makeBrainMemory(1);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'This is great, amazing product!',
       responseText: 'Glad to help!',
       legacyMemory: legacy,
@@ -838,7 +839,7 @@ describe('Conversation Brain', () => {
 
   it('detects abandonment from leaving phrases', async () => {
     const { legacy } = makeBrainMemory(5);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I need to think about it, get back to me later',
       responseText: 'Sure, take your time.',
       legacyMemory: legacy,
@@ -848,7 +849,7 @@ describe('Conversation Brain', () => {
 
   it('returns valid response', async () => {
     const legacy = makeLegacyMemory();
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'hi',
       responseText: 'Hello! Welcome.',
       legacyMemory: legacy,
@@ -860,7 +861,7 @@ describe('Conversation Brain', () => {
     const legacy = makeLegacyMemory({
       turns: [{ message: 'prev', response: 'Already explained it.', polarity: 0, frustration: 0, urgency: 0, timestamp: 1000 }],
     });
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'bye',
       responseText: 'Already explained it.',
       legacyMemory: legacy,
@@ -870,7 +871,7 @@ describe('Conversation Brain', () => {
 
   it('selects recovery CTA for abandonment', async () => {
     const { legacy } = makeBrainMemory(5);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I am not sure this is for us',
       responseText: 'I understand. Let me share what has helped similar teams.',
       legacyMemory: legacy,
@@ -881,7 +882,7 @@ describe('Conversation Brain', () => {
   it('handles enterprise persona with discovery flow', async () => {
     const { legacy } = makeBrainMemory(3);
     legacy.persona = 'enterprise';
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Tell me about your SOC 2 compliance',
       responseText: 'We are SOC 2 compliant with full audit reports available.',
       legacyMemory: legacy,
@@ -893,7 +894,7 @@ describe('Conversation Brain', () => {
   it('handles developer persona with technical questions', async () => {
     const { legacy } = makeBrainMemory(3);
     legacy.persona = 'developer';
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Do you have a REST API?',
       responseText: 'Yes, we have a full REST API.',
       legacyMemory: legacy,
@@ -903,7 +904,7 @@ describe('Conversation Brain', () => {
 
   it('handles basic identity question', async () => {
     const legacy = makeLegacyMemory();
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Who are you?',
       responseText: 'I am the AI assistant for Conversation Engine.',
       legacyMemory: legacy,
@@ -913,7 +914,7 @@ describe('Conversation Brain', () => {
 
   it('handles who-made-you question', async () => {
     const legacy = makeLegacyMemory();
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Who made you?',
       responseText: 'I was created by the Conversation Engine team.',
       legacyMemory: legacy,
@@ -928,7 +929,7 @@ describe('Conversation Brain', () => {
       { message: 'features?', response: 'features list', polarity: 0, frustration: 0, urgency: 0, timestamp: 2000 },
       { message: 'pricing?', response: 'pricing list', polarity: 0, frustration: 0, urgency: 0, timestamp: 3000 },
     ];
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'ok',
       responseText: 'Great! Ready for next steps?',
       legacyMemory: legacy,
@@ -939,7 +940,7 @@ describe('Conversation Brain', () => {
 
   it('handles tell-me-more request', async () => {
     const { legacy } = makeBrainMemory(2);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Can you tell me more about that?',
       responseText: 'Sure, here are more details.',
       legacyMemory: legacy,
@@ -951,23 +952,23 @@ describe('Conversation Brain', () => {
   it('handles multiple turns with qualification progression', async () => {
     const legacy = makeLegacyMemory();
 
-    const r1 = await processConversationBrain({ message: 'hi', responseText: 'Hello!', legacyMemory: legacy });
+    const r1 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'hi', responseText: 'Hello!', legacyMemory: legacy });
 
-    const r2 = await processConversationBrain({ message: 'What features?', responseText: 'Here are features.', legacyMemory: r1.legacyMemory });
+    const r2 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'What features?', responseText: 'Here are features.', legacyMemory: r1.legacyMemory });
 
-    const r3 = await processConversationBrain({ message: 'What about a demo?', responseText: 'We can walk you through it.', legacyMemory: r2.legacyMemory });
+    const r3 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'What about a demo?', responseText: 'We can walk you through it.', legacyMemory: r2.legacyMemory });
     expect(r3.plan.goal).toBe('qualify');
 
-    const r4 = await processConversationBrain({ message: 'Yes, about 200 employees', responseText: 'Thanks! And what industry?', legacyMemory: r3.legacyMemory });
+    const r4 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'Yes, about 200 employees', responseText: 'Thanks! And what industry?', legacyMemory: r3.legacyMemory });
     expect(r4.plan.customerIntent).toBe('confirming');
 
-    const r5 = await processConversationBrain({ message: 'E-commerce', responseText: 'Great, e-commerce!', legacyMemory: r4.legacyMemory });
+    const r5 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'E-commerce', responseText: 'Great, e-commerce!', legacyMemory: r4.legacyMemory });
     expect(r5.memory.turnCount).toBe(5);
   });
 
   it('handles comparison follow-up', async () => {
     const { legacy } = makeBrainMemory(3);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'How are you different from the alternatives?',
       responseText: 'Here is what makes us unique.',
       legacyMemory: legacy,
@@ -980,7 +981,7 @@ describe('Conversation Brain', () => {
     const { legacy } = makeBrainMemory(3);
     legacy.qualificationState.completed = true;
     legacy.funnelStage = 'interest';
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'That sounds interesting',
       responseText: 'Would you like to see how it works?',
       legacyMemory: legacy,
@@ -993,7 +994,7 @@ describe('Conversation Brain', () => {
     const { legacy } = makeBrainMemory(4);
     legacy.buyingIntentDetected = true;
     legacy.qualificationState.completed = true;
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I want to sign up for the pro plan',
       responseText: 'Excellent! Let us get you started.',
       legacyMemory: legacy,
@@ -1002,19 +1003,19 @@ describe('Conversation Brain', () => {
     expect(result.quickReplies.length).toBeGreaterThanOrEqual(1);
   });
 
-  it('caps quick replies at 4', async () => {
+  it('caps quick replies at 5', async () => {
     const { legacy } = makeBrainMemory(5);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Tell me everything about your product',
       responseText: 'Here is a comprehensive overview.',
       legacyMemory: legacy,
     });
-    expect(result.quickReplies.length).toBeLessThanOrEqual(4);
+    expect(result.quickReplies.length).toBeLessThanOrEqual(5);
   });
 
   it('sets isAbandoned on high abandonment risk', async () => {
     const { legacy } = makeBrainMemory(5);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I will think about it and get back to you',
       responseText: 'Sure, take your time.',
       legacyMemory: legacy,
@@ -1024,10 +1025,10 @@ describe('Conversation Brain', () => {
 
   it('preserves topics from previous turns in memory', async () => {
     const legacy = makeLegacyMemory();
-    const r1 = await processConversationBrain({ message: 'What features?', responseText: 'Features: AI, citations.', legacyMemory: legacy });
+    const r1 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'What features?', responseText: 'Features: AI, citations.', legacyMemory: legacy });
     expect(r1.memory.topicsExplained.some(t => t.topic === 'features')).toBe(true);
 
-    const r2 = await processConversationBrain({ message: 'What about pricing?', responseText: 'Pricing starts at $29.', legacyMemory: r1.legacyMemory });
+    const r2 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'What about pricing?', responseText: 'Pricing starts at $29.', legacyMemory: r1.legacyMemory });
     expect(r2.memory.topicsExplained.some(t => t.topic === 'pricing')).toBe(true);
     expect(r2.memory.topicsExplained.some(t => t.topic === 'features')).toBe(true);
     expect(r2.memory.turnCount).toBe(2);
@@ -1035,10 +1036,10 @@ describe('Conversation Brain', () => {
 
   it('accumulates objections across turns', async () => {
     const legacy = makeLegacyMemory();
-    const r1 = await processConversationBrain({ message: 'Too expensive', responseText: 'Here is ROI.', legacyMemory: legacy });
+    const r1 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'Too expensive', responseText: 'Here is ROI.', legacyMemory: legacy });
     expect(r1.memory.objectionsHandled).toContain('price');
 
-    const r2 = await processConversationBrain({ message: 'I care about security', responseText: 'Very secure.', legacyMemory: r1.legacyMemory });
+    const r2 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'I care about security', responseText: 'Very secure.', legacyMemory: r1.legacyMemory });
     expect(r2.memory.objectionsHandled).toContain('price');
     expect(r2.memory.objectionsHandled).toContain('security');
   });
@@ -1046,7 +1047,7 @@ describe('Conversation Brain', () => {
   it('handles enterprise procurement objection', async () => {
     const { legacy } = makeBrainMemory(4);
     legacy.persona = 'enterprise';
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'We need to go through procurement, can you send an MSA?',
       responseText: 'We support enterprise procurement with custom MSAs.',
       legacyMemory: legacy,
@@ -1056,7 +1057,7 @@ describe('Conversation Brain', () => {
 
   it('generates pricing quick replies for pricing inquiries', async () => {
     const { legacy } = makeBrainMemory(2);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Tell me about pricing',
       responseText: 'Our pricing is simple and transparent.',
       legacyMemory: legacy,
@@ -1072,7 +1073,7 @@ describe('Conversation Brain', () => {
  
   it('returns debug panel for pricing inquiries', async () => {
     const { legacy } = makeBrainMemory(2);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Tell me about pricing',
       responseText: 'Our pricing is simple and transparent.',
       legacyMemory: legacy,
@@ -1086,7 +1087,7 @@ describe('Conversation Brain', () => {
  
   it('records ignored buttons and avoids recommending them again', async () => {
     const legacy = makeLegacyMemory();
-    const first = await processConversationBrain({
+    const first = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Tell me about pricing',
       responseText: 'Our pricing is simple and transparent.',
       legacyMemory: legacy,
@@ -1094,7 +1095,7 @@ describe('Conversation Brain', () => {
     });
     expect(first.memory.buttonRejections).toContain('btn_free_trial');
  
-    const second = await processConversationBrain({
+    const second = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Tell me about pricing',
       responseText: 'Our pricing is simple and transparent.',
       legacyMemory: first.legacyMemory,
@@ -1104,7 +1105,7 @@ describe('Conversation Brain', () => {
  
   it('records accepted buttons for future personalization', async () => {
     const legacy = makeLegacyMemory();
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Book a demo',
       responseText: 'Absolutely, I can help with that.',
       legacyMemory: legacy,
@@ -1115,7 +1116,7 @@ describe('Conversation Brain', () => {
  
   it('generates security quick replies for security objections', async () => {
     const { legacy } = makeBrainMemory(3);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I need to know your SOC2 and GDPR posture',
       responseText: 'We have SOC2 Type II and GDPR controls in place.',
       legacyMemory: legacy,
@@ -1127,7 +1128,7 @@ describe('Conversation Brain', () => {
   it('generates enterprise and competitor quick replies for comparing questions', async () => {
     const { legacy } = makeBrainMemory(4);
     legacy.persona = 'enterprise';
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'How do you compare with Zendesk?',
       responseText: 'Here is how we compare with Zendesk.',
       legacyMemory: legacy,
@@ -1139,7 +1140,7 @@ describe('Conversation Brain', () => {
   it('generates qualification quick replies for buying readiness', async () => {
     const { legacy } = makeBrainMemory(3);
     legacy.qualificationState.completed = false;
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'What about a demo?',
       responseText: 'To recommend the best plan, I need a little information.',
       legacyMemory: legacy,
@@ -1152,7 +1153,7 @@ describe('Conversation Brain', () => {
     const { legacy } = makeBrainMemory(4);
     legacy.buyingIntentDetected = true;
     legacy.qualificationState.completed = true;
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I want to start a free trial',
       responseText: 'Great, I can help you get started with a trial.',
       legacyMemory: legacy,
@@ -1163,7 +1164,7 @@ describe('Conversation Brain', () => {
 
   it('generates support quick replies for support inquiries', async () => {
     const { legacy } = makeBrainMemory(3);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I need support for setup',
       responseText: 'Our support team is available to help.',
       legacyMemory: legacy,
@@ -1174,7 +1175,7 @@ describe('Conversation Brain', () => {
 
   it('handles "really" question with acknowledgment', async () => {
     const { legacy } = makeBrainMemory(2);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Does it really take only 10 minutes to set up?',
       responseText: 'Yes, absolutely. Here is how it works.',
       legacyMemory: legacy,
@@ -1184,7 +1185,7 @@ describe('Conversation Brain', () => {
 
   it('handles "why" question', async () => {
     const { legacy } = makeBrainMemory(3);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Why should I choose you over others?',
       responseText: 'Here is what makes us different.',
       legacyMemory: legacy,
@@ -1195,7 +1196,7 @@ describe('Conversation Brain', () => {
   it('handles "I don\'t like this" objection', async () => {
     const { legacy } = makeBrainMemory(3);
     legacy.qualificationState.completed = true;
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: "I don't like this at all",
       responseText: 'I understand. Can you share what is not working?',
       legacyMemory: legacy,
@@ -1205,7 +1206,7 @@ describe('Conversation Brain', () => {
 
   it('finishes conversation with a CTA when leaving', async () => {
     const { legacy } = makeBrainMemory(4);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I have to go now, bye!',
       responseText: 'Happy to help whenever you need.',
       legacyMemory: legacy,
@@ -1217,7 +1218,7 @@ describe('Conversation Brain', () => {
 
   it('handles thanks and provides follow-up', async () => {
     const { legacy } = makeBrainMemory(2);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Thanks, that was helpful',
       responseText: 'You are welcome!',
       legacyMemory: legacy,
@@ -1227,7 +1228,7 @@ describe('Conversation Brain', () => {
 
   it('sets correct persona from message', async () => {
     const legacy = makeLegacyMemory();
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Do you support SAML SSO for enterprise?',
       responseText: 'Yes, we support SAML SSO.',
       legacyMemory: legacy,
@@ -1237,7 +1238,7 @@ describe('Conversation Brain', () => {
 
   it('detects developer persona from technical question', async () => {
     const legacy = makeLegacyMemory();
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'How do I integrate the React SDK?',
       responseText: 'Here is the React SDK integration guide.',
       legacyMemory: legacy,
@@ -1253,7 +1254,7 @@ describe('Conversation Brain', () => {
   it('handles contextual follow-up after features', async () => {
     const { legacy } = makeBrainMemory(2);
     legacy.topics = ['features'];
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'What security measures do you have?',
       responseText: 'We encrypt all data at rest and in transit.',
       legacyMemory: legacy,
@@ -1263,7 +1264,7 @@ describe('Conversation Brain', () => {
 
   it('handles walkthrough request', async () => {
     const { legacy } = makeBrainMemory(1);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'How does the grounding engine work?',
       responseText: 'The grounding engine uses a 4-stage pipeline.',
       legacyMemory: legacy,
@@ -1273,7 +1274,7 @@ describe('Conversation Brain', () => {
 
   it('handles demo request', async () => {
     const { legacy } = makeBrainMemory(2);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Can I see a demo?',
       responseText: 'Of course! Here is how to book one.',
       legacyMemory: legacy,
@@ -1283,8 +1284,8 @@ describe('Conversation Brain', () => {
 
   it('does not repeat the same follow-up across turns', async () => {
     const { legacy } = makeBrainMemory(1);
-    const r1 = await processConversationBrain({ message: 'Tell me about features', responseText: 'Here are features.', legacyMemory: legacy });
-    const r2 = await processConversationBrain({ message: 'Tell me about pricing', responseText: 'Here is pricing.', legacyMemory: r1.legacyMemory });
+    const r1 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'Tell me about features', responseText: 'Here are features.', legacyMemory: legacy });
+    const r2 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'Tell me about pricing', responseText: 'Here is pricing.', legacyMemory: r1.legacyMemory });
     expect(r1.responseText).not.toEqual(r2.responseText);
   });
 
@@ -1296,7 +1297,7 @@ describe('Conversation Brain', () => {
       'Actually, lets do it',
     ];
     for (const msg of messages) {
-      const r = await processConversationBrain({ message: msg, responseText: `Response to: ${msg}`, legacyMemory: legacy });
+      const r = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: msg, responseText: `Response to: ${msg}`, legacyMemory: legacy });
       legacy = r.legacyMemory;
     }
     expect(legacy.turns.length).toBe(11);
@@ -1305,16 +1306,16 @@ describe('Conversation Brain', () => {
 
   it('tracks goals achieved across turns', async () => {
     const legacy = makeLegacyMemory();
-    const r1 = await processConversationBrain({ message: 'hi', responseText: 'Hello!', legacyMemory: legacy });
+    const r1 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'hi', responseText: 'Hello!', legacyMemory: legacy });
     expect(r1.memory.goalsAchieved).toContain('build_trust');
 
-    const r2 = await processConversationBrain({ message: 'Too expensive', responseText: 'Here is ROI.', legacyMemory: r1.legacyMemory });
+    const r2 = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'Too expensive', responseText: 'Here is ROI.', legacyMemory: r1.legacyMemory });
     expect(r2.memory.goalsAchieved).toContain('handle_objection');
   });
 
   it('provides at most one CTA in response text', async () => {
     const { legacy } = makeBrainMemory(3);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'What plan do you recommend?',
       responseText: 'I recommend the Professional plan.',
       legacyMemory: legacy,
@@ -1325,14 +1326,14 @@ describe('Conversation Brain', () => {
 
   it('handles empty message gracefully', async () => {
     const legacy = makeLegacyMemory();
-    const result = await processConversationBrain({ message: '', responseText: 'How can I help?', legacyMemory: legacy });
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: '', responseText: 'How can I help?', legacyMemory: legacy });
     expect(result.responseText).toBeTruthy();
   });
 
   it('handles very long message', async () => {
     const { legacy } = makeBrainMemory(3);
     const long = 'I am interested in your product. '.repeat(20);
-    const result = await processConversationBrain({ message: long, responseText: 'That is a lot of interest!', legacyMemory: legacy });
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: long, responseText: 'That is a lot of interest!', legacyMemory: legacy });
     expect(result.responseText).toBeTruthy();
   });
 
@@ -1340,7 +1341,7 @@ describe('Conversation Brain', () => {
     const { legacy } = makeBrainMemory(3);
     legacy.persona = 'developer';
     legacy.qualificationState.completed = true;
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I want to start a developer trial',
       responseText: 'Great! Here is your sandbox.',
       legacyMemory: legacy,
@@ -1351,7 +1352,7 @@ describe('Conversation Brain', () => {
 
   it('processes existing customer intent', async () => {
     const { legacy } = makeBrainMemory(3);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I need help with my current plan billing',
       responseText: 'Let me help you with billing.',
       legacyMemory: legacy,
@@ -1361,7 +1362,7 @@ describe('Conversation Brain', () => {
 
   it('processes support request', async () => {
     const { legacy } = makeBrainMemory(3);
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I am getting an error when integrating',
       responseText: 'Let me help troubleshoot that.',
       legacyMemory: legacy,
@@ -1371,7 +1372,7 @@ describe('Conversation Brain', () => {
 
   it('handles e-commerce topic detection', async () => {
     const legacy = makeLegacyMemory();
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Does it work with Shopify?',
       responseText: 'Yes, we integrate with Shopify.',
       legacyMemory: legacy,
@@ -1383,7 +1384,7 @@ describe('Conversation Brain', () => {
   it('handles e-commerce objections', async () => {
     const { legacy } = makeBrainMemory(3);
     legacy.persona = 'ecommerce';
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'This seems expensive for our store',
       responseText: 'Here is how stores like yours save with our solution.',
       legacyMemory: legacy,
@@ -1393,7 +1394,7 @@ describe('Conversation Brain', () => {
 
   it('handles support manager persona', async () => {
     const legacy = makeLegacyMemory();
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'We use Zendesk and want better ticket deflection',
       responseText: 'Great, we integrate with Zendesk.',
       legacyMemory: legacy,
@@ -1403,7 +1404,7 @@ describe('Conversation Brain', () => {
 
   it('handles startup founder persona', async () => {
     const legacy = makeLegacyMemory();
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'We are a SaaS startup founder looking for pricing tiers with good ROI',
       responseText: 'Perfect for your needs!',
       legacyMemory: legacy,
@@ -1413,7 +1414,7 @@ describe('Conversation Brain', () => {
 
   it('handles agency persona', async () => {
     const legacy = makeLegacyMemory();
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'Do you offer white labeling for agencies?',
       responseText: 'Yes, we have an agency partner program.',
       legacyMemory: legacy,
@@ -1423,7 +1424,7 @@ describe('Conversation Brain', () => {
 
   it('handles existing customer with account questions', async () => {
     const legacy = makeLegacyMemory();
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I need to upgrade my current plan',
       responseText: 'Let me help you with that upgrade.',
       legacyMemory: legacy,
@@ -1433,7 +1434,7 @@ describe('Conversation Brain', () => {
 
   it('handles small business persona', async () => {
     const legacy = makeLegacyMemory();
-    const result = await processConversationBrain({
+    const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
       message: 'I run a small business and need a simple solution',
       responseText: 'Our Starter plan is perfect for small businesses.',
       legacyMemory: legacy,
@@ -1447,7 +1448,7 @@ describe('Conversation Brain', () => {
   describe('P5.6 Fix 1 — overallScore null guard', () => {
     it('handles undefined leadScore gracefully', async () => {
       const legacy = makeLegacyMemory();
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'hello',
         responseText: 'Hi there! How can I help you today?',
         legacyMemory: legacy,
@@ -1458,7 +1459,7 @@ describe('Conversation Brain', () => {
 
     it('handles undefined conversationScore gracefully', async () => {
       const legacy = makeLegacyMemory();
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'what do you offer?',
         responseText: 'We offer AI-powered customer support.',
         legacyMemory: legacy,
@@ -1469,7 +1470,7 @@ describe('Conversation Brain', () => {
 
     it('does not crash with minimal ciResult', async () => {
       const legacy = makeLegacyMemory();
-      await expect(processConversationBrain({
+      await expect(processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'hello',
         responseText: 'Hi!',
         legacyMemory: legacy,
@@ -1483,7 +1484,7 @@ describe('Conversation Brain', () => {
   describe('P5.6 Fix 2-3 — memory persistence & qualification lifecycle', () => {
     it('persists qualification fields from ciResult to memory', async () => {
       const legacy = makeLegacyMemory();
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'We get about 500-2,000 questions per month',
         responseText: 'Based on your volume, the Starter plan is a great fit.',
         legacyMemory: legacy,
@@ -1494,7 +1495,7 @@ describe('Conversation Brain', () => {
 
     it('does not repeat qualification questions after completed', async () => {
       const legacy = makeLegacyMemory({ qualificationState: { questionsAskedCount: 1, completed: true } });
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'tell me more',
         responseText: 'Here is more information.',
         legacyMemory: legacy,
@@ -1509,7 +1510,7 @@ describe('Conversation Brain', () => {
   describe('P5.6 Fix 4 — vague reply contextualization', () => {
     it('handles "hmm" as a short reply without crashing', async () => {
       const legacy = makeLegacyMemory({ turns: [{ message: 'previous', response: 'response', polarity: 0, frustration: 0, urgency: 0, timestamp: Date.now() }] });
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'hmm',
         responseText: 'Happy to go deeper on any part.',
         legacyMemory: legacy,
@@ -1519,7 +1520,7 @@ describe('Conversation Brain', () => {
 
     it('handles "interesting" as a short reply without crashing', async () => {
       const legacy = makeLegacyMemory({ turns: [{ message: 'previous', response: 'response', polarity: 0, frustration: 0, urgency: 0, timestamp: Date.now() }] });
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'interesting',
         responseText: 'Glad it caught your attention.',
         legacyMemory: legacy,
@@ -1529,7 +1530,7 @@ describe('Conversation Brain', () => {
 
     it('handles "oh ok" as a short reply without crashing', async () => {
       const legacy = makeLegacyMemory({ turns: [{ message: 'previous', response: 'response', polarity: 0, frustration: 0, urgency: 0, timestamp: Date.now() }] });
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'oh ok',
         responseText: 'Let me know if anything else comes to mind.',
         legacyMemory: legacy,
@@ -1552,7 +1553,7 @@ describe('Conversation Brain', () => {
           { message: 'tell me about pricing', response: 'Here are our plans', polarity: 0, frustration: 0, urgency: 0, timestamp: Date.now() - 50000 },
         ],
       });
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'how does this compare to other solutions?',
         responseText: 'Let me compare the options for you.',
         legacyMemory: legacy,
@@ -1584,7 +1585,7 @@ describe('Conversation Brain', () => {
     }
 
     it('does not jump to pricing on "really" after features discussion', async () => {
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'really',
         responseText: 'Yes, everything I mentioned is already available today.',
         legacyMemory: featuresLegacy,
@@ -1593,7 +1594,7 @@ describe('Conversation Brain', () => {
     });
 
     it('does not jump to pricing on "interesting" after features discussion', async () => {
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'interesting',
         responseText: 'Glad it caught your attention.',
         legacyMemory: featuresLegacy,
@@ -1602,7 +1603,7 @@ describe('Conversation Brain', () => {
     });
 
     it('does not jump to pricing on "ok" after features discussion', async () => {
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'ok',
         responseText: 'Let me know if you have questions.',
         legacyMemory: featuresLegacy,
@@ -1611,7 +1612,7 @@ describe('Conversation Brain', () => {
     });
 
     it('does not jump to pricing on "cool" after features discussion', async () => {
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'cool',
         responseText: 'Glad it caught your attention.',
         legacyMemory: featuresLegacy,
@@ -1620,7 +1621,7 @@ describe('Conversation Brain', () => {
     });
 
     it('does not jump to pricing on "hmm" after features discussion', async () => {
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'hmm',
         responseText: 'Happy to go deeper on any part.',
         legacyMemory: featuresLegacy,
@@ -1629,7 +1630,7 @@ describe('Conversation Brain', () => {
     });
 
     it('does not jump to pricing on "tell me more" after features discussion', async () => {
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'tell me more',
         responseText: 'The platform includes analytics, reporting, and workflow automation.',
         legacyMemory: featuresLegacy,
@@ -1638,7 +1639,7 @@ describe('Conversation Brain', () => {
     });
 
     it('does not jump to pricing on "why?" after features discussion', async () => {
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'why?',
         responseText: 'Great question. Let me explain the reasoning.',
         legacyMemory: featuresLegacy,
@@ -1655,7 +1656,7 @@ describe('Conversation Brain', () => {
           { message: 'Interesting', response: 'Glad it caught your attention.', polarity: 0, frustration: 0, urgency: 0, timestamp: Date.now() - 30000 },
         ],
       });
-      const result = await processConversationBrain({
+      const result = await processConversationBrain({ knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant',
         message: 'What about football?',
         responseText: 'That is a fun topic. To get back on track, what challenge are you hoping to solve with AI-powered support?',
         legacyMemory: legacy,

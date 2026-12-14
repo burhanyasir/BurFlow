@@ -4,100 +4,51 @@ import { PageHeader } from '../../components/ui/PageHeader';
 import { SectionContainer } from '../../components/ui/SectionContainer';
 import { GlassPanel } from '../../components/ui/GlassPanel';
 import { Seo } from '../../components/seo/Seo';
+import { buildWidgetSnippet } from '../../lib/widget-snippet';
+
+const PLACEHOLDER = { tenantId: 'your-tenant-slug', primaryColor: '#006248', position: 'right' };
 
 const PLATFORMS = [
   {
     name: 'HTML Snippet',
-    description: 'Copy and paste the embed script into any HTML page.',
-    code: `<script>
-  window.CE_WIDGET_CONFIG = {
-    apiKey: "your_api_key",
-    position: "bottom-right",
-    primaryColor: "#8A1538",
-    greeting: "Hi! How can I help?",
-    suggestions: ["What plans do you offer?", "How does grounding work?"]
-  };
-</script>
-<script src="https://cdn.conversationengine.com/widget.js" async defer></script>`,
+    description: 'Copy and paste the embed script just before the closing </body> tag of any HTML page. Replace your-tenant-slug with the slug shown in your BurFlow dashboard.',
+    code: buildWidgetSnippet('vanilla', PLACEHOLDER),
   },
   {
     name: 'React / Next.js',
-    description: 'Install the npm package and render the Widget component.',
-    code: `import { ConversationWidget } from "@conversation-engine/react-widget";
-
-export default function App() {
-  return (
-    <ConversationWidget
-      apiKey="your_api_key"
-      position="bottom-right"
-      primaryColor="#8A1538"
-      greeting="Hi! How can I help?"
-    />
-  );
-}`,
+    description: 'There is no npm package to install — load the same widget script from a small client component in your root layout.',
+    code: buildWidgetSnippet('react', PLACEHOLDER),
   },
   {
     name: 'Shopify',
-    description: 'Add the widget snippet to your theme layout file.',
-    code: `<!-- In theme.liquid, before </body> -->
-{% if template != 'checkout' %}
-<script>
-  window.CE_WIDGET_CONFIG = {
-    apiKey: "your_api_key",
-    position: "bottom-right",
-    primaryColor: "#8A1538"
-  };
-</script>
-<script src="https://cdn.conversationengine.com/widget.js" async defer></script>
-{% endif %}`,
+    description: 'Add the widget snippet to your theme layout file, just before </body>.',
+    code: buildWidgetSnippet('shopify', PLACEHOLDER),
   },
   {
     name: 'WordPress',
-    description: 'Add the embed code via a plugin or theme footer.',
-    code: `// Add to functions.php or use a code snippet plugin
-add_action('wp_footer', function() {
-  if (!is_checkout()) {
-    ?>
-    <script>
-      window.CE_WIDGET_CONFIG = {
-        apiKey: "<?= get_option('ce_api_key') ?>",
-        position: "bottom-right"
-      };
-    </script>
-    <script src="https://cdn.conversationengine.com/widget.js" async defer></script>
-    <?php
-  }
-});`,
+    description: 'Add the embed code via a code-snippets plugin or your theme footer.',
+    code: buildWidgetSnippet('wordpress', PLACEHOLDER),
   },
   {
     name: 'Webflow',
-    description: 'Add an embed element before the closing </body> tag.',
-    code: `<!-- Add an "Embed" element in Webflow Designer before </body> -->
-<script>
-  window.CE_WIDGET_CONFIG = {
-    apiKey: "your_api_key",
-    position: "bottom-right",
-    primaryColor: "#8A1538",
-    greeting: "Hi! How can I help?"
-  };
-</script>
-<script src="https://cdn.conversationengine.com/widget.js" async defer></script>`,
+    description: 'Add the snippet in Project Settings → Custom Code → Footer Code.',
+    code: buildWidgetSnippet('webflow', PLACEHOLDER),
   },
 ];
 
 const CONFIG_OPTIONS = [
-  { key: 'apiKey', type: 'string', description: 'Your unique widget API key from the dashboard.' },
-  { key: 'position', type: '"bottom-right" | "bottom-left"', description: 'Widget position on the page.' },
-  { key: 'primaryColor', type: 'string (hex)', description: 'Primary brand color for the widget.' },
-  { key: 'greeting', type: 'string', description: 'Initial greeting message shown in the widget.' },
-  { key: 'suggestions', type: 'string[]', description: 'Up to 4 suggested questions to start with.' },
-  { key: 'showBranding', type: 'boolean', description: 'Show or hide the BurFlow branding.' },
+  { key: 'data-tenant-id', type: 'string', description: 'Your public tenant slug from the BurFlow dashboard (required). The widget exchanges it for a short-lived token at runtime — no API key or token goes in the snippet.' },
+  { key: 'data-api-url', type: 'string (absolute URL)', description: 'BurFlow API origin. Keep the value from your dashboard snippet.' },
+  { key: 'data-primary-color', type: 'string (hex)', description: 'Primary brand color for the widget launcher and header.' },
+  { key: 'data-position', type: '"bottom-right" | "bottom-left"', description: 'Widget position on the page.' },
+  { key: 'data-title', type: 'string', description: 'Optional header title override.' },
+  { key: 'data-lang', type: 'string', description: 'Optional locale override, e.g. "en".' },
 ];
 
 export default function WidgetPage() {
   return (
     <div className="relative min-h-screen bg-obsidian text-white">
-      <Seo title="Widget Integration" description="Embed the BurFlow widget on any website with a single snippet or package install." path="/docs/widget" />
+      <Seo title="Widget Integration" description="Embed the BurFlow widget on any website with a single snippet." path="/docs/widget" />
       <div className="pt-20 px-4 max-w-4xl mx-auto">
         <nav className="flex items-center gap-2 text-sm text-white/50">
           <Link to="/docs" className="hover:text-white transition-colors">Docs Home</Link>
@@ -109,7 +60,7 @@ export default function WidgetPage() {
       <PageHeader
         badge="WIDGET INTEGRATION"
         title="Embed on any platform."
-        description="Our widget works everywhere. Copy a snippet, install a package, or follow the platform-specific guide below."
+        description="Our widget works everywhere. Copy the snippet for your platform below — there is no package to install."
       />
 
       <SectionContainer containerClassName="max-w-4xl">
@@ -168,7 +119,7 @@ export default function WidgetPage() {
             <li>Click the bubble to open the widget — you should see your custom greeting.</li>
             <li>Type a test question that your knowledge base can answer.</li>
             <li>Check that the response includes citations and a confidence indicator.</li>
-            <li>If the widget does not appear, check the browser console for errors and verify your API key.</li>
+            <li>If the widget does not appear, check the browser console for errors and confirm the script tag and your tenant slug are present in the page source. The onboarding verify step fetches your page and checks for both.</li>
           </ol>
         </GlassPanel>
       </SectionContainer>

@@ -80,6 +80,8 @@ import { createAgentChatRoutes } from './routes/agent-chat';
 import { createWebsiteScannerRoutes } from './routes/website-scanner';
 import { createAgencyRoutes } from './routes/agency';
 import { dispatchLeadAlerts, LeadNotificationConfig } from './services/lead-notifier';
+import { assertStrongProductionSecret, parseTrustProxy } from './utils/env-config';
+import { countTenantKnowledgeChunks } from './utils/knowledge-chunks';
 import { KbJobQueue, KbIndexWorker } from './workers';
 
 const logger = createLogger('saas-api');
@@ -126,17 +128,13 @@ for (const { key, purpose } of REQUIRED_ENV_VARS) {
   }
 }
 
-// Refuse to run production with a known development widget secret — widget tokens
-// signed with any published dev secret must never be accepted in production.
+// Refuse to run production with weak or known placeholder/development
+// secrets — tokens signed with a published or guessable secret must never
+// be accepted in production. Applies to every signing/shared secret.
 if (NODE_ENV === 'production') {
-  const DEV_WIDGET_SECRETS = [
-    'development-widget-secret-do-not-use-in-production',
-    'dev-widget-secret',
-    'local-dev-widget-secret-1234567890123456789012345678901234567890',
-  ];
-  if (DEV_WIDGET_SECRETS.includes(process.env.WIDGET_SECRET || '')) {
-    throw new Error('WIDGET_SECRET is set to a known development value. Refusing to start in production — generate a new random secret.');
-  }
+  assertStrongProductionSecret('JWT_SECRET', process.env.JWT_SECRET);
+  assertStrongProductionSecret('WIDGET_SECRET', process.env.WIDGET_SECRET);
+  assertStrongProductionSecret('INTERNAL_SYNC_KEY', process.env.INTERNAL_SYNC_KEY);
 }
 
 for (const { key, purpose } of OPTIONAL_WARN_ENV_VARS) {
@@ -299,6 +297,11 @@ const kbIndexWorker = new KbIndexWorker({
 
 const app = express();
 
+// Behind the production reverse proxy, req.ip must reflect the real client
+// (rate limiting, audit logs) without trusting spoofable forwarded headers
+// beyond the proxy hop. TRUST_PROXY overrides; default 1 hop in production.
+app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY, NODE_ENV));
+
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
@@ -386,15 +389,25 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// Stricter rate limiting for auth endpoints
-app.use('/api/auth/login', createRateLimit({ windowMs: 900000, max: 20 }));
+// Stricter rate limiting for auth endpoints. Login is throttled per
+// IP+account so credential stuffing against one account is capped even
+// from rotating IPs sharing a NAT, and one noisy IP cannot lock out every
+// account. (In-memory, per-process — see middleware/rate-limit.)
+const loginKey = (req: Request) => {
+  const email = typeof (req.body as any)?.email === 'string' ? (req.body as any).email.toLowerCase() : '';
+  return `login:${req.ip || 'unknown'}:${email}`;
+};
+app.use('/api/auth/login', createRateLimit({ windowMs: 900000, max: 20, keyFn: loginKey }));
+app.use('/api/owner/auth/login', createRateLimit({ windowMs: 900000, max: 10, keyFn: loginKey }));
 app.use('/api/auth/register', createRateLimit({ windowMs: 900000, max: 10 }));
 app.use('/api/auth/signup', createRateLimit({ windowMs: 900000, max: 10 }));
 app.use('/api/auth/forgot-password', createRateLimit({ windowMs: 900000, max: 5 }));
+app.use('/api/auth/resend-verification', createRateLimit({ windowMs: 900000, max: 5 }));
+app.use('/api/auth/resend-verification-by-email', createRateLimit({ windowMs: 900000, max: 5 }));
 
 // Public routes
 app.use('/api/auth', createAuthRoutes(userRepo, tenantRepo, refreshTokenRepo, JWT_SECRET, widgetConfigRepo, kbJobQueue, signupEventRepo));
-app.use('/api/auth', createPasswordResetRoutes(userRepo));
+app.use('/api/auth', createPasswordResetRoutes(userRepo, refreshTokenRepo));
 app.use('/api/auth', createVerifyRoutes(userRepo, JWT_SECRET));
 
 // Widget public routes. Token minting is rate-limited per IP+tenant, and the
@@ -405,7 +418,7 @@ app.use('/api/widget/public-token', createRateLimit({
   max: 60,
   keyFn: (req) => `widget-token:${req.ip || 'unknown'}:${typeof req.query.tenantId === 'string' ? req.query.tenantId : ''}`,
 }));
-app.use('/api/widget', guardPublicWidgetRoutes(tenantRepo, widgetConfigRepo), createWidgetRoutes(widgetConfigRepo, JWT_SECRET, tenantRepo, db));
+app.use('/api/widget', guardPublicWidgetRoutes(tenantRepo, widgetConfigRepo), createWidgetRoutes(widgetConfigRepo, JWT_SECRET, tenantRepo, { primaryDb: db, knowledgeDb }));
 
 // Protected routes
 const auth = authMiddleware(JWT_SECRET);
@@ -763,9 +776,8 @@ if (require.main === module) {
       for (const tenant of tenants) {
         const config = widgetConfigRepo.get(tenant.id);
         if (!config) continue; // No widget configured
-        const chunkCount = knowledgeDb
-          ? (knowledgeDb.prepare('SELECT COUNT(*) as c FROM kb_chunks WHERE tenant_id = ?').get(tenant.id) as any)?.c || 0
-          : 0;
+        // kb_chunks lives on the primary db; snapshots on the knowledge db.
+        const chunkCount = countTenantKnowledgeChunks(db, knowledgeDb, tenant.id);
         if (chunkCount === 0) {
           console.warn(`[HealthCheck] TENANT_NO_KNOWLEDGE — tenant=${tenant.id} (${tenant.name}) has widget configured but 0 knowledge chunks`);
         }

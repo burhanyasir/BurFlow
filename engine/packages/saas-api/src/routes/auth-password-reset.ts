@@ -1,12 +1,12 @@
 import { Router, Request, Response } from 'express';
-import { UserRepository, generateResetToken, comparePassword, hashPassword, isExpired } from '@conversation-engine/saas-core';
+import { UserRepository, RefreshTokenRepository, generateResetToken, hashPassword, isExpired } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validationError, PASSWORD_MIN, PASSWORD_MAX } from '../middleware/validate';
 import { getEmailService } from '../services/email';
 
 const baseLogger = createLogger('saas-api:auth-password-reset');
 
-export function createPasswordResetRoutes(userRepo: UserRepository): Router {
+export function createPasswordResetRoutes(userRepo: UserRepository, refreshTokenRepo?: RefreshTokenRepository): Router {
   const router = Router();
 
   router.post('/forgot-password', requireJsonObject, (req: Request, res: Response) => {
@@ -67,6 +67,10 @@ export function createPasswordResetRoutes(userRepo: UserRepository): Router {
         resetToken: null,
         resetTokenExpiry: null,
       });
+      // A reset may mean the account was compromised: revoke every
+      // refresh session so existing logins cannot outlive it. (Access
+      // JWTs are stateless and expire on their own schedule.)
+      refreshTokenRepo?.revokeAllForUser(user.id);
 
       logAuditEvent(createContextLogger(baseLogger), { event: 'reset_password', success: true, userId: user.id });
       res.json({ message: 'Password has been reset successfully' });

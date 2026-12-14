@@ -3,6 +3,7 @@ import { apiClient } from '../../../lib/api-client';
 import { storage } from '../../../lib/storage';
 import { useAuth } from '../../../lib/auth-context';
 import { deriveBusinessIntelligenceSnapshot } from '../../../utils/business-profile';
+import { buildWidgetSnippet, htmlHasWidgetInstall } from '../../../lib/widget-snippet';
 
 const STORAGE_KEY = 'onboarding_v2_progress';
 
@@ -88,7 +89,14 @@ function loadSaved(): OnboardingData {
     if (saved) {
       const parsed = JSON.parse(saved);
       const currentStep = Math.min(Math.max(Number(parsed.currentStep) || 0, 0), STEPS.length - 1);
-      return { ...defaultData, ...parsed, currentStep, completedSteps: parsed.completedSteps || [] };
+      const merged = { ...defaultData, ...parsed, currentStep, completedSteps: parsed.completedSteps || [] };
+      // Purge any previously fabricated local tenant: it never existed on
+      // the server, so its snippet could never work. Force re-creation.
+      if (typeof merged.workspace?.tenantId === 'string' && merged.workspace.tenantId.startsWith('local-')) {
+        merged.workspace = { ...merged.workspace, tenantId: null, slug: null };
+        merged.embed = { ...merged.embed, agentId: '', widgetToken: null, snippet: null, widgetVerified: false };
+      }
+      return merged;
     }
   } catch {}
   return { ...defaultData };
@@ -238,22 +246,14 @@ export function useOnboardingState() {
       });
       return { tenantId: tenant.id, slug: tenant.slug };
     } catch (err: any) {
+      // Never fabricate a local tenant on failure: no server workspace
+      // means any snippet we showed would be dead. Surface the error and
+      // leave tenantId/agentId unset so no snippet is produced.
       const status = err?.status;
       if (typeof status === 'number' && status >= 400) {
         throw err;
       }
-      const fallbackTenantId = `local-${Date.now()}`;
-      const fallbackSlug = (data.workspace.name || 'local-workspace').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'local-workspace';
-      setData(prev => {
-        const next = {
-          ...prev,
-          workspace: { ...prev.workspace, tenantId: fallbackTenantId, slug: fallbackSlug },
-          embed: { ...prev.embed, agentId: fallbackSlug },
-        };
-        persist(next);
-        return next;
-      });
-      return { tenantId: fallbackTenantId, slug: fallbackSlug };
+      throw new Error('Could not reach the server, so your workspace was not created. Check your connection and try again.');
     }
   }, [data.workspace.name, data.workspace.website, data.workspace.industry, persist, refreshUser]);
 
@@ -288,22 +288,13 @@ export function useOnboardingState() {
         return next;
       });
     } catch (err: any) {
+      // Network failure while restoring: keep whatever real workspace state
+      // we already have. Never invent a local tenant (its snippet would be
+      // dead); the user can retry once connectivity returns.
       const status = err?.status;
       if (typeof status === 'number' && status >= 400) {
         throw err;
       }
-
-      const fallbackTenantId = `local-${Date.now()}`;
-      const fallbackSlug = 'local-workspace';
-      setData(prev => {
-        const next = {
-          ...prev,
-          workspace: { ...prev.workspace, tenantId: fallbackTenantId, slug: fallbackSlug },
-          embed: { ...prev.embed, agentId: fallbackSlug },
-        };
-        persist(next);
-        return next;
-      });
     }
   }, [persist]);
 
@@ -462,25 +453,93 @@ export function useOnboardingState() {
   }, [data.custom, getBusinessProfile]);
 
   const getWidgetSnippet = useCallback(async (): Promise<string> => {
-    const snippet = await apiClient.getText(`/widget/snippet?token=${data.embed.widgetToken}`);
+    // Canonical generator only (lib/widget-snippet) — the server snippet
+    // endpoint produced a divergent host/format and is no longer used here.
+    const tenantId = data.embed.agentId || data.workspace.slug || '';
+    if (!tenantId || tenantId.startsWith('local-')) {
+      throw new Error('Create your workspace first — there is no tenant to generate a snippet for yet.');
+    }
+    const snippet = buildWidgetSnippet('vanilla', {
+      tenantId,
+      primaryColor: data.custom.primaryColor,
+      position: data.custom.position,
+    });
     setData(prev => {
       const next = { ...prev, embed: { ...prev.embed, snippet } };
       persist(next);
       return next;
     });
     return snippet;
-  }, [data.embed.widgetToken, persist]);
+  }, [data.embed.agentId, data.workspace.slug, data.custom.primaryColor, data.custom.position, persist]);
 
-  const verifyInstallation = useCallback(async (): Promise<boolean> => {
-    const result = await apiClient.post<{ valid: boolean }>('/widget/verify', { token: data.embed.widgetToken });
-    const active = Boolean(result.valid);
-    setData(prev => {
-      const next = { ...prev, embed: { ...prev.embed, widgetVerified: active } };
-      persist(next);
-      return next;
-    });
-    return active;
-  }, [data.embed.widgetToken, persist]);
+  /**
+   * Real install verification: fetch the customer's page and require BOTH
+   * the widget script tag and this tenant's slug in the returned HTML
+   * before claiming the widget is live. (The old check only validated our
+   * own token, which proved nothing about the customer's site.)
+   *
+   * Preferred path is the server-side endpoint POST /api/widget/verify-install
+   * { url, tenantId } -> { installed, scriptFound, tenantFound } (server
+   * fetch avoids browser CORS). Until that endpoint exists, fall back to a
+   * direct browser fetch; if CORS/network blocks reading the page we report
+   * "could not verify" rather than claiming success.
+   */
+  const verifyInstallation = useCallback(async (siteUrl?: string): Promise<boolean> => {
+    const tenantId = data.embed.agentId || data.workspace.slug || '';
+    const rawUrl = (siteUrl || data.workspace.website || '').trim();
+    if (!tenantId || tenantId.startsWith('local-')) {
+      throw new Error('Create your workspace first, then install the snippet before verifying.');
+    }
+    if (!rawUrl) {
+      throw new Error('Enter the website URL where you installed the snippet.');
+    }
+    const url = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+    try {
+      new URL(url);
+    } catch {
+      throw new Error('That website URL does not look valid.');
+    }
+
+    const setVerified = (active: boolean) => {
+      setData(prev => {
+        const next = { ...prev, embed: { ...prev.embed, widgetVerified: active } };
+        persist(next);
+        return next;
+      });
+    };
+
+    // 1) Server-side check (definitive when the endpoint is available).
+    try {
+      const result = await apiClient.post<{ installed?: boolean; scriptFound?: boolean; tenantFound?: boolean }>(
+        '/widget/verify-install',
+        { url, tenantId },
+      );
+      if (typeof result.installed === 'boolean') {
+        setVerified(result.installed);
+        return result.installed;
+      }
+    } catch (err: any) {
+      // 404/501 = endpoint not deployed yet → fall through to browser fetch.
+      // Other errors also fall through; the browser check is still real.
+      void err;
+    }
+
+    // 2) Browser fetch of the customer page.
+    let html: string;
+    try {
+      const res = await fetch(url, { credentials: 'omit' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      html = await res.text();
+    } catch {
+      setVerified(false);
+      throw new Error(
+        'Could not read your website from the browser (it may block cross-origin reads), so the install is not verified yet. Open the site, confirm the widget bubble appears, then try again.',
+      );
+    }
+    const installed = htmlHasWidgetInstall(html, tenantId);
+    setVerified(installed);
+    return installed;
+  }, [data.embed.agentId, data.workspace.slug, data.workspace.website, persist]);
 
   const sendTestMessage = useCallback(async (message: string): Promise<ChatMessage> => {
     addTestMessage({ role: 'user', content: message });

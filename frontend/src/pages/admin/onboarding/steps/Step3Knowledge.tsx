@@ -84,11 +84,11 @@ export function Step3Knowledge({
       const totalPages = results.reduce((sum, r) => sum + r.pagesCrawled, 0);
       const warnings = results.filter(r => r.warning).map(r => r.warning);
       if (totalPages > 0) {
-        setCrawlSuccess(`Successfully imported ${totalPages} page(s) from ${results.length} website(s). Your chatbot is now learning from your content.`);
+        setCrawlSuccess(`Successfully imported ${totalPages} page(s) from ${results.length} website(s). Your AI sales agent is now learning from your content.`);
       } else if (warnings.length > 0) {
-        setScanError(`Import completed but no readable content was found: ${warnings[0]}. You can still proceed — your chatbot will use basic setup.`);
+        setScanError(`Import completed but no readable content was found: ${warnings[0]}. You can still proceed — your AI sales agent will use basic setup.`);
       } else {
-        setCrawlSuccess('Website import complete. Your chatbot will use basic setup for now.');
+        setCrawlSuccess('Website import complete. Your AI sales agent will use basic setup for now.');
       }
     } catch (error: any) {
       console.error('Website crawl failed:', error);

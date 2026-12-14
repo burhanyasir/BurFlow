@@ -221,7 +221,7 @@ describe('Leads API', () => {
   });
 
   it('returns 404 for unknown lead id', async () => {
-    const res = await request('GET', '/api/leads/does-not-exist', undefined, tenantAToken);
+    const res = await request('GET', '/api/leads/00000000-0000-4000-8000-000000000000', undefined, tenantAToken);
     expect(res.status).toBe(404);
   });
 

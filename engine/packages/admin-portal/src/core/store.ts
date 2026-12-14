@@ -1,6 +1,6 @@
 export type StoreListener<T> = (state: T, prevState: T) => void;
 
-export class Store<T extends Record<string, unknown>> {
+export class Store<T extends object> {
   private state: T;
   private listeners: Map<keyof T, Array<StoreListener<any>>> = new Map();
   private globalListeners: Array<(state: T) => void> = [];

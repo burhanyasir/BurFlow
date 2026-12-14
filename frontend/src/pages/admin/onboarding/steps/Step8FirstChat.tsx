@@ -53,7 +53,7 @@ export function Step8FirstChat({ agentId, messages, businessProfile, onSend }: P
   if (!agentId) {
     return (
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
-        <h2 className="text-2xl font-bold text-[var(--color-neutral-900)] mb-2">Test Your Chatbot</h2>
+        <h2 className="text-2xl font-bold text-[var(--color-neutral-900)] mb-2">Test Your AI Sales Agent</h2>
         <p className="text-sm text-[var(--color-neutral-500)] mb-8">Complete the earlier steps first to enable the chat test.</p>
         <div className="bg-[var(--color-warning-50)] border border-[var(--color-warning-100)] rounded-xl p-6 text-center">
           <p className="text-sm text-[var(--color-warning-700)]">Please set up your workspace and install the widget first, then return here to test.</p>
@@ -143,7 +143,7 @@ export function Step8FirstChat({ agentId, messages, businessProfile, onSend }: P
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5" /></svg>
             </Button>
           </div>
-          <p className="text-xs text-[var(--color-neutral-400)] mt-2 text-center">Responses come from your live chatbot using your knowledge sources.</p>
+          <p className="text-xs text-[var(--color-neutral-400)] mt-2 text-center">Responses come from your live AI sales agent using your knowledge sources.</p>
         </div>
       </div>
     </motion.div>

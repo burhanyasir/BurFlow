@@ -2,6 +2,7 @@
 import { cn } from '../../../utils/cn';
 import { useTheme } from '../../../theme/ThemeProvider';
 import OwnerInbox from './OwnerInbox';
+import { API_BASE } from '../../../lib/api-client';
 import {
   Crown,
   Building2,
@@ -160,7 +161,7 @@ interface TenantDetail {
 
 function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('owner_token');
-  return fetch(`/api/owner${path}`, {
+  return fetch(`${API_BASE}/owner${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
@@ -284,7 +285,7 @@ function LoginView({ onLogin }: { onLogin: (user: OwnerUser) => void }) {
     }
     setLoading(true);
     try {
-      const res = await fetch('/api/owner/auth/login', {
+      const res = await fetch(`${API_BASE}/owner/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim(), password }),

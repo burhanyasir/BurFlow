@@ -1,4 +1,4 @@
-export type UserRole = 'owner' | 'admin' | 'member' | 'viewer';
+export type UserRole = 'owner' | 'admin' | 'operator' | 'member' | 'viewer';
 export type SubscriptionPlan = 'free' | 'starter' | 'professional' | 'enterprise';
 export type SubscriptionStatus = 'active' | 'trialing' | 'past_due' | 'cancelled' | 'expired';
 export type DocumentStatus = 'queued' | 'parsing' | 'normalizing' | 'chunking' | 'embedding' | 'indexed' | 'published' | 'failed';

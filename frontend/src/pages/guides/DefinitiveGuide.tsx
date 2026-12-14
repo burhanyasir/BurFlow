@@ -43,8 +43,8 @@ The agent captures email, company info, and booking details. Qualified leads get
     id: 'benefits',
     title: 'Benefits of AI Sales Agents',
     content: `**For conversion rates:**
-- 2-5x increase in qualified conversations vs static forms
-- 15-30% conversion rate from engaged visitors (vs 2-5% for forms)
+- Guided conversations instead of a static form
+- Answers in context while intent is high
 - Same-session demo bookings instead of multi-day follow-up
 
 **For sales teams:**
@@ -53,7 +53,7 @@ The agent captures email, company info, and booking details. Qualified leads get
 - No more "what does your product do?" calls
 
 **For support teams:**
-- 40% reduction in repetitive question handling
+- Fewer repetitive questions reaching the team
 - AI handles Tier-1 questions automatically
 - Human agents focus on complex issues
 
@@ -122,10 +122,10 @@ Look for usage-based pricing that scales with your traffic. Avoid per-seat prici
 - **Free tiers**: Most tools offer a free tier for small sites (100-500 messages/month)
 - **Starter plans**: $29-$99/month for growing sites (1,000-10,000 messages/month)
 - **Professional plans**: $99-$299/month for scaling teams (10,000-50,000 messages/month)
-- **Enterprise**: $500+/month with custom volume, SSO, and dedicated support
+- **Enterprise**: custom volume and dedicated support
 
 **Cost per qualified lead**: $5-$50 depending on traffic volume and plan
-**ROI**: Most teams see 3-10x return within the first quarter
+**ROI**: Depends on your traffic, offer, and follow-up process — measure it on your own site
 
 BurFlow specifically offers:
 - Free: $0/mo (100 messages, 1 site scan)
@@ -181,7 +181,7 @@ export default function DefinitiveGuide() {
             {
               '@type': 'Question',
               name: 'What ROI can I expect from an AI sales agent?',
-              acceptedAnswer: { '@type': 'Answer', text: 'Most teams see 2-5x more qualified conversations, 40% reduction in support costs, and 15-30% conversion rates from engaged visitors. ROI typically ranges from 300-1000% within the first quarter.' },
+              acceptedAnswer: { '@type': 'Answer', text: 'It depends on your traffic, offer, and follow-up process. Start on a free plan and measure qualified conversations on your own site before estimating ROI.' },
             },
           ],
         })}</script>

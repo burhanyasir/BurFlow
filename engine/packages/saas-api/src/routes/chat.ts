@@ -167,7 +167,8 @@ export function createChatRoutes(
 
       console.log(`[TRACE:${traceId}] === CHAT REQUEST ===`);
       console.log(`[TRACE:${traceId}] tenantId: ${tenantId}`);
-      console.log(`[TRACE:${traceId}] message: "${typeof message === 'string' ? message?.substring(0, 100) : '[non-string payload]'}"`);
+      // Never log visitor message text — length only.
+      console.log(`[TRACE:${traceId}] message: ${typeof message === 'string' ? `${message.length} chars` : '[non-string payload]'}`);
       console.log(`[TRACE:${traceId}] sessionId: ${sessionId}`);
 
       if (message === undefined || message === null || message === '') {
@@ -245,6 +246,7 @@ export function createChatRoutes(
         sequenceNumber: conversation.messageCount + 1,
         idempotencyKey: idempotencyKey || undefined,
       });
+      conversationRepo.incrementMessageCount(conversation.id);
 
       // ─── Live Human Takeover Guard ─────────────────────────────
       // When a human agent has taken over the session, the visitor's
@@ -252,7 +254,6 @@ export function createChatRoutes(
       // bypassed. The visitor receives an acknowledgement that a rep
       // is reading; all subsequent replies come from the agent API.
       if (handoff && !handoff.isAiManaged(tenantId!, convSessionId)) {
-        conversationRepo.incrementMessageCount(conversation.id);
         console.log(`[TRACE:${traceId}] Session in ${handoff.getSessionState(tenantId!, convSessionId)} — AI bypassed, awaiting human agent`);
         (logger as any).info({ event: 'chat_message_handoff', tenantId, conversationId: conversation.id }, 'Human takeover active — AI response suppressed');
 
@@ -420,7 +421,6 @@ export function createChatRoutes(
       if (handoff && !handoff.isAiManaged(tenantId!, convSessionId)) {
         console.log(`[TRACE:${traceId}] Handoff occurred during LLM call — discarding stale AI response`);
         // Don't save the AI response — the human agent will reply instead
-        conversationRepo.incrementMessageCount(conversation.id);
         return res.json({
           response: TAKEOVER_ACKNOWLEDGEMENT,
           sessionId: convSessionId,

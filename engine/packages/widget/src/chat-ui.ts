@@ -359,10 +359,13 @@ export class ChatWidget {
   private embedPrimaryColor: string | null = null;
   /** Long-lived SSE stream of takeover events (TAKEOVER_STARTED / OPERATOR_MESSAGE / TAKEOVER_ENDED). */
   private takeoverEventsController: AbortController | null = null;
+  private takeoverEventsSubscribed = false;
   /** Polls GET /api/chat/history for operator messages during a human takeover. */
   private agentPollTimer: ReturnType<typeof setInterval> | null = null;
   private agentPollController: AbortController | null = null;
   private configPollTimer: ReturnType<typeof setInterval> | null = null;
+  /** Visible banner shown when the widget cannot reach the backend. */
+  private connectionErrorEl: HTMLDivElement | null = null;
   /** True only when the visitor explicitly clicked "Talk to a human" + confirmed dialog.
    *  Guards against the backend returning humanTakeover:true on a stale session or
    *  the SSE stream pushing TAKEOVER_STARTED for a session that was already in
@@ -423,6 +426,9 @@ export class ChatWidget {
         : merged.widgetPosition;
     }
     if (merged.greetingText !== undefined && merged.greeting === undefined) merged.greeting = merged.greetingText;
+    // Embed snippets historically used data-position="right"|"left".
+    if ((merged.position as string) === 'right') merged.position = 'bottom-right';
+    if ((merged.position as string) === 'left') merged.position = 'bottom-left';
     return merged;
   }
 
@@ -552,8 +558,19 @@ export class ChatWidget {
       this.configLoadPromise = this.fetchRemoteConfig();
       this.startConfigPolling();
     }
-    this.startAgentPolling();
-    this.subscribeTakeoverEvents();
+    // History polling / takeover events require a credential the API
+    // accepts (widget token or API key — a bare tenantId is not auth).
+    // In tokenless (data-tenant-id) embeds the token arrives later via
+    // fetchTokenInBackground, which starts these then; firing them now
+    // would only earn 401s before the exchange completes.
+    if (this.hasChatAuth()) {
+      this.startAgentPolling();
+      this.subscribeTakeoverEvents();
+    }
+  }
+
+  private hasChatAuth(): boolean {
+    return Boolean(this.config.widgetToken || this.config.apiKey);
   }
 
   /**
@@ -576,6 +593,7 @@ export class ChatWidget {
     this.abort();
     this.takeoverEventsController?.abort();
     this.takeoverEventsController = null;
+    this.takeoverEventsSubscribed = false;
     this.agentPollController?.abort();
     this.agentPollController = null;
     if (this.placeholderInterval) { clearInterval(this.placeholderInterval); this.placeholderInterval = null; }
@@ -585,6 +603,8 @@ export class ChatWidget {
     this.container?.remove();
     this.bubbleEl?.remove();
     this.preOpenPanelEl?.remove();
+    this.connectionErrorEl?.remove();
+    this.connectionErrorEl = null;
     this.container = null;
     this.bubbleEl = null;
     this.preOpenPanelEl = null;
@@ -627,7 +647,8 @@ export class ChatWidget {
   private subscribeTakeoverEvents(): void {
     const sessionId = this.config.sessionId;
     const apiUrl = this.config.apiUrl;
-    if (!sessionId) return;
+    if (!sessionId || this.takeoverEventsSubscribed) return;
+    this.takeoverEventsSubscribed = true;
 
     // Defensive: if fetch is unavailable or fails to return a promise, never
     // let subscription break widget mounting (a synchronous throw here would
@@ -638,6 +659,7 @@ export class ChatWidget {
       /* ignore */
     }
     this.takeoverEventsController = new AbortController();
+    const controller = this.takeoverEventsController;
 
     const headers: Record<string, string> = { Accept: 'text/event-stream' };
     if (this.config.tenantId) headers['x-tenant-id'] = this.config.tenantId;
@@ -645,9 +667,15 @@ export class ChatWidget {
     if (this.config.widgetToken) headers['x-widget-token'] = this.config.widgetToken;
 
     const url = `${apiUrl}/api/chat/events?sessionId=${encodeURIComponent(sessionId)}`;
-    Promise.resolve(fetch(url, { headers, signal: this.takeoverEventsController.signal }))
+    let pending: Promise<Response>;
+    try {
+      pending = Promise.resolve(fetch(url, { headers, signal: controller.signal }));
+    } catch (err) {
+      pending = Promise.reject(err);
+    }
+    pending
       .then(async (res) => {
-        if (!res.ok || !res.body) return;
+        if (!res?.ok || !res.body) return;
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -672,6 +700,13 @@ export class ChatWidget {
       })
       .catch(() => {
         // SSE is best-effort; the 4s poll covers failures.
+      })
+      .finally(() => {
+        // Allow a later token refresh / remount to resubscribe, unless a
+        // newer subscription has already replaced this one.
+        if (this.takeoverEventsController === controller) {
+          this.takeoverEventsSubscribed = false;
+        }
       });
   }
 
@@ -717,7 +752,7 @@ export class ChatWidget {
 
       const url = `${apiUrl}/api/chat/history?sessionId=${encodeURIComponent(sessionId)}&after=${this.lastAgentSeq}`;
       const res = await fetch(url, { headers, signal: this.agentPollController?.signal });
-      if (!res.ok) return;
+      if (!res?.ok || typeof res.json !== 'function') return;
       const data = await res.json();
       const incoming: Array<{ id: string; content: string; sequenceNumber: number; createdAt: string }> = data?.messages || [];
       for (const m of incoming) {
@@ -1386,7 +1421,8 @@ export class ChatWidget {
 
     this.abortController = new AbortController();
 
-    await streamChat({
+    try {
+      await streamChat({
       apiUrl: this.config.apiUrl,
       tenantId: this.config.tenantId,
       apiKey: this.config.apiKey,
@@ -1467,7 +1503,14 @@ export class ChatWidget {
           }
         }
       },
-    });
+      });
+    } catch {
+      // streamChat routes failures to onError; this only guards against an
+      // unexpected throw leaving the UI stuck in its streaming state (and
+      // an unhandled rejection from send()).
+      assistantMsg.streaming = false;
+      this.hideTypingIndicator();
+    }
 
     // Safety net: always reset streaming state even if callbacks are missed
     if (this.isStreaming) {
@@ -1996,19 +2039,31 @@ export class ChatWidget {
   }
 
   private renderMarkdown(text: string): string {
+    // Escape quotes as well as angle brackets: link URLs are interpolated
+    // into an href="..." attribute below, so an unescaped quote in message
+    // text could break out of the attribute and inject event handlers.
     let html = text
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
 
     // Bold: **text**
     html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
     // Italic: *text*
     html = html.replace(/(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)/g, '<em>$1</em>');
-    // Links: [text](url)
-    html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;text-decoration:underline;">$1</a>');
+    // Links: [text](url) — only http/https/mailto URLs become anchors.
+    // Anything else (javascript:, data:, protocol-relative, relative, or a
+    // URL containing whitespace/quotes) renders as plain label text.
+    html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_match, label: string, rawUrl: string) => {
+      const url = rawUrl.trim();
+      if (!/^(?:https?:\/\/|mailto:)[^\s"'<>]+$/i.test(url)) return label;
+      const href = url.replace(/"/g, '&quot;');
+      return `<a href="${href}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;text-decoration:underline;">${label}</a>`;
+    });
     // Bare URLs — only match http(s) URLs already present after HTML escaping
-    html = html.replace(/(?<!["'=])(https?:\/\/[^\s<>&]+)/g, (match) => {
+    html = html.replace(/(?<!["'=])(https?:\/\/[^\s<>&"']+)/g, (match) => {
       return `<a href="${match}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;text-decoration:underline;">${match}</a>`;
     });
 
@@ -2158,7 +2213,14 @@ export class ChatWidget {
   private restoreSessionId(): void {
     if (this.config.sessionId) return;
     const key = this.getSessionStorageKey();
-    if (!key) return;
+    if (!key) {
+      // No tenant/token to key persistence on yet — still generate a
+      // sessionId so this page load has a stable conversation identity.
+      // fetchTokenInBackground re-runs this once the tenant is known and
+      // upgrades to the persisted, tenant-keyed session.
+      this.config.sessionId = `session_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      return;
+    }
     try {
       const stored = window.localStorage.getItem(key);
       if (stored) {
@@ -2268,9 +2330,51 @@ export class ChatWidget {
    */
   fetchTokenInBackground(token: string, tenantId?: string): void {
     this.config.widgetToken = token;
-    if (tenantId) this.config.tenantId = tenantId;
-    // Fetch remote config now that we have a valid token.
+    if (tenantId && tenantId !== this.config.tenantId) {
+      const hadTenant = Boolean(this.config.tenantId);
+      this.config.tenantId = tenantId;
+      if (!hadTenant) {
+        // Session was ephemeral (no tenant to key persistence on at mount).
+        // Switch to the persisted tenant-keyed session for continuity
+        // across page loads, then restore any saved messages for it.
+        this.config.sessionId = undefined as any;
+        this.restoreSessionId();
+        if (this.messages.length === 0) this.loadMessages();
+      }
+    }
+    this.setConnectionError(null);
+    // Fetch remote config now that we have a valid token, and keep it fresh.
+    // Empty apiUrl = same-origin, so this resolves to /api/widget/config.
     this.fetchRemoteConfig();
+    this.startConfigPolling();
+    // Authenticated channels deferred at mount (see mount()) start now.
+    // Both are start-once, so token refreshes don't duplicate them.
+    this.startAgentPolling();
+    this.subscribeTakeoverEvents();
+  }
+
+  /**
+   * Show (or clear, with null) a visible failure state. Used when the token
+   * exchange fails so visitors see the chat is unavailable instead of a
+   * bubble that silently never works.
+   */
+  setConnectionError(message: string | null): void {
+    if (typeof document === 'undefined') return;
+    if (!message) {
+      this.connectionErrorEl?.remove();
+      this.connectionErrorEl = null;
+      return;
+    }
+    if (!this.connectionErrorEl) {
+      const el = document.createElement('div');
+      el.className = 'cw-connection-error';
+      el.setAttribute('role', 'alert');
+      const side = this.config.position === 'bottom-left' ? 'left:20px;' : 'right:20px;';
+      el.style.cssText = `position:fixed;bottom:80px;${side}max-width:280px;padding:10px 14px;border-radius:12px;background:#7f1d1d;color:#fff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13px;line-height:1.4;box-shadow:0 8px 32px rgba(0,0,0,0.25);z-index:999999;`;
+      this.connectionErrorEl = el;
+      document.body.appendChild(el);
+    }
+    this.connectionErrorEl.textContent = message;
   }
 
   private async fetchRemoteConfig(): Promise<void> {
@@ -2283,8 +2387,8 @@ export class ChatWidget {
       const response = await fetch(url, {
         headers: configHeaders,
       });
-      if (!response.ok) {
-        console.warn(`[BurFlow Widget] Config fetch failed: HTTP ${response.status} — tenant-specific options may not load.`);
+      if (!response?.ok) {
+        console.warn(`[BurFlow Widget] Config fetch failed: HTTP ${response?.status} — tenant-specific options may not load.`);
         return;
       }
       const remoteConfig = await response.json();

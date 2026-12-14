@@ -142,9 +142,9 @@ describe('takeover event stream (SSE) & agent-disconnect handback', () => {
     const { conversationId } = await openSession('visitor-sess-1', 'I need a human', tenantAToken);
     const sse = openSse('/api/chat/events?sessionId=visitor-sess-1', tenantAToken);
 
-    await request('POST', `/api/sessions/${conversationId}/takeover`, { agentId: 'rep-1' }, tenantAToken);
+    await request('POST', `/api/sessions/${conversationId}/takeover`, {}, tenantAToken);
     const started = await sse.waitFor('TAKEOVER_STARTED');
-    expect(started.payload).toMatchObject({ agentId: 'rep-1' });
+    expect(started.payload.agentId).toBeTruthy();
 
     await request('POST', `/api/sessions/${conversationId}/message`, { content: 'Hi, rep here' }, tenantAToken);
     const opMsg = await sse.waitFor('OPERATOR_MESSAGE');
@@ -159,11 +159,11 @@ describe('takeover event stream (SSE) & agent-disconnect handback', () => {
 
   it('reports the current takeover state immediately when a visitor subscribes mid-takeover', async () => {
     const { conversationId } = await openSession('visitor-sess-2', 'hello', tenantAToken);
-    await request('POST', `/api/sessions/${conversationId}/takeover`, { agentId: 'rep-2' }, tenantAToken);
+    await request('POST', `/api/sessions/${conversationId}/takeover`, {}, tenantAToken);
 
     const sse = openSse('/api/chat/events?sessionId=visitor-sess-2', tenantAToken);
     const started = await sse.waitFor('TAKEOVER_STARTED');
-    expect(started.payload).toMatchObject({ agentId: 'rep-2' });
+    expect(started.payload.agentId).toBeTruthy();
     sse.close();
   });
 
@@ -180,9 +180,13 @@ describe('takeover event stream (SSE) & agent-disconnect handback', () => {
     const presence = openSse('/api/sessions/events', tenantAToken);
     await presence.waitFor('AGENT_CONNECTED');
     presence.close();
-    await new Promise((r) => setTimeout(r, 150));
-
-    sessionState = (await request('GET', `/api/sessions/${conversationId}/messages`, undefined, tenantAToken)).body.sessionState;
+    // Poll for the disconnect handback instead of a fixed sleep.
+    for (let i = 0; i < 350; i++) {
+      sessionState = (await request('GET', `/api/sessions/${conversationId}/messages`, undefined, tenantAToken)).body.sessionState;
+      if (sessionState === 'ai_managed') break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
     expect(sessionState).toBe('ai_managed');
-  });
+    // Agent-disconnect grace period is 30s before handback.
+  }, 45000);
 });

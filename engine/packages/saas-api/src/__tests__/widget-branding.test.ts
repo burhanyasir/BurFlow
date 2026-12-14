@@ -20,8 +20,8 @@ describe('widget branding & customization API', () => {
   let ownerToken: string;
   let widgetToken: string;
 
-  async function request(method: string, path: string, body?: any, token?: string) {
-    const h: Record<string, string> = { 'Content-Type': 'application/json' };
+  async function request(method: string, path: string, body?: any, token?: string, extraHeaders?: Record<string, string>) {
+    const h: Record<string, string> = { 'Content-Type': 'application/json', ...(extraHeaders || {}) };
     if (token) h['Authorization'] = `Bearer ${token}`;
     return new Promise<{ status: number; body: any }>((resolve) => {
       const http = require('http');
@@ -92,7 +92,7 @@ describe('widget branding & customization API', () => {
   });
 
   it('exposes branding fields to the public GET without leaking secrets', async () => {
-    const res = await request('GET', `/api/widget/config?token=${encodeURIComponent(widgetToken)}`);
+    const res = await request('GET', `/api/widget/config?token=${encodeURIComponent(widgetToken)}`, undefined, undefined, { Origin: 'https://example.com' });
     expect(res.status).toBe(200);
     expect(res.body.primaryColor).toBe('#22c55e');
     expect(res.body.theme).toBe('dark');
@@ -185,7 +185,7 @@ describe('widget branding & customization API', () => {
   });
 
   it('does not leak secrets to the public GET even when configured', async () => {
-    const res = await request('GET', `/api/widget/config?token=${encodeURIComponent(widgetToken)}`);
+    const res = await request('GET', `/api/widget/config?token=${encodeURIComponent(widgetToken)}`, undefined, undefined, { Origin: 'https://example.com' });
     expect(res.status).toBe(200);
     expect(res.body).not.toHaveProperty('notificationEmail');
     expect(res.body).not.toHaveProperty('slackWebhookUrl');

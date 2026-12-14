@@ -172,7 +172,7 @@ export default function ROICalculator() {
             <div className="mt-6 divide-y divide-[var(--color-neutral-200)] border-y border-[var(--color-neutral-200)]">
               {[
                 { q: 'How does BurFlow increase conversion rates?', a: "BurFlow proactively engages visitors, understands your products and pricing, and guides them toward booking a demo. Instead of a static form, visitors get a personalized conversation that addresses their specific needs." },
-                { q: 'Is the ROI estimate accurate?', a: 'This calculator uses industry benchmarks (2-3x conversion lift, 40% support deflection). Your actual results depend on traffic volume, product complexity, and pricing. Most teams see measurable impact within the first week.' },
+                { q: 'Is the ROI estimate accurate?', a: 'This is an illustrative estimate based on the numbers you enter, not a promised result. Actual outcomes depend on traffic volume, product complexity, pricing, and follow-up.' },
                 { q: 'What if I am already using a chatbot?', a: 'BurFlow complements or replaces existing chatbots. Teams using basic chatbots typically see an additional 50-100% improvement in conversion after switching to BurFlow product-aware AI.' },
               ].map(faq => (
                 <details key={faq.q} className="group py-4">

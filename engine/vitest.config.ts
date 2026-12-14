@@ -36,16 +36,19 @@ const workspacePackages = [
   'widget',
 ];
 
-const sourceAliases: [string, string][] = workspacePackages.map((pkg) => [
-  `@conversation-engine/${pkg}`,
-  resolve(__dirname, `packages/${pkg}/src/index.ts`),
-]);
+// Vite/Vitest alias entries must be { find, replacement } objects; tuple
+// entries are silently ignored, which made every suite importing a workspace
+// package fail to resolve unless a stale dist/ build happened to exist.
+const sourceAliases = workspacePackages.map((pkg) => ({
+  find: new RegExp(`^@conversation-engine/${pkg}$`),
+  replacement: resolve(__dirname, `packages/${pkg}/src/index.ts`),
+}));
 
 // Also handle the one @platform/* package used in tests
-sourceAliases.push([
-  '@platform/admin-dashboard',
-  resolve(__dirname, 'packages/admin-dashboard/src/index.ts'),
-]);
+sourceAliases.push({
+  find: /^@platform\/admin-dashboard$/,
+  replacement: resolve(__dirname, 'packages/admin-dashboard/src/index.ts'),
+});
 
 export default defineConfig({
   resolve: {

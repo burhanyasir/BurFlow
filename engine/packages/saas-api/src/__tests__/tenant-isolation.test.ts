@@ -57,7 +57,7 @@ describe('Tenant isolation — cross-leak assertion', () => {
 
     // Add knowledge to Tenant A only
     const kb = kbRepo.create(tenantA, 'KB A');
-    const doc = docRepo.create(tenantA, kb.id, 'https://tenant-a-secret.com', 'Tenant A Secret Page');
+    const doc = docRepo.create({ knowledgeBaseId: kb.id, tenantId: tenantA, filename: 'Tenant A Secret Page', sourceType: 'url', sourceUrl: 'https://tenant-a-secret.com' });
     chunkRepo.insertMany(kb.id, tenantA, doc.id, [
       { content: 'TENANT_A_SECRET: The pricing is $99/month for enterprise.', metadata: { title: 'Secret Pricing' } },
       { content: 'TENANT_A_SECRET: Our internal API key is sk-abc-123-secret.', metadata: { title: 'Internal API Key' } },
@@ -83,7 +83,7 @@ describe('Tenant isolation — cross-leak assertion', () => {
   });
 
   it('getBusinessKnowledge returns data for Tenant A, empty for Tenant B', () => {
-    const provider = new DbKnowledgeBaseProvider(topicRepo, db, undefined);
+    const provider = new DbKnowledgeBaseProvider(topicRepo, db, undefined, db);
     const knowledgeA = provider.getBusinessKnowledge(tenantA);
     const knowledgeB = provider.getBusinessKnowledge(tenantB);
     expect(knowledgeA).toContain('TENANT_A_SECRET');
@@ -91,7 +91,7 @@ describe('Tenant isolation — cross-leak assertion', () => {
   });
 
   it('getRelevantKnowledge returns empty for Tenant B (no vector chunks)', async () => {
-    const provider = new DbKnowledgeBaseProvider(topicRepo, db, undefined);
+    const provider = new DbKnowledgeBaseProvider(topicRepo, db, undefined, db);
     // Tenant B has no chunks, so vector search returns empty
     const knowledgeB = await provider.getRelevantKnowledge('pricing', tenantB);
     expect(knowledgeB).toBe('');
@@ -147,7 +147,7 @@ describe('Tenant isolation — cross-leak assertion', () => {
   });
 
   it('Topic responses are scoped by tenant_id', () => {
-    topicRepo.create(tenantA, 'pricing', 'Tenant A pricing answer', '[]');
+    topicRepo.upsert(tenantA, 'pricing', 0, 'Tenant A pricing answer', []);
     const topicsA = topicRepo.findByTenant(tenantA);
     const topicsB = topicRepo.findByTenant(tenantB);
     expect(topicsA.length).toBeGreaterThan(0);

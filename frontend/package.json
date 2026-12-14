@@ -1,6 +1,8 @@
 {
-  "name": "frontend-tmp",
+  "name": "burflow-frontend",
   "private": true,
+  "packageManager": "npm@10.9.4",
+  "engines": { "node": ">=20.19.0" },
   "version": "0.0.0",
   "type": "module",
   "scripts": {

@@ -39,7 +39,7 @@ const sections = [
   },
   {
     title: '10. Contact Information',
-    body: 'For questions about these Terms, contact us at legal@conversationengine.com or at: BurFlow Inc., 1000 N West Street, Suite 1200, Wilmington, DE 19801, United States.',
+    body: 'For questions about these Terms, contact us through the contact page.',
   },
 ];
 

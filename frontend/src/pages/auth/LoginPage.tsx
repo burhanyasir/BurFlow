@@ -41,7 +41,7 @@ export default function LoginPage() {
     }
   }
 
-  const socialProofText = "Join 1,200+ companies shipping better support.";
+  const socialProofText = "Sign in to your BurFlow workspace.";
 
   return (
     <AuthLayout
@@ -50,23 +50,6 @@ export default function LoginPage() {
       showTrustBadges
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        {/* Social proof mini */}
-        <div className="flex items-center justify-center gap-2 pb-2">
-          <div className="flex -space-x-1.5">
-            {[1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className="w-6 h-6 rounded-full border-2 border-white bg-[var(--color-neutral-200)] flex items-center justify-center text-[8px] font-semibold text-[var(--color-neutral-500)]"
-              >
-                {['JD', 'AK', 'MR'][i - 1]}
-              </div>
-            ))}
-          </div>
-          <span className="text-[11px] text-[var(--color-neutral-500)]">
-            <span className="font-semibold text-[var(--color-neutral-900)]">1,200+</span> teams
-          </span>
-        </div>
-
         <div>
           <label htmlFor="login-email" className="block text-sm font-medium text-[var(--color-neutral-900)] mb-1.5">
             Email

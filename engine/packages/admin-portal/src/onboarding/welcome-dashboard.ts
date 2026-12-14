@@ -1,6 +1,7 @@
 import { Component } from '../core/component';
 import { ApiClient } from '../core/api-client';
-import { getOnboardingProgress, getOnboardingPercent, isOnboardingComplete, hasCompletedStep, getNextIncompleteStep, ONBOARDING_STEP_LABELS, setOnboardingProgress } from './store';
+import { getOnboardingProgress, getOnboardingPercent, isOnboardingComplete, hasCompletedStep, getNextIncompleteStep, setOnboardingProgress } from './store';
+import { ONBOARDING_STEP_LABELS } from './types';
 import type { OnboardingStepId } from './types';
 import { toast } from '../core/toast';
 

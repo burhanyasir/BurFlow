@@ -2,14 +2,14 @@ export default function StatusPage() {
   return (
     <div className="mx-auto max-w-3xl px-4 py-16">
       <h1 className="text-3xl font-bold tracking-tight text-[var(--color-neutral-900)]">System Status</h1>
-      <p className="mt-4 text-[var(--color-neutral-500)]">Current operational status of all BurFlow services.</p>
+      <p className="mt-4 text-[var(--color-neutral-500)]">We do not publish live service status yet. The list below is not a live health check; contact us if something appears down.</p>
       <div className="mt-8 space-y-3">
         {[
-          { name: 'API Server', status: 'Operational', ok: true },
-          { name: 'Chat Widget', status: 'Operational', ok: true },
-          { name: 'Knowledge Pipeline', status: 'Operational', ok: true },
-          { name: 'Embedding Service', status: 'Operational', ok: true },
-          { name: 'Dashboard', status: 'Operational', ok: true },
+          { name: 'API Server', status: 'Not published', ok: false },
+          { name: 'Chat Widget', status: 'Not published', ok: false },
+          { name: 'Knowledge Pipeline', status: 'Not published', ok: false },
+          { name: 'Embedding Service', status: 'Not published', ok: false },
+          { name: 'Dashboard', status: 'Not published', ok: false },
         ].map(s => (
           <div key={s.name} className="flex items-center justify-between rounded-xl border border-[var(--color-neutral-200)] p-4">
             <span className="text-sm font-medium text-[var(--color-neutral-900)]">{s.name}</span>
@@ -20,7 +20,7 @@ export default function StatusPage() {
           </div>
         ))}
       </div>
-      <p className="mt-6 text-xs text-[var(--color-neutral-400)]">Last updated: {new Date().toLocaleDateString()}</p>
+      <p className="mt-6 text-xs text-[var(--color-neutral-400)]">Live status is not published yet.</p>
     </div>
   );
 }

@@ -206,7 +206,7 @@ describe('Knowledge Management: Upload', () => {
     }, userToken);
     expect(res.status).toBe(202);
     expect(res.body.documentId).toBeTruthy();
-    expect(res.body.status).toBe('queued');
+    expect(res.body.status).toBe('parsing');
     expect(res.body.queuedAt).toBeTruthy();
   });
 
@@ -269,7 +269,7 @@ describe('Knowledge Management: FAQ Upload', () => {
     }, userToken);
     expect(res.status).toBe(202);
     expect(res.body.documentId).toBeTruthy();
-    expect(res.body.status).toBe('queued');
+    expect(res.body.status).toBe('parsing');
   });
 
   it('POST /upload/faq uses default filename if not provided', async () => {
@@ -298,11 +298,11 @@ describe('Knowledge Management: FAQ Upload', () => {
 describe('Knowledge Management: Crawl', () => {
   it('POST /crawl accepts valid URL', async () => {
     const res = await request('POST', '/api/knowledge/crawl', {
-      url: 'https://example.com',
+      url: 'https://93.184.216.34',
     }, userToken);
     expect(res.status).toBe(202);
-    expect(res.body.documentId).toBeTruthy();
-    expect(['queued', 'published']).toContain(res.body.status);
+    expect(res.body.status).toBe('crawling');
+    expect(res.body.crawlOptions).toBeTruthy();
   });
 
   it('POST /crawl validates URL format', async () => {
@@ -348,11 +348,18 @@ describe('Knowledge Management: Sources', () => {
   });
 
   it('GET /sources filters by status', async () => {
-    const res = await request('GET', '/api/knowledge/sources?status=queued', undefined, userToken);
+    // Uploads auto-process (parsing -> published), so 'queued' is transient;
+    // filter by the terminal status instead.
+    let res: any;
+    for (let i = 0; i < 50; i++) {
+      res = await request('GET', '/api/knowledge/sources?status=published', undefined, userToken);
+      if (res.body.sources.length > 0) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
     expect(res.status).toBe(200);
     expect(res.body.sources.length).toBeGreaterThan(0);
     for (const s of res.body.sources) {
-      expect(s.status).toBe('queued');
+      expect(s.status).toBe('published');
     }
   });
 
@@ -367,7 +374,7 @@ describe('Knowledge Management: Sources', () => {
     expect(res.status).toBe(200);
     expect(res.body.source.documentId).toBe(uploadedDocId);
     expect(res.body.source.tenantId).toBe(tenantId);
-    expect(res.body.source.status).toBe('queued');
+    expect(['parsing', 'published']).toContain(res.body.source.status);
   });
 
   it('GET /sources/:id returns 404 for nonexistent source', async () => {
@@ -451,7 +458,7 @@ describe('Knowledge Management: Reindex', () => {
 // KNOWLEDGE MANAGEMENT: PROCESS (SYNC)
 // ─────────────────────────────────────────
 describe('Knowledge Management: Process', () => {
-  it('POST /process/:id processes document synchronously', async () => {
+  it('POST /process/:id conflicts once upload auto-processing has started', async () => {
     const upload = await request('POST', '/api/knowledge/upload', {
       filename: 'process-test.txt',
       sourceType: 'text',
@@ -462,10 +469,10 @@ describe('Knowledge Management: Process', () => {
     const res = await request('POST', `/api/knowledge/process/${docId}`, {
       content: 'This is content for synchronous processing test.',
     }, userToken);
-    expect(res.status).toBe(200);
-    expect(res.body.status).toBe('published');
-    expect(res.body.chunksCreated).toBeGreaterThan(0);
-    expect(res.body.knowledgeVersion).toBeGreaterThan(0);
+    // Upload now starts processing immediately (status 'parsing'), so the
+    // manual sync-process endpoint reports a conflict instead of re-running.
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain('cannot be processed');
   });
 
   it('POST /process/:id returns 404 for nonexistent', async () => {
@@ -752,13 +759,14 @@ describe('Full Integration Flow', () => {
     expect(upload.status).toBe(202);
     const docId = upload.body.documentId;
 
-    // 2. Process
-    const process = await request('POST', `/api/knowledge/process/${docId}`, {
-      content: 'The Eiffel Tower is a wrought-iron lattice tower in Paris, France. It was completed in 1889 and is the most-visited paid monument in the world.',
-    }, userToken);
-    expect(process.status).toBe(200);
-    expect(process.body.status).toBe('published');
-    expect(process.body.chunksCreated).toBeGreaterThan(0);
+    // 2. Upload auto-processes; poll until published
+    let source: any;
+    for (let i = 0; i < 100; i++) {
+      source = await request('GET', `/api/knowledge/sources/${docId}`, undefined, userToken);
+      if (source.body.source.status === 'published') break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(source.body.source.status).toBe('published');
 
     // 3. Search
     const search = await request('POST', '/api/knowledge/search', {
@@ -855,7 +863,7 @@ describe('Edge Cases', () => {
     expect(res.body.results).toBeInstanceOf(Array);
   });
 
-  it('process with empty content succeeds', async () => {
+  it('process after auto-processing started conflicts', async () => {
     const upload = await request('POST', '/api/knowledge/upload', {
       filename: 'empty-process.txt',
       sourceType: 'text',
@@ -865,7 +873,7 @@ describe('Edge Cases', () => {
     const res = await request('POST', `/api/knowledge/process/${docId}`, {
       content: 'Some initial content',
     }, userToken);
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(409);
   });
 });
 
@@ -1021,7 +1029,7 @@ describe('Audit: Input Bounds', () => {
 describe('Audit: Crawl Limits', () => {
   it('crawl accepts maxDepth and maxPages in body', async () => {
     const res = await request('POST', '/api/knowledge/crawl', {
-      url: 'https://example.com',
+      url: 'https://93.184.216.34',
       maxDepth: 3,
       maxPages: 20,
     }, userToken);
@@ -1032,7 +1040,7 @@ describe('Audit: Crawl Limits', () => {
 
   it('crawl caps maxDepth at 10', async () => {
     const res = await request('POST', '/api/knowledge/crawl', {
-      url: 'https://example.com',
+      url: 'https://93.184.216.34',
       maxDepth: 99,
     }, userToken);
     expect(res.status).toBe(202);
@@ -1041,7 +1049,7 @@ describe('Audit: Crawl Limits', () => {
 
   it('crawl caps maxPages at 500', async () => {
     const res = await request('POST', '/api/knowledge/crawl', {
-      url: 'https://example.com',
+      url: 'https://93.184.216.34',
       maxPages: 999,
     }, userToken);
     expect(res.status).toBe(202);
@@ -1050,7 +1058,7 @@ describe('Audit: Crawl Limits', () => {
 });
 
 describe('Audit: Process Validation', () => {
-  it('process validates content is string', async () => {
+  it('process on auto-processing document conflicts before content validation', async () => {
     const upload = await request('POST', '/api/knowledge/upload', {
       filename: 'val-test.txt',
       sourceType: 'text',
@@ -1058,8 +1066,9 @@ describe('Audit: Process Validation', () => {
     }, userToken);
     const docId = upload.body.documentId;
     const res = await request('POST', `/api/knowledge/process/${docId}`, { content: 123 }, userToken);
-    expect(res.status).toBe(400);
-    expect(res.body.error).toContain('string');
+    // Auto-processing already started, so the state conflict wins over
+    // content validation for this endpoint.
+    expect(res.status).toBe(409);
   });
 });
 

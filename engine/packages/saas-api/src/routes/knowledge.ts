@@ -12,7 +12,7 @@ import {
 import { SourceType, ParsedDocument } from '@conversation-engine/knowledge-pipeline';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { validateId, validationError, validateRequiredString, LABEL_MAX } from '../middleware/validate';
-import { UnansweredQuestionRepository, BrandExtractor, WidgetConfigRepository } from '@conversation-engine/saas-core';
+import { UnansweredQuestionRepository, BrandExtractor, WidgetConfigRepository, assertPublicUrl, SsrfBlockedError } from '@conversation-engine/saas-core';
 import Groq from 'groq-sdk';
 import { applyBrandAdaptation } from '../services/scan-brand-adapter';
 
@@ -454,11 +454,23 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     } catch {
       return res.status(400).json({ error: 'Invalid URL format' });
     }
-    if (!isValidPrivateUrl(url)) {
-      return res.status(400).json({ error: 'URL must not point to a private or internal network address' });
-    }
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
       return res.status(400).json({ error: 'URL must use http or https protocol' });
+    }
+    // SSRF: literal private hosts AND public names resolving to private
+    // addresses are blocked. Localhost crawling stays a dev-only opt-in.
+    const allowPrivateHosts = process.env.NODE_ENV === 'development'
+      || process.env.ALLOW_LOCALHOST_CRAWL === 'true';
+    if (!allowPrivateHosts && !isValidPrivateUrl(url)) {
+      return res.status(400).json({ error: 'URL must not point to a private or internal network address' });
+    }
+    try {
+      await assertPublicUrl(url, { allowPrivateHosts });
+    } catch (err) {
+      if (err instanceof SsrfBlockedError) {
+        return res.status(400).json({ error: 'URL must not point to a private or internal network address' });
+      }
+      throw err;
     }
 
     const crawlDepth = clampInt(maxDepth, 0, MAX_CRAWL_DEPTH, 2);

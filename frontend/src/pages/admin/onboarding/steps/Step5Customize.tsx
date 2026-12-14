@@ -136,7 +136,7 @@ export function Step5Customize({ data, businessProfile, onChange }: Props) {
                 <div className="p-3 flex items-center gap-3" style={{ backgroundColor: data.primaryColor }}>
                   <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center text-white text-sm font-bold">A</div>
                   <div>
-                    <p className="text-white text-sm font-semibold">Chatbot</p>
+                    <p className="text-white text-sm font-semibold">AI Sales Agent</p>
                     <p className="text-white/70 text-xs">Online</p>
                   </div>
                 </div>

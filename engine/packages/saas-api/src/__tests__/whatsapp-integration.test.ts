@@ -263,7 +263,7 @@ describe('WhatsApp Business API integration', () => {
 
       const lead = leadRepo.findBySession(tenantAId, 'whatsapp:15551234567');
       expect(lead).not.toBeNull();
-      expect(lead!.email).toBe('demo-user@example.com');
+      expect(lead!.email).toBe('lead@example.com');
       expect(lead!.source).toBe('whatsapp');
       expect(lead!.leadScore).toBe(82);
     });

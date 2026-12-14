@@ -25,9 +25,10 @@ function buildApp(): { app: express.Express; repos: any } {
   }
   const conversationRepo = new MemoryRepo();
   const messageRepo = new MemoryRepo();
-  const usageRepo = { incrementMessages: vi.fn() };
+  const usageRepo = { incrementMessages: vi.fn(), getOrCreate: vi.fn(() => ({ messagesUsed: 0 })), getCostUsd: vi.fn(() => 0), incrementTokens: vi.fn(), incrementCost: vi.fn() };
 
   const app = express();
+  app.set('trust proxy', true);
   app.use(express.json());
   app.use((req: any, _res: any, next: any) => { req.tenantId = 'tenant-1'; next(); });
   app.use('/api/chat', createChatRoutes(conversationRepo as any, messageRepo as any, usageRepo as any));
@@ -128,7 +129,7 @@ describe('chat route — per-session rate limit (20/min)', () => {
     // Fire many concurrently so they all land in one 60s window.
     const promises = [];
     for (let i = 0; i < 25; i++) {
-      promises.push(requestJson(port, 'POST', '/api/chat/', { message: 'hi', sessionId: session }).then(r => statuses.push(r.statusCode)));
+      promises.push(requestJson(port, 'POST', '/api/chat/', { message: 'hi', sessionId: session }, { 'x-forwarded-for': '203.0.113.9' }).then(r => statuses.push(r.statusCode)));
     }
     await Promise.all(promises);
     const counts: Record<number, number> = {};

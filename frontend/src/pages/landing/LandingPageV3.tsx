@@ -10,7 +10,7 @@ import { SiteHeader } from '../../components/landing/SiteHeader';
 import { SiteFooter } from '../../components/landing/SiteFooter';
 import { WidgetLauncher } from '../../components/landing/WidgetLauncher';
 import { ExitIntentPopup } from '../../components/landing/ExitIntentPopup';
-import { LiveActivity, RatingProof, TrustMarquee } from '../../components/landing/social';
+import { RatingProof, TrustMarquee } from '../../components/landing/social';
 import { StickyCta } from '../../components/landing/sticky-cta';
 import { initAnalytics, track, trackOnce } from '../../lib/analytics';
 import { apiClient } from '../../lib/api-client';
@@ -38,21 +38,21 @@ const outcomes = [
 ];
 
 const proof = [
-  { n: '2–5×', l: 'more qualified conversations' },
-  { n: '12 hrs', l: 'saved weekly on repetitive follow-up' },
-  { n: '34%', l: 'higher demo conversion from site visitors' },
+  { n: 'Scan', l: 'your site to learn products, pricing, and services' },
+  { n: 'Qualify', l: 'visitor intent before the handoff to your team' },
+  { n: 'Capture', l: 'leads and demo requests from site visitors' },
 ];
 
 const testimonials = [
   {
-    q: 'BurFlow feels like a premium sales rep on our site. Visitors get the right answer faster and we book noticeably more qualified demos.',
-    a: 'Mina',
-    r: 'VP Growth',
+    q: 'Answers grounded in your own website content — products, pricing, and services — instead of generic replies.',
+    a: 'Grounded answers',
+    r: 'From your site content',
   },
   {
-    q: 'Thoughtful, grounded, and genuinely helpful. It turns passive traffic into real conversations instead of dead-end chats.',
-    a: 'Jordan',
-    r: 'RevOps Lead',
+    q: 'Guided next steps for visitors: compare options, qualify intent, and move toward a demo or purchase.',
+    a: 'Guided conversion',
+    r: 'Built into every conversation',
   },
 ];
 
@@ -89,7 +89,7 @@ const plans = [
   {
     name: 'Pro',
     price: '$49',
-    note: 'Most teams land here',
+    note: 'For growing sites',
     f: ['10,000 conversations / mo', '200 documents', '20 knowledge bases', '20 team members'],
     cta: 'Start free',
     popular: true,
@@ -100,7 +100,7 @@ const plans = [
 const faqs = [
   {
     q: 'How long does setup really take?',
-    a: 'Most teams are live in under 10 minutes: run a website scan, paste the widget snippet, and BurFlow starts guiding visitors immediately.',
+    a: 'Run a website scan, add the widget snippet to your site, and BurFlow can start guiding visitors from your own content.',
   },
   {
     q: 'What does BurFlow learn from my site?',
@@ -476,7 +476,7 @@ export default function LandingPageV3() {
 
         <div className="mx-auto mb-14 w-full max-w-6xl px-6">
           <p className="mb-5 text-center text-xs uppercase tracking-[0.22em] text-muted-foreground">
-            Powering revenue teams at
+            What BurFlow does
           </p>
           <TrustMarquee />
         </div>
@@ -548,9 +548,9 @@ export default function LandingPageV3() {
       {/* ─── Social proof ───────────────────────────────────────── */}
       <section className="border-t border-hairline bg-surface-2/60 px-6 py-24 md:py-32">
         <div className="mx-auto w-full max-w-6xl">
-          <Eyebrow>Social proof</Eyebrow>
+          <Eyebrow>How it helps</Eyebrow>
           <h2 className="mt-5 max-w-2xl text-4xl font-bold leading-tight md:text-5xl">
-            Trusted by teams that need conversion, not just chat.
+            Built for conversion, not just chat.
           </h2>
           <div className="mt-12 grid gap-6 md:grid-cols-2">
             {testimonials.map((t, i) => (
@@ -630,8 +630,8 @@ export default function LandingPageV3() {
             <p className="mt-5 inline-flex items-center gap-2 rounded-full border border-hairline bg-surface px-4 py-2 text-sm shadow-soft">
               <Check className="text-success" />
               <span>
-                <span className="font-semibold">30-day money-back guarantee.</span>{' '}
-                <span className="text-muted-foreground">If it doesn’t lift conversations, you don’t pay.</span>
+                <span className="font-semibold">Start on the free plan.</span>{' '}
+                <span className="text-muted-foreground">Upgrade only when you need more volume.</span>
               </span>
             </p>
           </div>
@@ -679,7 +679,7 @@ export default function LandingPageV3() {
                 </Link>
                 {p.popular && (
                   <p className="mt-3 text-center text-xs text-muted-foreground">
-                    Chosen by 68% of new teams
+                    For growing sites
                   </p>
                 )}
               </div>
@@ -807,7 +807,6 @@ export default function LandingPageV3() {
 
       <SiteFooter />
 
-      <LiveActivity />
       <StickyCta />
       <WidgetLauncher />
       <ExitIntentPopup />

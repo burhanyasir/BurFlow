@@ -142,11 +142,18 @@ function generateSession() {
 }
 
 function getSessionId(req) {
-  let sid = req.headers["x-session-id"];
-  if (!sid || !sessionMap.has(sid)) {
-    sid = generateSession();
-    sessionMap.set(sid, true);
+  // Honour a well-formed client-supplied session id (header, or body for
+  // widget clients that send it there) and register it on first sight.
+  // Previously an unregistered id was discarded and a fresh one minted on
+  // EVERY request, so widget conversations restarted their workflow on
+  // every message. Malformed/short ids still get a server-minted id.
+  const candidate = req.headers["x-session-id"] || (req.body && req.body.sessionId);
+  if (typeof candidate === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(candidate)) {
+    if (!sessionMap.has(candidate)) sessionMap.set(candidate, true);
+    return candidate;
   }
+  const sid = generateSession();
+  sessionMap.set(sid, true);
   return sid;
 }
 
@@ -321,15 +328,30 @@ app.post("/api/leads", publicWriteLimiter, (req, res) => {
 });
 
 app.post("/api/appointments", publicWriteLimiter, (req, res) => {
-  const { name, email, phone, service, date, time } = req.body;
+  const { name, email, phone, service, date, time } = req.body || {};
+  // Validate the slot: a real calendar date + 24h time, in the future.
+  // (Previously any string was accepted, past dates booked fine, and an
+  // invalid date threw RangeError from toISOString() -> 500.)
+  const dateMatch = typeof date === "string" && /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  const timeMatch = typeof time === "string" && /^([01]\d|2[0-3]):([0-5]\d)$/.exec(time);
+  if (!dateMatch || !timeMatch) {
+    return res.status(400).json({ error: "A valid date (YYYY-MM-DD) and time (HH:MM) are required" });
+  }
+  const slot = new Date(Date.UTC(+dateMatch[1], +dateMatch[2] - 1, +dateMatch[3], +timeMatch[1], +timeMatch[2]));
+  if (slot.getUTCFullYear() !== +dateMatch[1] || slot.getUTCMonth() !== +dateMatch[2] - 1 || slot.getUTCDate() !== +dateMatch[3]) {
+    return res.status(400).json({ error: "Invalid appointment date" });
+  }
+  if (slot.getTime() <= Date.now()) {
+    return res.status(400).json({ error: "Appointment date/time must be in the future" });
+  }
   const newAppointment = {
     id: "apt-" + Date.now(),
     name: name || "Anonymous",
     email: email || "",
     phone: phone || "",
     service: service || "General",
-    date: date || "2026-07-20",
-    time: time || "10:00",
+    date,
+    time,
     timestamp: new Date().toISOString(),
     confirmed: true
   };
@@ -527,7 +549,7 @@ app.get("/api/health", (req, res) => {
 
 app.post("/api/fuzzer/stop", requireAdmin, (req, res) => {
   if (fuzzerCampaign && fuzzerCampaign.status === "running") {
-    fuzzerCampaign.status = "stopped";
+    fuzzerCampaign.stop();
     res.json({ status: "stopped" });
   } else {
     res.json({ status: "no_running_campaign" });
@@ -557,12 +579,19 @@ app.post("/api/contact", publicWriteLimiter, (req, res) => {
     lead = crm.create({ name, email, phone, industry, website, status: "lead", source: "inbound", notes: message || "" });
   } catch (err) {
     logger.error({ err: err.message }, "Failed to persist contact lead");
+    return res.status(502).json({ ok: false, error: "We could not save your request. Please try again." });
   }
-  logger.info({ industry, leadId: lead && lead.id }, "Demo request received");
+  if (!lead) {
+    logger.error({ industry }, "Contact lead was not persisted");
+    return res.status(502).json({ ok: false, error: "We could not save your request. Please try again." });
+  }
+  logger.info({ industry, leadId: lead.id }, "Demo request received");
   res.json({ ok: true, message: "Thanks! Our team will reach out within one business day." });
 });
 
-if (process.env.AGENCY_SEED === "true" || process.env.NODE_ENV !== "production") {
+// Demo data is opt-in only: seeding must not happen just because NODE_ENV
+// is unset (the previous default-on behaviour).
+if (process.env.AGENCY_SEED === "true") {
   try {
     demoSeed.seedIfEmpty();
   } catch (err) {

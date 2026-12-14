@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { track } from '../../lib/analytics';
+import { API_BASE } from '../../lib/api-client';
 
 export function ExitIntentPopup() {
   const [isVisible, setIsVisible] = useState(false);
@@ -46,7 +47,7 @@ export function ExitIntentPopup() {
     setIsSubmitting(true);
     try {
       // Submit as a lead
-      await fetch('/api/public/leads', {
+      await fetch(`${API_BASE}/public/leads`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

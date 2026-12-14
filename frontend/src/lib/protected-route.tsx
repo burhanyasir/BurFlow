@@ -86,3 +86,24 @@ export function AdminRoute({ children }: { children: React.ReactNode }) {
 
   return <>{children}</>;
 }
+
+/** Platform-owner area guard. Owner auth is separate from workspace auth:
+ *  OwnerAdminPanel (/owner) owns the login form and stores `owner_token`;
+ *  sub-pages such as /owner/signups require that token and bounce to the
+ *  login panel without it. An expired JWT (when exp is present) also bounces. */
+export function OwnerRoute({ children }: { children: React.ReactNode }) {
+  const token = typeof window !== 'undefined' ? localStorage.getItem('owner_token') : null;
+  let valid = !!token;
+  if (token) {
+    try {
+      const payload = JSON.parse(atob(token.split('.')[1]?.replace(/-/g, '+').replace(/_/g, '/') ?? ''));
+      if (typeof payload.exp === 'number' && payload.exp * 1000 <= Date.now()) valid = false;
+    } catch {
+      // Opaque (non-JWT) token: let the API be the judge.
+    }
+  }
+  if (!valid) {
+    return <Navigate to="/owner" replace />;
+  }
+  return <>{children}</>;
+}

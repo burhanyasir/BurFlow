@@ -15,6 +15,19 @@ const PIPELINE_URL = (process.env.PIPELINE_URL || '').replace(/\/+$/, '');
 const PIPELINE_SYNC_KEY = process.env.INTERNAL_SYNC_KEY || '';
 const REFRESH_TOKEN_EXPIRY_DAYS = 30;
 
+/**
+ * Email-verification enforcement. When REQUIRE_EMAIL_VERIFICATION=true,
+ * unverified accounts cannot log in or refresh (signup still issues a
+ * first session so onboarding is not blocked, and
+ * POST /api/auth/resend-verification-by-email lets a locked-out user get
+ * a fresh link). Default off: enabling it before transactional mail is
+ * proven in production would lock out existing unverified users, so it
+ * is an explicit operator switch — see engine/.env.example.
+ */
+function verificationEnforced(): boolean {
+  return process.env.REQUIRE_EMAIL_VERIFICATION === 'true';
+}
+
 function syncConfigToPipeline(tenantId: string): void {
   const config = {
     tenantId,
@@ -145,7 +158,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       refreshTokenRepo.create(user.id, refreshTokenValue, expiresAt);
 
       res.status(201).json({
-        user: { id: user.id, email: user.email, name: user.name },
+        user: { id: user.id, email: user.email, name: user.name, emailVerified: user.emailVerified },
         tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, plan: tenant.plan },
         token: accessToken,
         refreshToken: refreshTokenValue,
@@ -185,6 +198,11 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         return res.status(401).json({ error: 'Invalid credentials' });
       }
 
+      if (verificationEnforced() && !user.emailVerified) {
+        logAuditEvent(createContextLogger(baseLogger), { event: 'login', success: false, userId: user.id, ip: req.ip, detail: 'email not verified' });
+        return res.status(403).json({ error: 'Email not verified', code: 'EMAIL_NOT_VERIFIED' });
+      }
+
       const tenants = tenantRepo.findByOwner(user.id);
       // Team-only members own no tenant; fall back to a tenant they belong
       // to so their JWT carries a claim (the tenant guard no longer accepts
@@ -205,7 +223,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       logAuditEvent(createContextLogger(baseLogger), { event: 'login', success: true, userId: user.id, tenantId: primaryTenant?.id, ip: req.ip });
 
       res.json({
-        user: { id: user.id, email: user.email, name: user.name },
+        user: { id: user.id, email: user.email, name: user.name, emailVerified: user.emailVerified },
         tenant: primaryTenant ? { id: primaryTenant.id, name: primaryTenant.name, slug: primaryTenant.slug, plan: primaryTenant.plan } : null,
         token: accessToken,
         refreshToken: refreshTokenValue,
@@ -229,7 +247,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
 
     const tenants = tenantRepo.findByOwner(user.id);
     res.json({
-      user: { id: user.id, email: user.email, name: user.name, avatarUrl: user.avatarUrl },
+      user: { id: user.id, email: user.email, name: user.name, avatarUrl: user.avatarUrl, emailVerified: user.emailVerified },
       tenants: tenants.map(t => ({ id: t.id, name: t.name, slug: t.slug, plan: t.plan, subscriptionStatus: t.subscriptionStatus })),
     });
   });
@@ -313,12 +331,15 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         return res.status(401).json({ error: 'Invalid or expired refresh token' });
       }
 
-      refreshTokenRepo.revoke(found.id);
-
       const user = userRepo.findById(found.userId);
       if (!user) {
         return res.status(404).json({ error: 'User not found' });
       }
+      if (verificationEnforced() && !user.emailVerified) {
+        return res.status(403).json({ error: 'Email not verified', code: 'EMAIL_NOT_VERIFIED' });
+      }
+
+      refreshTokenRepo.revoke(found.id);
 
       const tenants = tenantRepo.findByOwner(user.id);
       // Team-only members own no tenant; fall back to a tenant they belong

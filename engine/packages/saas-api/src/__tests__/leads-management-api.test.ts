@@ -224,7 +224,7 @@ describe('PATCH /api/leads/:id', () => {
   });
 
   it('returns 404 for an unknown lead id', async () => {
-    const res = await requestJson('PATCH', '/api/leads/does-not-exist', { notes: 'hi' }, tenantAToken);
+    const res = await requestJson('PATCH', '/api/leads/00000000-0000-4000-8000-000000000000', { notes: 'hi' }, tenantAToken);
     expect(res.status).toBe(404);
   });
 

@@ -57,16 +57,26 @@ export class ContentChunker implements Chunker {
 
         const sentences = p.split(/(?<=[.?!])\s+/);
         for (const sentence of sentences) {
-          const sTokens = this.estimateTokens(sentence);
-          if (currentTokens + sTokens > targetTokens && currentTokens > 0) {
-            chunks.push(this.makeChunk(currentChunkContent.trim(), doc, sectionPath, basePosition + chunks.length, null, config));
-            // Keep overlap
-            const words = currentChunkContent.split(/\s+/);
-            currentChunkContent = words.slice(-Math.floor(overlapTokens / 1.3)).join(' ') + ' ' + sentence;
-            currentTokens = this.estimateTokens(currentChunkContent);
-          } else {
-            currentChunkContent = currentChunkContent ? currentChunkContent + ' ' + sentence : sentence;
-            currentTokens += sTokens;
+          // A "sentence" can still exceed the target on its own — e.g. a
+          // long paragraph with no sentence punctuation at all. Split such
+          // units further on word boundaries (hard-splitting a single huge
+          // word) so chunkSize is actually respected.
+          const units = this.estimateTokens(sentence) > targetTokens
+            ? this.splitOversizedUnit(sentence, targetTokens)
+            : [sentence];
+          for (const unit of units) {
+            const uTokens = this.estimateTokens(unit);
+            if (currentTokens + uTokens > targetTokens && currentTokens > 0) {
+              chunks.push(this.makeChunk(currentChunkContent.trim(), doc, sectionPath, basePosition + chunks.length, null, config));
+              // Keep overlap (none when overlap is 0 — slice(-0) would
+              // wrongly keep the whole previous chunk).
+              const overlap = this.overlapTail(currentChunkContent, overlapTokens, targetTokens - uTokens);
+              currentChunkContent = overlap ? overlap + ' ' + unit : unit;
+              currentTokens = this.estimateTokens(currentChunkContent);
+            } else {
+              currentChunkContent = currentChunkContent ? currentChunkContent + ' ' + unit : unit;
+              currentTokens += uTokens;
+            }
           }
         }
       } else {
@@ -87,6 +97,48 @@ export class ContentChunker implements Chunker {
     }
 
     return chunks;
+  }
+
+  /** Split text that exceeds targetTokens into pieces of at most
+   *  ~targetTokens each, preferring word boundaries. A single word longer
+   *  than the target is hard-split by characters so progress is guaranteed. */
+  private splitOversizedUnit(text: string, targetTokens: number): string[] {
+    const target = Math.max(1, targetTokens);
+    const pieces: string[] = [];
+    let current = '';
+    const flush = () => {
+      if (current.trim()) pieces.push(current.trim());
+      current = '';
+    };
+    for (const word of text.split(/\s+/).filter(Boolean)) {
+      if (this.estimateTokens(word) > target) {
+        flush();
+        const maxChars = Math.max(1, target * 4);
+        for (let i = 0; i < word.length; i += maxChars) {
+          pieces.push(word.slice(i, i + maxChars));
+        }
+        continue;
+      }
+      const candidate = current ? current + ' ' + word : word;
+      if (this.estimateTokens(candidate) > target && current) {
+        flush();
+        current = word;
+      } else {
+        current = candidate;
+      }
+    }
+    flush();
+    return pieces.length > 0 ? pieces : [text];
+  }
+
+  /** Last ~overlapTokens of content, capped so overlap + next unit can
+   *  still fit the target (roomTokens). Empty when overlap is disabled. */
+  private overlapTail(content: string, overlapTokens: number, roomTokens: number): string {
+    if (overlapTokens <= 0 || roomTokens <= 0) return '';
+    const budget = Math.min(overlapTokens, roomTokens);
+    const wordCount = Math.floor(budget / 1.3);
+    if (wordCount <= 0) return '';
+    return content.trim().split(/\s+/).slice(-wordCount).join(' ');
   }
 
   private makeChunk(content: string, doc: NormalizedDocument, sectionPath: string, position: number, parentChunkId: string | null, config: ChunkingConfig): Chunk {

@@ -3,28 +3,28 @@ import { Link } from 'react-router-dom';
 
 const sections = [
   {
-    title: 'SOC 2 Compliance',
-    body: 'BurFlow undergoes annual SOC 2 Type II audits conducted by an independent third-party auditor. Our SOC 2 report covers the Trust Services Criteria for security, availability, and confidentiality. Customers under NDA can request the latest report from their account team or by contacting security@conversationengine.com.',
+    title: 'Certifications',
+    body: 'BurFlow does not currently hold SOC 2 or similar certifications, and we do not claim them. Security questions can be sent through the contact page.',
   },
   {
-    title: 'Encryption at Rest and in Transit',
-    body: 'All customer data is encrypted at rest using AES-256 encryption. Data is stored in isolated, encrypted volumes with automatic key rotation. All network traffic is encrypted in transit using TLS 1.3, ensuring data is protected between end users, our APIs, and underlying infrastructure providers.',
+    title: 'Transport Security',
+    body: 'Traffic between browsers, the widget, and our APIs is served over HTTPS. Access to workspace data requires authenticated requests.',
   },
   {
-    title: 'Access Controls and Authentication',
-    body: 'Access to production systems is restricted to authorized personnel through role-based access control (RBAC). Multi-factor authentication (MFA) is required for all team members with access to sensitive systems. Access is reviewed quarterly and revoked immediately upon employee offboarding.',
+    title: 'Access Controls',
+    body: 'Workspaces support team roles so owners can limit who can change configuration, knowledge, and billing settings.',
   },
   {
     title: 'Tenant Isolation',
-    body: 'Each customer workspace operates in a logically isolated environment. Knowledge bases, conversation data, and configuration are strictly partitioned at the application layer. This ensures no customer can access another customer\'s data, even in the event of a misconfiguration.',
+    body: 'Knowledge bases, conversation data, and configuration are partitioned per workspace at the application layer, so one customer workspace cannot read another workspace\'s data through the product.',
   },
   {
-    title: 'Security Audits',
-    body: 'In addition to our annual SOC 2 audit, we conduct quarterly internal security reviews, annual penetration tests by external firms, and continuous vulnerability scanning across our infrastructure. Findings are triaged and remediated based on severity.',
+    title: 'Security Reviews',
+    body: 'We have not commissioned external penetration tests and do not claim otherwise. We fix reported vulnerabilities as they are identified; please report suspected issues through the contact page.',
   },
   {
     title: 'Incident Response',
-    body: 'We maintain a documented incident response plan aligned with NIST guidelines. The process includes detection, containment, eradication, recovery, and post-incident review. Critical incidents are escalated within 15 minutes and communicated to affected customers within 24 hours.',
+    body: 'If we confirm an incident affecting customer data, we will notify affected workspace owners with what we know and what we are doing about it.',
   },
 ];
 

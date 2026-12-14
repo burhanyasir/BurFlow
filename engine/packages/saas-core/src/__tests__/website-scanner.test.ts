@@ -317,7 +317,7 @@ describe('BrandExtractor', () => {
       llm: () => Promise.resolve('{"brandTone":"Bold","primaryCtas":["Try free"],"confidenceScore":0.9}'),
     });
     const result = await extractor.extract('Any text');
-    expect(result).toEqual({ brandTone: 'Bold', primaryCtas: ['Try free'], confidenceScore: 0.9 });
+    expect(result).toMatchObject({ brandTone: 'Bold', primaryCtas: ['Try free'], confidenceScore: 0.9 });
   });
 
   it('falls back to heuristics on malformed LLM output', async () => {

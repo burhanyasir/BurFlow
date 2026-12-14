@@ -260,7 +260,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       return '';
     }
 
-    console.log(`[VectorSearch] tenant=${tenantId} — top ${scored.length} chunks: ${scored.map(c => `[${c.score.toFixed(3)}] ${c.title || c.content.slice(0, 40)}`).join(', ')}`);
+    console.log(`[VectorSearch] tenant=${tenantId} — top ${scored.length} chunks: ${scored.map(c => `[${c.score.toFixed(3)}] ${c.title || '(untitled)'}`).join(', ')}`);
 
     const parts = scored.map(c => {
       return c.title ? `[${c.title}] ${c.content}` : c.content;

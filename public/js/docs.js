@@ -16,7 +16,8 @@
     fetch("/docs/" + file).then(function (r) { return r.text(); }).then(function (md) {
       var overlay = document.createElement("div");
       overlay.className = "modal-overlay";
-      overlay.innerHTML = "<div class='modal modal-lg'><div class='modal-header'><h3>" + file + "</h3><button class='modal-close' onclick='this.closest(\".modal-overlay\").remove()'>×</button></div><div class='modal-body'><div class='md-viewer'>" + window.Markdown.render(md) + "</div></div></div>";
+      var safeFile = String(file).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; });
+      overlay.innerHTML = "<div class='modal modal-lg'><div class='modal-header'><h3>" + safeFile + "</h3><button class='modal-close' onclick='this.closest(\".modal-overlay\").remove()'>×</button></div><div class='modal-body'><div class='md-viewer'>" + window.Markdown.render(md) + "</div></div></div>";
       document.body.appendChild(overlay);
     });
   };

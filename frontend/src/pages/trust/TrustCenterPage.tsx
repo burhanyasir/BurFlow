@@ -12,13 +12,13 @@ interface TrustCard {
 const CARDS: TrustCard[] = [
   {
     title: 'Security',
-    description: 'SOC 2, encryption at rest and in transit, access controls, and tenant isolation architecture.',
+    description: 'Access controls, tenant isolation, and an honest summary of current security practices.',
     href: '/trust/security',
     icon: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z',
   },
   {
     title: 'Compliance',
-    description: 'SOC 2 Type II, GDPR compliance, and transparent data processing documentation.',
+    description: 'Current compliance status and transparent data-processing information.',
     href: '/trust/compliance',
     icon: 'M9 12l2 2 4-5M7.86 2h8.28C18 2 19 3 19 4.14v15.72c0 1.14-1 2.14-2.14 2.14H7.86C6.72 22 6 21 6 19.86V4.14C6 3 7 2 8.14 2z',
   },
@@ -30,7 +30,7 @@ const CARDS: TrustCard[] = [
   },
   {
     title: 'Uptime',
-    description: 'Service availability commitment, SLA guarantees, real-time status, and maintenance windows.',
+    description: 'Availability information and maintenance notes. No contractual SLA is currently offered.',
     href: '/trust/uptime',
     icon: 'M13 7h8m0 0v8m0-8l-8 8-4-4-6 6',
   },

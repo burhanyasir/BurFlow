@@ -11,13 +11,12 @@ export interface EmailService {
 
 export class ConsoleEmailProvider implements EmailService {
   async send(payload: EmailPayload): Promise<void> {
-    console.log('=== Email Service ===');
+    // Never log email bodies: auth emails carry live reset/verification
+    // links. Metadata only, in every environment.
+    console.log('=== Email Service (console provider, body not logged) ===');
     console.log(`To: ${payload.to}`);
     console.log(`Subject: ${payload.subject}`);
-    console.log(`Body:\n${payload.text}`);
-    if (payload.html) {
-      console.log(`HTML:\n${payload.html}`);
-    }
+    console.log(`Body: ${payload.text.length} chars (redacted)`);
     console.log('=== End Email ===');
   }
 }

@@ -8,6 +8,7 @@ import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
 import { PageHead, DashButton, Panel, EmptyState } from '../../../components/dash/ui';
 import { Palette, Code, Copy, Check, Send, Trash2 } from 'lucide-react';
+import { buildWidgetSnippet } from '../../../lib/widget-snippet';
 
 const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', href: '/dashboard' },
@@ -34,20 +35,7 @@ function rgbToHex(r: number, g: number, b: number): string {
   return `#${ch(r)}${ch(g)}${ch(b)}`;
 }
 const TABS = [{ id: 'vanilla', label: 'HTML' }, { id: 'react', label: 'React' }, { id: 'wordpress', label: 'WordPress' }, { id: 'shopify', label: 'Shopify' }, { id: 'webflow', label: 'Webflow' }] as const;
-const WIDGET_CDN = import.meta.env.VITE_WIDGET_CDN_URL || 'https://burflow.onrender.com/widget/widget.js';
-// The widget loader reaches the API (config, chat, token bootstrap) at this
-// origin. The SPA is served from the same origin as the API, so fall back to it.
-const WIDGET_API_URL = import.meta.env.VITE_WIDGET_API_URL || (typeof window !== 'undefined' ? window.location.origin : '');
-const DEFAULT_SNIPPET = `<!-- BurFlow Chatbot -->\n<script src="${WIDGET_CDN}" data-tenant-id="YOUR_TENANT_ID" data-api-url="${WIDGET_API_URL}"></script>`;
-
-function buildSnippet(tabId: string, tenantId: string, _color: string, position: string): string {
-  const attrs = `data-tenant-id="${tenantId}" data-api-url="${WIDGET_API_URL}" data-position="${position}"`;
-  switch (tabId) {
-    case 'vanilla': return `<!-- BurFlow Chatbot -->\n<script src="${WIDGET_CDN}" ${attrs}></script>`;
-    case 'react': return `import { ChatWidget } from '@conversationengine/react';\n<ChatWidget tenantId="${tenantId}" apiUrl="${WIDGET_API_URL}" position="${position}" />`;
-    default: return `<!-- BurFlow Chatbot -->\n<script src="${WIDGET_CDN}" ${attrs}></script>`;
-  }
-}
+const DEFAULT_SNIPPET = buildWidgetSnippet('vanilla', { tenantId: 'YOUR_TENANT_SLUG' });
 
 export default function WidgetDashboard() {
   const navigate = useNavigate(); const { user, tenant, logout } = useAuth(); const { addToast } = useToast();
@@ -72,7 +60,7 @@ export default function WidgetDashboard() {
   const [autoDetectTheme, setAutoDetectTheme] = useState(true);
   const [detectedPrimaryColor, setDetectedPrimaryColor] = useState<string | null>(null);
   const [detectedHeaderBg, setDetectedHeaderBg] = useState<string | null>(null);
-  const snippet = agentId ? buildSnippet(activeTab, agentId, primaryColor, position) : DEFAULT_SNIPPET;
+  const snippet = agentId ? buildWidgetSnippet(activeTab, { tenantId: agentId, primaryColor, position }) : DEFAULT_SNIPPET;
 
   const loadConfig = useCallback(async () => {
     try {
@@ -137,7 +125,7 @@ export default function WidgetDashboard() {
         <EmptyState
           icon={<Palette className="size-6" />}
           title="No workspace configured"
-          body="Create a workspace first to set up your chatbot widget."
+          body="Create a workspace first to set up your BurFlow widget."
           actions={<DashButton onClick={() => navigate('/dashboard/onboarding')}>Go to Onboarding</DashButton>}
         />
       ) : !configLoaded ? (
@@ -327,7 +315,7 @@ export default function WidgetDashboard() {
                     <div className="flex items-center gap-3 p-3" style={{ backgroundColor: primaryColor }}>
                       <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/20 text-sm font-bold text-white">A</div>
                       <div>
-                        <p className="text-sm font-semibold text-white">Chatbot</p>
+                        <p className="text-sm font-semibold text-white">BurFlow</p>
                         <p className="text-xs text-white/70">Online</p>
                       </div>
                     </div>

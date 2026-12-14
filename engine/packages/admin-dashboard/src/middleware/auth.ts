@@ -1,5 +1,14 @@
 import { Request, Response, NextFunction } from 'express';
 
+declare global {
+  namespace Express {
+    interface Request {
+      user?: any;
+      tenantId?: string;
+    }
+  }
+}
+
 // This module provides lightweight wrappers around existing auth utilities when available.
 // It prefers to reuse the saas-api auth middleware (which implements JWT verification,
 // requireRole, and tenant resolution). If not present, it exposes conservative fallbacks

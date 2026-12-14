@@ -16,7 +16,7 @@ const sections = [
   },
   {
     title: 'Data Deletion',
-    body: 'Workspace owners can delete their workspace and associated data at any time through dashboard settings. Upon deletion, all conversation data, knowledge bases, and configuration are permanently removed from primary and backup systems within 30 days. Contact privacy@conversationengine.com for assistance.',
+    body: 'Workspace owners can delete their workspace and associated data at any time through dashboard settings. Upon deletion, all conversation data, knowledge bases, and configuration are permanently removed from primary and backup systems within 30 days. Contact us through the contact page for assistance.',
   },
   {
     title: 'No Training on Customer Data',
@@ -32,7 +32,7 @@ const sections = [
   },
   {
     title: 'Contact for Privacy Questions',
-    body: 'For privacy-related inquiries, data subject requests, or questions about this policy, contact our Data Protection Officer at privacy@conversationengine.com. We respond to all requests within 30 days.',
+    body: 'For privacy-related inquiries, data subject requests, or questions about this policy, contact us through the contact page.',
   },
 ];
 

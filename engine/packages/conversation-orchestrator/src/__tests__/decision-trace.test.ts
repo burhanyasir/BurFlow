@@ -1,4 +1,5 @@
 import { processConversationBrain } from '../conversation-brain';
+import { DefaultKnowledgeBaseProvider } from '../knowledge-base-provider';
 import { createMemory } from '../conversation-memory';
 
 describe('Decision Trace integration', () => {
@@ -14,7 +15,7 @@ describe('Decision Trace integration', () => {
       topics: [],
     } as any;
 
-    const input = { message: 'Can you tell me about pricing?', responseText: 'We have Starter, Pro and Enterprise plans.', legacyMemory } as any;
+    const input = { knowledgeBaseProvider: new DefaultKnowledgeBaseProvider(), tenantId: 'test-tenant', message: 'Can you tell me about pricing?', responseText: 'We have Starter, Pro and Enterprise plans.', legacyMemory } as any;
 
     const out = await processConversationBrain(input);
 

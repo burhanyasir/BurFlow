@@ -267,7 +267,7 @@ describe('Admin session management', () => {
   });
 
   it('returns 404 for unknown session', async () => {
-    const res = await request('PUT', '/api/admin/sessions/does-not-exist/status', { status: 'ended' }, tenantAToken);
+    const res = await request('PUT', '/api/admin/sessions/00000000-0000-4000-8000-000000000000/status', { status: 'ended' }, tenantAToken);
     expect(res.status).toBe(404);
   });
 

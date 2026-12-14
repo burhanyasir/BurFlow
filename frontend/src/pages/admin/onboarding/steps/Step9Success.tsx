@@ -95,7 +95,7 @@ export function Step9Success({ data, onComplete, onSeedDemo, onReset }: Props) {
     { done: true, label: 'Widget Customized', desc: `${data.custom.primaryColor} · ${data.custom.position === 'right' || data.custom.position === 'bottom-right' ? 'Bottom Right' : 'Bottom Left'}` },
     { done: !!data.embed.widgetToken, label: 'Widget Code Generated', desc: 'Embed snippet ready for your website' },
     { done: data.embed.widgetVerified, label: 'Installation Verified', desc: data.embed.widgetVerified ? 'Widget confirmed active on your site' : 'Not yet verified — you can verify later' },
-    { done: data.testMessages.length > 0, label: 'Chatbot Tested', desc: `${data.testMessages.filter(m => m.role === 'user').length} test messages sent` },
+    { done: data.testMessages.length > 0, label: 'AI Sales Agent Tested', desc: `${data.testMessages.filter(m => m.role === 'user').length} test messages sent` },
   ];
 
   return (

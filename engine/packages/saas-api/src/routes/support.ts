@@ -433,7 +433,7 @@ export function createSupportRoutes(
       });
       conversationRepo.incrementMessageCount(conv.id);
 
-      createContextLogger(logger).info({ convId, content: content.slice(0, 50) }, 'Owner replied to chatbot conversation');
+      createContextLogger(logger).info({ convId, contentLength: content.length }, 'Owner replied to conversation');
       res.json({ ok: true, messageId: msg.id });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Reply to conversation failed');

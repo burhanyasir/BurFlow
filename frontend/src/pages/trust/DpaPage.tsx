@@ -4,27 +4,27 @@ import { Link } from 'react-router-dom';
 const sections = [
   {
     title: 'What Is a DPA?',
-    body: 'A Data Processing Agreement (DPA) is a legally binding contract that defines how a data processor handles personal data on behalf of a data controller. Under GDPR Article 28, a DPA is required whenever a processor handles personal data of EU residents. Our DPA ensures that both parties understand their obligations regarding data protection, security, and confidentiality.',
+    body: 'A Data Processing Agreement (DPA) is a contract that defines how a data processor handles personal data on behalf of a data controller.',
   },
   {
-    title: 'How to Request a Signed DPA',
-    body: 'A pre-signed DPA is available to all customers upon request. Enterprise customers receive a signed DPA as part of their onboarding. To request a DPA, email dpa@conversationengine.com with your company name and workspace ID. We typically return a fully signed copy within three business days.',
+    title: 'How to Request a DPA',
+    body: 'Contact us through the contact page with your company name and workspace details to discuss DPA requirements. We will confirm what we can provide before you rely on it.',
   },
   {
     title: 'Data Processing Scope',
-    body: 'The DPA covers all personal data processed through the BurFlow platform, including customer support conversation data, account registration information, and knowledge base content. Processing purposes are limited to delivering AI-powered support responses, analytics, and platform operations as documented in the agreement.',
+    body: 'BurFlow processes conversation data, account information, and knowledge-base content to deliver the configured service and analytics.',
   },
   {
     title: 'Security Measures',
-    body: 'The DPA details our technical and organizational security measures: AES-256 encryption at rest, TLS 1.3 in transit, RBAC access controls, quarterly access reviews, regular penetration testing, employee security training, and incident response procedures aligned with NIST guidelines.',
+    body: 'Measures include HTTPS transport, authenticated API access, workspace role controls, and per-workspace data partitioning. We do not claim certifications or external penetration testing that we have not obtained.',
   },
   {
     title: 'Data Subject Rights',
-    body: 'BurFlow assists customers in fulfilling data subject access requests (DSARs), including rights to access, rectification, erasure, portability, and restriction of processing. We respond to data subject requests initiated through the customer within 30 days.',
+    body: 'Workspace owners can request help with access, correction, export, or deletion of personal data through the contact page.',
   },
   {
     title: 'Subprocessor List',
-    body: 'The DPA includes a complete list of authorized subprocessors. Customers are notified at least 30 days before any engagement of a new subprocessor. The current subprocessor list is available at /trust/subprocessors.',
+    body: 'The current subprocessor list is available at /trust/subprocessors.',
   },
 ];
 
@@ -79,7 +79,7 @@ export default function DpaPage() {
             Data Processing Agreement
           </h1>
           <p className="mt-4 text-base sm:text-lg text-white/70 max-w-2xl leading-relaxed">
-            Our commitment to GDPR-compliant data processing and transparency.
+            How data processing terms work and how to request them.
           </p>
         </motion.div>
 

@@ -25,6 +25,7 @@ describe('widget autoInit (tokenless bootstrap)', () => {
 
     const fetchMock = vi.fn();
     (globalThis as any).fetch = fetchMock;
+    window.localStorage.clear();
     delete (window as any).__CURRENT_WIDGET;
     delete (window as any).__BurFlowWidgetInstance;
   });
@@ -50,6 +51,31 @@ describe('widget autoInit (tokenless bootstrap)', () => {
     expect((window as any).__CURRENT_WIDGET).toBeTruthy();
     // The bubble must render even though the backend was unreachable.
     expect(document.querySelector('.cw-bubble')).toBeTruthy();
+    // ...but the failure must be visible, not a silent dead bubble.
+    expect(document.querySelector('.cw-connection-error')).toBeTruthy();
+    // Session continuity: a tenant-keyed sessionId is generated + persisted
+    // even before/without a successful token exchange.
+    const widget = (window as any).__CURRENT_WIDGET;
+    expect(widget.config.sessionId).toBeTruthy();
+    expect(window.localStorage.getItem('cw_session_demo-tenant')).toContain(widget.config.sessionId);
+  });
+
+  it('renders only http/https/mailto markdown links and escapes quotes', async () => {
+    (globalThis as any).fetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ token: 'fresh-minted-token', expiresIn: 1800 }),
+    });
+    await import('../index');
+    await new Promise((r) => setTimeout(r, 30));
+    const widget = (window as any).__CURRENT_WIDGET;
+    const render = (widget as any).renderMarkdown.bind(widget);
+    expect(render('[ok](https://example.com)')).toContain('href="https://example.com"');
+    expect(render('[mail](mailto:a@example.com)')).toContain('href="mailto:a@example.com"');
+    expect(render('[x](javascript:alert(1))')).not.toContain('<a ');
+    expect(render('[x](data:text/html;base64,AAAA)')).not.toContain('<a ');
+    expect(render('[x](//evil.example)')).not.toContain('<a ');
+    const injected = render('[x](https://example.com" onclick="alert(1))');
+    expect(injected).not.toContain('onclick="');
   });
 
   it('exchanges the tenant id and initializes with the minted token on success', async () => {

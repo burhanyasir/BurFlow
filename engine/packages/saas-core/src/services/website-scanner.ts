@@ -7,6 +7,8 @@ import {
   WebsiteScan, ScannedPageStatus, ScanSchedule,
 } from '../types';
 import { BrandExtractor } from './brand-extractor';
+import { assertPublicUrl, isPrivateHostname } from './ssrf-guard';
+import type { DnsLookupAll } from './ssrf-guard';
 
 export interface CrawlPage {
   url: string;
@@ -18,6 +20,8 @@ export interface CrawlPage {
 export interface ScannerOptions {
   fetchImpl?: typeof fetch;
   allowPrivateHosts?: boolean;
+  /** Injectable DNS resolver for SSRF checks (tests). */
+  dnsLookupImpl?: DnsLookupAll;
   timeoutMs?: number;
   defaultMaxDepth?: number;
   defaultPageLimit?: number;
@@ -134,33 +138,7 @@ export function isSameOrigin(url: URL, root: URL): boolean {
 }
 
 export function isPrivateHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  // Loopback
-  if (lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '0.0.0.0') return true;
-  // .local / .localhost
-  if (lower.endsWith('.local') || lower.endsWith('.localhost')) return true;
-  // RFC 1918 private ranges
-  if (/^10\./.test(lower)) return true;
-  if (/^192\.168\./.test(lower)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(lower)) return true;
-  // S5: Link-local, metadata, carrier-grade NAT, IPv6 special ranges
-  if (/^169\.254\./.test(lower)) return true; // link-local (AWS metadata, etc.)
-  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(lower)) return true; // carrier-grade NAT (100.64.0.0/10)
-  if (/^198\.51\.100\./.test(lower)) return true; // documentation range
-  if (/^203\.0\.113\./.test(lower)) return true; // documentation range
-  if (/^233\.252\.0\./.test(lower)) return true; // documentation range
-  // IPv6 special addresses
-  if (lower === '[::]' || lower === '[::0]') return true;
-  if (/^\[fc[0-9a-f]{2}:/i.test(lower)) return true; // ULA
-  if (/^\[fd[0-9a-f]{2}:/i.test(lower)) return true; // ULA
-  if (/^\[fe[89ab]/i.test(lower)) return true; // link-local
-  if (/^\[2001:db8:/i.test(lower)) return true; // documentation
-  // IPv4-mapped IPv6
-  if (/^\[::ffff:(0?\.)?127\./.test(lower)) return true;
-  if (/^\[::ffff:(0?\.)?10\./.test(lower)) return true;
-  if (/^\[::ffff:(0?\.)?192\.168\./.test(lower)) return true;
-  if (/^\[::ffff:(0?\.)?172\.(1[6-9]|2\d|3[01])\./.test(lower)) return true;
-  return false;
+  return isPrivateHostname(hostname);
 }
 
 export function validateRootUrl(rawUrl: string): URL {
@@ -389,14 +367,17 @@ export class WebsiteScannerService {
     const visitedUrls = new Set<string>();
 
     for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount++) {
-      // S5: Validate each redirect target — block private/metadata hosts
+      // Validate each hop (initial URL and every redirect target):
+      // protocol, credentials, private literal hosts, and DNS answers.
+      // Re-resolving immediately before the fetch narrows the rebinding
+      // window; see ssrf-guard for the residual TOCTOU note.
       try {
-        const parsed = new URL(currentUrl);
-        if (isPrivateHost(parsed.hostname)) {
-          console.warn(`[Scanner] SSRF BLOCKED — redirect to private host: ${currentUrl}`);
-          return null;
-        }
+        await assertPublicUrl(currentUrl, {
+          allowPrivateHosts: this.options.allowPrivateHosts,
+          lookupImpl: this.options.dnsLookupImpl,
+        });
       } catch {
+        console.warn(`[Scanner] SSRF BLOCKED — ${currentUrl}`);
         return null;
       }
 

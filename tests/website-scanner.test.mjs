@@ -65,7 +65,7 @@ describe('WebsiteScannerService', () => {
       return createHtmlResponse('<html><body><h1>Fallback</h1></body></html>');
     };
 
-    const service = createWebsiteScannerService({ dbPath });
+    const service = createWebsiteScannerService({ dbPath, dnsLookup: async () => [{ address: '93.184.215.14', family: 4 }] });
     try {
       const result = await service.scanWebsite({ tenantId: 'tenant-1', url: 'https://example.com', maxPages: 4, respectRobotsTxt: false });
 
@@ -119,7 +119,7 @@ describe('WebsiteScannerService', () => {
       text: async () => `<html><head><script type="application/ld+json">${structuredData}</script>${html.replace(/<body[^>]*>/, '<body>')}</head></html>`,
     });
 
-    const service = createWebsiteScannerService({ dbPath });
+    const service = createWebsiteScannerService({ dbPath, dnsLookup: async () => [{ address: '93.184.215.14', family: 4 }] });
     try {
       const result = await service.scanWebsite({ tenantId: 'tenant-3', url: 'https://northwind.example', maxPages: 1, respectRobotsTxt: false });
 
@@ -151,7 +151,7 @@ describe('WebsiteScannerService', () => {
     const originalFetch = global.fetch;
     global.fetch = async () => createHtmlResponse(html);
 
-    const service = createWebsiteScannerService({ dbPath });
+    const service = createWebsiteScannerService({ dbPath, dnsLookup: async () => [{ address: '93.184.215.14', family: 4 }] });
     try {
       const first = await service.scanWebsite({ tenantId: 'tenant-2', url: 'https://example.com', maxPages: 1, respectRobotsTxt: false });
       const second = await service.scanWebsite({ tenantId: 'tenant-2', url: 'https://example.com', maxPages: 1, respectRobotsTxt: false });

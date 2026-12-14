@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { cn } from '../../../utils/cn';
+import { API_BASE } from '../../../lib/api-client';
 import {
   Inbox, MessageSquare, CreditCard, Send, CheckCircle, XCircle,
   Clock, Mail, ChevronDown, ExternalLink, Loader2, X, User,
@@ -36,7 +37,7 @@ interface PaymentConfirmation {
 
 function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('owner_token');
-  return fetch(`/api/support${path}`, {
+  return fetch(`${API_BASE}/support${path}`, {
     ...init,
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...init?.headers },
   }).then(async (res) => {

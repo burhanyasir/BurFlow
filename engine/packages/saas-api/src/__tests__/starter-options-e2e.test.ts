@@ -199,7 +199,7 @@ function makeApp() {
   a.use('/api/conversations', auth, createConversationRoutes(conversationRepo, messageRepo));
   a.use('/api/usage', auth, createUsageRoutes(usageRepo));
   a.use('/api/knowledge-bases', auth, createKnowledgeBaseRoutes(kbRepo, docRepo));
-  a.use('/api/knowledge', auth, createKnowledgeRoutes({ db, embeddingDimension: 64 }));
+  a.use('/api/knowledge', auth, createKnowledgeRoutes({ db, embeddingDimension: 64, widgetConfigRepo }));
   a.use('/api/widget', createWidgetRoutes(widgetConfigRepo, JWT_SECRET));
   return a;
 }
@@ -282,19 +282,30 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+// Crawl now runs in the background (202 'crawling'); poll until the
+// starter options land in widget_configs.
+async function waitForStarterOptions(tenantId: string) {
+  for (let i = 0; i < 45; i++) {
+    const config = widgetConfigRepo.get(tenantId);
+    if (config?.starterOptions?.length) return config;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return widgetConfigRepo.get(tenantId);
+}
+
 // ─── Tests ────────────────────────────────────────────────
 
 describe('Starter Options E2E: E-Commerce Tenant', () => {
   it('POST /knowledge/crawl generates retail-focused options and saves to DB', async () => {
     const res = await request('POST', '/api/knowledge/crawl', {
-      url: 'https://clothing-store.example.com',
+      url: 'https://93.184.216.34/clothing-store',
     }, ecommerceToken);
 
     expect(res.status).toBe(202);
-    expect(res.body.pagesCrawled).toBe(3);
+    expect(res.body.status).toBe('crawling');
 
     // Verify options were saved to widget_configs
-    const config = widgetConfigRepo.get(ecommerceTenantId);
+    const config = await waitForStarterOptions(ecommerceTenantId);
     expect(config).toBeTruthy();
     expect(config!.starterOptions).toBeTruthy();
     expect(config!.starterOptions!.length).toBe(3);
@@ -309,9 +320,10 @@ describe('Starter Options E2E: E-Commerce Tenant', () => {
   it('GET /api/widget/config returns the retail options', async () => {
     // First trigger a crawl to populate options
     await request('POST', '/api/knowledge/crawl', {
-      url: 'https://clothing-store.example.com/shop',
+      url: 'https://93.184.216.34/clothing-store/shop',
     }, ecommerceToken);
 
+    await waitForStarterOptions(ecommerceTenantId);
     const res = await request('GET', '/api/widget/config', undefined, ecommerceToken);
     expect(res.status).toBe(200);
     expect(res.body.starterOptions).toBeTruthy();
@@ -327,14 +339,14 @@ describe('Starter Options E2E: E-Commerce Tenant', () => {
 describe('Starter Options E2E: Healthcare/Clinic Tenant', () => {
   it('POST /knowledge/crawl generates healthcare-focused options', async () => {
     const res = await request('POST', '/api/knowledge/crawl', {
-      url: 'https://dental-clinic.example.com',
+      url: 'https://93.184.216.34/dental-clinic',
     }, healthcareToken);
 
     expect(res.status).toBe(202);
-    expect(res.body.pagesCrawled).toBe(3);
+    expect(res.body.status).toBe('crawling');
 
     // Verify options were saved
-    const config = widgetConfigRepo.get(healthcareTenantId);
+    const config = await waitForStarterOptions(healthcareTenantId);
     expect(config).toBeTruthy();
     expect(config!.starterOptions).toBeTruthy();
     expect(config!.starterOptions!.length).toBe(3);
@@ -348,9 +360,10 @@ describe('Starter Options E2E: Healthcare/Clinic Tenant', () => {
 
   it('GET /api/widget/config returns the healthcare options for this tenant', async () => {
     await request('POST', '/api/knowledge/crawl', {
-      url: 'https://dental-clinic.example.com/appointments',
+      url: 'https://93.184.216.34/dental-clinic/appointments',
     }, healthcareToken);
 
+    await waitForStarterOptions(healthcareTenantId);
     const res = await request('GET', '/api/widget/config', undefined, healthcareToken);
     expect(res.status).toBe(200);
     expect(res.body.starterOptions).toBeTruthy();
@@ -365,14 +378,14 @@ describe('Starter Options E2E: Healthcare/Clinic Tenant', () => {
   it('tenant isolation: healthcare options do not leak to e-commerce tenant', async () => {
     // Crawl for both tenants
     await request('POST', '/api/knowledge/crawl', {
-      url: 'https://clothing-store.example.com/catalog',
+      url: 'https://93.184.216.34/clothing-store/catalog',
     }, ecommerceToken);
     await request('POST', '/api/knowledge/crawl', {
-      url: 'https://dental-clinic.example.com/services',
+      url: 'https://93.184.216.34/dental-clinic/services',
     }, healthcareToken);
 
-    const shopConfig = widgetConfigRepo.get(ecommerceTenantId);
-    const dentalConfig = widgetConfigRepo.get(healthcareTenantId);
+    const shopConfig = await waitForStarterOptions(ecommerceTenantId);
+    const dentalConfig = await waitForStarterOptions(healthcareTenantId);
 
     // E-commerce should have retail options
     expect(shopConfig!.starterOptions!.some(o => o.toLowerCase().includes('shipping'))).toBe(true);
@@ -388,14 +401,14 @@ describe('Starter Options E2E: Healthcare/Clinic Tenant', () => {
 describe('Starter Options E2E: Fallback / Empty Content', () => {
   it('crawling a site with empty content falls back to heuristic options', async () => {
     const res = await request('POST', '/api/knowledge/crawl', {
-      url: 'https://empty-site.example.com',
+      url: 'https://93.184.216.34/empty-site',
     }, fallbackToken);
 
     // Should still succeed (202) even with empty content
     expect(res.status).toBe(202);
 
     // Verify fallback options were saved
-    const config = widgetConfigRepo.get(fallbackTenantId);
+    const config = await waitForStarterOptions(fallbackTenantId);
     expect(config).toBeTruthy();
     expect(config!.starterOptions).toBeTruthy();
     expect(config!.starterOptions!.length).toBe(3);
@@ -407,9 +420,10 @@ describe('Starter Options E2E: Fallback / Empty Content', () => {
 
   it('GET /api/widget/config returns fallback options for empty-content tenant', async () => {
     await request('POST', '/api/knowledge/crawl', {
-      url: 'https://empty-site.example.com/page',
+      url: 'https://93.184.216.34/empty-site/page',
     }, fallbackToken);
 
+    await waitForStarterOptions(fallbackTenantId);
     const res = await request('GET', '/api/widget/config', undefined, fallbackToken);
     expect(res.status).toBe(200);
     expect(res.body.starterOptions).toBeTruthy();
@@ -418,9 +432,10 @@ describe('Starter Options E2E: Fallback / Empty Content', () => {
 
   it('GET /api/widget/config returns correct output shape', async () => {
     await request('POST', '/api/knowledge/crawl', {
-      url: 'https://empty-site.example.com/home',
+      url: 'https://93.184.216.34/empty-site/home',
     }, fallbackToken);
 
+    await waitForStarterOptions(fallbackTenantId);
     const res = await request('GET', '/api/widget/config', undefined, fallbackToken);
     expect(res.status).toBe(200);
 
