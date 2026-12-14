@@ -21,9 +21,9 @@ const ROMAN_URDU_WORDS = new Set([
   'woh', 'kitna', 'kitne', 'kitni', 'chahiye', 'batao', 'bata', 'kaise', 'kab',
   'kahan', 'kyun', 'nahi', 'nhi', 'acha', 'theek', 'shukriya', 'bhai', 'yr',
   'yar', 'kr', 'kro', 'kar', 'do', 'le', 'lena', 'bhej', 'milega', 'hoga',
-  'wala', 'wali', 'size', 'price', 'qeemat', 'daam', 'sasta', 'mehnga',
-  'delivery', 'kab', 'tak', 'pohnchega', 'order', 'karna', 'chahta', 'chahti',
-  'dog', 'kutta', 'billi', 'pet', 'ke', 'ka', 'ki', 'ko', 'se', 'par', 'bhi',
+  'wala', 'wali', 'qeemat', 'daam', 'sasta', 'mehnga',
+  'kab', 'tak', 'pohnchega', 'karna', 'chahta', 'chahti',
+  'kutta', 'billi', 'ke', 'ka', 'ki', 'ko', 'se', 'par', 'bhi',
 ]);
 
 export function detectVisitorLanguage(message: string): VisitorLanguage {
@@ -217,11 +217,11 @@ export type SalesIntent =
 export function detectSalesIntent(message: string): SalesIntent {
   const m = (message || '').toLowerCase();
   if (/\b(compare|comparison|difference|vs\.?|versus|better|which (one|is better))\b/.test(m)) return 'comparison';
-  if (/\b(too expensive|expensive|cheaper|discount|offer|deal|promo|coupon|sale)\b/.test(m)) return 'objection';
+  if (/\b(too expensive|expensive|cheaper|discount|promo|coupon|any offers?|special offer|best deal|on sale)\b/.test(m)) return 'objection';
   if (/\b(buy|order|checkout|purchase|add to cart|i want|i'll take|lena hai|order karna)\b/.test(m)) return 'buy';
-  if (/\b(size|sizing|fit|measure|weight|kg|chest|breed)\b/.test(m)) return 'size';
-  if (/\b(ship|shipping|deliver|delivery|postage|dispatch|arrive)\b/.test(m)) return 'shipping';
   if (/\b(return|exchange|refund|wrong size|swap)\b/.test(m)) return 'returns';
+  if (/\b(ship|shipping|deliver|delivery|postage|dispatch|arrive)\b/.test(m)) return 'shipping';
+  if (/\b(size|sizing|fit|measure|weight|kg|chest|breed)\b/.test(m)) return 'size';
   if (/\b(stock|available|availability|in stock)\b/.test(m)) return 'stock';
   if (/\b(price|cost|how much|kitna|qeemat)\b/.test(m)) return 'price';
   if (/\b(product|vest|hammock|fountain|toy|bandana|mat|bottle)\b/.test(m)) return 'product';
@@ -433,7 +433,7 @@ export function buildObjectionAnswer(
   cards: ProductCard[],
   language: VisitorLanguage = 'en',
 ): string | null {
-  if (!/\b(too expensive|expensive|cheaper|discount|offer|deal|promo|coupon|mehnga|sasta)\b/i.test(message)) {
+  if (!/\b(too expensive|expensive|cheaper|discount|promo|coupon|any offers?|special offer|best deal|on sale|mehnga|sasta)\b/i.test(message)) {
     return null;
   }
   const single = cards.find((c) => !/2[- ]?pack|bundle/i.test(c.title) && c.price);

@@ -1,0 +1,74 @@
+import { describe, it, expect } from 'vitest';
+import { processConversationBrain } from '../conversation-brain';
+import type { ConversationIntelligenceMemory } from '../conversation-intelligence-types';
+
+// Exact live sequence that failed after PR25/26: price -> size ->
+// objection -> shipping -> Roman Urdu price, one session, real-shaped
+// chunks (bundle record + sizing fragment included on purpose).
+const KNOWLEDGE = [
+  '[Dog Cooling Vest] Product: Dog Cooling Vest — Wet, Wring & Wear | Price: AUD 59.95 | URL: https://wagbreeze-au.myshopify.com/products/dog-cooling-vest | Image: https://cdn.example.com/vest.jpg',
+  '[Cooling Vest + Bandana Bundle] The Cooling Vest + Cooling Bandana Bundle is A$74.90.',
+  '[Dog Cooling Vest 2-Pack] Product: Dog Cooling Vest 2-Pack | Price: AUD 99.95 | URL: https://wagbreeze-au.myshopify.com/products/vest-2-pack',
+  '[Sizing — WagBreeze Australia] If your dog falls between sizes, choose the larger size. A vest that is too tight will not be comfortable.',
+  '[Shipping] Free shipping Australia-wide — no shipping charge at checkout. Estimated delivery is 7-17 days after dispatch. Orders are usually dispatched within 1-3 business days.',
+  '[Returns] Wrong-size exchange is available within 30 days of delivery.',
+].join('\n');
+
+const provider: any = {
+  hasOwnKnowledge: () => true,
+  getRelevantKnowledge: async () => KNOWLEDGE,
+  getBusinessKnowledge: () => KNOWLEDGE,
+  getAvailableTopics: () => [],
+  getTopicResponse: () => null,
+  resolveTopic: () => null,
+};
+
+describe('live sequence regression', () => {
+  it('price, size, objection, shipping, roman urdu in one session', async () => {
+    const memory: any = {
+      turns: [], persona: 'unknown', funnelStage: 'greeting',
+      buyingIntentDetected: false, objections: [],
+      qualificationState: { questionsAskedCount: 0, completed: false },
+      repeatedPhraseCount: 0, topics: [],
+    } as ConversationIntelligenceMemory;
+    const ask = async (message: string) => {
+      const out: any = await processConversationBrain({
+        message, responseText: '', legacyMemory: memory,
+        tenantId: 'wagbreeze-tenant', knowledgeBaseProvider: provider,
+        businessProfile: { companyName: 'WagBreeze', businessType: 'E-commerce' },
+      } as any);
+      memory.turns.push({ message, response: out.responseText });
+      return out;
+    };
+
+    const price = await ask('How much is the cooling vest?');
+    expect(price.responseText).toContain('59.95');
+    expect(price.responseText).not.toContain('74.90');
+    expect(price.productCards?.length).toBeGreaterThan(0);
+    expect(price.productCards[0].price).toContain('59.95');
+
+    const size = await ask('What size for my dog?');
+    expect(size.responseText).toMatch(/weight/i);
+    expect(size.responseText).toMatch(/chest/i);
+    expect(size.responseText).not.toContain('74.90');
+
+    const objection = await ask("That's too expensive");
+    expect(objection.responseText).not.toMatch(/between sizes|hot pavement/i);
+    expect(objection.responseText).toMatch(/free|exchange|2-pack|discount|offer/i);
+
+    const shipping = await ask('How much is shipping and how long does delivery take?');
+    expect(shipping.responseText).toMatch(/free shipping/i);
+    expect(shipping.responseText).toContain('7-17');
+
+    const urdu = await ask('vest ki price kitni hai');
+    expect(urdu.responseText).toContain('59.95');
+    expect(urdu.responseText).toMatch(/hai|qeemat|price hai/i);
+    expect(urdu.responseText).not.toMatch(/^Dog Cooling Vest.*Price:/);
+
+    const chipSets = [price, size, objection, shipping].map(
+      (o) => (o.suggestedOptions || []).join('|'),
+    );
+    expect(new Set(chipSets).size).toBeGreaterThan(1);
+    expect(chipSets.join(' ')).not.toContain('Check a price');
+  });
+});
