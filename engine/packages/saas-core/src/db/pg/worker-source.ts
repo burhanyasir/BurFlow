@@ -223,21 +223,31 @@ export const PG_WORKER_SOURCE = `
     return Promise.reject(new Error('unknown op: ' + type));
   }
 
+  var busy = false;
+  var lastActivityAt = Date.now();
+  function waitForRequest() {
+    // Timer-parked poll: negligible CPU vs the old spin.
+    // The old setImmediate poll spun at 100% CPU; on Render's throttled
+    // free instance that starved the pg socket + main thread, ops
+    // timed out at 3.5s, the circuit opened and health went degraded
+    // ~2 minutes after every deploy.
+    // NOTE: Atomics.waitAsync did not wake reliably in this worker
+    // (ops timed out in bridge tests), so park on a 2ms timer poll:
+    // ~500 checks/s instead of a setImmediate spin at millions/s.
+    setTimeout(pump, 2);
+  }
   function pump() {
     var reqSeq = Atomics.load(flag, REQ);
-    if (reqSeq === lastReq) {
-      // Nothing pending — yield to the event loop so in-flight op promises
-      // (and their replies) can settle, then poll again.
-      setImmediate(pump);
-      return;
-    }
+    if (reqSeq === lastReq) { waitForRequest(); return; }
+    busy = true;
     lastReq = reqSeq;
     var msg;
     try {
       msg = readRequest();
     } catch (e) {
+      busy = false;
       writeReply({ id: reqSeq, ok: false, error: { name: 'Error', message: 'malformed request: ' + (e && e.message) } });
-      setImmediate(pump);
+      waitForRequest();
       return;
     }
     Promise.resolve()
@@ -250,9 +260,27 @@ export const PG_WORKER_SOURCE = `
         writeReply({ id: reqSeq, ok: false, error: serializeErr(err) });
       })
       .then(function () {
-        setImmediate(pump);
+        busy = false;
+        lastActivityAt = Date.now();
+        pump();
       });
   }
+
+  // Idle keepalive probe: managed poolers / scale-to-zero compute drop
+  // idle connections silently. A SELECT 1 every 45s of idleness keeps
+  // the socket warm and surfaces a dead connection immediately (dead
+  // flag -> main respawns) instead of on the next visitor's chat turn.
+  setInterval(function () {
+    if (dead || busy || !backend) return;
+    if (Date.now() - lastActivityAt < 45000) return;
+    busy = true;
+    backend.query('SELECT 1').then(function () {
+      busy = false; lastActivityAt = Date.now();
+    }).catch(function (err) {
+      busy = false;
+      markDead('keepalive probe failed: ' + (err && err.message ? err.message : String(err)));
+    });
+  }, 15000).unref();
 
   // ---- init handshake ----
   Promise.resolve()
@@ -266,7 +294,8 @@ export const PG_WORKER_SOURCE = `
     })
     .then(function () {
       writeReply({ id: 1, ok: true, result: { backend: workerData.pglite ? 'pglite' : 'pg' } });
-      setImmediate(pump);
+      lastActivityAt = Date.now();
+      pump();
     })
     .catch(function (err) {
       writeReply({ id: 1, ok: false, error: { name: 'ConnectionError', message: (err && err.message) ? err.message : String(err) } });

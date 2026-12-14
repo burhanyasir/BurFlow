@@ -141,6 +141,28 @@ export function sanitizeSuggestedOptions(options: Array<string | null | undefine
   return cleaned;
 }
 
+export const STORE_SUGGESTED_OPTIONS = [
+  'Check a price', 'Shipping & delivery', 'Returns & exchange', 'Size help',
+];
+
+/** Store tenants must never get SaaS chips, even on zero-knowledge /
+ *  DB-degraded fallback turns where tenantOwnKnowledge is false. */
+export function isStoreProfile(
+  profile?: TenantGroundingProfile | Record<string, unknown> | null,
+): boolean {
+  if (!profile) return false;
+  const rec = profile as Record<string, unknown>;
+  const domain = pickString(rec, ['domain', 'website', 'websiteUrl', 'website_url']).toLowerCase();
+  if (/myshopify\.com|shopify|\.store\b|shop\./.test(domain)) return true;
+  const typeText = ['businessType','business_type','industry','category','vertical']
+    .map((k) => String(rec[k] || '')).join(' ').toLowerCase().replace(/[^a-z]/g, '');
+  if (/ecommerce|retail|store|shop|petsupplies|petstore/.test(typeText)) return true;
+  const text = ['greeting','companyName','company_name']
+    .map((k) => String(rec[k] || '')).join(' ').toLowerCase();
+  if (/shipping|returns|exchange|sizing|cooling vest/.test(text) && domain) return true;
+  return false;
+}
+
 export function fallbackSuggestedOptions(
   profile?: TenantGroundingProfile | Record<string, unknown> | null,
 ): string[] {
@@ -152,6 +174,10 @@ export function fallbackSuggestedOptions(
   }
   for (const offer of rec.top_offers || []) {
     if (typeof offer === 'string' && offer.trim()) candidates.push(offer.trim());
+  }
+  if (isStoreProfile(profile)) {
+    const storeSafe = candidates.filter((c) => !/pricing plans|book a demo|free trial|see features|watch demo|view pricing/i.test(c));
+    return sanitizeSuggestedOptions([...storeSafe, ...STORE_SUGGESTED_OPTIONS]).slice(0, 5);
   }
   candidates.push('View Pricing', 'See Features', 'Watch Demo');
   const sanitized = sanitizeSuggestedOptions(candidates);
