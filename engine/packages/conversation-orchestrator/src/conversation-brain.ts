@@ -71,8 +71,6 @@ import {
   replaceUngroundedPlatformSpeech,
   resolveTenantIdentity,
   sanitizeSuggestedOptions,
-  deterministicDecline,
-  resolveCapabilityProfile,
 } from './tenant-grounding';
 import {
   detectVisitorLanguage, languageInstruction, extractProductCards,
@@ -2768,18 +2766,6 @@ buyingIntentDetected: memory.buyingIntentDetected,
     }
   }
 
-  const capability = resolveCapabilityProfile(businessProfile, groundingKnowledge);
-  let declineReply = tenantOwnKnowledge
-    ? deterministicDecline(message, groundingKnowledge, visitorLanguage) : null;
-  if (declineReply && kbProvider?.getBusinessKnowledge) {
-    // Ranked chunks may miss the fact; only decline when the full
-    // corpus also lacks it.
-    try {
-      const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
-      if (dump && !deterministicDecline(message, dump, visitorLanguage)) declineReply = null;
-    } catch {}
-  }
-
   const groundedFallback = (): string =>
     buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage) || OUT_OF_KNOWLEDGE_REPLY;
 
@@ -2856,6 +2842,9 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
       if (priceLine) {
         fastFactualAnswer = `${priceLine} ${fastFactualAnswer}`;
+        // Verifier grounds numeric claims against groundingKnowledge;
+        // the price came from the dump, so it must be the corpus.
+        if (dump) groundingKnowledge = dump;
         // Cards/citations for the priced product come from the dump too.
         const seen = new Set(allCards.map((c) => c.title.toLowerCase()));
         for (const card of extractProductCards(dump, 12)) {
@@ -2866,7 +2855,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   }
   let advancedAnswer = tenantOwnKnowledge ? (
     salesIntent === 'comparison' ? buildComparisonAnswer(allCards, visitorLanguage)
-    : salesIntent === 'size' && (capability.sizing || capability.pet) ? buildSizeAnswer(message, groundingKnowledge, visitorLanguage)
+    : salesIntent === 'size' ? buildSizeAnswer(message, groundingKnowledge, visitorLanguage)
     : salesIntent === 'objection' ? buildObjectionAnswer(message, groundingKnowledge, allCards, visitorLanguage)
     : null
   ) : null;
@@ -2887,14 +2876,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
           else if (!seenTitles.has(card.title.toLowerCase())) { merged.push(card); seenTitles.add(card.title.toLowerCase()); }
         }
         const retry = buildObjectionAnswer(message, dump, merged, visitorLanguage);
-        if (retry && !/do not have a discount|koi discount/i.test(retry)) advancedAnswer = retry;
+        if (retry && !/do not have a discount|koi discount/i.test(retry)) { advancedAnswer = retry; groundingKnowledge = dump; }
       }
     } catch {}
   }
-  if (declineReply) {
-    enrichedResponse = declineReply;
-    usedFallback = true;
-  } else if (advancedAnswer) {
+  if (advancedAnswer) {
     enrichedResponse = advancedAnswer;
   } else if (fastFactualAnswer) {
     enrichedResponse = fastFactualAnswer;
@@ -3139,9 +3125,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Store tenants never get platform funnel CTAs (trial/demo/pricing
   // plans) — a WagBreeze visitor was shown a big Start Free Trial
   // button. Only a tenant-configured non-platform CTA survives.
-  if (!capability.trialDemo
-    && (!businessProfile?.cta || /trial|demo|pricing plan|sign ?up/i.test(businessProfile.cta.label || ''))
-    && /trial|demo|pricing|sign ?up/i.test(`${cta.primaryCTA} ${cta.label}`)) {
+  if (isStoreProfile(businessProfile)
+    && (!businessProfile?.cta || /trial|demo|pricing plan|sign ?up/i.test(businessProfile.cta.label || ''))) {
     cta = { primaryCTA: 'none' as CTAType, label: '', link: '', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined };
   }
 
@@ -3153,9 +3138,9 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Dynamic contextual chips: next-step options for THIS turn, filtered
   // against topics already covered, in the visitor's language. The old
   // static four-option loop is gone.
-  const turnCards = declineReply ? [] : relevantProductCards(allCards, effectiveQuery, enrichedResponse);
+  const turnCards = relevantProductCards(allCards, effectiveQuery, enrichedResponse);
   const dynChips = tenantOwnBusiness && !businessProfile?.button_catalog?.length
-    ? dynamicChips({ message, history: historyTexts, cards: turnCards, language: visitorLanguage, capability })
+    ? dynamicChips({ message, history: historyTexts, cards: turnCards, language: visitorLanguage })
     : [];
   const quickReplies = dynChips.length
     ? dynChips.map((chip, i) => ({
@@ -3300,13 +3285,13 @@ funnelStage: ciResult.funnelStage,
 
   enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
   // Natural qualification on buying intent: one question, once.
-  const qualify = tenantOwnBusiness && !declineReply
-    ? qualificationPrompt(message, historyTexts, visitorLanguage, capability) : null;
+  const qualify = tenantOwnBusiness
+    ? qualificationPrompt(message, historyTexts, visitorLanguage) : null;
   if (qualify && enrichedResponse !== OUT_OF_KNOWLEDGE_REPLY
       && !enrichedResponse.includes(qualify.slice(0, 24))) {
     enrichedResponse = `${enrichedResponse} ${qualify}`;
   }
-  const citations = declineReply ? [] : extractCitations(groundingKnowledge, turnCards, message);
+  const citations = extractCitations(groundingKnowledge, turnCards, message);
   (uiState as any).productCards = turnCards;
   (uiState as any).citations = citations;
   const groundedSuggestedOptions = tenantOwnBusiness
