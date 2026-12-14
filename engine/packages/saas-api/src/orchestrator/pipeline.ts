@@ -373,9 +373,14 @@ export async function executePipeline(input: PipelineInput): Promise<PipelineRes
     isFallback: !!(brainOutput?.ciResult?.isFallback || brainOutput?.orchestratorResult?.isFallback),
     traceId,
     latencyMs,
-    quickReplies: sanitizeQuickReplies(brainOutput?.quickReplies?.length ? brainOutput.quickReplies : generateStageFallbackQuickReplies(policyDecision.strategy, state)),
+    quickReplies: sanitizeQuickReplies(brainOutput?.quickReplies?.length ? brainOutput.quickReplies : generateStageFallbackQuickReplies(policyDecision.strategy, state))
+      .filter((qr: any) => !isStoreBusinessProfile(input.businessProfile) || !/trial|demo|pricing plan/i.test(`${qr?.label || ''} ${qr?.payload || ''}`)),
     uiState: brainOutput?.uiState || { buttons: [], suggestedActions: [] },
-    cta: brainOutput?.cta || null,
+    // Store tenants never receive platform funnel CTAs.
+    cta: isStoreBusinessProfile(input.businessProfile)
+      && /trial|demo|pricing plan|sign ?up/i.test(`${brainOutput?.cta?.label || ''} ${brainOutput?.cta?.link || ''}`)
+      ? null
+      : brainOutput?.cta || null,
     suggestedOptions: brainOutput?.suggestedOptions || [],
     leadCapture: brainOutput?.extractedLead || null,
   };
@@ -456,6 +461,13 @@ function sanitizeQuickReplies(replies: any[]): any[] {
       return new RegExp(kw, 'i').test(text);
     });
   });
+}
+
+function isStoreBusinessProfile(profile?: Record<string, unknown>): boolean {
+  if (!profile) return false;
+  const text = [profile.businessType, profile.business_type, profile.industry, profile.domain, profile.website]
+    .filter(Boolean).join(' ').toLowerCase().replace(/[^a-z]/g, '');
+  return /ecommerce|retail|store|shop|myshopify|petsupplies/.test(text);
 }
 
 function generateStageFallbackQuickReplies(strategy: string, state: any): any[] {

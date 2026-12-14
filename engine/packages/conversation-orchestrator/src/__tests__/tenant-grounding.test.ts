@@ -250,3 +250,18 @@ describe('store chips on fallback', () => {
     expect(isStoreProfile({ businessType: 'E-commerce' } as any)).toBe(true);
   });
 });
+
+describe('generic cost question — never an arbitrary amount', () => {
+  const knowledge = [
+    'Product: Dog Cooling Vest — Wet, Wring & Wear',
+    'Price: 59.95',
+    '[Plans] Starter is $29.00 per month.',
+  ].join('\n');
+  it('generic cost returns null, not $29', () => {
+    expect(buildGroundedExtractiveAnswer('How much does it cost?', knowledge)).toBeNull();
+    expect(buildGroundedExtractiveAnswer('What is the price?', knowledge)).toBeNull();
+  });
+  it('named vest still answers', () => {
+    expect(buildGroundedExtractiveAnswer('How much is the dog cooling vest?', knowledge)).toContain('59.95');
+  });
+});
