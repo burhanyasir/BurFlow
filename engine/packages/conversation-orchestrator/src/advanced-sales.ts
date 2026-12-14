@@ -131,17 +131,6 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
         if (img) current.imageUrl = cleanUrl(img[0]);
         flush();
       }
-      // Prose priced mentions: "Family Platter is A$58", "Starter plan
-      // is US$19 per month" — non-Shopify businesses have no labelled
-      // records, so comparison/cards must read menu/plan prose too.
-      for (const m of line.matchAll(/([A-Z][A-Za-z0-9&'’ -]{2,48}?)\s+is\s+(A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$)\s?(\d[\d,]*(?:\.\d{1,2})?)/g)) {
-        let title = m[1].split(/\.\s+/).pop()!.replace(/^(the|our)\s+/i, '').trim();
-        if (/\b(delivery|shipping|postage|fee|charge|total|order|discount|saving|price|cost)\b/i.test(title)) continue;
-        if (title.split(/\s+/).length > 6) title = title.split(/\s+/).slice(-5).join(' ');
-        if (!title || byTitle.has(title.toLowerCase())) continue;
-        const card: ProductCard = { title: title.slice(0, 90), price: `${m[2]}${parseFloat(m[3].replace(/,/g, '')).toFixed(2)}` };
-        byTitle.set(title.toLowerCase(), card); cards.push(card);
-      }
       continue;
     }
     const price = line.match(/^Price:\s*(?:([A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i);
@@ -237,9 +226,7 @@ export type SalesIntent =
 
 export function detectSalesIntent(message: string): SalesIntent {
   const m = (message || '').toLowerCase();
-  if (/\b(compare|comparison|difference|vs\.?|versus|better|which (one|is better))\b/.test(m)
-    || /\bwhich\b[^?]*\b(cheaper|better|best)\b/.test(m)
-    || /\bcheaper\b[^?]*\bor\b/.test(m)) return 'comparison';
+  if (/\b(compare|comparison|difference|vs\.?|versus|better|which (one|is better))\b/.test(m)) return 'comparison';
   if (/\b(too expensive|expensive|cheaper|discount|promo|coupon|any offers?|special offer|best deal|on sale)\b/.test(m)) return 'objection';
   if (/\b(buy|order|checkout|purchase|add to cart|i want|i'll take|lena hai|order karna)\b/.test(m)) return 'buy';
   if (/\b(return|exchange|refund|wrong size|swap)\b/.test(m)) return 'returns';
@@ -399,8 +386,8 @@ export function buildComparisonAnswer(cards: ProductCard[], language: VisitorLan
     : language === 'arabic' ? 'إليك مقارنة مباشرة:'
     : 'Here is the direct comparison:';
   const close = language === 'roman-urdu'
-    ? `Sab se kam price ${cheapest.title} ki hai (${cheapest.price}). Bata dein aap ke liye sab se important kya hai, main sahi wala recommend kar dunga.`
-    : `The lowest price is the ${cheapest.title} at ${cheapest.price}. Tell me what matters most to you and I will recommend the right one.`;
+    ? `Sab se kam price ${cheapest.title} ki hai (${cheapest.price}). Aap ke pet ki size/weight bata dein, main sahi wala recommend kar dunga.`
+    : `The lowest price is the ${cheapest.title} at ${cheapest.price}. Tell me your pet's size or weight and I will recommend the right one.`;
   return `${intro}\n${lines.join('\n')}\n${close}`;
 }
 
