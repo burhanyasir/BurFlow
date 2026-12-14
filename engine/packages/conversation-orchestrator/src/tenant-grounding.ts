@@ -379,8 +379,10 @@ export function buildGroundedExtractiveAnswer(
     // first timeframe match live was dispatch 1-3 days and the 7-17
     // day delivery estimate never made the answer.
     const dispatch = clean.find((t) => t !== freeShip
-      && /dispatch/i.test(t)
-      && /\d+\s*(?:-|–|to)?\s*\d*\s*(business days|days|weeks)/i.test(t));
+      && /dispatch(?:ed)?\s+(?:within|in)\s+\d/i.test(t))
+      || clean.find((t) => t !== freeShip
+        && /dispatch/i.test(t) && !/after dispatch/i.test(t)
+        && /\d+\s*(?:-|–|to)?\s*\d*\s*(business days|days|weeks)/i.test(t));
     const delivery = clean.find((t) => t !== freeShip && t !== dispatch
       && /(deliver|delivery|arrive)/i.test(t)
       && /\d+\s*(?:-|–|to)\s*\d+\s*(business days|days|weeks)/i.test(t));

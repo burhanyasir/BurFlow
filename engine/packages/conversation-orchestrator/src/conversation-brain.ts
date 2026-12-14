@@ -2811,12 +2811,52 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
-  const advancedAnswer = tenantOwnKnowledge ? (
+  // Multi-intent price+shipping: ranked chunks for the shipping half
+  // often exclude the priced product record, so the extractive answer
+  // carries shipping only. Retry price-only against the dump and
+  // prepend — both halves must be answered.
+  if (fastFactualAnswer && tenantOwnKnowledge
+    && /\b(price|cost|qeemat|daam|kitna|kitne|kitni)\b/i.test(message)
+    && /\b(ship|shipping|deliver|delivery|postage)\b/i.test(message)
+    && !/\d+\.\d{2}/.test(fastFactualAnswer)
+    && kbProvider?.getBusinessKnowledge) {
+    try {
+      const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+      const named = message.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 2 && !/^(mujhe|apne|kutte|kutta|liye|chahiye|iski|qeemat|kitni|kitna|hai|aur|shipping|ship|kab|milegi|milega|price|cost|how|much|delivery|deliver|the|for|and)$/.test(w));
+      const priceLine = dump && named.length
+        ? buildGroundedExtractiveAnswer(`${named.join(' ')} price`, dump, visitorLanguage)
+        : null;
+      if (priceLine) {
+        fastFactualAnswer = `${priceLine} ${fastFactualAnswer}`;
+        // Cards/citations for the priced product come from the dump too.
+        const seen = new Set(allCards.map((c) => c.title.toLowerCase()));
+        for (const card of extractProductCards(dump, 12)) {
+          if (!seen.has(card.title.toLowerCase())) { allCards.push(card); seen.add(card.title.toLowerCase()); }
+        }
+      }
+    } catch {}
+  }
+  let advancedAnswer = tenantOwnKnowledge ? (
     salesIntent === 'comparison' ? buildComparisonAnswer(allCards, visitorLanguage)
     : salesIntent === 'size' ? buildSizeAnswer(message, groundingKnowledge, visitorLanguage)
     : salesIntent === 'objection' ? buildObjectionAnswer(message, groundingKnowledge, allCards, visitorLanguage)
     : null
   ) : null;
+  // Objection with no facts in ranked chunks retries against the full
+  // dump: sale/compare-at and bundle facts live in product records
+  // that an "expensive" query never retrieves.
+  if (salesIntent === 'objection' && tenantOwnKnowledge
+    && (!advancedAnswer || /do not have a discount|koi discount/i.test(advancedAnswer))
+    && kbProvider?.getBusinessKnowledge) {
+    try {
+      const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+      if (dump) {
+        const retry = buildObjectionAnswer(message, dump, extractProductCards(dump, 12), visitorLanguage);
+        if (retry && !/do not have a discount|koi discount/i.test(retry)) advancedAnswer = retry;
+      }
+    } catch {}
+  }
   if (advancedAnswer) {
     enrichedResponse = advancedAnswer;
   } else if (fastFactualAnswer) {
