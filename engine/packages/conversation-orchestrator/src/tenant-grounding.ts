@@ -210,7 +210,7 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
   if (!reply) return reply;
   const kb = knowledge || '';
   const mentionsBurFlow = /burflow/i.test(reply) && !/burflow/i.test(kb);
-  const ungroundedPrice = PLATFORM_PRICE_TOKENS.some((token) => reply.includes(token) && !kb.includes(token));
+  const ungroundedPrice = PLATFORM_PRICE_TOKENS.some((token) => new RegExp(`(?<![A-Za-z])\\${token}(?![\\d.])`).test(reply) && !kb.includes(token));
   if (mentionsBurFlow || ungroundedPrice) return OUT_OF_KNOWLEDGE_REPLY;
   // Any numeric price claim in the reply must appear in the tenant's own
   // knowledge. An invented price is worse than no answer: decline with
@@ -224,7 +224,19 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
       const bare = amount.replace(/\.00$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       return new RegExp(`(?<![\\d.,])${bare}(?![\\d])`).test(kb);
     };
-    if (claimed.some((amount) => !known.has(amount) && !bareAmountInKb(amount))) {
+    // Arithmetic derived from kb amounts is grounded too: a bundle
+    // saving (2 x single - bundle) never appears verbatim in chunks,
+    // and nuking the whole objection answer for it live produced a
+    // handoff template. Allow pairwise differences of kb amounts.
+    const kbAmounts = [...new Set(
+      [...kb.matchAll(/(?<![\d.,])(\d+\.\d{2})(?![\d])/g)].map((m) => parseFloat(m[1])),
+    )];
+    const derived = new Set<string>();
+    for (const a of kbAmounts) for (const b of kbAmounts) {
+      if (a > b) derived.add((a - b).toFixed(2));
+      if (2 * a > b) derived.add((2 * a - b).toFixed(2));
+    }
+    if (claimed.some((amount) => !known.has(amount) && !bareAmountInKb(amount) && !derived.has(amount))) {
       return OUT_OF_KNOWLEDGE_REPLY;
     }
   }
@@ -289,7 +301,7 @@ function knowledgeUnits(knowledge: string): KnowledgeUnit[] {
     let line = rawLine.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim();
     if (!line) { context = ''; continue; }
     const productMatch = line.match(/^Product:\s*(.+)$/i);
-    if (productMatch) context = productMatch[1].trim();
+    if (productMatch) context = productMatch[1].split('|')[0].trim();
     if (line.length > 400) {
       const protectedText = line.replace(/(\d)\.(\d)/g, '$1\u0001$2');
       const parts = (protectedText.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [protectedText])
