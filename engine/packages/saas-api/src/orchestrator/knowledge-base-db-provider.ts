@@ -51,7 +51,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   /** Max chunks to inject per answer. */
   private static TOP_K = 6;
   /** Corpus cap loaded per tenant for ranking. */
-  private static MAX_CORPUS_CHUNKS = 1000;
+  private static MAX_CORPUS_CHUNKS = 300;
 
   constructor(
     private repo: TopicResponseTemplateRepository,
@@ -145,12 +145,16 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     const db = this.chunkDb;
     if (db) {
       try {
+        // No embedding column: 205 chunks x 1536 floats is ~1.7MB of
+        // base64 through the sync bridge and timed out the whole load
+        // (empty corpus -> zero-knowledge decline). Keyword ranking
+        // answers price/policy exactly without vectors.
         const rows = db.prepare(
-          `SELECT content, embedding, metadata FROM kb_chunks
+          `SELECT content, metadata FROM kb_chunks
            WHERE tenant_id = ? AND content IS NOT NULL AND LENGTH(content) > 0
            ORDER BY created_at DESC LIMIT ?`,
         ).all(tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS) as Array<{
-          content: string; embedding: Buffer | Uint8Array | null; metadata: string | null;
+          content: string; metadata: string | null;
         }>;
         chunks = rows.map((r) => {
           let title = '';
@@ -164,7 +168,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
             content: sanitizeCrawledContent(r.content),
             title,
             sourceUrl,
-            embedding: deserializeEmbedding(r.embedding),
+            embedding: [],
           };
         }).filter((c) => c.content.trim().length > 0);
       } catch (err) {

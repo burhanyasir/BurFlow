@@ -47,6 +47,22 @@ const chatTenantLimiter = createRateLimit({
   message: RATE_LIMIT_MESSAGE,
 });
 
+
+// Widget config changes rarely; a sync DB read per chat turn queued
+// behind every other op on the bridge. 60s cache, stale-on-error.
+const widgetConfigCache = new Map<string, { wc: any; ts: number }>();
+function getCachedWidgetConfig(repo: WidgetConfigRepository, tenantId: string): any {
+  const cached = widgetConfigCache.get(tenantId);
+  if (cached && Date.now() - cached.ts < 60_000) return cached.wc;
+  try {
+    const wc = repo.get(tenantId);
+    widgetConfigCache.set(tenantId, { wc, ts: Date.now() });
+    return wc;
+  } catch {
+    return cached?.wc ?? null;
+  }
+}
+
 function writeSseEvent(res: Response, event: Record<string, any>) {
   res.write(`data: ${JSON.stringify(event)}\n\n`);
 }
@@ -340,18 +356,18 @@ export function createChatRoutes(
       let systemPromptHint: string | undefined;
       if (widgetConfigRepo) {
         try {
-          const wc = widgetConfigRepo.get(tenantId!);
+          const wc = getCachedWidgetConfig(widgetConfigRepo, tenantId!);
           businessProfile = wc?.businessProfile ? { ...wc.businessProfile } : {};
           // Inject companyName so the brain's no-knowledge prompt can greet by name
           if (wc?.companyName) {
-            businessProfile.companyName = wc.companyName;
+            businessProfile!.companyName = wc.companyName;
           }
           if (wc?.allowedDomains?.length) {
-            businessProfile.domain = (businessProfile as any).domain || wc.allowedDomains[0];
+            businessProfile!.domain = (businessProfile as any).domain || wc.allowedDomains[0];
           }
           // Extract greeting from widget config
           if (wc?.greeting) {
-            businessProfile.greeting = wc.greeting;
+            businessProfile!.greeting = wc.greeting;
           }
           // Extract the system prompt hint set by the brand adapter after scanning
           if (typeof (businessProfile as any).systemPromptHint === 'string') {
@@ -372,7 +388,7 @@ export function createChatRoutes(
       // Hard deadline: whatever hangs downstream (provider, retrieval,
       // lock), the visitor always gets a JSON answer instead of an
       // empty bubble. Brain ceiling is 10s; 18s leaves room for it.
-      const CHAT_DEADLINE_MS = 18_000;
+      const CHAT_DEADLINE_MS = 12_000;
       const pipelineResult = await Promise.race([
         executePipeline({
         message: normalizedText,

@@ -423,10 +423,6 @@ export async function persistCrawledPages(
   }
 
   const knowledgeBaseId = ensureKnowledgeBase(db, tenantId);
-  const insert = db.prepare(
-    `INSERT INTO kb_chunks (id, document_id, knowledge_base_id, tenant_id, content, embedding, metadata, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
   const now = new Date().toISOString();
   let chunksStored = 0;
   let embeddedChunks = 0;
@@ -435,8 +431,12 @@ export async function persistCrawledPages(
   for (const [sourceUrl, entry] of bySource) {
     deleteChunksForSourceUrl(db, tenantId, sourceUrl);
     const documentId = ensurePageDocument(db, tenantId, knowledgeBaseId, sourceUrl, entry.title);
-    entry.chunks.forEach((chunk, chunkIndex) => {
+    // Batch multi-row inserts: one sync bridge op per 25 chunks instead
+    // of one per chunk (205 chunks = 205 event-loop-blocking ops, which
+    // stalled/tripped the bridge and lost the whole scan persist).
+    const rows: unknown[][] = entry.chunks.map((chunk, chunkIndex) => {
       const vector = embeddings[cursor++];
+      if (vector) embeddedChunks++;
       const metadata = JSON.stringify({
         ...chunk.metadata,
         title: entry.title,
@@ -445,15 +445,22 @@ export async function persistCrawledPages(
         crawledBy: opts.crawledBy,
         ...(opts.jobId ? { jobId: opts.jobId } : {}),
       });
-      insert.run(
+      return [
         randomUUID(), documentId, knowledgeBaseId, tenantId,
         chunk.content,
         vector ? serializeEmbedding(vector) : null,
         metadata, now,
-      );
-      chunksStored++;
-      if (vector) embeddedChunks++;
+      ];
     });
+    for (let i = 0; i < rows.length; i += 25) {
+      const batch = rows.slice(i, i + 25);
+      const placeholders = batch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+      db.prepare(
+        `INSERT INTO kb_chunks (id, document_id, knowledge_base_id, tenant_id, content, embedding, metadata, created_at)
+         VALUES ${placeholders}`,
+      ).run(...batch.flat());
+      chunksStored += batch.length;
+    }
     db.prepare(
       'UPDATE kb_documents SET chunk_count = ?, updated_at = ? WHERE id = ? AND tenant_id = ?',
     ).run(entry.chunks.length, now, documentId, tenantId);
