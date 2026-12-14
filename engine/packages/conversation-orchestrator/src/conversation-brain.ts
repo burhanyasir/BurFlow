@@ -2853,6 +2853,33 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
+  // Dump load can stall on the sync DB bridge; a second ranked
+  // retrieval for the price half is the reliable path live.
+  if (fastFactualAnswer && tenantOwnKnowledge
+    && /\b(price|cost|qeemat|daam|kitna|kitne|kitni)\b/i.test(message)
+    && /\b(ship|shipping|deliver|delivery|postage)\b/i.test(message)
+    && !/\d+\.\d{2}/.test(fastFactualAnswer)
+    && kbProvider?.getRelevantKnowledge) {
+    try {
+      const named = message.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 2 && !/^(mujhe|apne|kutte|kutta|liye|chahiye|iski|qeemat|kitni|kitna|hai|aur|bhi|shipping|ship|kab|milegi|milega|price|cost|how|much|delivery|deliver|the|for|and)$/.test(w));
+      const priceKnowledge = named.length ? await Promise.race([
+        kbProvider.getRelevantKnowledge(`${named.join(' ')} price`, tenantId || 'default'),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+      ]) : '';
+      const priceLine = priceKnowledge
+        ? buildGroundedExtractiveAnswer(`${named.join(' ')} price`, priceKnowledge, visitorLanguage)
+        : null;
+      if (priceLine) {
+        fastFactualAnswer = `${priceLine} ${fastFactualAnswer}`;
+        groundingKnowledge = `${groundingKnowledge}\n${priceKnowledge}`;
+        const seen = new Set(allCards.map((c) => c.title.toLowerCase()));
+        for (const card of extractProductCards(priceKnowledge, 8)) {
+          if (!seen.has(card.title.toLowerCase())) { allCards.push(card); seen.add(card.title.toLowerCase()); }
+        }
+      }
+    } catch {}
+  }
   let advancedAnswer = tenantOwnKnowledge ? (
     salesIntent === 'comparison' ? buildComparisonAnswer(allCards, visitorLanguage)
     : salesIntent === 'size' ? buildSizeAnswer(message, groundingKnowledge, visitorLanguage)
@@ -2877,6 +2904,23 @@ buyingIntentDetected: memory.buyingIntentDetected,
         }
         const retry = buildObjectionAnswer(message, dump, merged, visitorLanguage);
         if (retry && !/do not have a discount|koi discount/i.test(retry)) { advancedAnswer = retry; groundingKnowledge = dump; }
+      }
+    } catch {}
+  }
+  if (salesIntent === 'objection' && tenantOwnKnowledge
+    && advancedAnswer && !/on sale|sale par|2-pack|bachat|saving/i.test(advancedAnswer)
+    && kbProvider?.getRelevantKnowledge) {
+    try {
+      const saleKnowledge = await Promise.race([
+        kbProvider.getRelevantKnowledge('cooling vest price compare-at sale bundle', tenantId || 'default'),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+      ]);
+      if (saleKnowledge) {
+        const retry = buildObjectionAnswer(message, saleKnowledge, extractProductCards(saleKnowledge, 12), visitorLanguage);
+        if (retry && /on sale|sale par|2-pack|bachat|saving/i.test(retry)) {
+          advancedAnswer = retry;
+          groundingKnowledge = `${groundingKnowledge}\n${saleKnowledge}`;
+        }
       }
     } catch {}
   }
