@@ -92,6 +92,7 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
           existing.compareAtPrice = current.compareAtPrice;
         }
         existing.price = existing.price || current.price;
+        existing.compareAtPrice = existing.compareAtPrice || current.compareAtPrice;
         existing.url = existing.url || current.url;
         existing.imageUrl = existing.imageUrl || current.imageUrl;
         existing.availability = existing.availability || current.availability;
@@ -196,9 +197,14 @@ export function relevantProductCards(
     // when the long title only partially overlaps ("Wet, Wring & Wear").
     const amount = (card.price || '').replace(/[^0-9.]/g, '');
     const amountHit = !!amount && hay.includes(amount);
-    return { card, hits: hits + (amountHit ? 2 : 0), ratio: terms.length ? hits / terms.length : 0 };
+    let adj = hits + (amountHit ? 2 : 0);
+    if (/\b(2[- ]?pack|two[- ]?pack|pack)\b/i.test(message) && !/\bbundle\b/i.test(message)) {
+      if (/\bbundle\b/i.test(card.title)) adj -= 4;
+      if (/\b2[- ]?pack\b/i.test(card.title)) adj += 3;
+    }
+    return { card, hits: adj, ratio: terms.length ? hits / terms.length : 0 };
   }).filter((s) => s.hits >= 2 || s.ratio >= 0.5);
-  scored.sort((a, b) => b.ratio - a.ratio || b.hits - a.hits);
+  scored.sort((a, b) => b.hits - a.hits || b.ratio - a.ratio);
   return scored.slice(0, 3).map((s) => s.card);
 }
 
@@ -225,6 +231,7 @@ export function extractCitations(knowledge: string, cards: ProductCard[], messag
     for (const match of (knowledge || '').match(URL_RE) || []) {
       const url = cleanUrl(match);
       if (seen.has(url) || IMAGE_RE.test(url)) continue;
+      if (/privacy\.|\/privacy|shopify\.com/i.test(url)) continue; // platform boilerplate, cited live as label "en"
       if (topicTerms.length && !topicTerms.some((t) => url.toLowerCase().includes(t))) continue;
       if (!topicTerms.length && /\/products\//i.test(url)) continue;
       seen.add(url);

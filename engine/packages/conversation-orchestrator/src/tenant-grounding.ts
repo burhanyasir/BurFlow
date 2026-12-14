@@ -858,9 +858,17 @@ export function buildGroundedExtractiveAnswer(
     if (priceQuestion && /^price:/i.test(unit.text.trim())) score += 5;
     // Bundle/pack/kit variants must not answer a plain single-product
     // question (vest bundle quoted before the vest itself live).
-    const asksBundle = /\b(bundle|pack|kit|set|combo)\b/i.test(message);
-    if (priceQuestion && !asksBundle && /\b(bundle|2[- ]?pack|two[- ]?pack|kit|combo)\b/i.test(haystack)) score -= 8;
-    if (priceQuestion && asksBundle && /\b(bundle|pack|kit|combo)\b/i.test(haystack)) score += 4;
+    const asksPack = /\b(2[- ]?pack|two[- ]?pack|pack)\b/i.test(message);
+    const asksBundle = /\b(bundle|kit|set|combo)\b/i.test(message);
+    if (priceQuestion && !asksPack && !asksBundle && /\b(bundle|2[- ]?pack|two[- ]?pack|kit|combo)\b/i.test(haystack)) score -= 8;
+    // Pack is not bundle: live "cooling vest 2-pack" quoted the
+    // vest+bandana bundle A$74.90 over the vest 2-pack A$99.95
+    // because the bundle title contains both named terms.
+    if (priceQuestion && asksPack && !asksBundle) {
+      if (/\bbundle\b/i.test(unit.context)) score -= 14;
+      if (/\b(2[- ]?pack|two[- ]?pack)\b/i.test(haystack)) score += 10;
+    }
+    if (priceQuestion && asksBundle && /\b(bundle|kit|combo)\b/i.test(haystack)) score += 6;
     // Shorter product context = closer exact match, not a variant line
     // of a longer bundle title.
     if (priceQuestion && unit.context && /^price:/i.test(unit.text.trim())) score += Math.max(0, 3 - Math.floor(unit.context.length / 40));
