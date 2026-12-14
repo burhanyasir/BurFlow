@@ -91,11 +91,38 @@ describe('grounded advanced answers', () => {
     const answer = buildObjectionAnswer('that is too expensive', KNOWLEDGE, cards, 'en');
     expect(answer).toContain('19.95');
     expect(answer).toMatch(/free/i);
-    expect(buildObjectionAnswer('too expensive', 'nothing here', [], 'en')).toBeNull();
+    expect(buildObjectionAnswer('too expensive', 'nothing here', [], 'en')).toMatch(/discount|offer/i);
   });
   it('qualification asks once on buying intent', () => {
     expect(qualificationPrompt('I want to order this', [], 'en')).toMatch(/weigh/i);
     expect(qualificationPrompt('I want to order this', ['what size for 10kg dog'], 'en')).toBeNull();
     expect(qualificationPrompt('how much is it?', [], 'en')).toBeNull();
+  });
+});
+
+describe('live retest PR25 regressions', () => {
+  it('parses inline pipe records and prose PDP chunks into cards', () => {
+    const inline = '[Dog Cooling Vest] Product: Dog Cooling Vest | Price: AUD 59.95 | URL: https://wagbreeze-au.myshopify.com/products/dog-cooling-vest | Image: https://cdn.example.com/vest.jpg';
+    const cards = extractProductCards(inline);
+    expect(cards).toHaveLength(1);
+    expect(cards[0].price).toContain('59.95');
+    expect(cards[0].imageUrl).toContain('vest.jpg');
+    const prose = '[Dog Cooling Vest] Wet wring and wear cooling vest A$59.95 https://wagbreeze-au.myshopify.com/products/dog-cooling-vest';
+    const proseCards = extractProductCards(prose);
+    expect(proseCards[0]?.price).toContain('59.95');
+    expect(proseCards[0]?.url).toContain('/products/dog-cooling-vest');
+  });
+  it('objection never returns null (no provider garble)', () => {
+    expect(buildObjectionAnswer('too expensive', 'nothing', [], 'en')).toMatch(/discount|offer/i);
+    expect(buildObjectionAnswer('bohat mehnga hai', 'nothing', [], 'roman-urdu')).toMatch(/discount|offer/i);
+  });
+  it('size qualifying triggers on plain size question', () => {
+    expect(buildSizeAnswer('What size for my dog?', '', 'en')).toMatch(/weight.*chest/i);
+  });
+  it('chips after price are dynamic next steps, not starter loop', () => {
+    const chips = dynamicChips({ message: 'How much is the dog cooling vest?', history: [], cards: extractProductCards(KNOWLEDGE) });
+    const labels = chips.map((c) => c.label);
+    expect(labels).not.toContain('Check a price');
+    expect(labels.join(' ')).toMatch(/size|2-pack|Shipping/i);
   });
 });

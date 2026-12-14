@@ -45,6 +45,8 @@ export interface PipelineResult {
   uiState: any;
   cta: any;
   suggestedOptions: string[];
+  productCards?: any[];
+  citations?: any[];
   leadCapture?: { email?: string; phone?: string; name?: string; company?: string } | null;
 }
 
@@ -382,6 +384,8 @@ export async function executePipeline(input: PipelineInput): Promise<PipelineRes
       ? null
       : brainOutput?.cta || null,
     suggestedOptions: brainOutput?.suggestedOptions || [],
+    productCards: brainOutput?.productCards || brainOutput?.uiState?.productCards || [],
+    citations: brainOutput?.citations || brainOutput?.uiState?.citations || [],
     leadCapture: brainOutput?.extractedLead || null,
   };
   } finally {

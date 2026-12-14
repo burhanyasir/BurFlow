@@ -99,20 +99,46 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
   };
 
   for (const rawLine of (knowledge || '').split(/\n+/)) {
-    const line = rawLine.replace(/^\[[^\]]{1,120}\]\s*/, '').trim();
+    // Chunk label prefix ("[Dog Cooling Vest] Product: ...") and inline
+    // records ("Product: X | Price: AUD 59.95 | URL: ...") both occur in
+    // live crawl data; the line-anchored parser missed the inline form,
+    // so no card ever rendered for those tenants.
+    const labelMatch = rawLine.match(/^\[([^\]]{1,120})\]\s*/);
+    const chunkLabel = labelMatch ? labelMatch[1].trim() : '';
+    const segments = rawLine.replace(/^\[[^\]]{1,120}\]\s*/, '').split(/\s*\|\s*/);
+    for (const segment of segments) {
+    const line = segment.trim();
+    if (!line) continue;
     const product = line.match(/^Product:\s*(.+)$/i);
     if (product) {
       flush();
       current = { title: product[1].trim().slice(0, 90) };
       continue;
     }
-    if (!current) continue;
+    if (!current) {
+      // Prose PDP chunk: "[Dog Cooling Vest] ... A$59.95 ... /products/vest"
+      // carries no labelled record. Synthesize a card only from facts in
+      // the same line: bracket title + amount + product URL.
+      const amount = line.match(/(A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$)\s?(\d[\d,]*(?:\.\d{1,2})?)/);
+      const prodUrl = line.match(/https?:\/\/[^\s)"'<>]*\/products\/[^\s)"'<>]+/i);
+      if (chunkLabel && amount && prodUrl && !/^(home|shop|collections?|cart|checkout)$/i.test(chunkLabel)) {
+        current = {
+          title: chunkLabel.slice(0, 90),
+          price: `${amount[1]}${parseFloat(amount[2].replace(/,/g, '')).toFixed(2)}`,
+          url: cleanUrl(prodUrl[0]),
+        };
+        const img = line.match(IMAGE_RE);
+        if (img) current.imageUrl = cleanUrl(img[0]);
+        flush();
+      }
+      continue;
+    }
     const price = line.match(/^Price:\s*(?:([A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i);
     if (price && !current.price) {
       current.price = `${currency}${parseFloat(price[2].replace(/,/g, '')).toFixed(2)}`;
       continue;
     }
-    const compare = line.match(/^(?:Compare at|Was|RRP|Original price):\s*(?:[A-Z]{3}\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i);
+    const compare = line.match(/^(?:Compare[- ]at(?: price)?|Was|RRP|Original price):\s*(?:[A-Z]{3}\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i);
     if (compare && !current.compareAtPrice) {
       current.compareAtPrice = `${currency}${parseFloat(compare[1].replace(/,/g, '')).toFixed(2)}`;
       continue;
@@ -132,6 +158,7 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
     const url = line.match(/^(?:URL|Link):\s*(https?:\/\/\S+)/i)
       || (!img ? line.match(/https?:\/\/[^\s)"'<>]*\/products\/[^\s)"'<>]+/i) : null);
     if (url && !current.url) current.url = cleanUrl(url[1] || url[0]);
+    }
   }
   flush();
   return cards.filter((c) => c.price || c.url).slice(0, limit);
@@ -148,7 +175,11 @@ export function relevantProductCards(
     const terms = card.title.toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
       .split(/\s+/).filter((w) => w.length > 2);
     const hits = terms.filter((t) => hay.includes(t)).length;
-    return { card, hits, ratio: terms.length ? hits / terms.length : 0 };
+    // The reply quoting this card's exact amount makes it relevant even
+    // when the long title only partially overlaps ("Wet, Wring & Wear").
+    const amount = (card.price || '').replace(/[^0-9.]/g, '');
+    const amountHit = !!amount && hay.includes(amount);
+    return { card, hits: hits + (amountHit ? 2 : 0), ratio: terms.length ? hits / terms.length : 0 };
   }).filter((s) => s.hits >= 2 || s.ratio >= 0.5);
   scored.sort((a, b) => b.ratio - a.ratio || b.hits - a.hits);
   return scored.slice(0, 3).map((s) => s.card);
@@ -378,7 +409,8 @@ export function buildSizeAnswer(
         : `For ${weightMatch[0]}, the size chart says: ${row}. Share the chest measurement too and I will confirm it.`;
     }
   }
-  if (/\b(size|sizing|fit|measure)\b/i.test(message)) {
+  if (/\b(size|sizing|fit|fits|measure|measurement|konsa|which one)\b/i.test(message)
+    || weightMatch) {
     return language === 'roman-urdu'
       ? 'Sahi size ke liye mujhe do cheezein bata dein: pet ka weight (kg) aur chest ka measure (cm). Phir main exact size recommend karunga — andaza nahi lagaunga.'
       : language === 'urdu'
@@ -427,7 +459,23 @@ export function buildObjectionAnswer(
       ? 'Aur size ghalat ho jaye to 30 din ke andar exchange ho jata hai.'
       : 'And if the size is wrong, you can exchange within 30 days.');
   }
-  if (facts.length === 0) return null;
+  if (facts.length === 0 && single?.price) {
+    facts.push(language === 'roman-urdu'
+      ? `${single.title} ki price ${single.price} hai.`
+      : `The ${single.title} is ${single.price}.`);
+  }
+  // Never fall through to the provider for an objection: live it
+  // returned garbled late text from the previous turn. Honest decline
+  // with no invented discount beats a slow model paraphrase.
+  if (facts.length === 0) {
+    return language === 'roman-urdu'
+      ? 'Samajh sakta hoon. Is waqt koi discount ya offer mere paas listed nahi hai, is liye main ghalat bachat ka wada nahi karunga.'
+      : language === 'urdu'
+        ? 'سمجھ سکتا ہوں۔ اس وقت کوئی رعایت درج نہیں ہے، اس لیے میں غلط بچت کا وعدہ نہیں کروں گا۔'
+        : language === 'arabic'
+          ? 'أفهم ذلك. لا يوجد خصم مدرج حالياً، لذا لن أعد بتوفير غير حقيقي.'
+          : 'Fair point. I do not have a discount or offer listed right now, so I will not promise a saving that is not real.';
+  }
   const intro = language === 'roman-urdu'
     ? 'Samajh sakta hoon. Jo asal bachat available hai woh ye hai:'
     : 'Fair point. Here is the real saving available:';

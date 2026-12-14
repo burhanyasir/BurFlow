@@ -265,3 +265,24 @@ describe('generic cost question — never an arbitrary amount', () => {
     expect(buildGroundedExtractiveAnswer('How much is the dog cooling vest?', knowledge)).toContain('59.95');
   });
 });
+
+describe('live retest PR25 — shipping both facts, no echo, Roman Urdu', () => {
+  const knowledge = [
+    '[Shipping FAQ] Q: Do you ship to Australia and how much is shipping?',
+    '[Shipping] Estimated delivery is 7-17 days after dispatch.',
+    '[Shipping Policy] We offer free shipping Australia-wide on all orders, no shipping charge at checkout. Orders are usually dispatched within 1-3 business days.',
+    'Product: Dog Cooling Vest',
+    'Price: AUD 59.95',
+  ].join('\n');
+  it('shipping answer carries free shipping and timeframe, no question echo', () => {
+    const answer = buildGroundedExtractiveAnswer('Do you ship to Australia and how much is shipping?', knowledge) || '';
+    expect(answer).toMatch(/free shipping/i);
+    expect(answer).toMatch(/7-17 days|1-3 business days/);
+    expect(answer).not.toMatch(/Do you ship to Australia and how much/i);
+  });
+  it('Roman Urdu price answer replies in Roman Urdu', () => {
+    const answer = buildGroundedExtractiveAnswer('vest ki price kitni hai', knowledge, 'roman-urdu') || '';
+    expect(answer).toContain('59.95');
+    expect(answer).toMatch(/ki price .* hai/);
+  });
+});

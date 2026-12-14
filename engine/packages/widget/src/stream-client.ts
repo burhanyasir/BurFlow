@@ -81,7 +81,7 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
         options.onHumanTakeover?.();
       }
       if (options.onUiState) {
-        options.onUiState(data.uiState, data.cta, data.suggestedOptions, data.quickReplies);
+        options.onUiState(data.uiState, data.cta, data.suggestedOptions, data.quickReplies, data.productCards, data.citations);
       }
       cleanupTimeout();
       if (data.response) {
@@ -161,8 +161,8 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
               if (event.humanTakeover) options.onHumanTakeover?.();
               break;
             case 'complete':
-              if (options.onUiState && (event.suggestedOptions || event.uiState || event.cta || event.quickReplies)) {
-                options.onUiState(event.uiState, event.cta, event.suggestedOptions, event.quickReplies);
+              if (options.onUiState && (event.suggestedOptions || event.uiState || event.cta || event.quickReplies || event.productCards)) {
+                options.onUiState(event.uiState, event.cta, event.suggestedOptions, event.quickReplies, event.productCards, event.citations);
               }
               if (!completeCalled) {
                 const content = event.fullContent || fullContent;
@@ -172,7 +172,7 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
               if (event.humanTakeover) options.onHumanTakeover?.();
               break;
             case 'ui_state':
-              if (options.onUiState) options.onUiState(event.uiState, event.cta, event.suggestedOptions, event.quickReplies);
+              if (options.onUiState) options.onUiState(event.uiState, event.cta, event.suggestedOptions, event.quickReplies, event.productCards, event.citations);
               if (event.humanTakeover) options.onHumanTakeover?.();
               break;
             case 'error':

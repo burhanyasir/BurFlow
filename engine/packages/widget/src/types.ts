@@ -62,6 +62,8 @@ export interface ConversationUIState {
   suggestedActions: SmartButton[];
   activeCard?: ActiveCard;
   promptQuestion?: string;
+  productCards?: any[];
+  citations?: any[];
 }
 
 export interface StreamEvent {
@@ -75,6 +77,8 @@ export interface StreamEvent {
   cta?: Record<string, unknown>;
   suggestedOptions?: string[];
   quickReplies?: SmartButton[];
+  productCards?: any[];
+  citations?: any[];
   humanTakeover?: boolean;
 }
 
@@ -88,7 +92,7 @@ export interface StreamClientOptions {
   onToken: (delta: string) => void;
   onDone: (finishReason: string) => void;
   onComplete: (fullContent: string, turnId: string) => void;
-  onUiState?: (uiState: ConversationUIState | undefined, cta?: Record<string, unknown>, suggestedOptions?: string[], quickReplies?: SmartButton[]) => void;
+  onUiState?: (uiState: ConversationUIState | undefined, cta?: Record<string, unknown>, suggestedOptions?: string[], quickReplies?: SmartButton[], productCards?: any[], citations?: any[]) => void;
   onHumanTakeover?: () => void;
   onError: (error: string) => void;
   signal?: AbortSignal;

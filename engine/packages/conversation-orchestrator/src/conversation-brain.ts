@@ -2744,12 +2744,20 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // product terms for retrieval + extractive matching only.
   const historyTexts = (legacyMemory.turns || []).map((t: any) => t.message).filter(Boolean);
   const effectiveQuery = resolveFollowUpQuery(message, historyTexts);
+  const visitorLanguage = detectVisitorLanguage(message);
+  const salesIntent = detectSalesIntent(message);
 
   // Retrieve tenant knowledge up front: the LLM prompt needs it, and so
-  // does the extractive fallback if every provider fails.
+  // does the extractive fallback if every provider fails. Bounded:
+  // retrieval (embedding wait + sync DB load) held a size turn past
+  // every deadline live, queueing the next turn behind it. On timeout
+  // fall back to the cached dump; size qualifying needs no retrieval.
   if (tenantOwnKnowledge && kbProvider?.getRelevantKnowledge) {
     try {
-      groundingKnowledge = await kbProvider.getRelevantKnowledge(effectiveQuery, tenantId || 'default');
+      groundingKnowledge = await Promise.race([
+        kbProvider.getRelevantKnowledge(effectiveQuery, tenantId || 'default'),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+      ]);
     } catch (err) {
       console.error(`[Brain] getRelevantKnowledge failed for tenant ${tenantId}:`, err);
     }
@@ -2759,16 +2767,16 @@ buyingIntentDetected: memory.buyingIntentDetected,
   }
 
   const groundedFallback = (): string =>
-    buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge) || OUT_OF_KNOWLEDGE_REPLY;
+    buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage) || OUT_OF_KNOWLEDGE_REPLY;
 
   // Fast factual path: a price/shipping/exchange/stock question that the
   // tenant's own chunks answer extractively never waits on an LLM. This
   // is both faster (milliseconds, no provider budget) and more exact
   // (verbatim price/policy) than a model paraphrase — and it cannot be
   // talked into a handoff template by a slow or cautious provider.
-  const FACTUAL_INTENT_RE = /\b(price|cost|how much|ship|shipping|deliver|delivery|postage|exchange|return|refund|stock|available|availability|sell|selling)\b/i;
+  const FACTUAL_INTENT_RE = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|ship|shipping|deliver|delivery|postage|exchange|return|refund|stock|available|availability|sell|selling)\b/i;
   let fastFactualAnswer = tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)
-    ? buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge)
+    ? buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage)
     : null;
   if (!fastFactualAnswer && tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message) && kbProvider?.getBusinessKnowledge) {
     // Ranked top-K can miss the priced product chunk (nav/collection
@@ -2778,7 +2786,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump && dump !== groundingKnowledge) {
-        fastFactualAnswer = buildGroundedExtractiveAnswer(effectiveQuery, dump);
+        fastFactualAnswer = buildGroundedExtractiveAnswer(effectiveQuery, dump, visitorLanguage);
         if (fastFactualAnswer) groundingKnowledge = dump;
       }
     } catch {}
@@ -2786,9 +2794,23 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Advanced sales flows: comparison / size / objection answers are
   // built deterministically from chunk facts in the visitor's language,
   // before any provider wait. Generic templates never answer these.
-  const visitorLanguage = detectVisitorLanguage(message);
-  const allCards = tenantOwnKnowledge ? extractProductCards(groundingKnowledge) : [];
-  const salesIntent = detectSalesIntent(message);
+  // Cards from ranked chunks first; ranked top-K often carries the
+  // price sentence without the labelled record, so merge dump cards
+  // (same cached corpus) or no card ever renders live.
+  let allCards = tenantOwnKnowledge ? extractProductCards(groundingKnowledge, 8) : [];
+  if (tenantOwnKnowledge && kbProvider?.getBusinessKnowledge
+    && (allCards.length === 0 || salesIntent === 'objection' || salesIntent === 'comparison')) {
+    try {
+      const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+      if (dump && dump !== groundingKnowledge) {
+        const seen = new Set(allCards.map((c) => c.title.toLowerCase()));
+        for (const card of extractProductCards(dump, 12)) {
+          if (!seen.has(card.title.toLowerCase())) { allCards.push(card); seen.add(card.title.toLowerCase()); }
+        }
+        if (!groundingKnowledge) groundingKnowledge = dump;
+      }
+    } catch {}
+  }
   const advancedAnswer = tenantOwnKnowledge ? (
     salesIntent === 'comparison' ? buildComparisonAnswer(allCards, visitorLanguage)
     : salesIntent === 'size' ? buildSizeAnswer(message, groundingKnowledge, visitorLanguage)
@@ -2808,7 +2830,9 @@ buyingIntentDetected: memory.buyingIntentDetected,
       && message.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
         .filter((w) => w.length > 2 && !/^(how|much|does|what|price|cost|charge|fee|the|this|that|for|please|tell)$/.test(w)).length === 0;
     enrichedResponse = genericPrice
-      ? 'Which product would you like the price for? Tell me the product name and I will check it for you.'
+      ? (visitorLanguage === 'roman-urdu'
+        ? 'Kis product ki price chahiye? Product ka naam bata dein, main check kar dunga.'
+        : 'Which product would you like the price for? Tell me the product name and I will check it for you.')
       : OUT_OF_KNOWLEDGE_REPLY;
     usedFallback = true;
   } else 
@@ -2898,7 +2922,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
           enrichedResponse.trim() === OUT_OF_KNOWLEDGE_REPLY
           || /connect you (directly )?with (our|the) team|have someone from our team reach out|not fully confident/i.test(enrichedResponse)
         )) {
-          const extractive = buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge);
+          const extractive = buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage);
           if (extractive) enrichedResponse = extractive;
         }
         structuredLeadFields = parseStructuredLeadFields(parsed);
