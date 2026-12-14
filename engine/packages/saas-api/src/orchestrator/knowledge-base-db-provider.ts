@@ -51,7 +51,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   /** Max chunks to inject per answer. */
   private static TOP_K = 6;
   /** Corpus cap loaded per tenant for ranking. */
-  private static MAX_CORPUS_CHUNKS = 300;
+  private static MAX_CORPUS_CHUNKS = 1000;
 
   constructor(
     private repo: TopicResponseTemplateRepository,
@@ -145,16 +145,12 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     const db = this.chunkDb;
     if (db) {
       try {
-        // No embedding column: 205 chunks x 1536 floats is ~1.7MB of
-        // base64 through the sync bridge and timed out the whole load
-        // (empty corpus -> zero-knowledge decline). Keyword ranking
-        // answers price/policy exactly without vectors.
         const rows = db.prepare(
-          `SELECT content, metadata FROM kb_chunks
+          `SELECT content, embedding, metadata FROM kb_chunks
            WHERE tenant_id = ? AND content IS NOT NULL AND LENGTH(content) > 0
            ORDER BY created_at DESC LIMIT ?`,
         ).all(tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS) as Array<{
-          content: string; metadata: string | null;
+          content: string; embedding: Buffer | Uint8Array | null; metadata: string | null;
         }>;
         chunks = rows.map((r) => {
           let title = '';
@@ -168,7 +164,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
             content: sanitizeCrawledContent(r.content),
             title,
             sourceUrl,
-            embedding: [],
+            embedding: deserializeEmbedding(r.embedding),
           };
         }).filter((c) => c.content.trim().length > 0);
       } catch (err) {
@@ -248,7 +244,16 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     const chunks = this.loadTenantChunks(tenantId);
     if (chunks.length === 0) return '';
     const perChunkCap = 2000;
-    const parts = chunks.map((c) =>
+    // Prioritise policy/product chunks: newest-first dump filled the
+    // 10k budget with nav/home chunks and buried shipping/returns.
+    const priority = (c: TenantChunk) => {
+      const t = `${c.title} ${c.sourceUrl}`.toLowerCase();
+      if (/ship|deliver|return|exchange|refund|policy|faq/.test(t)) return 0;
+      if (/product|vest|cooling/.test(t)) return 1;
+      return 2;
+    };
+    const ordered = [...chunks].sort((a, b) => priority(a) - priority(b));
+    const parts = ordered.map((c) =>
       this.formatChunk(c, c.content.length > perChunkCap
         ? sliceChunkToBudget(c.content, c.title || '', perChunkCap)
         : c.content),

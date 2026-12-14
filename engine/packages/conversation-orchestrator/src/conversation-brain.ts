@@ -2747,7 +2747,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // is both faster (milliseconds, no provider budget) and more exact
   // (verbatim price/policy) than a model paraphrase — and it cannot be
   // talked into a handoff template by a slow or cautious provider.
-  const FACTUAL_INTENT_RE = /\b(price|cost|how much|ship|shipping|deliver|delivery|postage|exchange|return|refund|stock|available|availability)\b/i;
+  const FACTUAL_INTENT_RE = /\b(price|cost|how much|ship|shipping|deliver|delivery|postage|exchange|return|refund|stock|available|availability|sell|selling)\b/i;
   let fastFactualAnswer = tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)
     ? buildGroundedExtractiveAnswer(message, groundingKnowledge)
     : null;
@@ -2766,6 +2766,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
   }
   if (fastFactualAnswer) {
     enrichedResponse = fastFactualAnswer;
+  } else if (tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)) {
+    // Factual question the tenant's chunks cannot answer: decline
+    // honestly instead of letting an LLM improvise from an unrelated
+    // chunk (privacy-policy "sell" answered a laptops question live).
+    enrichedResponse = OUT_OF_KNOWLEDGE_REPLY;
+    usedFallback = true;
   } else 
   if (anthropicClient || openrouterApiKey || geminiClient1 || geminiClient2 || groqClient || groqClient2 || groqClient3 || groqClient4 || groqClient5 || grokApiKey) {
     try {
