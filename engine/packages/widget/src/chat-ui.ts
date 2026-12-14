@@ -405,7 +405,7 @@ export class ChatWidget {
   private humanTakeoverRequested = false;
   private lastAgentSeq = 0;
   private get placeholders(): string[] {
-    const type = (this.businessProfile.businessType || '').toLowerCase();
+    const type = (this.businessProfile.businessType || '').toLowerCase().replace(/[^a-z]/g, '');
     const locale = this.config.locale;
     if (/ecommerce|retail|store|shop|medical|pharma/.test(type)) {
       return [t('placeholder.ecommerce_0', locale), t('placeholder.ecommerce_1', locale), t('placeholder.ecommerce_2', locale), t('placeholder.ecommerce_3', locale)];
@@ -1049,7 +1049,7 @@ export class ChatWidget {
   }
 
   private defaultStarterOptions(): string[] {
-    const type = (this.businessProfile.businessType || '').toLowerCase();
+    const type = (this.businessProfile.businessType || '').toLowerCase().replace(/[^a-z]/g, '');
     const locale = this.config.locale;
     if (/ecommerce|retail|store|shop/.test(type)) {
       return [t('starter.ecommerce_0', locale), t('starter.ecommerce_1', locale), t('starter.ecommerce_2', locale)];
