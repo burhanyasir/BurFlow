@@ -69,32 +69,36 @@ export function createOwnerAdminRoutes(
       const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
       const search = (req.query.search as string || '').toLowerCase();
 
-      let result = subRepo.list(page, limit);
-      let tenants = result.subscriptions.map(s => {
-        const tenant = tenantRepo.findById(s.tenantId);
-        const owner = tenant ? userRepo.findById(tenant.ownerId) : null;
-        const convs = conversationRepo.listByTenant(s.tenantId, 1, 1);
-        const currentUsage = usageRepo.getCurrentMonthConversations(s.tenantId);
-        const teamCount = teamMemberRepo.findByTenant(s.tenantId).length;
-        const kbCount = kbRepo.listByTenant(s.tenantId).length;
+      // Drive the list from tenants, not subscriptions: a tenant without a
+      // subscription row (seeded/manually created, or signup sub-init
+      // skipped) was invisible here. Subscription is a left join.
+      // Search must run before pagination, so fetch wide when searching.
+      const result = search ? tenantRepo.list(1, 1000) : tenantRepo.list(page, limit);
+      let tenants = result.tenants.map(tenant => {
+        const s = subRepo.findByTenant(tenant.id);
+        const owner = userRepo.findById(tenant.ownerId);
+        const convs = conversationRepo.listByTenant(tenant.id, 1, 1);
+        const teamCount = teamMemberRepo.findByTenant(tenant.id).length;
+        const kbCount = kbRepo.listByTenant(tenant.id).length;
 
         return {
-          id: s.tenantId,
-          name: tenant?.name || 'Unknown',
-          slug: tenant?.slug || '',
+          id: tenant.id,
+          name: tenant.name || 'Unknown',
+          slug: tenant.slug || '',
           ownerEmail: owner?.email || 'Unknown',
           ownerName: owner?.name || 'Unknown',
-          plan: s.plan,
-          subscriptionStatus: s.status,
-          currentPeriodEnd: s.currentPeriodEnd,
-          trialEnd: s.trialEnd,
+          plan: s?.plan || tenant.plan || 'free',
+          subscriptionStatus: s?.status || tenant.subscriptionStatus || 'none',
+          currentPeriodEnd: s?.currentPeriodEnd || tenant.subscriptionPeriodEnd || null,
+          trialEnd: s?.trialEnd || tenant.trialEndsAt || null,
           conversationsCount: convs.total,
           teamMembersCount: teamCount,
           knowledgeBasesCount: kbCount,
-          createdAt: tenant ? (tenant as any).created_at : null,
+          createdAt: tenant.createdAt || null,
         };
       });
 
+      let total = result.total;
       if (search) {
         tenants = tenants.filter(t =>
           t.name.toLowerCase().includes(search) ||
@@ -102,9 +106,11 @@ export function createOwnerAdminRoutes(
           t.id.toLowerCase().includes(search) ||
           t.slug.toLowerCase().includes(search)
         );
+        total = tenants.length;
+        tenants = tenants.slice((page - 1) * limit, page * limit);
       }
 
-      res.json({ tenants, total: result.total, page, limit });
+      res.json({ tenants, total, page, limit });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Owner tenant list failed');
       res.status(500).json({ error: 'Failed to list tenants' });

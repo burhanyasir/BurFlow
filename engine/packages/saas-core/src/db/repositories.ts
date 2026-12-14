@@ -743,14 +743,17 @@ export class KbDocumentRepository {
     return rows.map(r => this.mapRow(r));
   }
 
-  countByStatus(tenantId: string): { total: number; published: number; failed: number; processing: number; queued: number; totalChunks: number } {
+  countByStatus(tenantId: string): { total: number; published: number; failed: number; processing: number; queued: number; totalChunks: number; websiteDocuments: number } {
     const total = (this.db.prepare('SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ?').get(tenantId) as any).c;
     const published = (this.db.prepare('SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status = ?').get(tenantId, 'published') as any).c;
     const failed = (this.db.prepare('SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status = ?').get(tenantId, 'failed') as any).c;
     const processing = (this.db.prepare('SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status IN (?,?,?,?)').get(tenantId, 'queued', 'processing', 'parsing', 'embedding') as any).c;
     const queued = (this.db.prepare('SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status = ?').get(tenantId, 'queued') as any).c;
     const chunkSum = (this.db.prepare('SELECT COALESCE(SUM(chunk_count), 0) as c FROM kb_documents WHERE tenant_id = ?').get(tenantId) as any).c;
-    return { total, published, failed, processing, queued, totalChunks: chunkSum };
+    // Crawled pages are stored with source_type 'url' (website-scanner /
+    // knowledge-indexing), never 'website'.
+    const websiteDocuments = (this.db.prepare("SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND source_type IN ('url', 'website')").get(tenantId) as any).c;
+    return { total, published, failed, processing, queued, totalChunks: chunkSum, websiteDocuments };
   }
 
   private mapRow(row: any): KbDocument {

@@ -418,7 +418,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     setError(null);
     try {
       const [tenantsRes, statsRes] = await Promise.allSettled([
-        ownerFetch<{ tenants: TenantSummary[]; total: number }>('/tenants'),
+        ownerFetch<{ tenants: TenantSummary[]; total: number }>('/tenants?limit=100'),
         ownerFetch<PlatformStats>('/stats'),
       ]);
       if (tenantsRes.status === 'fulfilled') setTenants(tenantsRes.value.tenants || []);

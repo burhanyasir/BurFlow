@@ -913,9 +913,19 @@ export function createWidgetRoutes(
         html = Buffer.concat(chunks).toString('utf8');
         break;
       }
-      const scriptFound = /<script[^>]+src=["'][^"']*\/widget\/widget\.js/i.test(html) || /widget\/widget\.js/.test(html);
+      // Strip HTML comments first: a snippet pasted inside <!-- ... -->
+      // (or left in a commented-out theme block) never executes, so it
+      // must not count as installed. Likewise require an actual script
+      // load (src attribute or dynamic .src assignment), not any mention
+      // of the bundle path in page text. This still only proves the
+      // snippet is present in the served HTML — it cannot prove the
+      // launcher renders (CSP, theme JS errors, consent blockers can
+      // still stop it), so copy must not claim more than that.
+      const liveHtml = html.replace(/<!--[\s\S]*?-->/g, '');
+      const scriptFound = /<script[^>]+src=["'][^"']*\/widget\/widget\.js(?:\?[^"']*)?["']/i.test(liveHtml)
+        || /\.src\s*=\s*["'][^"']*\/widget\/widget\.js(?:\?[^"']*)?["']/.test(liveHtml);
       const escSlug = String(slug).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const tenantFound = new RegExp(`data-tenant-id\\s*=\\s*["']${escSlug}["']|setAttribute\\(\\s*["']data-tenant-id["']\\s*,\\s*["']${escSlug}["']|dataset\\.tenantId\\s*=\\s*["']${escSlug}["']`).test(html);
+      const tenantFound = new RegExp(`data-tenant-id\\s*=\\s*["']${escSlug}["']|setAttribute\\(\\s*["']data-tenant-id["']\\s*,\\s*["']${escSlug}["']|dataset\\.tenantId\\s*=\\s*["']${escSlug}["']`).test(liveHtml);
       res.json({ installed: scriptFound && tenantFound, scriptFound, tenantFound, status });
     } catch (err: any) {
       if (err?.name === 'SsrfBlockedError' || /private|blocked/i.test(String(err?.message || ''))) {

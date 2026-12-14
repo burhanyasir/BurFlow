@@ -61,7 +61,9 @@ import {
 } from './message-content';
 import {
   OUT_OF_KNOWLEDGE_REPLY,
+  buildGroundedExtractiveAnswer,
   buildGroundedSystemPrompt,
+  isGenericSalesSpeech,
   fallbackSuggestedOptions,
   replaceUngroundedPlatformSpeech,
   resolveTenantIdentity,
@@ -2093,7 +2095,7 @@ async function callOpenRouter(apiKey: string, systemPrompt: string, messages: An
 }
 
 const LLM_PROVIDER_TIMEOUT_MS = 8000;
-const LLM_GLOBAL_BUDGET_MS = 8000;
+const LLM_GLOBAL_BUDGET_MS = 10000;
 
 /**
  * Runs a provider call with an AbortSignal-backed timeout. Aborting the signal
@@ -2159,10 +2161,13 @@ async function callLLMWithFallback(systemPrompt: string, messages: Anthropic.Mes
 
   const deadline = Date.now() + LLM_GLOBAL_BUDGET_MS;
   const failures: string[] = [];
-  for (const provider of providers) {
+  for (let i = 0; i < providers.length; i++) {
+    const provider = providers[i];
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
-    const budget = Math.min(LLM_PROVIDER_TIMEOUT_MS, remaining);
+    // Split the remaining budget across providers still to try, so a
+    // hanging first provider cannot starve the fallback of all time.
+    const budget = Math.min(LLM_PROVIDER_TIMEOUT_MS, Math.floor(remaining / (providers.length - i)));
     try {
       const result = await withAbortTimeout(provider.call, budget, provider.name);
       console.log(`[brain] LLM response from ${provider.name}`);
@@ -2610,6 +2615,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const llmSuggestedTopics: string[] = [];
   const llmSuggestedOptions: string[] = [];
   let groundingKnowledge = '';
+  // True when the tenant has its OWN indexed knowledge (site/docs). Such a
+  // tenant must never be answered by generic B2B sales templates, even
+  // when the LLM is down — extractive chunk answers or an honest decline.
+  let tenantOwnKnowledge = false;
   // True when this turn's reply came from the heuristic template engine instead of
   // the LLM (upstream failure, unparseable output, or no LLM key configured). This
   // is the signal downstream consumers use to record knowledge-base gaps.
@@ -2629,6 +2638,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // template topics.
     if (kbProvider?.hasOwnKnowledge) {
       try { hasKnowledge = !!kbProvider.hasOwnKnowledge(tenantIdForCheck); } catch {}
+      tenantOwnKnowledge = hasKnowledge;
     } else {
     // 1. DB-backed methods (real knowledge from crawled docs / embeddings)
     if (kbProvider?.getBusinessKnowledge) {
@@ -2710,6 +2720,22 @@ buyingIntentDetected: memory.buyingIntentDetected,
   }
   // ─── END SHORT-CIRCUIT ──────────────────────────────────────────────
 
+  // Retrieve tenant knowledge up front: the LLM prompt needs it, and so
+  // does the extractive fallback if every provider fails.
+  if (tenantOwnKnowledge && kbProvider?.getRelevantKnowledge) {
+    try {
+      groundingKnowledge = await kbProvider.getRelevantKnowledge(input.message, tenantId || 'default');
+    } catch (err) {
+      console.error(`[Brain] getRelevantKnowledge failed for tenant ${tenantId}:`, err);
+    }
+    if (!groundingKnowledge && kbProvider?.getBusinessKnowledge) {
+      try { groundingKnowledge = kbProvider.getBusinessKnowledge(tenantId || 'default') || ''; } catch {}
+    }
+  }
+
+  const groundedFallback = (): string =>
+    buildGroundedExtractiveAnswer(message, groundingKnowledge) || OUT_OF_KNOWLEDGE_REPLY;
+
   if (anthropicClient || openrouterApiKey || geminiClient1 || geminiClient2 || groqClient || groqClient2 || groqClient3 || groqClient4 || groqClient5 || grokApiKey) {
     try {
       const tenantIdForLLM = tenantId || 'default';
@@ -2719,9 +2745,9 @@ buyingIntentDetected: memory.buyingIntentDetected,
         return entry ? `### ${topic}\n${entry.answer}` : null;
       }).filter(Boolean).join('\n\n');
 
-      // Vector search: embed query → cosine top-k over tenant chunks
-      let crawledKnowledge = '';
-      if (kbProvider?.getRelevantKnowledge) {
+      // Ranked chunk retrieval (pre-fetched above for tenant-own knowledge)
+      let crawledKnowledge = groundingKnowledge;
+      if (!crawledKnowledge && kbProvider?.getRelevantKnowledge) {
         try {
           crawledKnowledge = await kbProvider.getRelevantKnowledge(input.message, tenantIdForLLM);
         } catch (err) {
@@ -2812,7 +2838,9 @@ buyingIntentDetected: memory.buyingIntentDetected,
         // LLM responded with unparseable output — degrade gracefully to the
         // heuristic template engine instead of failing the visitor's turn.
         usedFallback = true;
-        enrichedResponse = buildStrategyResponse(strategy, message, memory, plan, ciResult, relevantFacts, tenantId, kbProvider, businessProfile, previousResponses);
+        enrichedResponse = tenantOwnKnowledge
+          ? groundedFallback()
+          : buildStrategyResponse(strategy, message, memory, plan, ciResult, relevantFacts, tenantId, kbProvider, businessProfile, previousResponses);
       }
     } catch (error: unknown) {
       const err = error as { status?: number; message?: string; provider?: string };
@@ -2826,12 +2854,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
       // Upstream exhaustion must not fail the visitor's turn — degrade
       // gracefully to the heuristic template engine.
       usedFallback = true;
-      enrichedResponse = buildStrategyResponse(strategy, message, memory, plan, ciResult, relevantFacts, tenantId, kbProvider, businessProfile, previousResponses);
+      enrichedResponse = tenantOwnKnowledge
+        ? groundedFallback()
+        : buildStrategyResponse(strategy, message, memory, plan, ciResult, relevantFacts, tenantId, kbProvider, businessProfile, previousResponses);
     }
   } else {
-    // No LLM provider configured — the heuristic engine answers this turn.
+    // No LLM provider configured — tenant-own knowledge answers
+    // extractively from chunks; only knowledge-less tenants get templates.
     usedFallback = true;
-    enrichedResponse = buildStrategyResponse(strategy, message, memory, plan, ciResult, relevantFacts, tenantId, kbProvider, businessProfile, previousResponses);
+    enrichedResponse = tenantOwnKnowledge
+      ? groundedFallback()
+      : buildStrategyResponse(strategy, message, memory, plan, ciResult, relevantFacts, tenantId, kbProvider, businessProfile, previousResponses);
   }
 
   // Surface the degradation signal to the CI result so callers can detect
@@ -2841,9 +2874,19 @@ buyingIntentDetected: memory.buyingIntentDetected,
     console.warn(`[brain] DEGRADED TURN (LLM fallback) — tenant=${tenantId || 'unknown'} — ${message.slice(0, 80)}`);
   }
 
-  enrichedResponse = enforceContinuity(enrichedResponse, memory, newTopics);
+  if (tenantOwnKnowledge && isGenericSalesSpeech(enrichedResponse)) {
+    console.warn(`[brain] Generic sales speech replaced with grounded answer — tenant=${tenantId || 'unknown'}`);
+    enrichedResponse = groundedFallback();
+    usedFallback = true;
+    ciResult.isFallback = true;
+  }
 
-  enrichedResponse = adaptResponseToContext(enrichedResponse, memory);
+  // Tenant-own grounded answers stay verbatim — continuity/dead-end
+  // appenders add generic sales follow-ups that contradict the facts.
+  if (!tenantOwnKnowledge) {
+    enrichedResponse = enforceContinuity(enrichedResponse, memory, newTopics);
+    enrichedResponse = adaptResponseToContext(enrichedResponse, memory);
+  }
 
   // buildStrategyResponse already handles openings, acknowledgments, and goal content.
   // Do NOT prepend duplicate openings here — it creates redundant prefixes
@@ -2853,7 +2896,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
 
   // Phase E: Momentum validation
   const momentum = validateMomentum(enrichedResponse, memory, plan, strategy, relevantFacts);
-  if (momentum.shouldRegenerate && momentum.weakPoints.includes('no_advance')) {
+  if (!tenantOwnKnowledge && momentum.shouldRegenerate && momentum.weakPoints.includes('no_advance')) {
     const followUp = strategy.followUpTopic ? `Would you like to explore ${strategy.followUpTopic} next?` : '';
     if (followUp && !enrichedResponse.includes(followUp.slice(0, 20))) {
       enrichedResponse = `${enrichedResponse} ${followUp}`;
@@ -2861,7 +2904,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   }
 
   // Phase F: Dead-end prevention
-  enrichedResponse = preventDeadEnd(enrichedResponse, memory);
+  if (!tenantOwnKnowledge) enrichedResponse = preventDeadEnd(enrichedResponse, memory);
 
   let cta: CTASelectionResult;
   if (strategy.cta === 'none') {
@@ -2916,7 +2959,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     memory.contextSummary = buildContextSummary(memory, ciResult);
   }
 
-  if (contextRef && !enrichedResponse.startsWith(contextRef)) {
+  if (!tenantOwnKnowledge && contextRef && !enrichedResponse.startsWith(contextRef)) {
     enrichedResponse = `${contextRef} ${enrichedResponse}`;
   }
 
@@ -3105,7 +3148,7 @@ function buildTimeoutFallback(input: BrainInput): BrainOutput {
   // Honest low-confidence response — no false confidence
   const degradedResponses = [
     "I want to make sure I give you an accurate answer. Let me connect you with our team who can help with that right away.",
-    "That is a great question and I want to get it right. Would you like me to have someone from our team reach out with the details?",
+    "I want to get this right for you. Would you like me to have someone from our team reach out with the details?",
     "I am not fully confident I have the right answer for that. Let me get you connected with someone who can help.",
   ];
   const responseText = degradedResponses[memory.turnCount % degradedResponses.length];

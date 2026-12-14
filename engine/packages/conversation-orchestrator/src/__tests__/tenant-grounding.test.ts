@@ -105,3 +105,47 @@ describe('numeric price grounding', () => {
     expect(replaceUngroundedPlatformSpeech(reply, knowledge)).toBe(reply);
   });
 });
+
+import { buildGroundedExtractiveAnswer, isGenericSalesSpeech } from '../tenant-grounding';
+
+describe('buildGroundedExtractiveAnswer — WagBreeze chunks, no LLM', () => {
+  const knowledge = [
+    '[Dog Cooling Vest] The Dog Cooling Vest is A$59.95. The 2-pack is A$99.95 and saves you money on two vests.',
+    '[Shipping] We offer free shipping Australia-wide on all orders. Orders are usually dispatched within 1-3 business days.',
+    '[Returns] Wrong-size exchange is available within 30 days of delivery. Faulty or damaged items get a refund or replacement with photo proof.',
+    '[Cat Window Hammock] The Cat Window Hammock is A$44.95 and mounts to glass with suction cups.',
+  ].join('\n');
+
+  it('answers vest price from chunks', () => {
+    const answer = buildGroundedExtractiveAnswer('What is the price of the dog cooling vest?', knowledge);
+    expect(answer).toContain('A$59.95');
+    expect(answer).not.toMatch(/team size|professional plan/i);
+  });
+
+  it('answers 2-pack price from chunks', () => {
+    const answer = buildGroundedExtractiveAnswer('How much is the 2-pack?', knowledge);
+    expect(answer).toContain('A$99.95');
+  });
+
+  it('answers shipping from chunks', () => {
+    const answer = buildGroundedExtractiveAnswer('Do you ship to Australia and what does shipping cost?', knowledge);
+    expect(answer).toMatch(/free shipping Australia-wide/i);
+  });
+
+  it('answers exchange policy from chunks', () => {
+    const answer = buildGroundedExtractiveAnswer('Can I exchange if I ordered the wrong size?', knowledge);
+    expect(answer).toMatch(/exchange/i);
+    expect(answer).toContain('30 days');
+  });
+
+  it('declines out-of-scope questions (null, caller declines)', () => {
+    expect(buildGroundedExtractiveAnswer('Do you sell laptops?', knowledge)).toBeNull();
+    expect(buildGroundedExtractiveAnswer('What is the price of a laptop?', knowledge)).toBeNull();
+  });
+
+  it('flags generic B2B sales speech', () => {
+    expect(isGenericSalesSpeech('Pricing depends on the specific needs of your business. What is your team size?')).toBe(true);
+    expect(isGenericSalesSpeech('I would recommend our Professional plan.')).toBe(true);
+    expect(isGenericSalesSpeech('The vest is A$59.95 with free shipping.')).toBe(false);
+  });
+});

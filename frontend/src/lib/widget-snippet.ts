@@ -121,8 +121,11 @@ export function buildWidgetSnippet(
  */
 export function htmlHasWidgetInstall(html: string, tenantId: string): boolean {
   if (!html || !tenantId) return false;
-  const hasScript = /<script[^>]+src=["'][^"']*\/widget\/widget\.js(?:\?[^"']*)?["']/i.test(html)
-    || /["'][^"']*\/widget\/widget\.js(?:\?[^"']*)?["']/.test(html);
+  // A snippet inside an HTML comment never executes — ignore comments,
+  // and require a real script load, not any mention of the bundle path.
+  const liveHtml = html.replace(/<!--[\s\S]*?-->/g, '');
+  const hasScript = /<script[^>]+src=["'][^"']*\/widget\/widget\.js(?:\?[^"']*)?["']/i.test(liveHtml)
+    || /\.src\s*=\s*["'][^"']*\/widget\/widget\.js(?:\?[^"']*)?["']/.test(liveHtml);
   if (!hasScript) return false;
   const escaped = tenantId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const attrPattern = new RegExp(`data-tenant-id\\s*=\\s*["']${escaped}["']`, 'i');
@@ -131,5 +134,5 @@ export function htmlHasWidgetInstall(html: string, tenantId: string): boolean {
     'i',
   );
   const datasetPattern = new RegExp(`dataset\\.tenantId\\s*=\\s*["']${escaped}["']`, 'i');
-  return attrPattern.test(html) || setAttrPattern.test(html) || datasetPattern.test(html);
+  return attrPattern.test(liveHtml) || setAttrPattern.test(liveHtml) || datasetPattern.test(liveHtml);
 }

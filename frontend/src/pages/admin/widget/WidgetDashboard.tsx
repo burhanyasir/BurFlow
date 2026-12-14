@@ -148,7 +148,7 @@ export default function WidgetDashboard() {
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">
-              <span className="size-2 rounded-full bg-success" /> Widget active
+              <span className="size-2 rounded-full bg-success" /> Workspace connected
             </span>
             <span className="text-sm text-muted-foreground">Agent: <span className="font-medium text-foreground">{agentId}</span></span>
             <span className="text-sm text-muted-foreground">Theme: <span className="font-medium" style={{ color: primaryColor }}>{primaryColor}</span></span>
@@ -308,14 +308,14 @@ export default function WidgetDashboard() {
 
             <Panel>
               <h2 className="text-lg font-bold tracking-tight">Widget preview</h2>
-              <p className="mt-1 text-sm text-muted-foreground">A live preview of how the widget will look on your site.</p>
+              <p className="mt-1 text-sm text-muted-foreground">Appearance preview only — this mock reflects your saved color, position, greeting and starter questions, but it is not the live widget and cannot send messages. Test the real widget on your site after installing the snippet.</p>
               <div className="relative mt-6 h-[380px] overflow-hidden rounded-2xl border border-hairline bg-surface-2/60">
                 <div className={cn('absolute bottom-4 transition-all z-10', position === 'right' ? 'right-4' : 'left-4')}>
                   <div className="w-[260px] overflow-hidden rounded-2xl border border-hairline bg-surface shadow-soft">
                     <div className="flex items-center gap-3 p-3" style={{ backgroundColor: primaryColor }}>
-                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/20 text-sm font-bold text-white">A</div>
+                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/20 text-sm font-bold text-white">{(workspaceName || 'B').charAt(0).toUpperCase()}</div>
                       <div>
-                        <p className="text-sm font-semibold text-white">BurFlow</p>
+                        <p className="text-sm font-semibold text-white">{workspaceName}</p>
                         <p className="text-xs text-white/70">Online</p>
                       </div>
                     </div>
@@ -324,12 +324,12 @@ export default function WidgetDashboard() {
                         {welcomeMessage}
                       </div>
                       {suggestedQuestions.slice(0, 2).map((q, i) => (
-                        <div key={i} className="cursor-pointer rounded-lg border border-hairline bg-surface-2/60 px-2.5 py-1.5 text-xs text-muted-foreground transition hover:bg-surface-2">{q}</div>
+                        <div key={i} className="rounded-lg border border-hairline bg-surface-2/60 px-2.5 py-1.5 text-xs text-muted-foreground">{q}</div>
                       ))}
                     </div>
                     <div className="flex items-center gap-2 border-t border-hairline p-3">
-                      <div className="h-8 flex-1 rounded-lg border border-hairline bg-surface-2/60" />
-                      <button className="flex h-8 w-8 items-center justify-center rounded-full text-white transition-opacity hover:opacity-90" style={{ backgroundColor: primaryColor }} aria-label="Send"><Send className="h-3.5 w-3.5" /></button>
+                      <div className="flex h-8 flex-1 items-center rounded-lg border border-hairline bg-surface-2/60 px-2.5 text-xs text-muted-foreground">{placeholder}</div>
+                      <button disabled title="Preview only — sending is disabled here" className="flex h-8 w-8 cursor-not-allowed items-center justify-center rounded-full text-white opacity-60" style={{ backgroundColor: primaryColor }} aria-label="Send (disabled in preview)"><Send className="h-3.5 w-3.5" /></button>
                     </div>
                   </div>
                 </div>

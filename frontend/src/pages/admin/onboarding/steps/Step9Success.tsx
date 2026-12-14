@@ -93,11 +93,11 @@ export function Step9Success({ data, onComplete, onReset }: Props) {
           </svg>
         </div>
         <h1 className="text-3xl font-bold text-[var(--color-neutral-900)] mb-2">
-          {data.embed.widgetVerified ? 'Your autonomous sales agent is live.' : 'Your sales agent workspace is set up.'}
+          {data.embed.widgetVerified ? 'Your snippet is verified on your site.' : 'Your sales agent workspace is set up.'}
         </h1>
         <p className="text-base text-[var(--color-neutral-500)]">
           {data.embed.widgetVerified
-            ? 'The snippet is verified on your site. Your digital sales employee can now qualify visitors, recommend the right offer, and capture leads around the clock.'
+            ? 'We found the snippet in your page HTML. Open your site once to confirm the launcher bubble appears — then your digital sales employee can qualify visitors, recommend the right offer, and capture leads around the clock.'
             : data.processing.completedIds.length > 0
               ? 'Your sales knowledge is indexed. Publish the snippet and verify the install to put your digital sales employee in front of visitors.'
               : 'Next: import your website so the agent learns your offer, then publish the snippet and verify it on your site. Nothing is claimed live until it actually is.'}

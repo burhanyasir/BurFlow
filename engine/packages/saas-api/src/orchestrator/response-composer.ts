@@ -120,6 +120,9 @@ function normalizeTone(text: string, state: OrchestratorState): string {
 
   // Remove robotic transitions
   const roboticTransitions = [
+    // Strip the whole clause ("That is a great question and") so removal
+    // cannot leave broken grammar like "That is a and I want...".
+    /\bthat is an? (great|perfect|excellent|fantastic) (question|point|observation)( and)?\b/i,
     /\b(great|perfect|excellent|fantastic) (question|point|observation)\b/i,
     /\bthat is an (excellent|great|very good) question\b/i,
     /\bi am (glad|happy|pleased) (you asked|to help|to assist)\b/i,

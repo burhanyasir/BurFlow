@@ -21,14 +21,24 @@ const NAV_ITEMS = [
   { label: 'Onboarding', href: '/dashboard/onboarding' },
 ];
 
+// Shape returned by GET /api/admin/knowledge/documents (KbDocument rows).
+// It has id/filename/sourceUrl — there is no documentId/title/originalName,
+// which is why titles rendered as undefined and delete/retry hit /undefined.
 interface KnowledgeDoc {
-  documentId: string; tenantId: string; originalName: string; sourceType: string;
-  title: string; status: string; error: string | null; chunkCount: number;
-  contentHash: string; version: number; createdAt: string; updatedAt: string;
+  id: string; tenantId: string; filename: string; sourceType: string;
+  sourceUrl: string | null; status: string; error: string | null; chunkCount: number;
+  createdAt: string; updatedAt: string;
+}
+
+function docTitle(doc: KnowledgeDoc): string {
+  const name = (doc.filename || '').trim();
+  if (name && name !== 'undefined' && name !== 'null') return name;
+  if (doc.sourceUrl) return doc.sourceUrl;
+  return 'Untitled document';
 }
 
 interface MonitoringStats {
-  totalDocuments: number; totalChunks: number; indexedDocuments: number;
+  totalDocuments: number; totalChunks: number; indexedDocuments: number; websiteDocuments?: number;
   failedDocuments: number; queuedDocuments: number; processingDocuments: number; embeddingProgress: number;
 }
 
@@ -111,7 +121,7 @@ export default function KnowledgeDashboard() {
       const params = new URLSearchParams({ limit: String(pageSize), offset: String(page * pageSize) });
       if (searchQuery) params.set('q', searchQuery); if (activeFilter !== 'all') params.set('status', activeFilter);
       const res = await fetchWithAuth(`/api/admin/knowledge/documents?${params}`); const data = await res.json();
-      setDocs(data.documents || []); setTotal(data.total || 0);
+      setDocs((data.documents || []).map((d: KnowledgeDoc) => d.status === 'completed' ? { ...d, status: 'published' } : d)); setTotal(data.total || 0);
     } catch { addToast('Failed to load documents', 'error'); } finally { setLoading(false); }
   }, [page, searchQuery, activeFilter, addToast]);
 
@@ -206,7 +216,7 @@ export default function KnowledgeDashboard() {
     } catch (err) { addToast(err instanceof Error ? err.message : 'Failed to retry', 'error'); }
   };
 
-  const toggleSelectAll = () => { setSelectedDocs(prev => prev.size === docs.length ? new Set() : new Set(docs.map(d => d.documentId))); };
+  const toggleSelectAll = () => { setSelectedDocs(prev => prev.size === docs.length ? new Set() : new Set(docs.map(d => d.id))); };
   const toggleSelectDoc = (id: string) => { setSelectedDocs(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; }); };
 
   const handleBulkDelete = async () => {
@@ -249,12 +259,12 @@ export default function KnowledgeDashboard() {
       .sort((a, b) => (a.lastAsked < b.lastAsked ? 1 : -1));
   }, [gaps]);
 
-  const websiteCount = docs.filter(d => d.sourceType === 'website').length;
+  const websiteCount = monitoring?.websiteDocuments ?? docs.filter(d => d.sourceType === 'url' || d.sourceType === 'website').length;
   const processingCount = (monitoring?.processingDocuments || 0) + (monitoring?.queuedDocuments || 0);
   const totalPages = Math.ceil(total / pageSize);
 
   const scanProgress = latestScan && latestScan.pagesDiscovered > 0
-    ? Math.round((latestScan.pagesScanned / latestScan.pagesDiscovered) * 100)
+    ? Math.min(100, Math.round((latestScan.pagesScanned / latestScan.pagesDiscovered) * 100))
     : 0;
 
   const FILTER_TABS: { key: FilterTab; label: string }[] = [
@@ -531,10 +541,10 @@ export default function KnowledgeDashboard() {
                 {processingDocs.map(doc => {
                   const s = docStatusStyle(doc.status);
                   return (
-                    <div key={doc.documentId} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
+                    <div key={doc.id} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
                       <RefreshCw className="size-4 shrink-0 animate-spin text-primary" />
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm">{doc.title || doc.originalName}</p>
+                        <p className="truncate text-sm">{docTitle(doc)}</p>
                         {doc.chunkCount > 0 && <p className="mt-0.5 text-xs text-muted-foreground">{doc.chunkCount} chunks</p>}
                       </div>
                       <StatusChip label={doc.status} chipClass={s.chipClass} dotClass={s.dotClass} />
@@ -603,19 +613,19 @@ export default function KnowledgeDashboard() {
                 filteredDocs.map(doc => {
                   const s = docStatusStyle(doc.status);
                   return (
-                    <div key={doc.documentId} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
+                    <div key={doc.id} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
                       <input
                         type="checkbox"
-                        checked={selectedDocs.has(doc.documentId)}
-                        onChange={() => toggleSelectDoc(doc.documentId)}
+                        checked={selectedDocs.has(doc.id)}
+                        onChange={() => toggleSelectDoc(doc.id)}
                         className="size-4 shrink-0 rounded border-hairline bg-transparent text-primary focus:ring-primary/30"
-                        aria-label={`Select ${doc.title || doc.originalName}`}
+                        aria-label={`Select ${docTitle(doc)}`}
                       />
                       <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-ember-soft text-primary">
                         <FileText className="size-4" />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium">{doc.title || doc.originalName}</p>
+                        <p className="truncate text-sm font-medium">{docTitle(doc)}</p>
                         <p className="mt-0.5 truncate text-xs text-muted-foreground">
                           {doc.sourceType} · {doc.chunkCount} chunks · {formatDate(doc.updatedAt)}
                         </p>
@@ -624,7 +634,7 @@ export default function KnowledgeDashboard() {
                       <div className="flex shrink-0 items-center gap-1.5">
                         {doc.status === 'failed' && (
                           <button
-                            onClick={() => handleRetry(doc.documentId)}
+                            onClick={() => handleRetry(doc.id)}
                             className="grid size-8 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground"
                             aria-label="Retry"
                           >
@@ -632,7 +642,7 @@ export default function KnowledgeDashboard() {
                           </button>
                         )}
                         <button
-                          onClick={() => handleDelete(doc.documentId)}
+                          onClick={() => handleDelete(doc.id)}
                           className="grid size-8 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:border-error-300/40 hover:text-error-500"
                           aria-label="Delete"
                         >

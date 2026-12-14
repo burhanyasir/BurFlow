@@ -281,6 +281,7 @@ export function createAdminRoutes(
         processingDocuments: stats.processing,
         queuedDocuments: stats.queued,
         totalChunks: stats.totalChunks || totalChunks,
+        websiteDocuments: stats.websiteDocuments,
         embeddingProgress,
         knowledgeBases: kbs.length,
         coveragePercent: Math.round(embeddingProgress * 100),

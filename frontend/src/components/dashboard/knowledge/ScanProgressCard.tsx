@@ -42,7 +42,7 @@ export function ScanProgressCard({ scan, onRefresh, onScheduleChange, className 
   if (!scan) return null;
 
   const active = scan.status === 'queued' || scan.status === 'crawling';
-  const progress = scan.pagesDiscovered > 0 ? Math.round((scan.pagesScanned / scan.pagesDiscovered) * 100) : 0;
+  const progress = scan.pagesDiscovered > 0 ? Math.min(100, Math.round((scan.pagesScanned / scan.pagesDiscovered) * 100)) : 0;
 
   return (
     <div className={cn('glass rounded-2xl p-5', className)}>
