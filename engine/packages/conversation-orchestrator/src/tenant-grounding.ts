@@ -432,6 +432,13 @@ export function buildGroundedExtractiveAnswer(
     const asksBundle = /\b(bundle|pack|kit|set|combo)\b/i.test(message);
     if (priceQuestion && !asksBundle && /\b(bundle|2[- ]?pack|two[- ]?pack|kit|combo)\b/i.test(haystack)) score -= 8;
     if (priceQuestion && asksBundle && /\b(bundle|pack|kit|combo)\b/i.test(haystack)) score += 4;
+    // A 2-pack question is not a bundle question: "cooling vest 2-pack"
+    // was answered with the vest+bandana bundle price live.
+    if (priceQuestion && /\b2[- ]?pack|two[- ]?pack\b/i.test(message) && !/\bbundle\b/i.test(message)) {
+      if (/\b2[- ]?pack|two[- ]?pack\b/i.test(haystack)) score += 8;
+      if (/\bbundle\b/i.test(haystack)) score -= 8;
+    }
+    if (priceQuestion && /\bbundle\b/i.test(message) && /\b2[- ]?pack|two[- ]?pack\b/i.test(haystack) && !/\bbundle\b/i.test(haystack)) score -= 8;
     // Shorter product context = closer exact match, not a variant line
     // of a longer bundle title.
     if (priceQuestion && unit.context && /^price:/i.test(unit.text.trim())) score += Math.max(0, 3 - Math.floor(unit.context.length / 40));

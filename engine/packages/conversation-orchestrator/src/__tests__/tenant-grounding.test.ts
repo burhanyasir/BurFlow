@@ -286,3 +286,22 @@ describe('live retest PR25 — shipping both facts, no echo, Roman Urdu', () => 
     expect(answer).toMatch(/ki price .* hai/);
   });
 });
+
+describe('vest 2-pack vs vest bundle', () => {
+  const knowledge = [
+    'Product: Cooling Vest + Cooling Bandana Bundle',
+    'Price: 74.90',
+    'Product: Dog Cooling Vest 2-Pack',
+    'Price: 99.95',
+    'Product: Dog Cooling Vest — Wet, Wring & Wear',
+    'Price: 59.95',
+  ].join('\n');
+  it('2-pack question answers 99.95, not bundle', () => {
+    const a = buildGroundedExtractiveAnswer('How much is the cooling vest 2-pack?', knowledge);
+    expect(a).toContain('99.95');
+    expect(a).not.toContain('74.90');
+  });
+  it('bundle question still answers bundle', () => {
+    expect(buildGroundedExtractiveAnswer('How much is the cooling vest bundle?', knowledge)).toContain('74.90');
+  });
+});
