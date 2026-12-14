@@ -2991,7 +2991,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
   }
 
   const nextBestAction = determineNextBestAction(plan, memory, ciResult);
-  const quickReplies = tenantOwnKnowledge && !businessProfile?.button_catalog?.length
+  const tenantOwnBusiness = tenantOwnKnowledge || !!(businessProfile && (
+    (businessProfile as any).domain || (businessProfile as any).companyName ||
+    /ecommerce|retail|store|shop|clinic|dental|healthcare/i.test(String((businessProfile as any).businessType || (businessProfile as any).business_type || '').replace(/[^a-z]/gi, ''))
+  ));
+  const quickReplies = tenantOwnBusiness && !businessProfile?.button_catalog?.length
     ? [
         { id: 'store_price', label: 'Check a price', action: 'send_text', payload: 'How much does it cost?', variant: 'primary', category: 'pricing', score: 60 },
         { id: 'store_shipping', label: 'Shipping & delivery', action: 'send_text', payload: 'Do you ship to Australia and how much is shipping?', variant: 'secondary', category: 'info', score: 55 },
@@ -3135,7 +3139,7 @@ funnelStage: ciResult.funnelStage,
   };
 
   enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
-  const groundedSuggestedOptions = tenantOwnKnowledge
+  const groundedSuggestedOptions = tenantOwnBusiness
     ? sanitizeSuggestedOptions([
         ...llmSuggestedOptions.filter((o) => !/pricing plans|book a demo|free trial|see features|watch demo/i.test(o)),
         'Check a price', 'Shipping & delivery', 'Returns & exchange',

@@ -191,6 +191,15 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       // answers for the whole TTL after one DB stall.
       return chunks;
     }
+    if (chunks.length === 0 && !loadFailed) {
+      // Diagnostic for the empty-corpus case: distinguishes "never
+      // indexed" from a tenant-id mismatch (slug vs id) in prod logs
+      // without leaking other tenants' data.
+      console.warn(
+        `[KnowledgeLookup] tenant=${tenantId} loaded 0 chunks (ownChunkCount=${this.ownChunkCount(tenantId)}); ` +
+        'if this tenant was scanned, check kb_chunks.tenant_id matches the resolved tenant id, not the slug',
+      );
+    }
     this.chunkCache.set(tenantId, { chunks, ts: Date.now() });
     return chunks;
   }

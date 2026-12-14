@@ -17,6 +17,7 @@ describe('widget branding & customization API', () => {
   let db: Database.Database;
   let app: express.Express;
   let widgetConfigRepo: WidgetConfigRepository;
+  let tenantRepoRef: TenantRepository;
   let ownerToken: string;
   let widgetToken: string;
 
@@ -47,13 +48,14 @@ describe('widget branding & customization API', () => {
     db = createDatabase(TEST_DB);
     const userRepo = new UserRepository(db);
     const tenantRepo = new TenantRepository(db);
+    tenantRepoRef = tenantRepo;
     const refreshTokenRepo = new RefreshTokenRepository(db);
     widgetConfigRepo = new WidgetConfigRepository(db);
 
     const a = express();
     a.use(express.json({ limit: '10mb' }));
     a.use('/api/auth', createAuthRoutes(userRepo, tenantRepo, refreshTokenRepo, JWT_SECRET));
-    a.use('/api/widget', createWidgetRoutes(widgetConfigRepo, JWT_SECRET));
+    a.use('/api/widget', createWidgetRoutes(widgetConfigRepo, JWT_SECRET, tenantRepo));
     app = a;
 
     const signup = await request('POST', '/api/auth/signup', {
@@ -267,5 +269,18 @@ describe('widget branding & customization API', () => {
     expect(resB.status).toBe(200);
     expect(resB.body.primaryColor).toBe('#ff00ff');
     expect(resB.body.theme).toBe('light');
+  });
+
+  it('header name: Settings branding wins over signup-era widget company name', async () => {
+    const tenant = tenantRepoRef.findByOwner(
+      (jwt.decode(ownerToken) as any).sub,
+    )[0];
+    expect(tenant).toBeTruthy();
+    widgetConfigRepo.upsert(tenant.id, { companyName: "burhan's Organization" } as any);
+    const settings = { ...(tenant.settings as any), branding: { companyName: 'WagBreeze' } };
+    tenantRepoRef.update(tenant.id, { name: 'WagBreeze', settings } as any);
+    const res = await request('GET', `/api/widget/config?token=${widgetToken}`, undefined, undefined, { Origin: 'https://example.com' });
+    expect(res.status).toBe(200);
+    expect(res.body.companyName).toBe('WagBreeze');
   });
 });
