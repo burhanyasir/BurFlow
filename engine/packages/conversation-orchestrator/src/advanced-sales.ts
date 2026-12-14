@@ -457,7 +457,16 @@ export function buildObjectionAnswer(
     facts.push(language === 'roman-urdu'
       ? `${saleCard.title} is waqt sale par ${saleCard.price} hai, pehle ${saleCard.compareAtPrice} tha.`
       : `The ${saleCard.title} is currently on sale at ${saleCard.price}, down from ${saleCard.compareAtPrice}.`);
-  } else if (/\b(christmas sale|sale is on|on sale now)\b/i.test(knowledge) && single?.price) {
+  } else if (single?.price && /compare[- ]at|was\s+(?:A\$|\$)\s?\d/i.test(knowledge)) {
+    const was = knowledge.match(/(?:compare[- ]at(?: price)?|was)[:\s]+(?:AUD\s*)?(A\$|\$)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
+    if (was && parseFloat(was[2]) > (moneyValue(single.price) || 0)) {
+      const cur = (single.price || '').replace(/[0-9.,]/g, '') || '$';
+      facts.push(language === 'roman-urdu'
+        ? `${single.title} is waqt sale par ${single.price} hai, pehle ${cur}${parseFloat(was[2]).toFixed(2)} tha.`
+        : `The ${single.title} is currently on sale at ${single.price}, down from ${cur}${parseFloat(was[2]).toFixed(2)}.`);
+    }
+  }
+  if (facts.length === 0 && /\b(christmas sale|sale is on|on sale now)\b/i.test(knowledge) && single?.price) {
     facts.push(language === 'roman-urdu'
       ? `Is waqt sale chal rahi hai aur ${single.title} ${single.price} mein mil raha hai.`
       : `A sale is on right now, and the ${single.title} is ${single.price}.`);
