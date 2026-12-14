@@ -9,6 +9,7 @@ export function ExitIntentPopup() {
   const [url, setUrl] = useState('https://');
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
 
   const handleMouseLeave = useCallback((e: MouseEvent) => {
     // Only trigger when mouse leaves from the top of the viewport
@@ -45,24 +46,30 @@ export function ExitIntentPopup() {
     if (!url || url === 'https://') return;
 
     setIsSubmitting(true);
+    setSubmitError('');
     try {
-      // Submit as a lead
-      await fetch(`${API_BASE}/public/leads`, {
+      // Public lead capture only accepts source contact/demo/scan/tool;
+      // a website-URL submission is a 'scan' lead (email optional).
+      const res = await fetch(`${API_BASE}/public/leads`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: email || undefined,
+          email: email.trim() || undefined,
           websiteUrl: url,
-          source: 'exit_intent_popup',
+          source: 'scan',
         }),
       });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error || `Request failed (${res.status})`);
+      }
       setIsSubmitted(true);
       sessionStorage.setItem('exit_intent_submitted', 'true');
       track('exit_intent_popup_submitted', { url, hasEmail: !!email });
-    } catch {
-      // Non-fatal — still close the popup
-      setIsSubmitted(true);
-      sessionStorage.setItem('exit_intent_submitted', 'true');
+    } catch (err) {
+      // Never fake success: the lead was not captured, keep the form open.
+      setSubmitError(err instanceof Error ? err.message : 'Something went wrong. Please try again.');
+      track('exit_intent_popup_error', { url });
     } finally {
       setIsSubmitting(false);
     }
@@ -102,7 +109,8 @@ export function ExitIntentPopup() {
               You're all set!
             </h3>
             <p className="mt-3 text-[var(--color-neutral-500)]">
-              We'll scan your website and show you exactly how BurFlow can convert your visitors into demos.
+              We'll scan your website and show you exactly how your autonomous AI sales agent
+              would convert your visitors into demos.
             </p>
             <Link
               to="/"
@@ -123,7 +131,8 @@ export function ExitIntentPopup() {
                 Don't lose another visitor
               </h3>
               <p className="mt-2 text-[var(--color-neutral-500)]">
-                See how BurFlow would convert your website traffic into qualified demos — free, no card required.
+                See how a digital sales employee would convert your website traffic into qualified
+                demos — free, no card required.
               </p>
             </div>
 
@@ -156,6 +165,12 @@ export function ExitIntentPopup() {
                   className="w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm outline-none focus:border-[var(--color-accent-600)] focus:ring-2 focus:ring-[var(--color-accent-600)]/20"
                 />
               </div>
+
+              {submitError && (
+                <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-red-600">
+                  {submitError}
+                </p>
+              )}
 
               <button
                 type="submit"

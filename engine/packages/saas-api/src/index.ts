@@ -67,6 +67,7 @@ import { WhatsAppClient } from '@conversation-engine/saas-core';
 import { takeoverEvents } from './services/takeover-events';
 import { createTrustRoutes } from './routes/trust';
 import { createLeadRoutes } from './routes/leads';
+import { createWidgetHandoffHandler } from './routes/widget-handoff';
 import { createHardeningRoutes } from './routes/hardening';
 import { validateUUID } from './middleware/validate';
 import { errorHandler } from './middleware/structured-error';
@@ -81,7 +82,8 @@ import { createWebsiteScannerRoutes } from './routes/website-scanner';
 import { createAgencyRoutes } from './routes/agency';
 import { dispatchLeadAlerts, LeadNotificationConfig } from './services/lead-notifier';
 import { assertStrongProductionSecret, parseTrustProxy } from './utils/env-config';
-import { countTenantKnowledgeChunks } from './utils/knowledge-chunks';
+import { countTenantKnowledgeChunks, enqueueReindexIfKnowledgeEmpty } from './utils/knowledge-chunks';
+import { embeddingProviderFromEnv } from './utils/knowledge-indexing';
 import { KbJobQueue, KbIndexWorker } from './workers';
 
 const logger = createLogger('saas-api');
@@ -284,6 +286,7 @@ const websiteScanner = new WebsiteScannerService({
   docRepo,
   chunkRepo: kbChunkRepo,
   brandExtractor: new BrandExtractor(),
+  embedTexts: embeddingProviderFromEnv(),
 });
 
 // ─── Background KB Index Worker ───────────────────────────────────
@@ -432,30 +435,14 @@ const chatQuotaGuard = createQuotaGuard({
 
 // Widget handoff route (uses widget token auth like /api/chat)
 const widgetHandoffAuth = publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo);
-app.post('/api/widget/handoff', widgetHandoffAuth, requireAllowedOrigin(widgetConfigRepo, tenantRepo), (req: Request, res: Response) => {
-  try {
-    const tenantId = req.tenantId;
-    if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
-    const { sessionId, visitorEmail, message } = req.body;
-    if (!sessionId || typeof sessionId !== 'string') {
-      return res.status(400).json({ error: 'sessionId is required' });
-    }
-    const conv = conversationRepo.findBySession(tenantId, sessionId);
-    if (conv) {
-      conversationRepo.updateStatus(conv.id, 'escalated');
-    }
-    const handoff = handoffRepo.create({
-      tenantId,
-      sessionId,
-      visitorEmail: visitorEmail || undefined,
-      conversationSummary: message || undefined,
-    });
-    res.json({ success: true, message: 'Your request has been received. Someone will reach out shortly.', handoffId: handoff.id });
-  } catch (err: any) {
-    createContextLogger(logger).error({ err }, 'Handoff request failed');
-    res.status(500).json({ error: 'Failed to submit handoff request' });
-  }
-});
+app.post('/api/widget/handoff', widgetHandoffAuth, requireAllowedOrigin(widgetConfigRepo, tenantRepo), createWidgetHandoffHandler({
+  conversationRepo,
+  handoffRepo,
+  leadRepo,
+  // notifyLeadCaptured is defined with the mailer below; the closure runs
+  // per-request, after module init.
+  onLeadCaptured: (lead, message) => notifyLeadCaptured(lead, { message }),
+}));
 
 // Get handoff info for a conversation (for owner panel)
 app.get('/api/conversations/:id/handoff', auth, tenantGuard, (req: Request, res: Response) => {
@@ -496,13 +483,16 @@ app.patch('/api/conversations/:id/resolve', auth, tenantGuard, (req: Request, re
   }
 });
 
-app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createTenantRoutes(tenantRepo, userRepo));
+app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createTenantRoutes(tenantRepo, userRepo, JWT_SECRET));
 app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createKbStatusRoutes({ db, kbJobQueue }));
 app.use('/api/api-keys', auth, tenantGuard, createApiKeyRoutes(enhancedApiKeyRepo, tenantRepo, auditLogRepo));
 app.use('/api/conversations', auth, tenantGuard, createConversationRoutes(conversationRepo, messageRepo));
 app.use('/api/usage', auth, tenantGuard, createUsageRoutes(usageRepo));
 app.use('/api/knowledge-bases', auth, tenantGuard, createKnowledgeBaseRoutes(kbRepo, docRepo));
-const chatKbProvider = new DbKnowledgeBaseProvider(topicResponseRepo, knowledgeDb || db, undefined, knowledgeDb ? db : undefined);
+// kb_chunks lives on the primary db in both deployments (PostgreSQL in
+// production, SQLite locally) — always pass it, or local tenants' chunks
+// are invisible to retrieval.
+const chatKbProvider = new DbKnowledgeBaseProvider(topicResponseRepo, knowledgeDb || db, undefined, db);
 const leadService = new LeadService(leadRepo);
 // Live Human Agent Takeover / Session Handoff
 const sessionHandoff = new SessionHandoffService(conversationRepo);
@@ -577,7 +567,7 @@ app.use('/api/billing', auth, tenantGuard, createBillingRoutes(subRepo, tenantRe
 // (≈8 req/min per tenant); 300 req/min/IP leaves ample headroom without
 // exposing admin routes to public traffic.
 app.use('/api/admin', createRateLimit({ windowMs: 60_000, max: 300 }));
-app.use('/api/admin', auth, tenantGuard, createAdminRoutes(userRepo, tenantRepo, conversationRepo, usageRepo, kbRepo, docRepo, apiKeyRepo, analyticsRepo, subRepo, messageRepo, leadRepo, handoffRepo));
+app.use('/api/admin', auth, tenantGuard, createAdminRoutes(userRepo, tenantRepo, conversationRepo, usageRepo, kbRepo, docRepo, apiKeyRepo, analyticsRepo, subRepo, messageRepo, leadRepo, handoffRepo, kbJobQueue));
 
 // Owner-only admin panel — full control over tenants, plans, subscriptions
 app.use('/api/owner', createRateLimit({ windowMs: 60_000, max: 300 }));
@@ -602,6 +592,7 @@ app.use('/api/knowledge', auth, tenantGuard, createWebsiteScannerRoutes({
   scanner: websiteScanner,
   scanRepo,
   pageRepo: scannedPageRepo,
+  chunkRepo: kbChunkRepo,
 }));
 
 // Agency (sub-tenant) management routes
@@ -653,7 +644,7 @@ app.get('/api/knowledge/crawl-jobs', auth, (req: Request, res: Response) => {
 
 // Onboarding routes
 const onboardingDeps = { onboardingRepo, conversationRepo, messageRepo, usageRepo, docRepo };
-app.use('/api/onboarding', auth, tenantGuard, createOnboardingRoutes(onboardingRepo, conversationRepo, messageRepo, usageRepo, docRepo, userRepo, JWT_SECRET));
+app.use('/api/onboarding', auth, tenantGuard, createOnboardingRoutes(onboardingRepo, conversationRepo, messageRepo, usageRepo, docRepo, userRepo, JWT_SECRET, kbRepo, widgetConfigRepo));
 
 // ─── Enterprise Routes ──────────────────────────────────────────
 
@@ -780,6 +771,34 @@ if (require.main === module) {
         const chunkCount = countTenantKnowledgeChunks(db, knowledgeDb, tenant.id);
         if (chunkCount === 0) {
           console.warn(`[HealthCheck] TENANT_NO_KNOWLEDGE — tenant=${tenant.id} (${tenant.name}) has widget configured but 0 knowledge chunks`);
+          // Self-heal: knowledge indexed before durable kb_chunks
+          // persistence lived only in the ephemeral SQLite snapshot
+          // store and is gone after a deploy. Re-crawl the tenant's
+          // known website (onboarding record, else latest crawled
+          // document) instead of leaving the assistant empty.
+          try {
+            let websiteUrl: string | null = null;
+            try {
+              const row = db.prepare('SELECT primary_website FROM onboarding_progress WHERE tenant_id = ?').get(tenant.id) as any;
+              websiteUrl = row?.primary_website || null;
+            } catch { /* onboarding table may be absent */ }
+            if (!websiteUrl) {
+              try {
+                const row = db.prepare(
+                  "SELECT source_url FROM kb_documents WHERE tenant_id = ? AND source_url LIKE 'http%' ORDER BY created_at DESC LIMIT 1",
+                ).get(tenant.id) as any;
+                websiteUrl = row?.source_url || null;
+              } catch { /* kb_documents may be absent */ }
+            }
+            const jobId = enqueueReindexIfKnowledgeEmpty({
+              primaryDb: db, tenantId: tenant.id, websiteUrl, queue: kbJobQueue,
+            });
+            if (jobId) {
+              console.warn(`[HealthCheck] Boot reindex enqueued for tenant=${tenant.id} url=${websiteUrl} job=${jobId}`);
+            }
+          } catch (err) {
+            logger.error({ err, tenantId: tenant.id }, 'Boot reindex enqueue failed');
+          }
         }
       }
     } catch (err) {

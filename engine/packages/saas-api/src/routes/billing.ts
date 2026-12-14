@@ -88,9 +88,17 @@ export function createBillingRoutes(
         : null;
       const conversationsUsed = usageRepo.getCurrentMonthConversations(req.tenantId!);
       const documentsUsed = docRepo.countByStatus(req.tenantId!).total;
+      const tier = getTierById(planId);
       res.json({
         planId,
         planName: planDisplay(planId).name,
+        // Display fields some dashboard surfaces read directly; without them
+        // they rendered "$undefined/undefined" for the current plan.
+        name: planDisplay(planId).name,
+        price: tier?.monthly.price ?? 0,
+        priceYearly: tier?.yearly.price ?? 0,
+        currency: 'USD',
+        interval: 'month',
         status: sub?.status || 'active',
         paddleSubscriptionId: sub?.paddleSubscriptionId || null,
         currentPeriodStart: sub?.currentPeriodStart || null,

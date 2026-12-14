@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { Input } from '../../../../components/ui/Input';
 import { Textarea } from '../../../../components/ui/Textarea';
@@ -8,6 +8,9 @@ import type { KnowledgeFile } from '../onboarding-context';
 
 interface Props {
   data: { files: KnowledgeFile[]; websites: string[]; faqs: string; uploaded: boolean; knowledgeBaseId: string | null };
+  /** Carried over from the workspace step — never ask for it twice. */
+  workspaceWebsite?: string;
+  workspaceIndustry?: string;
   onRemoveFile: (name: string) => void;
   onAddWebsite: (url: string) => void;
   onRemoveWebsite: (url: string) => void;
@@ -18,7 +21,7 @@ interface Props {
 }
 
 export function Step3Knowledge({
-  data, onRemoveFile,
+  data, workspaceWebsite, workspaceIndustry, onRemoveFile,
   onAddWebsite, onRemoveWebsite, onUpdateFaqs,
   onUploadFile, onSubmitFaqs, onCrawlWebsites,
 }: Props) {
@@ -32,6 +35,16 @@ export function Step3Knowledge({
   const [crawlSuccess, setCrawlSuccess] = useState<string | null>(null);
   const [crawlProgress, setCrawlProgress] = useState<{ pages: number; remaining: number; maxPages: number } | null>(null);
   const [faqError, setFaqError] = useState<string | null>(null);
+
+  // Legacy saved state may reach this step without the carry-over applied;
+  // seed the workspace website as the first knowledge source exactly once.
+  useEffect(() => {
+    const carried = (workspaceWebsite || '').trim();
+    if (!carried) return;
+    const normalized = /^https?:\/\//i.test(carried) ? carried : `https://${carried}`;
+    if (!data.websites.includes(normalized)) onAddWebsite(normalized);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceWebsite]);
 
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -84,11 +97,11 @@ export function Step3Knowledge({
       const totalPages = results.reduce((sum, r) => sum + r.pagesCrawled, 0);
       const warnings = results.filter(r => r.warning).map(r => r.warning);
       if (totalPages > 0) {
-        setCrawlSuccess(`Successfully imported ${totalPages} page(s) from ${results.length} website(s). Your AI sales agent is now learning from your content.`);
+        setCrawlSuccess(`Imported ${totalPages} page(s) from ${results.length} website(s). Your digital sales employee now has real product and pricing knowledge to sell from.`);
       } else if (warnings.length > 0) {
-        setScanError(`Import completed but no readable content was found: ${warnings[0]}. You can still proceed — your AI sales agent will use basic setup.`);
+        setScanError(`No readable content was imported: ${warnings[0]}. Nothing was learned from this site yet — add documents or FAQs, or check the URL and import again.`);
       } else {
-        setCrawlSuccess('Website import complete. Your AI sales agent will use basic setup for now.');
+        setScanError('The import finished without reading any pages, so nothing was learned from this site yet. Check the URL is public and import again, or add documents/FAQs instead.');
       }
     } catch (error: any) {
       console.error('Website crawl failed:', error);
@@ -102,8 +115,19 @@ export function Step3Knowledge({
 
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
-      <h2 className="text-2xl font-bold text-[var(--color-neutral-900)] mb-2">Start with your website</h2>
-      <p className="text-sm text-[var(--color-neutral-500)] mb-8">Your website is the strongest source of truth. Use it as the main foundation, then add documents only when you want richer support context.</p>
+      <h2 className="text-2xl font-bold text-[var(--color-neutral-900)] mb-2">Train your sales agent on your website</h2>
+      <p className="text-sm text-[var(--color-neutral-500)] mb-8">Your website is the sales intelligence foundation — products, pricing, proof. Import it first, then layer documents only where you want deeper answers.</p>
+      {(workspaceWebsite || workspaceIndustry) && (
+        <div className="mb-8 rounded-xl border border-[var(--color-accent-100)] bg-[var(--color-accent-50)] p-4">
+          <p className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent-700)]">Carried over from your workspace</p>
+          <p className="mt-1 text-sm text-[var(--color-neutral-700)]">
+            {workspaceWebsite && <span className="font-medium">{workspaceWebsite}</span>}
+            {workspaceWebsite && workspaceIndustry && <span> · </span>}
+            {workspaceIndustry && <span>{workspaceIndustry}</span>}
+          </p>
+          <p className="mt-1 text-xs text-[var(--color-neutral-500)]">Already added below as the first knowledge source — import it to start training, no re-typing needed.</p>
+        </div>
+      )}
 
       <div className="space-y-8">
         <div>
@@ -158,7 +182,7 @@ export function Step3Knowledge({
         </div>
 
         <div>
-          <h3 className="text-sm font-semibold text-[var(--color-neutral-700)] mb-3">Primary website scan</h3>
+          <h3 className="text-sm font-semibold text-[var(--color-neutral-700)] mb-3">Primary website — sales knowledge source</h3>
           <div className="flex gap-2">
             <Input placeholder="https://example.com/page" value={websiteInput} onChange={e => setWebsiteInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') handleAddWebsite(); }} className="flex-1" />
             <Button size="sm" onClick={handleAddWebsite} disabled={!websiteInput.trim()}>Add</Button>
@@ -204,7 +228,7 @@ export function Step3Knowledge({
               {crawlSuccess}
             </div>
           )}
-          <p className="text-xs text-[var(--color-neutral-400)] mt-1">This is the fastest way to teach BurFlow about your products, services, pricing, and common buyer questions.</p>
+          <p className="text-xs text-[var(--color-neutral-400)] mt-1">This is the fastest way to arm your autonomous sales agent with your products, services, pricing, and buyer answers.</p>
         </div>
 
         <div>

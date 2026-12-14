@@ -7,7 +7,8 @@ import { useAuth } from '../../../lib/auth-context';
 import { apiClient } from '../../../lib/api-client';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
-import { Check, CreditCard, FileText, MessageSquare, RefreshCw, Zap, AlertTriangle, Clock, Upload, Send, Inbox } from 'lucide-react';
+import { Check, CreditCard, FileText, MessageSquare, RefreshCw, Zap, AlertTriangle, Clock, Send, Inbox } from 'lucide-react';
+import { isPaddleConfigured, openPaddleCheckout, onPaddleCheckoutEvent } from '../../../lib/paddle';
 
 const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', href: '/dashboard' },
@@ -28,6 +29,7 @@ interface PlanLimits {
 interface Plan {
   id: string; name: string; price: number; priceYearly: number; currency: string;
   interval: string; trialDays?: number;
+  paddlePriceIds?: { monthly: string; yearly: string };
   features: string[]; limits: PlanLimits;
 }
 interface CurrentSubscription { planId: string; planName: string; status: string; currentPeriodStart: string; currentPeriodEnd: string; trialEnd: string | null; cancelledAt: string | null; onTrial: boolean; daysLeftInTrial: number | null; conversationsLimit: number; conversationsUsed: number; documentsLimit: number; documentsUsed: number; teamMembers: number; features: string[]; }
@@ -58,8 +60,8 @@ export default function BillingDashboard() {
   const [billingPeriod, setBillingPeriod] = useState<BillingPeriod>('month');
   const [pendingRequest, setPendingRequest] = useState<PendingRequest | null>(null);
   const [requestingPlan, setRequestingPlan] = useState<string | null>(null);
-  const [uploadingSS, setUploadingSS] = useState(false);
-  const [ssSubmitted, setSsSubmitted] = useState(false);
+  const [checkoutPlan, setCheckoutPlan] = useState<string | null>(null);
+  const checkoutConfigured = isPaddleConfigured();
 
   const [supportSubject, setSupportSubject] = useState('');
   const [supportMessage, setSupportMessage] = useState('');
@@ -103,30 +105,50 @@ export default function BillingDashboard() {
     } finally { setRequestingPlan(null); }
   };
 
-  const handleScreenshotUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !pendingRequest) return;
-    setUploadingSS(true);
-    try {
-      const reader = new FileReader();
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-      await apiClient.post('/support/payment-confirm', {
-        requestedPlan: pendingRequest.plan,
-        amount: pendingRequest.plan === 'starter' ? '49' : pendingRequest.plan === 'pro' ? '99' : '120',
-        billingPeriod: pendingRequest.billingPeriod,
-        walletAccount: 'PK58SADA0000003007645484',
-        screenshotUrl: dataUrl,
-      });
-      setSsSubmitted(true);
-      addToast('Screenshot uploaded! The owner will review it shortly.', 'success');
-    } catch (err: any) {
-      addToast(err.message || 'Failed to upload screenshot', 'error');
-    } finally { setUploadingSS(false); }
+  // Paid upgrades go through Paddle checkout when it is configured; the
+  // webhook activates the plan server-side, so poll /billing/current after
+  // checkout.completed until the new plan shows up.
+  const handleUpgrade = (plan: Plan) => {
+    const priceId = billingPeriod === 'year' ? plan.paddlePriceIds?.yearly : plan.paddlePriceIds?.monthly;
+    if (!checkoutConfigured || !priceId) {
+      addToast('Online checkout is not configured yet — submit a plan request and the owner will activate it after review.', 'info');
+      return;
+    }
+    setCheckoutPlan(plan.id);
+    openPaddleCheckout({
+      priceId,
+      email: user?.email,
+      customData: tenant?.id ? { tenantId: tenant.id } : undefined,
+    });
   };
+
+  useEffect(() => {
+    const offCompleted = onPaddleCheckoutEvent('checkout.completed', () => {
+      addToast('Checkout complete — activating your plan…', 'success');
+      let attempts = 0;
+      const poll = async () => {
+        attempts += 1;
+        try {
+          const current = await apiClient.get<CurrentSubscription>('/billing/current');
+          setCurrentSub(current);
+          if (current.planId !== 'free' || attempts >= 10) {
+            setCheckoutPlan(null);
+            if (current.planId !== 'free') addToast(`Your ${current.planName} plan is active.`, 'success');
+            return;
+          }
+        } catch { /* keep polling briefly */ }
+        if (attempts < 10) setTimeout(poll, 3000);
+        else setCheckoutPlan(null);
+      };
+      void poll();
+    });
+    const offClosed = onPaddleCheckoutEvent('checkout.closed', () => setCheckoutPlan(null));
+    const offError = onPaddleCheckoutEvent('checkout.error', () => {
+      setCheckoutPlan(null);
+      addToast('Checkout could not be opened. Please try again or submit a plan request.', 'error');
+    });
+    return () => { offCompleted(); offClosed(); offError(); };
+  }, [addToast]);
 
   const handleSendSupport = async () => {
     if (!supportSubject.trim() || !supportMessage.trim()) { addToast('Please enter a subject and message.', 'error'); return; }
@@ -152,9 +174,9 @@ export default function BillingDashboard() {
   const displayPlans = plans.length > 0 ? plans : DEFAULT_PLANS;
 
   const planPriceLabel = (plan: Plan): string => {
-    if (plan.price === 0) return '$0';
+    if (!plan.price) return '$0';
     const amount = billingPeriod === 'year' ? plan.priceYearly : plan.price;
-    return `$${amount}`;
+    return typeof amount === 'number' ? `$${amount}` : '—';
   };
 
   if (loading) {
@@ -191,7 +213,7 @@ export default function BillingDashboard() {
       <div className="space-y-6">
         <PageHead
           title="Billing"
-          sub={`Manage your subscription and billing for ${workspaceName}`}
+          sub={`Your autonomous AI sales agent for ${workspaceName} — plan, usage and billing in one place`}
           actions={
             <>
               <DashButton variant="ghost" onClick={loadData}><RefreshCw className="size-4" /> Refresh</DashButton>
@@ -215,29 +237,10 @@ export default function BillingDashboard() {
                 <span className="font-semibold">Pending plan request</span> — your request for the <span className="font-semibold">{pendingRequest.plan}</span> plan ({pendingRequest.billingPeriod}) is being reviewed.
               </div>
             </div>
-            <div className="rounded-xl border border-hairline bg-surface-2 p-4 space-y-3">
-              <h4 className="text-sm font-bold">Payment Instructions</h4>
-              <p className="text-xs text-muted-foreground">Send payment to the following bank account to activate your plan:</p>
-              <div className="flex items-center gap-3 rounded-lg border border-amber-500/20 bg-amber-500/10 px-4 py-3">
-                <CreditCard className="size-5 text-amber-500" />
-                <div>
-                  <p className="text-xs text-muted-foreground">Bank Account</p>
-                  <p className="text-lg font-bold font-mono tracking-wider text-foreground">PK58SADA0000003007645484</p>
-                </div>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                After sending payment, upload a screenshot below or email us at{' '}
-                <a href="mailto:burflow2026@gmail.com" className="text-primary hover:underline">burflow2026@gmail.com</a>
-              </p>
-              <div className="flex items-center gap-3">
-                <label className={cn('flex cursor-pointer items-center gap-2 rounded-xl border border-hairline bg-surface px-4 py-2.5 text-sm font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground', ssSubmitted && 'opacity-60 pointer-events-none')}>
-                  <Upload className="size-4" />
-                  {ssSubmitted ? 'Screenshot uploaded' : uploadingSS ? 'Uploading…' : 'Upload screenshot'}
-                  <input type="file" accept="image/*" className="hidden" onChange={handleScreenshotUpload} disabled={uploadingSS || ssSubmitted} />
-                </label>
-                {ssSubmitted && <span className="text-xs text-success-300 font-medium">Sent to owner for review</span>}
-              </div>
-            </div>
+            <p className="text-xs text-muted-foreground">
+              No payment is due yet. Once the owner approves the request, your plan activates
+              automatically — you will see it reflected here. Questions? Use Contact Support below.
+            </p>
             <button onClick={() => setPendingRequest(null)} className="mt-3 text-xs font-medium text-muted-foreground hover:text-foreground">Dismiss</button>
           </div>
         )}
@@ -277,8 +280,10 @@ export default function BillingDashboard() {
                 <div>
                   <h2 className="text-lg font-bold tracking-tight">Plans</h2>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    Select a plan — request is reviewed by the owner. Questions?{' '}
-                    <a href="mailto:burflow2026@gmail.com" className="text-primary hover:underline">burflow2026@gmail.com</a>
+                    Scale your digital sales employee as conversation volume grows.
+                    {checkoutConfigured
+                      ? ' Upgrades activate instantly after secure Paddle checkout.'
+                      : ' Online checkout is not configured yet — submit a plan request and the owner will review and activate it.'}
                   </p>
                 </div>
                 <div className="flex items-center gap-1 rounded-full border border-hairline bg-surface-2 p-1">
@@ -330,6 +335,15 @@ export default function BillingDashboard() {
                           <DashButton variant="ghost" className="pointer-events-none w-full opacity-60">Request pending</DashButton>
                         ) : plan.price === 0 ? (
                           <DashButton variant="ghost" className="w-full" disabled>Free plan</DashButton>
+                        ) : checkoutConfigured && (billingPeriod === 'year' ? plan.paddlePriceIds?.yearly : plan.paddlePriceIds?.monthly) ? (
+                          <DashButton
+                            variant="primary"
+                            className="w-full"
+                            onClick={() => handleUpgrade(plan)}
+                            disabled={checkoutPlan === plan.id}
+                          >
+                            {checkoutPlan === plan.id ? 'Opening checkout…' : `Upgrade to ${plan.name}`}
+                          </DashButton>
                         ) : (
                           <DashButton
                             variant="primary"

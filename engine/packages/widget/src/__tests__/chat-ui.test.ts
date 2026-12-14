@@ -8,6 +8,8 @@ import {
   buildUnknownResponseGuide,
   buildContinuityCue,
   deriveSuggestedActions,
+  isHighIntentLeadMessage,
+  shouldShowHandoffForUiState,
 } from '../chat-ui';
 
 describe('deriveSuggestedActions', () => {
@@ -213,5 +215,43 @@ describe('deriveSuggestedActions', () => {
       { id: 'services', label: 'Services', action: 'send_text', payload: 'Tell me about your services' },
     ]);
     expect(actions.some((action) => action.label === 'Services')).toBe(false);
+  });
+});
+
+describe('handoff form triggers (lead capture)', () => {
+  it('detects talk-to-sales and other high-intent messages', () => {
+    for (const text of [
+      'Connect me with sales',
+      'I want to talk to a human',
+      'I want to book a demo',
+      'Can someone call me back?',
+      'Request a quote please',
+      'Leave a message',
+      'Talk to sales',
+    ]) {
+      expect(isHighIntentLeadMessage(text), text).toBe(true);
+    }
+  });
+
+  it('does not trigger on ordinary product questions', () => {
+    for (const text of [
+      'What are your opening hours?',
+      'How much does the starter plan cost?',
+      'Do you integrate with Shopify?',
+      '',
+    ]) {
+      expect(isHighIntentLeadMessage(text), text).toBe(false);
+    }
+    expect(isHighIntentLeadMessage(undefined)).toBe(false);
+  });
+
+  it('shows the form on server handoff / lead-form signals and sales CTAs', () => {
+    expect(shouldShowHandoffForUiState({ state: 'handoff', buttons: [], suggestedActions: [] })).toBe(true);
+    expect(shouldShowHandoffForUiState({ buttons: [], suggestedActions: [], activeCard: { type: 'lead_form', data: {} } })).toBe(true);
+    expect(shouldShowHandoffForUiState({ buttons: [], suggestedActions: [], activeCard: { type: 'demo_booking', data: {} } })).toBe(true);
+    expect(shouldShowHandoffForUiState(null, { label: 'Talk to Sales' })).toBe(true);
+    expect(shouldShowHandoffForUiState({ buttons: [], suggestedActions: [], activeCard: { type: 'pricing', data: {} } })).toBe(false);
+    expect(shouldShowHandoffForUiState(null, { label: 'View Pricing' })).toBe(false);
+    expect(shouldShowHandoffForUiState(null)).toBe(false);
   });
 });

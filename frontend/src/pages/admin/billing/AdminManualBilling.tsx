@@ -4,7 +4,7 @@ import { DashboardLayout } from '../../../components/dashboard';
 import type { NavItem } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, EmptyState } from '../../../components/dash/ui';
 import { useAuth } from '../../../lib/auth-context';
-import { apiClient } from '../../../lib/api-client';
+import { API_BASE } from '../../../lib/api-client';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
 import { CreditCard, Check, RefreshCw, Search, Users, AlertTriangle, Zap } from 'lucide-react';
@@ -22,10 +22,37 @@ const NAV_ITEMS: NavItem[] = [
 
 const PLAN_OPTIONS = [
   { id: 'free', name: 'Free', price: '$0/mo', color: 'text-neutral-400' },
-  { id: 'starter', name: 'Starter', price: '$49/mo', color: 'text-blue-400' },
-  { id: 'pro', name: 'Pro', price: '$99/mo', color: 'text-purple-400' },
-  { id: 'advanced', name: 'Advanced', price: '$120/mo', color: 'text-amber-400' },
+  { id: 'starter', name: 'Starter', price: '$29/mo', color: 'text-blue-400' },
+  { id: 'pro', name: 'Pro', price: '$49/mo', color: 'text-purple-400' },
+  { id: 'advanced', name: 'Advanced', price: '$99/mo', color: 'text-amber-400' },
 ];
+
+// Platform-owner surface: calls go to /api/owner/* with the owner-panel
+// token, never the workspace token. The legacy /api/admin tenant list and
+// plan activation endpoints are owner-gated server-side as well.
+async function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = localStorage.getItem('owner_token');
+  const res = await fetch(`${API_BASE}/owner${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...init?.headers,
+    },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
+  return body as T;
+}
+
+interface OwnerTenant {
+  id: string;
+  name: string;
+  ownerEmail: string;
+  plan: string;
+  subscriptionStatus: string;
+  currentPeriodEnd: string;
+}
 
 interface TenantInfo {
   tenantId: string;
@@ -51,8 +78,15 @@ export default function AdminManualBilling() {
   const loadTenants = useCallback(async () => {
     setLoading(true); setError(null);
     try {
-      const res = await apiClient.get<{ tenants: TenantInfo[]; total: number }>('/admin/tenants');
-      setTenants(res.tenants || []);
+      const res = await ownerFetch<{ tenants: OwnerTenant[]; total: number }>('/tenants?limit=100');
+      setTenants((res.tenants || []).map(t => ({
+        tenantId: t.id,
+        tenantName: t.name,
+        ownerEmail: t.ownerEmail,
+        plan: t.plan,
+        status: t.subscriptionStatus,
+        currentPeriodEnd: t.currentPeriodEnd,
+      })));
     } catch (err: any) {
       setError(err.message || 'Failed to load tenants');
     } finally {
@@ -65,7 +99,7 @@ export default function AdminManualBilling() {
   const handleActivate = async (tenantId: string, plan: string) => {
     setActivating(tenantId); setError(null);
     try {
-      await apiClient.post('/admin/billing/activate', { plan, tenantId });
+      await ownerFetch(`/tenants/${tenantId}/plan`, { method: 'POST', body: JSON.stringify({ plan }) });
       addToast(`Plan updated to ${plan} — subscription active`, 'success');
       await loadTenants();
     } catch (err: any) {
@@ -87,7 +121,7 @@ export default function AdminManualBilling() {
       <div className="space-y-6">
         <PageHead
           title="Manual Billing"
-          sub="Manually activate or change subscription plans for tenants"
+          sub="Platform owner only — activate or change plans for customer workspaces running their AI sales agent"
           actions={<DashButton variant="ghost" onClick={loadTenants}><RefreshCw className="size-4" /> Refresh</DashButton>}
         />
 

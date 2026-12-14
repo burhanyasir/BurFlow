@@ -815,4 +815,101 @@ describe('ChatWidget', () => {
     widget.send();
     await new Promise((r) => setTimeout(r, 50));
   });
+
+  it('shows the business name in the header and configured launcher label', () => {
+    window.localStorage.clear();
+    widget = new ChatWidget({
+      apiUrl: 'http://test',
+      companyName: 'WagBreeze',
+      launcherText: 'Ask WagBreeze',
+      greeting: 'Hi from WagBreeze!',
+    });
+    widget.mount();
+    expect(document.querySelector('.cw-bubble-label')?.textContent).toBe('Ask WagBreeze');
+    widget.toggle();
+    const header = document.querySelector('.cw-header')!;
+    expect(header.textContent).toContain('WagBreeze');
+    expect(header.textContent).not.toContain('Chat Assistant');
+    expect(widget.getMessages()[0].content).toBe('Hi from WagBreeze!');
+  });
+
+  it('re-renders header, launcher, greeting and starters when config lands after open', async () => {
+    window.localStorage.clear();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        companyName: 'BrandCo',
+        launcherText: 'Talk to BrandCo',
+        greeting: 'Welcome to BrandCo!',
+        starterOptions: ['See pricing', 'Book a demo'],
+      }),
+    }));
+    widget = new ChatWidget({ apiUrl: 'http://test', widgetToken: 'tok-brandco' });
+    widget.mount();
+    widget.toggle();
+    expect(widget.getMessages()[0].content).not.toBe('Welcome to BrandCo!');
+
+    await vi.waitFor(() => {
+      expect(widget.getMessages()[0].content).toBe('Welcome to BrandCo!');
+    });
+    expect(document.querySelector('.cw-header')?.textContent).toContain('BrandCo');
+    const chips = Array.from(document.querySelectorAll('.cw-chip')).map((el) => el.textContent);
+    expect(chips).toContain('See pricing');
+    widget.toggle();
+    expect(document.querySelector('.cw-bubble-label')?.textContent).toBe('Talk to BrandCo');
+    vi.unstubAllGlobals();
+  });
+
+  it('queues sends until the widget token resolves, then flushes in order', async () => {
+    window.localStorage.clear();
+    const encoder = new TextEncoder();
+    const makeStream = (reply: string) => new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'complete', fullContent: reply, turnId: reply })}\n\n`));
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    const fetchFn = vi.fn(async (url: string, init?: any) => {
+      if (String(url).includes('/api/widget/config')) {
+        return { ok: true, json: async () => ({ companyName: 'BrandCo' }) };
+      }
+      if (String(url).includes('/api/chat/stream')) {
+        const message = JSON.parse(init.body).message;
+        return { ok: true, body: makeStream(message === 'First question' ? 'First reply' : 'Second reply') };
+      }
+      // History polling / takeover events: not under test here.
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+    vi.stubGlobal('fetch', fetchFn);
+
+    // Tenant embed with no token yet: the exchange is still in flight.
+    widget = new ChatWidget({ apiUrl: 'http://test', tenantId: 'brandco' });
+    widget.mount();
+    widget.toggle();
+    const input = document.querySelector('.cw-input') as HTMLTextAreaElement;
+    input.value = 'First question';
+    widget.send();
+    input.value = 'Second question';
+    widget.send();
+
+    // Nothing hits the network before the token arrives, but both
+    // visitor messages are already visible in order.
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(widget.getMessages().filter((m) => m.role === 'user').map((m) => m.content))
+      .toEqual(['First question', 'Second question']);
+
+    (widget as any).fetchTokenInBackground('fresh-token', 'brandco');
+    await vi.waitFor(() => {
+      const replies = widget.getMessages().filter((m) => m.role === 'assistant').map((m) => m.content);
+      expect(replies).toContain('First reply');
+      expect(replies).toContain('Second reply');
+    });
+    const streamCalls = fetchFn.mock.calls.filter((c: any[]) => String(c[0]).includes('/api/chat/stream'));
+    expect(streamCalls.length).toBe(2);
+    expect(JSON.parse(streamCalls[0][1].body).message).toBe('First question');
+    expect(JSON.parse(streamCalls[1][1].body).message).toBe('Second question');
+    expect(streamCalls[0][1].headers['x-widget-token']).toBe('fresh-token');
+    vi.unstubAllGlobals();
+  });
 });

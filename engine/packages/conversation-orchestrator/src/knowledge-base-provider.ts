@@ -10,8 +10,15 @@ export interface KnowledgeBaseProvider {
   getAvailableTopics(tenantId: string): DiscernedTopic[];
   resolveTopic?(rawQuery: string, tenantId: string): DiscernedTopic | null;
   getBusinessKnowledge?(tenantId: string): string;
-  /** Vector search: embed query, cosine top-k over tenant chunks, return relevant text. */
+  /** Ranked retrieval over the tenant's chunks; return relevant text. */
   getRelevantKnowledge?(query: string, tenantId: string): string | Promise<string>;
+  /**
+   * True only when the tenant has its OWN knowledge (stored chunks from
+   * its site/documents or tenant topic rows). Generic template topics
+   * must never count — when a provider implements this, it is the sole
+   * authority for the zero-knowledge check.
+   */
+  hasOwnKnowledge?(tenantId: string): boolean;
 }
 
 export function simpleStem(word: string): string {

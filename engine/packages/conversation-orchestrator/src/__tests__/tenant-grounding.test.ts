@@ -84,3 +84,24 @@ describe('replaceUngroundedPlatformSpeech', () => {
     expect(replaceUngroundedPlatformSpeech(reply, kb)).toBe(reply);
   });
 });
+
+describe('numeric price grounding', () => {
+  const knowledge = 'Product: Dog Cooling Vest\nPrice: A$59.95\nAvailability: In stock';
+
+  it('keeps a reply whose price appears in tenant knowledge', () => {
+    const reply = 'The Dog Cooling Vest is A$59.95 and in stock.';
+    expect(replaceUngroundedPlatformSpeech(reply, knowledge)).toBe(reply);
+  });
+
+  it('declines a reply inventing a price absent from knowledge', () => {
+    expect(replaceUngroundedPlatformSpeech('The vest is only A$39.95 today!', knowledge))
+      .toBe(OUT_OF_KNOWLEDGE_REPLY);
+    expect(replaceUngroundedPlatformSpeech('It costs 45 dollars.', knowledge))
+      .toBe(OUT_OF_KNOWLEDGE_REPLY);
+  });
+
+  it('keeps replies with no price claim', () => {
+    const reply = 'The vest comes in sizes S to XL and ships free over the threshold.';
+    expect(replaceUngroundedPlatformSpeech(reply, knowledge)).toBe(reply);
+  });
+});

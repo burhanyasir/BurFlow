@@ -79,6 +79,11 @@ export interface TenantSettings {
     autoOpen: boolean;
     customCss?: string;
   };
+  /** Business profile captured at signup/onboarding (website + industry). */
+  business?: {
+    website?: string;
+    industry?: string;
+  };
 }
 
 export interface TenantApiKey {

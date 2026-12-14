@@ -9,7 +9,6 @@ import { deriveBusinessIntelligenceSnapshot } from '../../../../utils/business-p
 interface Props {
   data: OnboardingData;
   onComplete: () => Promise<void>;
-  onSeedDemo: () => Promise<void>;
   onReset: () => void;
 }
 
@@ -33,10 +32,10 @@ function ChecklistItem({ done, label, desc }: { done: boolean; label: string; de
 
 const QUICK_LINKS = [
   { label: 'Dashboard', path: '/dashboard', icon: 'grid' },
-  { label: 'Knowledge Base', path: '/dashboard/knowledge', icon: 'book' },
+  { label: 'Sales Knowledge', path: '/dashboard/knowledge', icon: 'book' },
   { label: 'Analytics', path: '/dashboard/analytics', icon: 'chart' },
   { label: 'Conversations', path: '/dashboard/conversations', icon: 'message' },
-  { label: 'Widget Builder', path: '/dashboard/widget', icon: 'code' },
+  { label: 'Sales Agent Widget', path: '/dashboard/widget', icon: 'code' },
   { label: 'Billing', path: '/dashboard/billing', icon: 'credit-card' },
 ];
 
@@ -49,11 +48,9 @@ const ICONS: Record<string, React.ReactNode> = {
   'credit-card': <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.5"><path strokeLinecap="round" strokeLinejoin="round" d="M2.25 8.25h19.5M2.25 9h19.5m-16.5 5.25h6m-6 2.25h3m-3.75 3h15a2.25 2.25 0 002.25-2.25V6.75A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25v10.5A2.25 2.25 0 004.5 19.5z" /></svg>,
 };
 
-export function Step9Success({ data, onComplete, onSeedDemo, onReset }: Props) {
+export function Step9Success({ data, onComplete, onReset }: Props) {
   const navigate = useNavigate();
   const [completing, setCompleting] = useState(false);
-  const [seeding, setSeeding] = useState(false);
-  const [seedDone, setSeedDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const businessProfile = useMemo(() => deriveBusinessIntelligenceSnapshot({
@@ -76,25 +73,14 @@ export function Step9Success({ data, onComplete, onSeedDemo, onReset }: Props) {
     setCompleting(false);
   };
 
-  const handleSeedDemo = async () => {
-    setSeeding(true);
-    setError(null);
-    try {
-      await onSeedDemo();
-      setSeedDone(true);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load demo data. Please try again.');
-    }
-    setSeeding(false);
-  };
 
   const checklist = [
     { done: !!data.workspace.tenantId, label: 'Workspace Created', desc: `${data.workspace.name} — ${data.workspace.website}` },
     { done: data.knowledge.files.length > 0 || data.knowledge.websites.length > 0 || !!data.knowledge.faqs.trim(), label: 'Knowledge Added', desc: `${data.knowledge.files.length} files, ${data.knowledge.websites.length} websites, ${data.knowledge.faqs ? 'FAQs' : 'no FAQs'}` },
-    { done: data.processing.sourceIds.length > 0, label: 'Content Indexed', desc: `${data.processing.completedIds.length} of ${data.processing.sourceIds.length} sources ready` },
-    { done: true, label: 'Widget Customized', desc: `${data.custom.primaryColor} · ${data.custom.position === 'right' || data.custom.position === 'bottom-right' ? 'Bottom Right' : 'Bottom Left'}` },
-    { done: !!data.embed.widgetToken, label: 'Widget Code Generated', desc: 'Embed snippet ready for your website' },
-    { done: data.embed.widgetVerified, label: 'Installation Verified', desc: data.embed.widgetVerified ? 'Widget confirmed active on your site' : 'Not yet verified — you can verify later' },
+    { done: data.processing.completedIds.length > 0, label: 'Sales Knowledge Indexed', desc: data.processing.sourceIds.length > 0 ? `${data.processing.completedIds.length} of ${data.processing.sourceIds.length} sources ready` : 'No sources indexed yet — import your website or documents' },
+    { done: data.completedSteps.includes(4), label: 'Sales Agent Customized', desc: `${data.custom.primaryColor} · ${data.custom.position === 'right' || data.custom.position === 'bottom-right' ? 'Bottom Right' : 'Bottom Left'}` },
+    { done: !!data.embed.snippet, label: 'Embed Code Generated', desc: data.embed.snippet ? 'Snippet ready to place on your website' : 'Not generated yet — create it in the embed step or dashboard' },
+    { done: data.embed.widgetVerified, label: 'Installation Verified', desc: data.embed.widgetVerified ? 'Snippet found on your site' : data.embed.verifySkipped ? 'Skipped — not verified yet, verify from the dashboard' : 'Not yet verified — you can verify later' },
     { done: data.testMessages.length > 0, label: 'AI Sales Agent Tested', desc: `${data.testMessages.filter(m => m.role === 'user').length} test messages sent` },
   ];
 
@@ -106,14 +92,22 @@ export function Step9Success({ data, onComplete, onSeedDemo, onReset }: Props) {
             <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
         </div>
-        <h1 className="text-3xl font-bold text-[var(--color-neutral-900)] mb-2">Your BurFlow agent is live.</h1>
-        <p className="text-base text-[var(--color-neutral-500)]">BurFlow has scanned your website and is ready to answer visitors, recommend products, and capture leads.</p>
+        <h1 className="text-3xl font-bold text-[var(--color-neutral-900)] mb-2">
+          {data.embed.widgetVerified ? 'Your autonomous sales agent is live.' : 'Your sales agent workspace is set up.'}
+        </h1>
+        <p className="text-base text-[var(--color-neutral-500)]">
+          {data.embed.widgetVerified
+            ? 'The snippet is verified on your site. Your digital sales employee can now qualify visitors, recommend the right offer, and capture leads around the clock.'
+            : data.processing.completedIds.length > 0
+              ? 'Your sales knowledge is indexed. Publish the snippet and verify the install to put your digital sales employee in front of visitors.'
+              : 'Next: import your website so the agent learns your offer, then publish the snippet and verify it on your site. Nothing is claimed live until it actually is.'}
+        </p>
       </div>
 
       <div className="bg-gradient-to-br from-[var(--color-accent-50)] to-[var(--color-neutral-50)] rounded-xl border border-[var(--color-accent-100)] p-6 mb-8">
         <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between mb-5">
           <div>
-            <p className="text-[10px] uppercase tracking-[0.24em] text-[var(--color-accent-600)]">Business intelligence snapshot</p>
+            <p className="text-[10px] uppercase tracking-[0.24em] text-[var(--color-accent-600)]">Sales intelligence snapshot</p>
             <h3 className="text-lg font-semibold text-[var(--color-neutral-900)] mt-1">{businessProfile.businessName}</h3>
             <p className="text-sm text-[var(--color-neutral-600)] mt-1">{businessProfile.industry} • {businessProfile.productsAndServices.join(' • ')}</p>
           </div>
@@ -142,15 +136,6 @@ export function Step9Success({ data, onComplete, onSeedDemo, onReset }: Props) {
         </div>
       </div>
 
-      {!seedDone && !data.demoDataLoaded && (
-        <div className="bg-[var(--color-accent-50)] border border-[var(--color-accent-100)] rounded-xl p-4 mb-8">
-          <p className="text-sm font-medium text-[var(--color-accent-800)] mb-2">Load demo data</p>
-          <p className="text-xs text-[var(--color-accent-600)] mb-3">Add sample conversations and documents so you can explore the dashboard with pre-populated data.</p>
-          <Button size="sm" variant="secondary" onClick={handleSeedDemo} disabled={seeding}>
-            {seeding ? 'Loading…' : 'Load Demo Data'}
-          </Button>
-        </div>
-      )}
 
       {error && (
         <div className="mb-6 p-3 rounded-lg bg-[var(--color-error-50)] border border-[var(--color-error-100)] text-sm text-[var(--color-error-700)]">

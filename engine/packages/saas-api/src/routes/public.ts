@@ -14,13 +14,14 @@ const logger = createLogger('saas-api:public');
  */
 const SALES_TENANT_ID = 'burflow-saas';
 
-const SOURCES = ['contact', 'demo', 'scan', 'tool'] as const;
+const SOURCES = ['contact', 'demo', 'scan', 'tool', 'exit_intent_popup'] as const;
 
 /**
  * Public inbound lead capture used by the marketing site:
  *   - /contact  (ContactForm): name + work email (+ company, message, volume)
  *   - /demo     (DemoPage booking): name + work email + company + slot details
  *   - / (landing scan CTA): website URL only (no email required)
+ *   - exit-intent popup: website URL (+ optional email, no name asked)
  *   - /tools/* (LeadCaptureModal): email (+ name) + tool context — the
  *     visitor's calculation result is summarized into the lead metadata
  * No auth. Rate-limited at the mount point. Best-effort email notification to
@@ -37,14 +38,34 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
         validateRequiredEnum(source, 'source', SOURCES as unknown as string[]),
       ].filter(Boolean);
 
-      if (source === 'scan') {
-        if (!websiteUrl || typeof websiteUrl !== 'string') {
-          errors.push({ field: 'websiteUrl', message: 'Website URL is required for a scan lead' });
+      if (source === 'scan' || source === 'exit_intent_popup') {
+        // Both are URL-first captures: the popup asks for a website and
+        // treats email as optional, so requiring name/email here would
+        // reject (and silently lose) every popup lead.
+        if (!websiteUrl || typeof websiteUrl !== 'string' || !websiteUrl.trim()) {
+          errors.push({ field: 'websiteUrl', message: 'Website URL is required for this lead' });
+        }
+        if (email !== undefined && email !== null && email !== '') {
+          const emailErr = validateEmail(email, 'email');
+          if (emailErr) errors.push(emailErr);
+        }
+        if (name !== undefined && name !== null && name !== '') {
+          const nameErr = validateRequiredString(name, 'name', { maxLength: 120 });
+          if (nameErr) errors.push(nameErr);
         }
       } else {
-        const nameErr = validateRequiredString(name, 'name', { maxLength: 120 });
+        // Tool-result capture (LeadCaptureModal) asks for email first and
+        // treats name as optional; contact/demo forms still require it.
+        if (source === 'tool') {
+          if (name !== undefined && name !== null && name !== '') {
+            const nameErr = validateRequiredString(name, 'name', { maxLength: 120 });
+            if (nameErr) errors.push(nameErr);
+          }
+        } else {
+          const nameErr = validateRequiredString(name, 'name', { maxLength: 120 });
+          if (nameErr) errors.push(nameErr);
+        }
         const emailErr = validateEmail(email, 'email');
-        if (nameErr) errors.push(nameErr);
         if (emailErr) errors.push(emailErr);
       }
 

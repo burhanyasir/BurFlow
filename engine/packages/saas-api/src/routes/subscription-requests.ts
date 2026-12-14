@@ -3,12 +3,19 @@ import jwt from 'jsonwebtoken';
 import { UserRepository, TenantRepository, SubscriptionRepository, type SqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { randomBytes } from 'crypto';
-import { validateUUID } from '../middleware/validate';
 
 const logger = createLogger('saas-api:subscription-requests');
 
 function generateId(): string {
   return randomBytes(16).toString('hex');
+}
+
+// Request IDs are minted above as 32-char hex (no dashes), so dashed-UUID
+// validation here rejected every real ID and owner approve/reject always
+// 400'd. Accept the minted format (and dashed UUIDs, for any legacy rows).
+const REQUEST_ID_RE = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+function isValidRequestId(value: unknown): boolean {
+  return typeof value === 'string' && REQUEST_ID_RE.test(value);
 }
 
 export function createSubscriptionRequestRoutes(
@@ -100,6 +107,12 @@ export function createSubscriptionRequestRoutes(
     try {
       const payload = jwt.verify(authHeader.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;
       if (payload.role !== 'owner' || payload.panel !== 'owner') return res.status(403).json({ error: 'Owner access required' });
+      // Approving a request activates a paid plan, so require the configured
+      // platform-owner identity too (mirrors owner-admin.ts); fail closed.
+      const ownerEmail = process.env.OWNER_EMAIL;
+      if (!ownerEmail || typeof payload.email !== 'string' || payload.email.toLowerCase() !== ownerEmail.toLowerCase()) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
       next();
     } catch { return res.status(401).json({ error: 'Invalid token' }); }
   };
@@ -130,8 +143,7 @@ export function createSubscriptionRequestRoutes(
   // ─── OWNER: Approve a request → activate plan ───────────────────────
   router.post('/:id/approve', ownerOnly, (req: Request, res: Response) => {
     try {
-      const uuidErr = validateUUID(req.params.id, 'id');
-      if (uuidErr) return res.status(400).json({ error: uuidErr.message, field: uuidErr.field });
+      if (!isValidRequestId(req.params.id)) return res.status(400).json({ error: 'Must be a valid request id', field: 'id' });
 
       const { id } = req.params;
       const row = db.prepare('SELECT * FROM subscription_requests WHERE id = ?').get(id) as any;
@@ -171,8 +183,7 @@ export function createSubscriptionRequestRoutes(
   // ─── OWNER: Reject a request ─────────────────────────────────────────
   router.post('/:id/reject', ownerOnly, (req: Request, res: Response) => {
     try {
-      const uuidErr = validateUUID(req.params.id, 'id');
-      if (uuidErr) return res.status(400).json({ error: uuidErr.message, field: uuidErr.field });
+      if (!isValidRequestId(req.params.id)) return res.status(400).json({ error: 'Must be a valid request id', field: 'id' });
 
       const { id } = req.params;
       const now = new Date().toISOString();

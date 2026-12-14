@@ -57,7 +57,9 @@ export default function LeadCaptureModal({ open, onClose, toolSlug, toolName, re
     setStatus('submitting');
     setError('');
     try {
-      await apiClient.post('/leads', {
+      // Public capture route (no auth): POST /api/public/leads.
+      // '/leads' is the authenticated dashboard API and rejects visitors.
+      await apiClient.post('/public/leads', {
         source: 'tool',
         email: email.trim(),
         name: name.trim() || undefined,
@@ -76,7 +78,7 @@ export default function LeadCaptureModal({ open, onClose, toolSlug, toolName, re
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={`Email your ${resultType}`}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={`Save your ${resultType}`}>
       <button
         type="button"
         aria-label="Close"
@@ -98,8 +100,8 @@ export default function LeadCaptureModal({ open, onClose, toolSlug, toolName, re
             <CheckCircle2 className="mx-auto h-12 w-12 text-[var(--color-success-600)]" aria-hidden="true" />
             <h3 className="mt-4 text-lg font-bold text-[var(--color-neutral-900)]">You&apos;re all set</h3>
             <p className="mt-2 text-sm leading-relaxed text-[var(--color-neutral-500)]">
-              We&apos;ve saved your {toolName} results{email ? ` for ${email}` : ''}. A BurFlow specialist may follow up to help
-              you put them into action — no spam, ever.
+              We&apos;ve saved your {toolName} results{email ? ` for ${email}` : ''}. A BurFlow sales specialist may follow up
+              to show how an autonomous sales agent would capture and qualify leads like this on your site — no spam, ever.
             </p>
             <button
               type="button"
@@ -113,11 +115,11 @@ export default function LeadCaptureModal({ open, onClose, toolSlug, toolName, re
           <form onSubmit={handleSubmit} className="px-6 py-8">
             <div className="flex items-center gap-2 text-[var(--color-accent-700)]">
               <Mail className="h-5 w-5" aria-hidden="true" />
-              <h3 className="text-base font-bold text-[var(--color-neutral-900)]">Email me this {resultType}</h3>
+              <h3 className="text-base font-bold text-[var(--color-neutral-900)]">Save this {resultType}</h3>
             </div>
             <p className="mt-2 text-sm leading-relaxed text-[var(--color-neutral-500)]">
-              Get your <span className="font-semibold text-[var(--color-neutral-700)]">{toolName}</span> result sent to your
-              inbox — and see how BurFlow can capture leads like this for your site automatically.
+              Save your <span className="font-semibold text-[var(--color-neutral-700)]">{toolName}</span> result and see how
+              BurFlow&apos;s sales intelligence system captures and qualifies leads like this on your site, around the clock.
             </p>
 
             <div className="mt-6 space-y-4">
@@ -173,7 +175,7 @@ export default function LeadCaptureModal({ open, onClose, toolSlug, toolName, re
                   Sending…
                 </>
               ) : (
-                'Send me my result'
+                'Save my result'
               )}
             </button>
             <p className="mt-3 text-center text-xs text-[var(--color-neutral-400)]">

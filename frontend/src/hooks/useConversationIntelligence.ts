@@ -216,12 +216,16 @@ export async function getSessionTimeline(sessionId: string): Promise<TimelineEve
 
 // ─── Leads ───────────────────────────────────────────────
 export async function fetchLeads(limit = 50, offset = 0): Promise<{ leads: LeadSummary[]; total: number }> {
-  return fetchJson<{ leads: LeadSummary[]; total: number }>(`/admin/leads?limit=${limit}&offset=${offset}`);
+  // Backend paginates by page/limit and ignores offset — sending offset made
+  // every page repeat page 1.
+  const page = Math.floor(offset / limit) + 1;
+  return fetchJson<{ leads: LeadSummary[]; total: number }>(`/admin/leads?limit=${limit}&page=${page}`);
 }
 
 // ─── Follow-ups ──────────────────────────────────────────
 export async function fetchFollowUps(limit = 50, offset = 0): Promise<{ followups: FollowUpSummary[]; total: number }> {
-  return fetchJson<{ followups: FollowUpSummary[]; total: number }>(`/admin/followups?limit=${limit}&offset=${offset}`);
+  const page = Math.floor(offset / limit) + 1;
+  return fetchJson<{ followups: FollowUpSummary[]; total: number }>(`/admin/followups?limit=${limit}&page=${page}`);
 }
 
 // ─── Export ──────────────────────────────────────────────

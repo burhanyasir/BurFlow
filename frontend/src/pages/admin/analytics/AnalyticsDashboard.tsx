@@ -68,7 +68,7 @@ export default function AnalyticsDashboard() {
   if (error) {
     return (
       <DashboardLayout {...layoutProps}>
-        <PageHead title="Analytics" sub="Intelligence metrics for your chatbot conversations." />
+        <PageHead title="Analytics" sub="Intelligence metrics for your sales agent conversations." />
         <Panel className="text-center">
           <AlertTriangle className="mx-auto h-8 w-8 text-muted-foreground" />
           <p className="mt-3 text-sm text-muted-foreground">{error}</p>
@@ -86,7 +86,7 @@ export default function AnalyticsDashboard() {
     <DashboardLayout {...layoutProps}>
       <PageHead
         title="Analytics"
-        sub="Intelligence metrics for your chatbot conversations."
+        sub="Intelligence metrics for your sales agent conversations."
         actions={
           <div className="inline-flex flex-wrap items-center gap-1 rounded-full border border-hairline bg-surface p-1">
             {DATE_RANGES.map(r => (
@@ -111,7 +111,7 @@ export default function AnalyticsDashboard() {
         <EmptyState
           icon={<BarChart3 className="size-6" />}
           title="No analytics data yet"
-          body="Analytics will appear once your chatbot has conversations with customers."
+          body="Analytics will appear once your sales agent has conversations with customers."
           actions={
             <>
               <DashButton onClick={() => navigate('/dashboard/widget')}>

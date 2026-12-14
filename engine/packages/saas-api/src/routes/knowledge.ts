@@ -1,7 +1,6 @@
 import { Router, Request, Response } from 'express';
 import Database from 'better-sqlite3';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
-import { randomUUID } from 'crypto';
 import {
   KnowledgePipeline, ContentNormalizer, ContentChunker,
   MockEmbeddingProvider, OpenAIEmbeddingProvider,
@@ -15,6 +14,7 @@ import { validateId, validationError, validateRequiredString, LABEL_MAX } from '
 import { UnansweredQuestionRepository, BrandExtractor, WidgetConfigRepository, assertPublicUrl, SsrfBlockedError } from '@conversation-engine/saas-core';
 import Groq from 'groq-sdk';
 import { applyBrandAdaptation } from '../services/scan-brand-adapter';
+import { persistCrawledPages, embeddingProviderFromEnv, rankChunks, deserializeEmbedding } from '../utils/knowledge-indexing';
 
 const logger = createLogger('saas-api:knowledge');
 
@@ -49,7 +49,7 @@ const MAX_CRAWL_DEPTH = 10;
 const MAX_CRAWL_PAGES = 500;
 
 // In-memory crawl progress tracker keyed by tenantId
-const crawlProgressMap = new Map<string, { pagesCrawled: number; queueRemaining: number; maxPages: number; url: string; startedAt: number; done: boolean; warning?: string }>();
+const crawlProgressMap = new Map<string, { pagesCrawled: number; queueRemaining: number; maxPages: number; url: string; startedAt: number; done: boolean; warning?: string; chunksStored?: number }>();
 
 function getCrawlProgress(tenantId: string) {
   return crawlProgressMap.get(tenantId) || null;
@@ -272,6 +272,112 @@ function createRetriever(deps: KnowledgeRouteDeps) {
   return new KnowledgeRetriever(embedder, vectorStore);
 }
 
+/**
+ * Persist a processed (non-crawl) document's chunks to kb_chunks on the
+ * primary database. Uploads/FAQs previously lived only in the SQLite
+ * vector store + snapshots, which are wiped on every deploy when the
+ * primary db is PostgreSQL — and were masked entirely whenever the
+ * tenant also had crawled chunks, because chat retrieval reads
+ * kb_chunks first and only falls back to snapshots when it is empty.
+ * `fallbackText` covers the content-hash dedupe case (already-published
+ * document returns no chunks) for text-like sources.
+ */
+async function persistProcessedDocument(
+  deps: KnowledgeRouteDeps,
+  tenantId: string,
+  documentId: string,
+  title: string,
+  chunks: Array<{ content?: string }> | undefined,
+  fallbackText?: string,
+): Promise<void> {
+  const text = (chunks || [])
+    .map((c) => (typeof c?.content === 'string' ? c.content.trim() : ''))
+    .filter(Boolean)
+    .join('\n\n') || (fallbackText || '').trim();
+  if (!text) return;
+  const persisted = await persistCrawledPages({
+    db: deps.db,
+    tenantId,
+    pages: [{
+      content: text,
+      title: title || documentId,
+      sourceUrl: `upload://${documentId}`,
+      metadata: { kind: 'upload', documentId },
+    }],
+    embedTexts: embeddingProviderFromEnv(deps.embeddingApiKey),
+    crawledBy: 'knowledge-upload',
+  });
+  createContextLogger(logger).info(
+    { tenantId, documentId, chunkCount: persisted.chunksStored },
+    'Persisted uploaded document chunks to kb_chunks',
+  );
+}
+
+/** Fire-and-forget wrapper: persistence failure is logged, never fatal to the request. */
+function persistProcessedDocumentInBackground(
+  deps: KnowledgeRouteDeps,
+  tenantId: string,
+  documentId: string,
+  title: string,
+  processing: Promise<{ chunks: Array<{ content?: string }> }>,
+  fallbackText?: string,
+): void {
+  processing
+    .then((result) => persistProcessedDocument(deps, tenantId, documentId, title, result.chunks, fallbackText))
+    .catch((err: any) => {
+      createContextLogger(logger).warn({ err, documentId, tenantId }, 'Background document processing/persistence failed');
+    });
+}
+
+/**
+ * Durable-chunk search over kb_chunks (primary db). The pipeline
+ * retriever reads the SQLite vector store, which is empty after a
+ * deploy in production; this keeps /search and /context answering from
+ * the same durable store chat retrieval uses.
+ */
+function searchDurableChunks(
+  deps: KnowledgeRouteDeps,
+  tenantId: string,
+  query: string,
+  topK: number,
+): Array<Record<string, unknown>> {
+  try {
+    const rows = deps.db.prepare(
+      `SELECT id, document_id, content, embedding, metadata FROM kb_chunks
+       WHERE tenant_id = ? AND content IS NOT NULL AND LENGTH(content) > 0
+       ORDER BY created_at DESC LIMIT 1000`,
+    ).all(tenantId) as Array<{ id: string; document_id: string; content: string; embedding: Buffer | Uint8Array | null; metadata: string | null }>;
+    const chunks = rows.map((r) => {
+      let title = '';
+      let sourceUrl = '';
+      try {
+        const meta = JSON.parse(r.metadata || '{}');
+        title = meta.title || '';
+        sourceUrl = meta.sourceUrl || '';
+      } catch { /* metadata is best-effort */ }
+      return {
+        id: r.id, documentId: r.document_id, content: r.content, title, sourceUrl,
+        embedding: deserializeEmbedding(r.embedding),
+      };
+    });
+    return rankChunks(query, chunks)
+      .filter((r) => r.keywordScore > 0)
+      .slice(0, topK)
+      .map((r) => ({
+        chunkId: r.chunk.id,
+        documentId: r.chunk.documentId,
+        tenantId,
+        content: r.chunk.content,
+        score: r.score,
+        confidence: Math.min(1, Math.max(0, r.keywordScore / (r.keywordScore + 4))),
+        metadata: { title: r.chunk.title, sourceUrl: r.chunk.sourceUrl, durable: true },
+      }));
+  } catch (err) {
+    createContextLogger(logger).warn({ err, tenantId }, 'Durable chunk search failed');
+    return [];
+  }
+}
+
 export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
   const router = Router();
   const pipeline = createPipeline(deps);
@@ -312,9 +418,11 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
 
       // Process synchronously in background — the saas-api has no worker to
       // pick up queued items from its in-memory SQLite queue.
-      pipeline.processDocument(docId, content).catch((err: any) => {
-        createContextLogger(logger).warn({ err, docId, tenantId: req.user?.tenantId }, 'Background document processing failed');
-      });
+      persistProcessedDocumentInBackground(
+        deps, req.user.tenantId, docId, safeFilename,
+        pipeline.processDocument(docId, content),
+        ['text', 'markdown', 'faq', 'html'].includes(sourceType) ? content : undefined,
+      );
 
       const status = pipeline.getQueueStatus(docId);
       res.status(202).json({
@@ -363,9 +471,11 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     try {
       const docId = await pipeline.enqueue(tenantId, 'faq', safeFilename, content);
 
-      pipeline.processDocument(docId, content).catch((err: any) => {
-        createContextLogger(logger).warn({ err, docId, tenantId }, 'Background unanswered-conversion processing failed');
-      });
+      persistProcessedDocumentInBackground(
+        deps, tenantId, docId, safeFilename,
+        pipeline.processDocument(docId, content),
+        content,
+      );
 
       // Resolve this gap plus any unresolved duplicates of the same question
       // so the gap list stays clean after the FAQ lands in the knowledge base.
@@ -415,9 +525,11 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
 
     try {
       const docId = await pipeline.enqueue(req.user.tenantId, 'faq', safeFilename, content);
-      pipeline.processDocument(docId, content).catch((err: any) => {
-        createContextLogger(logger).warn({ err, docId, tenantId: req.user?.tenantId }, 'Background FAQ processing failed');
-      });
+      persistProcessedDocumentInBackground(
+        deps, req.user.tenantId, docId, safeFilename,
+        pipeline.processDocument(docId, content),
+        content,
+      );
       const status = pipeline.getQueueStatus(docId);
       res.status(202).json({
         documentId: docId,
@@ -475,6 +587,8 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
 
     const crawlDepth = clampInt(maxDepth, 0, MAX_CRAWL_DEPTH, 2);
     const crawlPages = clampInt(maxPages, 1, MAX_CRAWL_PAGES, 10);
+    const crawlLocale = typeof req.body.locale === 'string' ? req.body.locale : process.env.CRAWL_LOCALE;
+    const crawlCurrency = typeof req.body.currency === 'string' ? req.body.currency : process.env.CRAWL_CURRENCY;
 
     try {
       // Initialize progress tracker
@@ -502,21 +616,32 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
             maxDepth: crawlDepth,
             maxPages: crawlPages,
             useSitemap: true,
+            locale: crawlLocale,
+            currency: crawlCurrency,
             onProgress: (pagesCrawled: number, queueRemaining: number) => {
               setCrawlProgress(tenantId, { pagesCrawled, queueRemaining });
             },
           });
 
           if (!docs || docs.length === 0) {
-            setCrawlProgress(tenantId, { done: true, warning: 'No readable content was found' });
+            // Visible failure, not silent success: the assistant would
+            // otherwise answer with no knowledge from this site.
+            setCrawlProgress(tenantId, {
+              done: true,
+              warning: `Crawl failed: 0 chunks indexed from ${url} — no readable pages were found. Check the URL is public and not blocking crawlers.`,
+            });
+            createContextLogger(logger).warn({ tenantId, url }, 'Crawl produced 0 chunks');
             return;
           }
 
           let processed = 0;
           let failed = 0;
           for (const doc of docs) {
+            // Enqueue each page under its own URL — the root URL for
+            // every page collapsed the crawl into one document.
+            const sourceUrl = (doc.metadata?.sourceUrl as string) || url;
             try {
-              const docId = await pipelineRef.enqueue(tenantId, 'url', doc.title || url, url, { crawlDepth, crawlPages });
+              const docId = await pipelineRef.enqueue(tenantId, 'url', doc.title || sourceUrl, doc.content, { crawlDepth, crawlPages });
               await pipelineRef.processParsedDocument(docId, doc);
               processed++;
             } catch (err: any) {
@@ -525,50 +650,41 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
             }
           }
 
-          setCrawlProgress(tenantId, { done: true, pagesCrawled: processed, queueRemaining: 0, warning: failed > 0 ? `${failed} of ${docs.length} pages failed to index` : undefined });
-
-          // Persist crawled chunks to PostgreSQL kb_chunks so they survive Render deploys
+          // Persist ~1200-char chunks (embeddings when a real provider
+          // is configured) to kb_chunks on the primary database,
+          // replacing each page's previous chunks by sourceUrl.
+          let chunksStored = 0;
           try {
-            const pgDb = deps.db;
-            const isPg = !!deps.knowledgeDb;
-            if (isPg && docs.length > 0) {
-              // Ensure a knowledge_base exists for this tenant
-              let kbId: string | null = null;
-              try {
-                const kbRow = pgDb.prepare('SELECT id FROM knowledge_bases WHERE tenant_id = ? LIMIT 1').get(tenantId) as any;
-                if (kbRow) { kbId = kbRow.id; }
-              } catch {}
-              if (!kbId) {
-                kbId = randomUUID();
-                try {
-                  pgDb.prepare(`INSERT INTO knowledge_bases (id, tenant_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`)
-                    .run(kbId, tenantId, 'Website Crawl', new Date().toISOString(), new Date().toISOString());
-                } catch {}
-              }
-              // Create a kb_document for this crawl
-              const docId = randomUUID();
-              try {
-                pgDb.prepare(`INSERT INTO kb_documents (id, knowledge_base_id, tenant_id, filename, source_type, source_url, status, chunk_count, created_at, updated_at)
-                  VALUES (?, ?, ?, ?, 'url', ?, 'published', ?, ?, ?)`)
-                  .run(docId, kbId, tenantId, url, url, docs.length, new Date().toISOString(), new Date().toISOString());
-              } catch {}
-              // Insert each page as a chunk
-              for (const doc of docs) {
-                const chunkId = randomUUID();
-                const metadata = JSON.stringify({ title: doc.title || '', sourceUrl: doc.metadata?.sourceUrl || url });
-                try {
-                  pgDb.prepare(`INSERT INTO kb_chunks (id, document_id, knowledge_base_id, tenant_id, content, metadata, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)`)
-                    .run(chunkId, docId, kbId, tenantId, doc.content, metadata, new Date().toISOString());
-                } catch (err) {
-                  createContextLogger(logger).warn({ err, tenantId }, 'Failed to persist chunk to PostgreSQL');
-                }
-              }
-              createContextLogger(logger).info({ tenantId, chunkCount: docs.length }, 'Persisted crawled chunks to PostgreSQL');
-            }
+            const persisted = await persistCrawledPages({
+              db: deps.db,
+              tenantId,
+              pages: docs.map((doc) => ({
+                content: doc.content,
+                title: doc.title || '',
+                sourceUrl: (doc.metadata?.sourceUrl as string) || url,
+                metadata: doc.metadata?.kind ? { kind: doc.metadata.kind } : undefined,
+              })),
+              embedTexts: embeddingProviderFromEnv(deps.embeddingApiKey),
+              crawledBy: 'knowledge-crawl-route',
+            });
+            chunksStored = persisted.chunksStored;
+            createContextLogger(logger).info(
+              { tenantId, chunkCount: chunksStored, embeddedChunks: persisted.embeddedChunks },
+              'Persisted crawled chunks to kb_chunks',
+            );
           } catch (err) {
-            createContextLogger(logger).warn({ err, tenantId }, 'Failed to persist crawl results to PostgreSQL (non-fatal)');
+            createContextLogger(logger).warn({ err, tenantId }, 'Failed to persist crawl results to kb_chunks');
           }
+
+          setCrawlProgress(tenantId, {
+            done: true,
+            pagesCrawled: processed,
+            queueRemaining: 0,
+            chunksStored,
+            warning: chunksStored === 0
+              ? `Crawl failed: 0 chunks indexed from ${docs.length} page(s) at ${url} — pages had no indexable text.`
+              : failed > 0 ? `${failed} of ${docs.length} pages failed to index` : undefined,
+          });
 
           const starterOptions = await generateStarterOptionsWithLLM(docs, tenantId);
 
@@ -859,6 +975,12 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
           setTimeout(() => reject(new Error('Processing timeout')), PROCESS_TIMEOUT_MS)
         ),
       ]);
+      await persistProcessedDocument(
+        deps, req.user.tenantId, req.params.id, status.originalName, result.chunks,
+        ['text', 'markdown', 'faq', 'html'].includes(status.sourceType) ? content : undefined,
+      ).catch((err: any) => {
+        createContextLogger(logger).warn({ err, docId: req.params.id }, 'Failed to persist processed document to kb_chunks');
+      });
       res.json({
         documentId: req.params.id,
         status: 'published',
@@ -904,20 +1026,26 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
         topK: safeTopK,
         threshold: safeThreshold,
       });
+      // SQLite vector store is empty after a deploy in production; fall
+      // back to durable kb_chunks instead of reporting no knowledge.
+      const chunks = results.chunks.length > 0
+        ? results.chunks
+        : searchDurableChunks(deps, req.user.tenantId, query, safeTopK);
       res.json({
         query: results.query,
-        results: results.chunks,
-        totalResults: results.chunks.length,
+        results: chunks,
+        totalResults: chunks.length,
         retrievalTimeMs: results.retrievalTimeMs,
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Knowledge search failed');
+      const chunks = searchDurableChunks(deps, req.user.tenantId, query, safeTopK);
       res.json({
         query,
-        results: [],
-        totalResults: 0,
+        results: chunks,
+        totalResults: chunks.length,
         retrievalTimeMs: 0,
-        error: 'Search failed — knowledge base may be empty',
+        ...(chunks.length === 0 ? { error: 'Search failed — knowledge base may be empty' } : {}),
       });
     }
   });
@@ -937,12 +1065,15 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     const safeBudget = clampInt(tokenBudget, 100, MAX_TOKEN_BUDGET, 4000);
 
     try {
-      const results = await retriever.retrieve({
+      const retrieved = await retriever.retrieve({
         query,
         tenantId: req.user.tenantId,
         topK: 10,
         threshold: 0,
       });
+      const results = retrieved.chunks.length > 0
+        ? retrieved
+        : { ...retrieved, chunks: searchDurableChunks(deps, req.user.tenantId, query, 10) as any[] };
 
       const documents = new Map<string, { title: string; sourceType: string }>();
       for (const chunk of results.chunks) {
@@ -1068,8 +1199,16 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
       const vectorStore = getVectorStore(deps);
       const stats = await vectorStore.getStats(req.user.tenantId);
       const sources = pipeline.listByTenant(req.user.tenantId);
+      // Durable chunk count (primary db): the SQLite vector stats above
+      // read 0 after a production deploy even when knowledge is intact.
+      let durableChunks = 0;
+      try {
+        const row = deps.db.prepare('SELECT COUNT(*) AS c FROM kb_chunks WHERE tenant_id = ?').get(req.user.tenantId) as any;
+        durableChunks = Number(row?.c || 0);
+      } catch { /* table absent on a fresh install */ }
       res.json({
         vectors: stats,
+        durableChunks,
         sources: {
           total: sources.length,
           published: sources.filter(s => s.status === 'published').length,

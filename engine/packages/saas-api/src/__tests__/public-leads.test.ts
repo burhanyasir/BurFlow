@@ -105,6 +105,46 @@ describe('Public lead capture', () => {
     expect(res.status).toBe(400);
   });
 
+  it('captures a tool lead with email only (name optional, LeadCaptureModal shape)', async () => {
+    const res = await request('POST', '/api/public/leads', {
+      source: 'tool', email: 'tool-user@acme.com', tool: 'roi-calculator',
+      toolName: 'ROI Calculator', resultType: 'report', resultSummary: 'Saves 10h/week',
+    });
+    expect(res.status).toBe(201);
+    const leads = leadRepo.searchLeads('burflow-saas', {});
+    const lead = leads.leads.find((l: any) => l.email === 'tool-user@acme.com');
+    expect(lead).toBeTruthy();
+    expect(lead.metadata?.tool).toBe('roi-calculator');
+  });
+
+  it('captures an exit-intent popup lead (website URL + optional email, no name)', async () => {
+    const res = await request('POST', '/api/public/leads', {
+      source: 'exit_intent_popup', websiteUrl: 'https://popup-shop.example.com', email: 'popup@acme.com',
+    });
+    expect(res.status).toBe(201);
+    const leads = leadRepo.searchLeads('burflow-saas', {});
+    const lead = leads.leads.find((l: any) => l.email === 'popup@acme.com');
+    expect(lead).toBeTruthy();
+    expect(lead.metadata?.source).toBe('exit_intent_popup');
+    expect(lead.metadata?.websiteUrl).toBe('https://popup-shop.example.com');
+  });
+
+  it('captures an exit-intent popup lead with no email at all', async () => {
+    const res = await request('POST', '/api/public/leads', {
+      source: 'exit_intent_popup', websiteUrl: 'https://no-email-shop.example.com',
+    });
+    expect(res.status).toBe(201);
+    const leads = leadRepo.searchLeads('burflow-saas', {});
+    expect(leads.leads.some((l: any) => l.metadata?.websiteUrl === 'https://no-email-shop.example.com')).toBe(true);
+  });
+
+  it('rejects exit-intent popup leads without a website URL or with a bad email', async () => {
+    expect((await request('POST', '/api/public/leads', { source: 'exit_intent_popup', email: 'a@b.com' })).status).toBe(400);
+    expect((await request('POST', '/api/public/leads', {
+      source: 'exit_intent_popup', websiteUrl: 'https://x.example.com', email: 'not-an-email',
+    })).status).toBe(400);
+  });
+
   it('rejects unknown sources', async () => {
     const res = await request('POST', '/api/public/leads', { source: 'carrier-pigeon', email: 'a@b.com', name: 'X' });
     expect(res.status).toBe(400);

@@ -20,9 +20,9 @@ const alternatives = [
   },
   {
     slug: 'hubspot-chatbot',
-    name: 'HubSpot Chatbot',
+    name: 'HubSpot Chat',
     category: 'CRM-embedded chat',
-    whySwitch: 'HubSpot chatbot only knows what you manually train. BurFlow reads your entire website automatically.',
+    whySwitch: 'HubSpot chat only knows what you manually train. BurFlow, your autonomous AI sales agent, reads your entire website automatically.',
     burflowWins: ['Full website understanding', 'Buying intent detection', 'No HubSpot dependency'],
   },
   {
@@ -35,7 +35,7 @@ const alternatives = [
   {
     slug: 'zendesk',
     name: 'Zendesk',
-    category: 'Help desk with chatbot',
+    category: 'Help desk with chat',
     whySwitch: 'Zendesk is a help desk first, sales tool second. BurFlow focuses purely on converting visitors.',
     burflowWins: ['Sales-first design', 'Proactive engagement', 'Pricing page optimization'],
   },
@@ -59,8 +59,8 @@ export default function AlternativesPage() {
   return (
     <>
       <SEO
-        title="Best AI Chatbot Alternatives 2026: BurFlow vs Intercom, Drift, HubSpot & More"
-        description="Looking for an AI chatbot that actually converts? Compare BurFlow to Intercom, Drift, HubSpot, Tidio, and custom builds. See pricing, features, and real differences."
+        title="Best AI Sales Agent Alternatives 2026: BurFlow vs Intercom, Drift, HubSpot & More"
+        description="Looking for an autonomous AI sales agent that actually converts? Compare BurFlow to Intercom, Drift, HubSpot, Tidio, and custom builds. See pricing, features, and real differences."
         canonicalPath="/alternatives"
       />
       <Helmet>
@@ -80,10 +80,10 @@ export default function AlternativesPage() {
       <div className="mx-auto max-w-4xl px-6 pt-24 pb-20">
         <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5 }}>
           <h1 className="text-4xl font-bold tracking-tight text-[var(--color-neutral-900)] md:text-5xl">
-            Best AI Chatbot Alternatives in 2026
+            Best AI Sales Agent Alternatives in 2026
           </h1>
           <p className="mt-4 text-lg text-[var(--color-neutral-500)]">
-            Most chatbots answer questions. BurFlow converts visitors into qualified pipeline. Here's how it compares.
+            Most generic assistants only answer questions. BurFlow works as a digital sales employee and converts visitors into qualified pipeline. Here's how it compares.
           </p>
 
           {/* Who this is for */}

@@ -4,7 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '../../../components/ui
 import { Badge } from '../../../components/ui/Badge';
 import { Pagination } from '../../../components/ui/Pagination';
 import { AppLayout } from '../../../layouts/AppLayout';
-import { fetchLeads, updateSessionStatus, assignSessionOwner } from '../../../hooks/useConversationIntelligence';
+import { fetchLeads, updateSessionStatus } from '../../../hooks/useConversationIntelligence';
 import { personaLabel, funnelLabel, statusLabel, statusVariant } from '../../../types/conversation-intelligence';
 import type { SidebarItem } from '../../../layouts/Sidebar';
 import type { LeadSummary } from '../../../types/conversation-intelligence';
@@ -51,13 +51,6 @@ export default function LeadInboxPage() {
     } catch {}
   };
 
-  const handleAssign = async (sessionId: string, owner: string) => {
-    try {
-      await assignSessionOwner(sessionId, owner);
-      load();
-    } catch {}
-  };
-
   const totalPages = Math.ceil(total / pageSize);
 
   return (
@@ -84,7 +77,8 @@ export default function LeadInboxPage() {
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b border-[var(--color-neutral-200)]">
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Session</th>
+                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Lead</th>
+                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Contact</th>
                       <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Persona</th>
                       <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Stage</th>
                       <th className="text-center py-2 font-medium text-[var(--color-neutral-500)]">Intent</th>
@@ -97,7 +91,22 @@ export default function LeadInboxPage() {
                   <tbody>
                     {leads.map(lead => (
                       <tr key={lead.sessionId} className="border-b border-[var(--color-neutral-100)] hover:bg-[var(--color-neutral-50)] cursor-pointer" onClick={() => navigate(`/dashboard/conversations/${lead.sessionId}`)}>
-                        <td className="py-3 text-[var(--color-neutral-800)] font-mono text-xs">{lead.sessionId.slice(0, 8)}…</td>
+                        <td className="py-3 text-[var(--color-neutral-800)]">
+                          <div className="font-medium">{lead.name || lead.company || '—'}</div>
+                          <div className="font-mono text-xs text-[var(--color-neutral-400)]">{lead.sessionId.slice(0, 8)}…</div>
+                        </td>
+                        <td className="py-3 text-[var(--color-neutral-700)]">
+                          {lead.email ? (
+                            <a href={`mailto:${lead.email}`} className="block hover:underline" onClick={e => e.stopPropagation()}>{lead.email}</a>
+                          ) : (
+                            <span className="block text-[var(--color-neutral-400)]">No email</span>
+                          )}
+                          {lead.phone ? (
+                            <a href={`tel:${lead.phone}`} className="block text-xs text-[var(--color-neutral-500)] hover:underline" onClick={e => e.stopPropagation()}>{lead.phone}</a>
+                          ) : (
+                            <span className="block text-xs text-[var(--color-neutral-400)]">No phone</span>
+                          )}
+                        </td>
                         <td className="py-3"><Badge variant="info" size="sm">{personaLabel(lead.persona)}</Badge></td>
                         <td className="py-3 text-[var(--color-neutral-700)]">{funnelLabel(lead.funnelStage)}</td>
                         <td className="py-3 text-center">
@@ -124,16 +133,6 @@ export default function LeadInboxPage() {
                               <option value="qualified">Qualified</option>
                               <option value="won">Won</option>
                               <option value="lost">Lost</option>
-                            </select>
-                            <select
-                              className="text-xs border border-[var(--color-neutral-200)] rounded px-1 py-0.5"
-                              value={lead.owner || ''}
-                              onChange={e => handleAssign(lead.sessionId, e.target.value)}
-                            >
-                              <option value="">Unassigned</option>
-                              <option value="alice">Alice</option>
-                              <option value="bob">Bob</option>
-                              <option value="carol">Carol</option>
                             </select>
                           </div>
                         </td>

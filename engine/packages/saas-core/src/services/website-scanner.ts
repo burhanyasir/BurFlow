@@ -7,6 +7,9 @@ import {
   WebsiteScan, ScannedPageStatus, ScanSchedule,
 } from '../types';
 import { BrandExtractor } from './brand-extractor';
+import { extractJsonLdText, formatShopifyProducts } from './structured-data';
+
+export { extractJsonLdText, formatShopifyProducts } from './structured-data';
 import { assertPublicUrl, isPrivateHostname } from './ssrf-guard';
 import type { DnsLookupAll } from './ssrf-guard';
 
@@ -26,6 +29,10 @@ export interface ScannerOptions {
   defaultMaxDepth?: number;
   defaultPageLimit?: number;
   concurrency?: number;
+  /** Tenant locale for Accept-Language, e.g. 'en-AU'. */
+  locale?: string;
+  /** Tenant currency, e.g. 'AUD' — sent as storefront currency cookie. */
+  currency?: string;
 }
 
 export interface ScanStartOptions {
@@ -42,6 +49,11 @@ export interface ScannerDeps {
   docRepo: KbDocumentRepository;
   chunkRepo: KbChunkRepository;
   brandExtractor?: BrandExtractor;
+  /**
+   * Real embedding provider only. When omitted, chunks are stored
+   * without embeddings and retrieval uses keyword ranking.
+   */
+  embedTexts?: ((texts: string[]) => Promise<number[][]>) | null;
 }
 
 const NON_HTML_EXTENSIONS = /\.(pdf|png|jpe?g|gif|svg|webp|ico|zip|tar|gz|7z|mp3|mp4|mov|avi|wav|css|js|json|xml|woff2?|ttf|eot|xlsx?|docx?|pptx?|exe|dmg|apk|deb|rpm)$/i;
@@ -243,7 +255,13 @@ export class WebsiteScannerService {
       if (!current || current.status === 'cancelled') return current!;
       const statusByUrl = this.diffAgainstBaseline(scan.tenantId, crawled);
       this.persistPageStates(scan, statusByUrl, crawled);
-      await this.syncKnowledgeBase(scan, crawled, statusByUrl);
+      const chunksIndexed = await this.syncKnowledgeBase(scan, crawled, statusByUrl);
+      if (chunksIndexed === 0 && this.deps.chunkRepo.countByTenant(scan.tenantId) === 0) {
+        throw new Error(
+          `Scan of ${scan.rootUrl} produced 0 chunks from ${crawled.length} page(s): ` +
+          'no indexable text was found, so the assistant has no knowledge from this site yet.',
+        );
+      }
 
       const counts = {
         pagesDiscovered: crawled.length,
@@ -294,27 +312,138 @@ export class WebsiteScannerService {
     return results;
   }
 
+  private requestHeaders(acceptJson = false): Record<string, string> {
+    const locale = this.options.locale || process.env.CRAWL_LOCALE;
+    const currency = this.options.currency || process.env.CRAWL_CURRENCY;
+    const headers: Record<string, string> = {
+      'User-Agent': 'BurFlowBot/1.0 (+https://burflow.com/bot)',
+      Accept: acceptJson
+        ? 'application/json'
+        : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': locale ? `${locale},en;q=0.5` : 'en-US,en;q=0.5',
+    };
+    if (currency) headers.Cookie = `cart_currency=${currency}; localization=${currency}`;
+    return headers;
+  }
+
+  /** Priority for crawl order: products/collections/pricing first. */
+  private urlPriority(url: string): number {
+    let path = '';
+    try { path = new URL(url).pathname.toLowerCase(); } catch { return 0; }
+    if (path === '/' || path === '') return 100;
+    if (/\/products?\//.test(path)) return 80;
+    if (/\/(collections?|categor(y|ies)|shop|store)\//.test(path)) return 70;
+    if (/(pricing|plans|services|about|faq|contact|features)/.test(path)) return 60;
+    if (/(blog|news|press|author|tag|archive)/.test(path)) return 10;
+    return 40;
+  }
+
+  /**
+   * Sitemap URLs, capped and prioritised so a huge sitemap cannot eat
+   * the whole scan: at most ~3/4 of the page budget, product/collection
+   * URLs first. Homepage is always queued separately by crawl().
+   */
+  private async sitemapSeedUrls(
+    root: URL,
+    pageLimit: number,
+    fetchImpl: typeof fetch,
+    timeoutMs: number,
+  ): Promise<string[]> {
+    const cap = Math.max(5, Math.ceil(pageLimit * 0.75));
+    const collected: string[] = [];
+    const fetchText = async (url: string): Promise<string | null> => {
+      try {
+        await assertPublicUrl(url, {
+          allowPrivateHosts: this.options.allowPrivateHosts,
+          lookupImpl: this.options.dnsLookupImpl,
+        });
+      } catch { return null; }
+      try {
+        const res = await fetchImpl(url, {
+          signal: AbortSignal.timeout(timeoutMs),
+          headers: this.requestHeaders(),
+          redirect: 'follow',
+        });
+        return res.ok ? await res.text() : null;
+      } catch { return null; }
+    };
+
+    const parseLocs = (xml: string): string[] => {
+      const locs: string[] = [];
+      const re = /<loc[^>]*>([^<]+)<\/loc>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(xml)) !== null) locs.push(m[1].trim());
+      return locs;
+    };
+
+    for (const path of ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']) {
+      if (collected.length > 0) break;
+      const xml = await fetchText(`${root.origin}${path}`);
+      if (!xml) continue;
+      const childSitemaps = [...xml.matchAll(/<sitemap[^>]*>[\s\S]*?<loc[^>]*>([^<]+)<\/loc>[\s\S]*?<\/sitemap>/gi)]
+        .map((m) => m[1].trim());
+      if (childSitemaps.length > 0) {
+        const rank = (u: string) => /product/i.test(u) ? 0 : /collection|categor/i.test(u) ? 1 : /page/i.test(u) ? 2 : 3;
+        childSitemaps.sort((a, b) => rank(a) - rank(b));
+        for (const child of childSitemaps.slice(0, 8)) {
+          if (collected.length >= 1000) break;
+          const childXml = await fetchText(child);
+          if (childXml) collected.push(...parseLocs(childXml));
+        }
+      } else {
+        collected.push(...parseLocs(xml));
+      }
+    }
+
+    return [...new Set(collected)]
+      .filter((u) => {
+        try {
+          const parsed = new URL(u);
+          return isSameOrigin(parsed, root) && !NON_HTML_EXTENSIONS.test(parsed.pathname);
+        } catch { return false; }
+      })
+      .sort((a, b) => this.urlPriority(b) - this.urlPriority(a))
+      .slice(0, cap);
+  }
+
   async crawl(scan: WebsiteScan): Promise<CrawlPage[]> {
     const root = new URL(scan.rootUrl);
     const fetchImpl = this.options.fetchImpl || globalThis.fetch;
     const timeoutMs = this.options.timeoutMs || 10_000;
-    const concurrency = this.options.concurrency || 4;
+    const concurrency = Math.min(Math.max(this.options.concurrency || 4, 1), 8);
 
-    const seen = new Set<string>([scan.rootUrl]);
-    const queue: { url: string; depth: number }[] = [{ url: scan.rootUrl, depth: 0 }];
+    const seen = new Set<string>();
+    const queue: { url: string; depth: number; priority: number }[] = [];
+    const enqueue = (url: string, depth: number) => {
+      if (seen.has(url)) return;
+      seen.add(url);
+      queue.push({ url, depth, priority: this.urlPriority(url) });
+    };
+    // Homepage always first; sitemap seeds are capped/prioritised.
+    enqueue(scan.rootUrl, 0);
+    if (scan.maxDepth > 0) {
+      for (const seed of await this.sitemapSeedUrls(root, scan.pageLimit, fetchImpl, timeoutMs)) {
+        enqueue(seed, 1);
+      }
+    }
     const pages: CrawlPage[] = [];
     const failures = new Map<string, string>();
 
     while (queue.length > 0 && pages.length < scan.pageLimit) {
+      queue.sort((a, b) => b.priority - a.priority || a.depth - b.depth);
       const batch = queue.splice(0, Math.min(concurrency, scan.pageLimit - pages.length));
       const fetched = await Promise.all(batch.map(async (item) => {
         try {
           const html = await this.fetchHtml(fetchImpl, item.url, timeoutMs);
           if (html === null) return null;
+          const visible = cleanHtml(html);
+          const structured = extractJsonLdText(html);
           const page: CrawlPage = {
             url: item.url,
             title: extractTitle(html),
-            text: cleanHtml(html),
+            text: structured
+              ? (visible ? `${visible}\n\n${structured}` : structured)
+              : visible,
             depth: item.depth,
           };
           if (item.depth < scan.maxDepth) {
@@ -323,10 +452,7 @@ export class WebsiteScannerService {
               try { parsed = new URL(link); } catch { continue; }
               if (!isSameOrigin(parsed, root)) continue;
               if (NON_HTML_EXTENSIONS.test(parsed.pathname)) continue;
-              const normalized = parsed.toString();
-              if (seen.has(normalized)) continue;
-              seen.add(normalized);
-              queue.push({ url: normalized, depth: item.depth + 1 });
+              enqueue(parsed.toString(), item.depth + 1);
             }
           }
           return page;
@@ -337,7 +463,7 @@ export class WebsiteScannerService {
       }));
 
       for (const page of fetched) {
-        if (page) pages.push(page);
+        if (page && page.text.trim()) pages.push(page);
       }
     }
 
@@ -347,10 +473,28 @@ export class WebsiteScannerService {
       throw new Error(sample ? `No pages could be crawled (${sample})` : 'No pages could be crawled');
     }
 
+    // Shopify-style product feed: labelled product records with exact
+    // prices/variants/availability, in addition to crawled pages.
+    try {
+      const feedText = await this.fetchHtml(
+        fetchImpl, `${root.origin}/products.json?limit=250`, timeoutMs, true,
+      );
+      if (feedText && feedText.trim().startsWith('{')) {
+        const currency = this.options.currency || process.env.CRAWL_CURRENCY;
+        const records = formatShopifyProducts(JSON.parse(feedText), root.origin, currency)
+          .slice(0, 100);
+        for (const record of records) {
+          pages.push({ url: record.url, title: record.title, text: record.content, depth: 1 });
+        }
+      }
+    } catch { /* not a Shopify storefront — pages already crawled */ }
+
     if (scan.crawlMode === 'update') {
       const existing = this.deps.pageRepo.listLatestByTenant(scan.tenantId);
       const existingUrls = new Set(existing.map(p => p.url));
-      return pages.filter(p => existingUrls.has(p.url));
+      // Product records always refresh (prices change); pages only when
+      // already known, matching update-mode semantics.
+      return pages.filter(p => existingUrls.has(p.url) || /^Product:/m.test(p.text));
     }
 
     return pages;
@@ -360,6 +504,7 @@ export class WebsiteScannerService {
     fetchImpl: typeof globalThis.fetch,
     url: string,
     timeoutMs: number,
+    acceptJson = false,
   ): Promise<string | null> {
     const MAX_REDIRECTS = 5;
     const MAX_RESPONSE_BYTES = 5 * 1024 * 1024; // 5MB
@@ -394,6 +539,7 @@ export class WebsiteScannerService {
         const res = await fetchImpl(currentUrl, {
           signal: controller.signal,
           redirect: 'manual', // Handle redirects ourselves
+          headers: this.requestHeaders(acceptJson),
         });
 
         // Follow redirects manually
@@ -410,7 +556,9 @@ export class WebsiteScannerService {
 
         if (!res.ok) return null;
         const type = res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') : '';
-        if (type && !type.includes('text/html') && !type.includes('application/xhtml')) return null;
+        if (acceptJson) {
+          if (type && !type.includes('json') && !type.includes('text/plain')) return null;
+        } else if (type && !type.includes('text/html') && !type.includes('application/xhtml')) return null;
 
         // S5: Enforce response size limit
         const text = await res.text();
@@ -485,11 +633,17 @@ export class WebsiteScannerService {
     }
   }
 
+  /**
+   * Write changed pages as ~1200-char kb_chunks (embeddings when a real
+   * provider is injected), replacing each page's previous chunks by
+   * sourceUrl. Returns the number of chunks written this scan.
+   * Pages sharing a URL (crawled page + product record) are merged.
+   */
   async syncKnowledgeBase(
     scan: WebsiteScan,
     pages: CrawlPage[],
     statusByUrl: Map<string, ScannedPageStatus>,
-  ): Promise<void> {
+  ): Promise<number> {
     const host = new URL(scan.rootUrl).hostname;
     let kb = this.deps.kbRepo.listByTenant(scan.tenantId)
       .find(k => k.name === `Website: ${host}`) || null;
@@ -502,26 +656,51 @@ export class WebsiteScannerService {
       return status === 'added' || status === 'updated';
     });
 
+    const byUrl = new Map<string, { title: string; chunks: string[] }>();
     for (const page of changed) {
-      const chunks = chunkText(page.text, 1200, 100);
-      let doc = this.deps.docRepo.findBySourceUrl(scan.tenantId, page.url);
+      const pieces = chunkText(page.text, 1200, 100).filter((c) => c.trim());
+      if (pieces.length === 0) continue;
+      let entry = byUrl.get(page.url);
+      if (!entry) { entry = { title: page.title, chunks: [] }; byUrl.set(page.url, entry); }
+      entry.chunks.push(...pieces);
+    }
+
+    const allChunks = [...byUrl.values()].flatMap((e) => e.chunks);
+    let embeddings: Array<number[] | null> = allChunks.map(() => null);
+    if (this.deps.embedTexts && allChunks.length > 0) {
+      try {
+        const vectors = await this.deps.embedTexts(allChunks);
+        embeddings = allChunks.map((_, i) =>
+          Array.isArray(vectors[i]) && vectors[i].length > 0 ? vectors[i] : null);
+      } catch {
+        embeddings = allChunks.map(() => null);
+      }
+    }
+
+    let chunksWritten = 0;
+    let cursor = 0;
+    for (const [url, entry] of byUrl) {
+      let doc = this.deps.docRepo.findBySourceUrl(scan.tenantId, url);
       if (!doc) {
         doc = this.deps.docRepo.create({
           knowledgeBaseId: kb.id,
           tenantId: scan.tenantId,
-          filename: fileNameForUrl(page.url, page.title),
+          filename: fileNameForUrl(url, entry.title),
           sourceType: 'url',
-          sourceUrl: page.url,
+          sourceUrl: url,
         });
       }
-      this.deps.chunkRepo.deleteByDocument(doc.id);
-      this.deps.chunkRepo.insertMany(kb.id, scan.tenantId, doc.id, chunks.map((chunk, i) => ({
+      this.deps.chunkRepo.deleteBySourceUrl(scan.tenantId, url);
+      this.deps.chunkRepo.insertMany(kb.id, scan.tenantId, doc.id, entry.chunks.map((chunk, i) => ({
         content: chunk,
-        metadata: { sourceUrl: page.url, title: page.title, chunkIndex: i },
+        embedding: embeddings[cursor++],
+        metadata: { sourceUrl: url, title: entry.title, chunkIndex: i, crawledBy: 'website-scanner' },
       })));
-      this.deps.docRepo.updateChunkCount(doc.id, chunks.length);
+      this.deps.docRepo.updateChunkCount(doc.id, entry.chunks.length);
+      chunksWritten += entry.chunks.length;
     }
 
-    this.deps.kbRepo.updateStatus(kb.id, changed.length > 0 ? 'completed' : 'pending', changed.length);
+    this.deps.kbRepo.updateStatus(kb.id, chunksWritten > 0 ? 'completed' : 'pending', byUrl.size);
+    return chunksWritten;
   }
 }

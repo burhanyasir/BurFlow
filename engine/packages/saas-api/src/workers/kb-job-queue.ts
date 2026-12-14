@@ -142,12 +142,28 @@ export class KbJobQueue {
     createContextLogger(baseLogger).info({ jobId }, 'Job completed');
   }
 
-  markFailed(jobId: string, error: string): void {
+  /**
+   * Record live progress (pages crawled, chunks stored, …) on a running
+   * job so status endpoints can surface it before completion. Stored in
+   * the result column; markCompleted overwrites it with the final result.
+   */
+  updateProgress(jobId: string, progress: Record<string, unknown>): void {
+    try {
+      this.db.prepare(
+        `UPDATE kb_jobs SET result = ?, updated_at = ? WHERE id = ? AND status = 'running'`
+      ).run(JSON.stringify(progress), new Date().toISOString(), jobId);
+    } catch { /* progress is best-effort */ }
+  }
+
+  markFailed(jobId: string, error: string, opts?: { permanent?: boolean }): void {
     const log = createContextLogger(baseLogger);
     const job = this.getById(jobId);
     if (!job) return;
 
-    if (job.retryCount < job.maxRetries) {
+    // Deterministic failures (e.g. crawl produced zero chunks) will not
+    // fix themselves on retry — fail visibly at once instead of hiding
+    // behind three backoff retries.
+    if (!opts?.permanent && job.retryCount < job.maxRetries) {
       // Exponential backoff: 1min, 5min, 15min
       const backoffMs = [60_000, 300_000, 900_000][job.retryCount] || 900_000;
       const nextRetry = new Date(Date.now() + backoffMs).toISOString();
