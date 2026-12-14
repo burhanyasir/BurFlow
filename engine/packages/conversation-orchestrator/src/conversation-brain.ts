@@ -72,6 +72,12 @@ import {
   resolveTenantIdentity,
   sanitizeSuggestedOptions,
 } from './tenant-grounding';
+import {
+  detectVisitorLanguage, languageInstruction, extractProductCards,
+  relevantProductCards, extractCitations, dynamicChips,
+  buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer,
+  qualificationPrompt, detectSalesIntent, ProductCard, Citation,
+} from './advanced-sales';
 
 function detectSentimentPolarity(message: string): number {
   const lower = message.toLowerCase();
@@ -388,6 +394,9 @@ export interface BrainOutput {
   quickReplies: SmartButton[];
   uiState: ConversationUIState;
   suggestedOptions: string[];
+  productCards?: ProductCard[];
+  citations?: Citation[];
+  visitorLanguage?: string;
   memory: ConversationMemoryData;
   legacyMemory: ConversationIntelligenceMemory;
   plan: {
@@ -2774,7 +2783,21 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
-  if (fastFactualAnswer) {
+  // Advanced sales flows: comparison / size / objection answers are
+  // built deterministically from chunk facts in the visitor's language,
+  // before any provider wait. Generic templates never answer these.
+  const visitorLanguage = detectVisitorLanguage(message);
+  const allCards = tenantOwnKnowledge ? extractProductCards(groundingKnowledge) : [];
+  const salesIntent = detectSalesIntent(message);
+  const advancedAnswer = tenantOwnKnowledge ? (
+    salesIntent === 'comparison' ? buildComparisonAnswer(allCards, visitorLanguage)
+    : salesIntent === 'size' ? buildSizeAnswer(message, groundingKnowledge, visitorLanguage)
+    : salesIntent === 'objection' ? buildObjectionAnswer(message, groundingKnowledge, allCards, visitorLanguage)
+    : null
+  ) : null;
+  if (advancedAnswer) {
+    enrichedResponse = advancedAnswer;
+  } else if (fastFactualAnswer) {
     enrichedResponse = fastFactualAnswer;
   } else if (tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)) {
     // Generic price question with no product named and no product in
@@ -2860,7 +2883,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         businessContext,
         businessGoalHint,
         topOffersHint,
-        locale: (input as any).locale || (businessProfile as any)?.locale,
+        locale: languageInstruction(visitorLanguage),
       });
 
       const text = await callLLMWithFallback(systemPrompt, messages);
@@ -3025,13 +3048,18 @@ buyingIntentDetected: memory.buyingIntentDetected,
     (businessProfile as any).domain || (businessProfile as any).companyName ||
     /ecommerce|retail|store|shop|clinic|dental|healthcare/i.test(String((businessProfile as any).businessType || (businessProfile as any).business_type || '').replace(/[^a-z]/gi, ''))
   ));
-  const quickReplies = tenantOwnBusiness && !businessProfile?.button_catalog?.length
-    ? [
-        { id: 'store_price', label: 'Check a price', action: 'send_text', payload: 'What products do you offer?', variant: 'primary', category: 'pricing', score: 60 },
-        { id: 'store_shipping', label: 'Shipping & delivery', action: 'send_text', payload: 'Do you ship to Australia and how much is shipping?', variant: 'secondary', category: 'info', score: 55 },
-        { id: 'store_returns', label: 'Returns & exchange', action: 'send_text', payload: 'What is your returns and exchange policy?', variant: 'secondary', category: 'info', score: 50 },
-        { id: 'store_size', label: 'Size help', action: 'send_text', payload: 'What size should I choose?', variant: 'secondary', category: 'info', score: 45 },
-      ] as any[]
+  // Dynamic contextual chips: next-step options for THIS turn, filtered
+  // against topics already covered, in the visitor's language. The old
+  // static four-option loop is gone.
+  const turnCards = relevantProductCards(allCards, effectiveQuery, enrichedResponse);
+  const dynChips = tenantOwnBusiness && !businessProfile?.button_catalog?.length
+    ? dynamicChips({ message, history: historyTexts, cards: turnCards, language: visitorLanguage })
+    : [];
+  const quickReplies = dynChips.length
+    ? dynChips.map((chip, i) => ({
+        id: chip.id, label: chip.label, action: 'send_text', payload: chip.payload,
+        variant: i === 0 ? 'primary' : 'secondary', category: chip.topic, score: 60 - i * 5,
+      })) as any[]
     : buildDynamicQuickReplies(message, plan, memory, ciResult, businessProfile);
 
   // recommendPlan kept for output metadata only — buildStrategyResponse already handles plan recommendations
@@ -3169,10 +3197,20 @@ funnelStage: ciResult.funnelStage,
   };
 
   enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
+  // Natural qualification on buying intent: one question, once.
+  const qualify = tenantOwnBusiness
+    ? qualificationPrompt(message, historyTexts, visitorLanguage) : null;
+  if (qualify && enrichedResponse !== OUT_OF_KNOWLEDGE_REPLY
+      && !enrichedResponse.includes(qualify.slice(0, 24))) {
+    enrichedResponse = `${enrichedResponse} ${qualify}`;
+  }
+  const citations = extractCitations(groundingKnowledge, turnCards);
+  (uiState as any).productCards = turnCards;
+  (uiState as any).citations = citations;
   const groundedSuggestedOptions = tenantOwnBusiness
     ? sanitizeSuggestedOptions([
+        ...dynChips.map((c) => c.label),
         ...llmSuggestedOptions.filter((o) => !/pricing plans|book a demo|free trial|see features|watch demo/i.test(o)),
-        'Check a price', 'Shipping & delivery', 'Returns & exchange',
       ]).slice(0, 5)
     : sanitizeSuggestedOptions([
         ...llmSuggestedOptions,
@@ -3208,6 +3246,9 @@ funnelStage: ciResult.funnelStage,
     debugPanel: buildDebugPanel(memory, plan, ciResult, quickReplies, nextBestAction, momentum),
     extractedLead: mergeLeadFields(extractLeadDetails(message), structuredLeadFields),
     suggestedOptions: groundedSuggestedOptions,
+    productCards: turnCards,
+    citations,
+    visitorLanguage,
   };
 }
 
