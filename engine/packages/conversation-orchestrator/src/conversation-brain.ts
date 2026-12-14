@@ -2803,6 +2803,24 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
+  // Pack/variant price: ranked chunks carry the bundle/bandana records
+  // but not the named product's variant line (vest 2-pack A$99.95), so
+  // extractive correctly declines. A second ranked retrieval aimed at
+  // the variant is the reliable path, same as multi-intent price.
+  if (!fastFactualAnswer && tenantOwnKnowledge
+    && /\b(2[- ]?pack|two[- ]?pack|pack|variant)\b/i.test(message)
+    && kbProvider?.getRelevantKnowledge) {
+    try {
+      const packKnowledge = await Promise.race([
+        kbProvider.getRelevantKnowledge(`${effectiveQuery} variant price`, tenantId || 'default'),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+      ]);
+      if (packKnowledge) {
+        fastFactualAnswer = buildGroundedExtractiveAnswer(effectiveQuery, packKnowledge, visitorLanguage);
+        if (fastFactualAnswer) groundingKnowledge = `${groundingKnowledge}\n${packKnowledge}`;
+      }
+    } catch {}
+  }
   // Advanced sales flows: comparison / size / objection answers are
   // built deterministically from chunk facts in the visitor's language,
   // before any provider wait. Generic templates never answer these.
