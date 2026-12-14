@@ -141,6 +141,15 @@ describe('buildGroundedExtractiveAnswer — WagBreeze chunks, no LLM', () => {
   it('declines out-of-scope questions (null, caller declines)', () => {
     expect(buildGroundedExtractiveAnswer('Do you sell laptops?', knowledge)).toBeNull();
     expect(buildGroundedExtractiveAnswer('What is the price of a laptop?', knowledge)).toBeNull();
+    const withPrivacy = knowledge + '\n[Privacy] We do not sell, rent, or share your personal information with third parties.';
+    expect(buildGroundedExtractiveAnswer('Do you sell laptops?', withPrivacy)).toBeNull();
+  });
+
+  it('cooling vest 2-pack is not answered by a bandana 2-pack', () => {
+    const withBandana = knowledge + '\nProduct: Cooling Bandana 2-Pack\nPrice: 24.95';
+    const answer = buildGroundedExtractiveAnswer('How much is the cooling vest 2-pack?', withBandana);
+    expect(answer).not.toContain('24.95');
+    expect(answer).toContain('99.95');
   });
 
   it('flags generic B2B sales speech', () => {
