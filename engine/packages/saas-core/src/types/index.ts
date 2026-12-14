@@ -159,6 +159,7 @@ export interface UsageRecord {
   storageLimitMb: number;
   apiCallsUsed: number;
   apiCallsLimit: number;
+  costUsd?: number;
   recordedAt: string;
 }
 

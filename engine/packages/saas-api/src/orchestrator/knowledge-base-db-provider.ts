@@ -43,8 +43,9 @@ interface TenantChunk {
 export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   private fallback: KnowledgeBaseProvider;
   private chunkCache = new Map<string, { chunks: TenantChunk[]; ts: number }>();
+  private topicCache = new Map<string, { rows: any[]; ts: number }>();
   private queryEmbeddingCache = new Map<string, { vector: number[] | null; ts: number }>();
-  private CACHE_TTL = 300_000;
+  private CACHE_TTL = 600_000;
   /** Hard cap on knowledge text injected into the LLM prompt (~2-3k tokens). */
   private static KNOWLEDGE_CHAR_BUDGET = 10_000;
   /** Max chunks to inject per answer. */
@@ -89,16 +90,28 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
    * its site/documents, pipeline snapshots, or tenant topic rows.
    * Generic template topics never count.
    */
-  hasOwnKnowledge(tenantId: string): boolean {
-    if (this.ownChunkCount(tenantId) > 0) return true;
+  /** Topic rows cached 5min, stale-on-error: brain asks several times per turn. */
+  private topicRows(tenantId: string): any[] {
+    const cached = this.topicCache.get(tenantId);
+    if (cached && Date.now() - cached.ts < this.CACHE_TTL) return cached.rows;
     try {
-      if (this.repo.findByTenant(tenantId).length > 0) return true;
-    } catch { /* repo table may be absent on a fresh install */ }
+      const rows = this.repo.findByTenant(tenantId) as any[];
+      this.topicCache.set(tenantId, { rows, ts: Date.now() });
+      return rows;
+    } catch {
+      return cached?.rows || [];
+    }
+  }
+
+  hasOwnKnowledge(tenantId: string): boolean {
+    const cachedChunks = this.chunkCache.get(tenantId);
+    if (cachedChunks && cachedChunks.chunks.length > 0) return true;
+    if (this.topicRows(tenantId).length > 0) return true;
     return this.loadTenantChunks(tenantId).length > 0;
   }
 
   getTopicResponse(topic: DiscernedTopic, tenantId: string, depth: number): KnowledgeEntry | null {
-    const rows = this.repo.findByTenantTopic(tenantId, topic);
+    const rows = this.topicRows(tenantId).filter((r: any) => r.topic === topic);
     const row = rows.find(r => r.depth === depth) || rows[0];
     if (row) {
       return { answer: row.answer, sources: JSON.parse(row.sources || '[]') };
@@ -109,7 +122,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   }
 
   getAvailableTopics(tenantId: string): DiscernedTopic[] {
-    const dbTopics = this.repo.findByTenant(tenantId).map(r => r.topic as DiscernedTopic);
+    const dbTopics = this.topicRows(tenantId).map(r => r.topic as DiscernedTopic);
     if (dbTopics.length > 0 || this.hasOwnKnowledge(tenantId)) {
       return Array.from(new Set(dbTopics)) as DiscernedTopic[];
     }

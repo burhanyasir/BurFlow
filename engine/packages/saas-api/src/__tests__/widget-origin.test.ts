@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { requireAllowedOrigin, guardPublicWidgetRoutes } from '../middleware/auth';
+import { requireAllowedOrigin, guardPublicWidgetRoutes, invalidateWidgetAuthCache } from '../middleware/auth';
 
 const REAL_TENANT = { id: 'tenant-123', slug: 'acme-store', subscriptionStatus: 'active' };
 const DEMO_TENANT = { id: 'demo-tenant', slug: 'demo-tenant', subscriptionStatus: 'trialing' };
@@ -48,6 +48,7 @@ describe('requireAllowedOrigin (fail-closed)', () => {
   const savedEnv = { ...process.env };
 
   beforeEach(() => {
+    invalidateWidgetAuthCache();
     process.env.NODE_ENV = 'test';
     delete process.env.ALLOW_DEMO_SEED;
   });
@@ -131,6 +132,7 @@ describe('guardPublicWidgetRoutes (token minting + demo branding)', () => {
   const savedEnv = { ...process.env };
 
   beforeEach(() => {
+    invalidateWidgetAuthCache();
     process.env.NODE_ENV = 'test';
     delete process.env.ALLOW_DEMO_SEED;
   });

@@ -206,11 +206,22 @@ export function createChatRoutes(
         }
       }
 
-      let conversation = sessionId
-        ? conversationRepo.findBySession(tenantId!, sessionId)
-        : null;
-      if (!conversation) {
-        conversation = conversationRepo.create(tenantId!, convSessionId);
+      // Degraded mode: a Postgres stall/circuit must not stop the
+      // visitor getting an answer from cached tenant knowledge.
+      // Persistence is best-effort this turn; the brain still runs.
+      let persistenceDegraded = false;
+      let conversation: any = null;
+      try {
+        conversation = sessionId
+          ? conversationRepo.findBySession(tenantId!, sessionId)
+          : null;
+        if (!conversation) {
+          conversation = conversationRepo.create(tenantId!, convSessionId);
+        }
+      } catch (err: any) {
+        persistenceDegraded = true;
+        conversation = { id: `degraded_${convSessionId}`, messageCount: 0 };
+        createContextLogger(logger).error({ err }, 'Conversation persistence unavailable — answering degraded');
       }
       const conversationId = conversation.id;
       console.log(`[TRACE:${traceId}] conversationId: ${conversationId}`);
@@ -219,13 +230,14 @@ export function createChatRoutes(
       const period = new Date().toISOString().slice(0, 7);
       // Per-plan spend caps in USD
       const SPEND_CAPS: Record<string, number> = { free: 10, starter: 50, professional: 200, advanced: 500, pro: 200 };
-      const sub = subRepo?.findByTenant(tenantId!) || null;
-      const planId = sub?.plan || 'free';
+      let planId = 'free';
+      let currentCost = 0;
+      try {
+        const sub = subRepo?.findByTenant(tenantId!) || null;
+        planId = sub?.plan || 'free';
+        currentCost = usageRepo.getOrCreate(tenantId!, period).costUsd || 0;
+      } catch { persistenceDegraded = true; }
       const SPEND_CAP_USD = SPEND_CAPS[planId] || 50;
-      const usage = usageRepo.getOrCreate(tenantId!, period);
-
-      // Check quota atomically — if over limit, reject before processing
-      const currentCost = usageRepo.getCostUsd(tenantId!, period);
       if (currentCost >= SPEND_CAP_USD) {
         console.warn(`[Chat] SPEND CAP REACHED — tenant=${tenantId} cost=$${currentCost.toFixed(2)} cap=$${SPEND_CAP_USD}`);
         return res.status(429).json({
@@ -236,25 +248,33 @@ export function createChatRoutes(
         });
       }
 
-      // Reserve quota and insert message in one go (best-effort atomicity via sequential ops)
-      usageRepo.incrementMessages(tenantId!, period);
-      messageRepo.create({
-        conversationId: conversation.id,
-        tenantId: tenantId!,
-        role: 'user',
-        content: normalizedText,
-        sequenceNumber: conversation.messageCount + 1,
-        idempotencyKey: idempotencyKey || undefined,
-      });
-      conversationRepo.incrementMessageCount(conversation.id);
+      if (!persistenceDegraded) {
+        try {
+          usageRepo.incrementMessages(tenantId!, period);
+          messageRepo.create({
+            conversationId: conversation.id,
+            tenantId: tenantId!,
+            role: 'user',
+            content: normalizedText,
+            sequenceNumber: conversation.messageCount + 1,
+            idempotencyKey: idempotencyKey || undefined,
+          });
+          conversationRepo.incrementMessageCount(conversation.id);
+        } catch (err: any) {
+          persistenceDegraded = true;
+          createContextLogger(logger).error({ err }, 'Message persistence unavailable — answering degraded');
+        }
+      }
 
       // ─── Live Human Takeover Guard ─────────────────────────────
       // When a human agent has taken over the session, the visitor's
       // message is stored in history (above) but the LLM brain is
       // bypassed. The visitor receives an acknowledgement that a rep
       // is reading; all subsequent replies come from the agent API.
-      if (handoff && !handoff.isAiManaged(tenantId!, convSessionId)) {
-        console.log(`[TRACE:${traceId}] Session in ${handoff.getSessionState(tenantId!, convSessionId)} — AI bypassed, awaiting human agent`);
+      let aiManaged = true;
+      try { aiManaged = !handoff || handoff.isAiManaged(tenantId!, convSessionId); } catch { aiManaged = true; }
+      if (handoff && !aiManaged) {
+        console.log(`[TRACE:${traceId}] Human takeover active — AI bypassed`);
         (logger as any).info({ event: 'chat_message_handoff', tenantId, conversationId: conversation.id }, 'Human takeover active — AI response suppressed');
 
         if (stream) {
@@ -363,7 +383,7 @@ export function createChatRoutes(
         businessProfile,
         // Defense-in-depth: if an agent took over between the route-level
         // guard above and pipeline execution, the pipeline skips the LLM.
-        isHumanTookOver: handoff ? !handoff.isAiManaged(tenantId!, convSessionId) : false,
+        isHumanTookOver: !aiManaged,
         // NOTE: lead notifications are dispatched ONLY here in captureLeadFromTurn
         // (dispatchLeadNotifications / notifyLeadCaptured) — gated on isNew /
         // qualificationChanged and honoring notifyThreshold. Do NOT plumb the
@@ -450,7 +470,7 @@ export function createChatRoutes(
       }
 
       // S11: Stale AI turn check — if a human took over during LLM generation, discard the response
-      if (handoff && !handoff.isAiManaged(tenantId!, convSessionId)) {
+      if (handoff && !aiManaged) {
         console.log(`[TRACE:${traceId}] Handoff occurred during LLM call — discarding stale AI response`);
         // Don't save the AI response — the human agent will reply instead
         return res.json({
@@ -462,15 +482,20 @@ export function createChatRoutes(
         });
       }
 
-      messageRepo.create({
-        conversationId: conversation.id,
-        tenantId: tenantId!,
-        role: 'assistant',
-        content: finalResponse,
-        sequenceNumber: conversation.messageCount + 2,
-      });
-
-      conversationRepo.incrementMessageCount(conversation.id);
+      if (!persistenceDegraded) {
+        try {
+          messageRepo.create({
+            conversationId: conversation.id,
+            tenantId: tenantId!,
+            role: 'assistant',
+            content: finalResponse,
+            sequenceNumber: conversation.messageCount + 2,
+          });
+          conversationRepo.incrementMessageCount(conversation.id);
+        } catch (err: any) {
+          createContextLogger(logger).error({ err }, 'Assistant message persistence failed — answer still returned');
+        }
+      }
 
       // C6: Per-message cost tracking — estimate from response length
       // Rough: ~4 chars per token, GPT-4 class ~$0.03/1K input + $0.06/1K output
@@ -572,23 +597,23 @@ export function createChatRoutes(
     }
     const after = Math.max(parseInt(String(req.query.after || '0'), 10) || 0, 0);
 
-    const conversation = conversationRepo.findBySession(req.tenantId!, sessionId);
-    if (!conversation) {
+    let operatorMessages: any[] = [];
+    try {
+      operatorMessages = messageRepo.listOperatorAfter(req.tenantId!, sessionId, after, 50)
+        .map(m => ({
+          id: m.id,
+          conversationId: m.conversationId,
+          role: m.role,
+          content: m.content,
+          sequenceNumber: m.sequenceNumber,
+          sender: m.sender,
+          createdAt: m.createdAt,
+        }));
+    } catch (err: any) {
+      // Poll endpoint: DB stall returns empty, never 500 — next tick retries.
+      createContextLogger(logger).error({ err }, 'History poll unavailable — returning empty');
       return res.json({ messages: [], total: 0 });
     }
-
-    const { messages } = messageRepo.listByConversation(conversation.id, 1, 500);
-    const operatorMessages = messages
-      .filter(m => m.sender === 'agent' && m.sequenceNumber > after)
-      .map(m => ({
-        id: m.id,
-        conversationId: m.conversationId,
-        role: m.role,
-        content: m.content,
-        sequenceNumber: m.sequenceNumber,
-        sender: m.sender,
-        createdAt: m.createdAt,
-      }));
     return res.json({ messages: operatorMessages, total: operatorMessages.length });
   });
 

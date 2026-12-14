@@ -70,6 +70,8 @@ export class PgDatabase implements SqlDatabase {
   // the op watchdog. Cached tenant/knowledge keeps chat answering.
   private circuitOpenUntil = 0;
   private lastStallAt = 0;
+  private consecutiveStalls = 0;
+  private halfOpenProbe = false;
   private readonly backend: { url: string } | { pglite: true };
   private readonly connectionTimeoutMillis: number;
   private readonly statements = new Map<string, PgStatementCached>();
@@ -82,10 +84,10 @@ export class PgDatabase implements SqlDatabase {
     // timers included, so a stalled connection freezes health checks,
     // chat deadlines and every visitor. Chat-path queries are
     // milliseconds; 5s is already generous for a cold managed Postgres.
-    this.opTimeoutMs = opts.opTimeoutMs ?? 5_000;
-    this.initTimeoutMs = opts.initTimeoutMs ?? 10_000;
+    this.opTimeoutMs = opts.opTimeoutMs ?? 3_500;
+    this.initTimeoutMs = opts.initTimeoutMs ?? 6_000;
     this.backend = backend;
-    this.connectionTimeoutMillis = opts.connectionTimeoutMillis ?? 5_000;
+    this.connectionTimeoutMillis = opts.connectionTimeoutMillis ?? 4_000;
     this.spawnWorker();
   }
 
@@ -233,13 +235,20 @@ export class PgDatabase implements SqlDatabase {
     if (Date.now() < this.circuitOpenUntil) {
       throw new Error('database unavailable (circuit open after repeated stalls)');
     }
+    // Cooldown elapsed: this op is the half-open probe. Success closes
+    // the circuit; a fresh stall re-opens it (see noteStall).
+    const probing = this.consecutiveStalls >= 2;
+    if (probing) this.halfOpenProbe = true;
     // Bridge died between ops (idle connection dropped by the pooler):
     // reconnect first, then run the op on the fresh connection.
     if (this.dead || Atomics.load(this.flag, FLAG_DEAD) === 1) {
       this.respawn(this.deadMessage || this.readDeadMessage() || 'connection lost');
     }
     try {
-      return this.executeOp(op);
+      const result = this.executeOp(op);
+      this.consecutiveStalls = 0;
+      this.halfOpenProbe = false;
+      return result;
     } catch (err) {
       const bridgeLost = this.dead
         || Atomics.load(this.flag, FLAG_DEAD) === 1
@@ -254,18 +263,27 @@ export class PgDatabase implements SqlDatabase {
       if (!isRead) throw err; // stays dead; the next op respawns first
       if (Date.now() < this.circuitOpenUntil) throw err;
       this.respawn(err instanceof Error ? err.message : String(err));
-      return this.executeOp(op);
+      const retried = this.executeOp(op);
+      this.consecutiveStalls = 0;
+      this.halfOpenProbe = false;
+      return retried;
     }
   }
 
-  /** Second stall within 2 minutes opens the circuit for 30s. */
+  /**
+   * Second consecutive stall (no successful op between) opens the
+   * circuit for 10s; then one half-open probe decides. Success resets
+   * the count, so isolated stalls minutes apart never open it, and a
+   * recovered connection is never held closed by stale history.
+   */
   private noteStall(): void {
     const now = Date.now();
-    if (now - this.lastStallAt < 120_000) {
-      this.circuitOpenUntil = now + 30_000;
-      console.error('[db] circuit open 30s after repeated PostgreSQL stalls');
-    }
+    this.consecutiveStalls = now - this.lastStallAt < 120_000 ? this.consecutiveStalls + 1 : 1;
     this.lastStallAt = now;
+    if (this.consecutiveStalls >= 2) {
+      this.circuitOpenUntil = now + 10_000;
+      console.error('[db] circuit open 10s after repeated PostgreSQL stalls (half-open probe next)');
+    }
   }
 
   private executeOp(op: Omit<WorkerOp, 'id'>): unknown {

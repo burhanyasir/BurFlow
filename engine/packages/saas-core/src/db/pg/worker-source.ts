@@ -59,11 +59,12 @@ export const PG_WORKER_SOURCE = `
     var client = new pg.Client({
       connectionString: url,
       connectionTimeoutMillis: connectionTimeoutMillis || 10000,
-      // Server-side cancel only. query_timeout is deliberately NOT set:
-      // pg destroys the client when it fires, so one slow query would
-      // kill the whole bridge. statement_timeout cancels the statement
-      // and keeps the connection usable.
-      statement_timeout: 4000,
+      // No statement_timeout / query_timeout: node-postgres sends
+      // statement_timeout as a startup parameter, which PgBouncer
+      // (Neon pooled endpoint, transaction mode) can reject, and
+      // query_timeout destroys the client. The bridge op watchdog +
+      // worker respawn bounds a wedged query instead.
+      application_name: 'burflow-saas-api',
       // Managed poolers drop idle sockets; TCP keepalive keeps this
       // single long-lived connection from going silently stale.
       keepAlive: true,

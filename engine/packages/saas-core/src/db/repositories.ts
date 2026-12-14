@@ -350,7 +350,8 @@ export class ConversationRepository {
     this.db.prepare(
       'INSERT INTO conversations (id, tenant_id, session_id, started_at, status, session_state) VALUES (?, ?, ?, ?, ?, ?)'
     ).run(id, tenantId, sessionId, now, 'active', 'ai_managed');
-    return this.findById(id)!;
+    // No requery: every sync op blocks the event loop in production.
+    return { id, tenantId, sessionId, startedAt: now, messageCount: 0, status: 'active', sessionState: 'ai_managed', flagged: false, archived: false, tags: [], notes: [] } as Conversation;
   }
 
   findById(id: string): Conversation | null {
@@ -522,7 +523,7 @@ export class MessageRepository {
     this.db.prepare(
       'INSERT INTO messages (id, conversation_id, tenant_id, role, content, sequence_number, token_count, latency_ms, safety_flags, sender, idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, data.conversationId, data.tenantId, data.role, data.content, data.sequenceNumber, data.tokenCount || null, data.latencyMs || null, data.safetyFlags ? JSON.stringify(data.safetyFlags) : null, data.sender || null, data.idempotencyKey || null, now);
-    return this.findById(id)!;
+    return { id, conversationId: data.conversationId, tenantId: data.tenantId, role: data.role, content: data.content, sequenceNumber: data.sequenceNumber, tokenCount: data.tokenCount, latencyMs: data.latencyMs, safetyFlags: data.safetyFlags, sender: data.sender, createdAt: now } as Message;
   }
 
   findById(id: string): Message | null {
@@ -536,6 +537,16 @@ export class MessageRepository {
       'SELECT * FROM messages WHERE conversation_id = ? ORDER BY sequence_number ASC LIMIT ? OFFSET ?'
     ).all(conversationId, limit, (page - 1) * limit) as any[];
     return { messages: rows.map(r => this.mapRow(r)), total };
+  }
+
+  /** Operator messages after a sequence, one query (widget polls this). */
+  listOperatorAfter(tenantId: string, sessionId: string, after: number, limit = 50): Message[] {
+    const rows = this.db.prepare(
+      `SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id
+       WHERE c.tenant_id = ? AND c.session_id = ? AND m.sender = 'agent' AND m.sequence_number > ?
+       ORDER BY m.sequence_number ASC LIMIT ?`
+    ).all(tenantId, sessionId, after, limit) as any[];
+    return rows.map(r => this.mapRow(r));
   }
 
   listByTenant(tenantId: string, page = 1, limit = 50): { messages: Message[]; total: number } {
@@ -582,21 +593,18 @@ export class UsageRepository {
   // FALSE POSITIVE: better-sqlite3 is synchronous; getOrCreate + increment is atomic
   // within a single call. TOCTOU race is theoretical only in multi-process scenarios.
   incrementMessages(tenantId: string, period: string, count = 1): void {
-    const usage = this.getOrCreate(tenantId, period);
-    this.db.prepare('UPDATE usage_records SET messages_used = messages_used + ? WHERE id = ?')
-      .run(count, usage.id);
+    const r = this.db.prepare('UPDATE usage_records SET messages_used = messages_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period);
+    if (!r.changes) { this.getOrCreate(tenantId, period); this.db.prepare('UPDATE usage_records SET messages_used = messages_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period); }
   }
 
   incrementTokens(tenantId: string, period: string, count: number): void {
-    const usage = this.getOrCreate(tenantId, period);
-    this.db.prepare('UPDATE usage_records SET tokens_used = tokens_used + ? WHERE id = ?')
-      .run(count, usage.id);
+    const r = this.db.prepare('UPDATE usage_records SET tokens_used = tokens_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period);
+    if (!r.changes) { this.getOrCreate(tenantId, period); this.db.prepare('UPDATE usage_records SET tokens_used = tokens_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period); }
   }
 
   incrementCost(tenantId: string, period: string, costUsd: number): void {
-    const usage = this.getOrCreate(tenantId, period);
-    this.db.prepare('UPDATE usage_records SET cost_usd = cost_usd + ? WHERE id = ?')
-      .run(costUsd, usage.id);
+    const r = this.db.prepare('UPDATE usage_records SET cost_usd = cost_usd + ? WHERE tenant_id = ? AND period = ?').run(costUsd, tenantId, period);
+    if (!r.changes) { this.getOrCreate(tenantId, period); this.db.prepare('UPDATE usage_records SET cost_usd = cost_usd + ? WHERE tenant_id = ? AND period = ?').run(costUsd, tenantId, period); }
   }
 
   /** Get total cost for a tenant in a given period. Returns 0 if no record exists. */
@@ -608,9 +616,8 @@ export class UsageRepository {
   }
 
   incrementApiCalls(tenantId: string, period: string, count = 1): void {
-    const usage = this.getOrCreate(tenantId, period);
-    this.db.prepare('UPDATE usage_records SET api_calls_used = api_calls_used + ? WHERE id = ?')
-      .run(count, usage.id);
+    const r = this.db.prepare('UPDATE usage_records SET api_calls_used = api_calls_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period);
+    if (!r.changes) { this.getOrCreate(tenantId, period); this.db.prepare('UPDATE usage_records SET api_calls_used = api_calls_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period); }
   }
 
   getCurrentMonthConversations(tenantId: string): number {
@@ -640,7 +647,7 @@ export class UsageRepository {
       messagesUsed: row.messages_used, messagesLimit: row.messages_limit,
       tokensUsed: row.tokens_used, tokensLimit: row.tokens_limit,
       storageUsedMb: row.storage_used_mb, storageLimitMb: row.storage_limit_mb,
-      apiCallsUsed: row.api_calls_used, apiCallsLimit: row.api_calls_limit,
+      apiCallsUsed: row.api_calls_used, apiCallsLimit: row.api_calls_limit, costUsd: row.cost_usd || 0,
       recordedAt: row.recorded_at,
     };
   }
