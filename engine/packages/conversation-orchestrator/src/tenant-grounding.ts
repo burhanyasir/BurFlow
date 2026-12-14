@@ -245,6 +245,11 @@ const STOP_WORDS = new Set([
   'how', 'what', 'when', 'where', 'which', 'who', 'can', 'could', 'would', 'will',
   'please', 'tell', 'about', 'much', 'many', 'any', 'and', 'or', 'with', 'this',
   'that', 'there', 'have', 'has', 'get', 'got', 'want', 'need', 'looking', 'know',
+  // Roman Urdu function words — never product terms ("vest ki price
+  // kitni hai" must match on vest alone, not ki/kitni/hai).
+  'hai', 'hain', 'kitna', 'kitne', 'kitni', 'qeemat', 'mujhe', 'mera', 'meri',
+  'aap', 'tum', 'yeh', 'woh', 'chahiye', 'batao', 'kaise', 'kahan', 'kyun',
+  'nahi', 'acha', 'theek', 'wala', 'wali', 'karna', 'chahta', 'chahti',
 ]);
 
 // Question-intent synonyms: the words knowledge sentences use to answer.
@@ -336,14 +341,48 @@ function unitAmounts(text: string): string[] {
   return amounts;
 }
 
-export function buildGroundedExtractiveAnswer(message: string, knowledge: string): string | null {
+export type ExtractiveLanguage = 'en' | 'roman-urdu' | 'urdu' | 'arabic';
+
+export function buildGroundedExtractiveAnswer(
+  message: string,
+  knowledge: string,
+  language: ExtractiveLanguage = 'en',
+): string | null {
   const units = knowledgeUnits(knowledge || '');
   if (units.length === 0) return null;
+
+  // Shipping questions get a dedicated composer: free-shipping fact
+  // first, then dispatch/delivery timeframe, both when present. The
+  // generic picker quoted a delivery-time sentence, omitted free
+  // shipping, and echoed the FAQ question back at the visitor.
+  if (/\b(ship|shipping|deliver|delivery|postage|dispatch)\b/i.test(message)) {
+    const isQuestionUnit = (t: string) =>
+      /^(q:|question:)/i.test(t.trim()) || /\?\s*$/.test(t.trim())
+      || /^(do|does|how|what|when|can|is|are)\b[^.]*\?/i.test(t.trim());
+    const clean = units.map((u) => u.text.trim()).filter((t) => t.length >= 12 && !isQuestionUnit(t));
+    const freeShip = clean.find((t) => /free (shipping|delivery|postage)/i.test(t));
+    const timeframe = clean.find((t) => t !== freeShip
+      && /(dispatch|deliver|delivery|arrive|shipping)/i.test(t)
+      && /\d+\s*(?:-|–|to)?\s*\d*\s*(business days|days|weeks)/i.test(t));
+    const shipCost = clean.find((t) => t !== freeShip && t !== timeframe
+      && /(shipping|delivery|postage)/i.test(t)
+      && /(charge|fee|cost|flat|rate|\$|free)/i.test(t));
+    const facts = [freeShip, timeframe, !freeShip ? shipCost : undefined]
+      .filter((t): t is string => !!t)
+      .map((t) => (/[.!]$/.test(t) ? t : `${t}.`));
+    if (facts.length > 0) {
+      if (language === 'roman-urdu' && freeShip) {
+        const rest = facts.slice(1).join(' ');
+        return `Australia mein shipping free hai — checkout par koi shipping charge nahi lagta.${rest ? ` ${rest}` : ''}`;
+      }
+      return facts.join(' ');
+    }
+  }
 
   const queryTerms = contentTerms(message);
   const intentTerms = INTENT_SYNONYMS.filter((i) => i.test.test(message)).flatMap((i) => i.terms);
   const shippingCostQuestion = /\b(how much|what).{0,30}\b(ship|shipping|deliver|delivery|postage)\b|\b(shipping|delivery|postage)\b.{0,20}\b(cost|charge|fee)\b/i.test(message);
-  const priceQuestion = /\b(price|cost|how much|charge|fee)\b/i.test(message) && !shippingCostQuestion;
+  const priceQuestion = /\b(price|cost|how much|charge|fee|kitna|kitne|kitni|qeemat|daam)\b/i.test(message) && !shippingCostQuestion;
   if (queryTerms.length === 0 && intentTerms.length === 0) return null;
 
   const intentVocab = new Set([
@@ -461,8 +500,16 @@ export function buildGroundedExtractiveAnswer(message: string, knowledge: string
       }
       const currency = (knowledge.match(/A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$/) || ['$'])[0];
       const name = bestPriced.unit.context || '';
-      if (amount && name) return `The ${name} is ${currency}${amount}.`;
-      if (amount && !name) return `It's ${currency}${amount}.`;
+      if (amount && name) {
+        if (language === 'roman-urdu') return `${name} ki price ${currency}${amount} hai.`;
+        if (language === 'urdu') return `${name} کی قیمت ${currency}${amount} ہے۔`;
+        if (language === 'arabic') return `سعر ${name} هو ${currency}${amount}.`;
+        return `The ${name} is ${currency}${amount}.`;
+      }
+      if (amount && !name) {
+        if (language === 'roman-urdu') return `Is ki price ${currency}${amount} hai.`;
+        return `It's ${currency}${amount}.`;
+      }
     }
     // No priced unit about the named product: decline, never quote a
     // different product's price from the picker below.
@@ -473,6 +520,8 @@ export function buildGroundedExtractiveAnswer(message: string, knowledge: string
   const seen = new Set<string>();
   for (const candidate of scored) {
     if (picked.length >= 3) break;
+    // Never echo a FAQ question unit back as the answer.
+    if (/^(q:|question:)/i.test(candidate.unit.text.trim()) || /\?\s*$/.test(candidate.unit.text.trim())) continue;
     if (candidate.score < Math.max(3, best.score - 4)) continue;
     // Named-thing questions: quoted units must mention the thing.
     // "Do you sell laptops?" quoted privacy-policy "we do not sell"

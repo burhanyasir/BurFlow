@@ -483,7 +483,9 @@ export function createChatRoutes(
         cta,
         suggestedOptions,
         leadCapture,
-      } = pipelineResult;
+        productCards,
+        citations,
+      } = pipelineResult as any;
 
       // Post-response persistence runs after the visitor's answer is
       // on its way: ~5 sync DB ops used to block every reply.
@@ -568,6 +570,8 @@ export function createChatRoutes(
             uiState,
             cta,
             suggestedOptions,
+            productCards,
+            citations,
           });
         }
 
@@ -583,8 +587,8 @@ export function createChatRoutes(
           for (const chunk of chunkText(finalResponse)) {
             writeSseEvent(res, { type: 'token', content: chunk });
           }
-          writeSseEvent(res, { type: 'ui_state', composition, policy, quickReplies, uiState, cta, suggestedOptions });
-          writeSseEvent(res, { type: 'complete', fullContent: finalResponse, turnId: convSessionId, suggestedOptions });
+          writeSseEvent(res, { type: 'ui_state', composition, policy, quickReplies, uiState, cta, suggestedOptions, productCards, citations });
+          writeSseEvent(res, { type: 'complete', fullContent: finalResponse, turnId: convSessionId, suggestedOptions, quickReplies, uiState, productCards, citations });
           writeSseEvent(res, { type: 'done', finishReason: 'stop' });
         } catch (writeErr: any) {
           if (writeErr.code !== 'ERR_STREAM_WRITE_AFTER_END' && writeErr.name !== 'AbortError') {
@@ -613,6 +617,8 @@ export function createChatRoutes(
         uiState,
         cta,
         suggestedOptions,
+        productCards,
+        citations,
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err, traceId }, 'Chat failed');

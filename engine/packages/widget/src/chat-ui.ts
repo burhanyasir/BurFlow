@@ -1546,7 +1546,7 @@ export class ChatWidget {
     // without settling (proxy buffering, throttled timers), the visitor
     // must never stare at an empty bubble past 25s.
     const watchdog = setTimeout(() => {
-      if (assistantMsg.streaming && !assistantMsg.content) {
+      if (assistantMsg.streaming && !assistantMsg.content.replace(/[✨\s]/g, '')) {
         assistantMsg.streaming = false;
         assistantMsg.content = t('error.unavailable', this.config.locale);
         this.updateMessageContent(assistantMsg);
@@ -1555,7 +1555,7 @@ export class ChatWidget {
         this.updateSendButton();
         this.abortController?.abort();
       }
-    }, 25_000);
+    }, 15_000);
 
     try {
       await streamChat({
@@ -1572,8 +1572,17 @@ export class ChatWidget {
         this.scrollToBottom();
       },
       onDone: () => {},
-      onUiState: (uiState, cta, suggestedOptions, quickReplies) => {
+      onUiState: (uiState, cta, suggestedOptions, quickReplies, productCards, citations) => {
         this.uiState = uiState || this.uiState || null;
+        // Cards may arrive top-level (not nested in uiState) — merge so
+        // renderProductCards always sees this turn's cards.
+        if (Array.isArray(productCards) || Array.isArray(citations)) {
+          this.uiState = {
+            ...(this.uiState || { buttons: [], suggestedActions: [] }),
+            productCards: Array.isArray(productCards) ? productCards : (this.uiState as any)?.productCards,
+            citations: Array.isArray(citations) ? citations : (this.uiState as any)?.citations,
+          } as any;
+        }
         this.cta = cta || this.cta || null;
         if (Array.isArray(suggestedOptions)) {
           this.suggestedOptions = suggestedOptions;
@@ -1602,6 +1611,11 @@ export class ChatWidget {
         // Render chips directly on the assistant message
         const msgEl = this.messagesEl?.querySelector(`[data-message-id="${assistantMsg.id}"]`) as HTMLDivElement;
         if (msgEl) {
+          // Only the latest turn's chips stay visible — starter/static
+          // chips lingering under the welcome bubble read as a loop.
+          this.messagesEl?.querySelectorAll('.cw-message-chips').forEach((el) => {
+            if (!msgEl.contains(el)) el.remove();
+          });
           this.renderProductCards(msgEl);
           this.renderMessageChips(msgEl, this.quickReplies, this.suggestedOptions);
         }

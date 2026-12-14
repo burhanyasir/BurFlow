@@ -183,6 +183,10 @@ export function formatShopifyProducts(payload: unknown, origin: string, currency
       ].filter(Boolean);
       lines.push(parts.join(' | '));
     }
+    const images = (Array.isArray(product.images) ? product.images : [])
+      .map(asRecord).filter((i): i is Record<string, unknown> => !!i);
+    const imageSrc = textOf(images[0]?.src ?? product.image ?? '');
+    if (imageSrc) lines.push(`Image: ${imageSrc}`);
     if (variants.length > 0 && variants.every((v) => v.available === false)) {
       lines.push('Availability: Out of stock');
     } else if (variants.some((v) => v.available === true)) {
