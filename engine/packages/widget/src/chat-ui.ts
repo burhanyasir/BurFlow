@@ -1542,6 +1542,21 @@ export class ChatWidget {
 
     this.abortController = new AbortController();
 
+    // Independent UI watchdog: even if the fetch/stream layer hangs
+    // without settling (proxy buffering, throttled timers), the visitor
+    // must never stare at an empty bubble past 25s.
+    const watchdog = setTimeout(() => {
+      if (assistantMsg.streaming && !assistantMsg.content) {
+        assistantMsg.streaming = false;
+        assistantMsg.content = t('error.unavailable', this.config.locale);
+        this.updateMessageContent(assistantMsg);
+        this.hideTypingIndicator();
+        this.isStreaming = false;
+        this.updateSendButton();
+        this.abortController?.abort();
+      }
+    }, 25_000);
+
     try {
       await streamChat({
       apiUrl: this.config.apiUrl,
@@ -1634,6 +1649,7 @@ export class ChatWidget {
       this.hideTypingIndicator();
     }
 
+    clearTimeout(watchdog);
     // Safety net: always reset streaming state even if callbacks are missed
     if (this.isStreaming) {
       this.isStreaming = false;
