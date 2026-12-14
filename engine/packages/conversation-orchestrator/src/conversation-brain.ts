@@ -2774,7 +2774,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // is both faster (milliseconds, no provider budget) and more exact
   // (verbatim price/policy) than a model paraphrase — and it cannot be
   // talked into a handoff template by a slow or cautious provider.
-  const FACTUAL_INTENT_RE = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|ship|shipping|deliver|delivery|postage|exchange|return|refund|stock|available|availability|sell|selling)\b/i;
+  const FACTUAL_INTENT_RE = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|ship|shipping|deliver|delivery|postage|exchange|return|refund|stock|available|availability|sell|selling|policy|features?|included|warranty|ingredients|hours|open)\b/i;
   let fastFactualAnswer = tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)
     ? buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage)
     : null;
