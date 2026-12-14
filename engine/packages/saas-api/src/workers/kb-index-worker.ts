@@ -24,7 +24,7 @@ const baseLogger = createLogger('saas-api:kb-index-worker');
 
 // ─── Configuration ────────────────────────────────────────────────
 
-const POLL_INTERVAL_MS = parseInt(process.env.KB_WORKER_POLL_INTERVAL_MS || '5000', 10);
+const POLL_INTERVAL_MS = parseInt(process.env.KB_WORKER_POLL_INTERVAL_MS || '15000', 10);
 const MAX_CONCURRENCY = parseInt(process.env.KB_WORKER_MAX_CONCURRENCY || '2', 10);
 const JOB_TIMEOUT_MS = parseInt(process.env.KB_WORKER_JOB_TIMEOUT_MS || '180000', 10); // 3 min per job
 

@@ -101,6 +101,12 @@ const widgetConfigCache = new Map<string, { config: { allowedDomains?: unknown }
 const TENANT_CACHE_TTL_MS = 60_000;
 const TENANT_CACHE_STALE_MS = 15 * 60_000;
 
+/** Drop cached tenant/widget-config rows (config save, tests). */
+export function invalidateWidgetAuthCache(tenantId?: string): void {
+  if (tenantId) { tenantCache.delete(tenantId); widgetConfigCache.delete(tenantId); }
+  else { tenantCache.clear(); widgetConfigCache.clear(); }
+}
+
 function resolveTenant(tenantRepo: TenantRepository, idOrSlug: string): TenantLike | null {
   const cached = tenantCache.get(idOrSlug);
   if (cached && Date.now() - cached.ts < TENANT_CACHE_TTL_MS) return cached.tenant;
@@ -206,7 +212,10 @@ export function checkAllowedOrigin(
   req: Request,
 ): OriginCheck {
   let config: { allowedDomains?: unknown } | null;
-  try {
+  const fresh = widgetConfigCache.get(tenantId);
+  if (fresh && Date.now() - fresh.ts < TENANT_CACHE_TTL_MS) {
+    config = fresh.config;
+  } else try {
     config = widgetConfigRepo.get(tenantId) as { allowedDomains?: unknown } | null;
     if (config) widgetConfigCache.set(tenantId, { config, ts: Date.now() });
   } catch {

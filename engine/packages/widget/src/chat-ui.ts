@@ -405,9 +405,20 @@ export class ChatWidget {
   private humanTakeoverRequested = false;
   private lastAgentSeq = 0;
   private get placeholders(): string[] {
-    const type = (this.businessProfile.businessType || '').toLowerCase().replace(/[^a-z]/g, '');
+    const type = ((this.businessProfile.businessType || '') + ' ' + (this.businessProfile.industry || ''))
+      .toLowerCase().replace(/[^a-z]/g, '');
     const locale = this.config.locale;
-    if (/ecommerce|retail|store|shop|medical|pharma/.test(type)) {
+    // Store signals beyond businessType: many tenants only have industry
+    // or store-flavoured greeting/starters (WagBreeze showed SaaS
+    // placeholders despite store chips). myshopify host counts too.
+    const storeText = [
+      this.config.greeting || '',
+      ...(this.config.starterOptions || []),
+      ...((this.config.suggestedActions || []).map((a: any) => a?.label || '')),
+      typeof location !== 'undefined' ? location.hostname : '',
+    ].join(' ').toLowerCase();
+    const looksLikeStore = /shipping|delivery|returns?|exchange|size|cart|checkout|order|myshopify/.test(storeText);
+    if (/ecommerce|retail|store|shop|medical|pharma|petsupplies/.test(type) || looksLikeStore) {
       return [t('placeholder.ecommerce_0', locale), t('placeholder.ecommerce_1', locale), t('placeholder.ecommerce_2', locale), t('placeholder.ecommerce_3', locale)];
     }
     if (/clinic|dental|healthcare|hospital/.test(type)) {
@@ -1049,9 +1060,9 @@ export class ChatWidget {
   }
 
   private defaultStarterOptions(): string[] {
-    const type = (this.businessProfile.businessType || '').toLowerCase().replace(/[^a-z]/g, '');
+    const type = ((this.businessProfile.businessType || '') + ' ' + (this.businessProfile.industry || '')).toLowerCase().replace(/[^a-z]/g, '');
     const locale = this.config.locale;
-    if (/ecommerce|retail|store|shop/.test(type)) {
+    if (/ecommerce|retail|store|shop|petsupplies/.test(type)) {
       return [t('starter.ecommerce_0', locale), t('starter.ecommerce_1', locale), t('starter.ecommerce_2', locale)];
     }
     if (/clinic|dental|healthcare|hospital|medical|pharma/.test(type)) {
