@@ -274,6 +274,8 @@ const INTENT_SYNONYMS: Array<{ test: RegExp; terms: string[] }> = [
   { test: /\b(size|sizing|fit|measure)\b/i, terms: ['size', 'sizing', 'measure', 'fit'] },
   { test: /\b(stock|available|availability)\b/i, terms: ['stock', 'available', 'availability'] },
   { test: /\b(colou?r|variant)\b/i, terms: ['colour', 'color', 'variant'] },
+  { test: /\b(features?|included|includes|what.*get)\b/i, terms: ['includes', 'included', 'features', 'feature'] },
+  { test: /\b(policy|warranty|guarantee)\b/i, terms: ['policy', 'warranty', 'guarantee', 'return', 'exchange'] },
 ];
 
 function contentTerms(text: string): string[] {
@@ -432,7 +434,8 @@ export function buildGroundedExtractiveAnswer(
     ...INTENT_SYNONYMS.flatMap((i) => i.terms),
     'price', 'cost', 'charge', 'fee', 'ship', 'shipping', 'deliver', 'delivery',
     'exchange', 'return', 'refund', 'size', 'stock', 'available', 'colour', 'color',
-    'sell', 'selling', 'buy', 'offer', 'offers', 'have', 'get',
+    'sell', 'selling', 'buy', 'offer', 'offers', 'have', 'get', 'policy',
+    'features', 'feature', 'included', 'includes', 'include', 'warranty',
   ]);
   const namedTerms = queryTerms.filter((t) => !intentVocab.has(t));
 
@@ -443,7 +446,9 @@ export function buildGroundedExtractiveAnswer(
     let distinctiveHits = 0;
     let namedHits = 0;
     const hit = (term: string) =>
-      haystack.includes(term) || (term.endsWith('s') && haystack.includes(term.slice(0, -1)));
+      haystack.includes(term) || (term.endsWith('s') && haystack.includes(term.slice(0, -1)))
+      // included/includes, returns/returned: shared stem counts.
+      || (term.length > 6 && haystack.includes(term.slice(0, 6)));
     for (const term of queryTerms) {
       if (hit(term)) { score += 3; distinctiveHits++; }
     }
@@ -539,7 +544,17 @@ export function buildGroundedExtractiveAnswer(
       if (amounts.length > 1) {
         const kw = bestPriced.unit.text.toLowerCase().search(/\b(2[- ]?pack|pack|bundle)\b/);
         const after = kw >= 0 ? unitAmounts(bestPriced.unit.text.slice(kw)) : [];
-        amount = /\b(pack|bundle)\b/i.test(message) && after.length ? after[0] : amounts[0];
+        if (/\b(pack|bundle)\b/i.test(message) && after.length) amount = after[0];
+        else {
+          // Multi-price prose ("Biryani is A$22. Platter is A$58"):
+          // the amount after the named thing, not the first amount.
+          const lower = bestPriced.unit.text.toLowerCase();
+          const anchorTerms = distinctive.filter((t) => !/^(plan|month|year|per|each|monthly|yearly)$/.test(t));
+          const anchor = Math.max(...anchorTerms.map((t) => lower.indexOf(t)), -1);
+          const hits = [...bestPriced.unit.text.matchAll(/(?:A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$)\s?(\d[\d,]*(?:\.\d{1,2})?)/g)];
+          const anchored = hits.find((h) => (h.index ?? 0) > anchor);
+          if (anchor >= 0 && anchored) amount = normalizeAmount(anchored[1]);
+        }
       }
       const currency = (knowledge.match(/A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$/) || ['$'])[0];
       const name = bestPriced.unit.context || '';
