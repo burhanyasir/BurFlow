@@ -2800,10 +2800,16 @@ buyingIntentDetected: memory.buyingIntentDetected,
   } else if (fastFactualAnswer) {
     enrichedResponse = fastFactualAnswer;
   } else if (tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)) {
-    // Factual question the tenant's chunks cannot answer: decline
-    // honestly instead of letting an LLM improvise from an unrelated
-    // chunk (privacy-policy "sell" answered a laptops question live).
-    enrichedResponse = OUT_OF_KNOWLEDGE_REPLY;
+    // Generic price question with no product named and no product in
+    // context: ask which product — never quote an arbitrary amount
+    // (a store visitor was answered "It's $29.00" live).
+    const genericPrice = /\b(price|cost|how much)\b/i.test(message)
+      && effectiveQuery === message
+      && message.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 2 && !/^(how|much|does|what|price|cost|charge|fee|the|this|that|for|please|tell)$/.test(w)).length === 0;
+    enrichedResponse = genericPrice
+      ? 'Which product would you like the price for? Tell me the product name and I will check it for you.'
+      : OUT_OF_KNOWLEDGE_REPLY;
     usedFallback = true;
   } else 
   if (anthropicClient || openrouterApiKey || geminiClient1 || geminiClient2 || groqClient || groqClient2 || groqClient3 || groqClient4 || groqClient5 || grokApiKey) {
@@ -3027,6 +3033,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
         cta = { primaryCTA: llmCtaHint, label: chosen.label, link: chosen.link, secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined };
       }
     }
+  }
+
+  // Store tenants never get platform funnel CTAs (trial/demo/pricing
+  // plans) — a WagBreeze visitor was shown a big Start Free Trial
+  // button. Only a tenant-configured non-platform CTA survives.
+  if (isStoreProfile(businessProfile)
+    && (!businessProfile?.cta || /trial|demo|pricing plan|sign ?up/i.test(businessProfile.cta.label || ''))) {
+    cta = { primaryCTA: 'none' as CTAType, label: '', link: '', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined };
   }
 
   const nextBestAction = determineNextBestAction(plan, memory, ciResult);

@@ -2198,6 +2198,13 @@ export class ChatWidget {
     const label = typeof cta.label === 'string' ? cta.label : undefined;
     const link = typeof cta.link === 'string' ? cta.link : undefined;
     if (!label || !link) return null;
+    // Store widgets never render platform funnel CTAs, even if a stale
+    // backend response sends one.
+    const storeType = ((this.businessProfile.businessType || '') + ' ' + (this.businessProfile.industry || ''))
+      .toLowerCase().replace(/[^a-z]/g, '');
+    const storeHost = typeof location !== 'undefined' && /myshopify/.test(location.hostname);
+    if ((/ecommerce|retail|store|shop|petsupplies/.test(storeType) || storeHost)
+      && /trial|demo|pricing plan|sign ?up/i.test(`${label} ${link}`)) return null;
 
     const wrapper = document.createElement('div');
     wrapper.style.cssText = 'display:flex;justify-content:center;';
