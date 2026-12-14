@@ -92,8 +92,8 @@ function deduplicateSentences(text: string): string {
     if (normalized.length < 5) continue;
     // Check if very similar sentence already seen
     let isDuplicate = false;
-    const key = normalized.slice(0, 30);
-    if (seen.has(key)) isDuplicate = true;
+    const key = normalized.replace(/\s+/g, ' ');
+    if ([...seen].some((k) => k === key || k.includes(key) || key.includes(k))) isDuplicate = true;
     if (!isDuplicate) {
       seen.add(key);
       unique.push(s.trim());

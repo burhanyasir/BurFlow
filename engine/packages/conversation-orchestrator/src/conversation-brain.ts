@@ -2104,8 +2104,14 @@ const LLM_GLOBAL_BUDGET_MS = 7000;
  */
 function withAbortTimeout<T>(call: (signal: AbortSignal) => Promise<T>, ms: number, label: string): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ms);
   return new Promise<T>((resolve, reject) => {
+    // Reject on timeout even if the provider SDK ignores the abort
+    // signal — otherwise a hung call never settles and the turn hangs
+    // behind it (empty bubble) despite the budget.
+    const timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error(`${label} timed out after ${ms}ms`));
+    }, ms);
     call(controller.signal).then(
       (val) => { clearTimeout(timer); resolve(val); },
       (err) => {
@@ -2742,9 +2748,22 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // (verbatim price/policy) than a model paraphrase — and it cannot be
   // talked into a handoff template by a slow or cautious provider.
   const FACTUAL_INTENT_RE = /\b(price|cost|how much|ship|shipping|deliver|delivery|postage|exchange|return|refund|stock|available|availability)\b/i;
-  const fastFactualAnswer = tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)
+  let fastFactualAnswer = tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)
     ? buildGroundedExtractiveAnswer(message, groundingKnowledge)
     : null;
+  if (!fastFactualAnswer && tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message) && kbProvider?.getBusinessKnowledge) {
+    // Ranked top-K can miss the priced product chunk (nav/collection
+    // mentions outrank it); the capped dump still contains it. Price
+    // questions must answer from chunks, never fall through to a slow
+    // provider that can hang the turn.
+    try {
+      const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+      if (dump && dump !== groundingKnowledge) {
+        fastFactualAnswer = buildGroundedExtractiveAnswer(message, dump);
+        if (fastFactualAnswer) groundingKnowledge = dump;
+      }
+    } catch {}
+  }
   if (fastFactualAnswer) {
     enrichedResponse = fastFactualAnswer;
   } else 
@@ -2972,7 +2991,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
   }
 
   const nextBestAction = determineNextBestAction(plan, memory, ciResult);
-  const quickReplies = buildDynamicQuickReplies(message, plan, memory, ciResult, businessProfile);
+  const quickReplies = tenantOwnKnowledge && !businessProfile?.button_catalog?.length
+    ? [
+        { id: 'store_price', label: 'Check a price', action: 'send_text', payload: 'How much does it cost?', variant: 'primary', category: 'pricing', score: 60 },
+        { id: 'store_shipping', label: 'Shipping & delivery', action: 'send_text', payload: 'Do you ship to Australia and how much is shipping?', variant: 'secondary', category: 'info', score: 55 },
+        { id: 'store_returns', label: 'Returns & exchange', action: 'send_text', payload: 'What is your returns and exchange policy?', variant: 'secondary', category: 'info', score: 50 },
+        { id: 'store_size', label: 'Size help', action: 'send_text', payload: 'What size should I choose?', variant: 'secondary', category: 'info', score: 45 },
+      ] as any[]
+    : buildDynamicQuickReplies(message, plan, memory, ciResult, businessProfile);
 
   // recommendPlan kept for output metadata only — buildStrategyResponse already handles plan recommendations
   const recommended = recommendPlan(memory, businessProfile ? { plans: businessProfile.cta?.label ? [businessProfile.cta.label] : undefined, ctaLabel: businessProfile.cta?.label } : undefined);
@@ -3109,10 +3135,15 @@ funnelStage: ciResult.funnelStage,
   };
 
   enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
-  const groundedSuggestedOptions = sanitizeSuggestedOptions([
-    ...llmSuggestedOptions,
-    ...fallbackSuggestedOptions(businessProfile),
-  ]).slice(0, 5);
+  const groundedSuggestedOptions = tenantOwnKnowledge
+    ? sanitizeSuggestedOptions([
+        ...llmSuggestedOptions.filter((o) => !/pricing plans|book a demo|free trial|see features|watch demo/i.test(o)),
+        'Check a price', 'Shipping & delivery', 'Returns & exchange',
+      ]).slice(0, 5)
+    : sanitizeSuggestedOptions([
+        ...llmSuggestedOptions,
+        ...fallbackSuggestedOptions(businessProfile),
+      ]).slice(0, 5);
 
   return {
     responseText: enrichedResponse,
