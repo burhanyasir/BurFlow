@@ -259,3 +259,38 @@ describe('verifier — non-price claims and bare numbers', () => {
     keep(returns, POLICY);
   });
 });
+
+import { processConversationBrain } from '../conversation-brain';
+
+describe('brain — comparison card pool second retrieval', () => {
+  it('generic cheapest retrieves product prices when ranked chunks are a blog page', async () => {
+    const blog = '[Guide] Our vest is a mid-market option, not the cheapest vest here. Prices checked recently.';
+    const catalogue = [
+      'Product: Cooling Bandana 2-Pack', 'Price: 24.95',
+      'Product: Dog Cooling Vest', 'Price: 59.95',
+    ].join('\n');
+    const provider: any = {
+      hasOwnKnowledge: () => true,
+      getRelevantKnowledge: async (q: string) => (/price/.test(q) ? catalogue : blog),
+      getBusinessKnowledge: () => '',
+      getAvailableTopics: () => [],
+      getTopicResponse: () => null,
+      resolveTopic: () => null,
+    };
+    const memory: any = {
+      turns: [], persona: 'unknown', funnelStage: 'greeting',
+      buyingIntentDetected: false, objections: [],
+      qualificationState: { questionsAskedCount: 0, completed: false },
+      repeatedPhraseCount: 0, topics: [],
+    };
+    const out: any = await processConversationBrain({
+      message: 'What is your cheapest product?', responseText: '',
+      legacyMemory: memory, tenantId: 'test-store',
+      knowledgeBaseProvider: provider,
+      businessProfile: { companyName: 'Test Store', businessType: 'Pet store' },
+    } as any);
+    expect(out.responseText).toMatch(/Cooling Bandana 2-Pack/);
+    expect(out.responseText).toMatch(/24\.95/);
+    expect(out.responseText).not.toMatch(/mid-market/);
+  });
+});

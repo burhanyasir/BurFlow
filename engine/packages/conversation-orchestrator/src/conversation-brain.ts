@@ -2823,6 +2823,39 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
+  // Comparison/objection need a priced card pool. Ranked chunks for
+  // "cheapest product" live returned a competitor blog page and the
+  // dump load can stall on the sync bridge, leaving <2 priced cards
+  // and a model paraphrase. A second ranked retrieval aimed at
+  // product prices is the reliable path.
+  if (tenantOwnKnowledge && kbProvider?.getRelevantKnowledge
+    && (salesIntent === 'comparison' || salesIntent === 'objection')
+    && allCards.filter((c) => c.price).length < 2) {
+    try {
+      const namedTerms = effectiveQuery.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 2 && !/^(what|your|cheapest|compare|comparison|expensive|cheaper|discount|bundle|price|cost|the|and|for|product|products)$/.test(w));
+      const cardQuery = namedTerms.length ? `${namedTerms.join(' ')} price` : 'product price';
+      const cardKnowledge = await Promise.race([
+        kbProvider.getRelevantKnowledge(cardQuery, tenantId || 'default'),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+      ]);
+      if (cardKnowledge) {
+        const seen = new Set(allCards.map((c) => c.title.toLowerCase()));
+        for (const card of extractProductCards(cardKnowledge, 24)) {
+          const existing = allCards.find((c) => c.title.toLowerCase() === card.title.toLowerCase());
+          if (existing) {
+            existing.price = existing.price || card.price;
+            existing.compareAtPrice = existing.compareAtPrice || card.compareAtPrice;
+          } else if (!seen.has(card.title.toLowerCase())) {
+            allCards.push(card); seen.add(card.title.toLowerCase());
+          }
+        }
+        // Verifier grounds claims against groundingKnowledge; the
+        // card prices came from this retrieval, so it joins the corpus.
+        groundingKnowledge = `${groundingKnowledge}\n${cardKnowledge}`;
+      }
+    } catch {}
+  }
   // Multi-intent price+shipping: ranked chunks for the shipping half
   // often exclude the priced product record, so the extractive answer
   // carries shipping only. Retry price-only against the dump and
