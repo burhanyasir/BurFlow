@@ -4,7 +4,7 @@ import { Helmet } from 'react-helmet-async';
 import { ArrowRight } from 'lucide-react';
 import { SEO } from '../../components/SEO';
 import { CTA, Check, Eyebrow, Pill } from '../../components/landing/primitives';
-import { ScanCard, type ScanStatus, type ScanResult, type ScanDetails } from '../../components/landing/scan-card';
+import { ScanCard, type ScanStatus, type ScanResult, type ScanDetails, type ScanStage } from '../../components/landing/scan-card';
 import { Reveal } from '../../components/landing/reveal';
 import { SiteHeader } from '../../components/landing/SiteHeader';
 import { SiteFooter } from '../../components/landing/SiteFooter';
@@ -13,7 +13,7 @@ import { ExitIntentPopup } from '../../components/landing/ExitIntentPopup';
 import { RatingProof, TrustMarquee } from '../../components/landing/social';
 import { StickyCta } from '../../components/landing/sticky-cta';
 import { initAnalytics, track, trackOnce } from '../../lib/analytics';
-import { apiClient } from '../../lib/api-client';
+import { apiClient, API_BASE } from '../../lib/api-client';
 import { getActiveTools } from '../../data/toolsData';
 import { ToolIcon } from '../tools/toolIcons';
 import { SITE_URL } from '../../lib/site';
@@ -116,13 +116,6 @@ const faqs = [
   },
 ];
 
-const SCAN_STAGES: Array<[number, string]> = [
-  [10, 'Discovering pages…'],
-  [38, 'Reading pricing & services…'],
-  [66, 'Identifying products & buyer intents…'],
-  [88, 'Building your sales agent…'],
-];
-
 const softwareApplicationSchema = {
   '@context': 'https://schema.org',
   '@type': 'SoftwareApplication',
@@ -207,119 +200,150 @@ export default function LandingPageV3() {
     progress: 0,
     url: 'https://yourcompany.com/',
   });
+  const [scanStages, setScanStages] = useState<ScanStage[]>([]);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [scanDetails, setScanDetails] = useState<ScanDetails | null>(null);
-  const [scanReadiness, setScanReadiness] = useState<number>(0);
-
-  /** Compute a readiness score (0-100) from real scan results. */
-  const computeReadiness = useCallback((result: ScanResult): number => {
-    let score = 15; // base for having a URL
-    if (result.pages > 1) score += 10;
-    if (result.pages > 3) score += 10;
-    if (result.pages > 5) score += 5;
-    if (result.products > 0) score += 15;
-    if (result.products > 2) score += 5;
-    if (result.services > 0) score += 10;
-    if (result.services > 2) score += 5;
-    if (result.pricing > 0) score += 10;
-    if (result.faqs > 0) score += 5;
-    if (result.intents > 3) score += 10;
-    return Math.min(score, 98);
-  }, []);
+  const [scanReadiness, setScanReadiness] = useState<number | undefined>(undefined);
+  const [scanError, setScanError] = useState<string | null>(null);
 
   const startScan = useCallback(async (raw: string) => {
-    let url = raw && raw.trim() && raw.trim() !== 'https://' ? raw.trim() : 'https://yourcompany.com/';
+    const trimmed = (raw || '').trim();
+    if (!trimmed || trimmed === 'https://') {
+      setScan({ status: 'error', stage: '', progress: 0, url: trimmed || 'your website' });
+      setScanError('Enter your website URL first — for example https://yourcompany.com');
+      setScanResult(null); setScanDetails(null); setScanReadiness(undefined); setScanStages([]);
+      return;
+    }
+    let url = trimmed;
     if (!url.startsWith('http')) url = 'https://' + url;
-    setScan({ status: 'scanning', stage: SCAN_STAGES[0]![1], progress: 2, url });
+    try { new URL(url); } catch {
+      setScan({ status: 'error', stage: '', progress: 0, url });
+      setScanError('That does not look like a valid website URL.');
+      setScanResult(null); setScanDetails(null); setScanReadiness(undefined); setScanStages([]);
+      return;
+    }
+    setScan({ status: 'scanning', stage: 'Connecting…', progress: 0, url });
+    setScanStages([]);
     setScanResult(null);
     setScanDetails(null);
-    setScanReadiness(0);
+    setScanReadiness(undefined);
+    setScanError(null);
     track('scan_submit', { url });
     apiClient.post('/public/leads', { source: 'scan', websiteUrl: url }).catch(() => {});
     document.getElementById('scan-preview')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
-    try {
-      setScan((prev) => ({ ...prev, stage: 'Connecting to site…', progress: 10 }));
+    type ScanData = {
+      ok?: boolean;
+      title?: string; description?: string; headings?: string[];
+      products?: string[]; services?: string[]; paragraphs?: string[];
+      links?: string[]; subPages?: string[];
+      error?: { code: string; message: string };
+      pricing?: { hasPricing: boolean; priceCount: number; prices: string[]; pricingHeadings: string[]; pricingPages: string[] };
+      faq?: { count: number; questions: string[]; hasFaqSection: boolean };
+      buyerIntents?: { count: number; signals: string[] };
+      pageCount?: number; pagesScanned?: number; pagesDiscovered?: number;
+      scannedPages?: Array<{ path: string; title: string }>;
+      failedPages?: Array<{ path: string; code: string }>;
+      catalogCount?: number;
+      policies?: ScanDetails['policies'];
+      sampleQuestions?: string[]; gaps?: string[];
+      readiness?: { score: number; factors: string[] };
+    };
 
-      // Server-side scan — fetches the site, discovers sub-pages, extracts
-      // products, services, pricing, FAQs, and buyer intent signals.
-      type ScanError = { code: string; message: string };
-      type ScanData = {
-        title?: string; description?: string; headings?: string[];
-        products?: string[]; services?: string[]; paragraphs?: string[];
-        links?: string[]; subPages?: string[];
-        error?: ScanError;
-        pricing?: { hasPricing: boolean; priceCount: number; prices: string[]; pricingHeadings: string[]; pricingPages: string[] };
-        faq?: { count: number; questions: string[]; hasFaqSection: boolean };
-        buyerIntents?: { count: number; signals: string[] };
-        pageCount?: number;
-      };
-      let data: ScanData | null = null;
-      for (let attempt = 0; attempt < 2 && !data; attempt++) {
-        try {
-          const scanRes = await apiClient.post<ScanData & { data?: ScanData }>('/public/preview-scan', { url });
-          const body = scanRes ?? null;
-          data = body && (body.title || body.headings?.length || body.products?.length || body.error) ? body : (body?.data ?? null);
-        } catch { /* server cold start — retry */ }
-      }
-
-      // The site itself refused the scan — proxies would be blocked too,
-      // so explain instead of falling back.
-      if (data?.error && (data.error.code === 'blocked' || data.error.code === 'not_found' || data.error.code === 'server_error')) {
-        const host = new URL(url).hostname;
-        const errResult = { pages: 1, products: 1, services: 1, pricing: 1, faqs: 1, intents: 5 };
-        setScanResult(errResult);
-        setScanReadiness(computeReadiness(errResult));
-        setScanDetails({ name: host, description: `${data.error.message} The agent will learn about your business during setup instead.`, pages: [], products: [], services: [], headings: [] });
-        setScan((prev) => ({ ...prev, status: 'done', stage: 'Scan complete', progress: 100 }));
+    const applyResult = (data: ScanData) => {
+      if (data.ok === false || data.error) {
+        setScan((prev) => ({ ...prev, status: 'error', stage: '', progress: 0 }));
+        setScanError(data.error?.message || 'The site could not be read.');
+        setScanResult(null); setScanDetails(null); setScanReadiness(undefined);
+        trackOnce('scan_failed');
         return;
       }
-
-      // If server returned no usable data, show error
-      if (!data || (!data.title && !data.headings?.length)) {
-        const domain = url.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-        setScanResult({ pages: 1, products: 0, services: 0, pricing: 0, faqs: 0, intents: 3 });
-        setScanReadiness(20);
-        setScanDetails({ name: domain, description: `Could not scan ${domain} — it may block automated access or require JavaScript. The agent will learn about your business during setup.`, pages: [], products: [], services: [], headings: [] });
-        setScan((prev) => ({ ...prev, status: 'done', stage: 'Scan complete', progress: 100 }));
-        return;
-      }
-
-      setScan((prev) => ({ ...prev, stage: 'Analyzing content…', progress: 70 }));
-      const discoveredPages = [url, ...(data.subPages || []).map((p: string) => { try { return new URL(p, url).toString(); } catch { return p; } })];
-
-      setScan((prev) => ({ ...prev, stage: 'Classifying products & services…', progress: 85 }));
       const products = data.products || [];
-      const services = data.services || [];
-      const pricingCount = data.pricing?.priceCount || 0;
-      const faqCount = data.faq?.count || 0;
-      const intentCount = data.buyerIntents?.count || Math.max(3, products.length * 2 + services.length + 2);
-      const pageCount = data.pageCount || discoveredPages.length;
-
-      const successResult = { pages: pageCount, products: products.length, services: services.length, pricing: pricingCount, faqs: faqCount, intents: intentCount };
-      setScanResult(successResult);
-      setScanReadiness(computeReadiness(successResult));
+      setScanResult({
+        pages: data.pagesScanned ?? data.pageCount ?? 0,
+        pagesDiscovered: data.pagesDiscovered,
+        products: data.catalogCount && data.catalogCount > 0 ? data.catalogCount : products.length,
+        services: (data.services || []).length,
+        pricing: data.pricing?.priceCount || 0,
+        faqs: data.faq?.count || 0,
+        intents: data.buyerIntents?.count || 0,
+      });
+      setScanReadiness(data.readiness?.score);
       setScanDetails({
         name: data.title || new URL(url).hostname,
-        description: data.description || 'Website scanned successfully.',
-        pages: discoveredPages.slice(0, 8),
+        description: data.description || 'Website scanned.',
+        pages: (data.scannedPages || []).map((pg) => pg.path),
         products,
-        services,
+        services: data.services || [],
         headings: (data.headings || []).slice(0, 12),
         pricingPages: data.pricing?.pricingPages || [],
         faqQuestions: data.faq?.questions || [],
         buyerSignals: data.buyerIntents?.signals || [],
+        policies: data.policies || [],
+        sampleQuestions: data.sampleQuestions || [],
+        gaps: data.gaps || [],
+        readinessFactors: data.readiness?.factors || [],
+        failedPages: data.failedPages || [],
       });
-
       setScan((prev) => ({ ...prev, status: 'done', stage: 'Scan complete', progress: 100 }));
       trackOnce('scan_complete');
+    };
+
+    try {
+      // Real progress: the server streams a stage event only after it has
+      // actually connected / read a page / extracted content.
+      const res = await fetch(`${API_BASE}/public/preview-scan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        body: JSON.stringify({ url }),
+      });
+      if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let settled = false;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const chunks = buffer.split('\n\n');
+        buffer = chunks.pop() || '';
+        for (const chunk of chunks) {
+          const event = chunk.match(/^event: (.+)$/m)?.[1];
+          const dataLine = chunk.match(/^data: (.+)$/m)?.[1];
+          if (!event || !dataLine) continue;
+          const payload = JSON.parse(dataLine);
+          if (event === 'stage') {
+            setScan((prev) => ({ ...prev, stage: payload.label, progress: payload.progress }));
+            setScanStages((prev) => {
+              const next: ScanStage[] = prev.map((st) => ({ ...st, state: 'done' }));
+              const existing = next.findIndex((st) => st.id === payload.id);
+              const entry: ScanStage = { id: payload.id, label: payload.label, progress: payload.progress, detail: payload.detail, state: 'active' };
+              if (existing >= 0) next[existing] = entry; else next.push(entry);
+              return next;
+            });
+          } else if (event === 'result') {
+            settled = true;
+            applyResult(payload as ScanData);
+          } else if (event === 'error') {
+            settled = true;
+            setScan((prev) => ({ ...prev, status: 'error', stage: '', progress: 0 }));
+            setScanError(payload.message || 'The scan could not be completed.');
+          }
+        }
+      }
+      if (!settled) throw new Error('Scan stream ended without a result');
     } catch {
-      const domain = url.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-      const fallbackResult = { pages: 1, products: 1, services: 1, pricing: 1, faqs: 1, intents: 5 };
-      setScanResult(fallbackResult);
-      setScanReadiness(computeReadiness(fallbackResult));
-      setScanDetails({ name: domain, description: `Could not fully fetch ${domain} — it may block automated scanning or require JavaScript. The agent will learn about your business during setup instead.`, pages: [], products: [], services: [], headings: [] });
-      setScan((prev) => ({ ...prev, status: 'done', stage: 'Scan complete', progress: 100 }));
+      // One honest retry through the plain JSON endpoint (cold starts can
+      // drop the stream); if that fails too, say so — never invent a result.
+      try {
+        const data = await apiClient.post<ScanData>('/public/preview-scan', { url });
+        applyResult(data);
+      } catch {
+        setScan((prev) => ({ ...prev, status: 'error', stage: '', progress: 0 }));
+        setScanError('The scan service could not be reached. Please try again in a moment.');
+        setScanResult(null); setScanDetails(null); setScanReadiness(undefined);
+      }
     }
   }, []);
 
@@ -457,17 +481,22 @@ export default function LandingPageV3() {
                 <ScanCard
                   status={scan.status}
                   stage={scan.stage}
+                  stages={scanStages}
                   progress={scan.progress}
                   url={scan.url}
                   result={scanResult}
                   details={scanDetails}
-                  readiness={scanReadiness || undefined}
-                  signupUrl={scan.status === 'done' && scan.url ? `/signup?url=${encodeURIComponent(scan.url)}` : undefined}
+                  error={scanError}
+                  readiness={scanReadiness}
+                  signupUrl={(scan.status === 'done' || scan.status === 'error') && scan.url.startsWith('http') ? `/signup?url=${encodeURIComponent(scan.url)}` : undefined}
                   onRestart={() => {
                     setScan({ status: 'idle', stage: '', progress: 0, url: 'https://yourcompany.com/' });
+                    setScanStages([]);
                     setScanResult(null);
                     setScanDetails(null);
-                    setScanReadiness(0);
+                    setScanReadiness(undefined);
+                    setScanError(null);
+                    document.getElementById('scan')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                   }}
                 />
               </Reveal>

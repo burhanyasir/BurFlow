@@ -27,6 +27,79 @@ const SOURCES = ['contact', 'demo', 'scan', 'tool', 'exit_intent_popup'] as cons
  * No auth. Rate-limited at the mount point. Best-effort email notification to
  * SALES_NOTIFY_EMAIL when configured — a mail failure must never break capture.
  */
+
+// ─── Landing preview-scan insight helpers (pure, unit-tested) ──────────────
+export interface ScanPolicy { key: string; label: string; found: boolean; path?: string }
+export interface ScanEvidence {
+  pagesScanned: number; products: number; services: number;
+  priceCount: number; faqCount: number; policies: ScanPolicy[];
+}
+
+const POLICY_DEFS: Array<{ key: string; label: string; link: RegExp; text: RegExp }> = [
+  { key: 'shipping', label: 'Shipping / delivery', link: /shipping|delivery/i, text: /shipping|delivery (?:time|estimate|within)|dispatched/i },
+  { key: 'returns', label: 'Returns / refunds', link: /return|refund|exchange/i, text: /return policy|refund|exchange within/i },
+  { key: 'privacy', label: 'Privacy policy', link: /privacy/i, text: /privacy policy/i },
+  { key: 'terms', label: 'Terms', link: /terms/i, text: /terms of (?:service|use)/i },
+  { key: 'contact', label: 'Contact', link: /contact/i, text: /contact us|get in touch/i },
+  { key: 'faq', label: 'FAQ', link: /faq|frequently-asked/i, text: /frequently asked questions/i },
+];
+
+export function detectPolicies(links: string[], text: string): ScanPolicy[] {
+  return POLICY_DEFS.map((d) => {
+    const path = links.find((l) => d.link.test(l));
+    return { key: d.key, label: d.label, found: Boolean(path) || d.text.test(text), ...(path ? { path } : {}) };
+  });
+}
+
+/** Evidence-only readiness: no base points for merely having a URL. */
+export function computeScanReadiness(e: ScanEvidence): { score: number; factors: string[] } {
+  let score = 0; const factors: string[] = [];
+  const add = (pts: number, label: string) => { score += pts; factors.push(`${label} +${pts}`); };
+  if (e.pagesScanned >= 1) add(10, 'Homepage read');
+  if (e.pagesScanned >= 3) add(10, 'Multiple pages read');
+  if (e.pagesScanned >= 5) add(5, 'Deep page coverage');
+  if (e.products > 0) add(20, 'Products identified');
+  if (e.products >= 4) add(5, 'Catalogue breadth');
+  if (e.services > 0) add(10, 'Services identified');
+  if (e.priceCount > 0) add(15, 'Prices found');
+  const pol = e.policies.filter((x) => x.found).length;
+  if (pol > 0) add(Math.min(15, pol * 3), 'Policy pages found');
+  if (e.faqCount > 0) add(10, 'FAQ content found');
+  return { score: Math.min(100, score), factors };
+}
+
+export function buildScanGaps(e: ScanEvidence, failedPages: number): string[] {
+  const gaps: string[] = [];
+  if (e.products === 0) gaps.push('No products could be identified from the scanned pages — add product pages or structured data so the agent can recommend items.');
+  if (e.priceCount === 0) gaps.push('No prices were found on the scanned pages — the agent will not quote prices it cannot verify.');
+  for (const pol of e.policies) {
+    if (!pol.found && (pol.key === 'shipping' || pol.key === 'returns')) {
+      gaps.push(`No ${pol.label.toLowerCase()} page was found — visitors asking about it will be handed to your team.`);
+    }
+  }
+  if (e.faqCount === 0) gaps.push('No FAQ content was found — common questions will rely on product and policy pages only.');
+  if (e.pagesScanned < 3) gaps.push('Only the homepage could be read in this preview; the full scan during setup reads more of the site.');
+  if (failedPages > 0) gaps.push(`${failedPages} linked page${failedPages === 1 ? '' : 's'} could not be read during this preview.`);
+  return gaps;
+}
+
+export function buildSampleQuestions(input: {
+  products: string[]; services: string[]; priceCount: number;
+  policies: ScanPolicy[]; faqQuestions: string[];
+}): string[] {
+  const qs: string[] = [];
+  const has = (k: string) => input.policies.some((p) => p.key === k && p.found);
+  if (input.products[0] && input.priceCount > 0) qs.push(`How much is the ${input.products[0]}?`);
+  else if (input.products[0]) qs.push(`Tell me about the ${input.products[0]}.`);
+  if (input.products.length > 1) qs.push(`Which should I choose: ${input.products[0]} or ${input.products[1]}?`);
+  if (has('shipping')) qs.push('How much is shipping and how long does delivery take?');
+  if (has('returns')) qs.push('What is your returns or exchange policy?');
+  if (input.services[0]) qs.push(`Do you offer ${input.services[0]}?`);
+  for (const q of input.faqQuestions) { if (qs.length < 5) qs.push(q); }
+  if (has('contact')) qs.push('How can I contact your team?');
+  return [...new Set(qs)].slice(0, 5);
+}
+
 export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantRepository): Router {
   const router = Router();
 
@@ -165,16 +238,35 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
   // No auth needed. Rate-limited at mount point. Returns parsed HTML content
   // so the client never has to deal with CORS proxies.
   router.post('/preview-scan', requireJsonObject, async (req: Request, res: Response) => {
+    const wantsStream = String(req.headers.accept || '').includes('text/event-stream');
+    const emit = (event: string, data: unknown) => {
+      if (!wantsStream) return;
+      if (!res.headersSent) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+      }
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    const stage = (id: string, label: string, progress: number, detail?: string) =>
+      emit('stage', { id, label, progress, ...(detail ? { detail } : {}) });
+    const finish = (payload: unknown) => {
+      if (wantsStream) { emit('result', payload); res.end(); }
+      else res.json(payload);
+    };
+    const failEarly = (status: number, message: string) => {
+      if (wantsStream) { emit('error', { code: 'invalid_url', message }); res.end(); }
+      else res.status(status).json({ error: message });
+    };
     try {
       const { url } = req.body || {};
+      stage('connecting', 'Connecting to your site', 5);
       if (!url || typeof url !== 'string' || url.trim().length === 0) {
-        return res.status(400).json({ error: 'url is required' });
+        return failEarly(400, 'url is required');
       }
       let parsedUrl: URL;
       try {
         parsedUrl = new URL(url.startsWith('http') ? url : `https://${url}`);
       } catch {
-        return res.status(400).json({ error: 'Invalid URL' });
+        return failEarly(400, 'Invalid URL');
       }
 
       // Block private/internal networks, including public names that
@@ -183,7 +275,7 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
         await assertPublicUrl(parsedUrl);
       } catch (err) {
         if (err instanceof SsrfBlockedError) {
-          return res.status(400).json({ error: 'Private network URLs are not allowed' });
+          return failEarly(400, 'Private network URLs are not allowed');
         }
         throw err;
       }
@@ -328,7 +420,9 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
         mainHtml = await fetchPage(parsedUrl.href);
       } catch (err: any) {
         const reason = fetchErrorCode(err);
-        return res.json({
+        stage('failed', 'Scan could not read this site', 100, reason.message);
+        return finish({
+          ok: false,
           error: reason,
           title: parsedUrl.hostname,
           description: '',
@@ -338,22 +432,70 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
           paragraphs: [],
           links: [],
           subPages: [],
+          pagesScanned: 0,
+          pagesDiscovered: 0,
+          scannedPages: [],
+          failedPages: [{ path: parsedUrl.pathname || '/', code: reason.code }],
+          policies: detectPolicies([], ''),
+          sampleQuestions: [],
+          gaps: ['The preview could not read this site, so nothing was learned from it. The full scan during setup can retry, or you can add pages manually.'],
+          readiness: { score: 0, factors: [] },
         });
       }
+      stage('homepage', 'Homepage read', 25, parsedUrl.hostname);
       const mainParsed = parseHtml(mainHtml, parsedUrl.href);
 
       // Discover sub-pages (product, service, pricing, about)
-      const subPatterns = /product|service|pric|plan|about|feature|solution|offer|contact|team|shop|store|collection|category|menu|treatment|gallery|work|portfolio|booking|book|appointment|pricing|careers|faq/i;
-      const subPaths = [...new Set(mainParsed.links.filter((p) => subPatterns.test(p)))].slice(0, 4);
-      const subPages: Array<{ path: string; headings: string[]; paragraphs: string[]; lists: string[]; jsonLd: string[] }> = [];
+      const priorityPatterns = [
+        /shipping|delivery|return|refund|exchange/i,
+        /pric|plan|faq|contact/i,
+        /product|collection|category|shop|store|menu/i,
+        /service|feature|solution|about|booking|appointment|treatment/i,
+      ];
+      const rankedLinks = [...new Set(mainParsed.links)]
+        .map((p) => ({ p, rank: priorityPatterns.findIndex((re) => re.test(p)) }))
+        .filter((x) => x.rank >= 0 && x.p !== '/' && x.p !== parsedUrl.pathname)
+        .sort((a, b) => a.rank - b.rank)
+        .map((x) => x.p);
+      const subPaths = rankedLinks.slice(0, 6);
+      stage('discovering', 'Pages discovered', 35, `${mainParsed.links.length} internal links found; reading ${subPaths.length} key pages`);
+      const subPages: Array<{ path: string; title: string; headings: string[]; paragraphs: string[]; lists: string[]; jsonLd: string[] }> = [];
+      const failedPages: Array<{ path: string; code: string }> = [];
+      let pagesDone = 0;
       await Promise.all(subPaths.map(async (subPath) => {
         try {
           const subUrl = new URL(subPath, parsedUrl.origin).href;
           const subHtml = await fetchPage(subUrl, 5000);
           const subParsed = parseHtml(subHtml, subUrl);
-          subPages.push({ path: subPath, headings: subParsed.headings, paragraphs: subParsed.paragraphs, lists: subParsed.lists, jsonLd: subParsed.jsonLd });
-        } catch { /* skip failed sub-pages */ }
+          subPages.push({ path: subPath, title: subParsed.title, headings: subParsed.headings, paragraphs: subParsed.paragraphs, lists: subParsed.lists, jsonLd: subParsed.jsonLd });
+        } catch (err: any) {
+          failedPages.push({ path: subPath, code: fetchErrorCode(err).code });
+        } finally {
+          pagesDone += 1;
+          stage('reading', 'Reading key pages', 35 + Math.round((pagesDone / Math.max(1, subPaths.length)) * 35), `${pagesDone} of ${subPaths.length} pages checked`);
+        }
       }));
+      stage('extracting', 'Identifying products, prices and policies', 78);
+
+      // Shopify catalogue feed: real product titles + prices when present.
+      let catalogProducts: Array<{ title: string; price?: string }> = [];
+      try {
+        const feed = await fetchPage(new URL('/products.json?limit=50', parsedUrl.origin).href, 5000);
+        const parsedFeed = JSON.parse(feed);
+        if (Array.isArray(parsedFeed?.products)) {
+          catalogProducts = parsedFeed.products
+            .filter((prod: any) => typeof prod?.title === 'string' && prod.title.trim())
+            .map((prod: any) => {
+              const prices = (Array.isArray(prod.variants) ? prod.variants : [])
+                .map((v: any) => Number(v?.price)).filter((n: number) => Number.isFinite(n) && n > 0);
+              return { title: prod.title.trim(), ...(prices.length ? { price: Math.min(...prices).toFixed(2) } : {}) };
+            })
+            .slice(0, 50);
+        }
+      } catch { /* not a Shopify catalogue — HTML extraction still applies */ }
+      if (catalogProducts.length > 0) {
+        stage('catalogue', 'Product catalogue read', 86, `${catalogProducts.length} products in catalogue`);
+      }
 
       // Classify content
       const allHeadings = [...mainParsed.headings, ...subPages.flatMap((s) => s.headings)];
@@ -385,7 +527,7 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
         if (words.length <= 3) return true;
         return words.filter((w) => /^[A-Z0-9]/.test(w)).length / words.length >= 0.6;
       };
-      let products = jsonLdNames.slice(0, 8);
+      let products = [...catalogProducts.map((c) => c.title), ...jsonLdNames].slice(0, 8);
       if (products.length < 8) {
         for (const name of pricedItems) {
           if (name.length > 2 && name.length < 70 && !productKw.test(name)) products.push(name);
@@ -413,11 +555,6 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
           .slice(0, 8);
         if (collectionLinks.length > 0) products = collectionLinks;
       }
-      if (products.length === 0) {
-        products = allHeadings
-          .filter((h) => h.trim().length > 3 && isNameLike(h) && !/^(home|menu|close|search|cart|login|sign|toggle|location|nav|skip|cookie|copyright|privacy)/i.test(h.trim()))
-          .slice(0, 8);
-      }
 
       // Extract specific product/service names from text
       const namePatterns = allParagraphs
@@ -428,7 +565,7 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
       // ─── Pricing extraction ──────────────────────────────────────
       const pricePattern = /(?:\$|€|£|¥|USD|EUR|GBP)\s?\d[\d,]*\.?\d{0,2}/g;
       const allPricingText = [...allParagraphs, ...allLists, ...allHeadings].join(' ');
-      const allPrices = allPricingText.match(pricePattern) || [];
+      const allPrices = [...(allPricingText.match(pricePattern) || []), ...catalogProducts.filter((c) => c.price).map((c) => c.price as string)];
       const pricingHeadings = allHeadings.filter((h) => /pric|plan|tier|cost|rate|package|subscription|billing/i.test(h));
       const pricingPages = [...new Set([
         ...mainParsed.links.filter((l) => /pric|plan|cost|billing|rate|tier/i.test(l)),
@@ -441,7 +578,7 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
       const faqHeadings = allHeadings.filter((h) => faqKw.test(h));
       const faqSection = allHeadings.some((h) => /faq|frequently asked|common questions|help/i.test(h));
       const faqFromLists = allLists.filter((l) => faqKw.test(l.split(':')[0]?.trim() || ''));
-      const faqCount = faqHeadings.length + faqFromLists.length + (faqSection ? 3 : 0);
+      const faqCount = faqHeadings.length + faqFromLists.length;
 
       // ─── Buyer intent detection ──────────────────────────────────
       const intentSignals = [
@@ -449,16 +586,31 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
         ...allLists.filter((l) => /book|demo|trial|get started|sign up|contact|request|schedule|consultation|free|quote/i.test(l)),
         ...allHeadings.filter((h) => /book|demo|trial|get started|sign up|contact|request|schedule|consultation|pricing|plans/i.test(h)),
       ];
-      const intentCount = Math.max(3, new Set(intentSignals.map((s) => s.slice(0, 60))).size);
+      const intentCount = new Set(intentSignals.map((s) => s.slice(0, 60))).size;
 
-      // ─── Pages count (unique discovered) ─────────────────────────
+      // ─── Honest counts: scanned = actually fetched, discovered = linked ──
       const uniquePages = new Set([
         parsedUrl.pathname,
         ...mainParsed.links.filter((l) => l.startsWith('/')).map((l) => l.split('?')[0]),
         ...subPages.map((s) => s.path),
       ]);
+      const scannedPages = [
+        { path: parsedUrl.pathname || '/', title: mainParsed.title },
+        ...subPages.map((sp) => ({ path: sp.path, title: sp.title })),
+      ];
+      const policies = detectPolicies(mainParsed.links, allText);
+      const evidence: ScanEvidence = {
+        pagesScanned: scannedPages.length,
+        products: catalogProducts.length > 0 ? catalogProducts.length : products.length,
+        services: services.length,
+        priceCount: allPrices.length,
+        faqCount,
+        policies,
+      };
+      stage('scoring', 'Checking what the agent can answer', 94);
 
-      res.json({
+      finish({
+        ok: true,
         title: mainParsed.title,
         description: mainParsed.description,
         headings: allHeadings.slice(0, 12),
@@ -484,11 +636,29 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
           count: intentCount,
           signals: [...new Set(intentSignals.map((s) => s.slice(0, 100)))].slice(0, 5),
         },
-        pageCount: uniquePages.size,
+        pageCount: scannedPages.length,
+        pagesScanned: scannedPages.length,
+        pagesDiscovered: uniquePages.size,
+        scannedPages,
+        failedPages,
+        catalogCount: catalogProducts.length,
+        catalogProducts: catalogProducts.slice(0, 8),
+        policies,
+        sampleQuestions: buildSampleQuestions({ products, services, priceCount: allPrices.length, policies, faqQuestions: faqHeadings.slice(0, 3) }),
+        gaps: buildScanGaps(evidence, failedPages.length),
+        readiness: computeScanReadiness(evidence),
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Preview scan failed');
-      res.status(500).json({ error: 'Failed to scan website' });
+      if (wantsStream && res.headersSent) {
+        emit('error', { code: 'scan_failed', message: 'The scan could not be completed. Please try again.' });
+        res.end();
+      } else if (wantsStream) {
+        emit('error', { code: 'scan_failed', message: 'The scan could not be completed. Please try again.' });
+        res.end();
+      } else {
+        res.status(500).json({ error: 'Failed to scan website' });
+      }
     }
   });
 
