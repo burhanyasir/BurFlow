@@ -312,14 +312,6 @@ export class KbIndexWorker {
       jobId: job.id,
     });
 
-    // Deleted pages must stop answering after a rescan.
-    try {
-      sweepStaleCrawlPages(this.deps.db, tenantId, url,
-        docs.map((doc) => (doc.metadata?.sourceUrl as string) || url));
-    } catch (err: any) {
-      log.warn({ jobId: job.id, err: err?.message }, 'Stale crawl sweep failed');
-    }
-
     if (persisted.chunksStored === 0) {
       throw new ZeroChunksError(
         `Crawl of ${url} produced 0 chunks from ${docs.length} page(s): ` +
@@ -327,6 +319,19 @@ export class KbIndexWorker {
       );
     }
 
+    // Deleted pages must stop answering after a rescan — but absence
+    // only proves deletion on a complete crawl. A page-capped crawl
+    // (docs at the limit) may simply not have reached live pages, so
+    // sweeping then would delete real knowledge.
+    const pageCap = job.maxPages || 0;
+    if (!pageCap || docs.length < pageCap) {
+      try {
+        sweepStaleCrawlPages(this.deps.db, tenantId, url,
+          docs.map((doc) => (doc.metadata?.sourceUrl as string) || url));
+      } catch (err: any) {
+        log.warn({ jobId: job.id, err: err?.message }, 'Stale crawl sweep failed');
+      }
+    }
     try {
       const { clearTenantKnowledgeCache } = await import('../orchestrator/knowledge-base-db-provider');
       clearTenantKnowledgeCache(tenantId);
