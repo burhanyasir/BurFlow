@@ -238,80 +238,137 @@ function contentTerms(text: string): string[] {
   ));
 }
 
-function knowledgeSentences(knowledge: string): string[] {
-  const cleaned = knowledge
-    .replace(/^\[[^\]]{1,120}\]\s*/gm, '') // [chunk title] labels
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!cleaned) return [];
-  // Protect decimal prices (A$59.95) from the sentence splitter.
-  const protectedText = cleaned.replace(/(\d)\.(\d)/g, '$1\u0001$2');
-  const parts = (protectedText.match(/[^.!?\n]+[.!?]+|[^.!?\n]+$/g) || [protectedText])
-    .map((part) => part.replace(/\u0001/g, '.'));
-  return parts.map((s) => s.trim()).filter((s) => s.length >= 12 && s.length <= 400);
+interface KnowledgeUnit { text: string; context: string }
+
+/**
+ * Split knowledge into answerable units. Real crawl chunks are NOT tidy
+ * sentences: Shopify product records are labelled lines with no periods
+ * ("Product: X\nPrice: 59.95\nVariant: ..."), and PDP text is long
+ * unpunctuated runs. Collapsing whitespace and splitting on '.' merged a
+ * whole product record into one >400-char "sentence" that was then
+ * dropped — so the priced line never became a candidate, while policy
+ * pages (normal sentences) worked. Preserve line structure: each line
+ * is a unit, long lines split into sentences, and a "Product:" line is
+ * remembered as context for the price/variant lines that follow it.
+ */
+function knowledgeUnits(knowledge: string): KnowledgeUnit[] {
+  const units: KnowledgeUnit[] = [];
+  let context = '';
+  for (const rawLine of (knowledge || '').split(/\n+/)) {
+    let line = rawLine.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim();
+    if (!line) { context = ''; continue; }
+    const productMatch = line.match(/^Product:\s*(.+)$/i);
+    if (productMatch) context = productMatch[1].trim();
+    if (line.length > 400) {
+      const protectedText = line.replace(/(\d)\.(\d)/g, '$1\u0001$2');
+      const parts = (protectedText.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [protectedText])
+        .map((part) => part.replace(/\u0001/g, '.').trim())
+        .filter((part) => part.length >= 12);
+      for (const part of parts) {
+        // Hard-cap any still-huge unpunctuated run around its price.
+        if (part.length <= 400) { units.push({ text: part, context }); continue; }
+        const priceAt = part.search(/(?:A\$|US\$|\$|€|£|Price:)\s?\d/i);
+        const from = priceAt > 180 ? priceAt - 180 : 0;
+        units.push({ text: part.slice(from, from + 400).trim(), context });
+      }
+      continue;
+    }
+    if (line.length >= 8) units.push({ text: line, context });
+  }
+  return units;
+}
+
+/** A unit carries a price: currency amount, or a labelled bare amount
+ *  ("Price: 59.95" from a product feed with no currency configured). */
+function unitHasPrice(text: string): boolean {
+  return extractPriceAmounts(text).length > 0
+    || /\bprice:\s*(?:[A-Z]{3}\s*)?\d[\d,]*(?:\.\d{1,2})?\b/i.test(text);
 }
 
 export function buildGroundedExtractiveAnswer(message: string, knowledge: string): string | null {
-  const sentences = knowledgeSentences(knowledge || '');
-  if (sentences.length === 0) return null;
+  const units = knowledgeUnits(knowledge || '');
+  if (units.length === 0) return null;
 
   const queryTerms = contentTerms(message);
   const intentTerms = INTENT_SYNONYMS.filter((i) => i.test.test(message)).flatMap((i) => i.terms);
   const priceQuestion = /\b(price|cost|how much|charge|fee)\b/i.test(message);
   if (queryTerms.length === 0 && intentTerms.length === 0) return null;
 
-  const scored = sentences.map((sentence, index) => {
-    const lower = sentence.toLowerCase();
-    let score = 0;
-    let distinctiveHits = 0;
-    for (const term of queryTerms) {
-      if (lower.includes(term)) { score += 3; distinctiveHits++; }
-    }
-    for (const term of intentTerms) {
-      if (lower.includes(term)) score += 2;
-    }
-    if (priceQuestion && extractPriceAmounts(sentence).length > 0) score += 4;
-    if (/\b(free|days?|weeks?)\b/i.test(sentence) && intentTerms.length > 0) score += 1;
-    return { sentence, index, score, distinctiveHits };
-  }).filter((s) => s.score > 0);
-
-  if (scored.length === 0) return null;
-  scored.sort((a, b) => b.score - a.score || a.index - b.index);
-
-  // Require a real match: a distinctive query term in the best sentence,
-  // or an intent answer (e.g. a shipping sentence for a shipping ask).
-  const best = scored[0];
-  const bestLower = best.sentence.toLowerCase();
-  const intentHit = intentTerms.some((t) => bestLower.includes(t));
-  if (best.distinctiveHits === 0 && !intentHit) return null;
-  // When the question names a specific thing (a product, a place), the
-  // answer sentence must mention it — a priced sentence about something
-  // else does not answer "price of a laptop".
   const intentVocab = new Set([
     ...INTENT_SYNONYMS.flatMap((i) => i.terms),
     'price', 'cost', 'charge', 'fee', 'ship', 'shipping', 'deliver', 'delivery',
     'exchange', 'return', 'refund', 'size', 'stock', 'available', 'colour', 'color',
   ]);
   const namedTerms = queryTerms.filter((t) => !intentVocab.has(t));
-  if (namedTerms.length > 0 && !scored.some((c) => namedTerms.some((t) => c.sentence.toLowerCase().includes(t)))) {
+
+  const scored = units.map((unit, index) => {
+    const haystack = `${unit.context} ${unit.text}`.toLowerCase();
+    const lower = unit.text.toLowerCase();
+    let score = 0;
+    let distinctiveHits = 0;
+    let namedHits = 0;
+    for (const term of queryTerms) {
+      if (haystack.includes(term)) { score += 3; distinctiveHits++; }
+    }
+    for (const term of namedTerms) {
+      if (haystack.includes(term)) namedHits++;
+    }
+    for (const term of intentTerms) {
+      if (lower.includes(term)) score += 2;
+    }
+    const priced = unitHasPrice(unit.text);
+    if (priceQuestion && priced) score += 6;
+    // A priced unit about the named product is the answer, not a nearby
+    // mention: boost it clear of generic priced sentences.
+    if (priceQuestion && priced && namedTerms.length > 0 && namedHits === namedTerms.length) score += 6;
+    if (/\b(free|days?|weeks?)\b/i.test(unit.text) && intentTerms.length > 0) score += 1;
+    return { unit, index, score, distinctiveHits, namedHits, priced };
+  }).filter((s) => s.score > 0);
+
+  if (scored.length === 0) return null;
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+
+  const best = scored[0];
+  const bestLower = best.unit.text.toLowerCase();
+  const intentHit = intentTerms.some((t) => bestLower.includes(t));
+  if (best.distinctiveHits === 0 && !intentHit) return null;
+  // When the question names a specific thing (a product, a place), the
+  // answer must mention it — a priced sentence about something else
+  // does not answer "price of a laptop".
+  if (namedTerms.length > 0 && !scored.some((c) => c.namedHits > 0)) {
     return null;
   }
-  // A price question needs a priced sentence, not a nearby mention.
-  if (priceQuestion && !scored.some((s) => extractPriceAmounts(s.sentence).length > 0)) return null;
+  // A price question needs a priced unit about the named thing when one
+  // is named, not just any priced sentence in the corpus.
+  const freeShippingAnswer = /\b(ship|shipping|deliver|delivery|postage)\b/i.test(message)
+    && scored.some((s) => /free (shipping|delivery|postage)/i.test(s.unit.text));
+  if (priceQuestion && !freeShippingAnswer) {
+    const priced = scored.filter((s) => s.priced);
+    if (priced.length === 0) return null;
+    if (namedTerms.length > 0 && !priced.some((s) => s.namedHits > 0)) return null;
+  }
 
   const picked: typeof scored = [];
   const seen = new Set<string>();
   for (const candidate of scored) {
     if (picked.length >= 3) break;
     if (candidate.score < Math.max(3, best.score - 4)) continue;
-    const key = candidate.sentence.toLowerCase().slice(0, 60);
+    if (priceQuestion && picked.length > 0 && !candidate.priced && candidate.namedHits === 0) continue;
+    const key = candidate.unit.text.toLowerCase().slice(0, 60);
     if (seen.has(key)) continue;
     seen.add(key);
     picked.push(candidate);
   }
   if (picked.length === 0) return null;
   picked.sort((a, b) => a.index - b.index);
-  const answer = picked.map((p) => p.sentence).join(' ').trim();
+  const answer = picked.map((p) => {
+    const { text, context } = p.unit;
+    // A bare "Price: 59.95" line needs its product name to make sense.
+    if (context && /^(price|variant|availability):/i.test(text) && !text.toLowerCase().includes(context.toLowerCase().slice(0, 24))) {
+      return `${context} — ${text}`;
+    }
+    return text;
+  }).join(' ').trim();
   return answer.length > 600 ? `${answer.slice(0, 597).trim()}…` : answer;
 }
 

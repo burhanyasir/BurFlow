@@ -161,6 +161,16 @@ describe('keyword ranking without embeddings', () => {
     expect(ranked[0].keywordScore).toBeGreaterThan(ranked[1].keywordScore);
   });
 
+  it('ranks a bare-price product record above generic mentions for a price query', () => {
+    const realistic = [
+      { content: 'Summer Cooling collection: cooling vest, cooling mat, bandana and more for hot days. Shop the range and keep your dog cool all summer long with our best sellers.', title: 'Summer Cooling', sourceUrl: 'https://shop.example/collections/summer-cooling' },
+      { content: 'Product: Dog Cooling Vest\nURL: https://shop.example/products/dog-cooling-vest\nPrice: 59.95\nVariant: Medium | Price: 59.95 | Availability: In stock', title: 'Dog Cooling Vest', sourceUrl: 'https://shop.example/products/dog-cooling-vest' },
+      { content: 'Our story: dog lovers making summer gear.', title: 'About', sourceUrl: 'https://shop.example/pages/about' },
+    ];
+    const ranked = rankChunks('How much is the dog cooling vest?', realistic);
+    expect(ranked[0].chunk.sourceUrl).toContain('dog-cooling-vest');
+  });
+
   it('ranks the shipping chunk first for a shipping query', () => {
     const ranked = rankChunks('Do you offer free shipping?', chunks);
     expect(ranked[0].chunk.sourceUrl).toContain('shipping');

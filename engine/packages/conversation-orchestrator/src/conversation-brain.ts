@@ -2095,7 +2095,7 @@ async function callOpenRouter(apiKey: string, systemPrompt: string, messages: An
 }
 
 const LLM_PROVIDER_TIMEOUT_MS = 8000;
-const LLM_GLOBAL_BUDGET_MS = 10000;
+const LLM_GLOBAL_BUDGET_MS = 7000;
 
 /**
  * Runs a provider call with an AbortSignal-backed timeout. Aborting the signal
@@ -2736,6 +2736,18 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const groundedFallback = (): string =>
     buildGroundedExtractiveAnswer(message, groundingKnowledge) || OUT_OF_KNOWLEDGE_REPLY;
 
+  // Fast factual path: a price/shipping/exchange/stock question that the
+  // tenant's own chunks answer extractively never waits on an LLM. This
+  // is both faster (milliseconds, no provider budget) and more exact
+  // (verbatim price/policy) than a model paraphrase — and it cannot be
+  // talked into a handoff template by a slow or cautious provider.
+  const FACTUAL_INTENT_RE = /\b(price|cost|how much|ship|shipping|deliver|delivery|postage|exchange|return|refund|stock|available|availability)\b/i;
+  const fastFactualAnswer = tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)
+    ? buildGroundedExtractiveAnswer(message, groundingKnowledge)
+    : null;
+  if (fastFactualAnswer) {
+    enrichedResponse = fastFactualAnswer;
+  } else 
   if (anthropicClient || openrouterApiKey || geminiClient1 || geminiClient2 || groqClient || groqClient2 || groqClient3 || groqClient4 || groqClient5 || grokApiKey) {
     try {
       const tenantIdForLLM = tenantId || 'default';
@@ -2814,6 +2826,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
       const parsed = parseLLMResponse(text);
       if (parsed && parsed.responseText && parsed.responseText.trim().length > 0) {
         enrichedResponse = parsed.responseText;
+        // An LLM decline/handoff for a tenant WITH knowledge is not the
+        // final word: if the chunks answer extractively, use them. (The
+        // vest-price failure was exactly this — model declined, chunks
+        // had the price, visitor got a handoff template.)
+        if (tenantOwnKnowledge && (
+          enrichedResponse.trim() === OUT_OF_KNOWLEDGE_REPLY
+          || /connect you (directly )?with (our|the) team|have someone from our team reach out|not fully confident/i.test(enrichedResponse)
+        )) {
+          const extractive = buildGroundedExtractiveAnswer(message, groundingKnowledge);
+          if (extractive) enrichedResponse = extractive;
+        }
         structuredLeadFields = parseStructuredLeadFields(parsed);
 
         // Apply structured hints from the LLM (validated against known enums)
@@ -3127,7 +3150,7 @@ funnelStage: ciResult.funnelStage,
 // arrives late is kept, not discarded for a canned fallback. Provider timeouts
 // were raised to 8s; this global ceiling is 12s so the provider gets its full
 // budget and only a genuinely hung pipeline falls back.
-const BRAIN_HARD_CEILING_MS = 12000;
+const BRAIN_HARD_CEILING_MS = 10000;
 
 function buildTimeoutFallback(input: BrainInput): BrainOutput {
   const memory = fromLegacyMemory(input.legacyMemory);
