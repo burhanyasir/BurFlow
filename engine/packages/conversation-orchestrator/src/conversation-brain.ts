@@ -2812,7 +2812,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     && kbProvider?.getRelevantKnowledge) {
     try {
       const packKnowledge = await Promise.race([
-        kbProvider.getRelevantKnowledge(`${effectiveQuery} variant price`, tenantId || 'default'),
+        kbProvider.getRelevantKnowledge(`${effectiveQuery.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 2 && !/^(how|much|the|price|cost|what|does|for|and)$/.test(w)).join(' ')} 2-pack variant`, tenantId || 'default'),
         new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
       ]);
       if (packKnowledge) {
