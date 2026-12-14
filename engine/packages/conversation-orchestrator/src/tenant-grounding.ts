@@ -262,6 +262,8 @@ const STOP_WORDS = new Set([
   'hai', 'hain', 'kitna', 'kitne', 'kitni', 'qeemat', 'mujhe', 'mera', 'meri',
   'aap', 'tum', 'yeh', 'woh', 'chahiye', 'batao', 'kaise', 'kahan', 'kyun',
   'nahi', 'acha', 'theek', 'wala', 'wali', 'karna', 'chahta', 'chahti',
+  'aur', 'kab', 'milegi', 'milega', 'apne', 'liye', 'iski', 'uska', 'kutta',
+  'kutte', 'billi', 'pohnchega', 'bhi', 'se', 'par', 'ko', 'ka', 'ki', 'ke',
 ]);
 
 // Question-intent synonyms: the words knowledge sentences use to answer.
@@ -373,21 +375,48 @@ export function buildGroundedExtractiveAnswer(
       || /^(do|does|how|what|when|can|is|are)\b[^.]*\?/i.test(t.trim());
     const clean = units.map((u) => u.text.trim()).filter((t) => t.length >= 12 && !isQuestionUnit(t));
     const freeShip = clean.find((t) => /free (shipping|delivery|postage)/i.test(t));
-    const timeframe = clean.find((t) => t !== freeShip
-      && /(dispatch|deliver|delivery|arrive|shipping)/i.test(t)
+    // Dispatch window and delivery estimate are separate facts; the
+    // first timeframe match live was dispatch 1-3 days and the 7-17
+    // day delivery estimate never made the answer.
+    const dispatch = clean.find((t) => t !== freeShip
+      && /dispatch/i.test(t)
       && /\d+\s*(?:-|–|to)?\s*\d*\s*(business days|days|weeks)/i.test(t));
+    const delivery = clean.find((t) => t !== freeShip && t !== dispatch
+      && /(deliver|delivery|arrive)/i.test(t)
+      && /\d+\s*(?:-|–|to)\s*\d+\s*(business days|days|weeks)/i.test(t));
+    const timeframe = dispatch || delivery;
     const shipCost = clean.find((t) => t !== freeShip && t !== timeframe
       && /(shipping|delivery|postage)/i.test(t)
       && /(charge|fee|cost|flat|rate|\$|free)/i.test(t));
-    const facts = [freeShip, timeframe, !freeShip ? shipCost : undefined]
-      .filter((t): t is string => !!t)
-      .map((t) => (/[.!]$/.test(t) ? t : `${t}.`));
+    const factUnits = [freeShip, dispatch, delivery && delivery !== dispatch ? delivery : undefined,
+      !freeShip ? shipCost : undefined]
+      .filter((t): t is string => !!t);
+    const facts = factUnits.map((t) => (/[.!]$/.test(t) ? t : `${t}.`));
     if (facts.length > 0) {
-      if (language === 'roman-urdu' && freeShip) {
-        const rest = facts.slice(1).join(' ');
-        return `Australia mein shipping free hai — checkout par koi shipping charge nahi lagta.${rest ? ` ${rest}` : ''}`;
+      // Multi-intent: price + shipping in one message must answer
+      // both. The shipping composer used to return early and the
+      // price half silently vanished.
+      const asksPrice = /\b(price|cost|how much|qeemat|daam|kitna|kitne|kitni)\b/i.test(message)
+        && !/\b(how much|what).{0,30}\b(ship|shipping|deliver|delivery|postage)\b/i.test(message);
+      let priceLine: string | null = null;
+      if (asksPrice) {
+        const named = contentTerms(message).filter((t) => !/^(ship|shipping|deliver|delivery|postage|dispatch|price|cost|kab|milegi|milega|pohnchega|apne|liye|iski|uska|kutta|kutte)$/.test(t));
+        if (named.length > 0) {
+          priceLine = buildGroundedExtractiveAnswer(`${named.join(' ')} price`, knowledge, language);
+        }
       }
-      return facts.join(' ');
+      if (language === 'roman-urdu') {
+        // Fully Roman Urdu: translate the known fact shapes, keep the
+        // exact numbers from the chunks, never leak English sentences.
+        const parts: string[] = [];
+        if (priceLine) parts.push(priceLine);
+        if (freeShip) parts.push('Australia mein shipping free hai — checkout par koi shipping charge nahi lagta.');
+        const range = (t?: string) => (t?.match(/\d+\s*(?:-|–|to)\s*\d+/) || t?.match(/\d+/) || [])[0]?.replace(/\s*to\s*/i, '-');
+        if (dispatch && range(dispatch)) parts.push(`Order aam tor par ${range(dispatch)} business days mein dispatch ho jata hai.`);
+        if (delivery && range(delivery)) parts.push(`Dispatch ke baad delivery ka andaza ${range(delivery)} din hai, aur tracking milti hai.`);
+        if (parts.length > (priceLine ? 1 : 0)) return parts.join(' ');
+      }
+      return [priceLine, ...facts].filter(Boolean).join(' ');
     }
   }
 
@@ -432,13 +461,6 @@ export function buildGroundedExtractiveAnswer(
     const asksBundle = /\b(bundle|pack|kit|set|combo)\b/i.test(message);
     if (priceQuestion && !asksBundle && /\b(bundle|2[- ]?pack|two[- ]?pack|kit|combo)\b/i.test(haystack)) score -= 8;
     if (priceQuestion && asksBundle && /\b(bundle|pack|kit|combo)\b/i.test(haystack)) score += 4;
-    // A 2-pack question is not a bundle question: "cooling vest 2-pack"
-    // was answered with the vest+bandana bundle price live.
-    if (priceQuestion && /\b2[- ]?pack|two[- ]?pack\b/i.test(message) && !/\bbundle\b/i.test(message)) {
-      if (/\b2[- ]?pack|two[- ]?pack\b/i.test(haystack)) score += 8;
-      if (/\bbundle\b/i.test(haystack)) score -= 8;
-    }
-    if (priceQuestion && /\bbundle\b/i.test(message) && /\b2[- ]?pack|two[- ]?pack\b/i.test(haystack) && !/\bbundle\b/i.test(haystack)) score -= 8;
     // Shorter product context = closer exact match, not a variant line
     // of a longer bundle title.
     if (priceQuestion && unit.context && /^price:/i.test(unit.text.trim())) score += Math.max(0, 3 - Math.floor(unit.context.length / 40));

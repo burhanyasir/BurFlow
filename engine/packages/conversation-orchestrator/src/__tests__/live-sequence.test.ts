@@ -72,3 +72,43 @@ describe('live sequence regression', () => {
     expect(chipSets.join(' ')).not.toContain('Check a price');
   });
 });
+
+import { buildGroundedExtractiveAnswer } from '../tenant-grounding';
+import { buildObjectionAnswer, extractCitations, extractProductCards } from '../advanced-sales';
+
+describe('shipping + roman urdu multi-intent + objection sale', () => {
+  const K = [
+    '[Dog Cooling Vest] Product: Dog Cooling Vest — Wet, Wring & Wear | Price: AUD 59.95 | Compare-at price: AUD 84.95 | URL: https://wagbreeze-au.myshopify.com/products/dog-cooling-vest',
+    '[Shipping] Free shipping Australia-wide — no shipping charge at checkout.',
+    '[Shipping] Orders are usually dispatched within 1-3 business days.',
+    '[Shipping] Estimated delivery is 7-17 days after dispatch. Tracking is provided.',
+    '[Lick Mat] Product: Lick Mat Slow Feeder Bundle | Price: AUD 24.95 | URL: https://wagbreeze-au.myshopify.com/products/lick-mat-slow-feeder-bundle',
+  ].join('\n');
+
+  it('english shipping carries free + dispatch + 7-17 delivery', () => {
+    const a = buildGroundedExtractiveAnswer('How much is shipping and how long does delivery take?', K, 'en')!;
+    expect(a).toMatch(/free shipping/i);
+    expect(a).toContain('1-3');
+    expect(a).toContain('7-17');
+  });
+
+  it('roman urdu price+shipping answers both, fully roman urdu', () => {
+    const a = buildGroundedExtractiveAnswer(
+      'Mujhe apne kutte ke liye cooling vest chahiye. Iski qeemat kitni hai aur shipping kab milegi?', K, 'roman-urdu')!;
+    expect(a).toContain('59.95');
+    expect(a).toMatch(/shipping free hai/);
+    expect(a).toContain('7-17');
+    expect(a).not.toMatch(/Estimated delivery|Tracking provided|no shipping charge at checkout\.$/);
+  });
+
+  it('objection mentions verified compare-at sale', () => {
+    const cards = extractProductCards(K);
+    const a = buildObjectionAnswer("That's too expensive", K, cards, 'en')!;
+    expect(a).toMatch(/on sale at .*59\.95.*84\.95/);
+  });
+
+  it('shipping citation never cites an unrelated product page', () => {
+    const cites = extractCitations(K, [], 'How much is shipping?');
+    expect(cites.every((c) => !c.url.includes('lick-mat'))).toBe(true);
+  });
+});

@@ -3228,7 +3228,7 @@ funnelStage: ciResult.funnelStage,
       && !enrichedResponse.includes(qualify.slice(0, 24))) {
     enrichedResponse = `${enrichedResponse} ${qualify}`;
   }
-  const citations = extractCitations(groundingKnowledge, turnCards);
+  const citations = extractCitations(groundingKnowledge, turnCards, message);
   (uiState as any).productCards = turnCards;
   (uiState as any).citations = citations;
   const groundedSuggestedOptions = tenantOwnBusiness
