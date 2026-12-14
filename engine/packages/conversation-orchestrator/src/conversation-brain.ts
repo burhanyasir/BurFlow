@@ -77,7 +77,7 @@ import {
 import {
   detectVisitorLanguage, languageInstruction, extractProductCards,
   relevantProductCards, extractCitations, dynamicChips,
-  buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer,
+  buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
 } from './advanced-sales';
 
@@ -2828,9 +2828,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // dump load can stall on the sync bridge, leaving <2 priced cards
   // and a model paraphrase. A second ranked retrieval aimed at
   // product prices is the reliable path.
+  const boundCards = bindNamedCards(allCards, effectiveQuery);
+  const genericCheapest = /\b(cheapest|lowest[- ]priced|lowest price|least expensive|most affordable)\b/i.test(message)
+    && boundCards.length === 0;
   if (tenantOwnKnowledge && kbProvider?.getRelevantKnowledge
     && (salesIntent === 'comparison' || salesIntent === 'objection')
-    && allCards.filter((c) => c.price).length < 2) {
+    && (allCards.filter((c) => c.price).length < 2
+      || (salesIntent === 'comparison' && !genericCheapest && boundCards.length < 2)
+      || (salesIntent === 'objection' && boundCards.length === 0))) {
     try {
       const namedTerms = effectiveQuery.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
         .filter((w) => w.length > 2 && !/^(what|your|cheapest|compare|comparison|expensive|cheaper|discount|bundle|price|cost|the|and|for|product|products)$/.test(w));
