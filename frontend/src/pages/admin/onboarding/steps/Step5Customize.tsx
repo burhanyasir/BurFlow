@@ -120,7 +120,7 @@ export function Step5Customize({ data, businessProfile, onChange }: Props) {
         </div>
 
         <div>
-          <label className="block text-sm font-medium text-[var(--color-neutral-700)] mb-3">Live Preview</label>
+          <label className="block text-sm font-medium text-[var(--color-neutral-700)] mb-3">Appearance preview</label>
           <div className="relative rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-50)] h-[400px] overflow-hidden">
             <div className="absolute inset-0 flex items-center justify-center">
               <div className="text-center">
@@ -153,7 +153,7 @@ export function Step5Customize({ data, businessProfile, onChange }: Props) {
                 <div className="p-3 border-t border-[var(--color-neutral-100)]">
                   <div className="flex gap-2">
                     <div className="flex-1 h-7 rounded-lg border border-[var(--color-neutral-200)] bg-[var(--color-neutral-50)]" />
-                    <button className="w-7 h-7 rounded-lg flex items-center justify-center text-white" style={{ backgroundColor: data.primaryColor }}>
+                    <button disabled title="Preview only — sending is disabled here" aria-label="Send (disabled in preview)" className="w-7 h-7 rounded-lg flex items-center justify-center text-white opacity-60 cursor-not-allowed" style={{ backgroundColor: data.primaryColor }}>
                       <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5" /></svg>
                     </button>
                   </div>
@@ -161,7 +161,7 @@ export function Step5Customize({ data, businessProfile, onChange }: Props) {
               </div>
             </div>
           </div>
-          <p className="text-xs text-[var(--color-neutral-400)] mt-2 text-center">Preview updates as you change settings.</p>
+          <p className="text-xs text-[var(--color-neutral-400)] mt-2 text-center">Appearance mock only — it updates as you change settings, but it is not the live widget and cannot send messages. You can load the real widget in the next step.</p>
         </div>
       </div>
     </motion.div>

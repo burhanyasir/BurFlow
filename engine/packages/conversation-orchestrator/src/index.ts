@@ -19,7 +19,9 @@ export { processConversationBrain } from './conversation-brain';
 export type { BrainInput, BrainOutput } from './conversation-brain';
 export {
   OUT_OF_KNOWLEDGE_REPLY,
+  buildGroundedExtractiveAnswer,
   buildGroundedSystemPrompt,
+  isGenericSalesSpeech,
   fallbackSuggestedOptions,
   replaceUngroundedPlatformSpeech,
   resolveTenantIdentity,

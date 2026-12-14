@@ -33,7 +33,7 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
 
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
-      <h2 className="text-2xl font-bold text-[var(--color-neutral-900)] mb-2">Verify your sales agent is live</h2>
+      <h2 className="text-2xl font-bold text-[var(--color-neutral-900)] mb-2">Verify the snippet is on your site</h2>
       <p className="text-sm text-[var(--color-neutral-500)] mb-8">Confirm the snippet is on your site so your digital sales employee can start qualifying visitors, capturing leads, and booking demos. Continue unlocks only when this is verified — or when you explicitly skip.</p>
 
       <div className="space-y-6">
@@ -67,7 +67,7 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
             className="w-full rounded-lg border border-[var(--color-neutral-200)] px-3 py-2 text-sm mb-4 outline-none focus:border-[var(--color-accent-500)]"
           />
           <p className="text-xs text-[var(--color-neutral-500)] mb-4">
-            We fetch this page and check it contains the BurFlow widget script with your tenant slug before marking the install verified.
+            We fetch this page and check its HTML contains the BurFlow widget script with your tenant slug. That proves the snippet is published on the page — please also open the site and confirm the launcher bubble actually appears, since theme scripts or consent blockers can still stop it rendering.
           </p>
           <div className="flex items-center gap-4">
             <Button onClick={handleVerify} disabled={verifying || verified} size="lg" className="flex-1">
@@ -76,7 +76,7 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
                   <Progress value={-1} size="sm" className="w-5" />
                   Checking…
                 </span>
-              ) : verified ? 'Verified ✓' : 'Verify Installation'}
+              ) : verified ? 'Snippet verified ✓' : 'Verify Installation'}
             </Button>
           </div>
 
@@ -89,8 +89,8 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
                   </svg>
                 </div>
                 <div>
-                  <p className="text-sm font-semibold text-[var(--color-success-700)]">Sales agent found on your site</p>
-                  <p className="text-xs text-[var(--color-success-600)] mt-0.5">We fetched your page and found the BurFlow snippet with your tenant slug in it.</p>
+                  <p className="text-sm font-semibold text-[var(--color-success-700)]">Snippet found on your page</p>
+                  <p className="text-xs text-[var(--color-success-600)] mt-0.5">We fetched your page and found the BurFlow snippet with your tenant slug in its HTML. Open the site once to confirm the launcher bubble appears for visitors.</p>
                 </div>
               </div>
             </motion.div>

@@ -202,11 +202,11 @@ export function Step3Knowledge({
                 <div className="mt-3 space-y-2">
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-[var(--color-accent-700)] font-medium">
-                      Importing page {crawlProgress.pages} of ~{crawlProgress.maxPages}…
+                      Importing page {crawlProgress.pages} of ~{Math.max(crawlProgress.maxPages, crawlProgress.pages)}…
                     </span>
                     <span className="text-[var(--color-neutral-400)] text-xs">{crawlProgress.remaining} in queue</span>
                   </div>
-                  <Progress value={crawlProgress.maxPages > 0 ? (crawlProgress.pages / crawlProgress.maxPages) * 100 : 0} />
+                  <Progress value={crawlProgress.maxPages > 0 ? Math.min(100, (crawlProgress.pages / Math.max(crawlProgress.maxPages, crawlProgress.pages)) * 100) : 0} />
                   <p className="text-xs text-[var(--color-neutral-400)]">Scanning pages and building your knowledge base. This may take a minute.</p>
                 </div>
               )}

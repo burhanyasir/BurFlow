@@ -204,3 +204,121 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
   }
   return reply;
 }
+
+// ─── Extractive grounded fallback ────────────────────────────────────
+// When the LLM is unavailable (provider outage, timeout, no key), a
+// tenant with its own knowledge must still answer from its chunks —
+// never from generic B2B sales templates. This picks the knowledge
+// sentences most relevant to the question and quotes them verbatim, so
+// prices/policies stay exact. Returns null when nothing in the
+// knowledge matches, so the caller declines instead of inventing.
+
+const STOP_WORDS = new Set([
+  'the', 'a', 'an', 'is', 'are', 'was', 'were', 'do', 'does', 'did', 'you', 'your',
+  'i', 'me', 'my', 'we', 'our', 'it', 'its', 'to', 'for', 'of', 'on', 'in', 'at',
+  'how', 'what', 'when', 'where', 'which', 'who', 'can', 'could', 'would', 'will',
+  'please', 'tell', 'about', 'much', 'many', 'any', 'and', 'or', 'with', 'this',
+  'that', 'there', 'have', 'has', 'get', 'got', 'want', 'need', 'looking', 'know',
+]);
+
+// Question-intent synonyms: the words knowledge sentences use to answer.
+const INTENT_SYNONYMS: Array<{ test: RegExp; terms: string[] }> = [
+  { test: /\b(price|cost|how much|charge|fee)\b/i, terms: ['price', 'cost', '$', 'aud'] },
+  { test: /\b(ship|shipping|deliver|delivery|postage)\b/i, terms: ['ship', 'deliver', 'postage', 'dispatch'] },
+  { test: /\b(exchange|return|refund|wrong size|swap)\b/i, terms: ['exchange', 'return', 'refund'] },
+  { test: /\b(size|sizing|fit|measure)\b/i, terms: ['size', 'sizing', 'measure', 'fit'] },
+  { test: /\b(stock|available|availability)\b/i, terms: ['stock', 'available', 'availability'] },
+  { test: /\b(colou?r|variant)\b/i, terms: ['colour', 'color', 'variant'] },
+];
+
+function contentTerms(text: string): string[] {
+  return Array.from(new Set(
+    text.toLowerCase().replace(/[^a-z0-9$ ]+/g, ' ').split(/\s+/)
+      .filter((w) => w.length > 2 && !STOP_WORDS.has(w)),
+  ));
+}
+
+function knowledgeSentences(knowledge: string): string[] {
+  const cleaned = knowledge
+    .replace(/^\[[^\]]{1,120}\]\s*/gm, '') // [chunk title] labels
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return [];
+  // Protect decimal prices (A$59.95) from the sentence splitter.
+  const protectedText = cleaned.replace(/(\d)\.(\d)/g, '$1\u0001$2');
+  const parts = (protectedText.match(/[^.!?\n]+[.!?]+|[^.!?\n]+$/g) || [protectedText])
+    .map((part) => part.replace(/\u0001/g, '.'));
+  return parts.map((s) => s.trim()).filter((s) => s.length >= 12 && s.length <= 400);
+}
+
+export function buildGroundedExtractiveAnswer(message: string, knowledge: string): string | null {
+  const sentences = knowledgeSentences(knowledge || '');
+  if (sentences.length === 0) return null;
+
+  const queryTerms = contentTerms(message);
+  const intentTerms = INTENT_SYNONYMS.filter((i) => i.test.test(message)).flatMap((i) => i.terms);
+  const priceQuestion = /\b(price|cost|how much|charge|fee)\b/i.test(message);
+  if (queryTerms.length === 0 && intentTerms.length === 0) return null;
+
+  const scored = sentences.map((sentence, index) => {
+    const lower = sentence.toLowerCase();
+    let score = 0;
+    let distinctiveHits = 0;
+    for (const term of queryTerms) {
+      if (lower.includes(term)) { score += 3; distinctiveHits++; }
+    }
+    for (const term of intentTerms) {
+      if (lower.includes(term)) score += 2;
+    }
+    if (priceQuestion && extractPriceAmounts(sentence).length > 0) score += 4;
+    if (/\b(free|days?|weeks?)\b/i.test(sentence) && intentTerms.length > 0) score += 1;
+    return { sentence, index, score, distinctiveHits };
+  }).filter((s) => s.score > 0);
+
+  if (scored.length === 0) return null;
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+
+  // Require a real match: a distinctive query term in the best sentence,
+  // or an intent answer (e.g. a shipping sentence for a shipping ask).
+  const best = scored[0];
+  const bestLower = best.sentence.toLowerCase();
+  const intentHit = intentTerms.some((t) => bestLower.includes(t));
+  if (best.distinctiveHits === 0 && !intentHit) return null;
+  // When the question names a specific thing (a product, a place), the
+  // answer sentence must mention it — a priced sentence about something
+  // else does not answer "price of a laptop".
+  const intentVocab = new Set([
+    ...INTENT_SYNONYMS.flatMap((i) => i.terms),
+    'price', 'cost', 'charge', 'fee', 'ship', 'shipping', 'deliver', 'delivery',
+    'exchange', 'return', 'refund', 'size', 'stock', 'available', 'colour', 'color',
+  ]);
+  const namedTerms = queryTerms.filter((t) => !intentVocab.has(t));
+  if (namedTerms.length > 0 && !scored.some((c) => namedTerms.some((t) => c.sentence.toLowerCase().includes(t)))) {
+    return null;
+  }
+  // A price question needs a priced sentence, not a nearby mention.
+  if (priceQuestion && !scored.some((s) => extractPriceAmounts(s.sentence).length > 0)) return null;
+
+  const picked: typeof scored = [];
+  const seen = new Set<string>();
+  for (const candidate of scored) {
+    if (picked.length >= 3) break;
+    if (candidate.score < Math.max(3, best.score - 4)) continue;
+    const key = candidate.sentence.toLowerCase().slice(0, 60);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    picked.push(candidate);
+  }
+  if (picked.length === 0) return null;
+  picked.sort((a, b) => a.index - b.index);
+  const answer = picked.map((p) => p.sentence).join(' ').trim();
+  return answer.length > 600 ? `${answer.slice(0, 597).trim()}…` : answer;
+}
+
+/** Generic B2B sales-template speech that must never answer for a tenant with its own knowledge. */
+const GENERIC_SALES_SPEECH_RE =
+  /\b(team size|company size|monthly conversations|professional plan|starter plan|enterprise plan|book a demo|free trial|pricing depends on|specific needs of your business|tailored quote|custom quote|sales team for a|right plan|plan that best fits)\b/i;
+
+export function isGenericSalesSpeech(reply: string): boolean {
+  return GENERIC_SALES_SPEECH_RE.test(reply || '');
+}
