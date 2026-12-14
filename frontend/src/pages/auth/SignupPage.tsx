@@ -1,4 +1,4 @@
-import { useState, useMemo, type FormEvent } from 'react';
+import { useState, useMemo, useEffect, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { SEO } from '../../components/SEO';
 import { AuthLayout } from './AuthLayout';
@@ -74,6 +74,31 @@ export default function SignupPage() {
       return '';
     }
   });
+  const normalizedScannedUrl = (() => {
+    if (!scannedUrl) return '';
+    try {
+      const withScheme = /^https?:\/\//i.test(scannedUrl) ? scannedUrl : `https://${scannedUrl}`;
+      return new URL(withScheme).toString();
+    } catch { return ''; }
+  })();
+  // Carry the scanned site into onboarding: workspace website + first
+  // knowledge source, so setup starts with it already filled in.
+  useEffect(() => {
+    if (!normalizedScannedUrl) return;
+    try {
+      const key = 'onboarding_v2_progress';
+      const saved = JSON.parse(localStorage.getItem(key) || '{}');
+      const merged = {
+        ...saved,
+        workspace: { ...(saved.workspace || {}), website: saved.workspace?.website || normalizedScannedUrl },
+        knowledge: {
+          ...(saved.knowledge || {}),
+          websites: Array.from(new Set([...(saved.knowledge?.websites || []), normalizedScannedUrl])),
+        },
+      };
+      localStorage.setItem(key, JSON.stringify(merged));
+    } catch { /* storage unavailable — signup still works */ }
+  }, [normalizedScannedUrl]);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -118,6 +143,11 @@ export default function SignupPage() {
         subtitle="Start your free trial — no credit card required."
         showTrustBadges
       >
+      {normalizedScannedUrl && (
+        <div className="mb-4 rounded-[var(--radius-md)] border border-[var(--color-success-500)]/40 bg-[var(--color-success-500)]/10 px-3 py-2.5 text-sm text-[var(--color-neutral-900)]">
+          Setting up your sales agent for <span className="font-semibold">{normalizedScannedUrl}</span> — this site is saved and will be pre-filled during setup.
+        </div>
+      )}
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label htmlFor="signup-name" className="block text-sm font-medium text-[var(--color-neutral-900)] mb-1.5">
