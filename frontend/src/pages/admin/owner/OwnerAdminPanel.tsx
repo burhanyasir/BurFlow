@@ -1,4 +1,4 @@
-﻿import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { cn } from '../../../utils/cn';
 import { useTheme } from '../../../theme/ThemeProvider';
 import OwnerInbox from './OwnerInbox';
@@ -76,6 +76,12 @@ interface TenantSummary {
   conversationsCount: number;
   teamMembersCount: number;
   knowledgeBasesCount: number;
+  leadsCount?: number;
+  documentsCount?: number;
+  chunksCount?: number;
+  failedDocuments?: number;
+  usageThisMonth?: number;
+  usageLimit?: number;
   createdAt: string;
 }
 
@@ -84,8 +90,24 @@ interface PlatformStats {
   mrr: number;
   activeSubscriptions: number;
   trialSubscriptions: number;
+  pastDueSubscriptions?: number;
+  cancelledSubscriptions?: number;
+  planDistribution?: Record<string, number>;
   totalConversations: number;
+  conversations7d?: number;
+  conversations30d?: number;
+  activeConversations?: number;
+  totalLeads?: number;
+  leads7d?: number;
+  leads30d?: number;
   totalTeamMembers: number;
+  knowledge?: { documentsTotal: number; documentsFailed: number; documentsProcessing: number; chunksTotal: number; tenantsWithKnowledge: number; tenantsWithoutKnowledge: number; healthy: boolean };
+  recentLeads?: { id: string; email: string | null; phone: string | null; name: string | null; leadScore: number; buyingIntent: string; createdAt: string; tenantName: string | null }[];
+  recentConversations?: { id: string; status: string; messageCount: number; startedAt: string; tenantName: string | null; lastMessage: string | null }[];
+  topTenants?: { id: string; name: string; conversations: number }[];
+  whop?: { checkoutConfigured: number; checkoutTotal: number; planIdsConfigured: number; webhookSecretSet: boolean; portalUrl: string; ready: boolean };
+  system?: { status: string; database: string; dbLatencyMs: number | null; uptimeSeconds: number; nodeEnv: string; version: string };
+  generatedAt?: string;
 }
 
 interface PlanLimits {
@@ -256,16 +278,24 @@ function ToastContainer({ toasts, onRemove }: { toasts: { id: number; message: s
   );
 }
 
-function StatTile({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
+function StatTile({ icon, label, value, sub }: { icon: React.ReactNode; label: string; value: string; sub?: string }) {
   return (
     <div className="flex items-center gap-4 rounded-2xl border border-hairline bg-surface p-5">
       <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">{icon}</div>
-      <div>
+      <div className="min-w-0">
         <p className="font-display text-xl font-bold tabular-nums">{value}</p>
         <p className="text-xs text-muted-foreground">{label}</p>
+        {sub && <p className="mt-0.5 truncate text-[11px] text-muted-foreground/70">{sub}</p>}
       </div>
     </div>
   );
+}
+
+function formatUptime(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+  return `${Math.floor(seconds / 86400)}d ${Math.floor((seconds % 86400) / 3600)}h`;
 }
 
 // ─── Login View ───────────────────────────────────────────────────────
@@ -387,6 +417,9 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [planFilter, setPlanFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [sortBy, setSortBy] = useState('newest');
   const [selectedTenantId, setSelectedTenantId] = useState<string | null>(null);
   const [tenantDetail, setTenantDetail] = useState<TenantDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -419,7 +452,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     try {
       const [tenantsRes, statsRes] = await Promise.allSettled([
         ownerFetch<{ tenants: TenantSummary[]; total: number }>('/tenants?limit=100'),
-        ownerFetch<PlatformStats>('/stats'),
+        ownerFetch<PlatformStats>('/overview'),
       ]);
       if (tenantsRes.status === 'fulfilled') setTenants(tenantsRes.value.tenants || []);
       if (statsRes.status === 'fulfilled') setPlatformStats(statsRes.value);
@@ -610,17 +643,27 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     }
   };
 
-  const filteredTenants = tenants.filter((t) => {
-    if (!search.trim()) return true;
-    const q = search.toLowerCase();
-    return (
-      t.name.toLowerCase().includes(q) ||
-      t.ownerEmail.toLowerCase().includes(q) ||
-      t.ownerName.toLowerCase().includes(q) ||
-      t.id.toLowerCase().includes(q) ||
-      t.slug.toLowerCase().includes(q)
-    );
-  });
+  const filteredTenants = tenants
+    .filter((t) => {
+      if (planFilter && t.plan.toLowerCase() !== planFilter) return false;
+      if (statusFilter && t.subscriptionStatus.toLowerCase() !== statusFilter) return false;
+      if (!search.trim()) return true;
+      const q = search.toLowerCase();
+      return (
+        t.name.toLowerCase().includes(q) ||
+        t.ownerEmail.toLowerCase().includes(q) ||
+        t.ownerName.toLowerCase().includes(q) ||
+        t.id.toLowerCase().includes(q) ||
+        t.slug.toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => {
+      if (sortBy === 'conversations') return b.conversationsCount - a.conversationsCount;
+      if (sortBy === 'leads') return (b.leadsCount || 0) - (a.leadsCount || 0);
+      if (sortBy === 'usage') return (b.usageThisMonth || 0) - (a.usageThisMonth || 0);
+      if (sortBy === 'name') return a.name.localeCompare(b.name);
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    });
 
   const isBusy = (key: string) => actionLoading === key;
 
@@ -712,12 +755,79 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
         )}
         {/* Platform Stats */}
         {platformStats && !loading && (
+          <>
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <StatTile icon={<Building2 className="size-4" />} label="Total Tenants" value={platformStats.totalTenants.toLocaleString()} />
-            <StatTile icon={<CreditCard className="size-4" />} label="MRR" value={formatCurrency(platformStats.mrr)} />
-            <StatTile icon={<CheckCircle className="size-4" />} label="Active Subs" value={platformStats.activeSubscriptions.toLocaleString()} />
-            <StatTile icon={<Timer className="size-4" />} label="Trial Subs" value={platformStats.trialSubscriptions.toLocaleString()} />
+            <StatTile icon={<Building2 className="size-4" />} label="Total Tenants" value={platformStats.totalTenants.toLocaleString()} sub={platformStats.planDistribution ? Object.entries(platformStats.planDistribution).map(([k, v]) => `${k} ${v}`).join(' · ') : undefined} />
+            <StatTile icon={<CreditCard className="size-4" />} label="MRR (active plans)" value={formatCurrency(platformStats.mrr)} sub={`${platformStats.activeSubscriptions} active · ${platformStats.trialSubscriptions} trial${platformStats.pastDueSubscriptions ? ` · ${platformStats.pastDueSubscriptions} past due` : ''}`} />
+            <StatTile icon={<MessageSquare className="size-4" />} label="Conversations" value={platformStats.totalConversations.toLocaleString()} sub={`${platformStats.conversations7d ?? 0} last 7d · ${platformStats.activeConversations ?? 0} active now`} />
+            <StatTile icon={<Users className="size-4" />} label="Leads captured" value={(platformStats.totalLeads ?? 0).toLocaleString()} sub={`${platformStats.leads7d ?? 0} last 7d · ${platformStats.leads30d ?? 0} last 30d`} />
           </div>
+
+          <div className="grid gap-4 lg:grid-cols-3">
+            <div className="rounded-2xl border border-hairline bg-surface p-5">
+              <h2 className="mb-3 flex items-center gap-2 font-display text-sm font-bold"><Shield className="size-4 text-primary" /> System health</h2>
+              {platformStats.system ? (
+                <dl className="space-y-1.5 text-xs text-muted-foreground">
+                  <div className="flex justify-between"><dt>Status</dt><dd className={platformStats.system.status === 'ok' ? 'font-semibold text-success-300' : 'font-semibold text-error-300'}>{platformStats.system.status}</dd></div>
+                  <div className="flex justify-between"><dt>Database</dt><dd className="text-foreground">{platformStats.system.database}{platformStats.system.dbLatencyMs !== null ? ` · ${platformStats.system.dbLatencyMs}ms` : ''}</dd></div>
+                  <div className="flex justify-between"><dt>Uptime</dt><dd className="text-foreground">{formatUptime(platformStats.system.uptimeSeconds)}</dd></div>
+                  <div className="flex justify-between"><dt>Environment</dt><dd className="text-foreground">{platformStats.system.nodeEnv} · v{platformStats.system.version}</dd></div>
+                </dl>
+              ) : <p className="text-xs text-muted-foreground">Health data unavailable.</p>}
+            </div>
+            <div className="rounded-2xl border border-hairline bg-surface p-5">
+              <h2 className="mb-3 flex items-center gap-2 font-display text-sm font-bold"><CreditCard className="size-4 text-primary" /> Whop billing</h2>
+              {platformStats.whop ? (
+                <dl className="space-y-1.5 text-xs text-muted-foreground">
+                  <div className="flex justify-between"><dt>Checkout links</dt><dd className="text-foreground">{platformStats.whop.checkoutConfigured}/{platformStats.whop.checkoutTotal} configured</dd></div>
+                  <div className="flex justify-between"><dt>Plan IDs</dt><dd className="text-foreground">{platformStats.whop.planIdsConfigured}/{platformStats.whop.checkoutTotal} configured</dd></div>
+                  <div className="flex justify-between"><dt>Webhook secret</dt><dd className={platformStats.whop.webhookSecretSet ? 'text-success-300' : 'text-error-300'}>{platformStats.whop.webhookSecretSet ? 'set' : 'missing'}</dd></div>
+                  <div className="flex justify-between"><dt>Ready to sell</dt><dd className={platformStats.whop.ready ? 'font-semibold text-success-300' : 'font-semibold text-warning-300'}>{platformStats.whop.ready ? 'yes' : 'not yet'}</dd></div>
+                </dl>
+              ) : <p className="text-xs text-muted-foreground">Billing config unavailable.</p>}
+            </div>
+            <div className="rounded-2xl border border-hairline bg-surface p-5">
+              <h2 className="mb-3 flex items-center gap-2 font-display text-sm font-bold"><FileText className="size-4 text-primary" /> Knowledge health</h2>
+              {platformStats.knowledge ? (
+                <dl className="space-y-1.5 text-xs text-muted-foreground">
+                  <div className="flex justify-between"><dt>Documents / chunks</dt><dd className="text-foreground">{platformStats.knowledge.documentsTotal} / {platformStats.knowledge.chunksTotal}</dd></div>
+                  <div className="flex justify-between"><dt>Failed / processing</dt><dd className={platformStats.knowledge.documentsFailed ? 'text-error-300' : 'text-foreground'}>{platformStats.knowledge.documentsFailed} / {platformStats.knowledge.documentsProcessing}</dd></div>
+                  <div className="flex justify-between"><dt>Tenants with knowledge</dt><dd className="text-foreground">{platformStats.knowledge.tenantsWithKnowledge}</dd></div>
+                  <div className="flex justify-between"><dt>Tenants without</dt><dd className={platformStats.knowledge.tenantsWithoutKnowledge ? 'text-warning-300' : 'text-foreground'}>{platformStats.knowledge.tenantsWithoutKnowledge}</dd></div>
+                </dl>
+              ) : <p className="text-xs text-muted-foreground">Knowledge data unavailable.</p>}
+            </div>
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <div className="rounded-2xl border border-hairline bg-surface p-5">
+              <h2 className="mb-3 font-display text-sm font-bold">Recent leads</h2>
+              {(platformStats.recentLeads || []).length === 0 ? <p className="text-xs text-muted-foreground">No leads captured yet.</p> : (
+                <ul className="space-y-2.5">
+                  {(platformStats.recentLeads || []).map((l) => (
+                    <li key={l.id} className="flex items-center justify-between gap-3 text-xs">
+                      <span className="min-w-0"><span className="block truncate font-medium text-foreground">{l.name || l.email || l.phone || 'Lead'}</span><span className="text-muted-foreground">{l.tenantName || 'Unknown tenant'} · {formatDate(l.createdAt)}</span></span>
+                      <span className="shrink-0 rounded-full border border-hairline px-2 py-0.5 text-[11px] text-muted-foreground">{l.buyingIntent} · {l.leadScore}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="rounded-2xl border border-hairline bg-surface p-5">
+              <h2 className="mb-3 font-display text-sm font-bold">Recent conversations</h2>
+              {(platformStats.recentConversations || []).length === 0 ? <p className="text-xs text-muted-foreground">No conversations yet.</p> : (
+                <ul className="space-y-2.5">
+                  {(platformStats.recentConversations || []).map((c) => (
+                    <li key={c.id} className="flex items-center justify-between gap-3 text-xs">
+                      <span className="min-w-0"><span className="block truncate font-medium text-foreground">{c.lastMessage || 'Conversation'}</span><span className="text-muted-foreground">{c.tenantName || 'Unknown tenant'} · {formatDate(c.startedAt)}</span></span>
+                      <span className="shrink-0 rounded-full border border-hairline px-2 py-0.5 text-[11px] text-muted-foreground">{c.status} · {c.messageCount} msgs</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+          </>
         )}
 
         {/* Subscription Requests */}
@@ -785,6 +895,21 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                 </button>
               )}
             </div>
+            <select value={planFilter} onChange={(e) => setPlanFilter(e.target.value)} aria-label="Filter by plan" className="h-12 rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground focus:border-primary focus:outline-none">
+              <option value="">All plans</option>
+              {PLAN_OPTIONS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+            </select>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Filter by status" className="h-12 rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground focus:border-primary focus:outline-none">
+              <option value="">All statuses</option>
+              {STATUS_OPTIONS.map((st) => <option key={st.id} value={st.id}>{st.label}</option>)}
+            </select>
+            <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} aria-label="Sort tenants" className="h-12 rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground focus:border-primary focus:outline-none">
+              <option value="newest">Newest</option>
+              <option value="conversations">Most conversations</option>
+              <option value="leads">Most leads</option>
+              <option value="usage">Highest usage</option>
+              <option value="name">Name</option>
+            </select>
             <button
               onClick={() => setShowAddTenant(!showAddTenant)}
               className="flex h-12 items-center justify-center gap-2 rounded-xl border border-primary/30 bg-primary/10 px-5 text-sm font-semibold text-primary transition hover:bg-primary/20"
@@ -907,7 +1032,9 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                         <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
                           <span className="flex items-center gap-1"><MessageSquare className="size-3" /> {t.conversationsCount.toLocaleString()} convos</span>
                           <span className="flex items-center gap-1"><Users className="size-3" /> {t.teamMembersCount} members</span>
-                          <span className="flex items-center gap-1"><FileText className="size-3" /> {t.knowledgeBasesCount} KBs</span>
+                          <span className="flex items-center gap-1"><FileText className="size-3" /> {t.knowledgeBasesCount} KBs · {t.documentsCount ?? 0} docs · {t.chunksCount ?? 0} chunks{(t.failedDocuments ?? 0) > 0 ? ` · ${t.failedDocuments} failed` : ''}</span>
+                          <span className="flex items-center gap-1"><Users className="size-3" /> {t.leadsCount ?? 0} leads</span>
+                          <span className="flex items-center gap-1"><TrendingUp className="size-3" /> {t.usageThisMonth ?? 0}/{t.usageLimit ?? '—'} this month</span>
                         </div>
                       </div>
 
