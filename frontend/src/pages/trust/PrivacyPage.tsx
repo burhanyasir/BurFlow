@@ -24,11 +24,11 @@ const sections = [
   },
   {
     title: 'Cookie Usage',
-    body: 'We use essential cookies for authentication and session management, analytics cookies to understand platform usage patterns, and functional cookies to remember preferences. Third-party cookies are used only for payment processing (Paddle) and error monitoring. You can manage cookie preferences through your browser settings.',
+    body: 'We use essential cookies for authentication and session management, analytics cookies to understand platform usage patterns, and functional cookies to remember preferences. Third-party cookies are used only for payment processing (Whop) and error monitoring. You can manage cookie preferences through your browser settings.',
   },
   {
     title: 'Third-Party Data Sharing',
-    body: 'We share data only with subprocessors necessary to deliver the service: Paddle (payment processing), SendGrid (email delivery), OpenAI (embedding generation), Cloudflare (CDN), and AWS (infrastructure). All subprocessors are contractually bound to data protection standards equivalent to our own. We do not sell personal data.',
+    body: 'We share data only with subprocessors necessary to deliver the service: Whop (payment processing), SendGrid (email delivery), OpenAI (embedding generation), Cloudflare (CDN), and AWS (infrastructure). All subprocessors are contractually bound to data protection standards equivalent to our own. We do not sell personal data.',
   },
   {
     title: 'Contact for Privacy Questions',

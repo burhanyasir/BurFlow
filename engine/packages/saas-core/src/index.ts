@@ -114,17 +114,17 @@ export type {
 } from './types';
 export type { BrandIntelligence } from './types';
 export type { HandoffRequest } from './db/repositories';
-export { PaddleClient, PADDLE_PLANS, getPlanLimits } from './paddle';
-export type { PaddlePlanConfig, PlanLimits } from './paddle';
 export {
-  PADDLE_TIERS, PADDLE_TIERS_BY_ID, PADDLE_TRIAL_DAYS,
-  getTierById, getTierPriceId, findPlanByPaddlePriceId,
-} from './config/paddle-plans';
+  WHOP_TIERS, WHOP_TIERS_BY_ID, WHOP_TRIAL_DAYS,
+  getTierById, getTierWhopPlanId, findPlanByWhopPlanId, getTierCheckoutUrl, isWhopConfigured,
+} from './config/whop-plans';
 export type {
-  PaddleTierConfig, PaddlePriceConfig, PaddleCountryPriceOverride,
-} from './config/paddle-plans';
+  WhopTierConfig, WhopPriceConfig, WhopCountryPriceOverride,
+} from './config/whop-plans';
+export { WHOP_PLANS, getPlanLimits } from './config/plan-limits';
+export type { WhopPlanConfig, PlanLimits } from './config/plan-limits';
 // Plan/quota catalog only. StripeClient and the Stripe checkout types are
-// quarantined �?" Paddle is the sole billing provider and no production code
+// quarantined �?" Whop is the sole billing provider and no production code
 // may reach Stripe anymore.
 export { getPlanConfig, isUnlimited, UNLIMITED_THRESHOLD } from './stripe';
 export type { PlanConfig, StripePlanConfig } from './stripe';

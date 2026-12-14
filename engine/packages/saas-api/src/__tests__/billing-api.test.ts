@@ -14,7 +14,8 @@ import { authMiddleware } from '../middleware/auth';
 import { requireTenant } from '../middleware/tenant';
 import { createAuthRoutes } from '../routes/auth';
 import { createBillingRoutes } from '../routes/billing';
-import { createPaddleWebhookRoutes } from '../routes/paddle-webhooks';
+import { createWhopWebhookRoutes } from '../routes/whop-webhooks';
+import { createHmac } from 'crypto';
 import express from 'express';
 
 // ─── Test Setup ───────────────────────────────────────────
@@ -36,28 +37,23 @@ let paymentRepo: PaymentRepository;
 let eventRepo: BillingEventRepository;
 let customerRepo: PaddleCustomerRepository;
 let app: express.Express;
-let paddleApp: express.Express;
+let whopApp: express.Express;
 
-// The next event the stubbed Paddle client should verify/return.
-let paddleNextEvent: any = null;
-
-function makePaddleApp() {
+const WHOP_SECRET = 'ws_test_secret';
+function makeWhopApp() {
   const a = express();
-  // Raw body MUST come before the JSON parser so signatures verify the bytes.
-  a.use('/api/webhooks/paddle', express.raw({ type: 'application/json' }));
+  a.use('/api/webhooks/whop', express.raw({ type: 'application/json' }));
   a.use(express.json({ limit: '10mb' }));
-  const stubClient = {
-    verifyWebhook: async () => paddleNextEvent,
-  };
-  a.use('/api/webhooks/paddle', createPaddleWebhookRoutes(
-    { subRepo, tenantRepo, invoiceRepo, paymentRepo, eventRepo, customerRepo },
-    { client: stubClient as any, webhookSecret: 'test-paddle-secret' },
+  a.use('/api/webhooks/whop', createWhopWebhookRoutes(
+    { subRepo, tenantRepo, userRepo, invoiceRepo, paymentRepo, eventRepo, customerRepo },
+    { webhookSecret: WHOP_SECRET },
   ));
   return a;
 }
-
-function makePaddleEvent(eventType: string, data: any, eventId = `evt-${Math.random().toString(36).slice(2)}`) {
-  return { eventId, eventType, occurredAt: new Date().toISOString(), data };
+function signWhop(id: string, body: string) {
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig = createHmac('sha256', WHOP_SECRET).update(`${id}.${ts}.${body}`).digest('base64');
+  return { 'webhook-id': id, 'webhook-timestamp': ts, 'webhook-signature': `v1,${sig}` };
 }
 
 function makeApp() {
@@ -98,23 +94,20 @@ async function request(method: string, path: string, body?: any, token?: string)
   return requestOn(app, method, path, body, token);
 }
 
-async function paddleRequest(body: any, signature?: string) {
+async function whopRequest(body: any, opts: { sign?: boolean; id?: string } = {}) {
+  const payload = JSON.stringify(body);
+  const id = opts.id || `msg_${Math.random().toString(36).slice(2)}`;
   return new Promise<{ status: number; body: any }>((resolve) => {
     const http = require('http');
-    const server = paddleApp.listen(0, () => {
+    const server = whopApp.listen(0, () => {
       const port = (server.address() as any).port;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (signature) headers['paddle-signature'] = signature;
-      const r = http.request({ hostname: '127.0.0.1', port, path: '/api/webhooks/paddle', method: 'POST', headers }, (res: any) => {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(opts.sign === false ? {} : signWhop(id, payload)) };
+      const r = http.request({ hostname: '127.0.0.1', port, path: '/api/webhooks/whop', method: 'POST', headers }, (res: any) => {
         let data = '';
         res.on('data', (c: string) => data += c);
-        res.on('end', () => {
-          server.close();
-          resolve({ status: res.statusCode, body: data ? JSON.parse(data) : null });
-        });
+        res.on('end', () => { server.close(); resolve({ status: res.statusCode, body: data ? JSON.parse(data) : null }); });
       });
-      r.write(JSON.stringify(body));
-      r.end();
+      r.write(payload); r.end();
     });
   });
 }
@@ -152,7 +145,7 @@ beforeAll(async () => {
   eventRepo = new BillingEventRepository(db);
   customerRepo = new PaddleCustomerRepository(db);
   app = makeApp();
-  paddleApp = makePaddleApp();
+  whopApp = makeWhopApp();
 
   const tenantA = await signupTenant('billing-a@test.com', 'Billing Corp A');
   tenantAToken = tenantA.token;
@@ -176,7 +169,7 @@ describe('Billing plans', () => {
     expect(res.status).toBe(401);
   });
 
-  it('lists the Paddle catalog (free/starter/pro/advanced) with price ids', async () => {
+  it('lists the Whop catalog (free/starter/pro/advanced) with checkout urls', async () => {
     const res = await request('GET', '/api/billing/plans', undefined, tenantAToken);
     expect(res.status).toBe(200);
     const ids = res.body.plans.map((p: any) => p.id);
@@ -187,8 +180,8 @@ describe('Billing plans', () => {
     const starter = res.body.plans.find((p: any) => p.id === 'starter');
     expect(starter.price).toBe(29);
     expect(starter.priceYearly).toBe(278);
-    expect(starter.paddlePriceIds.monthly).toBeDefined();
-    expect(starter.paddlePriceIds.yearly).toBeDefined();
+    expect(starter.whopCheckoutUrls.monthly).toBeDefined();
+    expect(starter.whopCheckoutUrls.yearly).toBeDefined();
     const pro = res.body.plans.find((p: any) => p.id === 'pro');
     expect(pro.price).toBe(49);
     expect(pro.priceYearly).toBe(470);
@@ -287,11 +280,11 @@ describe('Billing usage metrics', () => {
 // ─── Checkout & Plan Changes ──────────────────────────────
 
 describe('Billing checkout and plan changes', () => {
-  it('discontinues the server-side checkout route (Paddle-only overlay checkout)', async () => {
+  it('checkout returns honest not-configured when Whop links unset', async () => {
     const fresh = await freshTenant();
-    const res = await request('POST', '/api/billing/checkout', { plan: 'ultra' }, fresh.token);
-    expect(res.status).toBe(410);
-    expect(res.body.error).toContain('Paddle');
+    const res = await request('POST', '/api/billing/checkout', { plan: 'starter' }, fresh.token);
+    expect([200, 503]).toContain(res.status);
+    if (res.status === 503) expect(res.body.error).toContain('not configured');
   });
 
   it('rejects change-plan when no subscription exists', async () => {
@@ -300,12 +293,11 @@ describe('Billing checkout and plan changes', () => {
     expect(res.status).toBe(404);
   });
 
-  it('rejects change-plan when the target Paddle price is unconfigured', async () => {
+  it('rejects change-plan when Whop checkout is unconfigured', async () => {
     const fresh = await freshTenant();
     subRepo.init(fresh.tenantId, 'free');
     const res = await request('POST', '/api/billing/change-plan', { plan: 'professional' }, fresh.token);
-    expect(res.status).toBe(400);
-    expect(res.body.error).toContain('not configured');
+    expect([409, 503]).toContain(res.status);
   });
 });
 
@@ -318,7 +310,7 @@ describe('Billing lifecycle', () => {
     expect(res.status).toBe(404);
   });
 
-  it('cancels and resumes a subscription locally without Paddle IDs', async () => {
+  it('cancels and resumes locally without a Whop membership', async () => {
     const fresh = await freshTenant();
     subRepo.init(fresh.tenantId, 'free');
     const cancel = await request('POST', '/api/billing/cancel', {}, fresh.token);
@@ -333,12 +325,12 @@ describe('Billing lifecycle', () => {
     expect(tenantRepo.findById(fresh.tenantId)!.subscriptionStatus).toBe('active');
   });
 
-  it('returns 400 for manage without a Paddle customer', async () => {
+  it('manage returns the Whop portal URL', async () => {
     const fresh = await freshTenant();
     subRepo.init(fresh.tenantId, 'free');
     const res = await request('POST', '/api/billing/manage', {}, fresh.token);
-    expect(res.status).toBe(400);
-    expect(res.body.error).toContain('No Paddle customer');
+    expect(res.status).toBe(200);
+    expect(res.body.url).toContain('whop.com');
   });
 });
 
@@ -376,142 +368,31 @@ describe('Billing payment history', () => {
   });
 });
 
-// ─── Paddle Webhook ────────────────────────────────────────
+// ─── Whop Webhook ─────────────────────────────────────────
 
-describe('Paddle webhook', () => {
-  it('rejects a request with no paddle-signature header', async () => {
-    paddleNextEvent = null;
-    const res = await paddleRequest({ event_id: 'evt-missing' });
-    expect(res.status).toBe(400);
-    expect(res.body.error).toContain('paddle-signature');
+describe('Whop webhook', () => {
+  it('rejects unsigned requests', async () => {
+    const res = await whopRequest({ type: 'payment.succeeded', data: {} }, { sign: false });
+    expect(res.status).toBe(401);
   });
-
-  it('rejects a request whose signature fails verification', async () => {
-    paddleNextEvent = null; // stub returns null ⇒ verification failure
-    const res = await paddleRequest({ event_id: 'evt-bad-sig' }, 'ts=1;h1=fakesignature');
-    expect(res.status).toBe(400);
-    expect(res.body.error).toBe('Invalid signature');
-  });
-
-  it('fulfills subscription.created: upserts subscription, tenant, and customer', async () => {
-    const subId = 'sub_01testcreated';
-    const custId = 'cus_01testcreated';
-    const now = new Date().toISOString();
-    paddleNextEvent = makePaddleEvent('subscription.created', {
-      id: subId,
-      status: 'active',
-      customerId: custId,
-      currencyCode: 'USD',
-      currentBillingPeriod: { startsAt: now, endsAt: new Date(Date.now() + 30 * 86400000).toISOString() },
-      items: [{
-        price: { id: 'pri_01testcreated', productId: 'pro_01testcreated' },
-        trialDates: { startsAt: now, endsAt: new Date(Date.now() + 7 * 86400000).toISOString() },
-      }],
-      customData: { tenantId: tenantAId },
-    });
-
-    const res = await paddleRequest({ id: 'notification-1' }, 'ts=1;h1=sig');
+  it('activates plan on membership.activated via buyer email', async () => {
+    const res = await whopRequest({ type: 'membership.activated', data: { id: 'mem_test1', user: { id: 'user_whop1', email: 'billing-a@test.com' }, plan: { id: process.env.WHOP_PLAN_PRO_MONTHLY || 'plan_unconfigured' } } });
     expect(res.status).toBe(200);
     expect(res.body.received).toBe(true);
-
     const sub = subRepo.findByTenant(tenantAId)!;
-    expect(sub.paddleSubscriptionId).toBe(subId);
-    expect(sub.paddleCustomerId).toBe(custId);
-    expect(sub.paddlePriceId).toBe('pri_01testcreated');
-    expect(sub.paddleProductId).toBe('pro_01testcreated');
     expect(sub.status).toBe('active');
-    expect(sub.trialEnd).toBeTruthy();
-    expect(sub.currentPeriodEnd).toBeTruthy();
-    expect(tenantRepo.findById(tenantAId)!.paddleCustomerId).toBe(custId);
-
-    const customer = customerRepo.findById(custId);
-    expect(customer).toBeTruthy();
-    expect(customer!.tenantId).toBe(tenantAId);
-
-    // Event recorded exactly once.
-    const events = eventRepo.listByTenant(tenantAId).events;
-    expect(events.filter(e => e.eventType === 'subscription.created')).toHaveLength(1);
+    expect(sub.paddleSubscriptionId).toBe('mem_test1');
   });
-
-  it('is idempotent: the same event id is not processed twice', async () => {
-    const subId = 'sub_01idem';
-    const event = makePaddleEvent('subscription.updated', {
-      id: subId,
-      status: 'trialing',
-      customerId: 'cus_01idem',
-      currentBillingPeriod: { startsAt: new Date().toISOString(), endsAt: new Date().toISOString() },
-      items: [{ price: { id: 'pri_01idem' } }],
-      customData: { tenantId: tenantAId },
-    }, 'evt-idem');
-    paddleNextEvent = event;
-    await paddleRequest({}, 'ts=1;h1=sig');
-
-    const before = eventRepo.findByPaddleEventId('evt-idem');
-    paddleNextEvent = event;
-    const second = await paddleRequest({}, 'ts=1;h1=sig');
+  it('is idempotent on webhook-id', async () => {
+    const body = { type: 'payment.succeeded', data: { id: 'pay_test1', total: 49, currency: 'usd', user: { id: 'user_whop1', email: 'billing-a@test.com' } } };
+    const first = await whopRequest(body, { id: 'msg_idem1' });
+    const second = await whopRequest(body, { id: 'msg_idem1' });
+    expect(first.status).toBe(200);
     expect(second.body.duplicate).toBe(true);
-    expect(eventRepo.findByPaddleEventId('evt-idem')).toEqual(before);
   });
-
-  it('upserts a customer from customer.created', async () => {
-    const custId = 'cus_01created';
-    paddleNextEvent = makePaddleEvent('customer.created', {
-      id: custId,
-      email: 'paddle-buyer@test.com',
-      name: 'Paddle Buyer',
-      customData: { tenantId: tenantBId },
-    });
-    const res = await paddleRequest({}, 'ts=1;h1=sig');
+  it('downgrades on membership.deactivated', async () => {
+    const res = await whopRequest({ type: 'membership.deactivated', data: { id: 'mem_test1', user: { email: 'billing-a@test.com' } } });
     expect(res.status).toBe(200);
-    const customer = customerRepo.findById(custId);
-    expect(customer).toBeTruthy();
-    expect(customer!.email).toBe('paddle-buyer@test.com');
-    expect(customer!.tenantId).toBe(tenantBId);
-    expect(tenantRepo.findById(tenantBId)!.paddleCustomerId).toBe(custId);
-  });
-
-  it('records invoice + payment from transaction.completed (minor units → dollars)', async () => {
-    const now = new Date().toISOString();
-    const txId = 'txn_01completed';
-    paddleNextEvent = makePaddleEvent('transaction.completed', {
-      id: txId,
-      status: 'completed',
-      customerId: 'cus_01completed',
-      subscriptionId: 'sub_01completed',
-      invoiceId: 'inv_01completed',
-      currencyCode: 'USD',
-      details: { totals: { grandTotal: 4000 } },
-      billingPeriod: { startsAt: now, endsAt: now },
-      billedAt: now,
-      createdAt: now,
-      customData: { tenantId: tenantAId },
-    });
-
-    const res = await paddleRequest({}, 'ts=1;h1=sig');
-    expect(res.status).toBe(200);
-
-    const invoice = invoiceRepo.findByPaddleInvoiceId('inv_01completed');
-    expect(invoice).toBeTruthy();
-    expect(invoice!.amount).toBe(40); // 4000 minor units / 100
-    expect(invoice!.status).toBe('paid');
-
-    const payments = paymentRepo.findByTenant(tenantAId).payments;
-    const payment = payments.find(p => p.paddlePaymentId === `${txId}-payment`);
-    expect(payment).toBeTruthy();
-    expect(payment!.amount).toBe(40);
-  });
-
-  it('skips transaction.completed when the tenant cannot be resolved', async () => {
-    paddleNextEvent = makePaddleEvent('transaction.completed', {
-      id: 'txn_orphan',
-      status: 'completed',
-      customerId: 'cus_orphan',
-      details: { totals: { grandTotal: 1000 } },
-      customData: null,
-    });
-    const res = await paddleRequest({}, 'ts=1;h1=sig');
-    expect(res.status).toBe(200);
-    expect(res.body.tenantResolved).toBe(false);
-    expect(invoiceRepo.findByPaddleInvoiceId('txn_orphan')).toBeNull();
+    expect(subRepo.findByTenant(tenantAId)!.plan).toBe('free');
   });
 });

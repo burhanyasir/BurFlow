@@ -9,11 +9,12 @@
 # for them on first apply and keeps them in its encrypted secret store.
 #
 # After the app is live:
-#   1. Create the Paddle webhook in sandbox.paddle.com -> Developer Tools ->
-#      Notifications -> Add destination -> https://<app>.onrender.com/api/webhooks/paddle
-#      and copy its secret into PADDLE_WEBHOOK_SECRET below.
+#   1. Create the Whop webhook in Whop dashboard -> Developer -> Webhooks ->
+#      https://<app>.onrender.com/api/webhooks/whop (payment.succeeded,
+#      membership.activated, membership.deactivated) and copy its ws_ secret
+#      into WHOP_WEBHOOK_SECRET below.
 #   2. Set frontend/vercel.json's rewrite to point at https://<app>.onrender.com
-#      and add VITE_PADDLE_CLIENT_TOKEN / VITE_PADDLE_ENV to the Vercel build env.
+#      and add VITE_WHOP_CHECKOUT_* purchase URLs to the Vercel build env.
 
 services:
   - type: web
@@ -86,33 +87,33 @@ services:
       - key: SALES_NOTIFY_EMAIL
         sync: false
 
-      # --- Billing (Paddle — the only billing provider) ---
-      - key: PADDLE_ENVIRONMENT
-        value: sandbox
-      - key: PADDLE_API_KEY
+      # --- Billing (Whop — the only billing provider) ---
+      - key: WHOP_WEBHOOK_SECRET
         sync: false
-      - key: PADDLE_WEBHOOK_SECRET
+      # Checkout URLs + plan IDs from Whop dashboard > Checkout links.
+      - key: WHOP_CHECKOUT_STARTER_MONTHLY
         sync: false
-      # Price/product IDs — create with:
-      #   PADDLE_API_KEY=... node engine/scripts/provision-paddle-catalog.js
-      # (sandbox IDs are non-secret but left blank so the provisioner is the source)
-      - key: PADDLE_PRODUCT_STARTER
+      - key: WHOP_PLAN_STARTER_MONTHLY
         sync: false
-      - key: PADDLE_PRODUCT_PRO
+      - key: WHOP_CHECKOUT_STARTER_YEARLY
         sync: false
-      - key: PADDLE_PRODUCT_ADVANCED
+      - key: WHOP_PLAN_STARTER_YEARLY
         sync: false
-      - key: PADDLE_PRICE_STARTER_MONTHLY
+      - key: WHOP_CHECKOUT_PRO_MONTHLY
         sync: false
-      - key: PADDLE_PRICE_STARTER_YEARLY
+      - key: WHOP_PLAN_PRO_MONTHLY
         sync: false
-      - key: PADDLE_PRICE_PRO_MONTHLY
+      - key: WHOP_CHECKOUT_PRO_YEARLY
         sync: false
-      - key: PADDLE_PRICE_PRO_YEARLY
+      - key: WHOP_PLAN_PRO_YEARLY
         sync: false
-      - key: PADDLE_PRICE_ADVANCED_MONTHLY
+      - key: WHOP_CHECKOUT_ADVANCED_MONTHLY
         sync: false
-      - key: PADDLE_PRICE_ADVANCED_YEARLY
+      - key: WHOP_PLAN_ADVANCED_MONTHLY
+        sync: false
+      - key: WHOP_CHECKOUT_ADVANCED_YEARLY
+        sync: false
+      - key: WHOP_PLAN_ADVANCED_YEARLY
         sync: false
 
       # --- Knowledge pipeline (internal SQLite store; leave unset for default) ---

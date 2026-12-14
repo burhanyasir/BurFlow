@@ -61,7 +61,7 @@ import { createActivationRoutes } from './routes/admin-activation';
 import { createTeamRoutes } from './routes/team';
 import { createAuditRoutes } from './routes/audit';
 import { createWebhookRoutes } from './routes/webhooks';
-import { createPaddleWebhookRoutes } from './routes/paddle-webhooks';
+import { createWhopWebhookRoutes } from './routes/whop-webhooks';
 import { createWhatsAppRoutes } from './routes/whatsapp';
 import { WhatsAppClient } from '@conversation-engine/saas-core';
 import { takeoverEvents } from './services/takeover-events';
@@ -106,19 +106,24 @@ if (NODE_ENV === 'production') {
     { key: 'DATABASE_URL', purpose: 'PostgreSQL connection string (production uses Neon; the app refuses to fall back to SQLite)' },
     { key: 'APP_URL', purpose: 'Public URL for email links and webhook redirects (no localhost fallback in production)' },
     { key: 'PIPELINE_URL', purpose: 'Internal URL for pipeline-orchestrator sync (no localhost fallback in production)' },
-    { key: 'PADDLE_API_KEY', purpose: 'Paddle payment processing' },
-    { key: 'PADDLE_WEBHOOK_SECRET', purpose: 'Paddle webhook signature verification' },
+    { key: 'WHOP_WEBHOOK_SECRET', purpose: 'Whop webhook signature verification' },
     { key: 'OPENROUTER_API_KEY', purpose: 'OpenRouter embeddings for knowledge pipeline (fallback: OPENAI_API_KEY)' },
     { key: 'INTERNAL_SYNC_KEY', purpose: 'Secure sync between API and pipeline services' },
     // NOTE: email API key (RESEND_API_KEY, with SENDGRID_API_KEY accepted as a
     // legacy fallback) is enforced in the Email Provider section below, since
     // either variable satisfies the production requirement.
-    { key: 'PADDLE_PRICE_STARTER_MONTHLY', purpose: 'Paddle price ID for Starter plan monthly billing' },
-    { key: 'PADDLE_PRICE_STARTER_YEARLY', purpose: 'Paddle price ID for Starter plan yearly billing' },
-    { key: 'PADDLE_PRICE_PRO_MONTHLY', purpose: 'Paddle price ID for Pro plan monthly billing' },
-    { key: 'PADDLE_PRICE_PRO_YEARLY', purpose: 'Paddle price ID for Pro plan yearly billing' },
-    { key: 'PADDLE_PRICE_ADVANCED_MONTHLY', purpose: 'Paddle price ID for Advanced plan monthly billing' },
-    { key: 'PADDLE_PRICE_ADVANCED_YEARLY', purpose: 'Paddle price ID for Advanced plan yearly billing' },
+    { key: 'WHOP_CHECKOUT_STARTER_MONTHLY', purpose: 'Whop checkout URL for Starter monthly' },
+    { key: 'WHOP_PLAN_STARTER_MONTHLY', purpose: 'Whop plan ID for Starter monthly webhook mapping' },
+    { key: 'WHOP_CHECKOUT_STARTER_YEARLY', purpose: 'Whop checkout URL for Starter yearly' },
+    { key: 'WHOP_PLAN_STARTER_YEARLY', purpose: 'Whop plan ID for Starter yearly webhook mapping' },
+    { key: 'WHOP_CHECKOUT_PRO_MONTHLY', purpose: 'Whop checkout URL for Pro monthly' },
+    { key: 'WHOP_PLAN_PRO_MONTHLY', purpose: 'Whop plan ID for Pro monthly webhook mapping' },
+    { key: 'WHOP_CHECKOUT_PRO_YEARLY', purpose: 'Whop checkout URL for Pro yearly' },
+    { key: 'WHOP_PLAN_PRO_YEARLY', purpose: 'Whop plan ID for Pro yearly webhook mapping' },
+    { key: 'WHOP_CHECKOUT_ADVANCED_MONTHLY', purpose: 'Whop checkout URL for Advanced monthly' },
+    { key: 'WHOP_PLAN_ADVANCED_MONTHLY', purpose: 'Whop plan ID for Advanced monthly webhook mapping' },
+    { key: 'WHOP_CHECKOUT_ADVANCED_YEARLY', purpose: 'Whop checkout URL for Advanced yearly' },
+    { key: 'WHOP_PLAN_ADVANCED_YEARLY', purpose: 'Whop plan ID for Advanced yearly webhook mapping' },
   );
 }
 
@@ -342,7 +347,7 @@ app.use('/widget', express.static(widgetDistPath, { maxAge: '1h', index: false }
 app.use(cors({ origin: CORS_ORIGIN === false ? false : (CORS_ORIGIN || false), credentials: true }));
 app.use(compression() as any);
 // Raw body parser for webhook signature verification (must come before json parser)
-app.use('/api/webhooks/paddle', express.raw({ type: 'application/json' }));
+app.use('/api/webhooks/whop', express.raw({ type: 'application/json' }));
 app.use(express.json({ limit: MAX_BODY_SIZE, verify: (req, _res, buf) => { (req as any).rawBody = buf; } }));
 
 // ─── Global Rate Limiting ──────────────────────────────────────
@@ -558,8 +563,8 @@ app.use('/api/chat', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo), require
   analyticsRepo,
   getStarterOptions: (tenantId) => widgetConfigRepo.get(tenantId)?.starterOptions,
 }, sessionHandoff, unansweredRepo, widgetConfigRepo, subRepo));
-// Paddle is the sole billing provider — there is no Stripe webhook route.
-app.use('/api/webhooks/paddle', createPaddleWebhookRoutes({ subRepo, tenantRepo, invoiceRepo, paymentRepo, eventRepo, customerRepo }));
+// Whop is the sole billing provider.
+app.use('/api/webhooks/whop', createWhopWebhookRoutes({ subRepo, tenantRepo, userRepo, invoiceRepo, paymentRepo, eventRepo, customerRepo }));
 app.use('/api/sessions', auth, tenantGuard, createAgentChatRoutes(conversationRepo, messageRepo, sessionHandoff, leadRepo, handoffRepo));
 app.use('/api/billing', createRateLimit({ windowMs: 60_000, max: 60 }));
 app.use('/api/billing', auth, tenantGuard, createBillingRoutes(subRepo, tenantRepo, invoiceRepo, paymentRepo, eventRepo, conversationRepo, usageRepo, docRepo));

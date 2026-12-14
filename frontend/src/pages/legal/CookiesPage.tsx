@@ -16,7 +16,7 @@ const COOKIE_LIST: CookieEntry[] = [
   { name: '_ga', provider: 'Google Analytics', purpose: 'Distinguishes unique users for analytics', duration: '2 years', type: 'Analytics' },
   { name: '_gid', provider: 'Google Analytics', purpose: 'Tracks user interaction for analytics', duration: '24 hours', type: 'Analytics' },
   { name: '_ga_*', provider: 'Google Analytics', purpose: 'Maintains analytics session state', duration: '2 years', type: 'Analytics' },
-  { name: 'paddle_*', provider: 'Paddle', purpose: 'Payment processing and fraud prevention', duration: 'Session', type: 'Third-Party' },
+  { name: 'whop_*', provider: 'Whop', purpose: 'Payment processing and fraud prevention', duration: 'Session', type: 'Third-Party' },
   { name: '__cf_bm', provider: 'Cloudflare', purpose: 'Bot detection and rate limiting', duration: '30 minutes', type: 'Third-Party' },
 ];
 
@@ -31,7 +31,7 @@ const sections = [
   },
   {
     title: 'Third-Party Cookies',
-    body: 'Some cookies are set by third-party services we use to operate the platform. Paddle sets cookies for payment processing and fraud prevention. Cloudflare sets cookies for security and performance optimization. Google Analytics sets cookies for anonymous usage analytics. These third parties may not use the data they collect for their own purposes.',
+    body: 'Some cookies are set by third-party services we use to operate the platform. Whop sets cookies for payment processing and fraud prevention. Cloudflare sets cookies for security and performance optimization. Google Analytics sets cookies for anonymous usage analytics. These third parties may not use the data they collect for their own purposes.',
   },
   {
     title: 'How to Control Cookies',

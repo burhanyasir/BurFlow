@@ -10,7 +10,7 @@ interface Subprocessor {
 
 const SUBPROCESSORS: Subprocessor[] = [
   {
-    name: 'Paddle',
+    name: 'Whop',
     purpose: 'Payment processing and subscription management',
     location: 'United Kingdom',
     dataProcessed: 'Billing information, payment records, invoice data',
