@@ -217,7 +217,30 @@ export class PgDatabase implements SqlDatabase {
 
   /** Non-blocking bridge state for health checks (never runs a query). */
   get bridgeDead(): boolean {
-    return this.dead || Atomics.load(this.flag, FLAG_DEAD) === 1;
+    return this.dead || Atomics.load(this.flag, FLAG_DEAD) === 1
+      || Date.now() < this.circuitOpenUntil;
+  }
+
+  private lastRecoveryAt = 0;
+  /**
+   * Health-driven recovery: if the bridge is dead / circuit open and
+   * the cooldown has elapsed, run one probe op (respawn + SELECT 1)
+   * so /health recovers on its own instead of staying degraded until
+   * a visitor's chat turn happens to respawn it. Throttled to 30s.
+   */
+  recoverIfDead(): boolean {
+    if (this.closed || !this.bridgeDead) return !this.bridgeDead;
+    const now = Date.now();
+    if (now < this.circuitOpenUntil) return false;
+    if (now - this.lastRecoveryAt < 30_000) return false;
+    this.lastRecoveryAt = now;
+    try {
+      this.prepare('SELECT 1').get();
+      console.error('[db] bridge recovered via health probe');
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Test hook: simulate an unexpected async connection loss (no reply). */

@@ -229,3 +229,15 @@ describe('answer polish — clean single price, bundle, stale amount, context', 
     expect(a).toContain('74.90');
   });
 });
+
+import { fallbackSuggestedOptions, isStoreProfile } from '../tenant-grounding';
+describe('store chips on fallback', () => {
+  it('myshopify tenant gets store chips, never SaaS', () => {
+    const opts = fallbackSuggestedOptions({ domain: 'wagbreeze-au.myshopify.com', companyName: 'WagBreeze' });
+    expect(opts).toContain('Check a price');
+    expect(opts.join(' ')).not.toMatch(/demo|trial|features/i);
+  });
+  it('e-commerce type detected despite hyphen', () => {
+    expect(isStoreProfile({ businessType: 'E-commerce' } as any)).toBe(true);
+  });
+});

@@ -35,7 +35,9 @@ export function createHealthRoutes(db: SqlDatabase): Router {
   // sync SELECT here would freeze the loop during a DB stall, and a
   // green health hid a dead database during the chat outage).
   router.get('/health', (_req: Request, res: Response) => {
-    const bridgeDead = (db as { bridgeDead?: boolean }).bridgeDead === true;
+    const recoverable = db as { bridgeDead?: boolean; recoverIfDead?: () => boolean };
+    if (recoverable.bridgeDead) recoverable.recoverIfDead?.();
+    const bridgeDead = recoverable.bridgeDead === true;
     res.status(200).json({
       status: bridgeDead ? 'degraded' : 'ok',
       service: SERVICE_NAME,

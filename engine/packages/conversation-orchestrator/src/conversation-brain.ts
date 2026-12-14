@@ -66,6 +66,8 @@ import {
   buildGroundedSystemPrompt,
   isGenericSalesSpeech,
   fallbackSuggestedOptions,
+  isStoreProfile,
+  STORE_SUGGESTED_OPTIONS,
   replaceUngroundedPlatformSpeech,
   resolveTenantIdentity,
   sanitizeSuggestedOptions,
@@ -2704,8 +2706,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
       return {
         responseText: noKnowledgeResponse,
         cta: { primaryCTA: 'contact_sales', label: 'Contact Our Team', link: '/contact', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined },
-        quickReplies: buildDynamicQuickReplies(message, plan, memory, ciResult, (input as any).businessProfile),
-        uiState: { buttons: [], suggestedActions: [] },
+        quickReplies: isStoreProfile(businessProfile)
+          ? STORE_SUGGESTED_OPTIONS.map((label, i) => ({ id: 'store_' + i, label, action: 'send_text', payload: label, variant: i === 0 ? 'primary' : 'secondary', category: 'info', score: 60 - i * 5 }))
+          : buildDynamicQuickReplies(message, plan, memory, ciResult, (input as any).businessProfile),
+        uiState: { buttons: [], suggestedActions: isStoreProfile(businessProfile) ? STORE_SUGGESTED_OPTIONS.map((label, i) => ({ id: 'store_' + i, label, action: 'send_text', payload: label, variant: i === 0 ? 'primary' : 'secondary' })) : [] },
         memory,
         legacyMemory: updatedLegacyShort,
         plan: { customerIntent: plan.customerIntent, funnelStage: plan.funnelStage, conversationStage: plan.conversationStage, buyerRole: plan.buyerRole, goal: plan.goal, topicsToDiscuss: plan.topicsToDiscuss, missingQualification: plan.missingQualification },

@@ -39,7 +39,7 @@ describe('i18n', () => {
     const keys: string[] = [
       'bubble.label', 'bubble.aria', 'header.subtitle', 'header.close',
       'input.send', 'input.footer', 'preopen.status', 'preopen.prompt',
-      'preopen.escape', 'handoff.instruction', 'handoff.email_placeholder',
+      'preopen.escape', 'handoff.instruction', 'handoff.email_placeholder', 'handoff.phone_placeholder', 'handoff.message_placeholder',
       'handoff.submit', 'handoff.success', 'handoff.error', 'handoff.network_error',
       'takeover.banner_title', 'takeover.banner_desc', 'typing.thinking',
       'agent.label', 'error.unavailable', 'error.stream', 'welcome.title',
@@ -51,5 +51,13 @@ describe('i18n', () => {
       expect(val).toBeTruthy();
       expect(val.length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('handoff placeholders never raw keys', () => {
+  it('phone/message placeholders resolve', () => {
+    expect(t('handoff.phone_placeholder', 'en')).toBe('Phone number');
+    expect(t('handoff.message_placeholder', 'en')).toBe('Additional notes');
+    expect(t('missing.key', 'en')).toBe('');
   });
 });

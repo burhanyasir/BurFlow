@@ -18,6 +18,8 @@ export type TranslationKey =
   | 'preopen.escape'
   | 'handoff.instruction'
   | 'handoff.email_placeholder'
+  | 'handoff.phone_placeholder'
+  | 'handoff.message_placeholder'
   | 'handoff.submit'
   | 'handoff.success'
   | 'handoff.error'
@@ -142,6 +144,8 @@ const en: Record<string, string> = {
   'preopen.escape': 'Ask something else →',
   'handoff.instruction': 'Want the team to follow up? Leave your email and phone — our sales agent will pass your details straight to them.',
   'handoff.email_placeholder': 'you@company.com',
+  'handoff.phone_placeholder': 'Phone number',
+  'handoff.message_placeholder': 'Additional notes',
   'handoff.submit': 'Request follow-up',
   'handoff.success': '✓ Request sent. The team has your details and will reach out shortly.',
   'handoff.error': 'Something went wrong. Please try again.',
@@ -267,6 +271,8 @@ const es: Record<string, string> = {
   'preopen.escape': 'Pregunta otra cosa \u2192',
   'handoff.instruction': 'D\u00e9janos tu email y te contactaremos en breve.',
   'handoff.email_placeholder': 'tu@empresa.com',
+  'handoff.phone_placeholder': 'Phone number',
+  'handoff.message_placeholder': 'Additional notes',
   'handoff.submit': 'Enviar',
   'handoff.success': '\u2713 Solicitud enviada. Alguien te escribir\u00e1 por correo en unas horas.',
   'handoff.error': 'Algo sali\u00f3 mal. Por favor, int\u00e9ntalo de nuevo.',
@@ -392,6 +398,8 @@ const nl: Record<string, string> = {
   'preopen.escape': 'Stel iets anders vragen \u2192',
   'handoff.instruction': 'Laat je e-mail achter en we nemen snel contact op.',
   'handoff.email_placeholder': 'jouw@bedrijf.nl',
+  'handoff.phone_placeholder': 'Phone number',
+  'handoff.message_placeholder': 'Additional notes',
   'handoff.submit': 'Versturen',
   'handoff.success': '\u2713 Verzoek verstuurd. Iemand stuurt je binnen een paar uur een e-mail.',
   'handoff.error': 'Er is iets misgegaan. Probeer het opnieuw.',
@@ -517,6 +525,8 @@ const fr: Record<string, string> = {
   'preopen.escape': 'Posez une autre question \u2192',
   'handoff.instruction': 'Laissez votre email et nous vous contacterons rapidement.',
   'handoff.email_placeholder': 'vous@entreprise.com',
+  'handoff.phone_placeholder': 'Phone number',
+  'handoff.message_placeholder': 'Additional notes',
   'handoff.submit': 'Envoyer',
   'handoff.success': '\u2713 Demande envoy\u00e9e. Quelqu\u2019un vous \u00e9crira par email dans quelques heures.',
   'handoff.error': 'Une erreur s\u2019est produite. Veuillez r\u00e9essayer.',
@@ -642,6 +652,8 @@ const de: Record<string, string> = {
   'preopen.escape': 'Fragen Sie etwas anderes \u2192',
   'handoff.instruction': 'Hinterlassen Sie Ihre E-Mail und wir melden uns in K\u00fcrze.',
   'handoff.email_placeholder': 'sie@firma.de',
+  'handoff.phone_placeholder': 'Phone number',
+  'handoff.message_placeholder': 'Additional notes',
   'handoff.submit': 'Senden',
   'handoff.success': '\u2713 Anfrage gesendet. Jemand wird Ihnen in ein paar Stunden eine E-Mail schreiben.',
   'handoff.error': 'Etwas ist schiefgegangen. Bitte versuchen Sie es erneut.',
@@ -767,6 +779,8 @@ const it: Record<string, string> = {
   'preopen.escape': 'Chiedi qualcos\u2019altro \u2192',
   'handoff.instruction': 'Lascia la tua email e ti contatteremo a breve.',
   'handoff.email_placeholder': 'tu@azienda.it',
+  'handoff.phone_placeholder': 'Phone number',
+  'handoff.message_placeholder': 'Additional notes',
   'handoff.submit': 'Invia',
   'handoff.success': '\u2713 Richiesta inviata. Qualcuno ti scriver\u00e0 via email entro poche ore.',
   'handoff.error': 'Qualcosa \u00e8 andato storto. Per favore riprova.',
@@ -892,6 +906,8 @@ const pt: Record<string, string> = {
   'preopen.escape': 'Pergunte outra coisa \u2192',
   'handoff.instruction': 'Deixe o seu email e entraremos em contacto brevemente.',
   'handoff.email_placeholder': 'voce@empresa.pt',
+  'handoff.phone_placeholder': 'Phone number',
+  'handoff.message_placeholder': 'Additional notes',
   'handoff.submit': 'Enviar',
   'handoff.success': '\u2713 Pedido enviado. Algu\u00e9m enviar-lhe-\u00e1 um email dentro de poucas horas.',
   'handoff.error': 'Algo correu mal. Por favor, tente novamente.',
@@ -1017,6 +1033,8 @@ const pl: Record<string, string> = {
   'preopen.escape': 'Zapytaj o coś innego →',
   'handoff.instruction': 'Zostaw swój email, a wkrótce się z Tobą skontaktujemy.',
   'handoff.email_placeholder': 'twoj@firma.pl',
+  'handoff.phone_placeholder': 'Phone number',
+  'handoff.message_placeholder': 'Additional notes',
   'handoff.submit': 'Wyślij',
   'handoff.success': '✓ Zapytanie wysłane. Ktoś napisze do Ciebie emailem w ciągu kilku godzin.',
   'handoff.error': 'Coś poszło nie tak. Spróbuj ponownie.',
@@ -1142,6 +1160,8 @@ const cs: Record<string, string> = {
   'preopen.escape': 'Zeptejte se na něco jiného →',
   'handoff.instruction': 'Zanechte svůj e-mail a brzy se vám ozveme.',
   'handoff.email_placeholder': 'vy@firma.cz',
+  'handoff.phone_placeholder': 'Phone number',
+  'handoff.message_placeholder': 'Additional notes',
   'handoff.submit': 'Odeslat',
   'handoff.success': '✓ Požadavek odeslán. Někdo vám napíše e-mailem během několika hodin.',
   'handoff.error': 'Něco se pokazilo. Zkuste to prosím znovu.',
@@ -1267,6 +1287,8 @@ const sv: Record<string, string> = {
   'preopen.escape': 'Fråga något annat →',
   'handoff.instruction': 'Lämna din e-post så kontaktar vi dig snart.',
   'handoff.email_placeholder': 'din@firma.se',
+  'handoff.phone_placeholder': 'Phone number',
+  'handoff.message_placeholder': 'Additional notes',
   'handoff.submit': 'Skicka',
   'handoff.success': '✓ Förfrågan skickad. Någon kommer att skicka ett e-postmeddelande till dig inom några timmar.',
   'handoff.error': 'Något gick fel. Försök igen.',
@@ -1392,6 +1414,8 @@ const da: Record<string, string> = {
   'preopen.escape': 'Spørg om noget andet →',
   'handoff.instruction': 'Efterlad din e-mail, og vi kontakter dig snart.',
   'handoff.email_placeholder': 'din@firma.dk',
+  'handoff.phone_placeholder': 'Phone number',
+  'handoff.message_placeholder': 'Additional notes',
   'handoff.submit': 'Send',
   'handoff.success': '✓ Anmodning sendt. Nogen vil skrive til dig inden for et par timer.',
   'handoff.error': 'Noget gik galt. Prøv venligst igen.',
@@ -1517,6 +1541,8 @@ const fi: Record<string, string> = {
   'preopen.escape': 'Kysy jotain muuta →',
   'handoff.instruction': 'Jätä sähköpostisi, niin ota yhteyttä pian.',
   'handoff.email_placeholder': 'sinä@yritys.fi',
+  'handoff.phone_placeholder': 'Phone number',
+  'handoff.message_placeholder': 'Additional notes',
   'handoff.submit': 'Lähetä',
   'handoff.success': '✓ Pyyntö lähetetty. Joku lähettää sinulle sähköpostia muutamassa tunnissa.',
   'handoff.error': 'Jotain meni vikaan. Yritä uudelleen.',
@@ -3137,7 +3163,7 @@ const translations: Record<string, Record<string, string>> = {
 export function t(key: string, locale?: string): string {
   const lang = detectLocale(locale);
   const catalog = translations[lang] || translations.en;
-  return catalog[key] || translations.en[key] || key;
+  return catalog[key] || translations.en[key] || '';
 }
 
 export function detectLocale(configLocale?: string): string {
