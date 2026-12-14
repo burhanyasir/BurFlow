@@ -2,6 +2,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import express from 'express';
 import http from 'http';
 import { createChatRoutes } from '../routes/chat';
+import { composeResponse } from '../orchestrator/response-composer';
+import { createInitialState } from '../orchestrator/state-manager';
+import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
 import { executePipeline } from '../orchestrator';
 
 vi.mock('../orchestrator', () => ({
@@ -55,6 +58,16 @@ describe('chat during database stall', () => {
     const res = await request('POST', '/api/chat', { message: 'How much is the vest?', sessionId: 's1' });
     expect(res.status).toBe(200);
     expect(res.json.response).toContain('A$59.95');
+  });
+
+  it('composer keeps decimal prices intact', () => {
+    const state = createInitialState('s-price', 'tenant-1', DEFAULT_TENANT_POLICY);
+    const out = composeResponse(
+      'The Dog Cooling Vest — Wet, Wring & Wear is A$59.95.',
+      state,
+      'How much is the dog cooling vest?',
+    );
+    expect(out.text).toContain('A$59.95');
   });
 
   it('history poll returns empty instead of 500 during a stall', async () => {
