@@ -790,6 +790,9 @@ if (require.main === module) {
                 websiteUrl = row?.source_url || null;
               } catch { /* kb_documents may be absent */ }
             }
+            if (!websiteUrl && config.allowedDomains?.length) {
+              websiteUrl = config.allowedDomains[0];
+            }
             const jobId = enqueueReindexIfKnowledgeEmpty({
               primaryDb: db, tenantId: tenant.id, websiteUrl, queue: kbJobQueue,
             });

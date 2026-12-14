@@ -354,6 +354,20 @@ export function createChatRoutes(
         });
       }
 
+      // Stream mode: flush SSE headers + a heartbeat comment BEFORE the
+      // pipeline runs. Headers used to wait for the full answer, so
+      // proxies/browsers held a blank pending response for the whole
+      // turn (and past widget timeouts when DB ops blocked timers).
+      const wantsSse = stream && !String(req.headers.accept || '').includes('application/json');
+      if (wantsSse) {
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders?.();
+        res.write(': connected\n\n');
+      }
+
       const brainFn = async (input: any) => processConversationBrain(input);
 
       // Tenant CTA/business profile (widget config business_profile JSON): lets
@@ -427,6 +441,13 @@ export function createChatRoutes(
       });
 
       if (!pipelineResult) {
+        if (wantsSse) {
+          const text = "Sorry — that took too long on my side. Please ask again and I'll answer right away.";
+          writeSseEvent(res, { type: 'token', content: text });
+          writeSseEvent(res, { type: 'complete', fullContent: text, turnId: convSessionId, suggestedOptions: [] });
+          writeSseEvent(res, { type: 'done', finishReason: 'stop' });
+          return res.end();
+        }
         return res.json({
           response: "Sorry — that took too long on my side. Please ask again and I'll answer right away.",
           sessionId: convSessionId,
@@ -550,11 +571,13 @@ export function createChatRoutes(
           });
         }
 
-        res.setHeader('Content-Type', 'text/event-stream');
-        res.setHeader('Cache-Control', 'no-cache');
-        res.setHeader('Connection', 'keep-alive');
-        res.setHeader('X-Accel-Buffering', 'no');
-        res.flushHeaders?.();
+        if (!res.headersSent) {
+          res.setHeader('Content-Type', 'text/event-stream');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Connection', 'keep-alive');
+          res.setHeader('X-Accel-Buffering', 'no');
+          res.flushHeaders?.();
+        }
 
         try {
           for (const chunk of chunkText(finalResponse)) {
@@ -593,6 +616,12 @@ export function createChatRoutes(
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err, traceId }, 'Chat failed');
+      if (res.headersSent) {
+        try {
+          writeSseEvent(res, { type: 'error', error: 'Failed to process message', traceId });
+        } catch {}
+        return res.end();
+      }
 
       if (err instanceof PayloadValidationError) {
         return res.status(400).json({ error: err.message, code: err.code, traceId });
