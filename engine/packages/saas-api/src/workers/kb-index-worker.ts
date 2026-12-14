@@ -10,7 +10,7 @@ import {
 import type { ParsedDocument } from '@conversation-engine/knowledge-pipeline';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { KbJobQueue, type KbJob } from './kb-job-queue';
-import { persistCrawledPages, embeddingProviderFromEnv } from '../utils/knowledge-indexing';
+import { persistCrawledPages, embeddingProviderFromEnv, sweepStaleCrawlPages } from '../utils/knowledge-indexing';
 
 /** Deterministic crawl failure: retrying will not produce chunks. */
 export class ZeroChunksError extends Error {
@@ -312,12 +312,25 @@ export class KbIndexWorker {
       jobId: job.id,
     });
 
+    // Deleted pages must stop answering after a rescan.
+    try {
+      sweepStaleCrawlPages(this.deps.db, tenantId, url,
+        docs.map((doc) => (doc.metadata?.sourceUrl as string) || url));
+    } catch (err: any) {
+      log.warn({ jobId: job.id, err: err?.message }, 'Stale crawl sweep failed');
+    }
+
     if (persisted.chunksStored === 0) {
       throw new ZeroChunksError(
         `Crawl of ${url} produced 0 chunks from ${docs.length} page(s): ` +
         'pages had no indexable text. The assistant has no knowledge from this site yet.',
       );
     }
+
+    try {
+      const { clearTenantKnowledgeCache } = await import('../orchestrator/knowledge-base-db-provider');
+      clearTenantKnowledgeCache(tenantId);
+    } catch {}
 
     // 5. Generate and store starter options
     const starterOptions = this.generateStarterOptions(docs);

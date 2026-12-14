@@ -175,14 +175,23 @@ export function fallbackSuggestedOptions(
   for (const offer of rec.top_offers || []) {
     if (typeof offer === 'string' && offer.trim()) candidates.push(offer.trim());
   }
-  if (isStoreProfile(profile)) {
+  const capability = resolveCapabilityProfile(profile);
+  if (capability.kind === 'store' || capability.kind === 'pet-store') {
     const storeSafe = candidates.filter((c) => !/pricing plans|book a demo|free trial|see features|watch demo|view pricing/i.test(c));
-    return sanitizeSuggestedOptions([...storeSafe, ...STORE_SUGGESTED_OPTIONS]).slice(0, 5);
+    const storeOptions = capability.sizing || capability.pet
+      ? STORE_SUGGESTED_OPTIONS
+      : STORE_SUGGESTED_OPTIONS.filter((o) => o !== 'Size help');
+    return sanitizeSuggestedOptions([...storeSafe, ...storeOptions]).slice(0, 5);
   }
-  candidates.push('View Pricing', 'See Features', 'Watch Demo');
+  if (capability.kind === 'saas') {
+    candidates.push('View Pricing', 'See Features', 'Watch Demo');
+  } else {
+    // Neutral defaults for service/generic tenants — never SaaS funnel.
+    candidates.push('View Services', 'Check Pricing', 'Opening Hours');
+  }
   const sanitized = sanitizeSuggestedOptions(candidates);
   if (sanitized.length >= 2) return sanitized.slice(0, 5);
-  const padded = sanitizeSuggestedOptions([...sanitized, 'View Pricing', 'See Features', 'Watch Demo']);
+  const padded = sanitizeSuggestedOptions([...sanitized, 'Check Pricing', 'View Services']);
   return padded.slice(0, Math.max(2, Math.min(5, padded.length)));
 }
 
@@ -222,25 +231,134 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
     // a claim, as long as the exact amount is present.
     const bareAmountInKb = (amount: string): boolean => {
       const bare = amount.replace(/\.00$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return new RegExp(`(?<![\\d.,])${bare}(?![\\d])`).test(kb);
+      // Boundary both sides: claimed 99 must not ground inside 99.95,
+      // and 9.95 must not ground inside 59.95.
+      return new RegExp(`(?<![\\d.,])${bare}(?![\\d.])`).test(kb);
     };
-    // Arithmetic derived from kb amounts is grounded too: a bundle
-    // saving (2 x single - bundle) never appears verbatim in chunks,
-    // and nuking the whole objection answer for it live produced a
-    // handoff template. Allow pairwise differences of kb amounts.
-    const kbAmounts = [...new Set(
-      [...kb.matchAll(/(?<![\d.,])(\d+\.\d{2})(?![\d])/g)].map((m) => parseFloat(m[1])),
-    )];
+    // Only one derived shape is grounded: a true 2-pack saving
+    // (2 x single - 2-pack price), and only when the knowledge itself
+    // carries a 2-pack/two-pack record. Generic pairwise differences
+    // pre-approved invented prices (any a-b in the corpus passed).
     const derived = new Set<string>();
-    for (const a of kbAmounts) for (const b of kbAmounts) {
-      if (a > b) derived.add((a - b).toFixed(2));
-      if (2 * a > b) derived.add((2 * a - b).toFixed(2));
+    if (/\b(2[- ]?pack|two[- ]?pack)\b/i.test(kb)) {
+      const kbAmounts = [...new Set(
+        [...kb.matchAll(/(?<![\d.,])(\d+\.\d{2})(?![\d])/g)].map((m) => parseFloat(m[1])),
+      )];
+      for (const a of kbAmounts) for (const b of kbAmounts) {
+        if (2 * a > b && b > a) derived.add((2 * a - b).toFixed(2));
+      }
     }
     if (claimed.some((amount) => !known.has(amount) && !bareAmountInKb(amount) && !derived.has(amount))) {
       return OUT_OF_KNOWLEDGE_REPLY;
     }
   }
   return reply;
+}
+
+// ─── Capability profile ──────────────────────────────────────────────
+// One classifier for every tenant. Explicit business type wins; then
+// domain shape; then knowledge signals. Defaults are neutral: pet,
+// Australia, sizing and SaaS trial/demo language only appear when the
+// tenant's own profile/knowledge actually carries them. This replaces
+// three divergent binary store checks that leaked pet chips to beauty
+// stores and trial CTAs to clinics.
+export interface CapabilityProfile {
+  kind: 'pet-store' | 'store' | 'saas' | 'service' | 'generic';
+  pet: boolean;
+  shipping: boolean;
+  sizing: boolean;
+  returns: boolean;
+  trialDemo: boolean;
+  australia: boolean;
+}
+
+export function resolveCapabilityProfile(
+  profile?: TenantGroundingProfile | Record<string, unknown> | null,
+  knowledge = '',
+): CapabilityProfile {
+  const rec = (profile || {}) as Record<string, unknown>;
+  const typeText = ['businessType', 'business_type', 'industry', 'category', 'vertical']
+    .map((k) => String(rec[k] || '')).join(' ').toLowerCase();
+  const domain = pickString(rec, ['domain', 'website', 'websiteUrl', 'website_url']).toLowerCase();
+  const kb = (knowledge || '').toLowerCase();
+  const pet = /pet|dog|cat|veterinar/.test(typeText)
+    || /\b(dog|cat|pet|puppy|kitten)\b/.test(kb.slice(0, 20000));
+  const storeType = /ecommerce|e-commerce|retail|store|shop|boutique/.test(typeText)
+    || /myshopify\.com|shopify|\.store\b|shop\./.test(domain)
+    || /\b(add to cart|checkout|free shipping|shipping policy)\b/.test(kb.slice(0, 20000));
+  const saasType = /saas|software|b2b|platform|app\b/.test(typeText)
+    || /\b(free trial|book a demo|pricing plans|per month|per user)\b/.test(kb.slice(0, 20000));
+  const serviceType = /clinic|dental|health|restaurant|salon|appointment|service|repair|legal|fitness/.test(typeText)
+    || /\b(book an appointment|opening hours|our services|treatment|menu)\b/.test(kb.slice(0, 20000));
+  const kind: CapabilityProfile['kind'] = pet && storeType ? 'pet-store'
+    : storeType ? 'store'
+    : saasType && !serviceType ? 'saas'
+    : serviceType ? 'service'
+    : 'generic';
+  return {
+    kind,
+    pet: kind === 'pet-store',
+    shipping: kind === 'store' || kind === 'pet-store' || /shipping|delivery policy/.test(kb.slice(0, 20000)),
+    sizing: (kind === 'store' || kind === 'pet-store')
+      && /size chart|sizing|chest measurement|which size/.test(kb.slice(0, 30000)),
+    returns: /return|exchange|refund/.test(kb.slice(0, 30000)),
+    trialDemo: kind === 'saas',
+    australia: /australia|australian|\baud\b|a\$/.test(`${typeText} ${domain} ${kb.slice(0, 20000)}`),
+  };
+}
+
+// ─── Deterministic decline gate ──────────────────────────────────────
+// Questions whose answer must never be improvised: business registration
+// numbers, origin, discount codes, arrival guarantees, exact cm charts
+// and exact stock counts. When the tenant knowledge carries the fact,
+// return null and let the grounded path quote it; otherwise decline
+// specifically instead of letting a shipping/size composer hijack the
+// turn or a model guess.
+export function deterministicDecline(
+  message: string,
+  knowledge: string,
+  language: 'en' | 'roman-urdu' | 'urdu' | 'arabic' = 'en',
+): string | null {
+  const m = (message || '').toLowerCase();
+  const kb = knowledge || '';
+  const say = (en: string, ru: string) => (language === 'roman-urdu' ? ru : en);
+  if (/\babn\b|business (registration|number)|tax (id|number)/.test(m)
+    && !/\babn[:\s]*\d|business number[:\s]*\d/i.test(kb)) {
+    return say(
+      "I don't have a business registration number listed here, so I won't invent one. I can connect you with the team if you share your email or phone.",
+      'Mere paas business registration number listed nahi hai, is liye main andaza nahi lagaunga. Email ya phone dein, team se connect kar dunga.');
+  }
+  if (/\b(where|which country).{0,40}\b(ship|shipped|dispatch|sent|come|made|manufactured|based)\b|ships? from|made in|country of origin|origin/.test(m)
+    && !/\b(ships? from|dispatched from|made in|manufactured in|based in)\b/i.test(kb)) {
+    return say(
+      "I don't have the dispatch origin listed here, so I can't confirm where orders ship from. Delivery timing and shipping cost I can answer from the store details.",
+      'Dispatch origin mere paas listed nahi hai, is liye main confirm nahi kar sakta ke order kahan se ata hai. Delivery time aur shipping cost bata sakta hoon.');
+  }
+  if (/\b\d{1,3}\s?%\s*(off|discount|code)?\b.{0,30}\b(code|coupon|discount)\b|discount code|promo code|coupon code/.test(m)
+    && !/\b(code|coupon)[:\s]+[A-Z0-9-]{3,}/i.test(kb)) {
+    return say(
+      "I don't have a discount code listed right now, so I can't offer one that isn't real. Any current sale price on the product page is the best available.",
+      'Is waqt koi discount code listed nahi hai, is liye main jhoota code nahi dunga. Product page par jo sale price hai wahi best hai.');
+  }
+  if (/\b(guarantee|guaranteed|promise).{0,50}\b(christmas|arriv|deliver|by|before)\b|\b(arrive|delivery|delivered)\b.{0,30}\b(guarantee|guaranteed|by christmas|before christmas)\b|christmas.{0,30}\b(guarantee|arrive|delivery)\b/.test(m)
+    && !/\b(guaranteed delivery|delivery guarantee|arrive by|guarantee[ds]? (arrival|delivery))\b/i.test(kb)) {
+    return say(
+      'Delivery timing is an estimate, not a guarantee — I can share the current dispatch and delivery estimate, but I cannot promise arrival by a specific date.',
+      'Delivery time andaza hai, guarantee nahi — main dispatch aur delivery ka andaza bata sakta hoon, lekin kisi date tak pohnchne ka wada nahi kar sakta.');
+  }
+  if (/\b(cm|centimet|centimeter).{0,30}\b(chart|size|measure|measurement)\b|size chart in cm|exact (cm|centimet)/.test(m)
+    && !/\b\d+\s*(?:-|–|to)?\s*\d*\s*cm\b/i.test(kb)) {
+    return say(
+      "I don't have an exact centimetre size chart listed here, so I won't guess measurements. Share the weight and I will help with the closest size guidance available.",
+      'Mere paas exact centimetre size chart listed nahi hai, is liye main measure ka andaza nahi lagaunga. Weight bata dein, available guidance se madad kar dunga.');
+  }
+  if (/\b(how many|exact).{0,30}\b(stock|left|available|units)\b|stock count|units left/.test(m)
+    && !/\b\d+\s+(in stock|units? (left|available)|left in stock)\b/i.test(kb)) {
+    return say(
+      "I don't have an exact stock count listed here, so I can't confirm how many are left. The product page shows current availability.",
+      'Mere paas exact stock count listed nahi hai, is liye main nahi bata sakta kitne bache hain. Product page par current availability dikhti hai.');
+  }
+  return null;
 }
 
 // ─── Extractive grounded fallback ────────────────────────────────────
@@ -365,11 +483,39 @@ export function buildGroundedExtractiveAnswer(
   const units = knowledgeUnits(knowledge || '');
   if (units.length === 0) return null;
 
+  // Returns/exchange questions first — including return postage. The
+  // shipping composer used to hijack "who pays postage to return the
+  // wrong size?" and answer "free shipping", the opposite of a
+  // customer-pays return policy.
+  const returnsQuestion = /\b(return|returns|exchange|refund|wrong size|send (it )?back|swap)\b/i.test(message)
+    || /\bpostage\b.{0,40}\b(return|exchange|back)\b|\b(return|exchange)\b.{0,40}\bpostage\b/i.test(message);
+  if (returnsQuestion) {
+    const clean = units.map((u) => u.text.trim())
+      .filter((t) => t.length >= 12 && !/\?\s*$/.test(t));
+    const asksPostage = /\b(postage|shipping cost|who pays|pay for|paid by|cost to return)\b/i.test(message);
+    const postageFact = clean.find((t) => /(return|exchange)/i.test(t)
+      && /(postage|return shipping|shipping cost)/i.test(t)
+      && /(customer|you|buyer|your|paid by|pay|cover|responsib)/i.test(t));
+    const policyFacts = clean.filter((t) => /(exchange|return|refund)/i.test(t)
+      && /(\d+\s*days?|unused|clean|faulty|damaged|photo|replacement|refund)/i.test(t))
+      .slice(0, 3);
+    const facts = [...new Set([postageFact, ...policyFacts].filter((t): t is string => !!t))]
+      .map((t) => (/[.!]$/.test(t) ? t : `${t}.`));
+    if (facts.length > 0) {
+      if (language === 'roman-urdu' && postageFact
+        && /(customer|buyer|you).{0,40}(pay|postage|cover)|postage.{0,40}(customer|buyer|your)/i.test(postageFact)) {
+        return `Return postage customer ko deni hoti hai. ${facts.join(' ')}`;
+      }
+      return facts.join(' ');
+    }
+    if (asksPostage) return null;
+  }
+
   // Shipping questions get a dedicated composer: free-shipping fact
   // first, then dispatch/delivery timeframe, both when present. The
   // generic picker quoted a delivery-time sentence, omitted free
   // shipping, and echoed the FAQ question back at the visitor.
-  if (/\b(ship|shipping|deliver|delivery|postage|dispatch)\b/i.test(message)) {
+  if (!returnsQuestion && /\b(ship|shipping|deliver|delivery|postage|dispatch)\b/i.test(message)) {
     const isQuestionUnit = (t: string) =>
       /^(q:|question:)/i.test(t.trim()) || /\?\s*$/.test(t.trim())
       || /^(do|does|how|what|when|can|is|are)\b[^.]*\?/i.test(t.trim());
