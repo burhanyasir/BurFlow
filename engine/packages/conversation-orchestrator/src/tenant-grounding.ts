@@ -437,10 +437,20 @@ export function buildGroundedExtractiveAnswer(message: string, knowledge: string
   // else. Multi-sentence quote dumps read messy and bury the price.
   const shippingAlsoAsked = /\b(ship|shipping|deliver|delivery|postage)\b/i.test(message);
   if (priceQuestion && !shippingAlsoAsked) {
-    // Require at least half the named product terms: "cooling vest
-    // 2-pack" must not be answered by a bandana 2-pack (1 of 3 hits).
-    const minNamedHits = namedTerms.length >= 2 ? Math.ceil(namedTerms.length / 2) : namedTerms.length;
-    const bestPriced = scored.find((s) => s.priced && s.namedHits >= minNamedHits);
+    // Generic price question with no named product ("How much does
+    // it cost?") must never quote an arbitrary priced unit — live it
+    // answered a store visitor with a stray $29.00. Caller asks
+    // which product instead.
+    if (namedTerms.length === 0) return null;
+    // Every distinctive named term must hit (pack/bundle are generic):
+    // "cooling vest 2-pack" must not be answered by a cooling bandana
+    // 2-pack, which shares cooling+pack but not vest.
+    const distinctive = namedTerms.filter((t) => !/^(pack|bundle|kit|set|combo)$/.test(t));
+    const bestPriced = scored.find((s) => {
+      if (!s.priced) return false;
+      const haystack = `${s.unit.context} ${s.unit.text}`.toLowerCase();
+      return distinctive.every((t) => haystack.includes(t) || (t.endsWith('s') && haystack.includes(t.slice(0, -1))));
+    });
     if (bestPriced) {
       const amounts = unitAmounts(bestPriced.unit.text);
       let amount = amounts[0];
@@ -448,15 +458,15 @@ export function buildGroundedExtractiveAnswer(message: string, knowledge: string
         const kw = bestPriced.unit.text.toLowerCase().search(/\b(2[- ]?pack|pack|bundle)\b/);
         const after = kw >= 0 ? unitAmounts(bestPriced.unit.text.slice(kw)) : [];
         amount = /\b(pack|bundle)\b/i.test(message) && after.length ? after[0] : amounts[0];
-        // Ambiguous multi-price prose without a keyword anchor: let the
-        // quote picker handle it instead of guessing the first amount.
-        if (!/\b(pack|bundle)\b/i.test(message) && !bestPriced.unit.context) amount = '';
       }
       const currency = (knowledge.match(/A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$/) || ['$'])[0];
       const name = bestPriced.unit.context || '';
       if (amount && name) return `The ${name} is ${currency}${amount}.`;
       if (amount && !name) return `It's ${currency}${amount}.`;
     }
+    // No priced unit about the named product: decline, never quote a
+    // different product's price from the picker below.
+    return null;
   }
 
   const picked: typeof scored = [];

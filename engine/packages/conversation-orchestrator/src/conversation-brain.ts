@@ -2777,10 +2777,16 @@ buyingIntentDetected: memory.buyingIntentDetected,
   if (fastFactualAnswer) {
     enrichedResponse = fastFactualAnswer;
   } else if (tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)) {
-    // Factual question the tenant's chunks cannot answer: decline
-    // honestly instead of letting an LLM improvise from an unrelated
-    // chunk (privacy-policy "sell" answered a laptops question live).
-    enrichedResponse = OUT_OF_KNOWLEDGE_REPLY;
+    // Generic price question with no product named and no product in
+    // context: ask which product — never quote an arbitrary amount
+    // (a store visitor was answered "It's $29.00" live).
+    const genericPrice = /\b(price|cost|how much)\b/i.test(message)
+      && effectiveQuery === message
+      && message.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 2 && !/^(how|much|does|what|price|cost|charge|fee|the|this|that|for|please|tell)$/.test(w)).length === 0;
+    enrichedResponse = genericPrice
+      ? 'Which product would you like the price for? Tell me the product name and I will check it for you.'
+      : OUT_OF_KNOWLEDGE_REPLY;
     usedFallback = true;
   } else 
   if (anthropicClient || openrouterApiKey || geminiClient1 || geminiClient2 || groqClient || groqClient2 || groqClient3 || groqClient4 || groqClient5 || grokApiKey) {
@@ -3006,6 +3012,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
     }
   }
 
+  // Store tenants never get platform funnel CTAs (trial/demo/pricing
+  // plans) — a WagBreeze visitor was shown a big Start Free Trial
+  // button. Only a tenant-configured non-platform CTA survives.
+  if (isStoreProfile(businessProfile)
+    && (!businessProfile?.cta || /trial|demo|pricing plan|sign ?up/i.test(businessProfile.cta.label || ''))) {
+    cta = { primaryCTA: 'none' as CTAType, label: '', link: '', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined };
+  }
+
   const nextBestAction = determineNextBestAction(plan, memory, ciResult);
   const tenantOwnBusiness = tenantOwnKnowledge || !!(businessProfile && (
     (businessProfile as any).domain || (businessProfile as any).companyName ||
@@ -3013,7 +3027,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   ));
   const quickReplies = tenantOwnBusiness && !businessProfile?.button_catalog?.length
     ? [
-        { id: 'store_price', label: 'Check a price', action: 'send_text', payload: 'How much does it cost?', variant: 'primary', category: 'pricing', score: 60 },
+        { id: 'store_price', label: 'Check a price', action: 'send_text', payload: 'What products do you offer?', variant: 'primary', category: 'pricing', score: 60 },
         { id: 'store_shipping', label: 'Shipping & delivery', action: 'send_text', payload: 'Do you ship to Australia and how much is shipping?', variant: 'secondary', category: 'info', score: 55 },
         { id: 'store_returns', label: 'Returns & exchange', action: 'send_text', payload: 'What is your returns and exchange policy?', variant: 'secondary', category: 'info', score: 50 },
         { id: 'store_size', label: 'Size help', action: 'send_text', payload: 'What size should I choose?', variant: 'secondary', category: 'info', score: 45 },

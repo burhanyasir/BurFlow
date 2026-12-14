@@ -209,7 +209,7 @@ const en: Record<string, string> = {
   'cta.customer_stories': 'Customer Stories',
   'cta.leave_message': 'Leave a Message',
   'cta.book_15min': 'Book 15-Min Demo',
-  'placeholder.ecommerce_0': 'What products do you offer?',
+  'placeholder.ecommerce_0': 'Ask about a product, price or shipping...',
   'placeholder.ecommerce_1': 'How fast is delivery?',
   'placeholder.ecommerce_2': 'What is your return policy?',
   'placeholder.ecommerce_3': 'Do you have this in stock?',
