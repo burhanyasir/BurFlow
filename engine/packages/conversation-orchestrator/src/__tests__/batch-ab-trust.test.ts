@@ -46,6 +46,8 @@ describe('Batch A trust', () => {
   it('verifier boundary: $99 does not ground inside A$99.95', () => {
     expect(replaceUngroundedPlatformSpeech('It is $99 today.', KB)).toBe(OUT_OF_KNOWLEDGE_REPLY);
     expect(replaceUngroundedPlatformSpeech('The 2-pack is A$99.95.', KB)).toContain('99.95');
+    expect(replaceUngroundedPlatformSpeech('Professional is $99/mo.', KB)).toBe(OUT_OF_KNOWLEDGE_REPLY);
+    expect(replaceUngroundedPlatformSpeech('Professional is $99.00/mo.', KB)).toBe(OUT_OF_KNOWLEDGE_REPLY);
   });
 
   it('verifier rejects generic pairwise-difference prices', () => {
