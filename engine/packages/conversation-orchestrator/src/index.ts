@@ -27,6 +27,8 @@ export {
   replaceUngroundedPlatformSpeech,
   resolveTenantIdentity,
   sanitizeSuggestedOptions,
+  deterministicDecline,
+  resolveCapabilityProfile,
 } from './tenant-grounding';
 export {
   normalizeMessageContent,

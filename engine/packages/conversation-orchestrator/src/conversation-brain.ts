@@ -71,6 +71,8 @@ import {
   replaceUngroundedPlatformSpeech,
   resolveTenantIdentity,
   sanitizeSuggestedOptions,
+  deterministicDecline,
+  resolveCapabilityProfile,
 } from './tenant-grounding';
 import {
   detectVisitorLanguage, languageInstruction, extractProductCards,
@@ -2766,6 +2768,16 @@ buyingIntentDetected: memory.buyingIntentDetected,
     }
   }
 
+  const capability = resolveCapabilityProfile(businessProfile, groundingKnowledge);
+  let declineReply = tenantOwnKnowledge
+    ? deterministicDecline(message, groundingKnowledge, visitorLanguage) : null;
+  if (declineReply && kbProvider?.getBusinessKnowledge) {
+    try {
+      const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+      if (dump && !deterministicDecline(message, dump, visitorLanguage)) declineReply = null;
+    } catch {}
+  }
+
   const groundedFallback = (): string =>
     buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage) || OUT_OF_KNOWLEDGE_REPLY;
 
@@ -2774,7 +2786,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // is both faster (milliseconds, no provider budget) and more exact
   // (verbatim price/policy) than a model paraphrase — and it cannot be
   // talked into a handoff template by a slow or cautious provider.
-  const FACTUAL_INTENT_RE = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|ship|shipping|deliver|delivery|postage|exchange|return|refund|stock|available|availability|sell|selling)\b/i;
+  const FACTUAL_INTENT_RE = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|ship|shipping|deliver|delivery|postage|exchange|return|refund|faulty|damaged|cheapest|discount|coupon|stock|available|availability|sell|selling|policy|features?|included|warranty|ingredients|hours|open)\b/i;
   let fastFactualAnswer = tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)
     ? buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage)
     : null;
@@ -2804,7 +2816,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump && dump !== groundingKnowledge) {
         const seen = new Set(allCards.map((c) => c.title.toLowerCase()));
-        for (const card of extractProductCards(dump, 12)) {
+        for (const card of extractProductCards(dump, 24)) {
           if (!seen.has(card.title.toLowerCase())) { allCards.push(card); seen.add(card.title.toLowerCase()); }
         }
         if (!groundingKnowledge) groundingKnowledge = dump;
@@ -2881,9 +2893,9 @@ buyingIntentDetected: memory.buyingIntentDetected,
     } catch {}
   }
   let advancedAnswer = tenantOwnKnowledge ? (
-    salesIntent === 'comparison' ? buildComparisonAnswer(allCards, visitorLanguage)
-    : salesIntent === 'size' ? buildSizeAnswer(message, groundingKnowledge, visitorLanguage)
-    : salesIntent === 'objection' ? buildObjectionAnswer(message, groundingKnowledge, allCards, visitorLanguage)
+    salesIntent === 'comparison' ? buildComparisonAnswer(allCards, visitorLanguage, effectiveQuery)
+    : salesIntent === 'size' && (capability.sizing || capability.pet) ? buildSizeAnswer(message, groundingKnowledge, visitorLanguage, historyTexts)
+    : salesIntent === 'objection' ? buildObjectionAnswer(message, groundingKnowledge, allCards, visitorLanguage, historyTexts)
     : null
   ) : null;
   // Objection with no facts in ranked chunks retries against the full
@@ -2897,26 +2909,26 @@ buyingIntentDetected: memory.buyingIntentDetected,
       if (dump) {
         const merged = [...allCards];
         const seenTitles = new Set(merged.map((c) => c.title.toLowerCase()));
-        for (const card of extractProductCards(dump, 12)) {
+        for (const card of extractProductCards(dump, 24)) {
           const existing = merged.find((c) => c.title.toLowerCase() === card.title.toLowerCase());
           if (existing) { existing.compareAtPrice = existing.compareAtPrice || card.compareAtPrice; }
           else if (!seenTitles.has(card.title.toLowerCase())) { merged.push(card); seenTitles.add(card.title.toLowerCase()); }
         }
-        const retry = buildObjectionAnswer(message, dump, merged, visitorLanguage);
+        const retry = buildObjectionAnswer(message, dump, merged, visitorLanguage, historyTexts);
         if (retry && !/do not have a discount|koi discount/i.test(retry)) { advancedAnswer = retry; groundingKnowledge = dump; }
       }
     } catch {}
   }
-  if (salesIntent === 'objection' && tenantOwnKnowledge
+  if (salesIntent === 'objection' && tenantOwnKnowledge && !declineReply
     && advancedAnswer && !/on sale|sale par|2-pack|bachat|saving/i.test(advancedAnswer)
     && kbProvider?.getRelevantKnowledge) {
     try {
       const saleKnowledge = await Promise.race([
-        kbProvider.getRelevantKnowledge('cooling vest price compare-at sale bundle', tenantId || 'default'),
+        kbProvider.getRelevantKnowledge(`${effectiveQuery} price compare-at sale bundle`, tenantId || 'default'),
         new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
       ]);
       if (saleKnowledge) {
-        const retry = buildObjectionAnswer(message, saleKnowledge, extractProductCards(saleKnowledge, 12), visitorLanguage);
+        const retry = buildObjectionAnswer(message, saleKnowledge, extractProductCards(saleKnowledge, 12), visitorLanguage, historyTexts);
         if (retry && /on sale|sale par|2-pack|bachat|saving/i.test(retry)) {
           advancedAnswer = retry;
           groundingKnowledge = `${groundingKnowledge}\n${saleKnowledge}`;
@@ -2924,7 +2936,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
-  if (advancedAnswer) {
+  if (declineReply) {
+    enrichedResponse = declineReply;
+    usedFallback = true;
+  } else if (advancedAnswer) {
     enrichedResponse = advancedAnswer;
   } else if (fastFactualAnswer) {
     enrichedResponse = fastFactualAnswer;
@@ -3182,9 +3197,9 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Dynamic contextual chips: next-step options for THIS turn, filtered
   // against topics already covered, in the visitor's language. The old
   // static four-option loop is gone.
-  const turnCards = relevantProductCards(allCards, effectiveQuery, enrichedResponse);
+  let turnCards = declineReply ? [] : relevantProductCards(allCards, effectiveQuery, enrichedResponse);
   const dynChips = tenantOwnBusiness && !businessProfile?.button_catalog?.length
-    ? dynamicChips({ message, history: historyTexts, cards: turnCards, language: visitorLanguage })
+    ? dynamicChips({ message, history: historyTexts, cards: turnCards, language: visitorLanguage, capability })
     : [];
   const quickReplies = dynChips.length
     ? dynChips.map((chip, i) => ({
@@ -3259,6 +3274,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
     }
   }
 
+  if (tenantOwnKnowledge) {
+    const preVerifyResponse = enrichedResponse;
+    enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
+    if (enrichedResponse === OUT_OF_KNOWLEDGE_REPLY && preVerifyResponse !== OUT_OF_KNOWLEDGE_REPLY) {
+      turnCards = [];
+    }
+  }
   updateMemoryFromBrain(memory, message, enrichedResponse, ciResult, plan, { plannerActionScores: (plan as any).actionScores || [], directorChosenAction: strategy.chosenAction?.action, brainExecutedAction: strategy.chosenAction?.action, ctaDecision: { ctaId: cta.primaryCTA, timing: strategy.cta } });
   checkQualificationCompletion(memory);
 
@@ -3329,13 +3351,14 @@ funnelStage: ciResult.funnelStage,
 
   enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
   // Natural qualification on buying intent: one question, once.
-  const qualify = tenantOwnBusiness
-    ? qualificationPrompt(message, historyTexts, visitorLanguage) : null;
+  const qualify = tenantOwnBusiness && !declineReply
+    ? qualificationPrompt(message, historyTexts, visitorLanguage, capability) : null;
   if (qualify && enrichedResponse !== OUT_OF_KNOWLEDGE_REPLY
       && !enrichedResponse.includes(qualify.slice(0, 24))) {
     enrichedResponse = `${enrichedResponse} ${qualify}`;
   }
-  const citations = extractCitations(groundingKnowledge, turnCards, message);
+  const citations = declineReply || enrichedResponse === OUT_OF_KNOWLEDGE_REPLY
+    ? [] : extractCitations(groundingKnowledge, turnCards, message);
   (uiState as any).productCards = turnCards;
   (uiState as any).citations = citations;
   const groundedSuggestedOptions = tenantOwnBusiness

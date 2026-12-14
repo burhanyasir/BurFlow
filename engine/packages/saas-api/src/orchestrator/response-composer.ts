@@ -157,31 +157,14 @@ function cleanupPunctuation(text: string): string {
 }
 
 export function replaceFollowUp(text: string, state: OrchestratorState, message: string): string {
-  const hasPricingIntent = /\b(price|cost|charge|pricing|plan|tier|subscription|monthly|annual|fee)\b/i.test(message);
-  const hasSecurityIntent = /\b(security|soc2|compliance|encrypt|audit|certif|hipaa|gdpr)\b/i.test(message);
-  const hasIntegrationIntent = /\b(integration|connect|slack|salesforce|zendesk|api|webhook)\b/i.test(message);
-  const topics = state.ledger.topicsCovered;
-  const useCase = state.knownFacts.useCase;
-
-  let replacement: string;
-  if (hasPricingIntent || topics.includes('pricing')) {
-    replacement = "I can walk you through the plans and help find the right fit for your team.";
-  } else if (hasSecurityIntent || topics.includes('security')) {
-    replacement = "I can share more about our security certifications and infrastructure. Interested?";
-  } else if (hasIntegrationIntent || topics.includes('integrations')) {
-    replacement = "We integrate with most popular tools. Want to check if yours is supported?";
-  } else if (useCase === 'reduce support tickets' || topics.includes('roi') || topics.includes('features')) {
-    replacement = "We can look at how companies typically reduce support tickets, or we can estimate what that could mean for your business.";
-  } else if (useCase === 'improve customer service' || topics.includes('walkthrough')) {
-    replacement = "Would you like to see how it works, or discuss what it would look like for your team?";
-  } else {
-    replacement = "Is there a specific aspect you would like to explore further?";
-  }
-
+  // Neutral replacement only: this composer runs after grounding
+  // verification, so it must never inject plan, security or
+  // integration claims the tenant knowledge did not support.
+  void state; void message;
   let replacedCount = 0;
   let result = text.replace(FOLLOW_UP_PATTERNS, () => {
     replacedCount++;
-    return replacedCount === 1 ? replacement : '';
+    return replacedCount === 1 ? 'Want me to go into more detail on that?' : '';
   });
 
   result = result.replace(/\s+\?\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();

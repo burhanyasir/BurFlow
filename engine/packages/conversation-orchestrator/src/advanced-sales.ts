@@ -85,6 +85,12 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
       const existing = byTitle.get(key);
       if (existing) {
         // Merge richer record into the first card for this product.
+        // A compare-at from a differently-priced variant record must
+        // not merge onto this card: that pairing fabricates a sale.
+        if (!existing.compareAtPrice && current.compareAtPrice
+          && (!existing.price || !current.price || existing.price === current.price)) {
+          existing.compareAtPrice = current.compareAtPrice;
+        }
         existing.price = existing.price || current.price;
         existing.url = existing.url || current.url;
         existing.imageUrl = existing.imageUrl || current.imageUrl;
@@ -130,6 +136,17 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
         const img = line.match(IMAGE_RE);
         if (img) current.imageUrl = cleanUrl(img[0]);
         flush();
+      }
+      // Prose priced mentions: "Family Platter is A$58", "Starter plan
+      // is US$19 per month" — non-Shopify businesses have no labelled
+      // records, so comparison/cards must read menu/plan prose too.
+      for (const m of line.matchAll(/([A-Z][A-Za-z0-9&'’ -]{2,48}?)\s+is\s+(A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$)\s?(\d[\d,]*(?:\.\d{1,2})?)/g)) {
+        let title = m[1].split(/\.\s+/).pop()!.replace(/^(the|our)\s+/i, '').trim();
+        if (/\b(delivery|shipping|postage|fee|charge|total|order|discount|saving|price|cost)\b/i.test(title)) continue;
+        if (title.split(/\s+/).length > 6) title = title.split(/\s+/).slice(-5).join(' ');
+        if (!title || byTitle.has(title.toLowerCase())) continue;
+        const card: ProductCard = { title: title.slice(0, 90), price: `${m[2]}${parseFloat(m[3].replace(/,/g, '')).toFixed(2)}` };
+        byTitle.set(title.toLowerCase(), card); cards.push(card);
       }
       continue;
     }
@@ -200,9 +217,9 @@ export function extractCitations(knowledge: string, cards: ProductCard[], messag
     // No card in play: only cite a page that matches the question's
     // topic. Live, a shipping answer cited a lick-mat product page
     // because it was simply the first URL in the corpus.
-    const topicTerms = /\b(ship|shipping|deliver|delivery|postage|dispatch)\b/i.test(message)
-      ? ['ship', 'deliver', 'faq']
-      : /\b(return|exchange|refund)\b/i.test(message) ? ['return', 'exchange', 'refund', 'faq']
+    const topicTerms = /\b(return|exchange|refund)\b/i.test(message)
+      ? ['return', 'exchange', 'refund', 'faq']
+      : /\b(ship|shipping|deliver|delivery|postage|dispatch)\b/i.test(message) ? ['ship', 'deliver', 'faq']
       : /\b(size|sizing|measure)\b/i.test(message) ? ['size', 'sizing', 'measure', 'faq']
       : [];
     for (const match of (knowledge || '').match(URL_RE) || []) {
@@ -226,10 +243,16 @@ export type SalesIntent =
 
 export function detectSalesIntent(message: string): SalesIntent {
   const m = (message || '').toLowerCase();
-  if (/\b(compare|comparison|difference|vs\.?|versus|better|which (one|is better))\b/.test(m)) return 'comparison';
-  if (/\b(too expensive|expensive|cheaper|discount|promo|coupon|any offers?|special offer|best deal|on sale)\b/.test(m)) return 'objection';
+  // Returns before shipping/objection: "who pays postage to return
+  // the wrong size?" is a returns question, never a shipping pitch.
+  if (/\b(return|exchange|refund|wrong size|swap|send (it |this |them )?back|faulty|damaged|warranty)\b/.test(m)) return 'returns';
+  if (/\b(compare|comparison|difference|vs\.?|versus|better|which (one|is better))\b/.test(m)
+    || /\bwhich\b[^?]*\b(cheaper|better|best)\b/.test(m)
+    || /\bcheaper\b[^?]*\bor\b/.test(m)
+    // "Cheapest" is a comparison over the catalogue, not an objection.
+    || /\b(cheapest|lowest[- ]priced|lowest price|least expensive|most affordable)\b/.test(m)) return 'comparison';
+  if (/\b(too expensive|expensive|pricey|overpriced|cheaper|discount|promo|coupon|any offers?|special offer|best deal|on sale|mehnga)\b/.test(m)) return 'objection';
   if (/\b(buy|order|checkout|purchase|add to cart|i want|i'll take|lena hai|order karna)\b/.test(m)) return 'buy';
-  if (/\b(return|exchange|refund|wrong size|swap)\b/.test(m)) return 'returns';
   if (/\b(ship|shipping|deliver|delivery|postage|dispatch|arrive)\b/.test(m)) return 'shipping';
   if (/\b(size|sizing|fit|measure|weight|kg|chest|breed)\b/.test(m)) return 'size';
   if (/\b(stock|available|availability|in stock)\b/.test(m)) return 'stock';
@@ -264,7 +287,7 @@ const CHIP_FLOW: Record<string, ChipDef[]> = {
   price: [
     { id: 'dyn_size', topic: 'size', label: { en: 'Which size fits?', 'roman-urdu': 'Size konsa theek rahega?', urdu: 'سائز کون سا ٹھیک رہے گا؟', arabic: 'ما المقاس المناسب؟' }, payload: 'Which size should I choose?' },
     { id: 'dyn_bundle', topic: 'price', label: { en: '2-pack saving?', 'roman-urdu': '2-pack mein bachat?', urdu: '2 پیک میں بچت؟', arabic: 'توفير الحزمة الثنائية؟' }, payload: 'How much is the 2-pack?' },
-    { id: 'dyn_ship', topic: 'shipping', label: { en: 'Shipping cost?', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'كم تكلفة الشحن؟' }, payload: 'Do you ship to Australia and how much is shipping?' },
+    { id: 'dyn_ship', topic: 'shipping', label: { en: 'Shipping cost?', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'كم تكلفة الشحن؟' }, payload: 'How much is shipping and how long does delivery take?' },
     { id: 'dyn_buy', topic: 'buy', label: { en: 'How do I order?', 'roman-urdu': 'Order kaise karoon?', urdu: 'آرڈر کیسے کروں؟', arabic: 'كيف أطلب؟' }, payload: 'How do I order this?' },
   ],
   size: [
@@ -280,7 +303,7 @@ const CHIP_FLOW: Record<string, ChipDef[]> = {
   ],
   returns: [
     { id: 'dyn_size2', topic: 'size', label: { en: 'Get size right first', 'roman-urdu': 'Pehle size confirm karo', urdu: 'پہلے سائز تصدیق کریں', arabic: 'تأكيد المقاس أولاً' }, payload: 'Which size should I choose?' },
-    { id: 'dyn_ship2', topic: 'shipping', label: { en: 'Shipping cost?', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'كم تكلفة الشحن؟' }, payload: 'Do you ship to Australia and how much is shipping?' },
+    { id: 'dyn_ship2', topic: 'shipping', label: { en: 'Shipping cost?', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'كم تكلفة الشحن؟' }, payload: 'How much is shipping and how long does delivery take?' },
     { id: 'dyn_buy4', topic: 'buy', label: { en: 'How do I order?', 'roman-urdu': 'Order kaise karoon?', urdu: 'آرڈر کیسے کروں؟', arabic: 'كيف أطلب؟' }, payload: 'How do I order this?' },
   ],
   comparison: [
@@ -294,14 +317,14 @@ const CHIP_FLOW: Record<string, ChipDef[]> = {
     { id: 'dyn_guarantee', topic: 'returns', label: { en: 'Returns guarantee?', 'roman-urdu': 'Return guarantee hai?', urdu: 'واپسی کی ضمانت؟', arabic: 'ضمان الإرجاع؟' }, payload: 'What is your returns and exchange policy?' },
   ],
   buy: [
-    { id: 'dyn_ship3', topic: 'shipping', label: { en: 'Shipping cost?', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'كم تكلفة الشحن؟' }, payload: 'Do you ship to Australia and how much is shipping?' },
+    { id: 'dyn_ship3', topic: 'shipping', label: { en: 'Shipping cost?', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'كم تكلفة الشحن؟' }, payload: 'How much is shipping and how long does delivery take?' },
     { id: 'dyn_size3', topic: 'size', label: { en: 'Confirm my size', 'roman-urdu': 'Size confirm karo', urdu: 'سائز تصدیق کریں', arabic: 'تأكيد المقاس' }, payload: 'Which size should I choose?' },
     { id: 'dyn_help', topic: 'qualify', label: { en: 'Help me choose', 'roman-urdu': 'Choose karne mein madad', urdu: 'انتخاب میں مدد کریں', arabic: 'ساعدني في الاختيار' }, payload: 'Help me choose the right one for my pet' },
   ],
   general: [
     { id: 'dyn_best2', topic: 'product', label: { en: 'Best sellers?', 'roman-urdu': 'Sab se best kya hai?', urdu: 'سب سے بہترین کیا ہے؟', arabic: 'الأكثر مبيعاً؟' }, payload: 'What are your best-selling products?' },
     { id: 'dyn_price3', topic: 'price', label: { en: 'Check a price', 'roman-urdu': 'Price batao', urdu: 'قیمت بتائیں', arabic: 'ما السعر؟' }, payload: 'How much does it cost?' },
-    { id: 'dyn_ship4', topic: 'shipping', label: { en: 'Shipping & delivery', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'الشحن والتوصيل' }, payload: 'Do you ship to Australia and how much is shipping?' },
+    { id: 'dyn_ship4', topic: 'shipping', label: { en: 'Shipping & delivery', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'الشحن والتوصيل' }, payload: 'How much is shipping and how long does delivery take?' },
     { id: 'dyn_size4', topic: 'size', label: { en: 'Size help', 'roman-urdu': 'Size konsa theek rahega?', urdu: 'سائز کون سا ٹھیک رہے گا؟', arabic: 'مساعدة المقاس' }, payload: 'Which size should I choose?' },
   ],
 };
@@ -314,12 +337,26 @@ export interface DynamicChip { id: string; label: string; payload: string; topic
  * a card is in play, and labelled in the visitor's language. The same
  * four options never loop turn after turn.
  */
+export interface ChipCapability {
+  pet?: boolean; shipping?: boolean; sizing?: boolean; returns?: boolean; australia?: boolean;
+}
+
 export function dynamicChips(input: {
   message: string;
   history?: string[];
   cards?: ProductCard[];
   language?: VisitorLanguage;
+  capability?: ChipCapability;
 }): DynamicChip[] {
+  const cap = input.capability || {};
+  const chipAllowed = (def: ChipDef): boolean => {
+    if (def.topic === 'size' && cap.sizing === false && !cap.pet) return false;
+    if (def.topic === 'shipping' && cap.shipping === false) return false;
+    if (def.topic === 'returns' && cap.returns === false) return false;
+    if (/pet/i.test(def.payload) && !cap.pet) return false;
+    if (/2-pack|bundle/i.test(def.payload) && !(input.cards || []).some((c) => /2[- ]?pack|bundle/i.test(c.title))) return false;
+    return true;
+  };
   const language = input.language || detectVisitorLanguage(input.message);
   const intent = detectSalesIntent(input.message);
   const covered = coveredTopics(input.history || [], input.message);
@@ -347,6 +384,7 @@ export function dynamicChips(input: {
   }
 
   for (const def of flow) {
+    if (!chipAllowed(def)) continue;
     // Skip topics already answered, except the buy step which is the
     // natural close and the current intent's own next step.
     if (def.topic !== 'buy' && def.topic !== intent && covered.has(def.topic as SalesIntent)) continue;
@@ -355,6 +393,7 @@ export function dynamicChips(input: {
   // Backfill from the general flow so the row is never empty, still
   // skipping covered topics.
   for (const def of CHIP_FLOW.general) {
+    if (!chipAllowed(def)) continue;
     if (chips.length >= 3) break;
     if (covered.has(def.topic as SalesIntent)) continue;
     push({ id: def.id, topic: def.topic, label: def.label[language], payload: def.payload });
@@ -368,18 +407,225 @@ function moneyValue(price?: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-/** Grounded comparison from product cards only. Null when <2 priced. */
-export function buildComparisonAnswer(cards: ProductCard[], language: VisitorLanguage = 'en'): string | null {
-  const priced = cards.filter((c) => c.price).slice(0, 3);
+const TITLE_STOP = new Set([
+  'the', 'a', 'an', 'and', 'for', 'with', 'pack', 'bundle', 'kit', 'set',
+  'combo', 'size', 'sizes', 'small', 'medium', 'large', 'xs', 'xl', 'xxl',
+]);
+
+function titleTerms(title: string): string[] {
+  return Array.from(new Set(
+    title.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+      .filter((w) => w.length > 2 && !TITLE_STOP.has(w)),
+  ));
+}
+
+/** Base product name: form/variant suffixes stripped, so a 2-pack and
+ *  its single share a base while a "+ Bandana Bundle" does not. */
+export function baseProductTitle(title: string): string {
+  return title.toLowerCase()
+    .replace(/\b(2|two|3|three|4|four)[- ]?pack\b/g, ' ')
+    .replace(/\bbundle\b/g, ' ')
+    .replace(/\s*[—–-]\s*(xs|s|m|l|xl|xxl|small|medium|large)\s*$/i, ' ')
+    .replace(/\((xs|s|m|l|xl|xxl|small|medium|large)\)/gi, ' ')
+    .replace(/[^a-z0-9+ ]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isBundleForm(title: string): boolean {
+  return /\b(2|two|3|three|4|four)[- ]?pack\b|\bbundle\b/i.test(title);
+}
+
+/**
+ * Cards the visitor actually named, best match first. Terms are
+ * weighted by rarity across the catalogue, so "vest" binds the vest
+ * and not every "cooling" neighbour; a card needs a distinctive hit,
+ * not just shared category words.
+ */
+export function bindNamedCards(cards: ProductCard[], message: string): ProductCard[] {
+  const m = ` ${(message || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ')} `;
+  if (!m.trim()) return [];
+  const priced = cards.filter((c) => c.price);
+  const termCards = new Map<string, number>();
+  for (const card of priced) {
+    for (const term of titleTerms(card.title)) {
+      termCards.set(term, (termCards.get(term) || 0) + 1);
+    }
+  }
+  const wantsBundle = /\b(bundle|2[- ]?pack|two[- ]?pack|pack)\b/i.test(message);
+  const scored = priced.map((card, index) => {
+    const terms = titleTerms(card.title);
+    let score = 0;
+    let hits = 0;
+    for (const term of terms) {
+      if (m.includes(` ${term} `) || m.includes(` ${term}s `)) {
+        hits++;
+        score += 1 / (termCards.get(term) || 1);
+      }
+    }
+    if (m.includes(card.title.toLowerCase())) score += 3;
+    if (wantsBundle && isBundleForm(card.title)) score += 0.6;
+    if (!wantsBundle && isBundleForm(card.title)) score -= 0.25;
+    return { card, index, score, hits, ratio: terms.length ? hits / terms.length : 0 };
+  }).filter((s) => s.hits >= 1 && (s.ratio >= 0.34 || s.score >= 0.9));
+  // A two-term name ("cooling vest") must not bind a one-term
+  // neighbour ("cooling bandana") into the answer.
+  const maxHits = Math.max(0, ...scored.map((x) => x.hits));
+  const bound = maxHits >= 2 ? scored.filter((x) => x.hits >= 2 || x.score >= 0.9) : scored;
+  bound.sort((a, b) => b.score - a.score || a.index - b.index);
+  return bound.map((s) => s.card);
+}
+
+/** One card per base product + form: variants of the same product
+ *  must never be compared against each other. */
+function dedupeCards(cards: ProductCard[]): ProductCard[] {
+  const seen = new Set<string>();
+  const out: ProductCard[] = [];
+  for (const card of cards) {
+    const key = `${baseProductTitle(card.title)}|${isBundleForm(card.title) ? 'bundle' : 'single'}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(card);
+  }
+  return out;
+}
+
+export interface FreeShippingFact {
+  kind: 'unconditional' | 'conditional' | 'negated' | 'none';
+  line?: string;
+  threshold?: string;
+  scope?: string;
+}
+
+/**
+ * What the knowledge actually says about free shipping. A threshold,
+ * a region scope or a negation changes the claim — "free shipping
+ * over A$75" and "no free shipping" must never become an
+ * unconditional "shipping is free".
+ */
+export function analyzeFreeShipping(knowledge: string): FreeShippingFact {
+  const lines = (knowledge || '').split(/\n+/)
+    .flatMap((l) => l.split(/(?<=[.!])\s+/))
+    .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').trim())
+    .filter((l) => /free (shipping|delivery|postage)|no shipping charge|shipping is free/i.test(l)
+      && !/\?\s*$/.test(l));
+  let conditional: FreeShippingFact | null = null;
+  let negated = false;
+  for (const line of lines) {
+    if (/\b(no|not|never|does ?n[o']t|do ?n[o']t|is ?n[o']t|without)\b[^.]{0,40}\bfree (shipping|delivery|postage)\b/i.test(line)
+      || /\bfree (shipping|delivery|postage)\b[^.]{0,30}\b(not|no longer|unavailable)\b/i.test(line)) {
+      negated = true;
+      continue;
+    }
+    const threshold = line.match(/\b(?:over|above|orders? (?:of|over)|minimum(?: order)?(?: of)?|spend)\s*(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
+    const scopeMatch = line.match(/\b(Australia-wide|Australia|New Zealand|nationwide|worldwide|international(?:ly)?|domestic(?:ally)?)\b/i);
+    const scope = scopeMatch ? scopeMatch[1] : undefined;
+    if (threshold || /\b(selected|eligible|qualifying|certain|some)\b/i.test(line)) {
+      conditional = conditional || {
+        kind: 'conditional',
+        line,
+        threshold: threshold ? `${threshold[1] || '$'}${parseFloat(threshold[2].replace(/,/g, '')).toFixed(2)}` : undefined,
+        scope,
+      };
+      continue;
+    }
+    return { kind: 'unconditional', line, scope };
+  }
+  if (conditional) return conditional;
+  if (negated) return { kind: 'negated' };
+  return { kind: 'none' };
+}
+
+/** Honest free-shipping sentence for a fact, or null when there is
+ *  no free shipping to claim. Scope/threshold are preserved. */
+export function freeShippingSentence(
+  fact: FreeShippingFact,
+  language: VisitorLanguage = 'en',
+): string | null {
+  if (fact.kind === 'unconditional') {
+    if (language === 'roman-urdu') {
+      return fact.scope && /australia/i.test(fact.scope)
+        ? 'Australia mein shipping free hai — checkout par koi shipping charge nahi lagta.'
+        : 'Shipping free hai — checkout par koi shipping charge nahi lagta.';
+    }
+    return fact.scope
+      ? `Shipping is free ${/wide|nationwide|worldwide/i.test(fact.scope) ? fact.scope : `in ${fact.scope}`} — no shipping charge at checkout.`
+      : 'Shipping is free — no shipping charge at checkout.';
+  }
+  if (fact.kind === 'conditional') {
+    if (language === 'roman-urdu') {
+      return fact.threshold
+        ? `Shipping ${fact.threshold} se zyada ke orders par free hai.`
+        : 'Kuch orders par shipping free hai — shart product page par likhi hai.';
+    }
+    return fact.threshold
+      ? `Shipping is free on orders over ${fact.threshold}.`
+      : 'Free shipping applies to eligible orders — the condition is listed on the product page.';
+  }
+  return null;
+}
+
+/**
+ * Grounded comparison from product cards only. Named products are
+ * bound first — the first three catalogue cards are never compared
+ * when the visitor named something else. "Cheapest" sorts the pool
+ * ascending instead of taking catalogue order.
+ */
+export function buildComparisonAnswer(
+  cards: ProductCard[],
+  language: VisitorLanguage = 'en',
+  message = '',
+): string | null {
+  const priced = dedupeCards(cards.filter((c) => c.price));
   if (priced.length < 2) return null;
-  const lines = priced.map((c) => {
+  const cheapestAsk = /\b(cheapest|lowest[- ]priced|lowest price|least expensive|most affordable)\b/i.test(message);
+  const wantsForm = /\b(bundle|2[- ]?pack|two[- ]?pack|pack)\b/i.test(message);
+  const namedAll = dedupeCards(bindNamedCards(priced, message));
+  const named = cheapestAsk || wantsForm ? namedAll : (() => {
+    const seenBase = new Set<string>();
+    return namedAll.filter((c) => {
+      const base = baseProductTitle(c.title);
+      if (seenBase.has(base)) return false;
+      seenBase.add(base);
+      return true;
+    });
+  })();
+  let pool: ProductCard[];
+  if (cheapestAsk) {
+    // A named type ("cheapest vest") narrows the pool; a bare
+    // "cheapest" ranks the whole priced catalogue.
+    const typePool = named.length >= 1 ? named : priced;
+    pool = [...typePool]
+      .sort((a, b) => (moneyValue(a.price) ?? Infinity) - (moneyValue(b.price) ?? Infinity))
+      .slice(0, 3);
+  } else if (named.length >= 2) {
+    pool = named.slice(0, 3);
+  } else if (named.length === 1 && message.trim()) {
+    // One product named, nothing to compare it with: ask, never pair
+    // it with an arbitrary catalogue neighbour.
+    return language === 'roman-urdu'
+      ? `${named[0].title} ${named[0].price} hai. Isay kis product se compare karoon? Doosray product ka naam bata dein.`
+      : `The ${named[0].title} is ${named[0].price}. Which other product should I compare it with? Tell me its name and I will line them up.`;
+  } else {
+    pool = priced.slice(0, 3);
+  }
+  if (pool.length === 1 && cheapestAsk) {
+    return language === 'roman-urdu'
+      ? `Sab se kam price ${pool[0].title} ki hai (${pool[0].price}).`
+      : `The cheapest listed is the ${pool[0].title} at ${pool[0].price}.`;
+  }
+  if (pool.length < 2) return null;
+  const lines = pool.map((c) => {
     const bits = [c.title, c.price];
+    const was = moneyValue(c.compareAtPrice);
+    const now = moneyValue(c.price);
+    if (was !== null && now !== null && was > now) bits.push(`was ${c.compareAtPrice}`);
     if (c.variants?.length) bits.push(`sizes ${c.variants.join(', ')}`);
     if (c.availability) bits.push(c.availability);
     return `• ${bits.join(' — ')}`;
   });
-  const values = priced.map((c) => moneyValue(c.price)).filter((v): v is number => v !== null);
-  const cheapest = priced[values.indexOf(Math.min(...values))];
+  const values = pool.map((c) => moneyValue(c.price)).filter((v): v is number => v !== null);
+  const cheapest = pool[values.indexOf(Math.min(...values))];
   const intro = language === 'roman-urdu'
     ? 'Dono ka seedha comparison ye hai:'
     : language === 'urdu' ? 'دونوں کا سیدھا موازنہ یہ ہے:'
@@ -391,106 +637,337 @@ export function buildComparisonAnswer(cards: ProductCard[], language: VisitorLan
   return `${intro}\n${lines.join('\n')}\n${close}`;
 }
 
+export interface SizeMeasurements {
+  weightKg?: number;
+  weightRaw?: string;
+  chestCm?: number;
+  chestRaw?: string;
+}
+
 /**
- * Size flow: if the chunks carry a size chart, quote the matching row
- * for a stated weight; otherwise ask the one qualifying question
- * (weight + chest) instead of guessing a size.
+ * Parse weight and chest as separate slots. "30 kg, chest 70 cm"
+ * must never pool into one number list, and a chest figure is not
+ * a weight.
+ */
+export function parseSizeMeasurements(message: string): SizeMeasurements {
+  const text = message || '';
+  const out: SizeMeasurements = {};
+  const weight = text.match(/(\d+(?:\.\d+)?)\s*(kg|kilos?|kilograms?|lbs?|pounds?)\b/i)
+    || text.match(/\bweigh(?:s|ing)?\s*(?:is\s*)?(\d+(?:\.\d+)?)\b/i)
+    || text.match(/\bweight\s*(?:is|:)?\s*(\d+(?:\.\d+)?)\b/i);
+  if (weight) {
+    const value = parseFloat(weight[1]);
+    const unit = (weight[2] || 'kg').toLowerCase();
+    out.weightKg = /lb|pound/.test(unit) ? value * 0.4536 : value;
+    out.weightRaw = weight[0].trim();
+  }
+  const chest = text.match(/\b(?:chest|girth)(?:\s*(?:measurement|measure|size))?\s*(?:is|:|of)?\s*(\d+(?:\.\d+)?)\s*(cm|centimet(?:er|re)s?|in(?:ch|ches)?|")?/i)
+    || text.match(/(\d+(?:\.\d+)?)\s*(cm|centimet(?:er|re)s?|in(?:ch|ches)?)\s*(?:chest|girth)\b/i);
+  if (chest) {
+    const value = parseFloat(chest[1]);
+    const unit = (chest[2] || 'cm').toLowerCase();
+    out.chestCm = /^in|"/.test(unit) ? value * 2.54 : value;
+    out.chestRaw = chest[0].trim();
+  }
+  return out;
+}
+
+interface SizeChartRow {
+  label: string;
+  line: string;
+  weight?: [number, number];
+  chest?: [number, number];
+}
+
+function dimensionRange(
+  line: string,
+  unitRe: string,
+  keywordRe: string,
+): [number, number] | undefined {
+  const range = line.match(new RegExp(
+    `(?:${keywordRe})[^0-9]{0,16}(\\d+(?:\\.\\d+)?)\\s*(?:-|–|to)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:${unitRe})?`, 'i'))
+    || line.match(new RegExp(
+      `(\\d+(?:\\.\\d+)?)\\s*(?:-|–|to)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:${unitRe})\\b`, 'i'));
+  if (range) {
+    const a = parseFloat(range[1]); const b = parseFloat(range[2]);
+    return [Math.min(a, b), Math.max(a, b)];
+  }
+  const upTo = line.match(new RegExp(
+    `(?:up to|max(?:imum)?|under|below)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:${unitRe})\\b`, 'i'));
+  if (upTo) return [0, parseFloat(upTo[1])];
+  const over = line.match(new RegExp(
+    `(?:over|above|more than|from)\\s*(\\d+(?:\\.\\d+)?)\\s*(?:${unitRe})\\b`, 'i'));
+  if (over) return [parseFloat(over[1]), Infinity];
+  return undefined;
+}
+
+/**
+ * Real chart rows only: a size label plus a weight (kg) or chest
+ * (cm) range on the same line. Priced variant lines are not a chart.
+ */
+export function parseSizeChart(knowledge: string): SizeChartRow[] {
+  const rows: SizeChartRow[] = [];
+  for (const raw of (knowledge || '').split(/\n+/)) {
+    const line = raw.replace(/^\[[^\]]{1,120}\]\s*/, '').trim();
+    if (!line || line.length > 200) continue;
+    if (/\bprice\s*:|(?:A\$|US\$|\$|€|£)\s?\d/i.test(line)) continue;
+    const labelMatch = line.match(/\b(?:size\s*)?(xxs|xs|s|m|l|xl|xxl|small|medium|large)\b/i);
+    if (!labelMatch) continue;
+    if (!/\d/.test(line) || !/(kg|cm|chest|girth|weight)/i.test(line)) continue;
+    const weight = dimensionRange(line, 'kg|kilos?|kilograms?', 'weight');
+    const chest = dimensionRange(line, 'cm|centimet(?:er|re)s?', 'chest|girth');
+    if (!weight && !chest) continue;
+    rows.push({ label: labelMatch[1].toUpperCase(), line, weight, chest });
+  }
+  return rows;
+}
+
+/**
+ * Size flow. With a chart, weight matches weight ranges and chest
+ * matches chest ranges — separately. Without a chart there is no
+ * exact-size promise and no re-ask loop: measurements already given
+ * (this turn or earlier) are acknowledged and the missing chart is
+ * stated honestly.
  */
 export function buildSizeAnswer(
   message: string,
   knowledge: string,
   language: VisitorLanguage = 'en',
+  history: string[] = [],
 ): string | null {
-  const weightMatch = message.match(/(\d+(?:\.\d+)?)\s*(kg|kilo|lb|lbs|pounds?)/i);
-  const chartLines = (knowledge || '').split(/\n+/)
-    .map((l) => l.trim())
-    .filter((l) => /\b(xs|s|m|l|xl|xxl)\b/i.test(l) && /\d/.test(l)
-      && /(kg|cm|chest|neck|weight|size)/i.test(l) && l.length <= 160);
-  if (weightMatch && chartLines.length > 0) {
-    const weight = parseFloat(weightMatch[1]);
-    const inKg = /lb|pound/i.test(weightMatch[2]) ? weight * 0.4536 : weight;
-    const row = chartLines.find((l) => {
-      const nums = (l.match(/\d+(?:\.\d+)?/g) || []).map(Number);
-      return nums.length >= 2 && inKg >= Math.min(...nums) && inKg <= Math.max(...nums);
-    });
-    if (row) {
+  const current = parseSizeMeasurements(message);
+  const prior: SizeMeasurements = {};
+  for (const h of history || []) {
+    const parsed = parseSizeMeasurements(h);
+    if (parsed.weightKg !== undefined) { prior.weightKg = parsed.weightKg; prior.weightRaw = parsed.weightRaw; }
+    if (parsed.chestCm !== undefined) { prior.chestCm = parsed.chestCm; prior.chestRaw = parsed.chestRaw; }
+  }
+  const weightKg = current.weightKg ?? prior.weightKg;
+  const chestCm = current.chestCm ?? prior.chestCm;
+  const weightRaw = current.weightRaw || prior.weightRaw;
+  const chestRaw = current.chestRaw || prior.chestRaw;
+  const hasMeasurement = weightKg !== undefined || chestCm !== undefined;
+  const sizeAsk = /\b(size|sizing|fit|fits|measure|measurement|konsa|which one|chest|girth)\b/i.test(message)
+    || current.weightKg !== undefined || current.chestCm !== undefined;
+  if (!sizeAsk) return null;
+
+  const chart = parseSizeChart(knowledge);
+  if (chart.length > 0 && hasMeasurement) {
+    const inRange = (v: number, r?: [number, number]) =>
+      !!r && v >= r[0] && v <= r[1];
+    const byWeight = weightKg !== undefined
+      ? chart.find((row) => inRange(weightKg, row.weight)) : undefined;
+    const byChest = chestCm !== undefined
+      ? chart.find((row) => inRange(chestCm, row.chest)) : undefined;
+    const given = [weightRaw, chestRaw].filter(Boolean).join(', ');
+    if (byWeight && byChest && byWeight.label !== byChest.label) {
       return language === 'roman-urdu'
-        ? `${weightMatch[0]} ke liye size chart ye kehta hai: ${row}. Agar chest measure bhi bata dein to main confirm kar dunga.`
-        : `For ${weightMatch[0]}, the size chart says: ${row}. Share the chest measurement too and I will confirm it.`;
+        ? `${given} par weight size ${byWeight.label} aur chest size ${byChest.label} ki taraf ishara karta hai — dono alag hain, is liye main andaza nahi lagaunga. Chart ye hai: ${byWeight.line} / ${byChest.line}. Order se pehle team se confirm kar lein.`
+        : `For ${given}, weight points to size ${byWeight.label} and chest points to size ${byChest.label} — they disagree, so I will not guess. The chart rows are: ${byWeight.line} / ${byChest.line}. Please confirm with the team before ordering.`;
     }
-  }
-  if (/\b(size|sizing|fit|fits|measure|measurement|konsa|which one)\b/i.test(message)
-    || weightMatch) {
+    const row = byChest || byWeight;
+    if (row) {
+      const missing = weightKg !== undefined && chestCm === undefined
+        ? (language === 'roman-urdu'
+          ? ' Chest ka measure (cm) bhi bata dein to main chart se dobara confirm kar dunga.'
+          : ' Share the chest measurement (cm) too and I will double-check it against the chart.')
+        : chestCm !== undefined && weightKg === undefined
+          ? (language === 'roman-urdu'
+            ? ' Weight (kg) bhi bata dein to main chart se dobara confirm kar dunga.'
+            : ' Share the weight (kg) too and I will double-check it against the chart.')
+          : '';
+      return language === 'roman-urdu'
+        ? `${given} ke liye size chart size ${row.label} kehta hai: ${row.line}.${missing}`
+        : `For ${given}, the size chart says size ${row.label}: ${row.line}.${missing}`;
+    }
     return language === 'roman-urdu'
-      ? 'Sahi size ke liye mujhe do cheezein bata dein: pet ka weight (kg) aur chest ka measure (cm). Phir main exact size recommend karunga — andaza nahi lagaunga.'
-      : language === 'urdu'
-        ? 'صحیح سائز کے لیے دو چیزیں بتائیں: پالتو کا وزن (کلو) اور سینے کا ناپ (سینٹی میٹر)۔ پھر میں درست سائز تجویز کروں گا۔'
-        : language === 'arabic'
-          ? 'للمقاس الصحيح، أخبرني بوزن حيوانك (كجم) ومحيط الصدر (سم)، وسأوصي بالمقاس الدقيق.'
-          : 'To get the size right first time, tell me two things: your pet\'s weight (kg) and chest measurement (cm). Then I will recommend the exact size — no guessing.';
+      ? `${given} ke liye mere paas jo size chart hai us mein koi matching row nahi hai, is liye main size ka andaza nahi lagaunga. Team se confirm kar lein taake ghalat size na bheja jaye.`
+      : `The size chart I have has no row covering ${given}, so I will not guess a size. Please confirm with the team so the wrong size is not sent.`;
   }
-  return null;
+
+  if (hasMeasurement) {
+    // No chart to match against. Acknowledge what was given, ask
+    // only for a genuinely missing slot once, never promise exact.
+    const given = [weightRaw, chestRaw].filter(Boolean).join(', ');
+    const repeated = (current.weightKg !== undefined && prior.weightKg === current.weightKg)
+      || (current.chestCm !== undefined && prior.chestCm === current.chestCm);
+    const missingChest = weightKg !== undefined && chestCm === undefined && !repeated;
+    const missingWeight = chestCm !== undefined && weightKg === undefined && !repeated;
+    if (language === 'roman-urdu') {
+      const ask = missingChest
+        ? ' Chest ka measure (cm) bhi bata dein — dono mil kar team ko sahi size confirm karne mein madad milegi.'
+        : missingWeight
+          ? ' Weight (kg) bhi bata dein — dono mil kar team ko sahi size confirm karne mein madad milegi.'
+          : ' Ye details team ko bhej dein ya product page par size options dekh lein; size ghalat ho to exchange policy bhi check kar lein.';
+      return `Shukriya — ${given} note kar liya. Sach ye hai ke mere paas is product ka published size chart nahi hai, is liye main exact size ka wada nahi kar sakta.${ask}`;
+    }
+    const ask = missingChest
+      ? ' If you can also share the chest measurement (cm), the team can confirm the right size from both.'
+      : missingWeight
+        ? ' If you can also share the weight (kg), the team can confirm the right size from both.'
+        : ' Please pass these details to the team, or check the size options on the product page, before ordering.';
+    return `Thanks — noted ${given}. Honestly, I do not have a published size chart for this product here, so I cannot promise an exact size from that alone.${ask}`;
+  }
+
+  // No measurement yet: one qualifying question. The promise matches
+  // what exists — chart match only when a chart actually exists.
+  if (chart.length > 0) {
+    return language === 'roman-urdu'
+      ? 'Sahi size ke liye mujhe do cheezein bata dein: pet ka weight (kg) aur chest ka measure (cm). Phir main size chart se match karke bata dunga.'
+      : language === 'urdu'
+        ? 'صحیح سائز کے لیے دو چیزیں بتائیں: پالتو کا وزن (کلو) اور سینے کا ناپ (سینٹی میٹر)۔ پھر میں سائز چارٹ سے ملا کر بتاؤں گا۔'
+        : language === 'arabic'
+          ? 'للمقاس الصحيح، أخبرني بوزن حيوانك (كجم) ومحيط الصدر (سم)، وسأطابقه مع جدول المقاسات.'
+          : 'To get the size right first time, tell me two things: your pet\'s weight (kg) and chest measurement (cm). Then I will match them against the size chart.';
+  }
+  return language === 'roman-urdu'
+    ? 'Sahi size ke liye mujhe do cheezein bata dein: pet ka weight (kg) aur chest ka measure (cm). Mere paas published size chart nahi hai, is liye main exact size ka wada nahi karunga — ye details team ko sahi size confirm karne mein madad dengi.'
+    : language === 'urdu'
+      ? 'صحیح سائز کے لیے دو چیزیں بتائیں: پالتو کا وزن (کلو) اور سینے کا ناپ (سینٹی میٹر)۔ میرے پاس شائع شدہ سائز چارٹ نہیں ہے، اس لیے میں درست سائز کا وعدہ نہیں کروں گا۔'
+      : language === 'arabic'
+        ? 'للمقاس الصحيح، أخبرني بوزن حيوانك (كجم) ومحيط الصدر (سم). ليس لدي جدول مقاسات منشور هنا، لذا لا أستطيع وعدك بمقاس دقيق.'
+        : 'To get the size right first time, tell me two things: your pet\'s weight (kg) and chest measurement (cm). I do not have a published size chart here, so I will not promise an exact size — those details help the team confirm it.';
 }
 
 /**
- * Objection handling from chunk facts: bundle saving arithmetic,
- * free-shipping and returns facts when present. Never invents a
- * discount that is not in the knowledge.
+ * Objection handling from chunk facts, bound to the product the
+ * visitor named (or named last turn): same-product bundle saving,
+ * verified compare-at sale, conditional free-shipping and exchange
+ * facts with customer-pays preserved. Never invents a discount,
+ * a code, or a saving from an unrelated bundle.
  */
 export function buildObjectionAnswer(
   message: string,
   knowledge: string,
   cards: ProductCard[],
   language: VisitorLanguage = 'en',
+  history: string[] = [],
 ): string | null {
-  if (!/\b(too expensive|expensive|cheaper|discount|promo|coupon|any offers?|special offer|best deal|on sale|mehnga|sasta)\b/i.test(message)) {
+  if (!/\b(too expensive|expensive|pricey|overpriced|cheaper|discount|promo|coupon|code|any offers?|special offer|best deal|on sale|mehnga|sasta)\b/i.test(message)) {
     return null;
   }
-  const single = cards.find((c) => !/2[- ]?pack|bundle/i.test(c.title) && c.price);
-  const bundle = cards.find((c) => /2[- ]?pack|bundle/i.test(c.title) && c.price);
+  const priced = dedupeCards(cards.filter((c) => c.price));
+  const namedNow = bindNamedCards(priced, message);
+  const namedBefore = namedNow.length ? [] : bindNamedCards(priced, [...(history || [])].reverse().join(' '));
+  const named = namedNow.length ? namedNow : namedBefore;
+  const namedSingle = named.find((c) => !isBundleForm(c.title));
+  const namedBundle = named.find((c) => isBundleForm(c.title));
+
+  // The single in play: the named one, the single behind a named
+  // bundle, or — only when unambiguous — the one single that has a
+  // same-product bundle. Never simply the first card in the catalogue.
+  let single = namedSingle;
+  if (!single && namedBundle) {
+    single = priced.find((c) => !isBundleForm(c.title)
+      && baseProductTitle(c.title) === baseProductTitle(namedBundle.title));
+  }
+  if (!single && named.length === 0) {
+    const singlesWithPair = priced.filter((c) => !isBundleForm(c.title)
+      && priced.some((b) => isBundleForm(b.title)
+        && baseProductTitle(b.title) === baseProductTitle(c.title)));
+    if (singlesWithPair.length === 1) single = singlesWithPair[0];
+    else if (priced.filter((c) => !isBundleForm(c.title)).length === 1) {
+      single = priced.find((c) => !isBundleForm(c.title));
+    }
+  }
+  // Bundle saving only from the same product's own bundle/2-pack.
+  const bundle = single
+    ? priced.find((c) => isBundleForm(c.title)
+      && baseProductTitle(c.title) === baseProductTitle(single.title))
+    : undefined;
+
   const facts: string[] = [];
-  // Verified sale: compare-at above price in the tenant's own chunks,
-  // or a named sale in the knowledge. Only then mention it.
-  const saleCard = cards.find((c) => c.price && c.compareAtPrice
-    && (moneyValue(c.compareAtPrice) || 0) > (moneyValue(c.price) || 0));
+  let savingFact = false;
+
+  // Discount code: answer the actual question. A code is quoted
+  // only when the knowledge carries that exact code.
+  const asksCode = /\b(code|coupon|promo)\b/i.test(message);
+  if (asksCode) {
+    const codeMatch = (knowledge || '').match(/\b(?:use|using|with|enter|apply)?\s*(?:discount\s+|promo\s+|coupon\s+)?code[:\s"']+([A-Z0-9][A-Z0-9_-]{2,24})\b/i);
+    if (codeMatch) {
+      facts.push(language === 'roman-urdu'
+        ? `Discount code ${codeMatch[1]} listed hai.`
+        : `The discount code listed is ${codeMatch[1]}.`);
+      savingFact = true;
+    } else {
+      facts.push(language === 'roman-urdu'
+        ? 'Mere paas koi discount code listed nahi hai, is liye main koi code invent nahi karunga.'
+        : 'I do not have a discount code listed, so I will not invent one.');
+    }
+  }
+
+  // Verified sale: compare-at above price on the bound product's own
+  // card (same variant record), or a was-price on a line that names
+  // that product. Another product's was-price is not this sale.
+  const saleCard = [single, namedBundle, ...named].find((c): c is ProductCard => !!c
+    && !!c.price && !!c.compareAtPrice
+    && (moneyValue(c.compareAtPrice) || 0) > (moneyValue(c.price) || 0)
+    && (moneyValue(c.compareAtPrice) || 0) < (moneyValue(c.price) || 0) * 3);
   if (saleCard) {
     facts.push(language === 'roman-urdu'
       ? `${saleCard.title} is waqt sale par ${saleCard.price} hai, pehle ${saleCard.compareAtPrice} tha.`
       : `The ${saleCard.title} is currently on sale at ${saleCard.price}, down from ${saleCard.compareAtPrice}.`);
-  } else if (single?.price && /compare[- ]at|was\s+(?:A\$|\$)\s?\d/i.test(knowledge)) {
-    const was = knowledge.match(/(?:compare[- ]at(?: price)?|was)[:\s]+(?:AUD\s*)?(A\$|\$)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
-    if (was && parseFloat(was[2]) > (moneyValue(single.price) || 0)) {
+    savingFact = true;
+  } else if (single?.price) {
+    const terms = titleTerms(single.title);
+    const wasLine = (knowledge || '').split(/\n+/)
+      .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').trim())
+      .find((l) => /(?:compare[- ]at(?: price)?|was)[:\s]+(?:AUD\s*)?(?:A\$|\$)?\s?\d/i.test(l)
+        && terms.filter((t) => l.toLowerCase().includes(t)).length >= Math.min(2, terms.length));
+    const was = wasLine?.match(/(?:compare[- ]at(?: price)?|was)[:\s]+(?:AUD\s*)?(A\$|\$)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
+    if (was && parseFloat(was[2]) > (moneyValue(single.price) || 0)
+      && parseFloat(was[2]) < (moneyValue(single.price) || 0) * 3) {
       const cur = (single.price || '').replace(/[0-9.,]/g, '') || '$';
       facts.push(language === 'roman-urdu'
         ? `${single.title} is waqt sale par ${single.price} hai, pehle ${cur}${parseFloat(was[2]).toFixed(2)} tha.`
         : `The ${single.title} is currently on sale at ${single.price}, down from ${cur}${parseFloat(was[2]).toFixed(2)}.`);
+      savingFact = true;
     }
   }
-  if (facts.length === 0 && /\b(christmas sale|sale is on|on sale now)\b/i.test(knowledge) && single?.price) {
-    facts.push(language === 'roman-urdu'
-      ? `Is waqt sale chal rahi hai aur ${single.title} ${single.price} mein mil raha hai.`
-      : `A sale is on right now, and the ${single.title} is ${single.price}.`);
+  if (!savingFact && single?.price) {
+    // A named sale counts only when its line is storewide or names
+    // this product — a sale on something else is not this saving.
+    const terms = titleTerms(single.title);
+    const saleLine = (knowledge || '').split(/\n+/)
+      .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').trim())
+      .find((l) => /\b(sale is on|on sale now|christmas sale|storewide sale|sitewide sale)\b/i.test(l)
+        && (/\b(storewide|sitewide|all products|everything)\b/i.test(l)
+          || terms.filter((t) => l.toLowerCase().includes(t)).length >= Math.min(2, terms.length)));
+    if (saleLine) {
+      facts.push(language === 'roman-urdu'
+        ? `Is waqt sale chal rahi hai aur ${single.title} ${single.price} mein mil raha hai.`
+        : `A sale is on right now, and the ${single.title} is ${single.price}.`);
+      savingFact = true;
+    }
   }
+
   if (single && bundle) {
     const s = moneyValue(single.price); const b = moneyValue(bundle.price);
-    if (s !== null && b !== null && b < s * 2) {
+    const sameCurrency = (single.price || '').replace(/[0-9.,]/g, '')
+      === (bundle.price || '').replace(/[0-9.,]/g, '');
+    if (s !== null && b !== null && sameCurrency && b < s * 2 && b > s) {
       const saving = (s * 2 - b).toFixed(2);
       const currency = (single.price || '').replace(/[0-9.,]/g, '') || '$';
       facts.push(language === 'roman-urdu'
-        ? `2-pack ${bundle.price} hai — do alag lene se ${currency}${saving} ki bachat hoti hai.`
-        : `The 2-pack is ${bundle.price} — that saves ${currency}${saving} versus buying two singles.`);
+        ? `${bundle.title} ${bundle.price} hai — do alag lene se ${currency}${saving} ki bachat hoti hai.`
+        : `The ${bundle.title} is ${bundle.price} — that saves ${currency}${saving} versus buying two singles.`);
+      savingFact = true;
     }
   }
-  if (/free (shipping|delivery|postage)/i.test(knowledge)) {
+
+  const shipSentence = freeShippingSentence(analyzeFreeShipping(knowledge), language);
+  if (shipSentence) facts.push(shipSentence);
+
+  const exchange = (knowledge || '').match(/exchange within (\d+) days|(\d+)[- ]day exchange/i);
+  if (exchange) {
+    const days = exchange[1] || exchange[2];
+    const customerPays = /\b(customer|buyer|you)\b[^.]{0,60}\b(pays?|pay|cover|responsible)\b[^.]{0,40}\b(return|postage|shipping)\b/i.test(knowledge)
+      || /\breturn postage\b[^.]{0,40}\b(at your (own )?cost|your responsibility|customer)/i.test(knowledge);
     facts.push(language === 'roman-urdu'
-      ? 'Shipping bhi free hai, checkout par koi shipping charge nahi lagta.'
-      : 'Shipping is free too — no shipping charge at checkout.');
+      ? `Size ghalat ho jaye to ${days} din ke andar exchange ho jata hai${customerPays ? ', lekin return postage aap ko khud dena hota hai' : ''}.`
+      : `If the size is wrong, you can exchange within ${days} days${customerPays ? ', though return postage is at your cost' : ''}.`);
   }
-  if (/exchange within 30 days|30[- ]day exchange/i.test(knowledge)) {
-    facts.push(language === 'roman-urdu'
-      ? 'Aur size ghalat ho jaye to 30 din ke andar exchange ho jata hai.'
-      : 'And if the size is wrong, you can exchange within 30 days.');
-  }
+
   if (facts.length === 0 && single?.price) {
     facts.push(language === 'roman-urdu'
       ? `${single.title} ki price ${single.price} hai.`
@@ -508,9 +985,13 @@ export function buildObjectionAnswer(
           ? 'أفهم ذلك. لا يوجد خصم مدرج حالياً، لذا لن أعد بتوفير غير حقيقي.'
           : 'Fair point. I do not have a discount or offer listed right now, so I will not promise a saving that is not real.';
   }
-  const intro = language === 'roman-urdu'
-    ? 'Samajh sakta hoon. Jo asal bachat available hai woh ye hai:'
-    : 'Fair point. Here is the real saving available:';
+  const intro = savingFact
+    ? (language === 'roman-urdu'
+      ? 'Samajh sakta hoon. Jo asal bachat available hai woh ye hai:'
+      : 'Fair point. Here is the real saving available:')
+    : (language === 'roman-urdu'
+      ? 'Samajh sakta hoon. Jo main confirm kar sakta hoon woh ye hai:'
+      : 'Fair point. Here is what I can confirm:');
   return `${intro} ${facts.join(' ')}`;
 }
 
@@ -519,8 +1000,10 @@ export function qualificationPrompt(
   message: string,
   history: string[],
   language: VisitorLanguage = 'en',
+  capability?: ChipCapability,
 ): string | null {
   if (detectSalesIntent(message) !== 'buy') return null;
+  if (capability && !capability.pet && !capability.sizing) return null;
   const alreadyAsked = (history || []).some((h) => /weight|chest|size|breed/i.test(h));
   if (alreadyAsked) return null;
   return language === 'roman-urdu'
