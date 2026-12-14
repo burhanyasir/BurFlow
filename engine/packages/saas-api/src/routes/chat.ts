@@ -349,7 +349,12 @@ export function createChatRoutes(
         (businessProfile as any)._systemPromptHint = systemPromptHint;
       }
 
-      const pipelineResult = await executePipeline({
+      // Hard deadline: whatever hangs downstream (provider, retrieval,
+      // lock), the visitor always gets a JSON answer instead of an
+      // empty bubble. Brain ceiling is 10s; 18s leaves room for it.
+      const CHAT_DEADLINE_MS = 18_000;
+      const pipelineResult = await Promise.race([
+        executePipeline({
         message: normalizedText,
         sessionId: convSessionId,
         tenantId: tenantId!,
@@ -370,7 +375,34 @@ export function createChatRoutes(
           smallTalk: DEFAULT_TENANT_POLICY.smallTalk,
           trustBuilding: DEFAULT_TENANT_POLICY.trustBuilding,
         },
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`chat deadline ${CHAT_DEADLINE_MS}ms exceeded`)), CHAT_DEADLINE_MS)),
+      ]).catch((err: any) => {
+        console.error(`[TRACE:${traceId}] Chat deadline/error — returning honest fallback:`, err?.message || err);
+        return null;
       });
+
+      if (!pipelineResult) {
+        return res.json({
+          response: "Sorry — that took too long on my side. Please ask again and I'll answer right away.",
+          sessionId: convSessionId,
+          conversationId: conversation.id,
+          strategy: 'deadline_fallback',
+          mood: 'neutral',
+          trustScore: 0,
+          buyingIntentScore: 0,
+          stage: 'discovery',
+          composition: {},
+          policy: {},
+          latencyMs: CHAT_DEADLINE_MS,
+          quickReplies: [],
+          uiState: { state: 'idle' },
+          cta: null,
+          suggestedOptions: [],
+          isFallback: true,
+        });
+      }
 
       const {
         response: finalResponse,

@@ -19,15 +19,32 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
   if (widgetToken) headers['x-widget-token'] = widgetToken;
   if (sessionId) headers['x-session-id'] = sessionId;
 
+  // Hard 20s ceiling for the whole turn: a hung server must surface as
+  // an error + Try again, never an empty bubble spinning forever.
+  const timeoutController = new AbortController();
+  let timedOut = false;
+  const timeoutTimer = setTimeout(() => { timedOut = true; timeoutController.abort(); }, 20_000);
+  const onOuterAbort = () => timeoutController.abort();
+  if (signal) {
+    if (signal.aborted) timeoutController.abort();
+    else signal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  const cleanupTimeout = () => {
+    clearTimeout(timeoutTimer);
+    if (signal) signal.removeEventListener('abort', onOuterAbort);
+  };
+
   let response: Response;
   try {
     response = await fetch(`${apiUrl}/api/chat/stream`, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
-      signal,
+      signal: timeoutController.signal,
     });
   } catch (err: any) {
+    cleanupTimeout();
+    if (timedOut) { onError('Response timed out'); return; }
     if (err?.name === 'AbortError') return;
     console.error('[BurFlow Widget] Fetch error:', err);
     onError(err?.message || 'Network error');
@@ -38,6 +55,7 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
   // all; surface that through onError instead of throwing into the caller
   // (which would leave the UI stuck in its streaming state).
   if (!response) {
+    cleanupTimeout();
     onError('No response from server');
     return;
   }
@@ -49,6 +67,7 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       errorMsg = data?.error || errorMsg;
     } catch {}
     console.error('[BurFlow Widget] HTTP error:', errorMsg, 'status:', response.status);
+    cleanupTimeout();
     onError(errorMsg);
     return;
   }
@@ -64,11 +83,16 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
       if (options.onUiState) {
         options.onUiState(data.uiState, data.cta, data.suggestedOptions, data.quickReplies);
       }
+      cleanupTimeout();
       if (data.response) {
         if (!completeCalled) { completeCalled = true; onComplete(data.response, data.turnId || ''); }
+      } else if (!completeCalled) {
+        onError('Empty response from server');
       }
       return;
     } catch (err: any) {
+      cleanupTimeout();
+      if (timedOut) { onError('Response timed out'); return; }
       onError(err.message || 'Failed to parse JSON response');
       return;
     }
@@ -114,7 +138,11 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
 
         const data = trimmed.slice(5).trim();
         if (data === '[DONE]') {
-          if (!completeCalled) { completeCalled = true; onComplete(fullContent, lastTurnId); }
+          cleanupTimeout();
+          if (!completeCalled) {
+            if (fullContent) { completeCalled = true; onComplete(fullContent, lastTurnId); }
+            else onError('Empty response from server');
+          }
           return;
         }
 
@@ -136,7 +164,11 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
               if (options.onUiState && (event.suggestedOptions || event.uiState || event.cta || event.quickReplies)) {
                 options.onUiState(event.uiState, event.cta, event.suggestedOptions, event.quickReplies);
               }
-              if (!completeCalled) { completeCalled = true; onComplete(event.fullContent || '', event.turnId || ''); }
+              if (!completeCalled) {
+                const content = event.fullContent || fullContent;
+                if (content) { completeCalled = true; onComplete(content, event.turnId || ''); }
+                else onError('Empty response from server');
+              }
               if (event.humanTakeover) options.onHumanTakeover?.();
               break;
             case 'ui_state':
@@ -155,12 +187,17 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
     if (!completeCalled && fullContent) {
       completeCalled = true;
       onComplete(fullContent, lastTurnId);
+    } else if (!completeCalled) {
+      onError(timedOut ? 'Response timed out' : 'Empty response from server');
     }
   } catch (err: any) {
-    if (err?.name !== 'AbortError') {
+    if (timedOut) {
+      if (!completeCalled) onError('Response timed out');
+    } else if (err?.name !== 'AbortError') {
       onError(err?.message || 'Stream error');
     }
   } finally {
+    cleanupTimeout();
     try { reader.releaseLock(); } catch { /* already released */ }
   }
 }

@@ -354,8 +354,10 @@ export function buildGroundedExtractiveAnswer(message: string, knowledge: string
     if (picked.length >= 3) break;
     if (candidate.score < Math.max(3, best.score - 4)) continue;
     if (priceQuestion && picked.length > 0 && !candidate.priced && candidate.namedHits === 0) continue;
-    const key = candidate.unit.text.toLowerCase().slice(0, 60);
-    if (seen.has(key)) continue;
+    const key = candidate.unit.text.toLowerCase().replace(/\s+/g, ' ').trim();
+    // Duplicate/overlapping units (same sentence in policy + FAQ chunks)
+    // must not repeat in the answer.
+    if ([...seen].some((k) => k === key || k.includes(key) || key.includes(k))) continue;
     seen.add(key);
     picked.push(candidate);
   }
