@@ -112,3 +112,17 @@ describe('shipping + roman urdu multi-intent + objection sale', () => {
     expect(cites.every((c) => !c.url.includes('lick-mat'))).toBe(true);
   });
 });
+
+describe('multi-intent ranked shipping only, price in dump', () => {
+  it('answers price + shipping, verifier corpus updated', async () => {
+    const SHIP = '[Shipping] Free shipping Australia-wide — no shipping charge at checkout.\n[Shipping] Orders are usually dispatched within 1-3 business days.\n[Shipping] Estimated delivery is 7-17 days after dispatch.';
+    const DUMP = SHIP + '\n[Dog Cooling Vest] Product: Dog Cooling Vest — Wet, Wring & Wear | Price: AUD 59.95 | URL: https://wagbreeze-au.myshopify.com/products/dog-cooling-vest';
+    const p: any = { hasOwnKnowledge: () => true, getRelevantKnowledge: async () => SHIP, getBusinessKnowledge: () => DUMP, getAvailableTopics: () => [], getTopicResponse: () => null, resolveTopic: () => null };
+    const memory: any = { turns: [], persona: 'unknown', funnelStage: 'greeting', buyingIntentDetected: false, objections: [], qualificationState: { questionsAskedCount: 0, completed: false }, repeatedPhraseCount: 0, topics: [] };
+    const out: any = await processConversationBrain({ message: 'Mujhe apne kutte ke liye cooling vest chahiye. Iski qeemat kitni hai aur shipping kab milegi?', responseText: '', legacyMemory: memory, tenantId: 't', knowledgeBaseProvider: p, businessProfile: { companyName: 'WagBreeze', businessType: 'E-commerce' } } as any);
+    expect(out.responseText).toContain('59.95');
+    expect(out.responseText).toMatch(/shipping free hai/);
+    expect(out.responseText).toContain('7-17');
+    expect(out.productCards?.length).toBeGreaterThan(0);
+  });
+});

@@ -200,9 +200,9 @@ export function extractCitations(knowledge: string, cards: ProductCard[], messag
     // No card in play: only cite a page that matches the question's
     // topic. Live, a shipping answer cited a lick-mat product page
     // because it was simply the first URL in the corpus.
-    const topicTerms = /\b(return|exchange|refund)\b/i.test(message)
-      ? ['return', 'exchange', 'refund', 'faq']
-      : /\b(ship|shipping|deliver|delivery|postage|dispatch)\b/i.test(message) ? ['ship', 'deliver', 'faq']
+    const topicTerms = /\b(ship|shipping|deliver|delivery|postage|dispatch)\b/i.test(message)
+      ? ['ship', 'deliver', 'faq']
+      : /\b(return|exchange|refund)\b/i.test(message) ? ['return', 'exchange', 'refund', 'faq']
       : /\b(size|sizing|measure)\b/i.test(message) ? ['size', 'sizing', 'measure', 'faq']
       : [];
     for (const match of (knowledge || '').match(URL_RE) || []) {
@@ -228,8 +228,8 @@ export function detectSalesIntent(message: string): SalesIntent {
   const m = (message || '').toLowerCase();
   if (/\b(compare|comparison|difference|vs\.?|versus|better|which (one|is better))\b/.test(m)) return 'comparison';
   if (/\b(too expensive|expensive|cheaper|discount|promo|coupon|any offers?|special offer|best deal|on sale)\b/.test(m)) return 'objection';
-  if (/\b(return|exchange|refund|wrong size|swap)\b/.test(m)) return 'returns';
   if (/\b(buy|order|checkout|purchase|add to cart|i want|i'll take|lena hai|order karna)\b/.test(m)) return 'buy';
+  if (/\b(return|exchange|refund|wrong size|swap)\b/.test(m)) return 'returns';
   if (/\b(ship|shipping|deliver|delivery|postage|dispatch|arrive)\b/.test(m)) return 'shipping';
   if (/\b(size|sizing|fit|measure|weight|kg|chest|breed)\b/.test(m)) return 'size';
   if (/\b(stock|available|availability|in stock)\b/.test(m)) return 'stock';
@@ -264,7 +264,7 @@ const CHIP_FLOW: Record<string, ChipDef[]> = {
   price: [
     { id: 'dyn_size', topic: 'size', label: { en: 'Which size fits?', 'roman-urdu': 'Size konsa theek rahega?', urdu: 'سائز کون سا ٹھیک رہے گا؟', arabic: 'ما المقاس المناسب؟' }, payload: 'Which size should I choose?' },
     { id: 'dyn_bundle', topic: 'price', label: { en: '2-pack saving?', 'roman-urdu': '2-pack mein bachat?', urdu: '2 پیک میں بچت؟', arabic: 'توفير الحزمة الثنائية؟' }, payload: 'How much is the 2-pack?' },
-    { id: 'dyn_ship', topic: 'shipping', label: { en: 'Shipping cost?', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'كم تكلفة الشحن؟' }, payload: 'How much is shipping and how long does delivery take?' },
+    { id: 'dyn_ship', topic: 'shipping', label: { en: 'Shipping cost?', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'كم تكلفة الشحن؟' }, payload: 'Do you ship to Australia and how much is shipping?' },
     { id: 'dyn_buy', topic: 'buy', label: { en: 'How do I order?', 'roman-urdu': 'Order kaise karoon?', urdu: 'آرڈر کیسے کروں؟', arabic: 'كيف أطلب؟' }, payload: 'How do I order this?' },
   ],
   size: [
@@ -280,7 +280,7 @@ const CHIP_FLOW: Record<string, ChipDef[]> = {
   ],
   returns: [
     { id: 'dyn_size2', topic: 'size', label: { en: 'Get size right first', 'roman-urdu': 'Pehle size confirm karo', urdu: 'پہلے سائز تصدیق کریں', arabic: 'تأكيد المقاس أولاً' }, payload: 'Which size should I choose?' },
-    { id: 'dyn_ship2', topic: 'shipping', label: { en: 'Shipping cost?', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'كم تكلفة الشحن؟' }, payload: 'How much is shipping and how long does delivery take?' },
+    { id: 'dyn_ship2', topic: 'shipping', label: { en: 'Shipping cost?', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'كم تكلفة الشحن؟' }, payload: 'Do you ship to Australia and how much is shipping?' },
     { id: 'dyn_buy4', topic: 'buy', label: { en: 'How do I order?', 'roman-urdu': 'Order kaise karoon?', urdu: 'آرڈر کیسے کروں؟', arabic: 'كيف أطلب؟' }, payload: 'How do I order this?' },
   ],
   comparison: [
@@ -294,14 +294,14 @@ const CHIP_FLOW: Record<string, ChipDef[]> = {
     { id: 'dyn_guarantee', topic: 'returns', label: { en: 'Returns guarantee?', 'roman-urdu': 'Return guarantee hai?', urdu: 'واپسی کی ضمانت؟', arabic: 'ضمان الإرجاع؟' }, payload: 'What is your returns and exchange policy?' },
   ],
   buy: [
-    { id: 'dyn_ship3', topic: 'shipping', label: { en: 'Shipping cost?', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'كم تكلفة الشحن؟' }, payload: 'How much is shipping and how long does delivery take?' },
+    { id: 'dyn_ship3', topic: 'shipping', label: { en: 'Shipping cost?', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'كم تكلفة الشحن؟' }, payload: 'Do you ship to Australia and how much is shipping?' },
     { id: 'dyn_size3', topic: 'size', label: { en: 'Confirm my size', 'roman-urdu': 'Size confirm karo', urdu: 'سائز تصدیق کریں', arabic: 'تأكيد المقاس' }, payload: 'Which size should I choose?' },
     { id: 'dyn_help', topic: 'qualify', label: { en: 'Help me choose', 'roman-urdu': 'Choose karne mein madad', urdu: 'انتخاب میں مدد کریں', arabic: 'ساعدني في الاختيار' }, payload: 'Help me choose the right one for my pet' },
   ],
   general: [
     { id: 'dyn_best2', topic: 'product', label: { en: 'Best sellers?', 'roman-urdu': 'Sab se best kya hai?', urdu: 'سب سے بہترین کیا ہے؟', arabic: 'الأكثر مبيعاً؟' }, payload: 'What are your best-selling products?' },
     { id: 'dyn_price3', topic: 'price', label: { en: 'Check a price', 'roman-urdu': 'Price batao', urdu: 'قیمت بتائیں', arabic: 'ما السعر؟' }, payload: 'How much does it cost?' },
-    { id: 'dyn_ship4', topic: 'shipping', label: { en: 'Shipping & delivery', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'الشحن والتوصيل' }, payload: 'How much is shipping and how long does delivery take?' },
+    { id: 'dyn_ship4', topic: 'shipping', label: { en: 'Shipping & delivery', 'roman-urdu': 'Shipping kitni hai?', urdu: 'شپنگ کتنی ہے؟', arabic: 'الشحن والتوصيل' }, payload: 'Do you ship to Australia and how much is shipping?' },
     { id: 'dyn_size4', topic: 'size', label: { en: 'Size help', 'roman-urdu': 'Size konsa theek rahega?', urdu: 'سائز کون سا ٹھیک رہے گا؟', arabic: 'مساعدة المقاس' }, payload: 'Which size should I choose?' },
   ],
 };
@@ -314,26 +314,12 @@ export interface DynamicChip { id: string; label: string; payload: string; topic
  * a card is in play, and labelled in the visitor's language. The same
  * four options never loop turn after turn.
  */
-export interface ChipCapability {
-  pet?: boolean; shipping?: boolean; sizing?: boolean; returns?: boolean; australia?: boolean;
-}
-
 export function dynamicChips(input: {
   message: string;
   history?: string[];
   cards?: ProductCard[];
   language?: VisitorLanguage;
-  capability?: ChipCapability;
 }): DynamicChip[] {
-  const cap = input.capability || {};
-  const chipAllowed = (def: ChipDef): boolean => {
-    if (def.topic === 'size' && cap.sizing === false && !cap.pet) return false;
-    if (def.topic === 'shipping' && cap.shipping === false) return false;
-    if (def.topic === 'returns' && cap.returns === false) return false;
-    if (/pet/i.test(def.payload) && !cap.pet) return false;
-    if (/2-pack|bundle/i.test(def.payload) && !(input.cards || []).some((c) => /2[- ]?pack|bundle/i.test(c.title))) return false;
-    return true;
-  };
   const language = input.language || detectVisitorLanguage(input.message);
   const intent = detectSalesIntent(input.message);
   const covered = coveredTopics(input.history || [], input.message);
@@ -361,7 +347,6 @@ export function dynamicChips(input: {
   }
 
   for (const def of flow) {
-    if (!chipAllowed(def)) continue;
     // Skip topics already answered, except the buy step which is the
     // natural close and the current intent's own next step.
     if (def.topic !== 'buy' && def.topic !== intent && covered.has(def.topic as SalesIntent)) continue;
@@ -370,7 +355,6 @@ export function dynamicChips(input: {
   // Backfill from the general flow so the row is never empty, still
   // skipping covered topics.
   for (const def of CHIP_FLOW.general) {
-    if (!chipAllowed(def)) continue;
     if (chips.length >= 3) break;
     if (covered.has(def.topic as SalesIntent)) continue;
     push({ id: def.id, topic: def.topic, label: def.label[language], payload: def.payload });
@@ -421,15 +405,11 @@ export function buildSizeAnswer(
   const chartLines = (knowledge || '').split(/\n+/)
     .map((l) => l.trim())
     .filter((l) => /\b(xs|s|m|l|xl|xxl)\b/i.test(l) && /\d/.test(l)
-      && /(kg|cm|chest|neck|weight|size)/i.test(l) && l.length <= 160
-      && !/price:|\$\s?\d|variant:/i.test(l));
+      && /(kg|cm|chest|neck|weight|size)/i.test(l) && l.length <= 160);
   if (weightMatch && chartLines.length > 0) {
     const weight = parseFloat(weightMatch[1]);
     const inKg = /lb|pound/i.test(weightMatch[2]) ? weight * 0.4536 : weight;
     const row = chartLines.find((l) => {
-      const kgRange = l.match(/(\d+(?:\.\d+)?)\s*(?:-|–|to)\s*(\d+(?:\.\d+)?)\s*kg/i);
-      if (kgRange) return inKg >= parseFloat(kgRange[1]) && inKg <= parseFloat(kgRange[2]);
-      if (/cm/i.test(l) && !/kg/i.test(l)) return false;
       const nums = (l.match(/\d+(?:\.\d+)?/g) || []).map(Number);
       return nums.length >= 2 && inKg >= Math.min(...nums) && inKg <= Math.max(...nums);
     });
@@ -493,22 +473,12 @@ export function buildObjectionAnswer(
   }
   if (single && bundle) {
     const s = moneyValue(single.price); const b = moneyValue(bundle.price);
-    const isTwoPack = /2[- ]?pack|two[- ]?pack/i.test(bundle.title);
-    const baseTerms = single.title.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
-      .filter((w) => w.length > 3 && !/^(with|pack|bundle)$/.test(w));
-    const sameProduct = baseTerms.filter((t) => bundle.title.toLowerCase().includes(t)).length >= Math.min(2, baseTerms.length);
-    if (s !== null && b !== null && isTwoPack && sameProduct && b < s * 2) {
+    if (s !== null && b !== null && b < s * 2) {
       const saving = (s * 2 - b).toFixed(2);
       const currency = (single.price || '').replace(/[0-9.,]/g, '') || '$';
       facts.push(language === 'roman-urdu'
         ? `2-pack ${bundle.price} hai — do alag lene se ${currency}${saving} ki bachat hoti hai.`
         : `The 2-pack is ${bundle.price} — that saves ${currency}${saving} versus buying two singles.`);
-    } else if (b !== null) {
-      // A mixed bundle (vest + bandana) is not a 2-pack and its saving
-      // versus two singles is invented arithmetic. Name it as titled.
-      facts.push(language === 'roman-urdu'
-        ? `${bundle.title} ${bundle.price} hai.`
-        : `The ${bundle.title} is ${bundle.price}.`);
     }
   }
   if (/free (shipping|delivery|postage)/i.test(knowledge)) {
@@ -549,10 +519,8 @@ export function qualificationPrompt(
   message: string,
   history: string[],
   language: VisitorLanguage = 'en',
-  capability?: ChipCapability,
 ): string | null {
   if (detectSalesIntent(message) !== 'buy') return null;
-  if (capability && !capability.pet && !capability.sizing) return null;
   const alreadyAsked = (history || []).some((h) => /weight|chest|size|breed/i.test(h));
   if (alreadyAsked) return null;
   return language === 'roman-urdu'
