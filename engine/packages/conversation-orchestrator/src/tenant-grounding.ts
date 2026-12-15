@@ -1058,7 +1058,7 @@ export function deterministicDecline(
       if (/\b(mould|mold|toy|bottle|fountain|litter)\b/i.test(unit.context)) continue;
       const sentences = replySentences(cleanChunkText(unit.text))
         .map((s) => s.replace(/^care:\s*/i, '').trim())
-        .filter((s) => /\b(hand[- ]?wash\w*|machine[- ]?wash\w*|washable|wash gently|gentle (wash|cycle)|wash (in|with|on)|wash cold|cold wash|do not tumble|air dry|line dry|easy to clean|clean with|rinse (and|with|before))\b/i.test(s)
+        .filter((s) => /\b(hand[- ]?wash\w*|machine[- ]?wash\w*|washable|wash gently|washed gently|gentle (wash|cycle)|mild detergent|wash (in|with|on)|wash cold|cold wash|do not tumble|air dry|line dry|easy to clean|clean with|rinse (and|with|before))\b/i.test(s)
           && !/\bprice\b/i.test(s));
       if (sentences.length) care.push({ context: unit.context, sentences });
     }

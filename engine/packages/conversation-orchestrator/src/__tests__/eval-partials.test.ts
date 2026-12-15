@@ -226,3 +226,21 @@ describe('eval partials round 2 live findings', () => {
     expect(a).not.toContain('Gift Guide');
   });
 });
+
+describe('eval partials round 3 live findings', () => {
+  it('size list supplements variant S with chart row labels', () => {
+    const kb = [
+      '[Dog Cooling Vest — WagBreeze Australia] Product: Dog Cooling Vest',
+      'Variant: S | Price: 59.95',
+      'M (55-65 cm), L (65-75 cm), and XL (75-85 cm). Confirm your size at checkout.',
+    ].join('\n');
+    const a = buildSizeAnswer('What sizes does the vest come in?', kb, 'en')!;
+    expect(a).toMatch(/S, M, L, XL/);
+  });
+  it('wash guidance matches washed gently wording', () => {
+    const kb = '[Dog Cooling Vest — WagBreeze Australia] It should be washed gently by hand with mild detergent and air-dried.';
+    const a = deterministicDecline('Can I wash it?', kb)!;
+    expect(a).toMatch(/washed gently|mild detergent/i);
+    expect(a).not.toMatch(/which item/i);
+  });
+});
