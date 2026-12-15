@@ -124,7 +124,7 @@ export default function ROICalculator() {
                 <p className="text-sm font-semibold uppercase tracking-wider text-[var(--color-accent-600)]">Estimated annual value</p>
                 <p className="mt-2 font-display text-5xl font-bold text-[var(--color-neutral-900)]">{formatCurrency(annualValue)}</p>
                 <p className="mt-1 text-sm text-[var(--color-neutral-500)]">
-                  with BurFlow Professional at $99/mo
+                  with BurFlow Advanced at $99/mo
                 </p>
               </div>
 
