@@ -193,3 +193,36 @@ describe('eval partials ranked-miss dump retry', () => {
     expect(out.uiState.productCards[0]?.title).toContain('Bundle');
   });
 });
+
+describe('eval partials round 2 live findings', () => {
+  it('wrong-size answer drops echoed FAQ question and truncated tail', async () => {
+    const { buildWrongSizeExchangeAnswer } = await import('../advanced-sales');
+    const kb = '[Returns FAQ] What if I ordered the wrong size? You can request a wrong-size exchange within 30 days of delivery. You pay the return postage, and we will send the replacement free of.';
+    const a = buildWrongSizeExchangeAnswer(kb)!;
+    expect(a).not.toContain('What if I ordered');
+    expect(a).not.toMatch(/free of\./);
+    expect(a).toMatch(/30 days/);
+    expect(a).toMatch(/return postage/);
+  });
+  it('wash guidance matches washable wording and names the product', () => {
+    const kb = [
+      '[Cooling Bandana 2-Pack — WagBreeze Australia] Product: Cooling Bandana 2-Pack',
+      'Price: 24.95',
+      'Machine washable on a gentle cycle.',
+      '[Silicone Treat Moulds — WagBreeze Australia] Rinse the moulds under warm water.',
+    ].join('\n');
+    const a = deterministicDecline('Can I wash it?', kb)!;
+    expect(a).toMatch(/washable|gentle cycle/i);
+    expect(a).not.toMatch(/which item|mould/i);
+  });
+  it('budget answer never names a gift guide as a product', () => {
+    const kb = [
+      '[Pet Gift Guide — WagBreeze Australia] Gifts for cats from A$30.00 this season.',
+      '[Cat Litter Trapping Mat — WagBreeze Australia] Product: Cat Litter Trapping Mat',
+      'Price: 49.95',
+    ].join('\n');
+    const a = buildGroundedExtractiveAnswer('Do you have anything for cats under A$50?', kb)!;
+    expect(a).toContain('Cat Litter Trapping Mat');
+    expect(a).not.toContain('Gift Guide');
+  });
+});

@@ -279,6 +279,10 @@ export function dedupeFactSentences(text: string, dropSignatures: string[] = [])
   for (const sentence of replySentences(cleanChunkText(text))) {
     const words = sentence.replace(/[.!?]+$/, '').split(/\s+/).filter(Boolean);
     if (/^read the full .{0,40}policy\.?$/i.test(sentence)) continue;
+    // FAQ question echoed back as the answer, and budget-sliced
+    // sentences ending mid-phrase ("replacement free of.").
+    if (/\?\s*$/.test(sentence)) continue;
+    if (/\b(of|the|a|an|to|with|for|and|or)\.?$/i.test(sentence)) continue;
     if (words.length <= 6 && !FRAGMENT_VERB_RE.test(sentence)) continue;
     const key = sentence.toLowerCase().replace(/\s+/g, ' ').trim();
     if (seenText.some((k) => k === key || k.includes(key) || key.includes(k))) continue;
@@ -1054,13 +1058,18 @@ export function deterministicDecline(
       if (/\b(mould|mold|toy|bottle|fountain|litter)\b/i.test(unit.context)) continue;
       const sentences = replySentences(cleanChunkText(unit.text))
         .map((s) => s.replace(/^care:\s*/i, '').trim())
-        .filter((s) => /\b(hand wash|machine wash|wash gently|gentle wash|wash in cold|wash cold|do not tumble|air dry|line dry)\b/i.test(s)
+        .filter((s) => /\b(hand[- ]?wash\w*|machine[- ]?wash\w*|washable|wash gently|gentle (wash|cycle)|wash (in|with|on)|wash cold|cold wash|do not tumble|air dry|line dry|easy to clean|clean with|rinse (and|with|before))\b/i.test(s)
           && !/\bprice\b/i.test(s));
       if (sentences.length) care.push({ context: unit.context, sentences });
     }
-    const preferred = care.find((c) => /\b(vest|garment|clothing|shirt|dress|blanket|cover)\b/i.test(c.context)
+    // Prefer a wearable/main product; otherwise the first listed
+    // product care guidance, named explicitly in the answer so the
+    // visitor can correct it. Guide/FAQ/policy contexts never lead.
+    const preferred = care.find((c) => /\b(vest|garment|clothing|shirt|dress|blanket|cover|harness|bandana)\b/i.test(c.context)
       || c.sentences.some((s) => /\bvest\b/i.test(s)))
-      || (new Set(care.map((c) => c.context)).size === 1 ? care[0] : undefined);
+      || care.find((c) => c.context
+        && !/\b(guide|faq|policy|blog|article|shipping|returns?)\b/i.test(c.context))
+      || care[0];
     if (preferred) {
       const guidance = preferred.sentences.slice(0, 2)
         .map((s) => s.replace(/^./, (c) => c.toUpperCase()))
@@ -1326,6 +1335,9 @@ export function buildGroundedExtractiveAnswer(
     const candidates = [...byContext.entries()]
       .filter(([title, e]) => e.price !== undefined && e.price <= budget
         && !/\bbundle\b/i.test(title)
+        // A gift guide / blog / FAQ chunk mentioning a price is not
+        // a product (live: "Pet Gift Guide is A$30.00" for cats).
+        && !/\b(guide|blog|article|faq|policy|shipping|returns?)\b/i.test(title)
         && (!category || `${title} ${e.text}`.toLowerCase().includes(category)))
       .sort((a, b) => (a[1].price || 0) - (b[1].price || 0));
     if (candidates.length > 0) {

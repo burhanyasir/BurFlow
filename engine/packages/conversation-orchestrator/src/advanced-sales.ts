@@ -1425,8 +1425,17 @@ export function buildWrongSizeExchangeAnswer(
   for (const rawLine of (knowledge || '').split(/\n+/)) {
     const line = rawLine.replace(/^\[[^\]]{1,120}\]\s*/, '').trim();
     if (!line || /^product:|^price:|^variant:/i.test(line)) continue;
-    for (const s of line.split(/(?<=[.!])\s+/)) {
-      const sentence = s.trim();
+    for (const s of line.split(/(?<=[.!?])\s+/)) {
+      let sentence = s.trim();
+      // FAQ question merged with its answer, and budget-sliced
+      // tails ending mid-phrase ("replacement free of."): drop the
+      // question, cut the truncated clause, keep the fact.
+      if (/\?\s*$/.test(sentence)) continue;
+      if (/\b(of|the|a|an|to|with|for|and|or)\.?$/i.test(sentence)) {
+        const cut = sentence.lastIndexOf(',');
+        if (cut > 20) sentence = `${sentence.slice(0, cut)}.`;
+        else continue;
+      }
       if (sentence.length > 12 && sentence.length < 260) sentences.push(sentence);
     }
   }
