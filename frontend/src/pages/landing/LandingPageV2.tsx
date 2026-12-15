@@ -10,7 +10,12 @@ import { API_BASE } from '../../lib/api-client';
 // token at runtime (GET /api/widget/public-token). Set
 // VITE_WIDGET_TENANT_ID to a real tenant id/slug; there is no demo
 // fallback, so a missing env shows the honest unavailable state below.
-const WIDGET_TENANT_ID = (import.meta.env.VITE_WIDGET_TENANT_ID as string | undefined)?.trim() || undefined;
+const CONFIGURED_TENANT_ID = (import.meta.env.VITE_WIDGET_TENANT_ID as string | undefined)?.trim();
+// Seeded demo slugs never boot in production, even via a stale env var.
+const WIDGET_TENANT_ID =
+  CONFIGURED_TENANT_ID && !['burflow-saas', 'demo-tenant', 'demo-ecommerce'].includes(CONFIGURED_TENANT_ID)
+    ? CONFIGURED_TENANT_ID
+    : undefined;
 const WIDGET_CDN = import.meta.env.VITE_WIDGET_CDN_URL || 'https://burflow.onrender.com/widget/widget.js';
 // Widget data-api-url is an origin; VITE_API_URL includes /api, so it must not be reused here.
 const WIDGET_API_URL = import.meta.env.VITE_WIDGET_API_URL || '';

@@ -22,9 +22,14 @@ export function WidgetLauncher() {
     // Tokenless bootstrap: the widget exchanges the public tenant id for a
     // fresh widget token at runtime. Configure via .env.development:
     //   VITE_WIDGET_TENANT_ID=<tenant id or slug>
-    const tenantId = (
+    const configured = (
       import.meta.env.VITE_WIDGET_TENANT_ID as string | undefined
     )?.trim();
+    // Hard guard: seeded demo slugs must never boot in production, even
+    // if a stale VITE_WIDGET_TENANT_ID still points at one.
+    const DEMO_SLUGS = ['burflow-saas', 'demo-tenant', 'demo-ecommerce'];
+    const tenantId =
+      configured && !DEMO_SLUGS.includes(configured) ? configured : undefined;
     const apiUrl = (import.meta.env.VITE_WIDGET_API_URL as string | undefined) || '';
     if (!tenantId || document.getElementById(SCRIPT_ID)) return;
 
