@@ -569,6 +569,7 @@ app.use('/api/public', createRateLimit({ windowMs: 60_000, max: 30, keyFn: (req)
 
 app.use('/api/chat', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed() }), requireAllowedOrigin(widgetConfigRepo, tenantRepo), chatQuotaGuard, createChatRoutes(conversationRepo, messageRepo, usageRepo, chatKbProvider, {
   leadService,
+  leadRepo,
   webhookRepo,
   webhookDeliveryRepo,
   notifyLeadCaptured,

@@ -24,6 +24,7 @@ import { executePipeline, getState } from '../orchestrator';
 import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
+import { advanceBooking, bookingSummary, BookingDraft } from '../services/booking';
 
 const logger = createLogger('saas-api:chat');
 
@@ -139,6 +140,8 @@ function sendChatFallback(
 
 export interface LeadCaptureOptions {
   leadService?: LeadService;
+  /** Tenant-scoped lead store, used to persist/restore booking drafts. */
+  leadRepo?: LeadRepository;
   webhookRepo?: WebhookRepository;
   webhookDeliveryRepo?: WebhookDeliveryRepository;
   getNotificationConfig?: (tenantId: string) => LeadNotificationConfig | null | undefined;
@@ -146,6 +149,32 @@ export interface LeadCaptureOptions {
   notifyLeadCaptured?: (lead: Lead, context: { message: string }) => void;
   analyticsRepo?: AnalyticsRepository;
   getStarterOptions?: (tenantId: string) => string[] | undefined;
+}
+
+
+// In-progress booking drafts, keyed tenant:session. The draft is also
+// persisted on the tenant-scoped lead (metadata.booking) once the
+// visitor gives a name/contact, so a restart can restore it from the
+// lead; the map covers the turns before any contact detail exists.
+const bookingDrafts = new Map<string, { draft: BookingDraft; ts: number }>();
+const BOOKING_DRAFT_TTL_MS = 2 * 60 * 60 * 1000;
+
+function getBookingDraft(tenantId: string, sessionId: string): BookingDraft | null {
+  const key = `${tenantId}:${sessionId}`;
+  const entry = bookingDrafts.get(key);
+  if (entry && Date.now() - entry.ts < BOOKING_DRAFT_TTL_MS) return entry.draft;
+  if (entry) bookingDrafts.delete(key);
+  return null;
+}
+
+function setBookingDraft(tenantId: string, sessionId: string, draft: BookingDraft | null) {
+  const key = `${tenantId}:${sessionId}`;
+  if (!draft) { bookingDrafts.delete(key); return; }
+  if (bookingDrafts.size > 5000) {
+    const cutoff = Date.now() - BOOKING_DRAFT_TTL_MS;
+    for (const [k, v] of bookingDrafts) if (v.ts < cutoff) bookingDrafts.delete(k);
+  }
+  bookingDrafts.set(key, { draft, ts: Date.now() });
 }
 
 export function createChatRoutes(
@@ -417,6 +446,144 @@ export function createChatRoutes(
           suggestedOptions: [],
           humanTakeover: true,
         });
+      }
+
+
+      // ─── Booking-request flow ────────────────────────────────
+      // Demo / appointment / table intent is handled deterministically
+      // before the answer pipeline: collect name, contact, date, time
+      // and service, then store a tenant-scoped booking lead. It is a
+      // request for the team to confirm, never a confirmed booking.
+      {
+        let businessType: string | undefined;
+        if (widgetConfigRepo) {
+          try {
+            const wc = getCachedWidgetConfig(widgetConfigRepo, tenantId!);
+            businessType = wc?.businessProfile?.businessType || wc?.businessProfile?.industry;
+          } catch { /* booking kind falls back to the message wording */ }
+        }
+        let existingDraft = getBookingDraft(tenantId!, convSessionId);
+        if (!existingDraft && leadOptions?.leadRepo) {
+          try {
+            const lead = leadOptions.leadRepo.findBySession(tenantId!, convSessionId);
+            const stored = (lead?.metadata as any)?.booking as BookingDraft | undefined;
+            if (stored && stored.status === 'collecting' &&
+                Date.now() - new Date(stored.updatedAt).getTime() < BOOKING_DRAFT_TTL_MS) {
+              existingDraft = stored;
+            }
+          } catch { /* draft restore is best-effort */ }
+        }
+        const turn = advanceBooking(existingDraft, normalizedText, { businessType });
+        if (turn) {
+          let reply = turn.reply;
+          let savedLead: Lead | null = null;
+          const draft = turn.draft;
+          // Persist once we hold a name/contact; a completed request
+          // must be stored before we tell the visitor it was sent.
+          if (!turn.cancelled && (draft.name || draft.contact)) {
+            try {
+              const prior = leadOptions?.leadRepo?.findBySession(tenantId!, convSessionId);
+              const priorRequests: any[] = Array.isArray((prior?.metadata as any)?.bookingRequests)
+                ? (prior!.metadata as any).bookingRequests : [];
+              const bookingRequests = turn.complete && !priorRequests.some((r: any) => r?.id === draft.id)
+                ? [...priorRequests, draft] : priorRequests;
+              const metadata = { booking: draft, bookingRequests, message: bookingSummary(draft) };
+              if (leadOptions?.leadService) {
+                const result = leadOptions.leadService.upsertLead({
+                  tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
+                  email: draft.email, phone: draft.phone, name: draft.name,
+                  leadScore: turn.complete ? 90 : 75, buyingIntent: 'high',
+                  source: 'chat', metadata,
+                });
+                savedLead = result?.lead || null;
+              } else if (leadOptions?.leadRepo) {
+                savedLead = leadOptions.leadRepo.upsertBySession({
+                  tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
+                  email: draft.email, phone: draft.phone, name: draft.name,
+                  qualificationStatus: 'sales_qualified', leadScore: turn.complete ? 90 : 75,
+                  buyingIntent: 'high', source: 'chat', metadata,
+                }).lead;
+              }
+            } catch (err: any) {
+              createContextLogger(logger).error({ err, traceId }, 'Booking lead persistence failed');
+            }
+          }
+          if (turn.complete && !savedLead) {
+            // Never claim a request was sent when it was not stored.
+            draft.status = 'collecting';
+            draft.requestedAt = undefined;
+            reply = "I have all the details, but I could not save the request just now, so nothing has been sent yet. Please send 'retry' in a moment and I will try again.";
+          }
+          setBookingDraft(tenantId!, convSessionId, turn.cancelled || (turn.complete && savedLead) ? null : draft);
+
+          if (turn.complete && savedLead) {
+            try {
+              const payload = { ...savedLead, booking: draft };
+              if (leadOptions?.webhookRepo && leadOptions?.webhookDeliveryRepo) {
+                dispatchLeadWebhook(leadOptions.webhookRepo, leadOptions.webhookDeliveryRepo, tenantId!, 'lead.captured', payload as any);
+              }
+              if (leadOptions?.notifyLeadCaptured) {
+                leadOptions.notifyLeadCaptured(savedLead, { message: bookingSummary(draft) });
+              } else if (leadOptions?.getNotificationConfig) {
+                dispatchLeadNotifications(leadOptions.getNotificationConfig(tenantId!), savedLead);
+              }
+            } catch (err: any) {
+              createContextLogger(logger).error({ err, traceId }, 'Booking lead notification failed');
+            }
+          }
+
+          if (!persistenceDegraded) {
+            try {
+              messageRepo.create({
+                conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
+                content: reply, sequenceNumber: conversation.messageCount + 2,
+              });
+              conversationRepo.incrementMessageCount(conversation.id);
+              conversationRepo.incrementMessageCount(conversation.id);
+            } catch { /* answer still returned */ }
+          }
+          try { usageRepo.incrementMessages(tenantId!, period); } catch { /* non-critical */ }
+
+          const bookingPayload = {
+            response: reply,
+            sessionId: convSessionId,
+            conversationId: conversation.id,
+            strategy: 'booking_request',
+            mood: 'neutral',
+            trustScore: 0,
+            buyingIntentScore: turn.complete ? 90 : 75,
+            stage: 'booking',
+            composition: {},
+            policy: {},
+            latencyMs: Date.now() - startTime,
+            quickReplies: turn.suggestedOptions,
+            uiState: { state: 'booking', awaiting: draft.awaiting || null },
+            cta: null,
+            suggestedOptions: turn.suggestedOptions,
+            productCards: [],
+            booking: {
+              id: draft.id, kind: draft.kind || null,
+              status: turn.cancelled ? 'cancelled' : draft.status,
+              awaiting: draft.awaiting || null,
+              name: draft.name || null, contact: draft.contact || null,
+              date: draft.date || null, time: draft.time || null,
+              service: draft.service || null, partySize: draft.partySize || null,
+            },
+          };
+          if (stream && !String(req.headers.accept || '').includes('application/json')) {
+            res.setHeader('Content-Type', 'text/event-stream');
+            res.setHeader('Cache-Control', 'no-cache');
+            res.setHeader('Connection', 'keep-alive');
+            res.setHeader('X-Accel-Buffering', 'no');
+            res.flushHeaders?.();
+            writeSseEvent(res, { type: 'token', content: reply });
+            writeSseEvent(res, { type: 'ui_state', ...bookingPayload });
+            writeSseEvent(res, { type: 'complete', fullContent: reply, turnId: convSessionId, suggestedOptions: turn.suggestedOptions, booking: bookingPayload.booking });
+            writeSseEvent(res, { type: 'done', finishReason: 'stop' });
+            return res.end();
+          }
+          return res.json(bookingPayload);
+        }
       }
 
       // Stream mode: flush SSE headers + a heartbeat comment BEFORE the
