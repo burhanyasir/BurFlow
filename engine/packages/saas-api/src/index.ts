@@ -5,7 +5,8 @@ import compression from 'compression';
 import { join } from 'path';
 import {
   createPrimaryDatabase, assertSaaSMigrationsApplied, isPostgresDatabase,
-  type SqlDatabase,
+  createAsyncDatabase,
+  type SqlDatabase, type AsyncSqlDatabase,
   UserRepository, TenantRepository, ApiKeyRepository,
   ConversationRepository, MessageRepository, UsageRepository,
   KnowledgeBaseRepository, KbDocumentRepository, OnboardingProgressRepository,
@@ -242,6 +243,23 @@ function createKnowledgePipelineDb(): SqlDatabase {
 
 const db: SqlDatabase = createSaaSDatabase();
 const knowledgeDb: SqlDatabase | undefined = isPostgresDatabase(db) ? createKnowledgePipelineDb() : undefined;
+/**
+ * Async pool stage 1 (BURFLOW_ASYNC_DB_POOL=1): a pg.Pool seam BESIDE the
+ * sync bridge, same database, used only by flag-gated read-only paths
+ * (health readiness, widget config). Flag off => null, no extra
+ * connections, every path stays on the sync bridge exactly as before.
+ * Writes never use the pool in stage 1, so no logical transaction spans
+ * the two seams. Known partial coverage: the widget guard middleware and
+ * knowledge-chunk loading still read through the sync bridge — they
+ * convert with the auth-middleware stage, not here.
+ */
+const asyncDb: AsyncSqlDatabase | null = createAsyncDatabase({ databaseUrl: DATABASE_URL, syncDb: db });
+if (asyncDb) {
+  logger.info(
+    { dialect: asyncDb.dialect },
+    'Async DB pool enabled (stage 1: health + widget config reads only)',
+  );
+}
 const userRepo = new UserRepository(db);
 const tenantRepo = new TenantRepository(db);
 const apiKeyRepo = new ApiKeyRepository(db);
@@ -432,7 +450,7 @@ app.use('/api/widget/public-token', createRateLimit({
   max: 60,
   keyFn: (req) => `widget-token:${req.ip || 'unknown'}:${typeof req.query.tenantId === 'string' ? req.query.tenantId : ''}`,
 }));
-app.use('/api/widget', guardPublicWidgetRoutes(tenantRepo, widgetConfigRepo), createWidgetRoutes(widgetConfigRepo, JWT_SECRET, tenantRepo, { primaryDb: db, knowledgeDb }));
+app.use('/api/widget', guardPublicWidgetRoutes(tenantRepo, widgetConfigRepo), createWidgetRoutes(widgetConfigRepo, JWT_SECRET, tenantRepo, { primaryDb: db, knowledgeDb, asyncDb }));
 
 // Protected routes
 const auth = authMiddleware(JWT_SECRET);
@@ -720,8 +738,8 @@ app.use('/api', createHardeningRoutes(() => [
 // Standardized endpoints: /health (liveness), /ready (readiness w/ DB check),
 // /live (k8s alias), /health/detailed (full dependency report).
 // Mounted at both / and /api so legacy probes keep working.
-app.use(createHealthRoutes(db));
-app.use('/api', createHealthRoutes(db));
+app.use(createHealthRoutes(db, { asyncDb }));
+app.use('/api', createHealthRoutes(db, { asyncDb }));
 
 // Public marketing sitemap (base URL from SITE_URL env, default https://burflow.vercel.app)
 app.use(createSitemapRoutes());
@@ -758,12 +776,14 @@ function shutdown(signal: string) {
   }, 10000).unref();
   if (server) {
     server.close(() => {
+      void asyncDb?.close().catch(() => undefined);
       db.close();
       logger.info('Database connections closed');
       clearTimeout(forceExit);
       process.exit(signal === 'SIGINT' ? 0 : 1);
     });
   } else {
+    void asyncDb?.close().catch(() => undefined);
     db.close();
     logger.info('Database connections closed');
     process.exit(signal === 'SIGINT' ? 0 : 1);

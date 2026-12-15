@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import type { SqlDatabase } from '@conversation-engine/saas-core';
+import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
 
 const logger = createLogger('saas-api:health');
@@ -17,6 +17,46 @@ function checkDatabase(db: SqlDatabase): { connected: boolean; latencyMs: number
   }
 }
 
+export interface HealthRouteOptions {
+  /**
+   * Async pool seam (stage 1, flag-gated at construction). When present,
+   * /ready and /health/detailed probe through the pool instead of the
+   * sync bridge, so a readiness check can neither freeze the event loop
+   * nor queue behind a stalled bridge op. When absent/null, behaviour is
+   * exactly the previous sync check.
+   */
+  asyncDb?: AsyncSqlDatabase | null;
+  /** Bound for the async probe (default 2000ms; test seam). */
+  asyncProbeTimeoutMs?: number;
+}
+
+async function checkDatabaseAsync(
+  asyncDb: AsyncSqlDatabase,
+  timeoutMs: number,
+): Promise<{ connected: boolean; latencyMs: number; error?: string }> {
+  const start = performance.now();
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      // timeoutMs also reaches pg as query_timeout, so a wedged probe
+      // destroys its client instead of pinning a pooled connection.
+      asyncDb.query('SELECT 1', [], { timeoutMs }),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`database probe timed out after ${timeoutMs}ms`)),
+          timeoutMs,
+        );
+        if (typeof timer.unref === 'function') timer.unref();
+      }),
+    ]);
+    return { connected: true, latencyMs: Math.round(performance.now() - start) };
+  } catch (err: any) {
+    return { connected: false, latencyMs: Math.round(performance.now() - start), error: err.message };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Standardized liveness + readiness endpoints for Docker/Kubernetes probes.
  *
@@ -24,9 +64,27 @@ function checkDatabase(db: SqlDatabase): { connected: boolean; latencyMs: number
  *  - GET /ready   → readiness: verifies database connectivity, 200/503
  *  - GET /live    → Kubernetes-style liveness alias
  */
-export function createHealthRoutes(db: SqlDatabase): Router {
+export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {}): Router {
   const router = Router();
   const startedAt = Date.now();
+  const asyncDb = opts.asyncDb ?? null;
+  const probeTimeoutMs = opts.asyncProbeTimeoutMs ?? 2_000;
+
+  const probe = async (): Promise<{ connected: boolean; latencyMs: number; error?: string }> => {
+    if (!asyncDb) return checkDatabase(db);
+    const result = await checkDatabaseAsync(asyncDb, probeTimeoutMs);
+    // Readiness must stay honest for the UNconverted paths: chat and
+    // every write still ride the sync bridge, so a dead bridge means
+    // not-ready even when the pool answers. bridgeDead is a non-blocking
+    // flag read; recoverIfDead gives it the same self-heal chance /health
+    // already triggers.
+    const recoverable = db as { bridgeDead?: boolean; recoverIfDead?: () => boolean };
+    if (recoverable.bridgeDead) recoverable.recoverIfDead?.();
+    if (result.connected && recoverable.bridgeDead) {
+      return { connected: false, latencyMs: result.latencyMs, error: 'sync bridge disconnected (async pool healthy)' };
+    }
+    return result;
+  };
 
   const uptimeSeconds = (): number => Math.round(process.uptime());
 
@@ -59,8 +117,8 @@ export function createHealthRoutes(db: SqlDatabase): Router {
   });
 
   // GET /ready — Readiness probe (database connectivity + process uptime)
-  router.get('/ready', (_req: Request, res: Response) => {
-    const dbResult = checkDatabase(db);
+  router.get('/ready', async (_req: Request, res: Response) => {
+    const dbResult = await probe();
     if (dbResult.connected) {
       res.status(200).json({
         status: 'ready',
@@ -84,13 +142,14 @@ export function createHealthRoutes(db: SqlDatabase): Router {
   });
 
   // GET /health/detailed — full dependency report (registered for parity with hardening routes)
-  router.get('/health/detailed', (_req: Request, res: Response) => {
-    const dbResult = checkDatabase(db);
+  router.get('/health/detailed', async (_req: Request, res: Response) => {
+    const dbResult = await probe();
     const checks = {
       database: {
         status: dbResult.connected ? 'healthy' : 'unavailable',
         latencyMs: dbResult.latencyMs,
         ...(dbResult.error ? { error: dbResult.error } : {}),
+        ...(asyncDb?.poolStats ? { asyncPool: asyncDb.poolStats() } : {}),
       },
     };
     const allHealthy = dbResult.connected;

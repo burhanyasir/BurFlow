@@ -36,3 +36,70 @@ export interface SqlDatabase {
 export function isPostgresDatabase(db: SqlDatabase): boolean {
   return db.dialect === 'postgres';
 }
+
+/**
+ * Async seam (stage 1 of the pool migration): the non-blocking counterpart
+ * of `SqlDatabase`, living BESIDE the sync bridge while call sites convert
+ * package by package. SQL is written once in the same SQLite-style `?`
+ * placeholder dialect the repositories already use; the PostgreSQL pool
+ * implementation rewrites placeholders, the SQLite wrapper passes them
+ * through, so one converted call site serves both backends.
+ *
+ * Rules for converted code (the failure modes this seam must not create):
+ * - Every call returns a promise — a dropped `await` is a silent lost
+ *   write. Converted packages should enable no-floating-promises lint.
+ * - `withTransaction` pins ONE connection for the whole callback. Never
+ *   hold it across LLM/network calls; keep transactions short.
+ * - During the dual-seam period, one logical transaction must not mix
+ *   sync-bridge writes and async-pool writes — they are different
+ *   connections and cannot commit/roll back together.
+ * - Concurrent requests truly interleave on this seam: anything the sync
+ *   bridge accidentally serialised (quota counters, upsert-by-session,
+ *   job claiming) must rely on DB constraints / conditional updates.
+ */
+export interface AsyncQueryOptions {
+  /**
+   * Client-side bound for this one query. On PostgreSQL this maps to
+   * node-postgres `query_timeout` (the client is destroyed on expiry, so a
+   * wedged query cannot pin a pooled connection forever); it is NOT sent
+   * as a startup parameter, which transaction-mode poolers can reject.
+   * The SQLite wrapper cannot preempt a running statement and ignores it.
+   */
+  timeoutMs?: number;
+}
+
+export interface AsyncTransactionOptions {
+  /** PostgreSQL `SET LOCAL statement_timeout` inside the transaction. */
+  statementTimeoutMs?: number;
+}
+
+export interface AsyncPoolStats {
+  total: number;
+  idle: number;
+  waiting: number;
+}
+
+export interface AsyncSqlDatabase {
+  readonly dialect: DatabaseDialect;
+  /** All rows for a SELECT (or RETURNING) statement. */
+  query<T = any>(sql: string, params?: unknown[], opts?: AsyncQueryOptions): Promise<T[]>;
+  /** First row, or undefined when the statement returns none. */
+  get<T = any>(sql: string, params?: unknown[], opts?: AsyncQueryOptions): Promise<T | undefined>;
+  /** INSERT/UPDATE/DELETE; `changes` mirrors the sync run result. */
+  run(sql: string, params?: unknown[], opts?: AsyncQueryOptions): Promise<SqlRunResult>;
+  /** Parameterless (possibly multi-statement) SQL, e.g. DDL in tests. */
+  exec(sql: string): Promise<void>;
+  /**
+   * Run `fn` inside one transaction on one pinned connection: COMMIT on
+   * success, ROLLBACK and rethrow on any error. Use the `tx` handle for
+   * every statement inside — the outer handle is a different connection
+   * (PostgreSQL) or would deadlock the serialising wrapper (SQLite).
+   */
+  withTransaction<T>(
+    fn: (tx: AsyncSqlDatabase) => Promise<T>,
+    opts?: AsyncTransactionOptions,
+  ): Promise<T>;
+  /** Pool occupancy when the backend has one (PostgreSQL); else undefined. */
+  poolStats?(): AsyncPoolStats;
+  close(): Promise<void>;
+}
