@@ -9,7 +9,7 @@ import { analyzeConversation, buildConversationReport, parseConversationLog, typ
 const tool = getToolBySlug('conversation-analysis')!;
 
 const SAMPLE_LOG = `Visitor: Hi! How does your pricing work?
-Agent: Hi! Plans start at $29/mo for the Starter plan.
+Agent: Hi! Plans start free; Starter is $29/mo.
 Visitor: Do you have a free trial?
 Agent: Yes, you get a 14-day free trial on every plan.
 Visitor: And what happens after the trial ends?
@@ -74,7 +74,7 @@ export default function ConversationAnalysisPage() {
                 id="conv-log"
                 value={log}
                 onChange={(e) => setLog(e.target.value)}
-                placeholder={'Visitor: Hi! How does pricing work?\nAgent: Hi! Plans start at $29/mo…'}
+                placeholder={'Visitor: Hi! How does pricing work?\nAgent: Hi! Plans start free; Starter is $29/mo…'}
                 rows={12}
                 spellCheck={false}
                 className="mt-2 w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 font-mono text-xs leading-relaxed text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-300)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition"
