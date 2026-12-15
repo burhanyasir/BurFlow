@@ -4,6 +4,7 @@ import { WidgetConfig } from './types';
 export { ChatWidget } from './chat-ui';
 export { streamChat } from './stream-client';
 export type { WidgetConfig, ChatMessage, StreamEvent, StreamClientOptions } from './types';
+export { BehaviorTracker, classifyBehaviorPath, proactivePromptFor } from './behavior';
 
   // Capture the script element IMMEDIATELY during execution — currentScript is null after this.
 // Bundles loaded with async/defer or as modules report currentScript as null even during
@@ -96,10 +97,14 @@ if (typeof window !== 'undefined') {
       const position = script.getAttribute('data-position') as any || undefined;
       const title = script.getAttribute('data-title') || undefined;
       const lang = script.getAttribute('data-lang') || undefined;
+      const behaviorEnabled = script.getAttribute('data-behavior') !== 'off';
+      const proactiveEnabled = script.getAttribute('data-proactive') !== 'off';
+      const consentAttr = script.getAttribute('data-consent');
+      const behaviorConsent = consentAttr === 'granted' || consentAttr === 'denied' ? consentAttr : undefined;
 
       const token = script.getAttribute('data-token');
       if (token) {
-        initChatWidget({ widgetToken: token, apiUrl, primaryColor, position, title, locale: lang });
+        initChatWidget({ widgetToken: token, apiUrl, primaryColor, position, title, locale: lang, behaviorEnabled, proactiveEnabled, behaviorConsent });
         return;
       }
 
@@ -110,7 +115,7 @@ if (typeof window !== 'undefined') {
         // round-trip. tenantId is passed up front so the widget generates and
         // persists a sessionId keyed by tenant (session continuity across
         // page loads) instead of starting a fresh, unpersisted session.
-        const widget = initChatWidget({ apiUrl, tenantId, primaryColor, position, title, locale: lang });
+        const widget = initChatWidget({ apiUrl, tenantId, primaryColor, position, title, locale: lang, behaviorEnabled, proactiveEnabled, behaviorConsent });
 
         // Background token exchange — runs after the bubble is already
         // visible. Widget tokens live 30 minutes (expiresIn from the API),

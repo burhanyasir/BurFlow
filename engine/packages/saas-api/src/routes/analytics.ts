@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { AnalyticsService } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { createTtlCache } from '../utils/ttl-cache';
+import { visitorFunnelHandler } from './visitor-behavior';
 
 const logger = createLogger('saas-api:analytics');
 
@@ -22,7 +23,7 @@ function cacheKeyFor(tenantId: string, timeframe: { startDate?: string; endDate?
   return `${tenantId}|${timeframe.startDate || ''}|${timeframe.endDate || ''}`;
 }
 
-export function createAnalyticsRoutes(analyticsService: AnalyticsService): Router {
+export function createAnalyticsRoutes(analyticsService: AnalyticsService, db?: any): Router {
   const router = Router();
 
   router.get('/summary', (req: Request, res: Response) => {
@@ -42,6 +43,9 @@ export function createAnalyticsRoutes(analyticsService: AnalyticsService): Route
       res.status(500).json({ error: 'Failed to load analytics summary' });
     }
   });
+
+  // Visitor behavior funnel (aggregate only; see services/visitor-behavior).
+  if (db) router.get('/visitor-funnel', visitorFunnelHandler(db));
 
   router.get('/topics', (req: Request, res: Response) => {
     try {

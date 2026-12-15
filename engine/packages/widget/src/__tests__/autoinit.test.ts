@@ -152,6 +152,6 @@ describe('widget autoInit (tokenless bootstrap)', () => {
     expect(widget.config.companyName).toBe('MTH Medical Store');
     expect(widget.config.starterOptions).toContain('🛒 Show top selling health products');
     // Input placeholder must be store-oriented after the config applies.
-    expect(widget.inputEl.placeholder).toContain('What products');
+    expect(widget.inputEl.placeholder).toContain('Ask about a product');
   });
 });

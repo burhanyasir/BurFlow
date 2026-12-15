@@ -77,6 +77,7 @@ import { createQuotaGuard } from './middleware/quota-guard';
 import { setEmailProvider } from './services/email';
 import { ResendEmailProvider } from './services/resend-email';
 import { createAnalyticsRoutes } from './routes/analytics';
+import { createVisitorBehaviorIngestRoutes } from './routes/visitor-behavior';
 import { createHealthRoutes } from './routes/health';
 import { createSitemapRoutes } from './routes/sitemap';
 import { createAgentChatRoutes } from './routes/agent-chat';
@@ -462,6 +463,15 @@ const chatQuotaGuard = createQuotaGuard({
   getPlan: (tenantId) => subRepo.findByTenant(tenantId)?.plan || null,
 });
 
+// Visitor behavior ingest: same widget-token auth + tenant + origin checks
+// as chat, with a dedicated per-IP+tenant rate limit. Mounted as an exact
+// path so it never collides with the generic widget router above.
+app.use('/api/widget/behavior', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed() }), requireAllowedOrigin(widgetConfigRepo, tenantRepo), createRateLimit({
+  windowMs: 60_000,
+  max: 60,
+  keyFn: (req) => `visitor-behavior:${req.ip || 'unknown'}:${req.tenantId || ''}`,
+}), createVisitorBehaviorIngestRoutes(db));
+
 // Widget handoff route (uses widget token auth like /api/chat)
 const widgetHandoffAuth = publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo);
 app.post('/api/widget/handoff', widgetHandoffAuth, requireAllowedOrigin(widgetConfigRepo, tenantRepo), createWidgetHandoffHandler({
@@ -716,7 +726,7 @@ const analyticsService = new AnalyticsService(db);
 // Dashboard polling can hit analytics endpoints every 15s per tenant — allow
 // 300 req/min (5/s) so a busy dashboard never trips the 429 path.
 app.use('/api/analytics', createRateLimit({ windowMs: 60_000, max: 300, keyFn: (req) => `analytics:${req.ip || 'unknown'}` }));
-app.use('/api/analytics', auth, tenantGuard, createAnalyticsRoutes(analyticsService));
+app.use('/api/analytics', auth, tenantGuard, createAnalyticsRoutes(analyticsService, db));
 
 // Trust Center
 app.use('/api/trust', auth, tenantGuard, createTrustRoutes(uptimeRepo, securityRepo, incidentRepo, complianceRepo, dpaRepo, subprocessorRepo));
