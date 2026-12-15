@@ -44,6 +44,13 @@ interface MonitoringStats {
 
 type FilterTab = 'all' | 'published' | 'processing' | 'failed';
 
+// Row statuses behind each tab bucket. Scanned pages were historically
+// stored as 'completed' while uploads use 'published' — both mean indexed,
+// so the Published tab (and its server filter) must accept both. Keep in
+// step with INDEXED_/PROCESSING_KB_DOCUMENT_STATUSES in saas-core.
+const PUBLISHED_STATUSES = ['published', 'completed'];
+const PROCESSING_STATUSES = ['pending', 'queued', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding'];
+
 const SCAN_COUNTS: { key: keyof Pick<WebsiteScan, 'pagesDiscovered' | 'pagesScanned' | 'pagesIndexed' | 'pagesAdded' | 'pagesUpdated' | 'pagesUnchanged' | 'pagesDeleted'>; label: string; accent?: boolean }[] = [
   { key: 'pagesDiscovered', label: 'Discovered' },
   { key: 'pagesScanned', label: 'Scanned' },
@@ -82,7 +89,7 @@ function StatusChip({ label, chipClass, dotClass }: { label: string; chipClass: 
 
 function docStatusStyle(status: string): { chipClass: string; dotClass: string } {
   if (status === 'failed') return { chipClass: 'bg-error-300/25 text-foreground', dotClass: 'bg-error-500' };
-  if (status === 'published') return { chipClass: 'bg-ember-soft text-foreground', dotClass: 'bg-success' };
+  if (PUBLISHED_STATUSES.includes(status)) return { chipClass: 'bg-ember-soft text-foreground', dotClass: 'bg-success' };
   return { chipClass: 'bg-warning-300/25 text-foreground', dotClass: 'bg-warning-500' };
 }
 
@@ -230,12 +237,12 @@ export default function KnowledgeDashboard() {
   };
 
   const filteredDocs = useMemo(() => docs.filter(d => {
-    if (activeFilter === 'all') return true; if (activeFilter === 'published') return d.status === 'published';
-    if (activeFilter === 'processing') return ['queued', 'processing', 'parsing', 'embedding'].includes(d.status);
+    if (activeFilter === 'all') return true; if (activeFilter === 'published') return PUBLISHED_STATUSES.includes(d.status);
+    if (activeFilter === 'processing') return PROCESSING_STATUSES.includes(d.status);
     if (activeFilter === 'failed') return d.status === 'failed'; return true;
   }), [docs, activeFilter]);
 
-  const processingDocs = useMemo(() => docs.filter(d => ['queued', 'processing', 'parsing', 'embedding'].includes(d.status)), [docs]);
+  const processingDocs = useMemo(() => docs.filter(d => PROCESSING_STATUSES.includes(d.status)), [docs]);
 
   // Group unresolved gaps by normalized question text so repeated queries show
   // a frequency count instead of one row per conversation.

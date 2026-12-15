@@ -746,6 +746,25 @@ export class KnowledgeBaseRepository {
   }
 }
 
+/**
+ * Canonical indexed status for a kb_documents row is 'published' (uploads,
+ * crawl persistence). The website scanner historically wrote 'completed'
+ * for the same state, so existing rows carry that value. Every count and
+ * filter that means "indexed / published" must accept both, otherwise
+ * scanned pages vanish from the dashboard stats and the Published tab
+ * while still answering questions. New writes use 'published'.
+ */
+export const INDEXED_KB_DOCUMENT_STATUSES = ['published', 'completed'] as const;
+
+/** Statuses that mean a document is still being ingested. */
+export const PROCESSING_KB_DOCUMENT_STATUSES = [
+  'pending', 'queued', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding',
+] as const;
+
+function statusPlaceholders(statuses: readonly string[]): string {
+  return statuses.map(() => '?').join(', ');
+}
+
 export class KbDocumentRepository {
   constructor(private db: SqlDatabase) {}
 
@@ -777,8 +796,10 @@ export class KbDocumentRepository {
   }
 
   updateChunkCount(id: string, chunkCount: number): void {
+    // Canonical indexed status; see INDEXED_KB_DOCUMENT_STATUSES for the
+    // legacy 'completed' rows readers still accept.
     this.db.prepare('UPDATE kb_documents SET chunk_count = ?, status = ?, error = NULL, updated_at = ? WHERE id = ?')
-      .run(chunkCount, 'completed', new Date().toISOString(), id);
+      .run(chunkCount, 'published', new Date().toISOString(), id);
   }
 
   updateStatus(id: string, status: KbDocument['status'], error?: string): void {
@@ -795,9 +816,9 @@ export class KbDocumentRepository {
 
   countByStatus(tenantId: string): { total: number; published: number; failed: number; processing: number; queued: number; totalChunks: number; websiteDocuments: number } {
     const total = (this.db.prepare('SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ?').get(tenantId) as any).c;
-    const published = (this.db.prepare('SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status = ?').get(tenantId, 'published') as any).c;
+    const published = (this.db.prepare(`SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status IN (${statusPlaceholders(INDEXED_KB_DOCUMENT_STATUSES)})`).get(tenantId, ...INDEXED_KB_DOCUMENT_STATUSES) as any).c;
     const failed = (this.db.prepare('SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status = ?').get(tenantId, 'failed') as any).c;
-    const processing = (this.db.prepare('SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status IN (?,?,?,?)').get(tenantId, 'queued', 'processing', 'parsing', 'embedding') as any).c;
+    const processing = (this.db.prepare(`SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status IN (${statusPlaceholders(PROCESSING_KB_DOCUMENT_STATUSES)})`).get(tenantId, ...PROCESSING_KB_DOCUMENT_STATUSES) as any).c;
     const queued = (this.db.prepare('SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status = ?').get(tenantId, 'queued') as any).c;
     const chunkSum = (this.db.prepare('SELECT COALESCE(SUM(chunk_count), 0) as c FROM kb_documents WHERE tenant_id = ?').get(tenantId) as any).c;
     // Crawled pages are stored with source_type 'url' (website-scanner /
@@ -902,7 +923,7 @@ export class OnboardingProgressRepository {
     onboardingStatus: string;
   } {
     const progress = this.get(tenantId);
-    const docCount = (this.db.prepare('SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status = ?').get(tenantId, 'published') as any)?.c || 0;
+    const docCount = (this.db.prepare(`SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status IN (${statusPlaceholders(INDEXED_KB_DOCUMENT_STATUSES)})`).get(tenantId, ...INDEXED_KB_DOCUMENT_STATUSES) as any)?.c || 0;
     const todayUtc = new Date().toISOString().slice(0, 10);
     const convToday = (this.db.prepare('SELECT COUNT(*) as c FROM conversations WHERE tenant_id = ? AND substr(started_at, 1, 10) = ?').get(tenantId, todayUtc) as any)?.c || 0;
     const avgConf = (this.db.prepare('SELECT COALESCE(AVG(avg_confidence), 0) as c FROM conversation_insights WHERE tenant_id = ?').get(tenantId) as any)?.c || 0;
@@ -925,7 +946,7 @@ export class OnboardingProgressRepository {
 
   getActivationChecklist(tenantId: string): { items: Array<{ id: string; label: string; completed: boolean; order: number }> } {
     const progress = this.get(tenantId);
-    const docCount = (this.db.prepare('SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status = ?').get(tenantId, 'published') as any)?.c || 0;
+    const docCount = (this.db.prepare(`SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status IN (${statusPlaceholders(INDEXED_KB_DOCUMENT_STATUSES)})`).get(tenantId, ...INDEXED_KB_DOCUMENT_STATUSES) as any)?.c || 0;
     const convCount = (this.db.prepare('SELECT COUNT(*) as c FROM conversations WHERE tenant_id = ?').get(tenantId) as any)?.c || 0;
     const teamCount = (this.db.prepare('SELECT COUNT(*) as c FROM team_members WHERE tenant_id = ?').get(tenantId) as any)?.c || 0;
     return {

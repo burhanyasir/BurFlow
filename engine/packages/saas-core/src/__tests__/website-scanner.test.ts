@@ -233,7 +233,9 @@ describe('WebsiteScannerService', () => {
 
     const docs = docRepo.listByKnowledgeBase(kbs[0].id);
     expect(docs.length).toBe(4);
-    expect(docs.every(d => d.status === 'completed' && d.chunkCount > 0)).toBe(true);
+    // Documents use the canonical indexed status 'published' (the scan and
+    // knowledge base rows above still report 'completed').
+    expect(docs.every(d => d.status === 'published' && d.chunkCount > 0)).toBe(true);
     expect(docs.every(d => d.sourceType === 'url' && d.sourceUrl)).toBe(true);
     expect(chunkRepo.countByDocument(docs[0].id)).toBe(docs[0].chunkCount);
   });

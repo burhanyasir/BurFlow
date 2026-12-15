@@ -40,6 +40,7 @@ export {
   HandoffRequestRepository,
   LeadRepository,
   WebsiteScanRepository, ScannedPageRepository, KbChunkRepository,
+  INDEXED_KB_DOCUMENT_STATUSES, PROCESSING_KB_DOCUMENT_STATUSES,
   SignupEventRepository,
 } from './db/repositories';
 export {

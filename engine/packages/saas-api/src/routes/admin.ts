@@ -4,7 +4,7 @@ import {
   UsageRepository, KnowledgeBaseRepository, KbDocumentRepository,
   ApiKeyRepository, AnalyticsRepository, SubscriptionRepository,
   MessageRepository, LeadRepository, HandoffRequestRepository,
-  SessionNote,
+  SessionNote, INDEXED_KB_DOCUMENT_STATUSES, PROCESSING_KB_DOCUMENT_STATUSES,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { parsePagination, requireJsonObject, validationError, validateRequiredString, validateRequiredEnum, validateUUID } from '../middleware/validate';
@@ -297,7 +297,7 @@ export function createAdminRoutes(
       const tenantId = req.tenantId!;
       const kbs = kbRepo.listByTenant(tenantId);
       const docs = docRepo.listByTenant(tenantId);
-      const publishedDocs = docs.filter(d => d.status === 'published');
+      const publishedDocs = docs.filter(d => (INDEXED_KB_DOCUMENT_STATUSES as readonly string[]).includes(d.status));
       const lastPublished = publishedDocs.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())[0];
       res.json({
         embeddingModel: process.env.EMBEDDING_MODEL || 'default',
@@ -319,7 +319,22 @@ export function createAdminRoutes(
       const status = req.query.status as string | undefined;
       const q = req.query.q as string | undefined;
       let allDocs = docRepo.listByTenant(tenantId);
-      if (status) allDocs = allDocs.filter(d => d.status === status);
+      if (status) {
+        // Tab names are buckets, not raw row statuses: 'published' (and its
+        // 'completed'/'indexed' aliases) must include legacy scanner rows,
+        // and 'processing' spans every in-flight ingestion status. Exact
+        // matching here made scanned pages disappear from the Published
+        // tab even though the stats counted them as indexed.
+        const bucket: readonly string[] | null =
+          status === 'published' || status === 'completed' || status === 'indexed'
+            ? INDEXED_KB_DOCUMENT_STATUSES
+            : status === 'processing'
+              ? PROCESSING_KB_DOCUMENT_STATUSES
+              : null;
+        allDocs = bucket
+          ? allDocs.filter(d => bucket.includes(d.status))
+          : allDocs.filter(d => d.status === status);
+      }
       if (q) {
         const lower = q.toLowerCase();
         allDocs = allDocs.filter(d => (d.filename && d.filename.toLowerCase().includes(lower)) || (d.sourceUrl && d.sourceUrl.toLowerCase().includes(lower)));
