@@ -305,3 +305,26 @@ describe('vest 2-pack vs vest bundle', () => {
     expect(buildGroundedExtractiveAnswer('How much is the cooling vest bundle?', knowledge)).toContain('74.90');
   });
 });
+
+import { isForeignContact, isStockQuestion, sanitizeComposedAnswer } from '../tenant-grounding';
+
+describe('batch A sanitizer + foreign contact guard', () => {
+  const kb = [
+    '[BrightSmile Dental] Email hello@brightsmiledental.com.',
+    '[Contact — WagBreeze Australia] Instagram @wagbreeze.au.',
+    '[Shipping — WagBreeze Australia] Free shipping Australia-wide.',
+    '[XL Pet Cooling Mat — WagBreeze Australia] Price: 64.95 | Availability: In stock',
+  ].join('\n');
+  it('foreign email detected, tenant handle trusted', () => {
+    expect(isForeignContact('hello@brightsmiledental.com', kb)).toBe(true);
+    expect(isForeignContact('@wagbreeze.au', kb)).toBe(false);
+  });
+  it('sanitizer strips stock/legal/foreign sentences, keeps grounded rest', () => {
+    const reply = 'The mat is A$64.95. It is in stock. We may update this Privacy Policy under applicable law. Email hello@brightsmiledental.com.';
+    expect(sanitizeComposedAnswer(reply, kb)).toBe('The mat is A$64.95.');
+  });
+  it('stock question detection excludes shipping availability', () => {
+    expect(isStockQuestion('Is the XL mat available right now?')).toBe(true);
+    expect(isStockQuestion('Is express shipping available?')).toBe(false);
+  });
+});

@@ -80,6 +80,8 @@ import {
   relevantProductCards, extractCitations, dynamicChips,
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
+  isComboBundle, isWrongSizeAsk, parseRequestedQuantity, buildQuantityAnswer,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer,
 } from './advanced-sales';
 
 function detectSentimentPolarity(message: string): number {
@@ -2847,8 +2849,19 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // price sentence without the labelled record, so merge dump cards
   // (same cached corpus) or no card ever renders live.
   let allCards = tenantOwnKnowledge ? extractProductCards(groundingKnowledge, 8) : [];
+  // Ranked pool can headline a combo bundle for a named standalone
+  // product (bandana → vest+bandana bundle) or miss the pack record
+  // for a quantity ask ("buy two vests" → no cards live). Merge dump
+  // cards in exactly those cases so binding/total use typed data.
+  const boundPre = bindNamedCards(allCards, effectiveQuery);
+  const quantityAsk = parseRequestedQuantity(message);
+  const priceNeedsDump = salesIntent === 'price'
+    && (boundPre.length === 0 || isComboBundle(boundPre[0].title));
+  const quantityNeedsDump = !!quantityAsk
+    && !allCards.some((c) => /\b(2|two|3|three|4|four)[- ]?pack\b/i.test(c.title));
   if (tenantOwnKnowledge && kbProvider?.getBusinessKnowledge
-    && (allCards.length === 0 || salesIntent === 'objection' || salesIntent === 'comparison')) {
+    && (allCards.length === 0 || salesIntent === 'objection' || salesIntent === 'comparison'
+      || priceNeedsDump || quantityNeedsDump)) {
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump && dump !== groundingKnowledge) {
@@ -2857,6 +2870,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
           if (!seen.has(card.title.toLowerCase())) { allCards.push(card); seen.add(card.title.toLowerCase()); }
         }
         if (!groundingKnowledge) groundingKnowledge = dump;
+        // Headline/total may quote a dump-only price; the verifier
+        // grounds numbers against groundingKnowledge, so it joins.
+        else if (priceNeedsDump || quantityNeedsDump) {
+          groundingKnowledge = `${groundingKnowledge}\n${dump}`;
+        }
       }
     } catch {}
   }
@@ -2979,11 +2997,36 @@ buyingIntentDetected: memory.buyingIntentDetected,
     } catch {}
   }
   let advancedAnswer = tenantOwnKnowledge ? (
-    salesIntent === 'comparison' ? buildComparisonAnswer(allCards, visitorLanguage, effectiveQuery)
+    // Wrong-size follow-up ("And if the size is wrong?") is an
+    // exchange question: policy terms, never the size list.
+    isWrongSizeAsk(message) ? buildWrongSizeExchangeAnswer(groundingKnowledge, visitorLanguage)
+    // Quantity/pack ask ("What if I buy two vests?"): deterministic
+    // total-first answer from typed pack data, never a model
+    // per-unit pitch with no total.
+    : quantityAsk ? buildQuantityAnswer(message, allCards, visitorLanguage, historyTexts, { requirePack: true })
+    : salesIntent === 'comparison' ? buildComparisonAnswer(allCards, visitorLanguage, effectiveQuery)
     : salesIntent === 'size' && (capability.sizing || capability.pet) ? buildSizeAnswer(message, groundingKnowledge, visitorLanguage, historyTexts)
     : salesIntent === 'objection' ? buildObjectionAnswer(message, groundingKnowledge, allCards, visitorLanguage, historyTexts)
     : null
   ) : null;
+  // Exchange terms may not be in the ranked chunks for a short
+  // follow-up; retry against the dump before any other path.
+  if (!advancedAnswer && tenantOwnKnowledge && isWrongSizeAsk(message)
+    && kbProvider?.getBusinessKnowledge) {
+    try {
+      const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+      if (dump) {
+        advancedAnswer = buildWrongSizeExchangeAnswer(dump, visitorLanguage);
+        if (advancedAnswer) groundingKnowledge = `${groundingKnowledge}\n${dump}`;
+      }
+    } catch {}
+  }
+  // Named-product price: exact/shortest title match headlines, a
+  // combo containing it does not — whichever path produced the text.
+  if (!advancedAnswer && fastFactualAnswer) {
+    fastFactualAnswer = correctNamedPriceHeadline(
+      fastFactualAnswer, allCards, message, visitorLanguage, effectiveQuery);
+  }
   // Objection with no facts in ranked chunks retries against the full
   // dump: sale/compare-at and bundle facts live in product records
   // that an "expensive" query never retrieves.
@@ -3379,6 +3422,18 @@ buyingIntentDetected: memory.buyingIntentDetected,
     }
   }
 
+  if (tenantOwnKnowledge && !declineReply) {
+    // Final routing guards on whichever path answered (model
+    // included): named product headlines its own price, and a
+    // quantity > 1 answer always states the total.
+    const guarded = ensureQuantityTotal(
+      correctNamedPriceHeadline(enrichedResponse, allCards, message, visitorLanguage, effectiveQuery),
+      message, allCards, visitorLanguage, historyTexts, { requirePack: true });
+    if (guarded !== enrichedResponse) {
+      enrichedResponse = guarded;
+      turnCards = relevantProductCards(allCards, effectiveQuery, enrichedResponse);
+    }
+  }
   if (tenantOwnKnowledge) {
     const preVerifyResponse = enrichedResponse;
     enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);

@@ -19,7 +19,6 @@ import {
   KnowledgeBaseProvider,
   normalizeMessageContent,
   PayloadValidationError,
-  UpstreamLLMError,
 } from '@conversation-engine/conversation-orchestrator';
 import { executePipeline, getState } from '../orchestrator';
 import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
@@ -32,6 +31,19 @@ const RATE_LIMIT_WINDOW_MS = 60_000;
 const MAX_MESSAGES_PER_IP_OR_SESSION = 20;
 const MAX_MESSAGES_PER_TENANT = 100;
 const RATE_LIMIT_MESSAGE = 'Rate limit exceeded. Please wait a moment before sending another message.';
+
+// Visitor-facing fallback: the widget chat endpoint must never answer a
+// visitor question with a 5xx or an empty bubble (eval Q18 got a Render
+// 502 page). Any pipeline/LLM/DB failure, timeout, or empty answer maps
+// to this honest 200 fallback; the real error is logged server-side.
+export const CHAT_FALLBACK_RESPONSE =
+  "I couldn't check that just now — please try again in a moment, or message the team via the contact page.";
+export const CHAT_FALLBACK_SUGGESTED_OPTIONS = [
+  'Best sellers?',
+  'Check a price',
+  'Shipping & delivery',
+  'Size help',
+];
 
 const chatClientLimiter = createRateLimit({
   windowMs: RATE_LIMIT_WINDOW_MS,
@@ -77,6 +89,52 @@ function chunkText(text: string, size = 24): string[] {
     chunks.push(text.slice(index, index + size));
   }
   return chunks;
+}
+
+/** Always-200 honest fallback for a visitor turn (JSON or SSE). */
+function sendChatFallback(
+  res: Response,
+  opts: { sse: boolean; sessionId?: string; conversationId?: string; strategy?: string; latencyMs?: number },
+) {
+  if (res.writableEnded) return res;
+  if (opts.sse) {
+    if (!res.headersSent) {
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+    }
+    writeSseEvent(res, { type: 'token', content: CHAT_FALLBACK_RESPONSE });
+    writeSseEvent(res, {
+      type: 'complete',
+      fullContent: CHAT_FALLBACK_RESPONSE,
+      turnId: opts.sessionId,
+      suggestedOptions: CHAT_FALLBACK_SUGGESTED_OPTIONS,
+      isFallback: true,
+    });
+    writeSseEvent(res, { type: 'done', finishReason: 'stop' });
+    return res.end();
+  }
+  return res.json({
+    response: CHAT_FALLBACK_RESPONSE,
+    sessionId: opts.sessionId,
+    conversationId: opts.conversationId,
+    strategy: opts.strategy || 'error_fallback',
+    mood: 'neutral',
+    trustScore: 0,
+    buyingIntentScore: 0,
+    stage: 'discovery',
+    composition: {},
+    policy: {},
+    latencyMs: opts.latencyMs ?? 0,
+    quickReplies: [],
+    uiState: { state: 'idle' },
+    cta: null,
+    suggestedOptions: CHAT_FALLBACK_SUGGESTED_OPTIONS,
+    productCards: [],
+    isFallback: true,
+  });
 }
 
 export interface LeadCaptureOptions {
@@ -179,6 +237,11 @@ export function createChatRoutes(
   const handleChatRequest = async (req: Request, res: Response, stream = false) => {
     const startTime = Date.now();
     const traceId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    // Known-so-far ids so the outer catch can still return a usable
+    // 200 fallback (never a 5xx/empty bubble) for a visitor question.
+    let fallbackSessionId: string | undefined;
+    let fallbackConversationId: string | undefined;
+    const wantsSseEarly = stream && !String(req.headers.accept || '').includes('application/json');
     try {
       const body: unknown = req.body;
       const { message, sessionId, idempotencyKey } = (typeof body === 'object' && body !== null ? body : {}) as { message: unknown; sessionId?: string; idempotencyKey?: string };
@@ -213,6 +276,7 @@ export function createChatRoutes(
       }
 
       const convSessionId = sessionId || `session_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      fallbackSessionId = convSessionId;
 
       if (leadOptions?.analyticsRepo && leadOptions?.getStarterOptions) {
         try {
@@ -243,6 +307,7 @@ export function createChatRoutes(
         createContextLogger(logger).error({ err }, 'Conversation persistence unavailable — answering degraded');
       }
       const conversationId = conversation.id;
+      fallbackConversationId = conversationId;
       console.log(`[TRACE:${traceId}] conversationId: ${conversationId}`);
 
       // S1: Atomic quota reserve + message insert — prevents race-condition over-quota
@@ -410,6 +475,7 @@ export function createChatRoutes(
       // lock), the visitor always gets a JSON answer instead of an
       // empty bubble. Brain ceiling is 10s; 18s leaves room for it.
       const CHAT_DEADLINE_MS = 12_000;
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
       const pipelineResult = await Promise.race([
         executePipeline({
         message: normalizedText,
@@ -433,38 +499,37 @@ export function createChatRoutes(
           trustBuilding: DEFAULT_TENANT_POLICY.trustBuilding,
         },
         }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`chat deadline ${CHAT_DEADLINE_MS}ms exceeded`)), CHAT_DEADLINE_MS)),
+        new Promise<never>((_, reject) => {
+          deadlineTimer = setTimeout(
+            () => reject(new Error(`chat deadline ${CHAT_DEADLINE_MS}ms exceeded`)),
+            CHAT_DEADLINE_MS,
+          );
+        }),
       ]).catch((err: any) => {
-        console.error(`[TRACE:${traceId}] Chat deadline/error — returning honest fallback:`, err?.message || err);
+        // Any orchestrator/LLM/DB throw or deadline expiry: log the real
+        // error server-side, answer the visitor with the 200 fallback.
+        createContextLogger(logger).error({ err, traceId }, 'Chat pipeline failed — returning honest fallback');
         return null;
+      }).finally(() => {
+        if (deadlineTimer) clearTimeout(deadlineTimer);
       });
 
-      if (!pipelineResult) {
-        if (wantsSse) {
-          const text = "Sorry — that took too long on my side. Please ask again and I'll answer right away.";
-          writeSseEvent(res, { type: 'token', content: text });
-          writeSseEvent(res, { type: 'complete', fullContent: text, turnId: convSessionId, suggestedOptions: [] });
-          writeSseEvent(res, { type: 'done', finishReason: 'stop' });
-          return res.end();
+      // Empty/blank/non-string answer is a failure too — never ship an
+      // empty bubble to the widget.
+      const pipelineAnswer = (pipelineResult as any)?.response;
+      if (!pipelineResult || typeof pipelineAnswer !== 'string' || !pipelineAnswer.trim()) {
+        if (pipelineResult) {
+          createContextLogger(logger).error(
+            { traceId, answerType: typeof pipelineAnswer },
+            'Chat pipeline returned empty answer — returning honest fallback',
+          );
         }
-        return res.json({
-          response: "Sorry — that took too long on my side. Please ask again and I'll answer right away.",
+        return sendChatFallback(res, {
+          sse: wantsSse,
           sessionId: convSessionId,
           conversationId: conversation.id,
           strategy: 'deadline_fallback',
-          mood: 'neutral',
-          trustScore: 0,
-          buyingIntentScore: 0,
-          stage: 'discovery',
-          composition: {},
-          policy: {},
-          latencyMs: CHAT_DEADLINE_MS,
-          quickReplies: [],
-          uiState: { state: 'idle' },
-          cta: null,
-          suggestedOptions: [],
-          isFallback: true,
+          latencyMs: Date.now() - startTime,
         });
       }
 
@@ -490,6 +555,10 @@ export function createChatRoutes(
       // Post-response persistence runs after the visitor's answer is
       // on its way: ~5 sync DB ops used to block every reply.
       setImmediate(() => {
+       // Post-response bookkeeping must NEVER crash the process: an
+       // uncaught throw here hits the uncaughtException shutdown in
+       // index.ts and the next visitor gets a Render 502 page.
+       try {
         captureLeadFromTurn({
           tenantId: tenantId!,
           sessionId: convSessionId,
@@ -545,6 +614,9 @@ export function createChatRoutes(
             ? usageRepo.incrementUsage(tenantId!, period, { messages: 1, tokens: estimatedTokens, costUsd: estimatedCost })
             : (usageRepo.incrementMessages(tenantId!, period), usageRepo.incrementTokens(tenantId!, period, estimatedTokens), usageRepo.incrementCost(tenantId!, period, estimatedCost));
         } catch {} // non-critical — never fail the chat turn
+       } catch (err: any) {
+        createContextLogger(logger).error({ err, traceId }, 'Post-response chat bookkeeping failed — answer already returned');
+       }
       });
 
       console.log(`[TRACE:${traceId}] Pipeline strategy=${strategy} mood=${mood} trust=${trustScore} buying=${buyingIntentScore} stage=${stage}`);
@@ -622,20 +694,24 @@ export function createChatRoutes(
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err, traceId }, 'Chat failed');
-      if (res.headersSent) {
-        try {
-          writeSseEvent(res, { type: 'error', error: 'Failed to process message', traceId });
-        } catch {}
-        return res.end();
-      }
-
-      if (err instanceof PayloadValidationError) {
+      // Malformed payload is a client error, not a visitor question.
+      if (err instanceof PayloadValidationError && !res.headersSent) {
         return res.status(400).json({ error: err.message, code: err.code, traceId });
       }
-      if (err instanceof UpstreamLLMError) {
-        return res.status(502).json({ error: 'Upstream LLM service unavailable. Please try again in a moment.', code: err.code, traceId });
+      // Everything else (upstream LLM, DB, unexpected throw): the widget
+      // must never surface a 502/500 or empty bubble for a visitor
+      // question — honest 200 fallback, real error logged above.
+      try {
+        return sendChatFallback(res, {
+          sse: wantsSseEarly || res.headersSent,
+          sessionId: fallbackSessionId,
+          conversationId: fallbackConversationId,
+          strategy: 'error_fallback',
+          latencyMs: Date.now() - startTime,
+        });
+      } catch {
+        try { return res.end(); } catch { return res; }
       }
-      return res.status(500).json({ error: 'Failed to process message', traceId });
     }
   };
 

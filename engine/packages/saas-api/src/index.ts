@@ -734,8 +734,12 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
 
 // ─── Unhandled Rejection & Uncaught Exception ────────────────────
 process.on('unhandledRejection', (reason: any) => {
-  logger.error({ err: reason }, 'Unhandled promise rejection — shutting down');
-  shutdown('UNHANDLED_REJECTION');
+  // Log loudly but stay up: one stray rejection (webhook worker, KB job,
+  // deferred chat bookkeeping) must not take the whole API down — while
+  // the instance restarts, every widget visitor gets a Render 502 page
+  // (eval Q18). uncaughtException below still shuts down, since process
+  // state is unknown after a synchronous throw escapes.
+  logger.error({ err: reason }, 'Unhandled promise rejection — logged, process staying up');
 });
 process.on('uncaughtException', (err: Error) => {
   logger.error({ err }, 'Uncaught exception — shutting down');

@@ -182,14 +182,18 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
   return cards.filter((c) => c.price || c.url).slice(0, limit);
 }
 
-/** Cards relevant to this turn: named in the message or the reply. */
+/** Cards relevant to this turn: named in the message or the reply.
+ *  The product the visitor named leads — a combo bundle that merely
+ *  contains it (and whose price the reply happened to quote) must
+ *  never outrank the standalone named product. */
 export function relevantProductCards(
   cards: ProductCard[],
   message: string,
   reply: string,
 ): ProductCard[] {
   const hay = `${message} ${reply}`.toLowerCase();
-  const scored = cards.map((card) => {
+  const wantsCombo = /\b(bundle|combo)\b/i.test(message);
+  const scored = cards.map((card, index) => {
     const terms = card.title.toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
       .split(/\s+/).filter((w) => w.length > 2);
     const hits = terms.filter((t) => hay.includes(t)).length;
@@ -198,14 +202,24 @@ export function relevantProductCards(
     const amount = (card.price || '').replace(/[^0-9.]/g, '');
     const amountHit = !!amount && hay.includes(amount);
     let adj = hits + (amountHit ? 2 : 0);
-    if (/\b(2[- ]?pack|two[- ]?pack|pack)\b/i.test(message) && !/\bbundle\b/i.test(message)) {
-      if (/\bbundle\b/i.test(card.title)) adj -= 4;
+    if (!wantsCombo && isComboBundle(card.title)) adj -= 4;
+    if (/\b(2[- ]?pack|two[- ]?pack|pack)\b/i.test(message) && !wantsCombo) {
       if (/\b2[- ]?pack\b/i.test(card.title)) adj += 3;
     }
-    return { card, hits: adj, ratio: terms.length ? hits / terms.length : 0 };
+    return { card, index, hits: adj, ratio: terms.length ? hits / terms.length : 0 };
   }).filter((s) => s.hits >= 2 || s.ratio >= 0.5);
-  scored.sort((a, b) => b.hits - a.hits || b.ratio - a.ratio);
-  return scored.slice(0, 3).map((s) => s.card);
+  scored.sort((a, b) => b.hits - a.hits || b.ratio - a.ratio
+    || a.card.title.length - b.card.title.length || a.index - b.index);
+  // Named binding (exact/shortest title match) decides the head of
+  // the row; scored neighbours only fill the remaining slots.
+  const bound = bindNamedCards(cards, message);
+  const ordered: ProductCard[] = [];
+  for (const card of [...bound, ...scored.map((s) => s.card)]) {
+    if (!ordered.some((c) => c.title.toLowerCase() === card.title.toLowerCase())) {
+      ordered.push(card);
+    }
+  }
+  return ordered.slice(0, 3);
 }
 
 export interface Citation { label: string; url: string }
@@ -248,11 +262,23 @@ export type SalesIntent =
   | 'price' | 'size' | 'shipping' | 'returns' | 'comparison' | 'objection'
   | 'buy' | 'product' | 'stock' | 'discount' | 'general';
 
+/** Wrong-size phrasing in either word order ("wrong size", "the size
+ *  is wrong", "doesn't fit") — an exchange question, never a request
+ *  for the size list. */
+export function isWrongSizeAsk(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  return /\bwrong size\b|\bsize\b[^?.]{0,24}\bwrong\b|\bwrong\b[^?.]{0,24}\bsize\b/.test(m)
+    || /\b(does ?n[o']t|did ?n[o']t|do ?n[o']t|won'?t|will not) fit\b|\bnot (the )?right size\b/.test(m)
+    || /\b(size ghalat|ghalat size)\b/.test(m);
+}
+
 export function detectSalesIntent(message: string): SalesIntent {
   const m = (message || '').toLowerCase();
   // Returns before shipping/objection: "who pays postage to return
   // the wrong size?" is a returns question, never a shipping pitch.
-  if (/\b(return|exchange|refund|wrong size|swap|send (it |this |them )?back|faulty|damaged|warranty)\b/.test(m)) return 'returns';
+  // "And if the size is wrong?" (follow-up after dispatch) likewise.
+  if (isWrongSizeAsk(m)
+    || /\b(return|exchange|refund|swap|send (it |this |them )?back|faulty|damaged|warranty)\b/.test(m)) return 'returns';
   if (/\b(compare|comparison|difference|vs\.?|versus|better|which (one|is better))\b/.test(m)
     || /\bwhich\b[^?]*\b(cheaper|better|best)\b/.test(m)
     || /\bcheaper\b[^?]*\bor\b/.test(m)
@@ -446,6 +472,24 @@ function isBundleForm(title: string): boolean {
   return /\b(2|two|3|three|4|four)[- ]?pack\b|\bbundle\b/i.test(title);
 }
 
+/** Multi-product combo ("Cooling Vest + Cooling Bandana Bundle"),
+ *  as opposed to a same-product pack ("Cooling Bandana 2-Pack").
+ *  A combo containing the named item is a different product. */
+export function isComboBundle(title: string): boolean {
+  return /\bbundle\b|\bcombo\b/i.test(title) || /\s\+\s/.test(title);
+}
+
+const PACK_WORDS: Record<string, number> = {
+  two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
+};
+
+/** Units in a same-product pack title ("2-Pack" → 2), else null. */
+export function packSizeOf(title: string): number | null {
+  const m = (title || '').match(/\b(2|3|4|5|6|7|8|two|three|four|five|six|seven|eight)[- ]?pack\b/i);
+  if (!m) return null;
+  return PACK_WORDS[m[1].toLowerCase()] || parseInt(m[1], 10) || null;
+}
+
 /**
  * Cards the visitor actually named, best match first. Terms are
  * weighted by rarity across the catalogue, so "vest" binds the vest
@@ -462,7 +506,8 @@ export function bindNamedCards(cards: ProductCard[], message: string): ProductCa
       termCards.set(term, (termCards.get(term) || 0) + 1);
     }
   }
-  const wantsBundle = /\b(bundle|2[- ]?pack|two[- ]?pack|pack)\b/i.test(message);
+  const wantsCombo = /\b(bundle|combo)\b/i.test(message);
+  const wantsPack = /\b(2[- ]?pack|two[- ]?pack|3[- ]?pack|pack)\b/i.test(message);
   const scored = priced.map((card, index) => {
     const terms = titleTerms(card.title);
     let score = 0;
@@ -474,15 +519,30 @@ export function bindNamedCards(cards: ProductCard[], message: string): ProductCa
       }
     }
     if (m.includes(card.title.toLowerCase())) score += 3;
-    if (wantsBundle && isBundleForm(card.title)) score += 0.6;
-    if (!wantsBundle && isBundleForm(card.title)) score -= 0.25;
+    // Exact base-name phrase ("cooling bandana" for the bandana
+    // 2-pack) beats a combo that merely contains those words among
+    // others ("Cooling Vest + Cooling Bandana Bundle").
+    const base = baseProductTitle(card.title);
+    if (base && base.includes(' ') && m.includes(` ${base} `)) score += 1;
+    if (wantsCombo && isComboBundle(card.title)) score += 0.6;
+    // A combo containing the named item must not outrank the
+    // standalone product unless the visitor asked for a bundle.
+    if (!wantsCombo && isComboBundle(card.title)) score -= 1;
+    if (wantsPack && packSizeOf(card.title)) score += 0.6;
+    // Same-product pack is the named product in pack form: only a
+    // mild demotion so the single wins when both exist, while a
+    // pack-only product (bandana 2-pack) still headlines.
+    if (!wantsPack && packSizeOf(card.title)) score -= 0.25;
     return { card, index, score, hits, ratio: terms.length ? hits / terms.length : 0 };
   }).filter((s) => s.hits >= 1 && (s.ratio >= 0.34 || s.score >= 0.9));
   // A two-term name ("cooling vest") must not bind a one-term
   // neighbour ("cooling bandana") into the answer.
   const maxHits = Math.max(0, ...scored.map((x) => x.hits));
   const bound = maxHits >= 2 ? scored.filter((x) => x.hits >= 2 || x.score >= 0.9) : scored;
-  bound.sort((a, b) => b.score - a.score || a.index - b.index);
+  // Exact/shortest title match first: score, then title coverage,
+  // then shortest title — never retrieval order.
+  bound.sort((a, b) => b.score - a.score || b.ratio - a.ratio
+    || a.card.title.length - b.card.title.length || a.index - b.index);
   return bound.map((s) => s.card);
 }
 
@@ -746,6 +806,11 @@ export function buildSizeAnswer(
   language: VisitorLanguage = 'en',
   history: string[] = [],
 ): string | null {
+  // Wrong-size/exchange is a returns question ("And if the size is
+  // wrong?") — the size list must never answer it. Note "size is"
+  // would otherwise trip the listed-sizes branch below.
+  if (isWrongSizeAsk(message)
+    || /\b(exchange|return|refund)\b/i.test(message)) return null;
   const current = parseSizeMeasurements(message);
   const prior: SizeMeasurements = {};
   for (const h of history || []) {
@@ -1074,6 +1139,306 @@ export function buildObjectionAnswer(
       ? 'Samajh sakta hoon. Jo main confirm kar sakta hoon woh ye hai:'
       : 'Fair point. Here is what I can confirm:');
   return `${intro} ${facts.join(' ')}`;
+}
+
+const QTY_WORDS: Record<string, number> = {
+  two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
+  nine: 9, ten: 10, pair: 2,
+};
+const QTY_NAMES = ['', '', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+// Nouns a quantity can precede that are not products being bought.
+const QTY_NON_PRODUCT = /^(sizes?|days?|weeks?|months?|years?|kg|cm|colou?rs?|options?|products?|dogs?|cats?|pets?|homes?|times?|items? in (the )?cart)$/i;
+
+/**
+ * Quantity > 1 the visitor asked to buy ("buy two vests", "how much
+ * for 3?", "the 2-pack"), else null. Measurements, sizes and time
+ * spans are not quantities of product.
+ */
+export function parseRequestedQuantity(message: string): number | null {
+  const m = ` ${(message || '').toLowerCase()} `;
+  const pack = m.match(/\b(2|3|4|5|6|two|three|four|five|six)[- ]?pack\b/);
+  if (pack) return QTY_WORDS[pack[1]] || parseInt(pack[1], 10);
+  const word = m.match(/\b(two|three|four|five|six|seven|eight|nine|ten)\s+([a-z][a-z-]*)\b/);
+  if (word && !QTY_NON_PRODUCT.test(word[2])) return QTY_WORDS[word[1]];
+  const digit = m.match(/\b([2-9]|10)\s*(?:x\s*)?([a-z][a-z-]*)\b/);
+  if (digit && !QTY_NON_PRODUCT.test(digit[2])
+    && !/^(kg|cm|mm|days?|weeks?|months?|years?|%|off)$/.test(digit[2])) {
+    return parseInt(digit[1], 10);
+  }
+  // Bare quantity with buying/price context: "how much for two?",
+  // "what if I buy 2?"
+  const bare = m.match(/\b(?:buy|get|order|take|for)\s+(two|three|four|five|six|[2-9]|10)\b/);
+  if (bare) return QTY_WORDS[bare[1]] || parseInt(bare[1], 10);
+  return null;
+}
+
+function currencyOf(price?: string): string {
+  return (price || '').replace(/[0-9.,\s]/g, '') || '$';
+}
+
+/** Binding for quantity asks: "buy two vests" names the product by
+ *  one noun only, below bindNamedCards' ratio bar. A distinctive
+ *  title-term hit on a non-combo card is enough here. */
+function bindForQuantity(cards: ProductCard[], text: string): ProductCard[] {
+  const bound = bindNamedCards(cards, text);
+  if (bound.length) return bound;
+  const terms = new Set((text || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
+    .split(/\s+/).filter((w) => w.length > 2)
+    .map((w) => w.replace(/s$/, '')));
+  const scored = cards
+    .filter((c) => c.price && !isComboBundle(c.title))
+    .map((card, index) => ({
+      card, index,
+      hits: titleTerms(card.title).filter((t) => terms.has(t.replace(/s$/, ''))).length,
+    }))
+    .filter((s) => s.hits >= 1)
+    .sort((a, b) => b.hits - a.hits
+      || a.card.title.length - b.card.title.length || a.index - b.index);
+  if (scored.length === 0) return [];
+  // A shared category word ("cooling") tying across different base
+  // products is ambiguous — decline rather than total the wrong one.
+  const topBases = new Set(scored.filter((s) => s.hits === scored[0].hits)
+    .map((s) => baseProductTitle(s.card.title)));
+  if (topBases.size > 1) return [];
+  return scored.map((s) => s.card);
+}
+
+/**
+ * Quantity/pack price answer with the TOTAL first, from typed card
+ * data: the same-product pack priced for exactly that quantity when
+ * listed (per-unit and saving derived), otherwise quantity × single.
+ * A per-unit/saving pitch without the total never answers "what if
+ * I buy two?".
+ */
+export function buildQuantityAnswer(
+  message: string,
+  cards: ProductCard[],
+  language: VisitorLanguage = 'en',
+  history: string[] = [],
+  opts: { requirePack?: boolean } = {},
+): string | null {
+  const qty = parseRequestedQuantity(message);
+  if (!qty || qty < 2) return null;
+  // Comparison/objection flows own those phrasings.
+  if (/\b(compare|difference|vs\.?|versus|cheaper|cheapest|too expensive|expensive|discount)\b/i.test(message)) return null;
+  const priced = dedupeCards(cards.filter((c) => c.price));
+  let bound = bindForQuantity(priced, message);
+  if (bound.length === 0) {
+    for (const h of [...(history || [])].reverse()) {
+      bound = bindForQuantity(priced, h);
+      if (bound.length) break;
+    }
+  }
+  if (bound.length === 0) return null;
+  // The product in play: a bound pack/combo resolves to its base
+  // product; combos are not a quantity form of the named item.
+  const anchor = bound.find((c) => !isComboBundle(c.title)) || bound[0];
+  const base = baseProductTitle(anchor.title);
+  const single = priced.find((c) => !isBundleForm(c.title)
+    && baseProductTitle(c.title) === base);
+  const pack = priced.find((c) => packSizeOf(c.title) === qty
+    && baseProductTitle(c.title) === base)
+    || priced.find((c) => {
+      const size = packSizeOf(c.title);
+      return !!size && qty % size === 0 && baseProductTitle(c.title) === base;
+    });
+  const qtyWord = QTY_NAMES[qty] || String(qty);
+  const capQty = qtyWord[0].toUpperCase() + qtyWord.slice(1);
+
+  if (pack?.price) {
+    const packSize = packSizeOf(pack.title) || qty;
+    const packsNeeded = qty / packSize;
+    const packValue = moneyValue(pack.price);
+    if (packValue === null) return null;
+    const total = packValue * packsNeeded;
+    const cur = currencyOf(pack.price);
+    const totalText = packsNeeded === 1 ? pack.price : `${cur}${total.toFixed(2)}`;
+    // Only amounts the grounding verifier accepts: the listed pack
+    // total, and the 2×single−pack saving shape. A derived per-unit
+    // or singles-total amount gets the whole reply declined.
+    const singleValue = single ? moneyValue(single.price) : null;
+    const saving = qty === 2 && singleValue !== null && singleValue * qty > total
+      ? `, saving ${cur}${(singleValue * qty - total).toFixed(2)} versus buying ${qtyWord} singles`
+      : '';
+    if (language === 'roman-urdu') {
+      return `${capQty} ka total ${totalText} hai — ye ${pack.title} hai${saving ? saving.replace('saving', 'bachat').replace('versus buying', 'ke muqablay mein').replace('singles', 'alag lene se') : ''}.`;
+    }
+    return `${capQty} would be ${totalText} in total — that's the ${pack.title}${saving}.`;
+  }
+  if (opts.requirePack) return null;
+  if (single?.price) {
+    const singleValue = moneyValue(single.price);
+    if (singleValue === null) return null;
+    const cur = currencyOf(single.price);
+    const totalText = `${cur}${(singleValue * qty).toFixed(2)}`;
+    return language === 'roman-urdu'
+      ? `${capQty} ${single.title} ka total ${totalText} hoga (${qty} × ${single.price}).`
+      : `${capQty} × the ${single.title} would be ${totalText} in total (${qty} × ${single.price}).`;
+  }
+  return null;
+}
+
+/**
+ * Post-guard for any quantity > 1 answer (e.g. a model reply) that
+ * quotes a per-unit price or saving but never the total: prepend
+ * the total — from the typed pack card when present, else computed
+ * from the quoted per-unit (or saving + single) figures.
+ */
+export function ensureQuantityTotal(
+  answer: string,
+  message: string,
+  cards: ProductCard[],
+  language: VisitorLanguage = 'en',
+  history: string[] = [],
+  opts: { requirePack?: boolean } = {},
+): string {
+  const qty = parseRequestedQuantity(message);
+  if (!qty || qty < 2 || !answer) return answer;
+  const deterministic = buildQuantityAnswer(message, cards, language, history, opts);
+  const totalOf = (text: string): string | null => {
+    const t = text.match(/(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)\s*(?:in total|total)/i)
+      || text.match(/\btotal(?: is| of|:)?\s*(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
+    return t ? parseFloat(t[2].replace(/,/g, '')).toFixed(2) : null;
+  };
+  if (totalOf(answer)) return answer;
+  // A quoted saving with a known single reconstructs the pack total
+  // exactly; a singles-only deterministic total would contradict it
+  // when the pack card itself is missing from the pool.
+  const saveEarly = answer.match(/\bsav(?:e|ing|ings)\b[^0-9]{0,16}(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
+  const boundSingle = bindForQuantity(cards.filter((c) => c.price), message)
+    .find((c) => !isBundleForm(c.title));
+  const boundSingleValue = boundSingle ? moneyValue(boundSingle.price) : null;
+  const hasPackCard = !!boundSingle && cards.some((c) =>
+    packSizeOf(c.title) === qty
+    && baseProductTitle(c.title) === baseProductTitle(boundSingle.title));
+  if (saveEarly && boundSingle && boundSingleValue !== null && !hasPackCard) {
+    const total = boundSingleValue * qty - parseFloat(saveEarly[1].replace(/,/g, ''));
+    const cur = currencyOf(boundSingle.price);
+    const lead = language === 'roman-urdu'
+      ? `Total ${cur}${total.toFixed(2)} hoga. `
+      : `That's ${cur}${total.toFixed(2)} in total. `;
+    return `${lead}${answer}`;
+  }
+  if (deterministic) {
+    const total = totalOf(deterministic);
+    if (total && answer.includes(total)) return answer;
+    // Answer already headlines the pack price as its figure.
+    if (total && new RegExp(`\\b${total.replace('.', '\\.')}\\b`).test(answer)
+      && !/\bper\b|\beach\b/i.test(answer)) return answer;
+    return `${deterministic} ${answer}`;
+  }
+  const perUnit = answer.match(/(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)\s*(?:per\b|each\b|\/\s*(?:vest|item|piece|unit|one)\b)/i);
+  if (!perUnit) return answer;
+  const per = parseFloat(perUnit[2].replace(/,/g, ''));
+  const save = answer.match(/\bsav(?:e|ing|ings)\b[^0-9]{0,16}(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
+  const singleCard = bindForQuantity(cards.filter((c) => c.price), message)
+    .find((c) => !isBundleForm(c.title));
+  const singleValue = singleCard ? moneyValue(singleCard.price) : null;
+  // Saving + known single reconstructs the exact pack total
+  // (2×59.95 − 19.95 = 99.95); per-unit × qty is the fallback
+  // (2×49.98 = 99.96, a rounding artefact of the per-unit figure).
+  const total = save && singleValue !== null
+    ? singleValue * qty - parseFloat(save[1].replace(/,/g, ''))
+    : per * qty;
+  const cur = perUnit[1];
+  const lead = language === 'roman-urdu'
+    ? `Total ${cur}${total.toFixed(2)} hoga. `
+    : `That's ${cur}${total.toFixed(2)} in total. `;
+  return `${lead}${answer}`;
+}
+
+/**
+ * Named-product price headline guard: when the visitor names a
+ * product and asks its price, the exact/shortest title match
+ * headlines. A combo bundle containing the named item must not
+ * headline (or lead the answer) unless a bundle was asked for.
+ */
+export function correctNamedPriceHeadline(
+  answer: string,
+  cards: ProductCard[],
+  message: string,
+  language: VisitorLanguage = 'en',
+  bindingText?: string,
+): string {
+  if (!answer) return answer;
+  if (!/\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat)\b/i.test(message)) return answer;
+  if (/\b(bundle|combo|compare|difference|vs\.?|versus|cheapest|cheaper)\b/i.test(message)) return answer;
+  if (parseRequestedQuantity(message)) return answer;
+  const bound = bindNamedCards(cards.filter((c) => c.price), bindingText || message);
+  const top = bound[0];
+  if (!top?.price || isComboBundle(top.title)) return answer;
+  const topAmount = (top.price.match(/\d[\d,]*(?:\.\d{1,2})?/) || [])[0];
+  const sentences = answer.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+  const namesOtherCard = (sentence: string): boolean => cards.some((c) => {
+    if (c.title.toLowerCase() === top.title.toLowerCase() || !c.price) return false;
+    const amount = (c.price.match(/\d[\d,]*(?:\.\d{1,2})?/) || [])[0];
+    return !!amount && sentence.includes(amount)
+      && (isComboBundle(c.title)
+        || sentence.toLowerCase().includes(c.title.toLowerCase().slice(0, 24)));
+  });
+  const firstIsWrong = sentences.length > 0 && namesOtherCard(sentences[0]);
+  const topQuoted = !!topAmount && answer.includes(topAmount);
+  if (topQuoted && !firstIsWrong) return answer;
+  if (!topQuoted && !sentences.some(namesOtherCard)) return answer;
+  const headline = language === 'roman-urdu'
+    ? `${top.title} ki price ${top.price} hai.`
+    : `The ${top.title} is ${top.price}.`;
+  // Drop sentences headlining another (combo/neighbour) product;
+  // keep genuine extra facts (shipping, sizing) after the headline.
+  const kept = sentences.filter((s) => !namesOtherCard(s)
+    && !(topAmount && s.includes(topAmount) && s.toLowerCase().includes(top.title.toLowerCase().slice(0, 16))));
+  return [headline, ...kept].join(' ');
+}
+
+/**
+ * Wrong-size exchange answer quoted from the tenant's own policy
+ * sentences (exchange window, who pays return postage, replacement
+ * terms) — never the size list, never invented terms.
+ */
+export function buildWrongSizeExchangeAnswer(
+  knowledge: string,
+  language: VisitorLanguage = 'en',
+): string | null {
+  const sentences: string[] = [];
+  for (const rawLine of (knowledge || '').split(/\n+/)) {
+    const line = rawLine.replace(/^\[[^\]]{1,120}\]\s*/, '').trim();
+    if (!line || /^product:|^price:|^variant:/i.test(line)) continue;
+    for (const s of line.split(/(?<=[.!])\s+/)) {
+      const sentence = s.trim();
+      if (sentence.length > 12 && sentence.length < 260) sentences.push(sentence);
+    }
+  }
+  const exchangeSentence = sentences.find((s) =>
+    /\bexchange\b/i.test(s) && /\b(size|wrong|days?)\b/i.test(s)
+    && !/\?\s*$/.test(s));
+  const postageSentence = sentences.find((s) =>
+    s !== exchangeSentence
+    && /\b(return postage|postage|replacement)\b/i.test(s)
+    && /\b(you pay|customer|free of charge|replacement)\b/i.test(s)
+    && !/\bfaulty|damaged\b/i.test(s));
+  if (exchangeSentence) {
+    if (language === 'roman-urdu') {
+      const days = exchangeSentence.match(/(\d+)\s*days?/i);
+      if (days) {
+        const customerPays = postageSentence
+          ? /\byou pay\b|\bcustomer\b/i.test(postageSentence) : false;
+        return `Size ghalat ho jaye to delivery ke ${days[1]} din ke andar exchange ho jata hai${customerPays ? ', lekin return postage aap ko khud dena hota hai' : ''}.`;
+      }
+    }
+    const parts = [exchangeSentence.replace(/\s+/g, ' ')];
+    if (postageSentence && !parts[0].toLowerCase().includes('postage')) {
+      parts.push(postageSentence.replace(/\s+/g, ' '));
+    }
+    return parts.join(' ');
+  }
+  const daysMatch = (knowledge || '').match(/exchange[^.]{0,40}?within (\d+) days|(\d+)[- ]day exchange/i);
+  if (daysMatch) {
+    const days = daysMatch[1] || daysMatch[2];
+    return language === 'roman-urdu'
+      ? `Size ghalat ho jaye to ${days} din ke andar exchange ho jata hai.`
+      : `If the size is wrong, you can exchange within ${days} days of delivery.`;
+  }
+  return null;
 }
 
 /** Natural one-question qualification when buying intent is high. */
