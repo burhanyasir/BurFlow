@@ -242,11 +242,34 @@ function replySentences(reply: string): string[] {
 /**
  * Strip knowledge-chunk scaffolding from text about to be served:
  * "[Title — Brand]" chunk labels (including truncated fragments a
- * budget slice left behind), labelled record fields, and the broken
- * "@handle. au" spacing. Facts stay; the filing cabinet goes.
+ * budget slice left behind), labelled record fields, pipe-delimited
+ * variant/availability scaffolding, truncated chunk tails, and the
+ * broken "@handle. au" spacing. Facts stay; the filing cabinet goes.
+ * Availability/stock fields are dropped outright: a crawled
+ * "Availability: In stock" is a snapshot, never a live promise
+ * (eval Q8), so it must not ride along in any composed answer.
  */
 export function cleanChunkText(text: string): string {
   let out = text || '';
+  // Pipe-delimited record scaffolding, segment by segment:
+  // "XL Mat — Variant: Default | Price: 64.95 | Compare-at price:
+  // 89.95 | Availability: In stock." keeps the name and the price
+  // amount; variant/compare-at/availability segments go entirely.
+  if (out.includes('|') && /\b(?:variant|availability|compare[- ]at|price|product|description):/i.test(out)) {
+    out = out.split('|').map((segment) => {
+      const seg = segment.trim();
+      if (/^(?:variant|availability|compare[- ]at(?: price)?|sku|stock)\s*:/i.test(seg)) return '';
+      const price = seg.match(/^price\s*:\s*(.+)$/i);
+      if (price) return price[1].replace(/[.!?]+$/, '').trim();
+      const labelled = seg.match(/^(?:product|description|type|brand)\s*:\s*(.+)$/i);
+      if (labelled) return labelled[1].trim();
+      // "XL Pet Cooling Mat — Variant: Default" (field merged into
+      // the title segment): drop the field suffix.
+      return seg.replace(/\s*[—–-]\s*(?:variant|availability|compare[- ]at(?: price)?|sku|stock)\s*:.*$/i, '').trim();
+    }).filter(Boolean).join(' ');
+  }
+  // Availability/stock fields anywhere else, sentence or inline.
+  out = out.replace(/\bavailability\s*:\s*(?:in stock|out of stock|sold out|available|unavailable)\b\.?/gi, ' ');
   out = out.replace(/^\s*\[[^\]]{1,160}\]\s*/gm, '');
   out = out.replace(/\s*\[[^\]\n]{1,160}\]\s*/g, ' ');
   // Truncated label fragment: "— WagBreeze Australia] rest of chunk"
@@ -255,9 +278,32 @@ export function cleanChunkText(text: string): string {
   // Unclosed label merged with its content by a budget slice:
   // "[Cooling Vest Bundle Product: ..." — drop up to the record field.
   out = out.replace(/^\s*\[[^\]\n]{1,160}?(?=\b(?:Product|Description|Price|Variant):)/gm, '');
+  // Unclosed guide label merged with its body (eval Q17):
+  // "[How to measure your dog for a cooling vest Our range focuses…"
+  // — the title runs into a capitalised body starter with no closing
+  // bracket; drop the title, keep the body.
+  out = out.replace(
+    /^\s*\[[^\].!?\n]{10,160}?\s+(?=(?:Our|We|The|This|It|You|Wet|Place|Help|Simply|Enter|If|Shade)\b)/gm, '');
   out = out.replace(/^\s*\[[^\]\n]{1,160}$/gm, '');
+  out = out.replace(/\[/g, '');
   // Labelled record fields keep their value, lose the label.
   out = out.replace(/\b(?:Product|Description|Type|Brand|URL|Image|Availability|Compare[- ]at(?: price)?|Variant|Price):\s*/gi, '');
+  // Merged section heading: "Good to know Place in shade…"
+  out = out.replace(/\bGood to know\s+(?=[A-Z])/g, '');
+  // Visitor budget echoed as a heading ("Under A$50 …") is not a
+  // price claim about a product; drop the echo, keep the answer.
+  out = out.replace(/^\s*Under\s+(?:A\$|US\$|NZ\$|\$|€|£)\s?\d+(?:\.\d{1,2})?\s+/i, '');
+  // Truncated chunk tail: a final partial sentence ending in an
+  // ellipsis ("…Enter your vest size a...", "…litter is ca….") is a
+  // budget slice, not prose — cut back to the last whole sentence.
+  if (/(?:…|\.\.\.)\.?\s*$/.test(out)) {
+    const cut = out.replace(/(?:…|\.\.\.)\.?\s*$/, '');
+    const boundary = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
+    out = boundary > 0 ? cut.slice(0, boundary + 1) : cut.replace(/\s+\S*$/, '');
+  }
+  // Mid-text truncated fragment sentence ("…personal information o…
+  // Before you order…"): drop the partial sentence.
+  out = out.replace(/(^|[.!?]\s+)[^.!?…]*…\.?\s+/g, '$1');
   out = out.replace(/\)(?=[A-Z])/g, ') ');
   out = out.replace(/(@[A-Za-z0-9_]+)\.\s+(au|com|co|net|org|io|nz|uk)\b/g, '$1.$2');
   out = out.replace(/\s{2,}/g, ' ').replace(/\s+([.,!?;:])/g, '$1').trim();
@@ -286,26 +332,211 @@ function isForeignPhoneForKb(raw: string, digits: string, kb: string): boolean {
   return !labelledIntl;
 }
 
-/** Contact channels actually listed in the knowledge, verbatim. */
+// ─── Foreign-business contact guard ──────────────────────────────────
+// Contaminated corpora carry another business's chunks (eval Q25: a
+// BrightSmile Dental chunk inside WagBreeze knowledge, ahead of the
+// tenant's own contact chunk). "Present in the knowledge" therefore
+// does NOT ground a contact detail. The tenant's brand is the one
+// repeated across chunk-label suffixes ("[… — WagBreeze Australia]");
+// an email/handle that matches a different label's brand, or that
+// only ever occurs inside chunks labelled for another brand, is
+// foreign and must never be served. A detail quoted inside the
+// tenant's own labelled chunk, or matching the tenant brand, or in
+// unlabelled knowledge with no dominant brand, is trusted as before.
+const GENERIC_BRAND_WORDS = new Set([
+  'australia', 'australian', 'store', 'shop', 'the', 'and', 'home',
+  'official', 'online', 'au', 'com', 'co', 'nz', 'uk', 'us', 'usa', 'net', 'org',
+]);
+
+function brandStems(label: string): string[] {
+  const suffix = label.split(/\s*[—–-]\s*/).pop() || label;
+  const words = suffix.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/)
+    .filter((w) => w.length >= 3 && !GENERIC_BRAND_WORDS.has(w));
+  const stems = [...words];
+  if (words.length > 1) stems.push(words.join(''));
+  return stems;
+}
+
+function chunkLabelBrands(kb: string): Array<{ label: string; stems: string[]; dashed: boolean }> {
+  const out: Array<{ label: string; stems: string[]; dashed: boolean }> = [];
+  for (const m of (kb || '').matchAll(/^\[([^\]]{1,160})\]/gm)) {
+    out.push({ label: m[1], stems: brandStems(m[1]), dashed: /[—–-]/.test(m[1]) });
+  }
+  return out;
+}
+
+/** Brand stems repeated across dashed chunk labels, or null when the
+ *  knowledge carries no dominant labelled brand to judge against. */
+function dominantBrandStems(kb: string): string[] | null {
+  const counts = new Map<string, { stems: string[]; count: number }>();
+  for (const { stems, dashed } of chunkLabelBrands(kb)) {
+    if (!dashed || stems.length === 0) continue;
+    const key = stems.join('|');
+    const entry = counts.get(key) || { stems, count: 0 };
+    entry.count++;
+    counts.set(key, entry);
+  }
+  const best = [...counts.values()].sort((a, b) => b.count - a.count)[0];
+  return best && best.count >= 2 ? best.stems : null;
+}
+
+function contactStem(candidate: string): string {
+  const domain = candidate.includes('@') && !candidate.startsWith('@')
+    ? candidate.split('@').pop() || ''
+    : candidate.replace(/^@/, '');
+  return domain.toLowerCase().replace(/\.(com|au|co|nz|net|org|io|uk|us)(\.[a-z]{2})?$/, '')
+    .replace(/[^a-z0-9]/g, '').replace(/(au|com)$/, '');
+}
+
+function stemMatchesBrand(stem: string, brandStemsList: string[]): boolean {
+  return stem.length >= 4 && brandStemsList.some((b) => b.length >= 4
+    && (stem.includes(b) || b.includes(stem)));
+}
+
+/** True when an email/handle belongs to a different business than
+ *  the tenant whose brand dominates the chunk labels. */
+export function isForeignContact(candidate: string, kb: string): boolean {
+  const dominant = dominantBrandStems(kb || '');
+  if (!dominant) return false;
+  const stem = contactStem(candidate);
+  if (stemMatchesBrand(stem, dominant)) return false;
+  // Matches another chunk label's brand ("[BrightSmile Dental]").
+  for (const { stems } of chunkLabelBrands(kb)) {
+    if (stemMatchesBrand(stem, stems) && !stems.some((b) => dominant.includes(b))) return true;
+  }
+  // Only ever occurs inside chunks labelled for another brand.
+  const lower = (kb || '').toLowerCase();
+  const needle = candidate.toLowerCase();
+  let idx = lower.indexOf(needle);
+  if (idx < 0) return false;
+  let sawForeignChunk = false;
+  while (idx >= 0) {
+    const labelStart = lower.lastIndexOf('\n[', idx);
+    const labelEnd = labelStart >= 0 ? lower.indexOf(']', labelStart) : -1;
+    if (labelStart < 0 || labelEnd < 0 || labelEnd > idx) return false; // unlabelled: trusted
+    const stems = brandStems(kb.slice(labelStart + 2, labelEnd));
+    if (stems.some((b) => dominant.includes(b))) return false; // tenant's own chunk
+    sawForeignChunk = true;
+    idx = lower.indexOf(needle, idx + needle.length);
+  }
+  return sawForeignChunk;
+}
+
+/** Contact channels actually listed in the knowledge, verbatim —
+ *  tenant's own only: foreign-business emails/handles planted in
+ *  contaminated chunks are skipped, and an email's domain is never
+ *  mistaken for an Instagram handle (eval Q25). */
 export function listedContactChannels(kb: string): { handle?: string; email?: string; phone?: string; contactPage: boolean } {
-  const handle = (kb.match(/@[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+/) || [])[0]
-    || (kb.match(/instagram[^@\n]{0,40}(@[A-Za-z0-9_.]+)/i) || [])[1];
-  const email = (kb.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/) || [])[0];
+  const knowledge = kb || '';
+  // Handles: "@name" not preceded by an email local part. Instagram-
+  // context handles first, then any other listed handle.
+  const handleCandidates: string[] = [];
+  for (const m of knowledge.matchAll(/instagram[^@\n]{0,40}(@[A-Za-z0-9_.]+)/gi)) {
+    handleCandidates.push(m[1].replace(/[.,;:]+$/, ''));
+  }
+  for (const m of knowledge.matchAll(/(?<![A-Za-z0-9._%+-])@[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+/g)) {
+    handleCandidates.push(m[0].replace(/[.,;:]+$/, ''));
+  }
+  const handle = handleCandidates.find((h) => !isForeignContact(h, knowledge));
+  const email = [...knowledge.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)]
+    .map((m) => m[0])
+    .find((e) => !isForeignContact(e, knowledge));
   let phone: string | undefined;
-  for (const m of kb.matchAll(/(?:\+?\d{1,3}[- ]?)?(?:\(?\d{2,4}\)?[- ]?){2,3}\d{3,4}\b/g)) {
+  for (const m of knowledge.matchAll(/(?:\+?\d{1,3}[- ]?)?(?:\(?\d{2,4}\)?[- ]?){2,3}\d{3,4}\b/g)) {
     const digits = m[0].replace(/\D/g, '');
     if (digits.length < 9 || digits.length > 15) continue;
-    if (isForeignPhoneForKb(m[0], digits, kb)) continue;
+    if (isForeignPhoneForKb(m[0], digits, knowledge)) continue;
     // Only a number presented as a contact line counts.
-    const around = kb.slice(Math.max(0, (m.index ?? 0) - 60), (m.index ?? 0) + m[0].length + 20);
+    const around = knowledge.slice(Math.max(0, (m.index ?? 0) - 60), (m.index ?? 0) + m[0].length + 20);
     if (/\b(call|phone|contact|tel|mobile)\b/i.test(around)) { phone = m[0].trim(); break; }
   }
   return {
-    handle: handle?.replace(/[.,;:]+$/, ''),
+    handle,
     email,
     phone,
-    contactPage: /\bcontact us page\b|\bcontact page\b|\/pages\/contact\b/i.test(kb),
+    contactPage: /\bcontact us page\b|\bcontact page\b|\/pages\/contact\b/i.test(knowledge),
   };
+}
+
+const LEGAL_BOILERPLATE_RE =
+  /\b(privacy policy|terms of service|applicable law|last updated|personal information|effective date of this|we may update this|actual knowledge that we (?:share|sell))\b/i;
+const STOCK_ASSERTION_RE =
+  /\b(?:only\s+)?\d+\s+(?:left|in stock|available|remaining)\b|\b(in stock|out of stock|sold out|available now|ready to ship|low stock|almost gone|selling fast)\b/i;
+
+/** A stock assertion that is not a negated/referral decline
+ *  ("can't confirm live stock — check the product page" is kept). */
+function isStockAssertion(sentence: string): boolean {
+  const claim = sentence.match(STOCK_ASSERTION_RE);
+  if (!claim) return false;
+  if (/\b(cannot|can't|can not|do not|don't|unable|check|see|shows?|listed on)\b[^.]{0,60}\b(stock|availability|product page)\b/i.test(sentence)) return false;
+  const before = sentence.slice(0, claim.index ?? 0);
+  return !/\b(no|not|never|none|without|cannot|can't|can not|don't|do not|doesn't|does not|isn't|is not|aren't|won't|will not|unable to)\b/i.test(before);
+}
+
+/**
+ * Deterministic sanitizer for any composed answer, whatever path
+ * produced it (LLM, extractive picker, sales composer): chunk
+ * scaffolding cleaned, broken handles repaired from the knowledge,
+ * and sentences carrying legal boilerplate, a live-stock assertion,
+ * or a foreign/unlisted contact detail are stripped. The remaining
+ * grounded sentences are kept; an answer that was only dump/leak
+ * sanitizes to '' and the caller declines honestly.
+ */
+export function sanitizeComposedAnswer(reply: string, knowledge: string): string {
+  const kb = knowledge || '';
+  let out = cleanChunkText(reply || '');
+  // Broken handle truncated by a chunk slice ("@wagbreeze." for
+  // "@wagbreeze.au", eval Q14): repair from the listed handle.
+  out = out.replace(/@([A-Za-z0-9_]+)\.(?![A-Za-z0-9_])/g, (whole, stem: string) => {
+    const listed = kb.match(new RegExp(`@${stem}\.[A-Za-z0-9_.]+`, 'i'));
+    return listed ? listed[0].replace(/[.,;:]+$/, '') : whole;
+  });
+  if (!out) return '';
+  // Fragment merged after a repaired handle ("…@wagbreeze.au dog
+  // falls between sizes…" repeating an earlier sentence, eval Q14):
+  // drop the duplicated tail fragment.
+  const tail = out.match(/(@[A-Za-z0-9_.]+)\s+([a-z][^.!?]*[.!?])\s*$/);
+  if (tail && out.slice(0, tail.index).toLowerCase().includes(tail[2].toLowerCase())) {
+    out = `${out.slice(0, (tail.index ?? 0) + tail[1].length)}.`;
+  }
+  const kbLower = kb.toLowerCase();
+  const kbDigits = kb.replace(/\D/g, '');
+  const sentenceIsBad = (sentence: string): boolean => {
+    if (LEGAL_BOILERPLATE_RE.test(sentence)) return true;
+    if (isStockAssertion(sentence)) return true;
+    for (const m of sentence.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) {
+      if (!kbLower.includes(m[0].toLowerCase()) || isForeignContact(m[0], kb)) return true;
+    }
+    for (const m of sentence.matchAll(/(?<![A-Za-z0-9._%+-])@[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+/g)) {
+      if (!kbLower.includes(m[0].toLowerCase()) || isForeignContact(m[0], kb)) return true;
+    }
+    for (const m of sentence.matchAll(/(?:\+?\d{1,3}[- ]?)?(?:\(?\d{2,4}\)?[- ]?){2,3}\d{3,4}\b/g)) {
+      const digits = m[0].replace(/\D/g, '');
+      if (digits.length < 9 || digits.length > 15) continue;
+      if (isForeignPhoneForKb(m[0], digits, kb)) return true;
+      if (!kbDigits.includes(digits) && !kbDigits.includes(digits.replace(/^61/, '0'))) return true;
+    }
+    return false;
+  };
+  const allSentences = replySentences(out);
+  const sentences = allSentences.filter((s) => !sentenceIsBad(s));
+  if (sentences.length === 0) return '';
+  // Formatted answers (comparison bullets) keep their layout when
+  // nothing in them is bad; sentence-joining would flatten them.
+  if (/\n|•/.test(out) && sentences.length === allSentences.length) return out;
+  if (!/\n|•/.test(out)) {
+    const seen: string[] = [];
+    const kept: string[] = [];
+    for (const sentence of sentences) {
+      const key = sentence.toLowerCase().replace(/\s+/g, ' ').trim();
+      if (seen.some((k) => k === key || k.includes(key))) continue;
+      seen.push(key);
+      kept.push(sentence);
+    }
+    if (kept.length) return kept.join(' ');
+    return '';
+  }
+  return sentences.join(' ');
 }
 
 /** A negated claim ("I do not have a discount code listed") is a
@@ -424,12 +655,14 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
         && !kb.replace(/\D/g, '').includes(digits.replace(/^61/, '0'))) return true;
     }
 
-    // Email / social handle: contact details must be listed verbatim.
+    // Email / social handle: contact details must be listed verbatim
+    // AND belong to this tenant — a foreign business's chunk in a
+    // contaminated corpus cannot ground its own leak (eval Q25).
     for (const m of sentence.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) {
-      if (!kbLower.includes(m[0].toLowerCase())) return true;
+      if (!kbLower.includes(m[0].toLowerCase()) || isForeignContact(m[0], kb)) return true;
     }
-    for (const m of sentence.matchAll(/@[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+/g)) {
-      if (!kbLower.includes(m[0].toLowerCase())) return true;
+    for (const m of sentence.matchAll(/(?<![A-Za-z0-9._%+-])@[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+/g)) {
+      if (!kbLower.includes(m[0].toLowerCase()) || isForeignContact(m[0], kb)) return true;
     }
 
     // Round-the-clock / emergency availability needs that claim in
@@ -498,20 +731,12 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
 export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string): string {
   if (!reply) return reply;
   const kb = knowledge || '';
-  // Chunk scaffolding and repeated boilerplate sentences are
-  // presentation defects, not claims: clean them, then verify.
-  reply = cleanChunkText(reply);
-  if (!/\n|•/.test(reply)) {
-    const seen: string[] = [];
-    const kept: string[] = [];
-    for (const sentence of replySentences(reply)) {
-      const key = sentence.toLowerCase().replace(/\s+/g, ' ').trim();
-      if (seen.some((k) => k === key || k.includes(key))) continue;
-      seen.push(key);
-      kept.push(sentence);
-    }
-    if (kept.length) reply = kept.join(' ');
-  }
+  // Chunk scaffolding, legal/stock dump sentences and foreign or
+  // unlisted contact details are presentation defects, not claims:
+  // sanitize them out, keep the grounded remainder, then verify.
+  // An answer that was only dump/leak declines honestly.
+  reply = sanitizeComposedAnswer(reply, kb);
+  if (!reply) return OUT_OF_KNOWLEDGE_REPLY;
   const mentionsBurFlow = /burflow/i.test(reply) && !/burflow/i.test(kb);
   const ungroundedPrice = PLATFORM_PRICE_TOKENS.some((token) => new RegExp(`(?<![A-Za-z])\\${token}(?![\\d.])`).test(reply) && !kb.includes(token));
   if (mentionsBurFlow || ungroundedPrice) return OUT_OF_KNOWLEDGE_REPLY;
@@ -614,6 +839,31 @@ export function resolveCapabilityProfile(
 // return null and let the grounded path quote it; otherwise decline
 // specifically instead of letting a shipping/size composer hijack the
 // turn or a model guess.
+/** Stock/availability question: scanned availability is a snapshot,
+ *  never live inventory (eval Q8). "Available right now" about a
+ *  product counts; shipping/service availability does not. */
+export function isStockQuestion(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  if (/\b(shipping|delivery|express|postage|appointment|booking|service)\b/.test(m)
+    && !/\b(in stock|out of stock|stock)\b/.test(m)) return false;
+  return /\b(in stock|out of stock|sold out|stock|availability)\b/.test(m)
+    || /\bavailable (right )?now\b/.test(m)
+    || /\bis (it|this|that) available\b/.test(m)
+    || /\bdo you have\b[^?]{0,50}\bavailable\b/.test(m);
+}
+
+/** Exact arrival-date question: estimate ranges only, never a date
+ *  and never a privacy chunk that merely contains the word "date"
+ *  (eval Q13). */
+export function isExactDateQuestion(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  return /\b(exact|exactly|which date|what date|specific date)\b[^?]{0,60}\b(arrive|arrives|arrival|delivery|delivered|dispatch|order)\b/.test(m)
+    || /\b(arrive|arrives|delivery|delivered)\b[^?]{0,40}\b(exact|exactly|which date|what date)\b/.test(m)
+    || /\b(when|what day)\b[^?]{0,30}\bexactly\b[^?]{0,40}\b(arrive|delivered|delivery)\b/.test(m)
+    || /\b(date of (arrival|delivery)|arrival date|delivery date|dispatch date)\b/.test(m)
+    || /\bon which date\b[^?]{0,50}\b(arrive|delivered|delivery|dispatch)\b/.test(m);
+}
+
 export function deterministicDecline(
   message: string,
   knowledge: string,
@@ -685,20 +935,26 @@ export function deterministicDecline(
     if (channels.handle) parts.push(`You can also reach us on Instagram at ${channels.handle}.`);
     if (channels.email) parts.push(`Or email us at ${channels.email}.`);
     if (parts.length > 0) return parts.join(' ');
+    // No tenant channel listed (foreign chunks do not count): decline
+    // and refer to the store contact page, never invent a channel.
+    if (/\b(shipping|product page|order now|checkout)\b/i.test(kb)) {
+      return say(
+        "I don't have contact details listed here, so I won't invent any. Please message us through the Contact page on the store website and the team will reply.",
+        'Mere paas contact details listed nahi hain, is liye main andaza nahi lagaunga. Store website ke Contact page se message kar dein, team reply kar degi.');
+    }
     return say(
       "I don't have contact details listed here, so I won't invent any. If you share your email or phone, I can connect you with the team.",
       'Mere paas contact details listed nahi hain, is liye main andaza nahi lagaunga. Email ya phone dein, team se connect kar dunga.');
   }
   // Live stock: scanned availability is a snapshot, never a promise.
-  if (/\b(in stock|out of stock|sold out|stock|availability)\b/.test(m)
-    && !/\b(shipping|delivery|express)\b/.test(m)) {
+  if (isStockQuestion(message)) {
     return say(
       "I can't confirm live stock from here — the product page shows current availability for each size and colour. If the option you want is selectable there, you can order it; if not, message us and the team will check.",
       'Main yahan se live stock confirm nahi kar sakta — product page par har size aur colour ki current availability dikhti hai.');
   }
   // Exact arrival date: estimate ranges only, never a date, and
   // never a privacy-policy chunk that merely contains the word date.
-  if (/\b(exact|exactly|which date|what date|specific date)\b[^?]{0,50}\b(arrive|delivery|delivered|dispatch)\b|\b(arrive|delivery)\b[^?]{0,30}\bexact/.test(m)) {
+  if (isExactDateQuestion(message)) {
     const dispatch = kb.match(/dispatch(?:ed)?\s+(?:within|in)\s+(\d+\s*(?:-|–|to)\s*\d+\s*business days|\d+\s*business days)/i);
     const delivery = kb.match(/(?:delivery|arrive)[^.]{0,60}?(\d+\s*(?:-|–|to)\s*\d+\s*(?:business\s*)?days)/i)
       || kb.match(/(\d+\s*(?:-|–|to)\s*\d+\s*(?:business\s*)?days)\s+after dispatch/i);
@@ -824,9 +1080,21 @@ function knowledgeUnits(knowledge: string): KnowledgeUnit[] {
         ? '' : (label || context);
     }
     let line = rawLine.replace(/^\[[^\]]{1,160}\]\s*/, '').replace(/\s+/g, ' ').trim();
-    // Truncated/unclosed label fragments from budget slices.
+    // Truncated/unclosed label fragments from budget slices. An
+    // unclosed label merged with its record ("[Bundle Product: …")
+    // or guide body ("[How to measure … vest Our range focuses…",
+    // eval Q17) still yields its title as context and clean body.
+    if (line.startsWith('[') && !line.includes(']')) {
+      const field = line.match(/^\[([^\]]{1,160}?)\s+(?=(?:Product|Description|Price|Variant):)/);
+      const body = field ? null
+        : line.match(/^\[([^\].!?]{10,160}?)\s+(?=(?:Our|We|The|This|It|You|Wet|Place|Help|Simply|Enter|If|Shade)\b)/);
+      const title = (field || body)?.[1]?.replace(/\s*[—–-]\s*[^-—–]{1,60}$/, '').trim();
+      if (title) context = title;
+      if (body) line = line.slice(body[0].length).trim();
+    }
     line = line.replace(/^[—–-]\s*[^[\]]{1,80}\]\s*/, '')
       .replace(/^\[[^\]]{1,160}?(?=\b(?:Product|Description|Price|Variant):)/, '')
+      .replace(/^\[/, '')
       .trim();
     if (!line) { context = ''; continue; }
     const productMatch = line.match(/^Product:\s*(.+)$/i);
@@ -902,6 +1170,17 @@ export function buildGroundedExtractiveAnswer(
 ): string | null {
   const units = knowledgeUnits(knowledge || '');
   if (units.length === 0) return null;
+
+  // Intent guards: these turns never quote chunks, whatever path
+  // reaches the extractive composer first. Stock is a snapshot,
+  // exact dates are estimates, contact channels are tenant-only.
+  if (isStockQuestion(message) || isExactDateQuestion(message)) {
+    return deterministicDecline(message, knowledge, language);
+  }
+  if (/\b(contact|phone|call you|call us|reach you|email address|whatsapp number)\b/i.test(message)) {
+    const contactReply = deterministicDecline(message, knowledge, language);
+    if (contactReply) return contactReply;
+  }
 
   const isQuestionUnit = (t: string) =>
     /^(q:|question:)/i.test(t.trim()) || /\?\s*$/.test(t.trim())
@@ -1003,6 +1282,103 @@ export function buildGroundedExtractiveAnswer(
           : `It is listed as suitable for ${listed}, not specifically for ${asked}s, so I would not assume it suits a ${asked}. Check the product page or message the team before ordering for a ${asked}.`;
       }
     }
+  }
+
+  // Colour question: name the colours actually listed for the named
+  // product (variant lines included), never a bundle chunk's
+  // "enter your colour at checkout" dump with no colours (eval Q16).
+  if (/\b(colou?rs?|colorways?)\b/i.test(message)
+    && !/\b(price|cost|how much)\b/i.test(message)) {
+    const named = contentTerms(message).filter((t) =>
+      !/^(colour|colours|color|colors|colorway|variant|available|come|comes)$/.test(t));
+    const asksBundle = /\bbundle\b/i.test(message);
+    const matching = usableUnits.filter((u) =>
+      (asksBundle || !/\bbundle\b/i.test(u.context))
+      && (named.length === 0
+        || named.some((t) => `${u.context} ${u.text}`.toLowerCase().includes(t))));
+    const colourNames = ['sky blue', 'yellow', 'blue', 'mint', 'grey', 'gray', 'pink',
+      'black', 'white', 'red', 'green', 'orange', 'purple', 'brown', 'beige',
+      'cream', 'teal', 'coral', 'navy', 'silver', 'gold'];
+    const found: string[] = [];
+    let colourContext = '';
+    for (const unit of matching) {
+      let text = ` ${unit.text.toLowerCase()} `;
+      for (const colour of colourNames) {
+        if (new RegExp(`\\b${colour}\\b`).test(text)) {
+          const label = colour.replace(/\b\w/g, (c) => c.toUpperCase());
+          if (!found.includes(label)) found.push(label);
+          if (!colourContext && unit.context) colourContext = unit.context;
+          text = text.replace(new RegExp(`\\b${colour}\\b`, 'g'), ' ');
+        }
+      }
+    }
+    const checkoutConfirm = /\b(colour|color)\b[^.]{0,40}\bcheckout\b|\bcheckout\b[^.]{0,40}\b(colour|color)\b/i.test(knowledge);
+    if (found.length > 0) {
+      const list = found.length > 1
+        ? `${found.slice(0, -1).join(', ')} and ${found[found.length - 1]}`
+        : found[0];
+      const name = colourContext || 'It';
+      return language === 'roman-urdu'
+        ? `${name} ke colours ${list} listed hain.${checkoutConfirm ? ' Colour checkout par confirm kar dein.' : ''}`
+        : `The ${name} is listed in ${list}.${checkoutConfirm ? ' Confirm your colour at checkout.' : ''}`;
+    }
+    if (checkoutConfirm) {
+      return "Colour is confirmed at checkout — I don't have the colour options listed here, so I won't invent colourways. The product page shows the options when you order.";
+    }
+    return null;
+  }
+
+  // Size list question: sizes actually listed for the named product
+  // (variant lines included), confirmed at checkout when listed.
+  if (/\b(what|which) sizes\b|\bsizes? (does|do|are|is) (it|the|this)\b|\bavailable sizes\b/i.test(message)) {
+    const named = contentTerms(message).filter((t) =>
+      !/^(size|sizes|available|come|comes)$/.test(t));
+    const matching = usableUnits.filter((u) =>
+      !/\bbundle\b/i.test(u.context)
+      && (named.length === 0
+        || named.some((t) => `${u.context} ${u.text}`.toLowerCase().includes(t))));
+    const canonical: Array<[RegExp, string]> = [
+      [/\bXS\b|extra small/i, 'XS'], [/\bSmall\b/i, 'Small'],
+      [/\bMedium\b/i, 'Medium'], [/\bLarge\b/i, 'Large'],
+      [/\bXL\b|extra large/i, 'XL'], [/\bXXL\b/i, 'XXL'],
+    ];
+    const foundSizes: string[] = [];
+    let sizeContext = '';
+    for (const unit of matching) {
+      if (!/^(variant|size)/i.test(unit.text.trim())
+        && !/\bsizes?\b[^.]{0,60}\b(small|medium|large|xl)\b/i.test(unit.text)) continue;
+      for (const [re, label] of canonical) {
+        if (re.test(unit.text) && !foundSizes.includes(label)) {
+          foundSizes.push(label);
+          if (!sizeContext && unit.context) sizeContext = unit.context;
+        }
+      }
+    }
+    if (foundSizes.length >= 2) {
+      const ordered = canonical.map(([, label]) => label).filter((l) => foundSizes.includes(l));
+      const checkoutConfirm = /\bsize\b[^.]{0,40}\bcheckout\b|\bcheckout\b[^.]{0,40}\bsize\b/i.test(knowledge);
+      return `The ${sizeContext || 'item'} comes in ${ordered.join(', ')}.${checkoutConfirm ? ' Confirm your size at checkout.' : ''}`;
+    }
+  }
+
+  // How-to-use: instruction sentences for the named product only —
+  // never the guide chunk's generic range preamble (eval Q17).
+  if (/\bhow (do|can|to)\b[^?]{0,30}\b(use|wear|apply|put on|wash|clean)\b|\bhow to (use|wear|wash|clean)\b/i.test(message)) {
+    const named = contentTerms(message).filter((t) =>
+      !/^(use|using|wear|apply|wash|clean|put)$/.test(t));
+    const instructionRe = /\b(wet|wring|re-?wet|soak|dampen|wear|put (it )?on|wash|rinse|evaporat\w*)\b/i;
+    const sentences: string[] = [];
+    for (const unit of usableUnits) {
+      const haystack = `${unit.context} ${unit.text}`.toLowerCase();
+      if (named.length > 0 && !named.some((t) => haystack.includes(t))) continue;
+      for (const sentence of replySentences(cleanChunkText(unit.text))) {
+        if (!instructionRe.test(sentence)) continue;
+        if (/our range focuses|suitable for|price:/i.test(sentence)) continue;
+        const key = sentence.toLowerCase();
+        if (!sentences.some((x) => x.toLowerCase() === key)) sentences.push(sentence);
+      }
+    }
+    if (sentences.length > 0) return sentences.slice(0, 3).join(' ');
   }
 
   // Returns before shipping: "who pays postage to return the wrong
