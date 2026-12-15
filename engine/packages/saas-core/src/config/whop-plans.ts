@@ -31,6 +31,7 @@ function tier(
   id: string,
   name: string,
   monthlyPrice: number,
+  yearlyPrice: number,
   features: string[],
   envKey: string,
 ): WhopTierConfig {
@@ -46,7 +47,7 @@ function tier(
       trialDays: WHOP_TRIAL_DAYS,
     },
     yearly: {
-      price: monthlyPrice * 10,
+      price: yearlyPrice,
       checkoutUrl: process.env[`WHOP_CHECKOUT_${envKey}_YEARLY`] || '',
       whopPlanId: process.env[`WHOP_PLAN_${envKey}_YEARLY`] || process.env[`WHOP_VARIANT_${envKey}_YEARLY`] || '',
       trialDays: WHOP_TRIAL_DAYS,
@@ -55,9 +56,12 @@ function tier(
 }
 
 export const WHOP_TIERS: WhopTierConfig[] = [
-  tier('starter', 'Starter', 29, ['1,000 conversations/month', '50 documents', '5 knowledge bases', '5 team members', 'Full analytics', 'Email support'], 'STARTER'),
-  tier('pro', 'Pro', 49, ['10,000 conversations/month', '200 documents', '20 knowledge bases', '20 team members', 'Advanced analytics', 'Custom branding', 'Priority support'], 'PRO'),
-  tier('advanced', 'Advanced', 99, ['25,000 conversations/month', '1,000 documents', '50 knowledge bases', '50 team members', 'Enterprise analytics', 'White-label branding', 'Dedicated support', 'SSO', 'SLA'], 'ADVANCED'),
+  // Yearly prices are ~20% below 12 monthly payments and must match the
+  // prices configured on the Whop yearly plans and the frontend catalog
+  // (frontend/src/lib/plans.ts).
+  tier('starter', 'Starter', 29, 278, ['3,000 conversations/month', '50 documents', '5 knowledge bases', '5 team members', 'Full analytics', 'Email support'], 'STARTER'),
+  tier('pro', 'Pro', 49, 470, ['10,000 conversations/month', '200 documents', '20 knowledge bases', '20 team members', 'Advanced analytics', 'Custom branding', 'Priority support'], 'PRO'),
+  tier('advanced', 'Advanced', 99, 950, ['25,000 conversations/month', '1,000 documents', '50 knowledge bases', '50 team members', 'Advanced analytics', 'White-label branding', 'Dedicated support', 'Advanced controls'], 'ADVANCED'),
 ];
 
 export const WHOP_TIERS_BY_ID: Record<string, WhopTierConfig> = Object.fromEntries(

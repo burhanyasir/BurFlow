@@ -44,7 +44,7 @@ const comparisons: Record<string, ComparisonData> = {
       },
       {
         q: 'How does pricing compare?',
-        a: 'BurFlow starts at $0/mo for 100 messages. Intercom starts at $39/seat/mo. For a 5-person team, Intercom costs $195/mo minimum. BurFlow\'s Starter plan is $49/mo total.',
+        a: 'BurFlow starts at $0/mo for 100 messages. Intercom starts at $39/seat/mo. For a 5-person team, Intercom costs $195/mo minimum. BurFlow\'s Starter plan is $29/mo total.',
       },
     ],
     verdict:
@@ -130,7 +130,7 @@ const comparisons: Record<string, ComparisonData> = {
     faqs: [
       {
         q: 'Is Tidio cheaper than BurFlow?',
-        a: 'Tidio starts at $29/mo. BurFlow has a free tier (100 messages) and Starter at $49/mo. For basic chat, Tidio may be cheaper. For sales conversion, BurFlow delivers more value.',
+        a: 'Tidio starts at $29/mo. BurFlow has a free tier (100 conversations/mo) and Starter at $29/mo. For basic chat, Tidio may be cheaper. For sales conversion, BurFlow delivers more value.',
       },
     ],
     verdict:

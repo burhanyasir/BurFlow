@@ -7,11 +7,10 @@ import { cn } from '../../utils/cn';
 import { API_BASE } from '../../lib/api-client';
 
 // Tokenless bootstrap: the widget exchanges the public tenant id for a fresh
-// token at runtime (GET /api/widget/public-token). Override via
-// VITE_WIDGET_TENANT_ID in .env.development; `burflow-saas` is the seeded
-// SaaS demo tenant.
-const DEV_WIDGET_TENANT_ID = import.meta.env.DEV ? 'burflow-saas' : undefined;
-const WIDGET_TENANT_ID = (import.meta.env.VITE_WIDGET_TENANT_ID as string | undefined) || DEV_WIDGET_TENANT_ID;
+// token at runtime (GET /api/widget/public-token). Set
+// VITE_WIDGET_TENANT_ID to a real tenant id/slug; there is no demo
+// fallback, so a missing env shows the honest unavailable state below.
+const WIDGET_TENANT_ID = (import.meta.env.VITE_WIDGET_TENANT_ID as string | undefined)?.trim() || undefined;
 const WIDGET_CDN = import.meta.env.VITE_WIDGET_CDN_URL || 'https://burflow.onrender.com/widget/widget.js';
 // Widget data-api-url is an origin; VITE_API_URL includes /api, so it must not be reused here.
 const WIDGET_API_URL = import.meta.env.VITE_WIDGET_API_URL || '';

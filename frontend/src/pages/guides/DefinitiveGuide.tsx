@@ -128,10 +128,10 @@ Look for usage-based pricing that scales with your traffic. Avoid per-seat prici
 **ROI**: Depends on your traffic, offer, and follow-up process — measure it on your own site
 
 BurFlow specifically offers:
-- Free: $0/mo (100 messages, 1 site scan)
-- Starter: $49/mo (1,000 messages, 3 scans)
-- Professional: $99/mo (10,000 messages, unlimited scans)
-- Enterprise: Custom pricing`,
+- Free: $0/mo (100 conversations/mo)
+- Starter: $29/mo or $278/yr (3,000 conversations/mo)
+- Pro: $49/mo or $470/yr (10,000 conversations/mo)
+- Advanced: $99/mo or $950/yr (25,000 conversations/mo)`,
   },
 ];
 
