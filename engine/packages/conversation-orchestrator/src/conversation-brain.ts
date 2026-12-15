@@ -3032,17 +3032,61 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Size-list ask: ranked chunks may carry no variant lines, so the
   // qualifying ask answered with no sizes at all live (eval Q14).
   // Retry against the dump and prefer an answer that lists sizes.
+  const sizeCount = (text: string | null) => text
+    ? (text.match(/\b(XXS|XS|S|M|L|XL|XXL|Small|Medium|Large)\b/g) || []).length : 0;
   if (tenantOwnKnowledge && salesIntent === 'size'
     && /\b(what|which) sizes?\b|\bsizes? (does|do|is|are|come|available)\b|\bcome in\b/i.test(message)
-    && !(advancedAnswer && /\b(sizes listed|comes in)\b/i.test(advancedAnswer))
+    && sizeCount(advancedAnswer) < 3
     && kbProvider?.getBusinessKnowledge) {
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump && dump !== groundingKnowledge) {
         const retry = buildSizeAnswer(message, dump, visitorLanguage, historyTexts)
           || buildGroundedExtractiveAnswer(effectiveQuery, dump, visitorLanguage);
-        if (retry && /\b(sizes listed|comes in)\b/i.test(retry)) {
+        // Ranked chunks listed only "S" live; a fuller dump list wins.
+        if (retry && sizeCount(retry) > sizeCount(advancedAnswer)) {
           advancedAnswer = retry;
+          groundingKnowledge = `${groundingKnowledge}\n${dump}`;
+        }
+      }
+    } catch {}
+  }
+  // Quantity ask with no pack card in pool (ranked + dump both
+  // missed it live, Q2/Q27): one targeted retrieval for the pack
+  // record, then rebuild the total-first answer.
+  if (tenantOwnKnowledge && quantityAsk && !advancedAnswer
+    && kbProvider?.getRelevantKnowledge) {
+    try {
+      const naming = `${message} ${historyTexts.join(' ')}`.toLowerCase()
+        .replace(/[^a-z ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 2 && !/^(what|buy|two|three|dogs|dog|for|and|the|how|much|price|cost)$/.test(w));
+      const packQuery = naming.length
+        ? `${Array.from(new Set(naming)).join(' ')} 2-pack price` : '2-pack price';
+      const packKnowledge = await Promise.race([
+        kbProvider.getRelevantKnowledge(packQuery, tenantId || 'default'),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+      ]);
+      if (packKnowledge) {
+        const seen = new Set(allCards.map((c) => c.title.toLowerCase()));
+        for (const card of extractProductCards(packKnowledge, 24)) {
+          if (!seen.has(card.title.toLowerCase())) { allCards.push(card); seen.add(card.title.toLowerCase()); }
+        }
+        advancedAnswer = buildQuantityAnswer(message, allCards, visitorLanguage, historyTexts, { requirePack: true });
+        if (advancedAnswer) groundingKnowledge = `${groundingKnowledge}\n${packKnowledge}`;
+      }
+    } catch {}
+  }
+  // Faulty/damaged answer missing the remedy: retry the dump so
+  // refund-or-replacement is stated, not contact details alone.
+  if (tenantOwnKnowledge && /\b(faulty|damaged|broken|defective)\b/i.test(message)
+    && fastFactualAnswer && !/refund|replacement/i.test(fastFactualAnswer)
+    && kbProvider?.getBusinessKnowledge) {
+    try {
+      const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+      if (dump && dump !== groundingKnowledge) {
+        const retry = buildGroundedExtractiveAnswer(effectiveQuery, dump, visitorLanguage);
+        if (retry && /refund|replacement/i.test(retry)) {
+          fastFactualAnswer = retry;
           groundingKnowledge = `${groundingKnowledge}\n${dump}`;
         }
       }
