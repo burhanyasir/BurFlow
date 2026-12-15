@@ -3051,6 +3051,46 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
+  // Size list still incomplete: one targeted retrieval for the
+  // size chart / variant record (ranked + dump listed only S live).
+  if (tenantOwnKnowledge && salesIntent === 'size'
+    && /\b(what|which) sizes?\b|\bsizes? (does|do|is|are|come|available)\b|\bcome in\b/i.test(message)
+    && sizeCount(advancedAnswer) < 3
+    && kbProvider?.getRelevantKnowledge) {
+    try {
+      const sizeKnowledge = await Promise.race([
+        kbProvider.getRelevantKnowledge(`${effectiveQuery} size chart variant S M L XL`, tenantId || 'default'),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+      ]);
+      if (sizeKnowledge) {
+        const merged = `${groundingKnowledge}\n${sizeKnowledge}`;
+        const retry = buildSizeAnswer(message, merged, visitorLanguage, historyTexts)
+          || buildGroundedExtractiveAnswer(effectiveQuery, merged, visitorLanguage);
+        if (retry && sizeCount(retry) > sizeCount(advancedAnswer)) {
+          advancedAnswer = retry;
+          groundingKnowledge = merged;
+        }
+      }
+    } catch {}
+  }
+  // Wash pronoun still unresolved: targeted care retrieval before
+  // asking which item (care chunk ranks below usage chunks live).
+  if (tenantOwnKnowledge && declineReply && /^which item/i.test(declineReply)
+    && /\bwash\b/i.test(message) && kbProvider?.getRelevantKnowledge) {
+    try {
+      const careKnowledge = await Promise.race([
+        kbProvider.getRelevantKnowledge('cooling vest wash care gentle hand wash', tenantId || 'default'),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+      ]);
+      if (careKnowledge) {
+        const retry = deterministicDecline(effectiveQuery, careKnowledge, visitorLanguage);
+        if (retry && !/^which item/i.test(retry)) {
+          declineReply = retry;
+          groundingKnowledge = `${groundingKnowledge}\n${careKnowledge}`;
+        }
+      }
+    } catch {}
+  }
   // Quantity ask with no pack card in pool (ranked + dump both
   // missed it live, Q2/Q27): one targeted retrieval for the pack
   // record, then rebuild the total-first answer.
@@ -3088,6 +3128,24 @@ buyingIntentDetected: memory.buyingIntentDetected,
         if (retry && /refund|replacement/i.test(retry)) {
           fastFactualAnswer = retry;
           groundingKnowledge = `${groundingKnowledge}\n${dump}`;
+        }
+      }
+    } catch {}
+  }
+  if (tenantOwnKnowledge && /\b(faulty|damaged|broken|defective)\b/i.test(message)
+    && fastFactualAnswer && !/refund|replacement/i.test(fastFactualAnswer)
+    && kbProvider?.getRelevantKnowledge) {
+    try {
+      const remedyKnowledge = await Promise.race([
+        kbProvider.getRelevantKnowledge('faulty damaged refund replacement photo proof', tenantId || 'default'),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+      ]);
+      if (remedyKnowledge) {
+        const merged = `${groundingKnowledge}\n${remedyKnowledge}`;
+        const retry = buildGroundedExtractiveAnswer(effectiveQuery, merged, visitorLanguage);
+        if (retry && /refund|replacement/i.test(retry)) {
+          fastFactualAnswer = retry;
+          groundingKnowledge = merged;
         }
       }
     } catch {}

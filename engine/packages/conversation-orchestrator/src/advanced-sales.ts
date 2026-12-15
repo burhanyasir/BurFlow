@@ -848,6 +848,11 @@ export function buildSizeAnswer(
     }
     const order = ['XXS', 'XS', 'S', 'Small', 'M', 'Medium', 'L', 'Large', 'XL', 'XXL'];
     listed.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    // Chart rows ("M (55-65 cm)") carry the size range when variant
+    // lines list only one size (live: only S).
+    for (const row of parseSizeChart(knowledge || '')) pushSize(row.label);
+    for (const m of (knowledge || '').matchAll(/\b(xxs|xs|s|m|l|xl|xxl)\s*\(\d+\s*(?:-|–|to)\s*\d+\s*cm\)/gi)) pushSize(m[1]);
+    listed.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     if (listed.length === 0) {
       const sizeLine = (knowledge || '').match(/\bSizes?\s*:?\s*((?:xxs|xs|s|m|l|xl|xxl|small|medium|large)(?:\s*[/,]\s*(?:xxs|xs|s|m|l|xl|xxl|small|medium|large))+)/i);
       if (sizeLine) {
@@ -1347,6 +1352,12 @@ export function ensureQuantityTotal(
     // Answer already headlines the pack price as its figure.
     if (total && new RegExp(`\\b${total.replace('.', '\\.')}\\b`).test(answer)
       && !/\bper\b|\beach\b/i.test(answer)) return answer;
+    // A chunk-dump answer (truncated fragments, price scaffolding)
+    // is replaced by the deterministic total, never prepended to.
+    if (/^[a-z]{1,3}\b/.test(answer.trim()) || /\bfrom (?:A\$|\$)\d/i.test(answer)
+      || (answer.match(/(?:A\$|US\$|\$)\s?\d+\.\d{2}/g) || []).length >= 4) {
+      return deterministic;
+    }
     return `${deterministic} ${answer}`;
   }
   const perUnit = answer.match(/(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)\s*(?:per\b|each\b|\/\s*(?:vest|item|piece|unit|one)\b)/i);
