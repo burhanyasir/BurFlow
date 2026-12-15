@@ -20,12 +20,12 @@ const SCRIPTED_QA: Record<string, { answer: string; sources: string[] }> = {
     sources: ['Integration Guide \u2014 Quick Start']
   },
   'what are your pricing tiers': {
-    answer: 'We offer Free (100 messages/mo), Starter ($49/mo), Professional ($99/mo), and Enterprise (custom). All paid tiers include a 14-day free trial.',
+    answer: 'We offer Free ($0/mo, 100 conversations/mo), Starter ($29/mo or $278/yr), Pro ($49/mo or $470/yr), and Advanced ($99/mo or $950/yr).',
     sources: ['Pricing Overview']
   },
   'do you support sso': {
-    answer: 'Enterprise plans include full SSO/SAML support. Configure it in your Team Settings under the Admin panel.',
-    sources: ['Enterprise Features \u2014 SSO']
+    answer: 'Advanced includes white-label branding, dedicated support, and advanced controls. See the pricing page for the full plan comparison.',
+    sources: ['Pricing Overview']
   }
 };
 

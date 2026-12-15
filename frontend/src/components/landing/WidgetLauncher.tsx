@@ -9,10 +9,10 @@ declare global {
 const SCRIPT_ID = 'burflow-widget-script';
 const STYLE_ID = 'burflow-widget-styles';
 
-// Default to the seeded SaaS demo tenant so the widget appears on the landing
-// page immediately, with no per-deployment configuration. Override via
-// VITE_WIDGET_TENANT_ID in .env.production/.env.development.
-const DEFAULT_TENANT_ID = 'burflow-saas';
+// No fallback tenant: the homepage widget only boots for a real
+// BurFlow-owned tenant configured via VITE_WIDGET_TENANT_ID at build
+// time. When it is unset the widget stays off rather than silently
+// serving a seeded demo tenant (which production rejects anyway).
 // Serve widget from the same origin so Vercel's prebuild sync-widget.js
 // always provides the latest bundle. Falling back to Render CDN if needed.
 const WIDGET_CDN = '';
@@ -22,8 +22,9 @@ export function WidgetLauncher() {
     // Tokenless bootstrap: the widget exchanges the public tenant id for a
     // fresh widget token at runtime. Configure via .env.development:
     //   VITE_WIDGET_TENANT_ID=<tenant id or slug>
-    const tenantId =
-      (import.meta.env.VITE_WIDGET_TENANT_ID as string | undefined) || DEFAULT_TENANT_ID;
+    const tenantId = (
+      import.meta.env.VITE_WIDGET_TENANT_ID as string | undefined
+    )?.trim();
     const apiUrl = (import.meta.env.VITE_WIDGET_API_URL as string | undefined) || '';
     if (!tenantId || document.getElementById(SCRIPT_ID)) return;
 

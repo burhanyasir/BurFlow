@@ -44,7 +44,7 @@ export const STRIPE_PLANS: Record<string, StripePlanConfig> = {
   starter: {
     id: 'starter', name: 'Starter', price: 29, currency: 'USD', interval: 'month',
     stripePriceId: process.env.STRIPE_PRICE_STARTER_MONTHLY || '',
-    features: ['1,000 conversations/month', '50 documents', '5 knowledge bases', '5 team members', 'Full analytics', 'Email support'],
+    features: ['3,000 conversations/month', '50 documents', '5 knowledge bases', '5 team members', 'Full analytics', 'Email support'],
     limits: { conversations: 3000, documents: 50, knowledgeBases: 5, teamMembers: 5, apiCalls: 5000, storageMb: 500, widgets: 3 },
   },
   professional: {
@@ -56,7 +56,7 @@ export const STRIPE_PLANS: Record<string, StripePlanConfig> = {
   enterprise: {
     id: 'enterprise', name: 'Enterprise', price: 299, currency: 'USD', interval: 'month',
     stripePriceId: process.env.STRIPE_PRICE_ENTERPRISE_MONTHLY || '',
-    features: ['Unlimited conversations', 'Unlimited documents', 'Unlimited knowledge bases', 'Unlimited team members', 'Enterprise analytics', 'White-label branding', 'Dedicated support', 'SSO', 'SLA'],
+    features: ['Unlimited conversations', 'Unlimited documents', 'Unlimited knowledge bases', 'Unlimited team members', 'Advanced analytics', 'White-label branding', 'Dedicated support', 'Advanced controls'],
     limits: { conversations: UNLIMITED_THRESHOLD, documents: UNLIMITED_THRESHOLD, knowledgeBases: 999, teamMembers: 999, apiCalls: UNLIMITED_THRESHOLD, storageMb: 50000, widgets: 999 },
   },
   // Modern Paddle catalog tiers (legacy 'professional'/'enterprise' kept above)
@@ -69,7 +69,7 @@ export const STRIPE_PLANS: Record<string, StripePlanConfig> = {
   advanced: {
     id: 'advanced', name: 'Advanced', price: 99, currency: 'USD', interval: 'month',
     stripePriceId: '',
-    features: ['25,000 conversations/month', '1,000 documents', '50 knowledge bases', '50 team members', 'Enterprise analytics', 'White-label branding', 'Dedicated support', 'SSO', 'SLA'],
+    features: ['25,000 conversations/month', '1,000 documents', '50 knowledge bases', '50 team members', 'Advanced analytics', 'White-label branding', 'Dedicated support', 'Advanced controls'],
     limits: { conversations: 25000, documents: 1000, knowledgeBases: 50, teamMembers: 50, apiCalls: 250000, storageMb: 10000, widgets: 50 },
   },
 };

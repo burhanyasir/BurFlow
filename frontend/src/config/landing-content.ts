@@ -117,7 +117,7 @@ export const PLANS: LandingPlan[] = [
     name: 'Advanced', price: '$99', period: '/ month',
     description: 'For larger sites with higher conversation volume.',
     features: ['25,000 conversations / mo', '1,000 documents', '50 knowledge bases', '50 team members', 'Advanced controls', 'Dedicated support'],
-    cta: 'Contact Sales',
+    cta: 'Start Free Trial',
   },
 ];
 

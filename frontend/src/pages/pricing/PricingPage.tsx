@@ -8,20 +8,30 @@ import { SITE_URL } from '../../lib/site';
 import { storage } from '../../lib/storage';
 import { API_BASE } from '../../lib/api-client';
 import { isWhopConfigured, openWhopCheckout } from '../../lib/whop';
+import { BURFLOW_PLANS, ANNUAL_SAVINGS_PERCENT } from '../../lib/plans';
 
-const monthlyTiers: PricingTier[] = [
-  { name: 'Free', price: '$0', period: '/ mo', variant: 'free', features: ['100 conversations / mo', '5 documents', '1 knowledge base', '1 team member'], cta: 'Get Started', ctaVariant: 'ghost' },
-  { name: 'Starter', price: '$29', period: '/ mo', variant: 'starter', features: ['3,000 conversations / mo', '50 documents', '5 knowledge bases', '5 team members', 'Email support'], cta: 'Start Free Trial', ctaVariant: 'secondary' },
-  { name: 'Pro', price: '$49', period: '/ mo', variant: 'professional', popular: true, features: ['10,000 conversations / mo', '200 documents', '20 knowledge bases', '20 team members', 'Advanced analytics', 'Custom branding', 'Priority support'], cta: 'Start Free Trial', ctaVariant: 'primary' },
-  { name: 'Advanced', price: '$99', period: '/ mo', variant: 'enterprise', features: ['25,000 conversations / mo', '1,000 documents', '50 knowledge bases', '50 team members', 'White-label branding', 'Dedicated support', 'Advanced controls'], cta: 'Contact Sales', ctaVariant: 'primary' }
-];
+const TIER_VARIANTS: Record<string, PricingTier['variant']> = {
+  free: 'free',
+  starter: 'starter',
+  pro: 'professional',
+  advanced: 'enterprise',
+};
 
-const annualTiers: PricingTier[] = monthlyTiers.map(t => {
-  if (t.price === 'Custom' || t.price === '$0') return t;
-  const monthly = parseInt(t.price.replace('$', ''));
-  const annual = Math.round(monthly * 12 * 0.83);
-  return { ...t, price: `$${annual}`, period: '/ yr' };
-});
+function toTier(plan: (typeof BURFLOW_PLANS)[number], annual: boolean): PricingTier {
+  return {
+    name: plan.name,
+    price: `$${annual ? plan.yearlyPrice : plan.monthlyPrice}`,
+    period: annual ? '/ yr' : '/ mo',
+    variant: TIER_VARIANTS[plan.id],
+    popular: plan.popular,
+    features: plan.features,
+    cta: plan.id === 'free' ? 'Get Started' : 'Start Free Trial',
+    ctaVariant: plan.id === 'free' ? 'ghost' : plan.id === 'starter' ? 'secondary' : 'primary',
+  };
+}
+
+const monthlyTiers: PricingTier[] = BURFLOW_PLANS.map(p => toTier(p, false));
+const annualTiers: PricingTier[] = BURFLOW_PLANS.map(p => toTier(p, true));
 
 export default function PricingPage() {
   const [annual, setAnnual] = useState(false);
@@ -29,7 +39,24 @@ export default function PricingPage() {
   const [requestResult, setRequestResult] = useState<{ plan: string; message: string } | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
 
-  const checkoutConfigured = isWhopConfigured();
+  const frontendCheckoutConfigured = isWhopConfigured();
+  // The server may have Whop checkout configured even when no
+  // VITE_WHOP_CHECKOUT_* URLs are baked into this bundle, so only
+  // claim checkout is unavailable once the server confirms it.
+  const [serverCheckoutConfigured, setServerCheckoutConfigured] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API_BASE}/public/billing-config`)
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (!cancelled && data && typeof data.checkoutConfigured === 'boolean') {
+          setServerCheckoutConfigured(data.checkoutConfigured);
+        }
+      })
+      .catch(() => { /* unknown — do not claim checkout is unavailable */ });
+    return () => { cancelled = true; };
+  }, []);
+  const checkoutConfigured = frontendCheckoutConfigured || serverCheckoutConfigured !== false;
 
   // Whop checkout is hosted; the webhook activates the plan after payment.
 
@@ -148,7 +175,7 @@ export default function PricingPage() {
           </button>
           <span id="billing-label-annual" className={cn('text-sm font-medium transition-colors select-none', annual ? 'text-[var(--color-neutral-900)]' : 'text-[var(--color-neutral-500)]')}>
             Annual Billing <span className="text-[var(--color-accent-600)] font-semibold relative">
-              (Save 17%)
+              (Save {ANNUAL_SAVINGS_PERCENT}%)
               <span className="absolute -inset-0.5 rounded bg-[var(--color-accent-200)]/60 -z-10" aria-hidden="true" />
             </span>
           </span>

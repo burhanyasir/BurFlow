@@ -11,13 +11,13 @@ interface WidgetMessage {
 const WIDGET_INTRO: WidgetMessage[] = [
   { id: 'w1', role: 'assistant', text: 'Hi there. I\'m BurFlow, your AI website sales agent. I can help visitors discover the right offer and next step.' },
   { id: 'w2', role: 'user', text: 'Which plan fits my team?' },
-  { id: 'w3', role: 'assistant', text: 'That depends on your traffic and qualification needs. Starter is a strong fit for getting started, while Business and Enterprise are better for higher-volume teams.', meta: { cite: 'Pricing Overview', conf: 96 } },
+  { id: 'w3', role: 'assistant', text: 'That depends on your traffic and qualification needs. Starter is a strong fit for getting started, while Pro and Advanced are better for higher-volume teams.', meta: { cite: 'Pricing Overview', conf: 96 } },
 ];
 
 const WIDGET_REPLIES: Record<string, string> = {
   default: 'I can help with that. I can explain your offers, guide visitors toward the best plan, or hand off to a human when the conversation is ready.',
   shipping: 'I can help explain your delivery and fulfillment flow, then guide visitors toward the right offer or next step.',
-  price: 'Our plans start at $49/month. The Business plan at $249/month includes higher-volume conversations and stronger qualification workflows.',
+  price: 'Plans start free. Starter is $29/month, Pro is $49/month, and Advanced is $99/month, with annual billing saving 20%.',
   human: 'No problem. I\'m handing this off to a sales teammate now with the context from this conversation.',
 };
 

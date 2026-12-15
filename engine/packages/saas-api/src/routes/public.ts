@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { LeadRepository, TenantRepository, assertPublicUrl, SsrfBlockedError } from '@conversation-engine/saas-core';
+import { LeadRepository, TenantRepository, assertPublicUrl, SsrfBlockedError, WHOP_TIERS, WHOP_TRIAL_DAYS, isWhopConfigured } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validateRequiredEnum, validationError } from '../middleware/validate';
 import { isDemoSeedAllowed } from '../middleware/auth';
@@ -139,6 +139,28 @@ export function buildSampleQuestions(input: {
 
 export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantRepository): Router {
   const router = Router();
+
+  // Public pricing truth for the marketing site: plan prices and whether
+  // Whop checkout is configured server-side. Checkout URLs and plan ids
+  // stay server-side; the authenticated checkout endpoint returns the
+  // tenant-bound purchase URL after sign-in.
+  router.get('/billing-config', (_req: Request, res: Response) => {
+    res.json({
+      provider: 'whop',
+      checkoutConfigured: isWhopConfigured(),
+      trialDays: WHOP_TRIAL_DAYS,
+      plans: [
+        { id: 'free', name: 'Free', priceMonthly: 0, priceYearly: 0, checkoutConfigured: false },
+        ...WHOP_TIERS.map(t => ({
+          id: t.id,
+          name: t.name,
+          priceMonthly: t.monthly.price,
+          priceYearly: t.yearly.price,
+          checkoutConfigured: Boolean(t.monthly.checkoutUrl || t.yearly.checkoutUrl),
+        })),
+      ],
+    });
+  });
 
   router.post('/leads', requireJsonObject, (req: Request, res: Response) => {
     try {

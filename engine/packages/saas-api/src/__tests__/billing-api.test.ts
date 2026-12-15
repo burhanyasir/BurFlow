@@ -174,7 +174,7 @@ describe('Billing plans', () => {
     expect(res.status).toBe(200);
     const ids = res.body.plans.map((p: any) => p.id);
     expect(ids).toEqual(['free', 'starter', 'pro', 'advanced']);
-    expect(res.body.trialDays).toBe(7);
+    expect(res.body.trialDays).toBe(14);
     const free = res.body.plans.find((p: any) => p.id === 'free');
     expect(free.limits.conversationLimit).toBeGreaterThan(0);
     const starter = res.body.plans.find((p: any) => p.id === 'starter');

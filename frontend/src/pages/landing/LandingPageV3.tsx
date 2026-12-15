@@ -17,6 +17,7 @@ import { apiClient, API_BASE } from '../../lib/api-client';
 import { getActiveTools } from '../../data/toolsData';
 import { ToolIcon } from '../tools/toolIcons';
 import { SITE_URL } from '../../lib/site';
+import { BURFLOW_PLANS, ANNUAL_SAVINGS_PERCENT } from '../../lib/plans';
 
 const toolHighlights = getActiveTools().filter((tool) =>
   ['lead-leak-calculator', 'chatbot-roi-calculator', 'ai-prompt-generator', 'document-to-markdown'].includes(tool.slug)
@@ -83,19 +84,7 @@ const compare = [
   },
 ];
 
-const plans = [
-  { name: 'Free', price: '$0', note: 'Try it on one site', f: ['100 conversations / mo', '5 documents', '1 knowledge base', '1 team member'], cta: 'Get started' },
-  { name: 'Starter', price: '$29', note: 'For growing sites', f: ['3,000 conversations / mo', '50 documents', '5 knowledge bases', '5 team members'], cta: 'Start free' },
-  {
-    name: 'Pro',
-    price: '$49',
-    note: 'For growing sites',
-    f: ['10,000 conversations / mo', '200 documents', '20 knowledge bases', '20 team members'],
-    cta: 'Start free',
-    popular: true,
-  },
-  { name: 'Advanced', price: '$99', note: 'Security & scale', f: ['25,000 conversations / mo', '1,000 documents', '50 knowledge bases', '50 team members'], cta: 'Contact sales' },
-];
+const plans = BURFLOW_PLANS;
 
 const faqs = [
   {
@@ -162,7 +151,7 @@ const faqSchema = {
       name: 'What pricing plans does BurFlow offer?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'BurFlow offers a Free tier ($0, 100 messages/mo), Starter ($49/mo), Professional ($99/mo), and Enterprise (custom pricing).',
+        text: 'BurFlow offers Free ($0/mo, 100 conversations/mo), Starter ($29/mo or $278/yr), Pro ($49/mo or $470/yr), and Advanced ($99/mo or $950/yr).',
       },
     },
     {
@@ -205,6 +194,7 @@ export default function LandingPageV3() {
   const [scanDetails, setScanDetails] = useState<ScanDetails | null>(null);
   const [scanReadiness, setScanReadiness] = useState<number | undefined>(undefined);
   const [scanError, setScanError] = useState<string | null>(null);
+  const [annualBilling, setAnnualBilling] = useState(false);
 
   const startScan = useCallback(async (raw: string) => {
     const trimmed = (raw || '').trim();
@@ -665,7 +655,25 @@ export default function LandingPageV3() {
               </span>
             </p>
           </div>
-          <div className="mt-12 grid gap-5 md:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-10 flex items-center gap-3" role="group" aria-label="Billing period">
+            <button
+              type="button"
+              aria-pressed={!annualBilling}
+              onClick={() => setAnnualBilling(false)}
+              className={`inline-flex h-10 items-center rounded-full px-5 text-sm font-semibold transition-all ${!annualBilling ? 'bg-primary text-primary-foreground' : 'border border-hairline bg-surface text-foreground'}`}
+            >
+              Monthly
+            </button>
+            <button
+              type="button"
+              aria-pressed={annualBilling}
+              onClick={() => setAnnualBilling(true)}
+              className={`inline-flex h-10 items-center rounded-full px-5 text-sm font-semibold transition-all ${annualBilling ? 'bg-primary text-primary-foreground' : 'border border-hairline bg-surface text-foreground'}`}
+            >
+              Annual (save {ANNUAL_SAVINGS_PERCENT}%)
+            </button>
+          </div>
+          <div className="mt-8 grid gap-5 md:grid-cols-2 lg:grid-cols-4">
             {plans.map((p) => (
               <div
                 key={p.name}
@@ -682,14 +690,19 @@ export default function LandingPageV3() {
                 )}
                 <h3 className="text-lg font-semibold">{p.name}</h3>
                 <p className="mt-4 font-display text-4xl font-bold">
-                  {p.price}
-                  {p.price.startsWith('$') && (
-                    <span className="text-base font-medium text-muted-foreground"> / mo</span>
-                  )}
+                  ${annualBilling ? p.yearlyPrice : p.monthlyPrice}
+                  <span className="text-base font-medium text-muted-foreground">
+                    {' '}/ {annualBilling ? 'yr' : 'mo'}
+                  </span>
                 </p>
+                {annualBilling && p.monthlyPrice > 0 && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Billed annually (${p.monthlyPrice}/mo on monthly billing)
+                  </p>
+                )}
                 <p className="mt-1 text-sm text-muted-foreground">{p.note}</p>
                 <ul className="mt-6 flex-1 space-y-2.5 text-sm">
-                  {p.f.map((f) => (
+                  {p.features.map((f) => (
                     <li key={f} className="flex gap-2.5">
                       <Check className="mt-0.5 text-primary" />
                       <span className="text-muted-foreground">{f}</span>
@@ -698,7 +711,7 @@ export default function LandingPageV3() {
                 </ul>
                 <Link
                   to="/signup"
-                  onClick={() => track('pricing_cta_click', { plan: p.name, price: p.price })}
+                  onClick={() => track('pricing_cta_click', { plan: p.name, price: annualBilling ? p.yearlyPrice : p.monthlyPrice, billing: annualBilling ? 'annual' : 'monthly' })}
                   className={`mt-7 inline-flex h-11 items-center justify-center rounded-full text-sm font-semibold transition-all hover:-translate-y-0.5 ${
                     p.popular
                       ? 'bg-primary text-primary-foreground'
