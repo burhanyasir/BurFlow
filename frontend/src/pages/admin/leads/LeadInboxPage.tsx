@@ -8,6 +8,20 @@ import { fetchLeads, updateSessionStatus } from '../../../hooks/useConversationI
 import { personaLabel, funnelLabel, statusLabel, statusVariant } from '../../../types/conversation-intelligence';
 import type { SidebarItem } from '../../../layouts/Sidebar';
 import type { LeadSummary } from '../../../types/conversation-intelligence';
+import { apiClient } from '../../../lib/api-client';
+
+interface BookingRequest {
+  id: string;
+  kind: string | null;
+  status: string;
+  name: string | null;
+  contact: string | null;
+  date: string | null;
+  time: string | null;
+  service: string | null;
+  partySize: number | null;
+  requestedAt: string;
+}
 
 const NAV_ITEMS: SidebarItem[] = [
   { label: 'Dashboard', href: '/dashboard' },
@@ -22,6 +36,7 @@ const NAV_ITEMS: SidebarItem[] = [
 export default function LeadInboxPage() {
   const navigate = useNavigate();
   const [leads, setLeads] = useState<LeadSummary[]>([]);
+  const [bookings, setBookings] = useState<BookingRequest[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -33,6 +48,10 @@ export default function LeadInboxPage() {
       const res = await fetchLeads(pageSize, page * pageSize);
       setLeads(res.leads);
       setTotal(res.total);
+      try {
+        const bookingRes = await apiClient.get<{ bookings: BookingRequest[] }>('/leads/bookings');
+        setBookings(bookingRes.bookings || []);
+      } catch { setBookings([]); }
     } catch {} finally {
       setLoading(false);
     }
@@ -60,6 +79,47 @@ export default function LeadInboxPage() {
           <h1 className="text-xl font-bold text-[var(--color-neutral-900)]">Lead Inbox</h1>
           <p className="text-sm text-[var(--color-neutral-500)] mt-1">{total} qualified leads</p>
         </div>
+
+
+        <Card>
+          <CardHeader><CardTitle>Booking requests</CardTitle></CardHeader>
+          <CardContent>
+            <p className="text-sm text-[var(--color-neutral-500)] mb-3">
+              Requests from the website widget. Each one still needs your team to confirm with the visitor — nothing here is auto-confirmed.
+            </p>
+            {bookings.length === 0 ? (
+              <p className="text-sm text-[var(--color-neutral-500)] py-4 text-center">No booking requests yet. Demo, appointment and table requests will appear here.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-[var(--color-neutral-200)]">
+                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Request</th>
+                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Visitor</th>
+                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Preferred</th>
+                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Service</th>
+                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {bookings.map(booking => (
+                      <tr key={booking.id} className="border-b border-[var(--color-neutral-100)]">
+                        <td className="py-3 capitalize text-[var(--color-neutral-800)]">{booking.kind || 'Booking'}</td>
+                        <td className="py-3 text-[var(--color-neutral-700)]">
+                          <div className="font-medium">{booking.name || '—'}</div>
+                          <div className="text-xs text-[var(--color-neutral-500)]">{booking.contact || 'No contact'}</div>
+                        </td>
+                        <td className="py-3 text-[var(--color-neutral-700)]">{booking.date || '—'}{booking.time ? ` at ${booking.time}` : ''}</td>
+                        <td className="py-3 text-[var(--color-neutral-700)]">{booking.service || '—'}</td>
+                        <td className="py-3"><Badge variant="info" size="sm">Requested — not confirmed</Badge></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
         <Card>
           <CardHeader><CardTitle>Leads</CardTitle></CardHeader>

@@ -95,6 +95,54 @@ export function createLeadRoutes(
     }
   });
 
+
+  // Booking requests collected by the widget (demo / appointment /
+  // table), stored on tenant-scoped leads. Status stays "requested":
+  // the team confirms with the visitor, nothing is auto-confirmed.
+  router.get('/bookings', (req: Request, res: Response) => {
+    try {
+      const tenantId = req.tenantId!;
+      const kind = typeof req.query.kind === 'string' ? req.query.kind : undefined;
+      const { leads } = leadRepo.searchLeads(tenantId, { page: 1, limit: 1000, maxLimit: 1000 });
+      const bookings: any[] = [];
+      for (const lead of leads) {
+        const metadata: any = lead.metadata || {};
+        const requests: any[] = Array.isArray(metadata.bookingRequests) && metadata.bookingRequests.length
+          ? metadata.bookingRequests
+          : (metadata.booking?.status === 'requested' ? [metadata.booking] : []);
+        for (const booking of requests) {
+          if (!booking || booking.status !== 'requested') continue;
+          if (kind && booking.kind !== kind) continue;
+          bookings.push({
+            id: booking.id || lead.id,
+            leadId: lead.id,
+            kind: booking.kind || null,
+            status: 'requested',
+            name: booking.name || lead.name || null,
+            contact: booking.contact || lead.email || lead.phone || null,
+            email: booking.email || lead.email || null,
+            phone: booking.phone || lead.phone || null,
+            date: booking.date || null,
+            dateText: booking.dateText || null,
+            time: booking.time || null,
+            service: booking.service || null,
+            partySize: booking.partySize || null,
+            sessionId: lead.sessionId,
+            requestedAt: booking.requestedAt || lead.createdAt,
+            createdAt: lead.createdAt,
+          });
+        }
+      }
+      bookings.sort((a, b) =>
+        `${a.date || ''} ${a.time || ''}`.localeCompare(`${b.date || ''} ${b.time || ''}`) ||
+        String(a.requestedAt).localeCompare(String(b.requestedAt)));
+      res.json({ bookings, total: bookings.length });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'List booking requests failed');
+      res.status(500).json({ error: 'Failed to list booking requests' });
+    }
+  });
+
   // Bulk lead PII export is admin/owner only; viewers keep the list view.
   router.get('/export', adminOrOwner(), (req: Request, res: Response) => {
     try {
