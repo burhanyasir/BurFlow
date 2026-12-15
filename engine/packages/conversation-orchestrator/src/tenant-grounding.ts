@@ -240,6 +240,58 @@ function replySentences(reply: string): string[] {
 }
 
 /**
+ * Fact signatures for semantic sentence dedupe. Overlapping policy,
+ * FAQ and sale chunks restate the same facts in different words
+ * ("Estimated delivery is 7-17 days after dispatch, with tracking"
+ * three times in one live answer); exact-string dedupe misses those.
+ * A sentence whose every signature was already stated is dropped; a
+ * sentence carrying a new fact is kept whole.
+ */
+function factSignatures(sentence: string): string[] {
+  const s = sentence.toLowerCase();
+  const sigs: string[] = [];
+  const range = s.match(/(\d+)\s*(?:-|–|to)\s*(\d+)\s*(?:business\s*)?(days|weeks|hours)/) || [];
+  if (range.length && /deliver|arrive/.test(s)) sigs.push(`delivery:${range[1]}-${range[2]}${range[3]}`);
+  if (range.length && /dispatch/.test(s) && !/after dispatch/.test(s)) sigs.push(`dispatch:${range[1]}-${range[2]}${range[3]}`);
+  if (/free (shipping|delivery|postage)|no shipping charge|shipping is free/.test(s)) sigs.push('free-shipping');
+  if (/ship within|ships? (to|in) australia|australia-wide/.test(s)) sigs.push('ship-scope-au');
+  if (/tracking (is )?provided|tracking (is )?included|follow its progress|tracking number/.test(s)) sigs.push('tracking-provided');
+  if (/tracking has not updated|tracking hasn.t updated/.test(s)) sigs.push('tracking-help');
+  if (/christmas arrival is not guaranteed|not guaranteed.*christmas|christmas.*not guaranteed/.test(s)) sigs.push('christmas-not-guaranteed');
+  if (/estimates vary|not a delivery promise|delivery (time|timing) is an estimate/.test(s)) sigs.push('estimate-not-promise');
+  if (/(faulty|damaged|broken|defective)/.test(s) && /(contact|instagram|photo proof|message us)/.test(s)) sigs.push('faulty-contact');
+  if (/refund or (a )?replacement|replacement or (a )?refund/.test(s)) sigs.push('refund-or-replacement');
+  if (/contact us first for return|do not return .* until|return instructions/.test(s)) sigs.push('return-instructions-first');
+  const exchange = s.match(/exchange within (\d+) days|(\d+)[- ]day exchange/);
+  if (exchange) sigs.push(`exchange:${exchange[1] || exchange[2]}d`);
+  if (/(you|buyer|customer) pay[s]? (the )?return (postage|shipping)/.test(s)) sigs.push('return-postage-pays');
+  if (/sale ends|ends \d{1,2} (dec|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov)|countdown/.test(s)) sigs.push('sale-deadline');
+  return sigs;
+}
+
+const FRAGMENT_VERB_RE = /\b(is|are|was|were|be|been|will|would|can|could|do|does|did|has|have|had|ship|ships|deliver|delivers|arrive|arrives|contact|message|read|order|pay|pays|offer|offers|request|check|tell|share|confirm|choose|select|use|wash|wet|wring|wear|keep|provide|provides|include|includes|come|comes|listed|available|free)\b/i;
+
+/** Drop heading/fragment sentences and semantic repeats; keep order. */
+export function dedupeFactSentences(text: string, dropSignatures: string[] = []): string {
+  const seenSigs = new Set<string>(dropSignatures);
+  const seenText: string[] = [];
+  const kept: string[] = [];
+  for (const sentence of replySentences(cleanChunkText(text))) {
+    const words = sentence.replace(/[.!?]+$/, '').split(/\s+/).filter(Boolean);
+    if (/^read the full .{0,40}policy\.?$/i.test(sentence)) continue;
+    if (words.length <= 6 && !FRAGMENT_VERB_RE.test(sentence)) continue;
+    const key = sentence.toLowerCase().replace(/\s+/g, ' ').trim();
+    if (seenText.some((k) => k === key || k.includes(key) || key.includes(k))) continue;
+    const sigs = factSignatures(sentence);
+    if (sigs.length > 0 && sigs.every((sig) => seenSigs.has(sig))) continue;
+    sigs.forEach((sig) => seenSigs.add(sig));
+    seenText.push(key);
+    kept.push(sentence);
+  }
+  return kept.join(' ');
+}
+
+/**
  * Strip knowledge-chunk scaffolding from text about to be served:
  * "[Title — Brand]" chunk labels (including truncated fragments a
  * budget slice left behind), labelled record fields, pipe-delimited
@@ -899,8 +951,8 @@ export function deterministicDecline(
   if (/\b(cm|centimet|centimeter).{0,30}\b(chart|size|measure|measurement)\b|size chart in cm|exact (cm|centimet)/.test(m)
     && !/\b\d+\s*(?:-|–|to)?\s*\d*\s*cm\b/i.test(kb)) {
     return say(
-      "I don't have an exact centimetre size chart listed here, so I won't guess measurements. Share the weight and I will help with the closest size guidance available.",
-      'Mere paas exact centimetre size chart listed nahi hai, is liye main measure ka andaza nahi lagaunga. Weight bata dein, available guidance se madad kar dunga.');
+      "I don't have an exact centimetre size chart listed here, so I won't guess measurements. Share your pet's weight (kg) and chest measurement (cm) — measure around the widest part of the chest, just behind the front legs — and the team can confirm the right size from both.",
+      'Mere paas exact centimetre size chart listed nahi hai, is liye main measure ka andaza nahi lagaunga. Weight (kg) aur chest ka measure (cm) bata dein, team dono se sahi size confirm kar degi.');
   }
   if (/\b(how many|exact).{0,30}\b(stock|left|available|units)\b|stock count|units left/.test(m)) {
     return say(
@@ -970,26 +1022,64 @@ export function deterministicDecline(
   // word "pay" and were quoted as the payment answer live.
   if (/\b(how (do|can) i pay|payment|pay (by|with|online)|checkout|payment methods?|accept (visa|mastercard|paypal|card))\b/.test(m)
     && !/\b(return|exchange|refund|postage)\b/.test(m)) {
-    const parts: string[] = [];
-    if (/\border now\b/i.test(kb)) parts.push('Use the Order now button on the product page');
-    if (/\bcheckout\b/i.test(kb)) parts.push(parts.length ? 'and complete payment at checkout' : 'Payment is completed at checkout');
-    if (/total is shown at checkout|total shown/i.test(kb)) parts.push('the total is shown at checkout before you pay');
-    if (parts.length > 0) {
-      const sentence = parts.join(', ').replace(/^./, (c) => c.toUpperCase());
-      return `${sentence}. I don't have other payment details listed here, so I won't invent payment options.`;
+    if (/\b(checkout|order now)\b/i.test(kb)) {
+      // Full ordering path from listed facts only: product page
+      // button when listed, checkout, total shown before paying.
+      // No payment-method badges are ever invented (eval Q26 thin
+      // answer said only "payment is completed at checkout").
+      const start = /\border now\b/i.test(kb)
+        ? 'Use the Order now button on the product page'
+        : 'Choose your item on the product page';
+      const confirm = /\bconfirm[^.]{0,40}\bcheckout\b/i.test(kb)
+        ? ', confirm your size and colour' : '';
+      return say(
+        `${start}${confirm}, then complete payment at checkout — the total is shown there before you pay. I don't have specific payment methods listed here, so I won't invent payment options.`,
+        'Product page se checkout par jayein, wahan total dikhta hai, phir payment complete kar dein. Payment methods listed nahi hain, is liye main andaza nahi lagaunga.');
     }
     return say(
       "I don't have payment details listed here, so I won't invent payment options. The product page checkout shows the total before you pay.",
       'Mere paas payment details listed nahi hain, is liye main andaza nahi lagaunga. Product page ke checkout par total dikhta hai.');
   }
-  // Ambiguous pronoun care question with no product named (fresh
-  // session "Can I wash it?"): ask which item instead of quoting
-  // whichever care chunk ranks first (treat moulds, live).
-  if (/\b(wash|clean|use|wear)\s+(it|this|that)\b/.test(m)
+  // Pronoun care question with no product named (fresh session
+  // "Can I wash it?", eval Q19): answer with the listed care
+  // guidance for the main wearable product, named explicitly so
+  // the visitor can correct it — asking "which item?" scored zero
+  // when the store lists gentle-wash guidance. Accessory care
+  // (treat moulds, live) never answers; with no guidance listed,
+  // ask which item instead of guessing.
+  if (/\bwash\s+(it|this|that)\b/.test(m)
     && !/\b(vest|bandana|mat|hammock|fountain|mould|mold|toy|bottle|harness|cover|blanket|shirt|dress|product)\b/.test(m)) {
+    const care: Array<{ context: string; sentences: string[] }> = [];
+    for (const unit of knowledgeUnits(kb)) {
+      if (/\b(mould|mold|toy|bottle|fountain|litter)\b/i.test(unit.context)) continue;
+      const sentences = replySentences(cleanChunkText(unit.text))
+        .map((s) => s.replace(/^care:\s*/i, '').trim())
+        .filter((s) => /\b(hand wash|machine wash|wash gently|gentle wash|wash in cold|wash cold|do not tumble|air dry|line dry)\b/i.test(s)
+          && !/\bprice\b/i.test(s));
+      if (sentences.length) care.push({ context: unit.context, sentences });
+    }
+    const preferred = care.find((c) => /\b(vest|garment|clothing|shirt|dress|blanket|cover)\b/i.test(c.context)
+      || c.sentences.some((s) => /\bvest\b/i.test(s)))
+      || (new Set(care.map((c) => c.context)).size === 1 ? care[0] : undefined);
+    if (preferred) {
+      const guidance = preferred.sentences.slice(0, 2)
+        .map((s) => s.replace(/^./, (c) => c.toUpperCase()))
+        .map((s) => (/[.!]$/.test(s) ? s : `${s}.`)).join(' ');
+      const named = preferred.context
+        && !guidance.toLowerCase().includes(preferred.context.toLowerCase().slice(0, 16));
+      return say(
+        `Yes${named ? ` — for the ${preferred.context}` : ''}: ${guidance.charAt(0).toLowerCase()}${guidance.slice(1)}`,
+        `Ji haan${named ? ` — ${preferred.context} ke liye` : ''}: ${guidance}`);
+    }
     return say(
       'Which item do you mean? Tell me the product name and I will check its care guidance — I do not want to guess and give you another product\'s instructions.',
       'Kis item ki baat kar rahe hain? Product ka naam bata dein, main us ki care guidance check kar dunga.');
+  }
+  if (/\b(clean|use|wear)\s+(it|this|that)\b/.test(m)
+    && !/\b(vest|bandana|mat|hammock|fountain|mould|mold|toy|bottle|harness|cover|blanket|shirt|dress|product)\b/.test(m)) {
+    return say(
+      'Which item do you mean? Tell me the product name and I will check its guidance — I do not want to guess and give you another product\'s instructions.',
+      'Kis item ki baat kar rahe hain? Product ka naam bata dein, main us ki guidance check kar dunga.');
   }
   // Cooling duration: no invented hour figure; re-wetting guidance
   // only, unless the knowledge itself states a duration.
@@ -1261,6 +1351,42 @@ export function buildGroundedExtractiveAnswer(
     }
   }
 
+  // Bundle existence ("Is there a bundle with the vest?") is a
+  // priced-product question even without price words: name the
+  // bundle and its listed price, never dump its raw record line
+  // (title + URL + type, no amount, live eval Q6). No bundle in
+  // these chunks returns null so the caller retries the full dump.
+  if (/\b(bundle|combo)\b/i.test(message)
+    && !/\b(discount|cheaper|expensive|compare|difference)\b/i.test(message)) {
+    const named = contentTerms(message).filter((term) =>
+      !/^(bundle|combo|there|with|have|has|any|available|price|cost|much)$/.test(term));
+    const byTitle = new Map<string, { price?: string; hits: number }>();
+    for (const unit of usableUnits) {
+      if (!unit.context || !/\b(bundle|combo)\b/i.test(unit.context)) continue;
+      const entry = byTitle.get(unit.context) || { hits: 0 };
+      const amounts = unitAmounts(unit.text);
+      if (amounts.length && !entry.price) entry.price = amounts[0];
+      entry.hits = named.filter((term) =>
+        `${unit.context} ${unit.text}`.toLowerCase().includes(term)).length;
+      byTitle.set(unit.context, entry);
+    }
+    const ranked = [...byTitle.entries()]
+      .filter(([, e]) => e.price && (named.length === 0 || e.hits > 0))
+      .sort((a, b) => b[1].hits - a[1].hits || a[0].length - b[0].length);
+    if (ranked.length > 0) {
+      const [rawTitle, entry] = ranked[0];
+      // Unclosed-label records merge description prose into the
+      // context title; serve the product name only.
+      const title = cleanChunkText(rawTitle)
+        .split(/\b(?:description|product|price|variant|what's included|enter your)\b\s*:?/i)[0]
+        .replace(/[\s—–-]+$/, '').trim() || rawTitle;
+      return language === 'roman-urdu'
+        ? `Ji haan — ${title} ${currency}${entry.price} ka hai.`
+        : `Yes — the ${title} is ${currency}${entry.price}.`;
+    }
+    if (byTitle.size === 0) return null;
+  }
+
   // Suitability for a named animal: answer from the listed
   // suitability, explicitly — a dog-vest description dump never
   // answered "suitable for cats?" live.
@@ -1274,7 +1400,12 @@ export function buildGroundedExtractiveAnswer(
       /\bsuitable for\b/i.test(u.text)
       && named.every((t) => `${u.context} ${u.text}`.toLowerCase().includes(t)));
     if (unit) {
-      const listed = (unit.text.match(/\bsuitable for ([^.]+)/i) || [])[1]?.trim();
+      // A budget-sliced chunk can truncate the list mid-phrase
+      // ("suitable for small, medium an"); drop the dangling tail
+      // instead of quoting the fragment verbatim (eval Q20).
+      const listed = (unit.text.match(/\bsuitable for ([^.]+)/i) || [])[1]?.trim()
+        .replace(/\s+(an|a|and|or|the|for|with|to)$/i, '')
+        .replace(/[,\s]+$/, '');
       if (listed) {
         const matches = listed.toLowerCase().includes(asked);
         return matches
@@ -1338,15 +1469,15 @@ export function buildGroundedExtractiveAnswer(
       && (named.length === 0
         || named.some((t) => `${u.context} ${u.text}`.toLowerCase().includes(t))));
     const canonical: Array<[RegExp, string]> = [
-      [/\bXS\b|extra small/i, 'XS'], [/\bSmall\b/i, 'Small'],
-      [/\bMedium\b/i, 'Medium'], [/\bLarge\b/i, 'Large'],
+      [/\bXS\b|extra small/i, 'XS'], [/\bS\b|\bSmall\b/i, 'S'],
+      [/\bM\b|\bMedium\b/i, 'M'], [/\bL\b|\bLarge\b/i, 'L'],
       [/\bXL\b|extra large/i, 'XL'], [/\bXXL\b/i, 'XXL'],
     ];
     const foundSizes: string[] = [];
     let sizeContext = '';
     for (const unit of matching) {
       if (!/^(variant|size)/i.test(unit.text.trim())
-        && !/\bsizes?\b[^.]{0,60}\b(small|medium|large|xl)\b/i.test(unit.text)) continue;
+        && !/\bsizes?\b[^.]{0,60}\b(small|medium|large|xl|s|m|l)\b/i.test(unit.text)) continue;
       for (const [re, label] of canonical) {
         if (re.test(unit.text) && !foundSizes.includes(label)) {
           foundSizes.push(label);
@@ -1436,8 +1567,8 @@ export function buildGroundedExtractiveAnswer(
       }
       if (parts.length > (priceLine ? 1 : 0)) return parts.join(' ');
     }
-    return [priceLineFor(), ...picked.map((t) => (/[.!]$/.test(t) ? t : `${t}.`))]
-      .filter(Boolean).join(' ');
+    return dedupeFactSentences([priceLineFor(), ...picked.map((t) => (/[.!]$/.test(t) ? t : `${t}.`))]
+      .filter(Boolean).join(' ')) || null;
   }
 
   // Shipping questions get a dedicated composer: free-shipping fact
@@ -1527,9 +1658,12 @@ export function buildGroundedExtractiveAnswer(
       // Scope: a free-Australia claim must not silently extend to
       // NZ/US/international when that is what was asked.
       const askedOutsideScope = /\b(new zealand|nz|united states|usa|u\.s\.|america|international|overseas|worldwide)\b/i.test(message);
-      const scopeLine = askedOutsideScope && freeFact.scope && /australia/i.test(freeFact.scope)
+      const australiaScope = (freeFact.scope && /australia/i.test(freeFact.scope))
+        || /\b(ship|shipping|deliver\w*)\b[^.]{0,40}\b(within australia|australia-wide|in australia)\b/i.test(knowledge)
+        || /\bfree (shipping|delivery)\b[^.]{0,40}\baustralia/i.test(knowledge);
+      const scopeLine = askedOutsideScope && australiaScope
         && !/\b(new zealand|united states|international|worldwide)\b/i.test(knowledge)
-        ? `Free shipping is listed for ${freeFact.scope} only — I don't have free shipping to New Zealand or the US listed here, so I can't promise it there.`
+        ? `Free shipping is listed for Australia only — I don't have free shipping to New Zealand or the US listed here, so I can't promise it there.`
         : null;
       const trackingLine = /\btracking\b/i.test(knowledge)
         && !facts.join(' ').match(/\btracking\b/i)
@@ -1538,15 +1672,11 @@ export function buildGroundedExtractiveAnswer(
         : null;
       const rawAnswer = [priceLine, guaranteeLine, scopeLine, ...facts, trackingLine]
         .filter(Boolean).join(' ');
-      // One fact, once: overlapping policy/FAQ chunks repeated the
-      // same shipping sentences two and three times live.
-      const seenSentences: string[] = [];
-      const deduped = replySentences(cleanChunkText(rawAnswer)).filter((sentence) => {
-        const key = sentence.toLowerCase().replace(/\s+/g, ' ').trim();
-        if (seenSentences.some((k) => k === key || k.includes(key) || key.includes(k))) return false;
-        seenSentences.push(key);
-        return true;
-      }).join(' ');
+      // One fact, once: overlapping policy/FAQ/sale chunks restated
+      // the same shipping facts in different words two and three
+      // times live; semantic dedupe keeps each fact once and drops
+      // sale-deadline fragments from a shipping answer.
+      const deduped = dedupeFactSentences(rawAnswer, ['sale-deadline']);
       return deduped || null;
     }
   }
