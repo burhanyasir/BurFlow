@@ -2791,7 +2791,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
         // grounded path quote it. Dump carries a fuller deterministic
         // answer (contact channels, shipping ranges): prefer it.
         if (!dumpReply) declineReply = null;
-        else if (dumpReply.length > declineReply.length) {
+        // A dump answer that resolves a ranked-chunk "which item?"
+        // ask (wash guidance lives in the dump, eval Q19) wins even
+        // when it is shorter than the ask.
+        else if (dumpReply.length > declineReply.length
+          || (/^which item/i.test(declineReply) && !/^which item/i.test(dumpReply))) {
           declineReply = dumpReply;
           groundingKnowledge = dump;
         }
@@ -2859,9 +2863,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
     && (boundPre.length === 0 || isComboBundle(boundPre[0].title));
   const quantityNeedsDump = !!quantityAsk
     && !allCards.some((c) => /\b(2|two|3|three|4|four)[- ]?pack\b/i.test(c.title));
+  // Bundle ask: the bundle card must render even when ranked chunks
+  // carried only its prose record (eval Q6, no card live).
+  const bundleNeedsDump = /\b(bundle|combo)\b/i.test(message)
+    && !allCards.some((c) => isComboBundle(c.title));
   if (tenantOwnKnowledge && kbProvider?.getBusinessKnowledge
     && (allCards.length === 0 || salesIntent === 'objection' || salesIntent === 'comparison'
-      || priceNeedsDump || quantityNeedsDump)) {
+      || priceNeedsDump || quantityNeedsDump || bundleNeedsDump)) {
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump && dump !== groundingKnowledge) {
@@ -2872,7 +2880,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         if (!groundingKnowledge) groundingKnowledge = dump;
         // Headline/total may quote a dump-only price; the verifier
         // grounds numbers against groundingKnowledge, so it joins.
-        else if (priceNeedsDump || quantityNeedsDump) {
+        else if (priceNeedsDump || quantityNeedsDump || bundleNeedsDump) {
           groundingKnowledge = `${groundingKnowledge}\n${dump}`;
         }
       }
@@ -3018,6 +3026,25 @@ buyingIntentDetected: memory.buyingIntentDetected,
       if (dump) {
         advancedAnswer = buildWrongSizeExchangeAnswer(dump, visitorLanguage);
         if (advancedAnswer) groundingKnowledge = `${groundingKnowledge}\n${dump}`;
+      }
+    } catch {}
+  }
+  // Size-list ask: ranked chunks may carry no variant lines, so the
+  // qualifying ask answered with no sizes at all live (eval Q14).
+  // Retry against the dump and prefer an answer that lists sizes.
+  if (tenantOwnKnowledge && salesIntent === 'size'
+    && /\b(what|which) sizes?\b|\bsizes? (does|do|is|are|come|available)\b|\bcome in\b/i.test(message)
+    && !(advancedAnswer && /\b(sizes listed|comes in)\b/i.test(advancedAnswer))
+    && kbProvider?.getBusinessKnowledge) {
+    try {
+      const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+      if (dump && dump !== groundingKnowledge) {
+        const retry = buildSizeAnswer(message, dump, visitorLanguage, historyTexts)
+          || buildGroundedExtractiveAnswer(effectiveQuery, dump, visitorLanguage);
+        if (retry && /\b(sizes listed|comes in)\b/i.test(retry)) {
+          advancedAnswer = retry;
+          groundingKnowledge = `${groundingKnowledge}\n${dump}`;
+        }
       }
     } catch {}
   }

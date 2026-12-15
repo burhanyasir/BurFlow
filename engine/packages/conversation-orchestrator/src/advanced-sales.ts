@@ -832,11 +832,22 @@ export function buildSizeAnswer(
   // sizing fragment with no size list at all.
   if (!hasMeasurement && /\b(what|which) sizes?\b|\bsizes? (does|do|is|are|come|available)\b|\bcome in\b/i.test(message)) {
     const listed: string[] = [];
-    for (const m of (knowledge || '').matchAll(/\bVariant:\s*(xxs|xs|s|m|l|xl|xxl|small|medium|large)\b/gi)) {
-      const label = m[1].length <= 3 ? m[1].toUpperCase()
-        : m[1][0].toUpperCase() + m[1].slice(1).toLowerCase();
+    const pushSize = (raw: string) => {
+      const label = raw.length <= 3 ? raw.toUpperCase()
+        : raw[0].toUpperCase() + raw.slice(1).toLowerCase();
       if (!listed.includes(label)) listed.push(label);
+    };
+    for (const line of (knowledge || '').split(/\n+/)) {
+      if (!/^\s*(?:\[[^\]]*\]\s*)?(?:variant|size)s?\s*:/i.test(line)) continue;
+      for (const m of line.matchAll(/\b(xxs|xs|xl|xxl|small|medium|large)\b/gi)) pushSize(m[1]);
+      // Single-letter sizes only as a delimited variant token
+      // ("Variant: S", "Variant: Yellow / M"), never a stray letter.
+      for (const m of line.matchAll(/(?:variant|size)s?\s*:\s*(s|m|l)\b|[/|,-]\s*(s|m|l)\s*(?:[/|]|$)/gi)) {
+        pushSize(m[1] || m[2]);
+      }
     }
+    const order = ['XXS', 'XS', 'S', 'Small', 'M', 'Medium', 'L', 'Large', 'XL', 'XXL'];
+    listed.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     if (listed.length === 0) {
       const sizeLine = (knowledge || '').match(/\bSizes?\s*:?\s*((?:xxs|xs|s|m|l|xl|xxl|small|medium|large)(?:\s*[/,]\s*(?:xxs|xs|s|m|l|xl|xxl|small|medium|large))+)/i);
       if (sizeLine) {
@@ -850,7 +861,7 @@ export function buildSizeAnswer(
     if (listed.length > 0) {
       const between = /\bbetween sizes\b[^.]*\blarger size\b/i.test(knowledge)
         ? ' If your dog falls between sizes, choose the larger size.' : '';
-      const confirm = /\bconfirm[^.]{0,40}checkout\b|\bsize and colou?r at checkout\b/i.test(knowledge)
+      const confirm = /\bconfirm[^.]{0,60}checkout\b|\bsize[^.]{0,40}checkout\b|\bcheckout[^.]{0,40}size\b/i.test(knowledge)
         ? ' Confirm the size at checkout.' : '';
       return language === 'roman-urdu'
         ? `Listed sizes ye hain: ${listed.join(', ')}.${between ? ' Agar do sizes ke darmiyan ho to bara size lein.' : ''} Sahi size ke liye weight (kg) aur chest measure (cm) bata dein.`
@@ -887,9 +898,20 @@ export function buildSizeAnswer(
         ? `${given} ke liye size chart size ${row.label} kehta hai: ${row.line}.${missing}`
         : `For ${given}, the size chart says size ${row.label}: ${row.line}.${missing}`;
     }
+    const missingAsk = weightKg !== undefined && chestCm === undefined
+      ? (language === 'roman-urdu'
+        ? ' Chest ka measure (cm) bata dein — sab se choray hissay se, aglay pairon ke peeche se naapein — dono mil kar team sahi size confirm kar degi.'
+        : ' Share the chest measurement (cm) too — measure around the widest part of the chest, just behind the front legs — and the team can confirm the right size from both, so the wrong size is not sent.')
+      : chestCm !== undefined && weightKg === undefined
+        ? (language === 'roman-urdu'
+          ? ' Weight (kg) bhi bata dein, dono mil kar team sahi size confirm kar degi.'
+          : ' Share the weight (kg) too, and the team can confirm the right size from both.')
+        : (language === 'roman-urdu'
+          ? ' Team se confirm kar lein taake ghalat size na bheja jaye.'
+          : ' Please confirm with the team so the wrong size is not sent.');
     return language === 'roman-urdu'
-      ? `${given} ke liye mere paas jo size chart hai us mein koi matching row nahi hai, is liye main size ka andaza nahi lagaunga. Team se confirm kar lein taake ghalat size na bheja jaye.`
-      : `The size chart I have has no row covering ${given}, so I will not guess a size. Please confirm with the team so the wrong size is not sent.`;
+      ? `${given} ke liye mere paas jo size chart hai us mein koi matching row nahi hai, is liye main size ka andaza nahi lagaunga.${missingAsk}`
+      : `The size chart I have has no row covering ${given}, so I will not guess a size.${missingAsk}`;
   }
 
   if (hasMeasurement) {
