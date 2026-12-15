@@ -7,6 +7,7 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validationError, validateUUID } from '../middleware/validate';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { toCsv } from '../utils/csv-formatter';
+import { adminOrOwner, staffOrAbove } from '../middleware/roles';
 
 const logger = createLogger('saas-api:leads');
 
@@ -94,7 +95,8 @@ export function createLeadRoutes(
     }
   });
 
-  router.get('/export', (req: Request, res: Response) => {
+  // Bulk lead PII export is admin/owner only; viewers keep the list view.
+  router.get('/export', adminOrOwner(), (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;
       const format = (req.query.format as string || 'csv').toLowerCase();
@@ -104,10 +106,18 @@ export function createLeadRoutes(
       const startDate = req.query.startDate as string | undefined;
       const endDate = req.query.endDate as string | undefined;
 
+      // searchLeads caps page size at 100 by default, which silently
+      // truncated every export to the newest 100 leads. Export raises
+      // the ceiling to a bounded 10k and signals truncation honestly
+      // instead of pretending the file is complete.
+      const EXPORT_CAP = 10000;
       const result = leadRepo.searchLeads(tenantId, {
-        status, search, minScore, startDate, endDate, page: 1, limit: 100000,
+        status, search, minScore, startDate, endDate, page: 1, limit: EXPORT_CAP, maxLimit: EXPORT_CAP,
       });
       const leads = result.leads;
+      res.setHeader('X-Export-Total', String(result.total));
+      res.setHeader('X-Export-Returned', String(leads.length));
+      res.setHeader('X-Export-Truncated', result.total > leads.length ? 'true' : 'false');
 
       if (format === 'json') {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -126,7 +136,7 @@ export function createLeadRoutes(
     }
   });
 
-  router.patch('/:id', requireJsonObject, (req: Request, res: Response) => {
+  router.patch('/:id', staffOrAbove(), requireJsonObject, (req: Request, res: Response) => {
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
@@ -203,7 +213,7 @@ export function createLeadRoutes(
     }
   });
 
-  router.post('/webhook', requireJsonObject, (req: Request, res: Response) => {
+  router.post('/webhook', staffOrAbove(), requireJsonObject, (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;
       const body = req.body as Record<string, any>;

@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { TenantRepository, generateToken } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
+import { adminOrOwner } from '../middleware/roles';
 
 const logger = createLogger('saas-api:agency');
 
@@ -26,12 +27,7 @@ function serializeWorkspace(t: any) {
 export function createAgencyRoutes({ tenantRepo, jwtSecret }: AgencyRouteDeps): Router {
   const router = Router();
 
-  const adminOnly = (req: Request, res: Response, next: Function) => {
-    if (!req.user?.role || !['admin', 'owner'].includes(req.user.role)) {
-      return res.status(403).json({ error: 'Admin access required' });
-    }
-    next();
-  };
+  const adminOnly = adminOrOwner(tenantRepo);
 
   // List all sub-tenants (client workspaces) managed by this agency.
   // When called from a sub-tenant context, also returns the parent workspace so

@@ -7,7 +7,19 @@ import {
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validateRequiredEnum, validateEmail, validationError, validateUUID, LABEL_MAX } from '../middleware/validate';
 
-const VALID_TEAM_ROLES = ['owner', 'admin', 'support_agent', 'viewer'];
+// Ownership is never granted by invite or role edit — it only moves via
+// POST /transfer, which also updates tenants.owner_id. Allowing an
+// admin to invite/promote an 'owner' minted a second owner.
+const VALID_TEAM_ROLES = ['admin', 'support_agent', 'viewer'];
+
+// Invitation tokens are bearer credentials for joining the workspace.
+// The create response returns the token once to the admin/owner who
+// minted it (no invitation email is sent, so they must deliver the
+// accept link themselves); list responses never echo tokens.
+function publicInvitation(inv: Invitation) {
+  const { token: _token, ...rest } = inv as Invitation & { token?: string };
+  return rest;
+}
 const logger = createLogger('saas-api:team');
 
 export function createTeamRoutes(
@@ -117,7 +129,7 @@ export function createTeamRoutes(
       const tenantId = req.tenantId!;
       const status = req.query.status as string | undefined;
       const invitations = invitationRepo.listByTenant(tenantId, status);
-      res.json(invitations);
+      res.json(invitations.map(publicInvitation));
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'List invitations failed');
       res.status(500).json({ error: 'Failed to list invitations' });
@@ -149,7 +161,7 @@ export function createTeamRoutes(
 
   // ── Accept Invitation (public) ──
 
-  router.get('/invitations/accept/:token', (req: Request, res: Response) => {
+  const acceptInvitation = (req: Request, res: Response) => {
     try {
       const invitation = invitationRepo.findByToken(req.params.token);
       if (!invitation) return res.status(404).json({ error: 'Invitation not found' });
@@ -158,6 +170,15 @@ export function createTeamRoutes(
 
       const user = userRepo.findByEmail(invitation.email);
       if (!user) return res.status(404).json({ error: 'User not found' });
+      // The signed-in user must be the invitee. Possessing the token is
+      // not enough to enrol somebody else (or to enrol yourself under
+      // an invitation addressed to another person).
+      if (!req.user?.sub || req.user.sub !== user.id) {
+        return res.status(403).json({ error: 'This invitation was issued to a different account' });
+      }
+      if (teamRepo.findByTenantAndUser(invitation.tenantId, user.id)) {
+        return res.status(409).json({ error: 'User is already a team member' });
+      }
 
       const member = teamRepo.add(
         invitation.tenantId, user.id, user.email, user.name,
@@ -177,7 +198,9 @@ export function createTeamRoutes(
       createContextLogger(logger).error({ err }, 'Accept invitation failed');
       res.status(500).json({ error: 'Failed to accept invitation' });
     }
-  });
+  };
+  router.get('/invitations/accept/:token', acceptInvitation);
+  router.post('/invitations/accept/:token', acceptInvitation);
 
   // ── Remove Member ──
 
@@ -192,6 +215,10 @@ export function createTeamRoutes(
 
       if (member.userId === req.user!.sub) {
         return res.status(400).json({ error: 'Cannot remove yourself. Transfer ownership first.' });
+      }
+      const tenant = tenantRepo.findById(tenantId);
+      if (tenant && member.userId === tenant.ownerId) {
+        return res.status(400).json({ error: 'Cannot remove the workspace owner. Transfer ownership first.' });
       }
 
       teamRepo.remove(req.params.id, tenantId);
@@ -225,8 +252,9 @@ export function createTeamRoutes(
       const member = teamRepo.findById(req.params.id);
       if (!member || member.tenantId !== tenantId) return res.status(404).json({ error: 'Member not found' });
 
-      if (member.userId === req.user!.sub && member.role === 'owner') {
-        return res.status(400).json({ error: 'Cannot demote yourself from owner. Transfer ownership first.' });
+      const tenant = tenantRepo.findById(tenantId);
+      if (tenant && member.userId === tenant.ownerId) {
+        return res.status(400).json({ error: 'Cannot change the workspace owner role. Transfer ownership first.' });
       }
 
       const updated = teamRepo.updateRole(req.params.id, role as TeamRole);
@@ -286,5 +314,31 @@ export function createTeamRoutes(
     }
   });
 
+  return router;
+}
+
+/**
+ * Invitation accept mounted with authentication only (no tenant guard):
+ * an invitee who owns no workspace yet has no tenant claim the guard
+ * could verify, so mounting accept behind the guard made team-only
+ * invitations unusable. Identity is still enforced in the handler —
+ * the signed-in account must be the invited email's account.
+ */
+export function createInvitationAcceptRoutes(
+  teamRepo: TeamMemberRepository,
+  invitationRepo: InvitationRepository,
+  activityRepo: ActivityRepository,
+  tenantRepo: TenantRepository,
+  userRepo: UserRepository,
+): Router {
+  const full = createTeamRoutes(teamRepo, invitationRepo, activityRepo, tenantRepo, userRepo);
+  const router = Router();
+  router.use((req: Request, res: Response, next: Function) => {
+    if (/^\/invitations\/accept\/[^/]+$/.test(req.path)
+      && (req.method === 'GET' || req.method === 'POST')) {
+      return (full as any)(req, res, next);
+    }
+    return next();
+  });
   return router;
 }

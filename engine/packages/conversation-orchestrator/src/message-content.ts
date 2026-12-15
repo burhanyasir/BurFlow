@@ -39,7 +39,8 @@ export interface NormalizedContent {
   rejectedImages: number;
 }
 
-const DEFAULT_MAX_LENGTH = 50000;
+/** Matches MESSAGE_MAX in saas-api validate.ts (visitor message cap). */
+const DEFAULT_MAX_LENGTH = 4000;
 
 export function normalizeMessageContent(
   content: unknown,

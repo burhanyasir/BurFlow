@@ -29,7 +29,10 @@ export default function AnalyticsDashboard() {
 
   const sessions = sessionsData?.sessions || [];
   const intelSessions = sessions.filter(s => s.hasIntel);
-  const avgConfidence = intelSessions.length > 0 ? Math.round(intelSessions.reduce((sum, s) => sum + ((s as any).confidence || 0), 0) / intelSessions.length) : 0;
+  const measuredConfidence = intelSessions.filter(s => typeof (s as any).confidence === 'number');
+  const avgConfidence = measuredConfidence.length > 0
+    ? Math.round(measuredConfidence.reduce((sum, s) => sum + (s as any).confidence, 0) / measuredConfidence.length)
+    : null; // not measured — render —, never a fabricated 0%
 
   const dailyVolume = useMemo(() => {
     return [...Array(7)].map((_, i) => {
@@ -136,14 +139,14 @@ export default function AnalyticsDashboard() {
             <StatCard
               icon={<CheckCircle2 className="size-4" />}
               label="Avg Confidence"
-              value={`${avgConfidence}%`}
-              hint="Across sessions with intelligence"
+              value={avgConfidence === null ? '—' : `${avgConfidence}%`}
+              hint={avgConfidence === null ? 'Not measured yet' : 'Across measured sessions'}
             />
             <StatCard
               icon={<Target className="size-4" />}
               label="Qualification Rate"
               value={data?.qualificationCompletionRate != null ? `${data.qualificationCompletionRate}%` : '\u2014'}
-              hint="Completed the qualification flow"
+              hint="Lead captured or 3+ turns"
             />
             <StatCard
               icon={<ArrowRight className="size-4" />}

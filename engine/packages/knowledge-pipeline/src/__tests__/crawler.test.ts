@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   WebsiteCrawler,
+  parseSitemapUrl,
   extractJsonLdText,
   formatShopifyProducts,
   looksLikePriceTable,
@@ -220,5 +221,56 @@ describe('WebsiteCrawler', () => {
     expect(docs.length).toBe(9);
     expect(maxInFlight).toBeGreaterThan(1);
     expect(maxInFlight).toBeLessThanOrEqual(4);
+  });
+});
+
+
+describe('parseSitemapUrl SSRF guard', () => {
+  const budget = () => ({ remaining: 1000, childSitemapsLeft: 12 });
+
+  it('never fetches a child sitemap pointing at a private/metadata host', async () => {
+    const fetched: string[] = [];
+    const fetchImpl = (async (input: any) => {
+      const url = typeof input === 'string' ? input : input.url;
+      fetched.push(url);
+      return {
+        ok: true, status: 200,
+        headers: new Headers({ 'content-type': 'application/xml' }),
+        text: async () => `<?xml version="1.0"?><sitemapindex>
+          <sitemap><loc>http://169.254.169.254/latest/meta-data/</loc></sitemap>
+          <sitemap><loc>http://127.0.0.1:8080/admin</loc></sitemap>
+        </sitemapindex>`,
+      } as any;
+    }) as any;
+    const urls = await parseSitemapUrl('https://93.184.216.34/sitemap.xml', 0, budget(), fetchImpl, {}, false);
+    expect(urls).toEqual([]);
+    expect(fetched).toEqual(['https://93.184.216.34/sitemap.xml']);
+  });
+
+  it('does not follow a redirect into a private host', async () => {
+    const fetched: string[] = [];
+    const fetchImpl = (async (input: any, init?: any) => {
+      const url = typeof input === 'string' ? input : input.url;
+      fetched.push(url);
+      expect(init?.redirect).toBe('manual');
+      return {
+        ok: false, status: 302,
+        headers: new Headers({ location: 'http://10.0.0.5/internal' }),
+        text: async () => '',
+      } as any;
+    }) as any;
+    const urls = await parseSitemapUrl('https://93.184.216.34/sitemap.xml', 0, budget(), fetchImpl, {}, false);
+    expect(urls).toEqual([]);
+    expect(fetched).toEqual(['https://93.184.216.34/sitemap.xml']);
+  });
+
+  it('still collects URLs from a public sitemap', async () => {
+    const fetchImpl = (async () => ({
+      ok: true, status: 200,
+      headers: new Headers({ 'content-type': 'application/xml' }),
+      text: async () => `<?xml version="1.0"?><urlset><url><loc>https://93.184.216.34/products/vest</loc></url></urlset>`,
+    } as any)) as any;
+    const urls = await parseSitemapUrl('https://93.184.216.34/sitemap.xml', 0, budget(), fetchImpl, {}, false);
+    expect(urls).toEqual(['https://93.184.216.34/products/vest']);
   });
 });

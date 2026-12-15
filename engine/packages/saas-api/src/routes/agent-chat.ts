@@ -6,6 +6,7 @@ import {
 import { createLogger } from '@conversation-engine/logger';
 import { MESSAGE_MAX, validateUUID } from '../middleware/validate';
 import { takeoverEvents, writeSseEvent, openSessionEventStream } from '../services/takeover-events';
+import { staffOrAbove } from '../middleware/roles';
 
 const logger = createLogger('saas-api:agent-chat');
 
@@ -185,7 +186,7 @@ export function createAgentChatRoutes(
   });
 
   // POST /api/sessions/:id/takeover — take control of a live session
-  router.post('/:id/takeover', (req: Request, res: Response) => {
+  router.post('/:id/takeover', staffOrAbove(), (req: Request, res: Response) => {
     const err = validateUUID(req.params.id, 'id');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
 
@@ -244,7 +245,7 @@ export function createAgentChatRoutes(
   });
 
   // POST /api/sessions/:id/release — hand control back to the AI
-  router.post('/:id/release', (req: Request, res: Response) => {
+  router.post('/:id/release', staffOrAbove(), (req: Request, res: Response) => {
     const err = validateUUID(req.params.id, 'id');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
 
@@ -280,7 +281,7 @@ export function createAgentChatRoutes(
   });
 
   // POST /api/sessions/:id/message — agent sends a manual reply to the visitor
-  router.post('/:id/message', (req: Request, res: Response) => {
+  router.post('/:id/message', staffOrAbove(), (req: Request, res: Response) => {
     const err = validateUUID(req.params.id, 'id');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
 

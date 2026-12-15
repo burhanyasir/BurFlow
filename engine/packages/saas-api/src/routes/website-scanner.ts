@@ -4,6 +4,7 @@ import {
   WebsiteScanRepository, ScannedPageRepository, KbChunkRepository,
   computeNextScanAt,
 } from '@conversation-engine/saas-core';
+import { adminOrOwner } from '../middleware/roles';
 
 export interface WebsiteScannerRouteDeps {
   scanner: WebsiteScannerService;
@@ -22,7 +23,7 @@ export function createWebsiteScannerRoutes(deps: WebsiteScannerRouteDeps): Route
   const router = Router();
 
   // POST /api/knowledge/scan — start a website scan
-  router.post('/scan', (req: Request, res: Response) => {
+  router.post('/scan', adminOrOwner(), (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId;
       if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
@@ -90,7 +91,7 @@ export function createWebsiteScannerRoutes(deps: WebsiteScannerRouteDeps): Route
   });
 
   // PUT /api/knowledge/scan/schedule — schedule an existing scan for a site
-  router.put('/scan/schedule', (req: Request, res: Response) => {
+  router.put('/scan/schedule', adminOrOwner(), (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId;
       if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });

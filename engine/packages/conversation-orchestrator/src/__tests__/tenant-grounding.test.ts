@@ -89,7 +89,7 @@ describe('numeric price grounding', () => {
   const knowledge = 'Product: Dog Cooling Vest\nPrice: A$59.95\nAvailability: In stock';
 
   it('keeps a reply whose price appears in tenant knowledge', () => {
-    const reply = 'The Dog Cooling Vest is A$59.95 and in stock.';
+    const reply = 'The Dog Cooling Vest is A$59.95.';
     expect(replaceUngroundedPlatformSpeech(reply, knowledge)).toBe(reply);
   });
 

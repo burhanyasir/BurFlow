@@ -4,6 +4,7 @@ import {
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { parsePagination } from '../middleware/validate';
+import { adminOrOwner } from '../middleware/roles';
 
 const logger = createLogger('saas-api:audit');
 
@@ -20,12 +21,7 @@ const VALID_EVENTS = [
 export function createAuditRoutes(auditRepo: AuditLogRepository): Router {
   const router = Router();
 
-  const adminOnly = (req: Request, res: Response, next: Function) => {
-    if (!req.user?.role || !['admin', 'owner'].includes(req.user.role)) {
-      return res.status(403).json({ error: 'Admin access required' });
-    }
-    next();
-  };
+  const adminOnly = adminOrOwner();
 
   router.get('/', adminOnly, (req: Request, res: Response) => {
     try {

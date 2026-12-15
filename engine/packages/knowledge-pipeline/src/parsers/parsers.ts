@@ -627,23 +627,108 @@ export function formatShopifyProducts(payload: unknown, origin: string, currency
   return records;
 }
 
-async function parseSitemapUrl(
+const PRIVATE_IP_PATTERNS = [
+  /^127\./, /^10\./, /^172\.(1[6-9]|2[0-9]|3[01])\./, /^192\.168\./,
+  /^169\.254\./, /^0\./, /^::1$/, /^fc00:/i, /^fd[0-9a-f]{2}:/i, /^fe80:/i,
+  /^::ffff:(\d{1,3}\.){3}\d{1,3}$/i, /^100\.6[4-9]\./, /^100\.[7-9]\d\./,
+  /^100\.1[0-1]\d\./, /^100\.12[0-7]\./,
+];
+
+function isPrivateHostLiteral(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
+  if (host.endsWith('.internal') || host.endsWith('.intranet') || host.endsWith('.home.arpa')) return true;
+  return PRIVATE_IP_PATTERNS.some((pattern) => pattern.test(host));
+}
+
+/**
+ * SSRF check for one sitemap fetch hop: http/https only, no embedded
+ * credentials, no private literal host, and every DNS answer public.
+ * Child sitemap URLs come from the scanned site's own sitemap index, so
+ * they are attacker-controlled exactly like the entry URL.
+ */
+async function assertSitemapUrlPublic(rawUrl: string, allowPrivateHosts: boolean): Promise<URL | null> {
+  let url: URL;
+  try { url = new URL(rawUrl); } catch { return null; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (url.username || url.password) return null;
+  if (allowPrivateHosts) return url;
+  if (isPrivateHostLiteral(url.hostname)) return null;
+  try {
+    const answers = await dnsLookupAsync(url.hostname.replace(/^\[|\]$/g, ''), { all: true });
+    if (answers.length === 0) return null;
+    if (answers.some((a) => PRIVATE_IP_PATTERNS.some((pattern) => pattern.test(a.address)))) return null;
+  } catch { return null; }
+  return url;
+}
+
+const SITEMAP_MAX_BYTES = 2 * 1024 * 1024;
+
+/** Fetch one sitemap document: manual redirects re-validated per hop,
+ *  15s timeout, body streamed with a hard cap. */
+async function fetchSitemapText(
+  sitemapUrl: string,
+  fetchImpl: typeof fetch,
+  headers: Record<string, string>,
+  allowPrivateHosts: boolean,
+): Promise<string | null> {
+  let currentUrl = sitemapUrl;
+  for (let hop = 0; hop <= 5; hop++) {
+    const validated = await assertSitemapUrlPublic(currentUrl, allowPrivateHosts);
+    if (!validated) return null;
+    let response: Response;
+    try {
+      response = await fetchImpl(validated.toString(), {
+        signal: AbortSignal.timeout(15000),
+        headers: { 'User-Agent': 'BurFlowBot/1.0 (+https://burflow.com/bot)', ...headers },
+        redirect: 'manual',
+      });
+    } catch { return null; }
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      if (!location) return null;
+      try { currentUrl = new URL(location, validated).toString(); } catch { return null; }
+      continue;
+    }
+    if (!response.ok) return null;
+    const reader = (response as any).body?.getReader?.();
+    if (!reader) return (await response.text()).slice(0, SITEMAP_MAX_BYTES);
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        chunks.push(value);
+        total += value.length;
+        if (total >= SITEMAP_MAX_BYTES) {
+          try { await reader.cancel(); } catch { /* already closed */ }
+          break;
+        }
+      }
+    } catch { /* partial sitemap still yields URLs */ }
+    return new TextDecoder('utf-8', { fatal: false })
+      .decode(Buffer.concat(chunks))
+      .slice(0, SITEMAP_MAX_BYTES);
+  }
+  return null;
+}
+
+/** Exported for SSRF regression tests. */
+export async function parseSitemapUrl(
   sitemapUrl: string,
   depth = 0,
   budget: { remaining: number; childSitemapsLeft: number } = { remaining: 1000, childSitemapsLeft: 12 },
   fetchImpl: typeof fetch = fetch,
   headers: Record<string, string> = {},
+  allowPrivateHosts = false,
 ): Promise<string[]> {
   if (depth > 3 || budget.remaining <= 0) return [];
   const urls: string[] = [];
   try {
-    const response = await fetchImpl(sitemapUrl, {
-      signal: AbortSignal.timeout(15000),
-      headers: { 'User-Agent': 'BurFlowBot/1.0 (+https://burflow.com/bot)', ...headers },
-      redirect: 'follow',
-    });
-    if (!response.ok) return urls;
-    const xml = await response.text();
+    const xml = await fetchSitemapText(sitemapUrl, fetchImpl, headers, allowPrivateHosts);
+    if (!xml) return urls;
     // Child sitemaps first (index files): product/collection sitemaps
     // before blog/page sitemaps, and only a bounded number of them, so
     // a huge sitemap index cannot eat the whole crawl job.
@@ -659,7 +744,7 @@ async function parseSitemapUrl(
       for (const child of childSitemaps) {
         if (budget.remaining <= 0 || budget.childSitemapsLeft <= 0) break;
         budget.childSitemapsLeft--;
-        const childUrls = await parseSitemapUrl(child, depth + 1, budget, fetchImpl, headers);
+        const childUrls = await parseSitemapUrl(child, depth + 1, budget, fetchImpl, headers, allowPrivateHosts);
         urls.push(...childUrls);
       }
       return [...new Set(urls)].slice(0, 1000);
@@ -774,12 +859,7 @@ function contentQualityScore(text: string, rawHtml?: string): { score: number; r
 }
 
 export class WebsiteCrawler implements WebCrawler {
-  private static PRIVATE_IP_PATTERNS = [
-    /^127\./, /^10\./, /^172\.(1[6-9]|2[0-9]|3[01])\./, /^192\.168\./,
-    /^169\.254\./, /^0\./, /^::1$/, /^fc00:/i, /^fd[0-9a-f]{2}:/i, /^fe80:/i,
-    /^::ffff:(\d{1,3}\.){3}\d{1,3}$/i, /^100\.6[4-9]\./, /^100\.[7-9]\d\./,
-    /^100\.1[0-1]\d\./, /^100\.12[0-7]\./,
-  ];
+  private static PRIVATE_IP_PATTERNS = PRIVATE_IP_PATTERNS;
   private static SCHEME_ALLOW = new Set(['http:', 'https:']);
   private static MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
   private static FIRST_BYTE_TIMEOUT_MS = 8000;
@@ -1009,11 +1089,6 @@ export class WebsiteCrawler implements WebCrawler {
         const ALLOWED_TYPES = ['text/html', 'application/xhtml+xml', 'text/plain', 'application/xml', 'text/xml', ...(opts?.acceptJson ? ['application/json'] : [])];
         const isAllowed = ALLOWED_TYPES.some(t => contentType.includes(t));
 
-        if (!isAllowed && contentType) {
-          const sniff = await response.clone().text().then(t => t.slice(0, 1024).trim(), () => '');
-          const looksLikeMarkup = /^<(!doctype|html|\/html|\?xml)/i.test(sniff) || /^<!doctype/i.test(sniff);
-          if (!looksLikeMarkup) return null;
-        }
 
         const reader = response.body?.getReader?.();
         if (!reader) {
@@ -1038,6 +1113,11 @@ export class WebsiteCrawler implements WebCrawler {
         clearTimeout(totalTimer);
 
         const body = new TextDecoder('utf-8', { fatal: false }).decode(Buffer.concat(chunks));
+        if (!isAllowed && contentType) {
+          const sniff = body.slice(0, 1024).trim();
+          const looksLikeMarkup = /^<(!doctype|html|\/html|\?xml)/i.test(sniff);
+          if (!looksLikeMarkup) return null;
+        }
         return { ok: response.ok, status: response.status, contentType, body, redirected };
       } catch {
         clearTimeout(totalTimer);
@@ -1186,6 +1266,7 @@ export class WebsiteCrawler implements WebCrawler {
             `${origin}${path}`, 0, budget,
             options?.fetchImpl || fetch,
             this.requestHeaders(),
+            options?.allowPrivateHosts ?? false,
           ));
         }
         const sameHost = found.filter((u) => {

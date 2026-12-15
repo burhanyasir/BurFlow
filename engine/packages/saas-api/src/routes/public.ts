@@ -7,6 +7,42 @@ import { getEmailService } from '../services/email';
 
 const logger = createLogger('saas-api:public');
 
+/** Hard cap for preview-scan page bodies (bytes read, not chars kept). */
+export const PREVIEW_SCAN_MAX_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Read a response body with a hard byte cap, aborting the stream once
+ * the cap is hit. Buffering the full body and slicing afterwards let a
+ * hostile or broken site exhaust memory on an unauthenticated route.
+ */
+export async function readBodyCapped(
+  res: { body?: { getReader?: () => any } | null; text: () => Promise<string> },
+  maxBytes: number = PREVIEW_SCAN_MAX_BYTES,
+): Promise<string> {
+  const reader = res.body?.getReader?.();
+  if (!reader) return (await res.text()).slice(0, maxBytes);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      chunks.push(value);
+      total += value.length;
+      if (total >= maxBytes) {
+        try { await reader.cancel(); } catch { /* already closed */ }
+        break;
+      }
+    }
+  } catch {
+    /* partial body is still parseable for a preview */
+  }
+  return new TextDecoder('utf-8', { fatal: false })
+    .decode(Buffer.concat(chunks))
+    .slice(0, maxBytes);
+}
+
 /**
  * BurFlow's own sales tenant. The landing page and marketing forms capture
  * inbound demand here, and the demo widget (burflow-saas) is the same tenant —
@@ -307,8 +343,7 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
               continue;
             }
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const text = await res.text();
-            return text.slice(0, 5 * 1024 * 1024);
+            return await readBodyCapped(res);
           } finally {
             clearTimeout(timer);
           }

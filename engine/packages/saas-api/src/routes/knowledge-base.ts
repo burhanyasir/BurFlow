@@ -4,6 +4,7 @@ import {
   requireJsonObject, validateUUID, validateRequiredString, validateOptionalString,
   validateRequiredEnum, validationError, NAME_MAX, DESCRIPTION_MAX, LABEL_MAX, VALID_DOC_SOURCE_TYPES,
 } from '../middleware/validate';
+import { adminOrOwner } from '../middleware/roles';
 
 export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRepo: KbDocumentRepository): Router {
   const router = Router();
@@ -14,7 +15,7 @@ export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRe
     res.json({ knowledgeBases: bases });
   });
 
-  router.post('/', requireJsonObject, (req: Request, res: Response) => {
+  router.post('/', adminOrOwner(), requireJsonObject, (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
     const { name, description } = req.body;
 
@@ -40,7 +41,7 @@ export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRe
     res.json({ knowledgeBase: kb });
   });
 
-  router.delete('/:id', (req: Request, res: Response) => {
+  router.delete('/:id', adminOrOwner(), (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
 
     const idErr = validateUUID(req.params.id, 'id');
@@ -64,7 +65,7 @@ export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRe
     res.json({ documents: docs });
   });
 
-  router.post('/:id/documents', requireJsonObject, (req: Request, res: Response) => {
+  router.post('/:id/documents', adminOrOwner(), requireJsonObject, (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
 
     const idErr = validateUUID(req.params.id, 'id');

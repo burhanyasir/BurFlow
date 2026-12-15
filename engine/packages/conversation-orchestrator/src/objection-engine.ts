@@ -43,7 +43,7 @@ export function handleObjection(message: string): ObjectionResult {
       isObjection: true,
       category: 'security',
       groundedAnswer:
-        "Your customer data and documentation are strictly isolated in multi-tenant or single-tenant storage and processed via zero-retention API pipelines. Your data is NEVER used to train public foundation models. We support enterprise SSO/SAML, SOC 2 audit readiness, and GDPR compliance.",
+        "Your workspace data is kept separate from other workspaces, and we do not train models on your customer conversations. To be upfront: we do not currently hold SOC 2 or similar certifications, SSO/SAML is not available today, and conversation text is processed by the AI providers listed on our subprocessors page. If a certification is a hard requirement, tell us before relying on BurFlow.",
       sources: ['Trust & Security', 'Enterprise Features'],
       proof: 'Security controls and compliance certifications summary',
       documentation: '/docs/security',

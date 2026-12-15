@@ -202,8 +202,14 @@ export function createSupportRoutes(
       const authHeader = req.headers.authorization!;
       const payload = jwt.verify(authHeader.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;
       const user = userRepo.findById(payload.sub);
-      const tenants = user ? tenantRepo.findByOwner(user.id) : [];
-      const tenant = tenants[0];
+      // Payment confirmation is a billing action on the claim tenant:
+      // owner/admin in the database only (a viewer/support token, or a
+      // removed member's stale token, must not submit payments).
+      const tenant = payload.tenantId ? tenantRepo.findById(payload.tenantId) : null;
+      const role = tenant && user ? tenantRepo.roleForUser(tenant.id, user.id) : null;
+      if (!tenant || !role || !['owner', 'admin'].includes(role)) {
+        return res.status(403).json({ error: 'Insufficient permissions' });
+      }
 
       const { requestedPlan, amount, walletAccount, screenshotUrl, billingPeriod } = req.body;
       if (!requestedPlan) return res.status(400).json({ error: 'Plan required' });

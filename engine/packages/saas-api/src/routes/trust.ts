@@ -6,6 +6,7 @@ import {
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { validateUUID } from '../middleware/validate';
+import { adminOrOwner } from '../middleware/roles';
 
 const logger = createLogger('saas-api:trust');
 
@@ -19,12 +20,7 @@ export function createTrustRoutes(
 ): Router {
   const router = Router();
 
-  const adminOnly = (req: Request, res: Response, next: Function) => {
-    if (!req.user?.role || !['admin', 'owner'].includes(req.user.role)) {
-      return res.status(403).json({ error: 'Admin access required' });
-    }
-    next();
-  };
+  const adminOnly = adminOrOwner();
 
   // ── Uptime ──
 

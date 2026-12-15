@@ -227,7 +227,7 @@ export function createApiKeyRoutes(
     }
   });
 
-  router.get('/:id/usage', (req: Request, res: Response) => {
+  router.get('/:id/usage', adminOnly, (req: Request, res: Response) => {
     try {
       if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
       const idErr = validateUUID(req.params.id, 'id');

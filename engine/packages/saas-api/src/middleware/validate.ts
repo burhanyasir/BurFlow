@@ -285,7 +285,9 @@ export const LABEL_MAX = 100;
 export const DESCRIPTION_MAX = 500;
 export const PASSWORD_MIN = 8;
 export const PASSWORD_MAX = 128;
-export const MESSAGE_MAX = 50000;
+/** Visitor/agent message cap. Was 50000 — one message could carry a
+ *  full prompt-injection payload. 4000 chars (~650 words) is generous. */
+export const MESSAGE_MAX = 4000;
 
 export const VALID_API_KEY_ROLES = ['admin', 'operator', 'service', 'end-user'] as const;
 export const VALID_SUBSCRIPTION_PLANS = ['free', 'starter', 'professional', 'enterprise', 'pro', 'advanced'] as const;

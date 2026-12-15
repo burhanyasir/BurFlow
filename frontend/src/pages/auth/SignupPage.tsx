@@ -83,20 +83,23 @@ export default function SignupPage() {
   })();
   // Carry the scanned site into onboarding: workspace website + first
   // knowledge source, so setup starts with it already filled in.
+  // A ?url= signup is a NEW account for THIS site: any saved progress on
+  // this browser belongs to a previous account/site (stale tenantId,
+  // embed snippet, completed steps) and must not leak into it, and the
+  // freshly scanned URL must win over a stale saved website.
   useEffect(() => {
     if (!normalizedScannedUrl) return;
     try {
       const key = 'onboarding_v2_progress';
-      const saved = JSON.parse(localStorage.getItem(key) || '{}');
-      const merged = {
-        ...saved,
-        workspace: { ...(saved.workspace || {}), website: saved.workspace?.website || normalizedScannedUrl },
-        knowledge: {
-          ...(saved.knowledge || {}),
-          websites: Array.from(new Set([...(saved.knowledge?.websites || []), normalizedScannedUrl])),
-        },
+      const fresh = {
+        currentStep: 0,
+        completedSteps: [],
+        workspace: { name: '', website: normalizedScannedUrl, industry: '', tenantId: null, slug: null },
+        knowledge: { files: [], websites: [normalizedScannedUrl], faqs: '', uploaded: false, knowledgeBaseId: null },
+        onboardingComplete: false,
+        demoDataLoaded: false,
       };
-      localStorage.setItem(key, JSON.stringify(merged));
+      localStorage.setItem(key, JSON.stringify(fresh));
     } catch { /* storage unavailable — signup still works */ }
   }, [normalizedScannedUrl]);
   const [showPassword, setShowPassword] = useState(false);
@@ -123,7 +126,9 @@ export default function SignupPage() {
     try {
       await signup(email.trim(), password, name.trim(), companyName.trim() || undefined);
       addToast('Welcome to BurFlow. Your sales agent workspace is ready.', 'success');
-      navigate('/dashboard', { replace: true });
+      // Scanned-site signups go straight into setup with the URL
+      // pre-filled; landing on the empty dashboard discarded the carry.
+      navigate(normalizedScannedUrl ? '/dashboard/onboarding' : '/dashboard', { replace: true });
     } catch (err: any) {
       addToast(err.message || 'Signup failed', 'error');
     } finally {

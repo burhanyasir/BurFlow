@@ -186,3 +186,117 @@ describe('live miss round 2: name/amount coherence', () => {
     expect(a).not.toContain('74.90');
   });
 });
+
+import { detectSalesIntent } from '../advanced-sales';
+import { resolveFollowUpQuery } from '../tenant-grounding';
+
+describe('overnight: roman keemat spelling + objection product binding', () => {
+  const POLICY = [
+    '[Shipping] Free shipping Australia-wide — no shipping charge at checkout.',
+    '[Shipping] Orders are usually dispatched within 1-3 business days.',
+    '[Shipping] Estimated delivery is 7-17 days after dispatch. Tracking is provided.',
+    '[Returns] Wrong-size exchange is available within 30 days of delivery. Return postage is at your cost.',
+  ].join('\n');
+  const VEST = '[Dog Cooling Vest] Product: Dog Cooling Vest — Wet, Wring & Wear | Price: AUD 59.95 | URL: https://wagbreeze-au.myshopify.com/products/dog-cooling-vest';
+
+  it('keemat spelling still answers price + shipping, both halves', () => {
+    const a = buildGroundedExtractiveAnswer(
+      'Cooling vest ki keemat kitni hai aur shipping kab milegi?', `${VEST}\n${POLICY}`, 'roman-urdu')!;
+    expect(a).toContain('59.95');
+    expect(a).toMatch(/shipping free hai/);
+    expect(a).toContain('7-17');
+  });
+
+  it('mehenga spelling is an objection', () => {
+    expect(detectSalesIntent('bohat mehenga hai')).toBe('objection');
+    const cards = extractProductCards(`${VEST}\n${POLICY}`, 12);
+    const a = buildObjectionAnswer('bohat mehenga hai', `${VEST}\n${POLICY}`, cards, 'roman-urdu',
+      ['How much is the dog cooling vest?'])!;
+    expect(a).toMatch(/Samajh sakta hoon/);
+  });
+
+  it('objection follow-up borrows the history product for retrieval', () => {
+    const q = resolveFollowUpQuery("That's too expensive", ['How much is the dog cooling vest?']);
+    expect(q).toContain('dog cooling vest');
+    const named = resolveFollowUpQuery('cooling vest bohat mehnga hai', ['How much is the cat hammock?']);
+    expect(named).not.toContain('hammock');
+  });
+
+  it('wrong-product pool never quotes another product sale for a vest objection', () => {
+    const pool = [
+      '[Cooling Bandana 2-Pack] Product: Cooling Bandana 2-Pack | Price: AUD 24.95 | Compare-at price: AUD 39.95',
+      '[Paw Cleaner Cup] Product: Paw Cleaner Cup | Price: AUD 24.95 | Compare-at price: AUD 34.95',
+      POLICY,
+    ].join('\n');
+    const a = buildObjectionAnswer("That's too expensive", pool,
+      extractProductCards(pool, 12), 'en', ['How much is the dog cooling vest?'])!;
+    expect(a).not.toContain('Bandana');
+    expect(a).not.toContain('24.95');
+    expect(a).toMatch(/exchange within 30 days/);
+  });
+
+  it('one shared category word does not bind a neighbour in a tiny pool', () => {
+    const pool = [
+      '[Dog Car Hammock] Product: Dog Car Hammock & Waterproof Seat Cover | Price: AUD 79.95 | Compare-at price: AUD 109.95',
+      POLICY,
+    ].join('\n');
+    const a = buildObjectionAnswer('Bohat mehnga hai', pool,
+      extractProductCards(pool, 12), 'roman-urdu', ['How much is the dog cooling vest?'])!;
+    expect(a).not.toContain('Car Hammock');
+    expect(a).not.toContain('79.95');
+  });
+
+  it('vest descriptor suffix still pairs with its own 2-pack saving; harness sale is not quoted', () => {
+    const kb = [
+      VEST,
+      '[Dog Cooling Vest Harness] Product: Dog Cooling Vest Harness — Reflective Quick-Release | Price: AUD 59.95 | Compare-at price: AUD 84.95',
+      '[Dog Cooling Vest 2-Pack] Product: Dog Cooling Vest 2-Pack | Price: AUD 99.95',
+      '[Cooling Vest + Cooling Bandana Bundle] Product: Cooling Vest + Cooling Bandana Bundle | Price: AUD 74.90 | Compare-at price: AUD 84.90',
+      POLICY,
+    ].join('\n');
+    const a = buildObjectionAnswer("That's too expensive", kb,
+      extractProductCards(kb, 12), 'en', ['How much is the dog cooling vest?'])!;
+    expect(a).toContain('Dog Cooling Vest 2-Pack');
+    expect(a).toContain('99.95');
+    expect(a).toContain('19.95');
+    expect(a).not.toContain('Harness');
+    expect(a).not.toContain('84.95');
+  });
+
+  it('brain: objection after vest price retrieves vest pack, not generic sale pool', async () => {
+    const queries: string[] = [];
+    const p: any = {
+      hasOwnKnowledge: () => true,
+      getRelevantKnowledge: async (q: string) => {
+        queries.push(q);
+        if (/2-pack/i.test(q) && /vest/i.test(q)) {
+          return '[Dog Cooling Vest 2-Pack] Product: Dog Cooling Vest 2-Pack | Price: AUD 99.95';
+        }
+        if (/vest/i.test(q)) return `${VEST}\n${POLICY}`;
+        // Live generic pool: unrelated sale records only.
+        return '[Cooling Bandana 2-Pack] Product: Cooling Bandana 2-Pack | Price: AUD 24.95 | Compare-at price: AUD 39.95';
+      },
+      getBusinessKnowledge: () => '',
+      getAvailableTopics: () => [], getTopicResponse: () => null, resolveTopic: () => null,
+    };
+    const memory: any = { turns: [{ message: 'How much is the dog cooling vest?', response: 'The Dog Cooling Vest — Wet, Wring & Wear is A$59.95.' }], persona: 'unknown', funnelStage: 'greeting', buyingIntentDetected: false, objections: [], qualificationState: { questionsAskedCount: 0, completed: false }, repeatedPhraseCount: 0, topics: [] };
+    const out: any = await processConversationBrain({ message: "That's too expensive", responseText: '', legacyMemory: memory, tenantId: 't', knowledgeBaseProvider: p, businessProfile: { companyName: 'WagBreeze', businessType: 'E-commerce' } } as any);
+    expect(out.responseText).not.toContain('Bandana');
+    expect(out.responseText).toContain('99.95');
+    expect(out.responseText).toContain('19.95');
+  });
+
+  it('brain: keemat multi-intent answers price and shipping with a card', async () => {
+    const p: any = {
+      hasOwnKnowledge: () => true,
+      getRelevantKnowledge: async () => POLICY,
+      getBusinessKnowledge: () => `${VEST}\n${POLICY}`,
+      getAvailableTopics: () => [], getTopicResponse: () => null, resolveTopic: () => null,
+    };
+    const memory: any = { turns: [], persona: 'unknown', funnelStage: 'greeting', buyingIntentDetected: false, objections: [], qualificationState: { questionsAskedCount: 0, completed: false }, repeatedPhraseCount: 0, topics: [] };
+    const out: any = await processConversationBrain({ message: 'Cooling vest ki keemat kitni hai aur shipping kab milegi?', responseText: '', legacyMemory: memory, tenantId: 't', knowledgeBaseProvider: p, businessProfile: { companyName: 'WagBreeze', businessType: 'E-commerce' } } as any);
+    expect(out.responseText).toContain('59.95');
+    expect(out.responseText).toMatch(/shipping free hai/);
+    expect(out.productCards?.length).toBeGreaterThan(0);
+  });
+});

@@ -11,6 +11,7 @@ import {
   embeddingProviderFromEnv,
   rankChunks,
   sliceChunkToBudget,
+  tokenizeForSearch,
 } from '../utils/knowledge-indexing';
 
 /** Registry of live provider instances so invalidation actually clears. */
@@ -46,6 +47,8 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   private chunkCache = new Map<string, { chunks: TenantChunk[]; ts: number }>();
   private topicCache = new Map<string, { rows: any[]; ts: number }>();
   private queryEmbeddingCache = new Map<string, { vector: number[] | null; ts: number }>();
+  /** Query-specific relevance-prefiltered corpora, keyed tenant+terms. */
+  private relevantChunkCache = new Map<string, { chunks: TenantChunk[]; ts: number }>();
   private CACHE_TTL = 600_000;
   /** Hard cap on knowledge text injected into the LLM prompt (~2-3k tokens). */
   private static KNOWLEDGE_CHAR_BUDGET = 10_000;
@@ -69,6 +72,9 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   clearTenant(tenantId: string): void {
     this.chunkCache.delete(tenantId);
     this.topicCache.delete(tenantId);
+    for (const key of this.relevantChunkCache.keys()) {
+      if (key.startsWith(`${tenantId}\n`)) this.relevantChunkCache.delete(key);
+    }
   }
 
   /** Primary kb_chunks db; falls back to the snapshot db for old wiring. */
@@ -235,6 +241,77 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     return chunks;
   }
 
+  private mapChunkRows(rows: Array<{ content: string; metadata: string | null }>): TenantChunk[] {
+    return rows.map((r) => {
+      let title = '';
+      let sourceUrl = '';
+      try {
+        const meta = JSON.parse(r.metadata || '{}');
+        title = meta.title || '';
+        sourceUrl = meta.sourceUrl || '';
+      } catch { /* metadata is best-effort */ }
+      return { content: sanitizeCrawledContent(r.content), title, sourceUrl, embedding: [] };
+    }).filter((c) => c.content.trim().length > 0);
+  }
+
+  /**
+   * Corpus for a specific question.
+   *
+   * loadTenantChunks keeps only the newest MAX_CORPUS_CHUNKS rows, so on
+   * a large site the one relevant older page (a product/policy chunk
+   * crawled before hundreds of newer generic pages) was excluded before
+   * ranking ever saw it. This prefilter asks SQL for the cap-sized set
+   * ordered by how many distinct query terms each chunk contains
+   * (title/metadata text included via the metadata column), then merges
+   * it with the cached newest corpus and dedupes — ranking still runs
+   * in-process (BM25) over the merged set. One extra indexed-tenant
+   * query per distinct question, cached by tenant+terms for the TTL;
+   * any failure falls back to the newest-corpus behaviour.
+   */
+  private loadRelevantChunks(tenantId: string, query: string): TenantChunk[] {
+    const base = this.loadTenantChunks(tenantId);
+    const terms = [...new Set(tokenizeForSearch(query))].filter((t) => t.length >= 3).slice(0, 8);
+    const db = this.chunkDb;
+    if (!db || terms.length === 0) return base;
+
+    const cacheKey = `${tenantId}\n${terms.join(' ')}`;
+    const cached = this.relevantChunkCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < this.CACHE_TTL) return cached.chunks;
+
+    try {
+      // Portable across SQLite/PostgreSQL: LOWER + LIKE + CASE. Terms are
+      // [a-z0-9] after tokenizeForSearch, so no LIKE wildcards to escape.
+      const scoreExpr = terms
+        .map(() => "(CASE WHEN LOWER(content) LIKE ? OR LOWER(COALESCE(metadata, '')) LIKE ? THEN 1 ELSE 0 END)")
+        .join(' + ');
+      const likeParams = terms.flatMap((t) => [`%${t}%`, `%${t}%`]);
+      const rows = db.prepare(
+        `SELECT content, metadata, (${scoreExpr}) AS term_hits FROM kb_chunks
+         WHERE tenant_id = ? AND content IS NOT NULL AND LENGTH(content) > 0
+         ORDER BY term_hits DESC, created_at DESC LIMIT ?`,
+      ).all(...likeParams, tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS) as Array<{
+        content: string; metadata: string | null; term_hits: number;
+      }>;
+      const relevant = this.mapChunkRows(rows.filter((r) => Number(r.term_hits) > 0));
+      if (relevant.length === 0) return base;
+      const seen = new Set<string>();
+      const merged: TenantChunk[] = [];
+      for (const chunk of [...relevant, ...base]) {
+        const key = chunk.content.slice(0, 200);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(chunk);
+      }
+      // Bound the cache: distinct questions are unbounded over time.
+      if (this.relevantChunkCache.size >= 200) this.relevantChunkCache.clear();
+      this.relevantChunkCache.set(cacheKey, { chunks: merged, ts: Date.now() });
+      return merged;
+    } catch (err) {
+      console.error(`[KnowledgeLookup] relevance prefilter failed for tenant ${tenantId}; newest corpus only:`, err);
+      return base;
+    }
+  }
+
   private assemble(parts: string[], budget = DbKnowledgeBaseProvider.KNOWLEDGE_CHAR_BUDGET): string {
     const kept: string[] = [];
     let total = 0;
@@ -312,7 +389,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
    * fall back to the capped dump.
    */
   async getRelevantKnowledge(query: string, tenantId: string): Promise<string> {
-    const chunks = this.loadTenantChunks(tenantId);
+    const chunks = this.loadRelevantChunks(tenantId, query);
     if (chunks.length === 0) return '';
 
     const hasVectors = chunks.some((c) => c.embedding.length > 0);

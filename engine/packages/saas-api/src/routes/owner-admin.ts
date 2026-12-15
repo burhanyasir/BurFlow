@@ -5,8 +5,9 @@ import {
   UsageRepository, KnowledgeBaseRepository, KbDocumentRepository,
   ApiKeyRepository, AnalyticsRepository, SubscriptionRepository,
   MessageRepository, LeadRepository, HandoffRequestRepository,
-  TeamMemberRepository,
+  TeamMemberRepository, findPlanByWhopPlanId,
 } from '@conversation-engine/saas-core';
+import { parseWhopEvent, WHOP_ACTIVATE_EVENTS, WHOP_DEACTIVATE_EVENTS } from './whop-webhooks';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { validateUUID } from '../middleware/validate';
 
@@ -476,6 +477,110 @@ export function createOwnerAdminRoutes(
     res.json({ total, today, scannedWebsites, conversionRate: total > 0 ? Math.round((scannedWebsites / total) * 100) : 0 });
   });
 
+  // ─── WHOP RECONCILIATION ─────────────────────────────────────────────
+  // Payments/memberships the webhook could not attribute (or could not map
+  // to a tier) are dead-lettered in billing_events instead of dropped.
+  // The owner lists them here and resolves one by naming the workspace it
+  // belongs to; resolution applies the same activate/downgrade rules as
+  // the webhook and marks the event resolved so it leaves the list.
+  function deadLetterRows(limit: number): any[] {
+    try {
+      return db.prepare(
+        "SELECT * FROM billing_events WHERE status LIKE 'dead_letter:%' ORDER BY created_at DESC LIMIT ?"
+      ).all(limit) as any[];
+    } catch { return []; }
+  }
+
+  function summariseDeadLetter(row: any) {
+    let parsed: ReturnType<typeof parseWhopEvent> | null = null;
+    let amount: number | null = null;
+    try {
+      const event = JSON.parse(row.payload || '{}');
+      parsed = parseWhopEvent(event);
+      const d = event?.data || {};
+      amount = typeof d.total === 'number' ? d.total : (typeof d.amount === 'number' ? d.amount : null);
+    } catch { /* payload unreadable — surface the row anyway */ }
+    return {
+      id: row.id,
+      eventId: row.paddle_event_id,
+      eventType: row.event_type,
+      reason: String(row.status || '').replace(/^dead_letter:/, ''),
+      tenantId: row.tenant_id || null,
+      customerEmail: parsed?.customerEmail || '',
+      variantId: parsed?.variantId || '',
+      planId: parsed ? findPlanByWhopPlanId(parsed.variantId) : null,
+      membershipId: parsed?.membershipId || '',
+      customerId: parsed?.customerId || '',
+      metadataTenantId: parsed?.metadataTenantId || '',
+      amount,
+      createdAt: row.created_at,
+    };
+  }
+
+  router.get('/billing/unmatched', ownerOnly, (req: Request, res: Response) => {
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 100));
+    const items = deadLetterRows(limit).map(summariseDeadLetter);
+    res.json({ items, total: items.length });
+  });
+
+  router.post('/billing/unmatched/:eventId/resolve', ownerOnly, (req: Request, res: Response) => {
+    const tenantId = String(req.body?.tenantId || '');
+    if (!tenantId) return res.status(400).json({ error: 'tenantId is required' });
+    const tenant = tenantRepo.findById(tenantId);
+    if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+    let row: any = null;
+    try {
+      row = db.prepare(
+        "SELECT * FROM billing_events WHERE (id = ? OR paddle_event_id = ?) AND status LIKE 'dead_letter:%'"
+      ).get(req.params.eventId, req.params.eventId);
+    } catch { /* fall through to 404 */ }
+    if (!row) return res.status(404).json({ error: 'Unmatched billing event not found (already resolved?)' });
+
+    let event: any = {};
+    try { event = JSON.parse(row.payload || '{}'); } catch { /* parsed fields empty */ }
+    const parsed = parseWhopEvent(event);
+    const type = parsed.type || row.event_type;
+
+    if (WHOP_ACTIVATE_EVENTS.has(type)) {
+      const planId = findPlanByWhopPlanId(parsed.variantId);
+      if (!planId) {
+        return res.status(409).json({ error: 'Variant does not map to a configured tier — fix WHOP_PLAN_*/WHOP_VARIANT_* env first, then resolve' });
+      }
+      if (!subRepo.findByTenant(tenantId)) subRepo.init(tenantId, 'free');
+      subRepo.update(tenantId, {
+        plan: planId as any, status: 'active',
+        paddleSubscriptionId: parsed.membershipId || undefined,
+        paddleCustomerId: parsed.customerId || undefined,
+        paddlePriceId: parsed.variantId || undefined,
+        cancelledAt: undefined,
+      } as any);
+      tenantRepo.update(tenantId, {
+        plan: planId as any, subscriptionStatus: 'active',
+        paddleCustomerId: parsed.customerId || undefined,
+      } as any);
+    } else if (WHOP_DEACTIVATE_EVENTS.has(type)) {
+      const sub = subRepo.findByTenant(tenantId);
+      const bound = sub?.paddleSubscriptionId || '';
+      if (bound && parsed.membershipId && bound !== parsed.membershipId) {
+        return res.status(409).json({ error: 'Membership does not match the workspace bound membership — refusing to downgrade' });
+      }
+      if (!sub) subRepo.init(tenantId, 'free');
+      subRepo.update(tenantId, { status: 'cancelled', plan: 'free', cancelledAt: new Date().toISOString() } as any);
+      tenantRepo.update(tenantId, { plan: 'free', subscriptionStatus: 'cancelled' } as any);
+    } else {
+      return res.status(409).json({ error: `Event type ${type} cannot be resolved into a plan change` });
+    }
+
+    try {
+      db.prepare("UPDATE billing_events SET status = 'resolved:manual', tenant_id = ?, processed_at = ? WHERE id = ?")
+        .run(tenantId, new Date().toISOString(), row.id);
+    } catch (err: any) {
+      createContextLogger(logger).error({ err, eventId: row.id }, 'Whop reconciliation mark-resolved failed');
+    }
+    createContextLogger(logger).info({ eventId: row.paddle_event_id, tenantId, type }, 'Whop dead letter resolved by owner');
+    res.json({ resolved: true, eventId: row.paddle_event_id, tenantId, plan: subRepo.findByTenant(tenantId)?.plan || 'free' });
+  });
+
   return router;
 }
 
@@ -519,6 +624,8 @@ function buildOverview(db: any, tenantRepo: any, subRepo: any, conversationRepo:
     const plan = (s?.plan || t.plan || 'free').toLowerCase();
     const status = (s?.status || t.subscriptionStatus || 'none').toLowerCase();
     planDistribution[plan] = (planDistribution[plan] || 0) + 1;
+    // Modelled MRR: list price x active-status rows. Not collected
+    // revenue — no payment/invoice amount is read here.
     if (status === 'active') { activeSubscriptions++; mrr += getPlanPrice(plan); }
     if (status === 'trialing') trialSubscriptions++;
     if (status === 'past_due') pastDue++;

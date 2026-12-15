@@ -1,4 +1,6 @@
 import { getEmailService } from './email';
+import { postWebhookJson } from './safe-webhook';
+import type { SafeWebhookOptions } from './safe-webhook';
 
 export interface LeadAlertPayload {
   tenantId: string;
@@ -21,6 +23,8 @@ export interface LeadAlertConfig {
 export interface MaybeTriggerOptions {
   /** Tenant alert configuration. When absent, falls back to LEAD_ALERT_WEBHOOK_URL. */
   config?: LeadAlertConfig | null;
+  /** Test seam for the SSRF-guarded webhook poster. */
+  webhookOpts?: SafeWebhookOptions;
 }
 
 function buildPayload(
@@ -51,18 +55,14 @@ function alertEmailRecipients(config: LeadAlertConfig): string[] {
   )];
 }
 
-async function dispatchWebhook(url: string, payload: LeadAlertPayload): Promise<void> {
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+async function dispatchWebhook(url: string, payload: LeadAlertPayload, opts?: SafeWebhookOptions): Promise<void> {
+  const response = await postWebhookJson(url, payload, opts);
   if (!response.ok) {
     console.error(`Lead alert webhook returned ${response.status}`);
   }
 }
 
-function dispatchToSlack(webhookUrl: string, payload: LeadAlertPayload): Promise<void> {
+async function dispatchToSlack(webhookUrl: string, payload: LeadAlertPayload, opts?: SafeWebhookOptions): Promise<void> {
   const contactLine = [
     payload.contact?.email && `Email: ${payload.contact.email}`,
     payload.contact?.phone && `Phone: ${payload.contact.phone}`,
@@ -73,15 +73,10 @@ function dispatchToSlack(webhookUrl: string, payload: LeadAlertPayload): Promise
     payload.conversationSummary,
     payload.topics.length > 0 ? `Topics: ${payload.topics.join(', ')}` : null,
   ].filter(Boolean).join('\n');
-  return fetch(webhookUrl, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text }),
-  }).then(async (response) => {
-    if (!response.ok) {
-      throw new Error(`Slack webhook responded with ${response.status}: ${(await response.text()).slice(0, 200)}`);
-    }
-  });
+  const response = await postWebhookJson(webhookUrl, { text }, opts);
+  if (!response.ok) {
+    throw new Error(`Slack webhook responded with ${response.status}: ${response.bodyText.slice(0, 200)}`);
+  }
 }
 
 async function dispatchToEmails(recipients: string[], payload: LeadAlertPayload): Promise<void> {
@@ -125,7 +120,7 @@ export async function maybeTrigger(
     const webhookUrl = process.env.LEAD_ALERT_WEBHOOK_URL;
     if (!webhookUrl) return;
     try {
-      await dispatchWebhook(webhookUrl, payload);
+      await dispatchWebhook(webhookUrl, payload, options?.webhookOpts);
     } catch (error) {
       // Non-blocking: never disrupt the visitor's chat experience
       console.error('Lead alert dispatch failed', error);
@@ -135,12 +130,12 @@ export async function maybeTrigger(
 
   const dispatches: Promise<void>[] = [];
   if (config.slackWebhookUrl) {
-    dispatches.push(dispatchToSlack(config.slackWebhookUrl, payload).catch((error: unknown) => {
+    dispatches.push(dispatchToSlack(config.slackWebhookUrl, payload, options?.webhookOpts).catch((error: unknown) => {
       console.error('Slack lead alert dispatch failed', error);
     }));
   }
   if (config.customWebhookUrl) {
-    dispatches.push(dispatchWebhook(config.customWebhookUrl, payload).catch((error: unknown) => {
+    dispatches.push(dispatchWebhook(config.customWebhookUrl, payload, options?.webhookOpts).catch((error: unknown) => {
       console.error('Custom webhook lead alert dispatch failed', error);
     }));
   }

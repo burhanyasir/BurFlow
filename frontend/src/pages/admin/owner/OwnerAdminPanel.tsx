@@ -758,7 +758,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           <>
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatTile icon={<Building2 className="size-4" />} label="Total Tenants" value={platformStats.totalTenants.toLocaleString()} sub={platformStats.planDistribution ? Object.entries(platformStats.planDistribution).map(([k, v]) => `${k} ${v}`).join(' · ') : undefined} />
-            <StatTile icon={<CreditCard className="size-4" />} label="MRR (active plans)" value={formatCurrency(platformStats.mrr)} sub={`${platformStats.activeSubscriptions} active · ${platformStats.trialSubscriptions} trial${platformStats.pastDueSubscriptions ? ` · ${platformStats.pastDueSubscriptions} past due` : ''}`} />
+            <StatTile icon={<CreditCard className="size-4" />} label="MRR (modelled, active plans)" value={formatCurrency(platformStats.mrr)} sub={`list price, not collected revenue · ${platformStats.activeSubscriptions} active · ${platformStats.trialSubscriptions} trial${platformStats.pastDueSubscriptions ? ` · ${platformStats.pastDueSubscriptions} past due` : ''}`} />
             <StatTile icon={<MessageSquare className="size-4" />} label="Conversations" value={platformStats.totalConversations.toLocaleString()} sub={`${platformStats.conversations7d ?? 0} last 7d · ${platformStats.activeConversations ?? 0} active now`} />
             <StatTile icon={<Users className="size-4" />} label="Leads captured" value={(platformStats.totalLeads ?? 0).toLocaleString()} sub={`${platformStats.leads7d ?? 0} last 7d · ${platformStats.leads30d ?? 0} last 30d`} />
           </div>

@@ -106,14 +106,25 @@ export default function BillingDashboard() {
   };
 
   // Paid upgrades go through Whop-hosted checkout; the webhook activates
-  // the plan server-side after payment.
-  const handleUpgrade = (plan: Plan) => {
-    const serverUrl = billingPeriod === 'year' ? plan.whopCheckoutUrls?.yearly : plan.whopCheckoutUrls?.monthly;
-    if (!openWhopCheckout(plan.id, billingPeriod, serverUrl)) {
-      addToast('Online checkout is not configured yet — submit a plan request and the owner will activate it after review.', 'info');
-      return;
-    }
+  // the plan server-side after payment. Ask the server for the checkout
+  // URL first: when Whop API credentials are configured it returns a
+  // tenant-bound checkout configuration (metadata tenant_id), so the
+  // purchase credits this workspace even if paid with a different email.
+  // The static hosted link is only a fallback.
+  const handleUpgrade = async (plan: Plan) => {
     setCheckoutPlan(plan.id);
+    let serverUrl = '';
+    try {
+      const res = await apiClient.post<{ url?: string }>('/billing/checkout', { plan: plan.id, interval: billingPeriod });
+      serverUrl = res?.url || '';
+    } catch { /* fall back to the static hosted link below */ }
+    if (!serverUrl) {
+      serverUrl = (billingPeriod === 'year' ? plan.whopCheckoutUrls?.yearly : plan.whopCheckoutUrls?.monthly) || '';
+    }
+    if (!openWhopCheckout(plan.id, billingPeriod, serverUrl)) {
+      setCheckoutPlan(null);
+      addToast('Online checkout is not configured yet — submit a plan request and the owner will activate it after review.', 'info');
+    }
   };
 
 
