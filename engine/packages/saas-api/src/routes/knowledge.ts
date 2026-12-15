@@ -15,6 +15,7 @@ import { UnansweredQuestionRepository, BrandExtractor, WidgetConfigRepository, a
 import Groq from 'groq-sdk';
 import { applyBrandAdaptation } from '../services/scan-brand-adapter';
 import { persistCrawledPages, embeddingProviderFromEnv, rankChunks, deserializeEmbedding } from '../utils/knowledge-indexing';
+import { adminOrOwner } from '../middleware/roles';
 
 const logger = createLogger('saas-api:knowledge');
 
@@ -387,7 +388,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
   // ─── Knowledge Management APIs ───────────────────────────
 
   // POST /upload — Upload a document for ingestion
-  router.post('/upload', async (req: Request, res: Response) => {
+  router.post('/upload', adminOrOwner(), async (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
 
     const { filename, sourceType, content } = req.body;
@@ -439,7 +440,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
   });
 
   // POST /unanswered/:id/convert — Turn a logged knowledge gap into an FAQ entry
-  router.post('/unanswered/:id/convert', async (req: Request, res: Response) => {
+  router.post('/unanswered/:id/convert', adminOrOwner(), async (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
     if (!deps.unansweredRepo) return res.status(404).json({ error: 'Unanswered question tracking is not enabled' });
 
@@ -506,7 +507,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
   });
 
   // POST /upload/faq — Upload FAQ document
-  router.post('/upload/faq', async (req: Request, res: Response) => {
+  router.post('/upload/faq', adminOrOwner(), async (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
 
     const { filename, content } = req.body;
@@ -553,7 +554,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
   });
 
   // POST /crawl — Crawl a website URL
-  router.post('/crawl', async (req: Request, res: Response) => {
+  router.post('/crawl', adminOrOwner(), async (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
     const tenantId = req.user.tenantId;
 
@@ -838,7 +839,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
   });
 
   // DELETE /sources/:id — Soft delete (set status to failed, mark as deleted)
-  router.delete('/sources/:id', async (req: Request, res: Response) => {
+  router.delete('/sources/:id', adminOrOwner(), async (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
 
     const idErr = validateId(req.params.id, 'id');
@@ -893,7 +894,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
   });
 
   // POST /sources/:id/reindex — Reindex a source
-  router.post('/sources/:id/reindex', async (req: Request, res: Response) => {
+  router.post('/sources/:id/reindex', adminOrOwner(), async (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
 
     const idErr = validateId(req.params.id, 'id');
@@ -919,7 +920,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
   });
 
   // POST /publish — Publish latest snapshot
-  router.post('/publish', async (req: Request, res: Response) => {
+  router.post('/publish', adminOrOwner(), async (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
 
     try {
@@ -949,7 +950,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
   });
 
   // POST /process/:id — Process a queued document synchronously (for testing/small docs)
-  router.post('/process/:id', async (req: Request, res: Response) => {
+  router.post('/process/:id', adminOrOwner(), async (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
 
     const idErr = validateId(req.params.id, 'id');
@@ -1103,7 +1104,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
   });
 
   // POST /debug — Debug retrieval (admin only)
-  router.post('/debug', async (req: Request, res: Response) => {
+  router.post('/debug', adminOrOwner(), async (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
     if (req.user?.role !== 'owner' && req.user?.role !== 'admin') {
       return res.status(403).json({ error: 'Admin access required' });

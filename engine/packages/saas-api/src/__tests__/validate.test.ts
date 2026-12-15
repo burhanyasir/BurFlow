@@ -405,7 +405,7 @@ describe('validation constants', () => {
     expect(NAME_MAX).toBe(100);
     expect(LABEL_MAX).toBe(100);
     expect(DESCRIPTION_MAX).toBe(500);
-    expect(MESSAGE_MAX).toBe(50000);
+    expect(MESSAGE_MAX).toBe(4000);
   });
 
   it('VALID_API_KEY_ROLES contains expected values', () => {

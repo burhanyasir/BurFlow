@@ -96,29 +96,40 @@ export default function ExecutiveDashboard() {
   const sessions = sessionsData?.sessions || [];
   const totalSessions = sessionsData?.total || 0;
 
-  const avgConfidence = useMemo(() => {
-    if (sessions.length === 0) return 0;
-    return Math.round(sessions.reduce((sum: number, s: any) => sum + (s.confidence || 0), 0) / sessions.length);
+  // Session summaries carry no confidence field today, so this is null
+  // (not measured — render —) rather than a fabricated 0%.
+  const avgConfidence = useMemo<number | null>(() => {
+    const measured = sessions.filter((s: any) => typeof s.confidence === 'number');
+    if (measured.length === 0) return null;
+    return Math.round(measured.reduce((sum: number, s: any) => sum + s.confidence, 0) / measured.length);
   }, [sessions]);
 
   // These analytics fields are already 0-100 percentages per the
   // AnalyticsResponse contract; multiplying by 100 inflated them 100x.
   const resolutionRate = analyticsData ? Math.round(analyticsData.qualificationCompletionRate || 0) : 0;
   const handoffRate = analyticsData ? Math.round(analyticsData.handoffRate || 0) : 0;
-  const csat = analyticsData ? Math.round(analyticsData.avgConversationScore || 0) : null;
+  // avgConversationScore is the average lead score, NOT satisfaction.
+  const avgLeadScore = analyticsData && (analyticsData.leadScoreCount ?? 0) > 0
+    ? Math.round(analyticsData.avgLeadScore ?? analyticsData.avgConversationScore ?? 0)
+    : null;
 
   const indexedDocs = monitoring?.indexedDocuments || 0;
   const totalDocs = monitoring?.totalDocuments || 0;
   const failedDocs = monitoring?.failedDocuments || 0;
   const knowledgeCoverage = totalDocs > 0 ? Math.round((indexedDocs / totalDocs) * 100) : indexedDocs > 0 ? 100 : 0;
 
+  // Composite of MEASURED components only, renormalised to 100. The old
+  // formula granted a free 20 points with no documents and always scored
+  // confidence as 0, so the ring was neither earned nor comparable.
   const healthScore = useMemo(() => {
-    if (totalSessions === 0 && totalDocs === 0) return 0;
-    const coverageWeight = totalDocs > 0 ? Math.min(knowledgeCoverage / 100, 1) * 40 : 20;
-    const confidenceWeight = (avgConfidence / 100) * 30;
-    const resolutionWeight = (resolutionRate / 100) * 20;
-    const activityWeight = Math.min(totalSessions / 100, 1) * 10;
-    return Math.round(coverageWeight + confidenceWeight + resolutionWeight + activityWeight);
+    const parts: Array<{ value: number; weight: number }> = [];
+    if (totalDocs > 0) parts.push({ value: knowledgeCoverage, weight: 40 });
+    if (avgConfidence !== null) parts.push({ value: avgConfidence, weight: 30 });
+    if (totalSessions > 0) parts.push({ value: resolutionRate, weight: 20 });
+    if (totalSessions > 0) parts.push({ value: Math.min(totalSessions / 100, 1) * 100, weight: 10 });
+    const totalWeight = parts.reduce((s, p) => s + p.weight, 0);
+    if (totalWeight === 0) return 0;
+    return Math.round(parts.reduce((s, p) => s + p.value * p.weight, 0) / totalWeight);
   }, [totalDocs, knowledgeCoverage, avgConfidence, resolutionRate, totalSessions]);
 
   const usageThisMonth = subscription?.usageThisMonth ?? totalSessions;
@@ -156,7 +167,7 @@ export default function ExecutiveDashboard() {
     const items: Array<{ id: string; message: string; href?: string; onClick?: () => void; severity: 'info' | 'warning' | 'error' }> = [];
     if (totalDocs < 3) items.push({ id: 'upload-docs', message: `Upload ${3 - totalDocs} more document${3 - totalDocs > 1 ? 's' : ''} to improve knowledge base`, onClick: () => navigate('/dashboard/knowledge'), severity: 'info' });
     if (totalDocs > 0 && knowledgeCoverage < 50) items.push({ id: 'coverage-drop', message: 'Knowledge coverage dropped — review failed or missing documents', onClick: () => navigate('/dashboard/knowledge'), severity: 'warning' });
-    if (avgConfidence > 0 && avgConfidence < 60) items.push({ id: 'low-confidence', message: 'Low confidence detected — add more knowledge sources to improve answers', onClick: () => navigate('/dashboard/analytics'), severity: 'warning' });
+    if (avgConfidence !== null && avgConfidence > 0 && avgConfidence < 60) items.push({ id: 'low-confidence', message: 'Low confidence detected — add more knowledge sources to improve answers', onClick: () => navigate('/dashboard/analytics'), severity: 'warning' });
     if (items.length === 0 && totalSessions > 0) items.push({ id: 'all-clear', message: 'Everything looks good — no recommendations at this time', onClick: () => navigate('/dashboard'), severity: 'info' });
     return items;
   }, [totalDocs, knowledgeCoverage, avgConfidence, totalSessions, navigate]);
@@ -166,17 +177,17 @@ export default function ExecutiveDashboard() {
 
   const kpiMetrics = useMemo((): MetricCardData[] => [
     { id: 'conversations', icon: <MessageSquare className="h-4 w-4" />, label: 'Conversations', value: totalSessions.toLocaleString(), onClick: () => navigate('/dashboard/conversations'), variant: 'default' },
-    { id: 'resolution', icon: <Target className="h-4 w-4" />, label: 'Resolution Rate', value: `${resolutionRate}%`, variant: scoreToMetricVariant(resolutionRate), onClick: () => navigate('/dashboard/analytics') },
-    { id: 'confidence', icon: <Activity className="h-4 w-4" />, label: 'Avg Confidence', value: `${avgConfidence}%`, variant: scoreToMetricVariant(avgConfidence), onClick: () => navigate('/dashboard/analytics') },
+    { id: 'resolution', icon: <Target className="h-4 w-4" />, label: 'Qualification Rate', value: `${resolutionRate}%`, variant: scoreToMetricVariant(resolutionRate), onClick: () => navigate('/dashboard/analytics') },
+    { id: 'confidence', icon: <Activity className="h-4 w-4" />, label: 'Avg Confidence', value: avgConfidence === null ? '—' : `${avgConfidence}%`, variant: avgConfidence === null ? 'default' : scoreToMetricVariant(avgConfidence), onClick: () => navigate('/dashboard/analytics') },
     { id: 'coverage', icon: <BookOpen className="h-4 w-4" />, label: 'Knowledge Coverage', value: totalDocs > 0 ? `${knowledgeCoverage}%` : '\u2014', variant: knowledgeCoverage >= 80 ? 'success' : knowledgeCoverage >= 50 ? 'warning' : knowledgeCoverage > 0 ? 'error' : 'default', onClick: () => navigate('/dashboard/knowledge') },
     { id: 'handoff', icon: <RefreshCw className="h-4 w-4" />, label: 'Human Handoff', value: `${handoffRate}%`, variant: handoffRate <= 20 ? 'success' : handoffRate <= 50 ? 'warning' : 'error', onClick: () => navigate('/dashboard/analytics') },
-    { id: 'csat', icon: <Zap className="h-4 w-4" />, label: 'Satisfaction', value: csat !== null ? `${csat}%` : '\u2014', variant: csat !== null ? scoreToMetricVariant(csat) : 'default', onClick: () => navigate('/dashboard/analytics') },
-  ], [totalSessions, resolutionRate, avgConfidence, knowledgeCoverage, totalDocs, handoffRate, csat, navigate]);
+    { id: 'lead-score', icon: <Zap className="h-4 w-4" />, label: 'Avg Lead Score', value: avgLeadScore !== null ? `${avgLeadScore}` : '\u2014', variant: avgLeadScore !== null ? scoreToMetricVariant(avgLeadScore) : 'default', onClick: () => navigate('/dashboard/analytics') },
+  ], [totalSessions, resolutionRate, avgConfidence, knowledgeCoverage, totalDocs, handoffRate, avgLeadScore, navigate]);
 
   const aiHealthMetrics = useMemo(() => [
     { id: 'coverage', label: 'Knowledge', value: knowledgeCoverage, variant: scoreToMetricVariant(knowledgeCoverage) },
-    { id: 'confidence', label: 'Confidence', value: avgConfidence, variant: scoreToMetricVariant(avgConfidence) },
-    { id: 'resolution', label: 'Resolution', value: resolutionRate, variant: scoreToMetricVariant(resolutionRate) },
+    ...(avgConfidence === null ? [] : [{ id: 'confidence', label: 'Confidence', value: avgConfidence, variant: scoreToMetricVariant(avgConfidence) }]),
+    { id: 'qualification', label: 'Qualification', value: resolutionRate, variant: scoreToMetricVariant(resolutionRate) },
   ], [knowledgeCoverage, avgConfidence, resolutionRate]);
 
   if (loading) {
@@ -273,7 +284,7 @@ export default function ExecutiveDashboard() {
                 <DashboardUsageBillingSection
                   plan={{ name: planName, onTrial: planTrial, usageThisMonth, usageLimit, periodStart, periodEnd }}
                   totalConversations={totalSessions}
-                  avgConfidence={avgConfidence}
+                  avgConfidence={avgConfidence ?? undefined}
                   resolutionRate={resolutionRate}
                   loading={false}
                   empty={!hasData}

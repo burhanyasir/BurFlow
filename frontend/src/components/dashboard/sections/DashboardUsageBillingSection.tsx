@@ -66,7 +66,7 @@ export function DashboardUsageBillingSection({
           <div className="rounded-xl bg-white/[0.03] p-3 text-center">
             <CalendarDays className="mx-auto mb-1 h-4 w-4 text-muted-foreground" />
             <p className="text-sm font-bold tabular-nums text-foreground">{resolutionRate != null ? `${resolutionRate}%` : '—'}</p>
-            <p className="text-[10px] text-muted-foreground">Resolution</p>
+            <p className="text-[10px] text-muted-foreground">Qualification</p>
           </div>
         </div>
 

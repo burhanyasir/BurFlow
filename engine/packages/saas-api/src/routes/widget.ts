@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { WidgetConfigRepository, TenantRepository, deriveWidgetDefaults, assertPublicUrl } from '@conversation-engine/saas-core';
+import { WidgetConfigRepository, TenantRepository, deriveWidgetDefaults, assertPublicUrl, isPrivateHostname } from '@conversation-engine/saas-core';
 import type { WidgetDerivedDefaults } from '@conversation-engine/saas-core';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
 import { loadWidgetKnowledgeChunks } from '../utils/knowledge-chunks';
@@ -66,6 +66,25 @@ function sanitizeString(value: unknown, field: string, maxLen: number): Sanitize
   const trimmed = value.trim();
   if (trimmed.length > maxLen) return { ok: false, error: `${field} must be at most ${maxLen} characters` };
   return trimmed;
+}
+
+
+/**
+ * Save-time check for tenant webhook URLs: https, parseable, no embedded
+ * credentials, and not a private/loopback/link-local literal host. DNS
+ * answers and redirect hops are re-validated at delivery time by
+ * postWebhookJson (services/safe-webhook.ts).
+ */
+function webhookUrlError(field: string, clean: string): string | null {
+  if (!clean) return null;
+  let url: URL;
+  try { url = new URL(clean); } catch { return `${field} must be a valid https URL`; }
+  if (url.protocol !== 'https:') return `${field} must be an https URL`;
+  if (url.username || url.password) return `${field} must not contain embedded credentials`;
+  if (process.env.ALLOW_PRIVATE_WEBHOOK_URLS !== 'true' && isPrivateHostname(url.hostname)) {
+    return `${field} must point to a public host, not a private or local address`;
+  }
+  return null;
 }
 
 function sanitizeWidgetConfig(body: unknown): SanitizeResult {
@@ -247,14 +266,16 @@ function sanitizeWidgetConfig(body: unknown): SanitizeResult {
   if (raw.slackWebhookUrl !== undefined) {
     const clean = sanitizeString(raw.slackWebhookUrl, 'slackWebhookUrl', 2048);
     if (typeof clean !== 'string') return clean;
-    if (clean && !clean.startsWith('https://')) return { ok: false, error: 'slackWebhookUrl must be an https URL' };
+    const slackWebhookUrlError = webhookUrlError('slackWebhookUrl', clean);
+    if (slackWebhookUrlError) return { ok: false, error: slackWebhookUrlError };
     data.slackWebhookUrl = clean || undefined;
   }
 
   if (raw.customWebhookUrl !== undefined) {
     const clean = sanitizeString(raw.customWebhookUrl, 'customWebhookUrl', 2048);
     if (typeof clean !== 'string') return clean;
-    if (clean && !clean.startsWith('https://')) return { ok: false, error: 'customWebhookUrl must be an https URL' };
+    const customWebhookUrlError = webhookUrlError('customWebhookUrl', clean);
+    if (customWebhookUrlError) return { ok: false, error: customWebhookUrlError };
     data.customWebhookUrl = clean || undefined;
   }
 
@@ -976,6 +997,10 @@ export function createWidgetRoutes(
   router.post('/verify-install', widgetAuth || ((_req, _res, next) => next()), requireJsonObject, async (req: Request, res: Response) => {
     try {
       if (!req.user?.sub) return res.status(401).json({ error: 'Authentication required' });
+      // Server-side fetch on demand is an admin action, not a viewer one.
+      if (!['admin', 'owner'].includes(effectiveRole(req))) {
+        return res.status(403).json({ error: 'Insufficient permissions' });
+      }
       const { url, tenantId: requested } = (req.body as any) || {};
       if (typeof url !== 'string' || !url) return res.status(400).json({ error: 'url required' });
       let tenant: any = null;

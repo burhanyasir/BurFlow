@@ -44,7 +44,7 @@ if (NODE_ENV === 'production') {
   }
 }
 
-const MESSAGE_MAX_LENGTH = 50000;
+const MESSAGE_MAX_LENGTH = 4000; // visitor message cap, matches saas-api MESSAGE_MAX
 
 function validateChatInput(body: any): { errors: string[]; message: string; sessionId: string } {
   const errors: string[] = [];

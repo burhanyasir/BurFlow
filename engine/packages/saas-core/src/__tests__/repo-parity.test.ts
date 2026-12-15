@@ -513,7 +513,8 @@ describe('repo parity — team, invitations, activity, audit, webhooks, handoff'
       transferredRole: 'owner',
       removed: true,
       removedAgain: false,
-      listedRoles: ['owner'],
+      // Transfer also records the previous tenant owner as an admin member.
+      listedRoles: ['admin', 'owner'],
       dupThrew: true,
     });
   });

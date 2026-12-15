@@ -36,6 +36,7 @@ import { createLogger, generateRequestId, runWithContext, RequestContext, create
 import { authMiddleware, publicChatAuth, requireAllowedOrigin, guardPublicWidgetRoutes, isDemoSeedAllowed } from './middleware/auth';
 import { createRateLimit } from './middleware/rate-limit';
 import { requireTenant, enforceTenantAccess } from './middleware/tenant';
+import { staffOrAbove } from './middleware/roles';
 import { createAuthRoutes } from './routes/auth';
 import { createPasswordResetRoutes } from './routes/auth-password-reset';
 import { createVerifyRoutes } from './routes/auth-verify';
@@ -58,7 +59,7 @@ import { createSubscriptionRequestRoutes } from './routes/subscription-requests'
 import { createSupportRoutes } from './routes/support';
 import { createOwnerAuthRoutes } from './routes/owner-auth';
 import { createActivationRoutes } from './routes/admin-activation';
-import { createTeamRoutes } from './routes/team';
+import { createTeamRoutes, createInvitationAcceptRoutes } from './routes/team';
 import { createAuditRoutes } from './routes/audit';
 import { createWebhookRoutes } from './routes/webhooks';
 import { createWhopWebhookRoutes } from './routes/whop-webhooks';
@@ -84,7 +85,7 @@ import { dispatchLeadAlerts, LeadNotificationConfig } from './services/lead-noti
 import { assertStrongProductionSecret, parseTrustProxy } from './utils/env-config';
 import { countTenantKnowledgeChunks, enqueueReindexIfKnowledgeEmpty } from './utils/knowledge-chunks';
 import { embeddingProviderFromEnv } from './utils/knowledge-indexing';
-import { KbJobQueue, KbIndexWorker } from './workers';
+import { KbJobQueue, KbIndexWorker, WebhookDeliveryWorker } from './workers';
 
 const logger = createLogger('saas-api');
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -297,6 +298,10 @@ const websiteScanner = new WebsiteScannerService({
 
 // ─── Background KB Index Worker ───────────────────────────────────
 const kbJobQueue = new KbJobQueue(db);
+// Delivers queued webhook_deliveries (lead.captured etc.). Enqueue-only
+// before this: rows sat 'pending' forever and no endpoint was ever hit.
+const webhookDeliveryWorker = new WebhookDeliveryWorker({ webhookRepo, deliveryRepo: webhookDeliveryRepo });
+
 const kbIndexWorker = new KbIndexWorker({
   db,
   knowledgeDb,
@@ -468,7 +473,7 @@ app.get('/api/conversations/:id/handoff', auth, tenantGuard, (req: Request, res:
 });
 
 // Conversation resolve route (for owner panel)
-app.patch('/api/conversations/:id/resolve', auth, tenantGuard, (req: Request, res: Response) => {
+app.patch('/api/conversations/:id/resolve', auth, tenantGuard, staffOrAbove(), (req: Request, res: Response) => {
   const err = validateUUID(req.params.id, 'id');
   if (err) return res.status(400).json({ error: err.message, field: err.field });
   try {
@@ -650,11 +655,14 @@ app.get('/api/knowledge/crawl-jobs', auth, (req: Request, res: Response) => {
 
 // Onboarding routes
 const onboardingDeps = { onboardingRepo, conversationRepo, messageRepo, usageRepo, docRepo };
-app.use('/api/onboarding', auth, tenantGuard, createOnboardingRoutes(onboardingRepo, conversationRepo, messageRepo, usageRepo, docRepo, userRepo, JWT_SECRET, kbRepo, widgetConfigRepo));
+app.use('/api/onboarding', auth, tenantGuard, createOnboardingRoutes(onboardingRepo, conversationRepo, messageRepo, usageRepo, docRepo, userRepo, JWT_SECRET, kbRepo, widgetConfigRepo, tenantRepo));
 
 // ─── Enterprise Routes ──────────────────────────────────────────
 
-// Team Management
+// Team Management. Invitation accept is mounted first with auth only:
+// a team-only invitee has no tenant claim for the guard to verify yet
+// (the handler still requires the signed-in account to be the invitee).
+app.use('/api/team', auth, createInvitationAcceptRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo));
 app.use('/api/team', auth, tenantGuard, createTeamRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo));
 
 // Audit Log
@@ -739,6 +747,7 @@ let server: ReturnType<typeof app.listen> | null = null;
 function shutdown(signal: string) {
   logger.info({ signal }, 'Shutting down gracefully');
   kbIndexWorker.stop(); // Stop accepting new crawl jobs
+  webhookDeliveryWorker.stop();
   const forceExit = setTimeout(() => {
     logger.info('Forcing shutdown');
     process.exit(signal === 'SIGINT' ? 0 : 1);
@@ -812,6 +821,13 @@ if (require.main === module) {
       }
     } catch (err) {
       logger.error({ err }, 'Startup health check failed');
+    }
+
+    try {
+      webhookDeliveryWorker.start();
+      logger.info('Webhook delivery worker started');
+    } catch (err) {
+      logger.error({ err }, 'Webhook delivery worker failed to start (non-fatal)');
     }
 
     // Start the background KB index worker (polls kb_jobs table)

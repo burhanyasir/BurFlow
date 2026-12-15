@@ -1,6 +1,8 @@
 import { Lead, MailerService } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { getEmailService } from './email';
+import { postWebhookJson } from './safe-webhook';
+import type { SafeWebhookOptions } from './safe-webhook';
 
 const logger = createLogger('saas-api:lead-notifier');
 
@@ -112,14 +114,10 @@ export function buildLeadEmailHtml(lead: Lead): string {
 </html>`;
 }
 
-export async function sendSlackNotification(webhookUrl: string, lead: Lead): Promise<void> {
-  const res = await fetch(webhookUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(buildSlackBlocks(lead)),
-  });
+export async function sendSlackNotification(webhookUrl: string, lead: Lead, opts?: SafeWebhookOptions): Promise<void> {
+  const res = await postWebhookJson(webhookUrl, buildSlackBlocks(lead), opts);
   if (!res.ok) {
-    throw new Error(`Slack webhook responded with ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    throw new Error(`Slack webhook responded with ${res.status}: ${res.bodyText.slice(0, 200)}`);
   }
 }
 
@@ -157,14 +155,14 @@ export function shouldNotifyLead(config: LeadNotificationConfig | null | undefin
   return true;
 }
 
-export async function sendCustomWebhookNotification(webhookUrl: string, lead: Lead): Promise<void> {
-  const res = await fetch(webhookUrl, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ ...toLeadAlertData(lead), event: 'lead.alert', timestamp: new Date().toISOString() }),
-  });
+export async function sendCustomWebhookNotification(webhookUrl: string, lead: Lead, opts?: SafeWebhookOptions): Promise<void> {
+  const res = await postWebhookJson(
+    webhookUrl,
+    { ...toLeadAlertData(lead), event: 'lead.alert', timestamp: new Date().toISOString() },
+    opts,
+  );
   if (!res.ok) {
-    throw new Error(`Custom webhook responded with ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    throw new Error(`Custom webhook responded with ${res.status}: ${res.bodyText.slice(0, 200)}`);
   }
 }
 
@@ -180,18 +178,18 @@ function alertEmailRecipients(config: LeadNotificationConfig): string[] {
   return [...new Set([...explicit, ...extra])];
 }
 
-export function dispatchLeadNotifications(config: LeadNotificationConfig | null | undefined, lead: Lead): number {
+export function dispatchLeadNotifications(config: LeadNotificationConfig | null | undefined, lead: Lead, opts?: SafeWebhookOptions): number {
   if (!shouldNotifyLead(config, lead)) return 0;
   let dispatched = 0;
   if (config!.slackWebhookUrl) {
     dispatched += 1;
-    void sendSlackNotification(config!.slackWebhookUrl, lead).catch((err: unknown) => {
+    void sendSlackNotification(config!.slackWebhookUrl, lead, opts).catch((err: unknown) => {
       createContextLogger(logger).error({ err }, 'Slack lead notification failed');
     });
   }
   if (config!.customWebhookUrl) {
     dispatched += 1;
-    void sendCustomWebhookNotification(config!.customWebhookUrl, lead).catch((err: unknown) => {
+    void sendCustomWebhookNotification(config!.customWebhookUrl, lead, opts).catch((err: unknown) => {
       createContextLogger(logger).error({ err }, 'Custom webhook lead notification failed');
     });
   }
@@ -268,6 +266,7 @@ export function dispatchLeadAlerts(
     lead: Lead;
     tenantName?: string;
     conversationSummary?: string;
+    webhookOpts?: SafeWebhookOptions;
   },
 ): number {
   if (!opts.config || (opts.config.notifyThreshold === 'sales_qualified_only' && opts.lead.qualificationStatus !== 'sales_qualified')) {
@@ -290,7 +289,7 @@ export function dispatchLeadAlerts(
   }
   if (opts.config.slackWebhookUrl) {
     dispatched += 1;
-    void sendSlackNotification(opts.config.slackWebhookUrl, opts.lead).catch((err: unknown) => {
+    void sendSlackNotification(opts.config.slackWebhookUrl, opts.lead, opts.webhookOpts).catch((err: unknown) => {
       createContextLogger(logger).error({ err }, 'Slack lead notification failed');
     });
   }

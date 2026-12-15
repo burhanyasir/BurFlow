@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { SubscriptionRepository, TenantRepository, InvoiceRepository, PaymentRepository, BillingEventRepository, getPlanConfig, getTierById, WHOP_TIERS, WHOP_TRIAL_DAYS, getTierCheckoutUrl, getTierWhopPlanId, isWhopConfigured, ConversationRepository, UsageRepository, KbDocumentRepository } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validationError, validateRequiredEnum, VALID_SUBSCRIPTION_PLANS } from '../middleware/validate';
+import { adminOrOwner, ownerOnly, effectiveRole } from '../middleware/roles';
 import type { SubscriptionPlan } from '@conversation-engine/saas-core';
 
 const logger = createLogger('saas-api:billing');
@@ -31,6 +32,10 @@ export function createBillingRoutes(
   docRepo: KbDocumentRepository,
 ): Router {
   const router = Router();
+  // Billing mutations are admin/owner work; cancelling or resuming the
+  // subscription is owner-only. Viewers/support must never move money.
+  const billingAdmin = adminOrOwner(tenantRepo);
+  const billingOwner = ownerOnly(tenantRepo);
   // Whop is the sole billing provider (checkout links + webhooks).
 
   function planDisplay(planId: string): { name: string; features: string[] } {
@@ -98,8 +103,9 @@ export function createBillingRoutes(
         currency: 'USD',
         interval: 'month',
         status: sub?.status || 'active',
-        whopMembershipId: sub?.paddleSubscriptionId || null,
-        paddleSubscriptionId: sub?.paddleSubscriptionId || null,
+        // Membership identifiers are billing-admin data, not viewer data.
+        whopMembershipId: ['owner', 'admin'].includes(effectiveRole(req, tenantRepo)) ? (sub?.paddleSubscriptionId || null) : null,
+        paddleSubscriptionId: ['owner', 'admin'].includes(effectiveRole(req, tenantRepo)) ? (sub?.paddleSubscriptionId || null) : null,
         currentPeriodStart: sub?.currentPeriodStart || null,
         currentPeriodEnd: sub?.currentPeriodEnd || null,
         trialEnd: sub?.trialEnd || null,
@@ -150,7 +156,10 @@ export function createBillingRoutes(
         usage.push({ date: new Date().toISOString().slice(0, 7) + '-01', conversations: 0, messages: 0, documentsUploaded: 0 });
       }
 
-      res.json({ usage, plan, limits, subscription: sub || null });
+      res.json({
+        usage, plan, limits,
+        subscription: sub ? { plan: sub.plan, status: sub.status, currentPeriodEnd: sub.currentPeriodEnd || null, trialEnd: sub.trialEnd || null } : null,
+      });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Usage fetch failed');
       res.status(500).json({ error: 'Failed to fetch usage' });
@@ -200,7 +209,7 @@ export function createBillingRoutes(
     }
   }
 
-  router.post('/checkout', requireJsonObject, async (req: Request, res: Response) => {
+  router.post('/checkout', billingAdmin, requireJsonObject, async (req: Request, res: Response) => {
     const plan = String(req.body?.plan || '');
     const interval = req.body?.billingPeriod === 'annual' || req.body?.interval === 'year' ? 'year' : 'month';
     const error = validateRequiredEnum(plan, 'plan', VALID_SUBSCRIPTION_PLANS);
@@ -211,7 +220,7 @@ export function createBillingRoutes(
     res.json({ url, provider: 'whop', tenantBound: Boolean(boundUrl) });
   });
 
-  router.post('/change-plan', requireJsonObject, async (req: Request, res: Response) => {
+  router.post('/change-plan', billingAdmin, requireJsonObject, async (req: Request, res: Response) => {
     try {
       const { plan } = req.body;
       const error = validateRequiredEnum(plan, 'plan', VALID_SUBSCRIPTION_PLANS);
@@ -226,20 +235,25 @@ export function createBillingRoutes(
       }
 
       const newPlan = plan as SubscriptionPlan;
-      const url = getTierCheckoutUrl(newPlan, 'month');
+      const interval = req.body?.billingPeriod === 'annual' || req.body?.interval === 'year' ? 'year' : 'month';
+      // Tenant-bound checkout configuration first (metadata tenant_id), so a
+      // plan-change purchase paid with a different email still credits this
+      // workspace; static hosted link only as fallback.
+      const boundUrl = await tenantBoundCheckoutUrl(newPlan, interval as 'month' | 'year', req.tenantId || '');
+      const url = boundUrl || getTierCheckoutUrl(newPlan, interval as 'month' | 'year');
       if (!url) {
         return res.status(503).json({ error: `Plan "${newPlan}" checkout is not configured yet on Whop` });
       }
       // Plan changes happen by purchasing the new tier on Whop; the webhook
       // activates it. Never flip the plan locally without payment.
-      return res.status(409).json({ error: 'Change plan through Whop checkout', checkoutUrl: url, plan: newPlan });
+      return res.status(409).json({ error: 'Change plan through Whop checkout', checkoutUrl: url, plan: newPlan, tenantBound: Boolean(boundUrl) });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Plan change failed');
       res.status(500).json({ error: 'Failed to change plan' });
     }
   });
 
-  router.post('/cancel', async (req: Request, res: Response) => {
+  router.post('/cancel', billingOwner, async (req: Request, res: Response) => {
     try {
       const sub = subRepo.findByTenant(req.tenantId!);
       if (!sub) return res.status(404).json({ error: 'No active subscription' });
@@ -262,7 +276,7 @@ export function createBillingRoutes(
     }
   });
 
-  router.post('/resume', async (req: Request, res: Response) => {
+  router.post('/resume', billingOwner, async (req: Request, res: Response) => {
     try {
       const sub = subRepo.findByTenant(req.tenantId!);
       if (!sub) return res.status(404).json({ error: 'No subscription found' });
@@ -281,7 +295,7 @@ export function createBillingRoutes(
     }
   });
 
-  router.post('/manage', async (req: Request, res: Response) => {
+  router.post('/manage', billingAdmin, async (req: Request, res: Response) => {
     try {
       const sub = subRepo.findByTenant(req.tenantId!);
       if (!sub) return res.status(404).json({ error: 'No subscription found' });
@@ -297,7 +311,7 @@ export function createBillingRoutes(
     }
   });
 
-  router.get('/payment-history', async (req: Request, res: Response) => {
+  router.get('/payment-history', billingAdmin, async (req: Request, res: Response) => {
     try {
       const { invoices } = invoiceRepo.findByTenant(req.tenantId!);
       const { payments } = paymentRepo.findByTenant(req.tenantId!);

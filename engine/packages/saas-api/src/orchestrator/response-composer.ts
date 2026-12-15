@@ -83,9 +83,10 @@ function stripGenericFiller(text: string): string {
 }
 
 function deduplicateSentences(text: string): string {
-  // Protect decimal points (A$59.95) — splitting there dropped the
-  // "95." fragment as a too-short sentence and quoted A$59. live.
-  const protectedText = text.replace(/(\d)\.(\d)/g, '$1\u0001$2');
+  // Protect dotted tokens (A$59.95, @wagbreeze.au,
+  // wagbreeze-au.myshopify.com) — splitting there dropped the "95."
+  // fragment live and broke the handle into "@wagbreeze. au".
+  const protectedText = text.replace(/(\w)\.(\w)/g, '$1\u0001$2');
   const sentences = (protectedText.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [protectedText])
     .map((s) => s.replace(/\u0001/g, '.'));
   const seen = new Set<string>();

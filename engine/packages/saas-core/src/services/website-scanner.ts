@@ -351,22 +351,13 @@ export class WebsiteScannerService {
   ): Promise<string[]> {
     const cap = Math.max(5, Math.ceil(pageLimit * 0.75));
     const collected: string[] = [];
-    const fetchText = async (url: string): Promise<string | null> => {
-      try {
-        await assertPublicUrl(url, {
-          allowPrivateHosts: this.options.allowPrivateHosts,
-          lookupImpl: this.options.dnsLookupImpl,
-        });
-      } catch { return null; }
-      try {
-        const res = await fetchImpl(url, {
-          signal: AbortSignal.timeout(timeoutMs),
-          headers: this.requestHeaders(),
-          redirect: 'follow',
-        });
-        return res.ok ? await res.text() : null;
-      } catch { return null; }
-    };
+    // Sitemap URLs come from the scanned site (child sitemaps especially),
+    // so they get the full fetchHtml treatment: assertPublicUrl on the
+    // initial URL and every redirect hop, manual redirects, timeout, and
+    // a capped body. redirect:'follow' + res.text() let a sitemap bounce
+    // the scanner into private hosts or stream an unbounded body.
+    const fetchText = (url: string): Promise<string | null> =>
+      this.fetchHtml(fetchImpl, url, timeoutMs, false, true);
 
     const parseLocs = (xml: string): string[] => {
       const locs: string[] = [];
@@ -505,6 +496,7 @@ export class WebsiteScannerService {
     url: string,
     timeoutMs: number,
     acceptJson = false,
+    acceptXml = false,
   ): Promise<string | null> {
     const MAX_REDIRECTS = 5;
     const MAX_RESPONSE_BYTES = 5 * 1024 * 1024; // 5MB
@@ -558,15 +550,35 @@ export class WebsiteScannerService {
         const type = res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') : '';
         if (acceptJson) {
           if (type && !type.includes('json') && !type.includes('text/plain')) return null;
+        } else if (acceptXml) {
+          if (type && !type.includes('xml') && !type.includes('text/plain')) return null;
         } else if (type && !type.includes('text/html') && !type.includes('application/xhtml')) return null;
 
-        // S5: Enforce response size limit
-        const text = await res.text();
-        if (text.length > MAX_RESPONSE_BYTES) {
-          console.warn(`[Scanner] Response too large (${text.length} bytes) for ${currentUrl}`);
-          return text.slice(0, MAX_RESPONSE_BYTES);
+        // Enforce the size limit while streaming: buffering the whole
+        // body and slicing afterwards is a memory DoS on hostile sites.
+        const cap = acceptXml ? 2 * 1024 * 1024 : MAX_RESPONSE_BYTES;
+        const reader = (res as any).body?.getReader?.();
+        if (!reader) return (await res.text()).slice(0, cap);
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            chunks.push(value);
+            total += value.length;
+            if (total >= cap) {
+              try { await reader.cancel(); } catch { /* already closed */ }
+              break;
+            }
+          }
+        } catch {
+          /* partial body is still parseable */
         }
-        return text;
+        return new TextDecoder('utf-8', { fatal: false })
+          .decode(Buffer.concat(chunks))
+          .slice(0, cap);
       } catch {
         return null;
       } finally {

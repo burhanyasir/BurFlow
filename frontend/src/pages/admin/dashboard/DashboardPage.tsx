@@ -62,11 +62,11 @@ function countByDay(sessions: { createdAt: string }[], days: string[]): number[]
   return days.map(day => sessions.filter(s => new Date(s.createdAt).toDateString() === day).length);
 }
 
-function avgConfidenceByDay(sessions: any[], days: string[]): number[] {
+function avgConfidenceByDay(sessions: any[], days: string[]): Array<number | null> {
   return days.map(day => {
-    const daySessions = sessions.filter(s => new Date(s.createdAt).toDateString() === day);
-    if (daySessions.length === 0) return 0;
-    return Math.round(daySessions.reduce((sum: number, s: any) => sum + (s.confidence || 0), 0) / daySessions.length);
+    const measured = sessions.filter(s => new Date(s.createdAt).toDateString() === day && typeof s.confidence === 'number');
+    if (measured.length === 0) return null; // not measured that day — never 0%
+    return Math.round(measured.reduce((sum: number, s: any) => sum + s.confidence, 0) / measured.length);
   });
 }
 
@@ -86,7 +86,7 @@ function BarChart({ data, label, max, height = 120 }: { data: number[]; label: s
   );
 }
 
-function ProgressIndicators({ data, days }: { data: number[]; days: string[] }) {
+function ProgressIndicators({ data, days }: { data: Array<number | null>; days: string[] }) {
   return (
     <div className="space-y-2.5" aria-label="Confidence trend per day">
       {data.map((val, i) => (
@@ -96,13 +96,13 @@ function ProgressIndicators({ data, days }: { data: number[]; days: string[] }) 
             <div
               className={cn(
                 'h-full rounded-full transition-all duration-300',
-                val >= 70 ? 'bg-success' : val >= 40 ? 'bg-warning-500' : 'bg-error-500',
+                val === null ? 'bg-surface-2' : val >= 70 ? 'bg-success' : val >= 40 ? 'bg-warning-500' : 'bg-error-500',
               )}
-              style={{ width: `${val}%` }}
-              aria-label={`${days[i].slice(0, 3)}: ${val}% confidence`}
+              style={{ width: `${val ?? 0}%` }}
+              aria-label={val === null ? `${days[i].slice(0, 3)}: confidence not measured` : `${days[i].slice(0, 3)}: ${val}% confidence`}
             />
           </div>
-          <span className="w-8 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">{val}%</span>
+          <span className="w-8 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">{val === null ? '—' : `${val}%`}</span>
         </div>
       ))}
     </div>
@@ -192,9 +192,12 @@ export default function DashboardPage() {
   const sessions = sessionsData?.sessions || [];
   const totalSessions = sessionsData?.total || 0;
 
-  const avgConfidence = useMemo(() => {
-    if (sessions.length === 0) return 0;
-    return Math.round(sessions.reduce((sum, s: any) => sum + (s.confidence || 0), 0) / sessions.length);
+  // Session summaries carry no confidence field today, so this is null
+  // (not measured — render —) rather than a fabricated 0%.
+  const avgConfidence = useMemo<number | null>(() => {
+    const measured = sessions.filter((s: any) => typeof s.confidence === 'number');
+    if (measured.length === 0) return null;
+    return Math.round(measured.reduce((sum: number, s: any) => sum + s.confidence, 0) / measured.length);
   }, [sessions]);
 
   // qualificationCompletionRate is already a 0-100 percentage (matches the
@@ -205,13 +208,18 @@ export default function DashboardPage() {
   const totalDocs = monitoring?.totalDocuments || 0;
   const knowledgeCoverage = totalDocs > 0 ? Math.round((indexedDocs / totalDocs) * 100) : indexedDocs > 0 ? 100 : 0;
 
+  // Composite of MEASURED components only, renormalised to 100. The old
+  // formula granted a free 20 points with no documents and always scored
+  // confidence as 0, so the ring was neither earned nor comparable.
   const healthScore = useMemo(() => {
-    if (totalSessions === 0 && totalDocs === 0) return 0;
-    const coverageWeight = totalDocs > 0 ? Math.min(knowledgeCoverage / 100, 1) * 40 : 20;
-    const confidenceWeight = (avgConfidence / 100) * 30;
-    const resolutionWeight = (resolutionRate / 100) * 20;
-    const activityWeight = Math.min(totalSessions / 100, 1) * 10;
-    return Math.round(coverageWeight + confidenceWeight + resolutionWeight + activityWeight);
+    const parts: Array<{ value: number; weight: number }> = [];
+    if (totalDocs > 0) parts.push({ value: knowledgeCoverage, weight: 40 });
+    if (avgConfidence !== null) parts.push({ value: avgConfidence, weight: 30 });
+    if (totalSessions > 0) parts.push({ value: resolutionRate, weight: 20 });
+    if (totalSessions > 0) parts.push({ value: Math.min(totalSessions / 100, 1) * 100, weight: 10 });
+    const totalWeight = parts.reduce((s, p) => s + p.weight, 0);
+    if (totalWeight === 0) return 0;
+    return Math.round(parts.reduce((s, p) => s + p.value * p.weight, 0) / totalWeight);
   }, [totalDocs, knowledgeCoverage, avgConfidence, resolutionRate, totalSessions]);
 
   const usageThisMonth = subscription?.usageThisMonth ?? totalSessions;
@@ -272,7 +280,7 @@ export default function DashboardPage() {
         severity: 'warning',
       });
     }
-    if (avgConfidence > 0 && avgConfidence < 60) {
+    if (avgConfidence !== null && avgConfidence > 0 && avgConfidence < 60) {
       items.push({
         id: 'low-confidence',
         message: 'Low confidence detected — add more knowledge sources to improve answers',
@@ -418,15 +426,15 @@ export default function DashboardPage() {
             />
             <StatCard
               icon={<Target className="size-4" />}
-              label="Resolution rate"
+              label="Qualification rate"
               value={`${resolutionRate}%`}
-              hint={resolutionRate >= 70 ? 'Strong performance' : 'Room to improve'}
+              hint="Lead captured or 3+ turns"
             />
             <StatCard
               icon={<TrendingUp className="size-4" />}
               label="Avg confidence"
-              value={`${avgConfidence}%`}
-              hint="Across all grounded answers"
+              value={avgConfidence === null ? '—' : `${avgConfidence}%`}
+              hint={avgConfidence === null ? 'Not measured yet' : 'Across measured sessions'}
             />
             <StatCard
               icon={<BookOpen className="size-4" />}

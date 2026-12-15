@@ -8,38 +8,36 @@ interface CookieEntry {
   type: 'Essential' | 'Analytics' | 'Functional' | 'Third-Party';
 }
 
+// BurFlow sets no cookies of its own. Sign-in state and preferences live
+// in browser local storage; the only cookies a visitor may meet are set
+// by Whop on Whop's own checkout pages.
 const COOKIE_LIST: CookieEntry[] = [
-  { name: 'session_id', provider: 'BurFlow', purpose: 'Maintains login session and authentication state', duration: 'Session', type: 'Essential' },
-  { name: 'csrf_token', provider: 'BurFlow', purpose: 'Prevents cross-site request forgery attacks', duration: 'Session', type: 'Essential' },
-  { name: 'workspace_id', provider: 'BurFlow', purpose: 'Remembers active workspace selection', duration: '30 days', type: 'Functional' },
-  { name: 'preferences', provider: 'BurFlow', purpose: 'Stores user interface preferences and settings', duration: '1 year', type: 'Functional' },
-  { name: '_ga', provider: 'Google Analytics', purpose: 'Distinguishes unique users for analytics', duration: '2 years', type: 'Analytics' },
-  { name: '_gid', provider: 'Google Analytics', purpose: 'Tracks user interaction for analytics', duration: '24 hours', type: 'Analytics' },
-  { name: '_ga_*', provider: 'Google Analytics', purpose: 'Maintains analytics session state', duration: '2 years', type: 'Analytics' },
-  { name: 'whop_*', provider: 'Whop', purpose: 'Payment processing and fraud prevention', duration: 'Session', type: 'Third-Party' },
-  { name: '__cf_bm', provider: 'Cloudflare', purpose: 'Bot detection and rate limiting', duration: '30 minutes', type: 'Third-Party' },
+  { name: 'owner_token (local storage)', provider: 'BurFlow', purpose: 'Keeps you signed in to the dashboard', duration: 'Until sign-out or expiry', type: 'Essential' },
+  { name: 'ce-theme (local storage)', provider: 'BurFlow', purpose: 'Remembers light/dark theme preference', duration: 'Until cleared', type: 'Functional' },
+  { name: 'Widget session (local storage)', provider: 'BurFlow', purpose: 'Lets a visitor conversation continue across page loads on a customer site', duration: 'Until cleared or expired', type: 'Functional' },
+  { name: 'whop_*', provider: 'Whop', purpose: 'Payment processing and fraud prevention, on Whop checkout pages only', duration: 'Set by Whop', type: 'Third-Party' },
 ];
 
 const sections = [
   {
-    title: 'What Are Cookies?',
-    body: 'Cookies are small text files stored on your device by your web browser. They allow websites to remember your actions, preferences, and authentication state over time. Cookies can be "session" cookies (deleted when you close your browser) or "persistent" cookies (remain until they expire or are deleted).',
+    title: 'Cookies BurFlow Sets',
+    body: 'None. BurFlow does not set authentication, analytics, advertising, or tracking cookies, and we do not use Google Analytics or similar trackers on this site.',
   },
   {
-    title: 'How We Use Cookies',
-    body: 'We use three categories of cookies: (1) Essential cookies are required for the platform to function — authentication, security, and session management. (2) Analytics cookies help us understand how users interact with the platform so we can improve performance and usability. (3) Functional cookies remember your preferences and settings. We do not use advertising or tracking cookies.',
+    title: 'Browser Local Storage',
+    body: 'Instead of cookies, the dashboard stores your sign-in token (owner_token) and theme preference (ce-theme) in your browser\'s local storage. On customer websites, the BurFlow widget stores a visitor session identifier in local storage so a conversation can continue when the visitor moves between pages. Local storage stays on your device until it expires or you clear it; it is not sent with every request the way cookies are.',
   },
   {
     title: 'Third-Party Cookies',
-    body: 'Some cookies are set by third-party services we use to operate the platform. Whop sets cookies for payment processing and fraud prevention. Cloudflare sets cookies for security and performance optimization. Google Analytics sets cookies for anonymous usage analytics. These third parties may not use the data they collect for their own purposes.',
+    body: 'When you check out, you are on Whop\'s pages, and Whop may set its own cookies for payment processing and fraud prevention under its own policies. No other third party sets cookies through BurFlow pages.',
   },
   {
-    title: 'How to Control Cookies',
-    body: 'Most browsers allow you to view, block, or delete cookies through their settings. In Chrome: Settings &rarr; Privacy and Security &rarr; Cookies and other site data. In Firefox: Options &rarr; Privacy & Security &rarr; Cookies and Site Data. In Safari: Preferences &rarr; Privacy &rarr; Cookies and website data. Blocking essential cookies may prevent the platform from functioning correctly.',
+    title: 'How to Control Storage',
+    body: 'You can clear local storage and cookies in your browser settings (site data / privacy section). Clearing BurFlow site data signs you out of the dashboard and resets your theme; clearing storage on a customer site starts a fresh widget conversation.',
   },
   {
     title: 'Updates to This Policy',
-    body: 'We may update this Cookie Policy to reflect changes in technology, regulation, or our practices. Changes will be posted on this page with an updated date. Material changes will be communicated via email to account holders. Continued use of the platform after changes constitutes acceptance of the updated policy.',
+    body: 'We may update this policy to reflect changes in the service. Changes will be posted on this page with an updated date.',
   },
 ];
 
@@ -64,9 +62,9 @@ export default function CookiesPage() {
             Cookie Policy
           </h1>
           <p className="mt-4 text-base sm:text-lg text-white/70 max-w-2xl leading-relaxed">
-            How BurFlow uses cookies and similar technologies.
+            BurFlow sets no cookies of its own — here is the browser storage it actually uses.
           </p>
-          <p className="mt-2 text-sm text-white/50">Last updated: July 28, 2026</p>
+          <p className="mt-2 text-sm text-white/50">Last updated: December 14, 2026</p>
         </motion.div>
 
         {/* Cookie table */}
@@ -88,7 +86,7 @@ export default function CookiesPage() {
             <table className="w-full text-sm">
               <thead>
                 <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
-                  <th className="text-left p-4 text-xs font-semibold uppercase tracking-widest" style={{ color: '#6B6B76' }}>Cookie</th>
+                  <th className="text-left p-4 text-xs font-semibold uppercase tracking-widest" style={{ color: '#6B6B76' }}>Storage item</th>
                   <th className="text-left p-4 text-xs font-semibold uppercase tracking-widest" style={{ color: '#6B6B76' }}>Provider</th>
                   <th className="text-left p-4 text-xs font-semibold uppercase tracking-widest" style={{ color: '#6B6B76' }}>Purpose</th>
                   <th className="text-left p-4 text-xs font-semibold uppercase tracking-widest" style={{ color: '#6B6B76' }}>Duration</th>

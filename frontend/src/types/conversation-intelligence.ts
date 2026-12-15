@@ -86,7 +86,8 @@ export interface AnalyticsResponse {
   totalSessions: number;
   avgConversationScore: number;
   avgLeadScore: number;
-  avgSentiment: number;
+  leadScoreCount?: number;
+  avgSentiment: number | null;
   avgBuyingIntentRate: number;
   topObjections: ObjectionStat[];
   topCtaClicks: { name: string; count: number; percentage: number }[];

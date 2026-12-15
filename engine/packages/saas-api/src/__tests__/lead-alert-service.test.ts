@@ -5,6 +5,21 @@ vi.mock('../services/email', () => ({
   getEmailService: () => ({ send: vi.fn().mockResolvedValue(undefined) }),
 }));
 
+
+// Webhook delivery now goes through the SSRF-guarded poster (covered by
+// safe-webhook.test.ts). Delegate to global fetch here so these suites
+// keep asserting payloads without real DNS lookups.
+vi.mock('../services/safe-webhook', () => ({
+  postWebhookJson: async (url: string, payload: unknown) => {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return { ok: res.ok, status: res.status, bodyText: await res.text() };
+  },
+}));
+
 const ORIGINAL_WEBHOOK = process.env.LEAD_ALERT_WEBHOOK_URL;
 
 beforeEach(() => {

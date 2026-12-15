@@ -70,7 +70,10 @@ export interface TenantAnalyticsPayload {
   totalSessions: number;
   avgConversationScore: number;
   avgLeadScore: number;
-  avgSentiment: number;
+  /** How many leads the average is over; 0 = not measured, show — not 0. */
+  leadScoreCount: number;
+  /** Not measured: always null until a sentiment signal exists. */
+  avgSentiment: number | null;
   avgBuyingIntentRate: number;
   topObjections: ObjectionStat[];
   topCtaClicks: { name: string; count: number; percentage: number }[];
@@ -456,13 +459,16 @@ export function aggregateAnalytics(entries: AnalyticsEntry[]): TenantAnalyticsPa
 
   return {
     totalSessions,
+    // avgConversationScore is the average LEAD score (legacy field name);
+    // it is not satisfaction/CSAT and must not be labelled as such.
     avgConversationScore: avgLeadScore,
     avgLeadScore,
-    avgSentiment: 0,
+    leadScoreCount: leadScores.length,
+    avgSentiment: null,
     avgBuyingIntentRate: pct(buyingIntentCount),
     topObjections,
     topCtaClicks: [],
-    mostCommonFunnelEntry: 'greeting',
+    mostCommonFunnelEntry: stageDistribution[0]?.stage ?? 'unknown',
     mostCommonFunnelExit: 'unknown',
     qualificationCompletionRate: pct(qualifiedCount),
     avgTurns: totalSessions > 0 ? Math.round((totalTurns / totalSessions) * 10) / 10 : 0,

@@ -98,7 +98,26 @@ function loadSaved(): OnboardingData {
     if (saved) {
       const parsed = JSON.parse(saved);
       const currentStep = Math.min(Math.max(Number(parsed.currentStep) || 0, 0), STEPS.length - 1);
-      const merged = { ...defaultData, ...parsed, currentStep, completedSteps: parsed.completedSteps || [] };
+      // Deep-merge nested sections: partial writes (e.g. the signup
+      // scanned-URL carry) must not drop workspace/knowledge defaults
+      // and crash steps that read .files.length / .tenantId.
+      const merged: OnboardingData = {
+        ...defaultData,
+        ...parsed,
+        currentStep,
+        completedSteps: Array.isArray(parsed.completedSteps) ? parsed.completedSteps : [],
+        workspace: { ...defaultData.workspace, ...(parsed.workspace || {}) },
+        knowledge: {
+          ...defaultData.knowledge,
+          ...(parsed.knowledge || {}),
+          files: Array.isArray(parsed.knowledge?.files) ? parsed.knowledge.files : [],
+          websites: Array.isArray(parsed.knowledge?.websites) ? parsed.knowledge.websites : [],
+        },
+        processing: { ...defaultData.processing, ...(parsed.processing || {}) },
+        custom: { ...defaultData.custom, ...(parsed.custom || {}) },
+        embed: { ...defaultData.embed, ...(parsed.embed || {}) },
+        testMessages: Array.isArray(parsed.testMessages) ? parsed.testMessages : [],
+      };
       // Purge any previously fabricated local tenant: it never existed on
       // the server, so its snippet could never work. Force re-creation.
       if (typeof merged.workspace?.tenantId === 'string' && merged.workspace.tenantId.startsWith('local-')) {

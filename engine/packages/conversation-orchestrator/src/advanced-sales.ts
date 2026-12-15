@@ -21,7 +21,8 @@ const ROMAN_URDU_WORDS = new Set([
   'woh', 'kitna', 'kitne', 'kitni', 'chahiye', 'batao', 'bata', 'kaise', 'kab',
   'kahan', 'kyun', 'nahi', 'nhi', 'acha', 'theek', 'shukriya', 'bhai', 'yr',
   'yar', 'kr', 'kro', 'kar', 'do', 'le', 'lena', 'bhej', 'milega', 'hoga',
-  'wala', 'wali', 'qeemat', 'daam', 'sasta', 'mehnga',
+  'wala', 'wali', 'qeemat', 'keemat', 'qimat', 'daam', 'sasta', 'mehnga',
+  'mehenga', 'mehngi', 'bohat', 'bahut',
   'kab', 'tak', 'pohnchega', 'karna', 'chahta', 'chahti',
   'kutta', 'billi', 'ke', 'ka', 'ki', 'ko', 'se', 'par', 'bhi',
 ]);
@@ -92,7 +93,6 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
           existing.compareAtPrice = current.compareAtPrice;
         }
         existing.price = existing.price || current.price;
-        existing.compareAtPrice = existing.compareAtPrice || current.compareAtPrice;
         existing.url = existing.url || current.url;
         existing.imageUrl = existing.imageUrl || current.imageUrl;
         existing.availability = existing.availability || current.availability;
@@ -258,18 +258,18 @@ export function detectSalesIntent(message: string): SalesIntent {
     || /\bcheaper\b[^?]*\bor\b/.test(m)
     // "Cheapest" is a comparison over the catalogue, not an objection.
     || /\b(cheapest|lowest[- ]priced|lowest price|least expensive|most affordable)\b/.test(m)) return 'comparison';
-  if (/\b(too expensive|expensive|pricey|overpriced|cheaper|discount|promo|coupon|any offers?|special offer|best deal|on sale|mehnga)\b/.test(m)) return 'objection';
+  if (/\b(too expensive|expensive|pricey|overpriced|cheaper|discount|promo|coupon|any offers?|special offer|best deal|on sale|mehnga|mehenga|mehngi)\b/.test(m)) return 'objection';
   if (/\b(buy|order|checkout|purchase|add to cart|i want|i'll take|lena hai|order karna)\b/.test(m)) return 'buy';
   if (/\b(ship|shipping|deliver|delivery|postage|dispatch|arrive)\b/.test(m)) return 'shipping';
-  if (/\b(size|sizing|fit|measure|weight|kg|chest|breed)\b/.test(m)) return 'size';
+  if (/\b(sizes?|sizing|fit|measure|weight|kg|chest|breed)\b/.test(m)) return 'size';
   if (/\b(stock|available|availability|in stock)\b/.test(m)) return 'stock';
-  if (/\b(price|cost|how much|kitna|qeemat)\b/.test(m)) return 'price';
+  if (/\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat)\b/.test(m)) return 'price';
   if (/\b(product|vest|hammock|fountain|toy|bandana|mat|bottle)\b/.test(m)) return 'product';
   return 'general';
 }
 
 const TOPIC_PATTERNS: Array<{ topic: SalesIntent; re: RegExp }> = [
-  { topic: 'price', re: /\b(price|cost|how much|kitna|qeemat)\b/i },
+  { topic: 'price', re: /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat)\b/i },
   { topic: 'size', re: /\b(size|sizing|fit|measure)\b/i },
   { topic: 'shipping', re: /\b(ship|shipping|deliver|delivery|postage)\b/i },
   { topic: 'returns', re: /\b(return|exchange|refund)\b/i },
@@ -430,6 +430,9 @@ function titleTerms(title: string): string[] {
  *  its single share a base while a "+ Bandana Bundle" does not. */
 export function baseProductTitle(title: string): string {
   return title.toLowerCase()
+    // Descriptor suffix ("Dog Cooling Vest — Wet, Wring & Wear") is not
+    // part of the base product, or its own 2-pack never pairs with it.
+    .replace(/\s*[—–]\s+.*$/, ' ')
     .replace(/\b(2|two|3|three|4|four)[- ]?pack\b/g, ' ')
     .replace(/\bbundle\b/g, ' ')
     .replace(/\s*[—–-]\s*(xs|s|m|l|xl|xxl|small|medium|large)\s*$/i, ' ')
@@ -628,7 +631,8 @@ export function buildComparisonAnswer(
     const now = moneyValue(c.price);
     if (was !== null && now !== null && was > now) bits.push(`was ${c.compareAtPrice}`);
     if (c.variants?.length) bits.push(`sizes ${c.variants.join(', ')}`);
-    if (c.availability) bits.push(c.availability);
+    // Scanned availability is a crawl snapshot, not live stock:
+    // never quoted in a comparison line.
     return `• ${bits.join(' — ')}`;
   });
   const values = pool.map((c) => moneyValue(c.price)).filter((v): v is number => v !== null);
@@ -754,9 +758,40 @@ export function buildSizeAnswer(
   const weightRaw = current.weightRaw || prior.weightRaw;
   const chestRaw = current.chestRaw || prior.chestRaw;
   const hasMeasurement = weightKg !== undefined || chestCm !== undefined;
-  const sizeAsk = /\b(size|sizing|fit|fits|measure|measurement|konsa|which one|chest|girth)\b/i.test(message)
+  const sizeAsk = /\b(sizes?|sizing|fit|fits|measure|measurement|konsa|which one|chest|girth)\b/i.test(message)
     || current.weightKg !== undefined || current.chestCm !== undefined;
   if (!sizeAsk) return null;
+
+  // "What sizes does it come in?" — list the variant sizes actually
+  // in the knowledge, then the measuring guidance. Live this got a
+  // sizing fragment with no size list at all.
+  if (!hasMeasurement && /\b(what|which) sizes?\b|\bsizes? (does|do|is|are|come|available)\b|\bcome in\b/i.test(message)) {
+    const listed: string[] = [];
+    for (const m of (knowledge || '').matchAll(/\bVariant:\s*(xxs|xs|s|m|l|xl|xxl|small|medium|large)\b/gi)) {
+      const label = m[1].length <= 3 ? m[1].toUpperCase()
+        : m[1][0].toUpperCase() + m[1].slice(1).toLowerCase();
+      if (!listed.includes(label)) listed.push(label);
+    }
+    if (listed.length === 0) {
+      const sizeLine = (knowledge || '').match(/\bSizes?\s*:?\s*((?:xxs|xs|s|m|l|xl|xxl|small|medium|large)(?:\s*[/,]\s*(?:xxs|xs|s|m|l|xl|xxl|small|medium|large))+)/i);
+      if (sizeLine) {
+        for (const part of sizeLine[1].split(/\s*[/,]\s*/)) {
+          const label = part.length <= 3 ? part.toUpperCase()
+            : part[0].toUpperCase() + part.slice(1).toLowerCase();
+          if (!listed.includes(label)) listed.push(label);
+        }
+      }
+    }
+    if (listed.length > 0) {
+      const between = /\bbetween sizes\b[^.]*\blarger size\b/i.test(knowledge)
+        ? ' If your dog falls between sizes, choose the larger size.' : '';
+      const confirm = /\bconfirm[^.]{0,40}checkout\b|\bsize and colou?r at checkout\b/i.test(knowledge)
+        ? ' Confirm the size at checkout.' : '';
+      return language === 'roman-urdu'
+        ? `Listed sizes ye hain: ${listed.join(', ')}.${between ? ' Agar do sizes ke darmiyan ho to bara size lein.' : ''} Sahi size ke liye weight (kg) aur chest measure (cm) bata dein.`
+        : `The sizes listed are ${listed.join(', ')}.${between}${confirm} To pick the right one, tell me your pet's weight (kg) and chest measurement (cm).`;
+    }
+  }
 
   const chart = parseSizeChart(knowledge);
   if (chart.length > 0 && hasMeasurement) {
@@ -850,13 +885,35 @@ export function buildObjectionAnswer(
   language: VisitorLanguage = 'en',
   history: string[] = [],
 ): string | null {
-  if (!/\b(too expensive|expensive|pricey|overpriced|cheaper|discount|promo|coupon|code|any offers?|special offer|best deal|on sale|mehnga|sasta)\b/i.test(message)) {
+  if (!/\b(too expensive|expensive|pricey|overpriced|cheaper|discount|promo|coupon|code|any offers?|special offer|best deal|on sale|mehnga|mehenga|mehngi|sasta)\b/i.test(message)) {
     return null;
   }
   const priced = dedupeCards(cards.filter((c) => c.price));
   const namedNow = bindNamedCards(priced, message);
-  const namedBefore = namedNow.length ? [] : bindNamedCards(priced, [...(history || [])].reverse().join(' '));
-  const named = namedNow.length ? namedNow : namedBefore;
+  const namingText = namedNow.length ? message : [...(history || [])].reverse().join(' ');
+  const namedBefore = namedNow.length ? [] : bindNamedCards(priced, namingText);
+  // A multi-term product name ("dog cooling vest") must not bind a
+  // one-term category neighbour ("cooling bandana", "dog car
+  // hammock") when the named product is absent from a tiny retrieved
+  // pool: rarity inside that pool made the shared word look
+  // distinctive, and live the neighbour's sale was quoted instead.
+  const namingStop = new Set([
+    'the', 'how', 'much', 'price', 'cost', 'qeemat', 'keemat', 'qimat',
+    'kitna', 'kitne', 'kitni', 'expensive', 'too', 'thats', 'that', 'this',
+    'bohat', 'bahut', 'mehnga', 'mehenga', 'mehngi', 'sasta', 'hai', 'hain',
+    'chahiye', 'mujhe', 'apne', 'kutte', 'kutta', 'liye', 'iska', 'uska',
+    'shipping', 'ship', 'kab', 'milegi', 'milega', 'aur', 'bhi', 'any',
+    'discount', 'offer', 'offers', 'cheaper', 'code', 'coupon', 'promo',
+    'sale', 'best', 'deal', 'please', 'what', 'for', 'pack', 'bundle',
+    'kit', 'set', 'combo',
+  ]);
+  const namingTerms = Array.from(new Set(
+    namingText.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+      .filter((w) => w.length > 2 && !namingStop.has(w)),
+  ));
+  const named = (namedNow.length ? namedNow : namedBefore).filter((c) =>
+    namingTerms.length < 2
+    || titleTerms(c.title).filter((t) => namingTerms.includes(t)).length >= 2);
   const namedSingle = named.find((c) => !isBundleForm(c.title));
   const namedBundle = named.find((c) => isBundleForm(c.title));
 
@@ -909,7 +966,13 @@ export function buildObjectionAnswer(
   // Verified sale: compare-at above price on the bound product's own
   // card (same variant record), or a was-price on a line that names
   // that product. Another product's was-price is not this sale.
-  const saleCard = [single, namedBundle, ...named].find((c): c is ProductCard => !!c
+  // Only the bound product's own sale (or its same-base pack, or a
+  // bundle the visitor actually named) counts. A named neighbour
+  // ("vest harness" during a vest objection) is another product.
+  const wantsBundleForm = /\b(bundle|2[- ]?pack|two[- ]?pack|pack)\b/i.test(namingText);
+  const saleCandidates = [single, bundle,
+    ...(wantsBundleForm || !single ? [namedBundle] : [])];
+  const saleCard = saleCandidates.find((c): c is ProductCard => !!c
     && !!c.price && !!c.compareAtPrice
     && (moneyValue(c.compareAtPrice) || 0) > (moneyValue(c.price) || 0)
     && (moneyValue(c.compareAtPrice) || 0) < (moneyValue(c.price) || 0) * 3);
@@ -922,8 +985,12 @@ export function buildObjectionAnswer(
     const terms = titleTerms(single.title);
     const wasLine = (knowledge || '').split(/\n+/)
       .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').trim())
-      .find((l) => /(?:compare[- ]at(?: price)?|was)[:\s]+(?:AUD\s*)?(?:A\$|\$)?\s?\d/i.test(l)
-        && terms.filter((t) => l.toLowerCase().includes(t)).length >= Math.min(2, terms.length));
+      .find((l) => {
+        if (!/(?:compare[- ]at(?: price)?|was)[:\s]+(?:AUD\s*)?(?:A\$|\$)?\s?\d/i.test(l)) return false;
+        const record = l.match(/Product:\s*([^|]+)/i);
+        if (record && baseProductTitle(record[1]) !== baseProductTitle(single.title)) return false;
+        return terms.filter((t) => l.toLowerCase().includes(t)).length >= Math.min(2, terms.length);
+      });
     const was = wasLine?.match(/(?:compare[- ]at(?: price)?|was)[:\s]+(?:AUD\s*)?(A\$|\$)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
     if (was && parseFloat(was[2]) > (moneyValue(single.price) || 0)
       && parseFloat(was[2]) < (moneyValue(single.price) || 0) * 3) {
@@ -940,9 +1007,13 @@ export function buildObjectionAnswer(
     const terms = titleTerms(single.title);
     const saleLine = (knowledge || '').split(/\n+/)
       .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').trim())
-      .find((l) => /\b(sale is on|on sale now|christmas sale|storewide sale|sitewide sale)\b/i.test(l)
-        && (/\b(storewide|sitewide|all products|everything)\b/i.test(l)
-          || terms.filter((t) => l.toLowerCase().includes(t)).length >= Math.min(2, terms.length)));
+      .find((l) => {
+        if (!/\b(sale is on|on sale now|christmas sale|storewide sale|sitewide sale)\b/i.test(l)) return false;
+        const record = l.match(/Product:\s*([^|]+)/i);
+        if (record && baseProductTitle(record[1]) !== baseProductTitle(single.title)) return false;
+        return /\b(storewide|sitewide|all products|everything)\b/i.test(l)
+          || terms.filter((t) => l.toLowerCase().includes(t)).length >= Math.min(2, terms.length);
+      });
     if (saleLine) {
       facts.push(language === 'roman-urdu'
         ? `Is waqt sale chal rahi hai aur ${single.title} ${single.price} mein mil raha hai.`
@@ -968,7 +1039,7 @@ export function buildObjectionAnswer(
   const shipSentence = freeShippingSentence(analyzeFreeShipping(knowledge), language);
   if (shipSentence) facts.push(shipSentence);
 
-  const exchange = (knowledge || '').match(/exchange within (\d+) days|(\d+)[- ]day exchange/i);
+  const exchange = (knowledge || '').match(/exchange[^.]{0,40}?within (\d+) days|(\d+)[- ]day exchange/i);
   if (exchange) {
     const days = exchange[1] || exchange[2];
     const customerPays = /\b(customer|buyer|you)\b[^.]{0,60}\b(pays?|pay|cover|responsible)\b[^.]{0,40}\b(return|postage|shipping)\b/i.test(knowledge)

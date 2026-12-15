@@ -4,35 +4,39 @@ import { Link } from 'react-router-dom';
 const sections = [
   {
     title: 'What Data We Collect',
-    body: 'We collect only the data necessary to provide and improve our service. This includes: (1) Account data — name, email address, company name, and billing information provided during registration. (2) Conversation data — messages, responses, and metadata exchanged through the widget, strictly within the customer\'s workspace. (3) Usage data — aggregated metrics about feature usage, response volumes, and performance benchmarks that do not identify individual users.',
+    body: 'Account data (name, email address, company name, website URL) provided at registration; conversation data (visitor messages, assistant replies, and metadata) exchanged through a customer\'s widget, kept within that customer\'s workspace; lead details a visitor shares in conversation (such as name, email, phone, or company), which are saved to the workspace owner\'s lead inbox; website content we crawl from a customer\'s own site to build their knowledge base; and usage metrics about feature use and response volumes. Payment details are collected by Whop, our payment provider — we do not store card numbers.',
+  },
+  {
+    title: 'How Replies Are Generated (AI Processing)',
+    body: 'Replies are generated with the help of third-party large language model providers (listed on our subprocessors page). To produce a reply, the visitor\'s message, recent conversation history, and relevant excerpts from the customer\'s knowledge base are sent to whichever provider answers that request. Some replies are produced by deterministic rules or quoted directly from the knowledge base without a model call. We do not train models on customer data, and we do not sell personal data.',
   },
   {
     title: 'How Data Is Used',
-    body: 'Conversation data is used solely to deliver responses, improve response quality within a workspace, and provide analytics to the account holder. We never use customer conversation data to train or improve AI models outside the customer\'s workspace. Usage data is used to operate, maintain, and improve the platform.',
+    body: 'Conversation and lead data are used to deliver replies, show the workspace owner their conversations, leads, and analytics, and operate the service. Website content is used only to answer questions for that customer\'s workspace. Account data is used to run the account, send service email (such as lead alerts and account notices via Resend), and process subscriptions through Whop.',
   },
   {
-    title: 'Data Retention',
-    body: 'Conversation data is retained for the duration of the customer\'s subscription plus 90 days following termination, after which it is securely deleted. Account data is retained for the duration of the business relationship plus seven years for tax and legal compliance. Customers can request earlier deletion at any time.',
+    title: 'Where Data Is Processed',
+    body: 'Our website is hosted on Vercel, our API on Render, and our database on Neon (PostgreSQL). Email is sent through Resend and payments through Whop. AI providers process conversation text as described above. These providers may process data in the United States and other countries, so data may be transferred outside your country. The full list is on our subprocessors page.',
   },
   {
-    title: 'Data Deletion',
-    body: 'Workspace owners can delete their workspace and associated data at any time through dashboard settings. Upon deletion, all conversation data, knowledge bases, and configuration are permanently removed from primary and backup systems within 30 days. Contact us through the contact page for assistance.',
+    title: 'Data Retention and Deletion',
+    body: 'Workspace data (conversations, leads, knowledge base, configuration) is kept while the workspace is active. Workspace owners can delete their workspace from dashboard settings, and can request deletion of specific data through the contact page; we delete the requested data from our primary systems and it then cycles out of provider backups on their normal schedule. Billing records held by Whop are subject to Whop\'s retention. We do not promise fixed deletion timelines we cannot verify with every provider — contact us and we will confirm what was deleted.',
   },
   {
-    title: 'No Training on Customer Data',
-    body: 'BurFlow does not train large language models or any public AI models on customer data. Our platform uses deterministic template-based responses and retrieval-augmented generation grounded exclusively in each customer\'s uploaded knowledge base. Your data remains yours.',
+    title: 'Cookies and Browser Storage',
+    body: 'BurFlow does not set authentication or analytics cookies. The dashboard keeps your sign-in token and theme preference in your browser\'s local storage, and the widget keeps a visitor session identifier in local storage on the customer\'s site so a conversation can continue across page loads. Whop may set its own cookies on its checkout pages. See our cookie policy for details.',
   },
   {
-    title: 'Cookie Usage',
-    body: 'We use essential cookies for authentication and session management, analytics cookies to understand platform usage patterns, and functional cookies to remember preferences. Third-party cookies are used only for payment processing (Whop) and error monitoring. You can manage cookie preferences through your browser settings.',
+    title: 'Certifications',
+    body: 'BurFlow does not currently hold SOC 2, HIPAA, or similar certifications, and we do not claim them. If a certification is a hard requirement for your organisation, contact us before relying on BurFlow so we can discuss what is and is not in place.',
   },
   {
-    title: 'Third-Party Data Sharing',
-    body: 'We share data only with subprocessors necessary to deliver the service: Whop (payment processing), SendGrid (email delivery), OpenAI (embedding generation), Cloudflare (CDN), and AWS (infrastructure). All subprocessors are contractually bound to data protection standards equivalent to our own. We do not sell personal data.',
+    title: 'Your Choices',
+    body: 'Workspace owners can access and export their conversations and leads from the dashboard, correct account details, and request deletion as described above. Visitors who shared contact details with a business through its widget should contact that business, or us through the contact page, to have those details removed.',
   },
   {
     title: 'Contact for Privacy Questions',
-    body: 'For privacy-related inquiries, data subject requests, or questions about this policy, contact us through the contact page.',
+    body: 'For privacy-related inquiries, data subject requests, or questions about this policy, contact us through the contact page. Last updated: December 14, 2026.',
   },
 ];
 

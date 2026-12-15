@@ -57,8 +57,8 @@ export function verifyWhopSignature(secret: string, id: string, timestamp: strin
   });
 }
 
-const ACTIVATE = new Set(['payment.succeeded', 'membership.activated', 'membership.went_valid']);
-const DEACTIVATE = new Set(['membership.deactivated', 'membership.went_invalid']);
+export const WHOP_ACTIVATE_EVENTS = new Set(['payment.succeeded', 'membership.activated', 'membership.went_valid']);
+export const WHOP_DEACTIVATE_EVENTS = new Set(['membership.deactivated', 'membership.went_invalid']);
 
 function str(...values: unknown[]): string {
   for (const v of values) {
@@ -81,9 +81,13 @@ export function parseWhopEvent(event: any): ParsedWhopEvent {
   const type = str(event?.type, event?.event);
   const data = event?.data && typeof event.data === 'object' ? event.data : {};
   const membership = data.membership && typeof data.membership === 'object' ? data.membership : {};
+  const metaOf = (v: any) => (v && typeof v === 'object' ? v : {});
   const meta = {
-    ...(membership.metadata && typeof membership.metadata === 'object' ? membership.metadata : {}),
-    ...(data.metadata && typeof data.metadata === 'object' ? data.metadata : {}),
+    ...metaOf(membership.metadata),
+    ...metaOf(data.checkout_configuration?.metadata),
+    ...metaOf(data.checkoutConfiguration?.metadata),
+    ...metaOf(event?.metadata),
+    ...metaOf(data.metadata),
   };
   return {
     type,
@@ -116,32 +120,38 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
   const secret = opts.webhookSecret || process.env.WHOP_WEBHOOK_SECRET;
   if (!secret) console.error('[Whop Webhooks] WHOP_WEBHOOK_SECRET is not set — refusing all webhook requests.');
 
-  function resolveTenantId(parsed: ParsedWhopEvent): string | null {
+  type Resolution = { tenantId: string } | { tenantId: null; reason: string };
+
+  function resolveTenantId(parsed: ParsedWhopEvent): Resolution {
     if (parsed.metadataTenantId) {
       // Metadata is buyer-influenced input: only trust it when the tenant
-      // row actually exists.
+      // row actually exists. A present-but-unknown tenant id must NOT fall
+      // through to email matching — that could credit a different workspace
+      // than the checkout was bound to. Dead-letter for owner reconciliation.
       const tenant = deps.tenantRepo.findById(parsed.metadataTenantId)
         || deps.tenantRepo.findBySlug(parsed.metadataTenantId);
-      if (tenant) return tenant.id;
+      return tenant ? { tenantId: tenant.id } : { tenantId: null, reason: 'metadata-tenant-unknown' };
     }
     if (parsed.membershipId) {
       const bySub = deps.subRepo.findByPaddleSubscriptionId(parsed.membershipId);
-      if (bySub) return bySub.tenantId;
+      if (bySub) return { tenantId: bySub.tenantId };
     }
     if (parsed.customerId) {
       const byCustomer = deps.subRepo.findByPaddleCustomerId(parsed.customerId);
-      if (byCustomer) return byCustomer.tenantId;
+      if (byCustomer) return { tenantId: byCustomer.tenantId };
     }
     if (parsed.customerEmail) {
       const user = deps.userRepo.findByEmail(parsed.customerEmail);
       if (user) {
         const owned = deps.tenantRepo.findByOwner(user.id);
-        if (owned.length) return owned[0].id;
+        if (owned.length === 1) return { tenantId: owned[0].id };
+        if (owned.length > 1) return { tenantId: null, reason: 'tenant-ambiguous' };
         const memberOf = deps.tenantRepo.findByMember(user.id);
-        if (memberOf.length) return memberOf[0].id;
+        if (memberOf.length === 1) return { tenantId: memberOf[0].id };
+        if (memberOf.length > 1) return { tenantId: null, reason: 'tenant-ambiguous' };
       }
     }
-    return null;
+    return { tenantId: null, reason: 'tenant-unresolved' };
   }
 
   function deadLetter(eventId: string, type: string, reason: string, tenantId: string | null, event: any): void {
@@ -181,20 +191,21 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
       if (deps.eventRepo.findByPaddleEventId(eventId)) return res.json({ received: true, duplicate: true });
     } catch { /* idempotency best-effort */ }
 
-    if (!ACTIVATE.has(type) && !DEACTIVATE.has(type)) {
+    if (!WHOP_ACTIVATE_EVENTS.has(type) && !WHOP_DEACTIVATE_EVENTS.has(type)) {
       try { deps.eventRepo.create({ paddleEventId: eventId, eventType: type, status: 'ignored', payload: JSON.stringify(event).slice(0, 8000) } as any); } catch { /* best-effort */ }
       return res.json({ received: true, ignored: 'unhandled-event' });
     }
 
-    const tenantId = resolveTenantId(parsed);
-    if (!tenantId) {
-      deadLetter(eventId, type, 'tenant-unresolved', null, event);
-      return res.json({ received: true, ignored: 'tenant-unresolved', deadLetter: true });
+    const resolution = resolveTenantId(parsed);
+    if (resolution.tenantId === null) {
+      deadLetter(eventId, type, resolution.reason, null, event);
+      return res.json({ received: true, ignored: resolution.reason, deadLetter: true });
     }
+    const tenantId = resolution.tenantId;
 
     const planId = findPlanByWhopPlanId(parsed.variantId);
 
-    if (ACTIVATE.has(type)) {
+    if (WHOP_ACTIVATE_EVENTS.has(type)) {
       // Never activate (or keep) a paid tier we cannot map to a known
       // variant: an unmapped variant means env/config drift, and guessing
       // a tier either gives away the top plan or under-delivers a paying
@@ -228,7 +239,7 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
           } as any);
         } catch { /* invoice record best-effort */ }
       }
-    } else if (DEACTIVATE.has(type)) {
+    } else if (WHOP_DEACTIVATE_EVENTS.has(type)) {
       // Only the membership currently bound to the tenant may downgrade
       // it. A deactivation for an older membership (plan change leaves
       // two memberships briefly) must not kill the newer paid plan.

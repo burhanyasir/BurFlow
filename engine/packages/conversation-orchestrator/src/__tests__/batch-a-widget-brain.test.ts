@@ -240,7 +240,10 @@ describe('verifier — non-price claims and bare numbers', () => {
     decline('Call us on 0412 345 678 any time.');
     decline('The vest is made in Australia.');
     decline('It ships from Sydney, Australia.');
-    keep('The vest is in stock.');
+    // Scanned availability is a snapshot, not live stock (eval Q8):
+    // a stock assertion declines even with an Availability line in kb.
+    decline('The vest is in stock.');
+    keep("I can't confirm live stock from here — the product page shows current availability.");
   });
   it('free shipping/returns claims need support and conditions', () => {
     decline('Shipping is free on every order.', 'Free shipping on orders over A$75.');

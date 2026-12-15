@@ -54,6 +54,13 @@ export function createSubscriptionRequestRoutes(
 
       const user = userRepo.findById(userId);
       if (!user) return res.status(404).json({ error: 'User not found' });
+      // Plan requests are billing actions for the claim tenant: the
+      // caller must currently be its owner/admin in the database, not
+      // merely hold an old token naming the tenant.
+      const role = tenantId ? tenantRepo.roleForUser(tenantId, userId) : null;
+      if (!role || !['owner', 'admin'].includes(role)) {
+        return res.status(403).json({ error: 'Insufficient permissions' });
+      }
 
       const now = new Date().toISOString();
 
@@ -85,10 +92,16 @@ export function createSubscriptionRequestRoutes(
       if (!authHeader?.startsWith('Bearer ')) return res.status(401).json({ error: 'Authentication required' });
 
       let tenantId: string;
+      let userId: string;
       try {
         const payload = jwt.verify(authHeader.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;
         tenantId = payload.tenantId;
+        userId = payload.sub;
       } catch { return res.status(401).json({ error: 'Invalid token' }); }
+      const role = tenantId ? tenantRepo.roleForUser(tenantId, userId) : null;
+      if (!role || !['owner', 'admin'].includes(role)) {
+        return res.status(403).json({ error: 'Insufficient permissions' });
+      }
 
       const row = db.prepare(
         'SELECT id, requested_plan as "plan", billing_period as "billingPeriod", status, created_at as "createdAt" FROM subscription_requests WHERE tenant_id = ? AND status = ? ORDER BY created_at DESC LIMIT 1'

@@ -10,34 +10,46 @@ interface Subprocessor {
 
 const SUBPROCESSORS: Subprocessor[] = [
   {
+    name: 'Vercel',
+    purpose: 'Website and dashboard hosting (frontend)',
+    location: 'Provider-operated regions (may include the United States)',
+    dataProcessed: 'Page requests, IP addresses, browser metadata',
+  },
+  {
+    name: 'Render',
+    purpose: 'API hosting (backend services)',
+    location: 'Provider-operated regions (may include the United States)',
+    dataProcessed: 'Account, conversation, lead, and knowledge-base data in transit and processing',
+  },
+  {
+    name: 'Neon',
+    purpose: 'PostgreSQL database hosting',
+    location: 'Provider-operated regions (may include the United States)',
+    dataProcessed: 'Account, conversation, lead, and knowledge-base data at rest',
+  },
+  {
+    name: 'Resend',
+    purpose: 'Transactional email delivery (account notices, lead alerts)',
+    location: 'Provider-operated regions (may include the United States)',
+    dataProcessed: 'Recipient email addresses, message content, delivery metadata',
+  },
+  {
     name: 'Whop',
     purpose: 'Payment processing and subscription management',
-    location: 'United Kingdom',
+    location: 'Provider-operated regions',
     dataProcessed: 'Billing information, payment records, invoice data',
   },
   {
-    name: 'SendGrid (Twilio)',
-    purpose: 'Email delivery for notifications and marketing',
-    location: 'United States',
-    dataProcessed: 'Email addresses, delivery metadata',
+    name: 'AI model providers (Groq, Google Gemini, xAI, OpenRouter, Anthropic)',
+    purpose: 'Generating assistant replies. Providers are used in a fallback chain, so a given reply is processed by one of them.',
+    location: 'Provider-operated regions (may include the United States)',
+    dataProcessed: 'Visitor message, recent conversation history, and relevant knowledge-base excerpts sent to generate that reply',
   },
   {
-    name: 'OpenAI',
-    purpose: 'Embedding generation for knowledge retrieval',
-    location: 'United States',
-    dataProcessed: 'Text snippets sent for embedding (not stored or trained on)',
-  },
-  {
-    name: 'Cloudflare',
-    purpose: 'CDN, DDoS protection, and DNS',
-    location: 'Global (edge network)',
-    dataProcessed: 'Request metadata, IP addresses (temporary)',
-  },
-  {
-    name: 'AWS (Amazon Web Services)',
-    purpose: 'Cloud infrastructure — compute, storage, database',
-    location: 'United States (us-east-1)',
-    dataProcessed: 'All customer data at rest',
+    name: 'OpenRouter / OpenAI (embeddings)',
+    purpose: 'Embedding generation for knowledge retrieval, when configured',
+    location: 'Provider-operated regions (may include the United States)',
+    dataProcessed: 'Knowledge-base text snippets and visitor questions sent for embedding',
   },
 ];
 
@@ -104,7 +116,7 @@ export default function SubprocessorsPage() {
             Subprocessors
           </h1>
           <p className="mt-4 text-base sm:text-lg text-white/70 max-w-2xl leading-relaxed">
-            Third-party vendors engaged to deliver the BurFlow platform. We vet every subprocessor for security and compliance before engagement.
+            The third-party services that actually run BurFlow today. If a provider is not listed here, we do not send your data to it.
           </p>
         </motion.div>
 
@@ -130,8 +142,8 @@ export default function SubprocessorsPage() {
           >
             <h3 className="text-lg font-bold text-white mb-3">Subprocessor Vetting and Notification</h3>
             <p className="text-sm text-white/70 leading-relaxed">
-              Subprocessors are used only to provide parts of the service described on this page.
-              Customers will be notified via email at least 30 days before any new subprocessor is engaged. Customers who object to a new subprocessor may terminate their agreement without penalty.
+              Subprocessors are used only to provide the parts of the service described on this page.
+              When this list changes, we update this page. If a change matters to your organisation, contact us through the contact page before continuing to use the service.
             </p>
           </div>
         </motion.div>

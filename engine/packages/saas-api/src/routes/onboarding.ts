@@ -1,8 +1,9 @@
 import { Router, Request, Response } from 'express';
-import { OnboardingProgressRepository, ConversationRepository, MessageRepository, UsageRepository, KbDocumentRepository, KnowledgeBaseRepository, UserRepository, WidgetConfigRepository } from '@conversation-engine/saas-core';
+import { OnboardingProgressRepository, ConversationRepository, MessageRepository, UsageRepository, KbDocumentRepository, KnowledgeBaseRepository, UserRepository, WidgetConfigRepository, TenantRepository } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { authMiddleware, isDemoSeedAllowed, allowedDomainsForWebsite } from '../middleware/auth';
 import { requireJsonObject, validateRequiredString, validationError } from '../middleware/validate';
+import { adminOrOwner } from '../middleware/roles';
 
 const logger = createLogger('saas-api:onboarding');
 
@@ -25,9 +26,15 @@ export function createOnboardingRoutes(
   jwtSecret: string,
   kbRepo?: KnowledgeBaseRepository,
   widgetConfigRepo?: WidgetConfigRepository,
+  tenantRepo?: TenantRepository,
 ): Router {
   const router = Router();
   const auth = authMiddleware(jwtSecret);
+  // Onboarding writes configure the workspace (incl. the widget domain
+  // allowlist), so they are admin/owner only. The gate re-reads the DB
+  // role when a tenant repo is available because the inner auth above
+  // re-stamps req.user from the raw JWT claim.
+  const adminGate = adminOrOwner(tenantRepo);
 
   router.get('/progress', auth, (req: Request, res: Response) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
@@ -40,7 +47,7 @@ export function createOnboardingRoutes(
     }
   });
 
-  router.put('/progress', auth, requireJsonObject, (req: Request, res: Response) => {
+  router.put('/progress', auth, adminGate, requireJsonObject, (req: Request, res: Response) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
     try {
       const { completedSteps, skippedSteps, currentStep, completionPercentage, onboardingStatus, businessType, primaryWebsite, businessProfile, demoDataLoaded, widgetInstalled, firstSuccessfulConversation, completedAt } = req.body;
@@ -72,7 +79,7 @@ export function createOnboardingRoutes(
     }
   });
 
-  router.post('/progress/complete-step', auth, requireJsonObject, (req: Request, res: Response) => {
+  router.post('/progress/complete-step', auth, adminGate, requireJsonObject, (req: Request, res: Response) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
     try {
       const { step } = req.body;
@@ -86,7 +93,7 @@ export function createOnboardingRoutes(
     }
   });
 
-  router.post('/progress/skip-step', auth, requireJsonObject, (req: Request, res: Response) => {
+  router.post('/progress/skip-step', auth, adminGate, requireJsonObject, (req: Request, res: Response) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
     try {
       const { step } = req.body;
@@ -126,7 +133,7 @@ export function createOnboardingRoutes(
     res.json({ types: BUSINESS_TYPES });
   });
 
-  router.post('/seed-demo-data', auth, async (req: Request, res: Response) => {
+  router.post('/seed-demo-data', auth, adminGate, async (req: Request, res: Response) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
     // Sample conversations/documents are fabricated data. They may only be
     // seeded outside production, or in production when the operator has

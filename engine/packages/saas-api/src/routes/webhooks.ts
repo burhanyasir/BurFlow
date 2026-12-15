@@ -1,26 +1,39 @@
 import { Router, Request, Response } from 'express';
 import {
   WebhookRepository, WebhookDeliveryRepository, AuditLogRepository,
-  WebhookEvent,
+  WebhookEvent, isPrivateHostname,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validateUUID, validationError } from '../middleware/validate';
+import { adminOrOwner } from '../middleware/roles';
 import crypto from 'crypto';
 
 const VALID_WEBHOOK_EVENTS: WebhookEvent[] = ['conversation.created', 'conversation.completed', 'escalation.created', 'unanswered.created', 'feedback.received', 'lead.captured', 'lead.qualified'];
 const logger = createLogger('saas-api:webhooks');
 
+/**
+ * Literal SSRF check at registration time (delivery re-validates with
+ * DNS before every send). Rejects non-http(s), embedded credentials and
+ * private/loopback/link-local hosts so a metadata/LAN URL is never stored.
+ */
+export function validateWebhookUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw.trim()) return 'url is required';
+  let url: URL;
+  try { url = new URL(raw); } catch { return 'url must be a valid URL'; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'url must use http or https';
+  if (url.username || url.password) return 'url must not contain embedded credentials';
+  if (!url.hostname || isPrivateHostname(url.hostname)) return 'url must be a public address';
+  return null;
+}
+
 export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo: WebhookDeliveryRepository, auditRepo: AuditLogRepository): Router {
   const router = Router();
 
-  const adminOnly = (req: Request, res: Response, next: Function) => {
-    if (!req.user?.role || !['admin', 'owner'].includes(req.user.role)) {
-      return res.status(403).json({ error: 'Admin access required' });
-    }
-    next();
-  };
+  // Mounted behind the tenant guard, which refreshes req.user.role
+  // from the database, so the claim checked here is the DB role.
+  const adminOnly = adminOrOwner();
 
-  router.get('/', (req: Request, res: Response) => {
+  router.get('/', adminOnly, (req: Request, res: Response) => {
     try {
       const webhooks = webhookRepo.listByTenant(req.tenantId!);
       res.json({ webhooks: webhooks.map(w => ({ id: w.id, url: w.url, events: w.events, isActive: w.isActive, lastSuccessAt: w.lastSuccessAt, lastFailureAt: w.lastFailureAt, consecutiveFailures: w.consecutiveFailures, createdAt: w.createdAt, updatedAt: w.updatedAt })) });
@@ -37,6 +50,8 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
         validateRequiredString(url, 'url'),
       ].filter(Boolean);
       if (errors.length > 0) return validationError(res, errors as any);
+      const urlError = validateWebhookUrl(url);
+      if (urlError) return res.status(400).json({ error: urlError, field: 'url' });
       if (!Array.isArray(events) || events.length === 0) {
         return res.status(400).json({ error: 'At least one event type is required' });
       }
@@ -60,7 +75,7 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
     res.json({ events: VALID_WEBHOOK_EVENTS });
   });
 
-  router.get('/:id', (req: Request, res: Response) => {
+  router.get('/:id', adminOnly, (req: Request, res: Response) => {
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
@@ -80,6 +95,10 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
       const webhook = webhookRepo.findById(req.params.id);
       if (!webhook || webhook.tenantId !== req.tenantId) return res.status(404).json({ error: 'Webhook not found' });
       const { url, events, isActive } = req.body;
+      if (url !== undefined) {
+        const urlError = validateWebhookUrl(url);
+        if (urlError) return res.status(400).json({ error: urlError, field: 'url' });
+      }
       if (events && (!Array.isArray(events) || events.some((e: string) => !VALID_WEBHOOK_EVENTS.includes(e as WebhookEvent)))) {
         return res.status(400).json({ error: 'Invalid event types' });
       }
@@ -122,7 +141,7 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
     }
   });
 
-  router.get('/:id/deliveries', (req: Request, res: Response) => {
+  router.get('/:id/deliveries', adminOnly, (req: Request, res: Response) => {
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
@@ -144,6 +163,12 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
       if (errId) return res.status(400).json({ error: errId.message, field: errId.field });
       const errDelivery = validateUUID(req.params.deliveryId, 'deliveryId');
       if (errDelivery) return res.status(400).json({ error: errDelivery.message, field: errDelivery.field });
+      // Ownership: the delivery must belong to this webhook + tenant,
+      // otherwise any tenant could replay (and re-send) another's payload.
+      const existing = deliveryRepo.findById(req.params.deliveryId);
+      if (!existing || existing.webhookId !== req.params.id || existing.tenantId !== req.tenantId) {
+        return res.status(404).json({ error: 'Delivery not found' });
+      }
       const delivery = deliveryRepo.replay(req.params.deliveryId);
       res.status(201).json(delivery);
     } catch (err: any) {

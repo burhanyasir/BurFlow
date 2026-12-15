@@ -8,6 +8,7 @@ import {
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { computeInsightOverview, computeInsightTrends } from '../services/conversation-intel';
 import { validateUUID } from '../middleware/validate';
+import { adminOrOwner } from '../middleware/roles';
 
 const logger = createLogger('saas-api:activation');
 
@@ -37,12 +38,7 @@ export function createActivationRoutes(
 ): Router {
   const router = Router();
 
-  const adminOnly = (req: Request, res: Response, next: Function) => {
-    if (!req.user?.role || !['admin', 'owner'].includes(req.user.role)) {
-      return res.status(403).json({ error: 'Admin access required' });
-    }
-    next();
-  };
+  const adminOnly = adminOrOwner(tenantRepo);
 
   // ── Unanswered Questions ──
 

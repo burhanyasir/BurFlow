@@ -191,7 +191,12 @@ export class TenantRepository {
     const member = this.db.prepare(
       'SELECT role FROM team_members WHERE tenant_id = ? AND user_id = ?'
     ).get(tenantId, userId) as any;
-    return member?.role || null;
+    if (!member?.role) return null;
+    // tenants.owner_id is the single source of ownership. A team row
+    // claiming 'owner' for anyone else is legacy data (invited/promoted
+    // as owner, or a transfer that never updated owner_id) and must not
+    // mint a second owner — cap it at admin.
+    return member.role === 'owner' ? 'admin' : member.role;
   }
 
   findById(id: string): Tenant | null {
@@ -1695,9 +1700,38 @@ export class TeamMemberRepository {
 
   transferOwnership(tenantId: string, newOwnerUserId: string, newOwnerEmail: string, newOwnerName: string): TeamMember | null {
     const now = new Date().toISOString();
-    this.db.prepare('UPDATE team_members SET role = ?, updated_at = ? WHERE tenant_id = ? AND role = ?').run('admin', now, tenantId, 'owner');
-    this.db.prepare('UPDATE team_members SET role = ?, updated_at = ?, joined_at = ? WHERE tenant_id = ? AND user_id = ?')
-      .run('owner', now, now, tenantId, newOwnerUserId);
+    const tenant = this.db.prepare('SELECT owner_id FROM tenants WHERE id = ?').get(tenantId) as any;
+    if (!tenant) return null;
+    const previousOwnerId: string | null = tenant.owner_id || null;
+    this.db.transaction(() => {
+      // tenants.owner_id is the source of ownership (roleForUser, tenant
+      // update/delete, billing). The old implementation only flipped
+      // team_members roles, so the previous owner kept full owner access
+      // forever and the new owner could not manage the tenant row.
+      this.db.prepare('UPDATE tenants SET owner_id = ?, updated_at = ? WHERE id = ?')
+        .run(newOwnerUserId, now, tenantId);
+      // Demote every other 'owner' team row, then promote the target
+      // (inserting their row if they somehow do not have one yet).
+      this.db.prepare('UPDATE team_members SET role = ?, updated_at = ? WHERE tenant_id = ? AND role = ? AND user_id != ?')
+        .run('admin', now, tenantId, 'owner', newOwnerUserId);
+      const target = this.findByTenantAndUser(tenantId, newOwnerUserId);
+      if (target) {
+        this.db.prepare('UPDATE team_members SET role = ?, email = ?, name = ?, updated_at = ?, joined_at = ? WHERE tenant_id = ? AND user_id = ?')
+          .run('owner', newOwnerEmail, newOwnerName, now, now, tenantId, newOwnerUserId);
+      } else {
+        this.add(tenantId, newOwnerUserId, newOwnerEmail, newOwnerName, 'owner', previousOwnerId || newOwnerUserId);
+      }
+      // The previous owner becomes an admin instead of silently keeping
+      // owner rights (via owner_id) or losing all access (signup owners
+      // often have no team row at all).
+      if (previousOwnerId && previousOwnerId !== newOwnerUserId
+        && !this.findByTenantAndUser(tenantId, previousOwnerId)) {
+        const prev = this.db.prepare('SELECT email, name FROM users WHERE id = ?').get(previousOwnerId) as any;
+        if (prev) {
+          this.add(tenantId, previousOwnerId, prev.email, prev.name, 'admin', newOwnerUserId);
+        }
+      }
+    })();
     return this.findByTenantAndUser(tenantId, newOwnerUserId);
   }
 
@@ -2030,10 +2064,42 @@ export class WebhookDeliveryRepository {
     return { deliveries: rows.map(r => this.mapRow(r)), total };
   }
 
-  listPendingRetry(): WebhookDelivery[] {
-    const rows = this.db.prepare("SELECT * FROM webhook_deliveries WHERE status IN ('pending','failed') AND (next_retry_at IS NULL OR next_retry_at <= ?) AND attempt < max_attempts AND status != 'delivered'")
-      .all(new Date().toISOString()) as any[];
+  listPendingRetry(limit = 50): WebhookDelivery[] {
+    // Includes 'delivering' rows whose lease (next_retry_at, set by
+    // claim/markDelivering) has expired: a worker that crashed mid-send
+    // must not strand the delivery in 'delivering' forever.
+    const rows = this.db.prepare(
+      "SELECT * FROM webhook_deliveries WHERE attempt <= max_attempts AND (" +
+      "(status IN ('pending','failed') AND (next_retry_at IS NULL OR next_retry_at <= ?)) " +
+      "OR (status = 'delivering' AND next_retry_at IS NOT NULL AND next_retry_at <= ?)" +
+      ") ORDER BY created_at ASC LIMIT ?",
+    ).all(new Date().toISOString(), new Date().toISOString(), Math.max(1, Math.min(limit, 500))) as any[];
     return rows.map(r => this.mapRow(r));
+  }
+
+  /**
+   * Atomically claim a delivery for sending (conditional UPDATE, so two
+   * workers/processes cannot both send it). Sets a 5-minute lease in
+   * next_retry_at; an expired lease makes the row claimable again.
+   * Returns false when another worker already holds it or it is done.
+   */
+  claimDelivery(id: string, leaseMs = 300000): boolean {
+    const now = new Date().toISOString();
+    const leaseUntil = new Date(Date.now() + leaseMs).toISOString();
+    const result = this.db.prepare(
+      "UPDATE webhook_deliveries SET status = 'delivering', next_retry_at = ? WHERE id = ? AND attempt <= max_attempts AND (" +
+      "(status IN ('pending','failed') AND (next_retry_at IS NULL OR next_retry_at <= ?)) " +
+      "OR (status = 'delivering' AND next_retry_at IS NOT NULL AND next_retry_at <= ?))",
+    ).run(leaseUntil, id, now, now);
+    return result.changes > 0;
+  }
+
+  /** Terminal failure (non-retryable response, inactive/missing webhook, SSRF block). */
+  markTerminalFailed(id: string, responseCode?: number, responseBody?: string): void {
+    const now = new Date().toISOString();
+    this.db.prepare(
+      "UPDATE webhook_deliveries SET status = 'failed', response_code = ?, response_body = ?, attempt = max_attempts + 1, next_retry_at = NULL, completed_at = ? WHERE id = ?",
+    ).run(responseCode || null, responseBody || null, now, id);
   }
 
   markDelivering(id: string): void {
@@ -2050,6 +2116,8 @@ export class WebhookDeliveryRepository {
     const now = new Date().toISOString();
     const row = this.db.prepare('SELECT attempt, max_attempts FROM webhook_deliveries WHERE id = ?').get(id) as any;
     const nextRetry = row && row.attempt < row.max_attempts ? new Date(Date.now() + Math.pow(2, row.attempt) * 60000).toISOString() : null;
+    // attempt is 1-based (schema default 1): attempts 1..max_attempts are
+    // real sends; after the last one the row is exhausted (attempt > max).
     this.db.prepare("UPDATE webhook_deliveries SET status = 'failed', response_code = ?, response_body = ?, attempt = attempt + 1, next_retry_at = ?, completed_at = ? WHERE id = ?")
       .run(responseCode || null, responseBody || null, nextRetry, row && row.attempt >= row.max_attempts ? now : null, id);
   }
@@ -2531,10 +2599,12 @@ export class LeadRepository {
       search?: string;
       page?: number;
       limit?: number;
+      /** Internal only: export path raises the page-size ceiling. */
+      maxLimit?: number;
     } = {},
   ): { leads: Lead[]; total: number } {
     const page = Math.max(1, params.page || 1);
-    const limit = Math.min(Math.max(1, params.limit || 20), 100);
+    const limit = Math.min(Math.max(1, params.limit || 20), params.maxLimit ?? 100);
     const where: string[] = ['tenant_id = ?'];
     const vals: any[] = [tenantId];
 

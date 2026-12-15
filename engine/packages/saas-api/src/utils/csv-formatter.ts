@@ -1,6 +1,14 @@
 export function escapeCsvField(value: unknown): string {
   if (value === null || value === undefined) return '';
-  const str = String(value);
+  let str = String(value);
+  // Spreadsheet formula injection: a lead-controlled cell starting with
+  // =, +, -, @ (optionally after whitespace/tab/CR, which some parsers
+  // strip) can execute as a formula when the export is opened. Prefix
+  // with an apostrophe so it renders as inert text. Plain negative
+  // numbers are data, not formulas, and stay untouched.
+  if (/^[\t\r ]*[=+@]/.test(str) || (/^[\t\r ]*-/.test(str) && !/^-\d+(\.\d+)?$/.test(str.trim()))) {
+    str = `'${str}`;
+  }
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
