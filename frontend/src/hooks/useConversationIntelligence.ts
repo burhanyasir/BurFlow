@@ -262,3 +262,40 @@ function downloadBlob(blob: Blob, filename: string): void {
   a.click();
   URL.revokeObjectURL(url);
 }
+
+// ─── Visitor behavior funnel (aggregate only) ────────────────
+export interface VisitorFunnelStage {
+  type: string;
+  events: number;
+  sessions: number;
+  conversionFromPageViewPct: number | null;
+}
+export interface VisitorFunnel {
+  days: number;
+  stages: VisitorFunnelStage[];
+  topPaths: { path: string; pageType: string; views: number }[];
+  proactive: { shown: number; clicked: number; dismissed: number; clickRatePct: number | null };
+  privacyNote: string;
+}
+
+export function useVisitorFunnel(days = 30) {
+  const [data, setData] = useState<VisitorFunnel | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchJson<VisitorFunnel>(`/analytics/visitor-funnel?days=${days}`);
+      setData(res);
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [days]);
+
+  useEffect(() => { load(); }, [load]);
+  return { data, loading, error, reload: load };
+}

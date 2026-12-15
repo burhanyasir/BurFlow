@@ -25,6 +25,12 @@ export interface WidgetConfig {
   businessProfile?: Record<string, unknown>;
   starterOptions?: string[];
   locale?: string;
+  /** Visitor behavior signals (aggregate funnel). Default on; opt-outs honored. */
+  behaviorEnabled?: boolean;
+  /** Once-per-session contextual help on hesitation / exit intent. Default on. */
+  proactiveEnabled?: boolean;
+  /** Site-provided consent state for behavior signals. */
+  behaviorConsent?: 'granted' | 'denied';
 }
 
 export interface ChatMessage {

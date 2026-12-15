@@ -3,11 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
 import type { NavItem } from '../../../components/dashboard';
 import { useAuth } from '../../../lib/auth-context';
-import { useAnalytics, useSessions } from '../../../hooks/useConversationIntelligence';
+import { useAnalytics, useSessions, useVisitorFunnel } from '../../../hooks/useConversationIntelligence';
 import { funnelLabel } from '../../../types/conversation-intelligence';
 import { cn } from '../../../utils/cn';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
-import { BarChart3, MessageSquare, CheckCircle2, Target, ArrowRight, AlertTriangle, RefreshCw } from 'lucide-react';
+import { BarChart3, MessageSquare, CheckCircle2, Target, ArrowRight, AlertTriangle, RefreshCw, MousePointerClick } from 'lucide-react';
 
 const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', href: '/dashboard' },
@@ -18,6 +18,97 @@ const NAV_ITEMS: NavItem[] = [
   { label: 'Billing', href: '/dashboard/billing' },
   { label: 'Onboarding', href: '/dashboard/onboarding' },
 ];
+
+const FUNNEL_LABELS: Record<string, string> = {
+  page_view: 'Page views',
+  product_view: 'Product views',
+  cart_view: 'Cart views',
+  add_to_cart: 'Add to cart',
+  checkout_view: 'Checkout views',
+  hesitation: 'Hesitation',
+  exit_intent: 'Exit intent',
+  proactive_shown: 'Proactive shown',
+  proactive_clicked: 'Proactive clicked',
+  proactive_dismissed: 'Proactive dismissed',
+};
+
+function VisitorFunnelPanel({ days }: { days: number }) {
+  const { data, loading, error } = useVisitorFunnel(days);
+  const stages = data?.stages || [];
+  const maxSessions = Math.max(...stages.map((s) => s.sessions), 1);
+  const hasData = stages.some((s) => s.events > 0);
+  return (
+    <Panel>
+      <div className="flex items-center justify-between">
+        <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight">
+          <MousePointerClick className="size-5" /> Visitor Funnel
+        </h2>
+        <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">
+          Last {days} days
+        </span>
+      </div>
+      {loading ? (
+        <div className="mt-5 h-40 animate-pulse rounded-2xl border border-hairline bg-surface" />
+      ) : error ? (
+        <p className="py-6 text-center text-sm text-muted-foreground">Visitor funnel unavailable right now.</p>
+      ) : !hasData ? (
+        <p className="py-6 text-center text-sm text-muted-foreground">
+          No visitor behavior yet. Once the widget is live on your site, page, product and cart
+          views, hesitation and proactive-help results will appear here in aggregate.
+        </p>
+      ) : (
+        <>
+          <div className="mt-5 space-y-3">
+            {stages.map((stage) => (
+              <div key={stage.type} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
+                <span className="w-36 shrink-0 text-sm font-medium">{FUNNEL_LABELS[stage.type] || stage.type}</span>
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-2">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-primary/25 to-primary/60 transition-all duration-500"
+                    style={{ width: `${Math.round((stage.sessions / maxSessions) * 100)}%` }}
+                  />
+                </div>
+                <span className="w-40 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+                  {stage.sessions} sessions {'\u00b7'} {stage.events} events
+                  {stage.conversionFromPageViewPct != null ? ` \u00b7 ${stage.conversionFromPageViewPct}%` : ''}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="mt-5 grid gap-4 sm:grid-cols-2">
+            <div className="rounded-xl border border-hairline bg-surface-2/60 p-4">
+              <p className="text-sm font-semibold">Proactive help</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Shown {data!.proactive.shown} {'\u00b7'} clicked {data!.proactive.clicked} {'\u00b7'} dismissed {data!.proactive.dismissed}
+                {data!.proactive.clickRatePct != null ? ` \u00b7 ${data!.proactive.clickRatePct}% click rate` : ''}
+              </p>
+            </div>
+            <div className="rounded-xl border border-hairline bg-surface-2/60 p-4">
+              <p className="text-sm font-semibold">Top pages</p>
+              {data!.topPaths.length > 0 ? (
+                <ul className="mt-1 space-y-1 text-sm text-muted-foreground">
+                  {data!.topPaths.slice(0, 5).map((t) => (
+                    <li key={`${t.path}-${t.pageType}`} className="flex justify-between gap-3">
+                      <span className="truncate">{t.path}</span>
+                      <span className="tabular-nums">{t.views}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1 text-sm text-muted-foreground">No page views recorded yet.</p>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+      <p className="mt-4 text-xs text-muted-foreground">
+        Aggregate only: coarse page types and sanitized paths with hashed ephemeral sessions.
+        No names, contacts, fingerprints, replay, or per-visitor records. Visitors who opt out
+        (Do Not Track or a denied consent flag) are never recorded.
+      </p>
+    </Panel>
+  );
+}
 
 export default function AnalyticsDashboard() {
   const navigate = useNavigate(); const { user, tenant, logout } = useAuth();
@@ -109,6 +200,10 @@ export default function AnalyticsDashboard() {
           </div>
         }
       />
+
+      <div className="mb-6">
+        <VisitorFunnelPanel days={dateRange === 'Last 7 days' ? 7 : dateRange === 'Last 30 days' ? 30 : 90} />
+      </div>
 
       {intelSessions.length === 0 ? (
         <EmptyState

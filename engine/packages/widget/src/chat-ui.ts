@@ -1,6 +1,7 @@
 import { WidgetConfig, ChatMessage, ConversationUIState, SmartButton } from './types';
 import { streamChat } from './stream-client';
 import { t } from './i18n';
+import { BehaviorTracker, ProactivePrompt } from './behavior';
 
 /**
  * High-intent visitor language: asking for a human/sales contact, a demo,
@@ -310,7 +311,7 @@ export function deriveSuggestedActions(message: string, previousActions: SmartBu
   return baseActions.filter((action) => !seen.has(action.label.toLowerCase())).slice(0, 4);
 }
 
-const DEFAULT_CONFIG: Required<Omit<WidgetConfig, 'tenantId' | 'apiKey' | 'widgetToken' | 'sessionId' | 'businessProfile'>> & { tenantId?: string; apiKey?: string; widgetToken?: string; sessionId?: string; businessProfile?: Record<string, unknown> } = {
+const DEFAULT_CONFIG: Required<Omit<WidgetConfig, 'tenantId' | 'apiKey' | 'widgetToken' | 'sessionId' | 'businessProfile' | 'behaviorConsent'>> & { tenantId?: string; apiKey?: string; widgetToken?: string; sessionId?: string; businessProfile?: Record<string, unknown>; behaviorConsent?: 'granted' | 'denied' } = {
   apiUrl: '',
   tenantId: undefined as any,
   apiKey: undefined as any,
@@ -336,6 +337,9 @@ const DEFAULT_CONFIG: Required<Omit<WidgetConfig, 'tenantId' | 'apiKey' | 'widge
   starterOptions: [],
   suggestedActions: [],
   locale: 'en',
+  behaviorEnabled: true,
+  proactiveEnabled: true,
+  behaviorConsent: undefined as any,
 };
 
 let messageIdCounter = 0;
@@ -378,6 +382,10 @@ export class ChatWidget {
   private configLoadPromise: Promise<void> | null = null;
   private suggestionHistory: SmartButton[] = [];
   private preOpenDismissed = false;
+  private preOpenQuestionEl: HTMLDivElement | null = null;
+  private behaviorTracker: BehaviorTracker | null = null;
+  private proactivePrompt: ProactivePrompt | null = null;
+  private widgetOpenedOnce = false;
   private handoffEl: HTMLDivElement | null = null;
   private handoffShown = false;
   private takeoverEl: HTMLDivElement | null = null;
@@ -610,6 +618,44 @@ export class ChatWidget {
       this.startAgentPolling();
       this.subscribeTakeoverEvents();
     }
+    this.startBehaviorTracking();
+  }
+
+  /**
+   * Visitor behavior signals + once-per-session proactive help. The tracker
+   * itself enforces consent/opt-out, event caps and privacy rules; events
+   * queue until the widget token lands, then flush in one batch.
+   */
+  private startBehaviorTracking(): void {
+    if (this.behaviorTracker) return;
+    this.behaviorTracker = new BehaviorTracker({
+      apiUrl: this.config.apiUrl,
+      tenantId: this.config.tenantId,
+      getToken: () => this.config.widgetToken,
+      consent: this.config.behaviorConsent,
+      behaviorEnabled: this.config.behaviorEnabled,
+      proactiveEnabled: this.config.proactiveEnabled,
+      isEngaged: () =>
+        this.isOpen || this.widgetOpenedOnce || this.messages.some((m) => m.role === 'user'),
+      onProactive: (prompt) => this.showProactivePrompt(prompt),
+    });
+    this.behaviorTracker.start();
+  }
+
+  private showProactivePrompt(prompt: ProactivePrompt): void {
+    if (this.isOpen || !this.preOpenPanelEl) return;
+    this.proactivePrompt = prompt;
+    if (this.preOpenQuestionEl) this.preOpenQuestionEl.textContent = prompt.message;
+    this.renderPreOpenOptions(prompt.options);
+    this.preOpenPanelEl.style.setProperty('display', 'block');
+    this.preOpenPanelEl.style.setProperty('visibility', 'visible');
+    this.preOpenPanelEl.style.setProperty('pointer-events', 'auto');
+    setTimeout(() => {
+      if (this.proactivePrompt === prompt) {
+        this.proactivePrompt = null;
+        this.dismissPreOpenPanel();
+      }
+    }, 20000);
   }
 
   private hasChatAuth(): boolean {
@@ -689,6 +735,8 @@ export class ChatWidget {
   }
 
   unmount(): void {
+    this.behaviorTracker?.stop();
+    this.behaviorTracker = null;
     this.pendingSends = [];
     this.abort();
     this.takeoverEventsController?.abort();
@@ -967,12 +1015,29 @@ export class ChatWidget {
     statusDot.style.cssText = 'font-size:10px;color:#6B7280;margin-left:auto;';
     statusDot.textContent = t('preopen.status', this.config.locale);
     header.appendChild(statusDot);
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'cw-preopen-close';
+    closeBtn.setAttribute('aria-label', 'Dismiss');
+    closeBtn.textContent = '\u00d7';
+    closeBtn.style.cssText = 'border:none;background:transparent;color:#9CA3AF;font-size:16px;line-height:1;cursor:pointer;padding:2px 4px;';
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.proactivePrompt) {
+        this.behaviorTracker?.recordProactiveOutcome('dismissed', this.proactivePrompt.trigger);
+        this.proactivePrompt = null;
+      }
+      this.preOpenDismissed = true;
+      this.dismissPreOpenPanel();
+    });
+    header.appendChild(closeBtn);
     panel.appendChild(header);
 
     const questionEl = document.createElement('div');
     questionEl.style.cssText = 'padding:0 14px 8px;font-size:12.5px;color:#374151;line-height:1.5;';
     questionEl.textContent = t('preopen.prompt', this.config.locale);
     panel.appendChild(questionEl);
+    this.preOpenQuestionEl = questionEl;
 
     const optionsWrap = document.createElement('div');
     optionsWrap.className = 'cw-preopen-options';
@@ -1002,15 +1067,17 @@ export class ChatWidget {
     document.addEventListener('click', this.boundDismissPreOpen);
   }
 
-  private renderPreOpenOptions(): void {
+  private renderPreOpenOptions(overrideOptions?: string[]): void {
     if (!this.preOpenPanelEl) return;
     const wrap = this.preOpenPanelEl.querySelector('.cw-preopen-options');
     if (!wrap) return;
     wrap.innerHTML = '';
 
-    const options = this.config.starterOptions?.length
-      ? this.config.starterOptions
-      : this.defaultStarterOptions();
+    const options = overrideOptions?.length
+      ? overrideOptions
+      : this.config.starterOptions?.length
+        ? this.config.starterOptions
+        : this.defaultStarterOptions();
 
     options.forEach((text, i) => {
       const row = document.createElement('div');
@@ -1032,6 +1099,10 @@ export class ChatWidget {
       row.addEventListener('mouseleave', () => { row.style.background = 'transparent'; pill.style.transform = 'translateX(0)'; });
       row.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (this.proactivePrompt) {
+          this.behaviorTracker?.recordProactiveOutcome('clicked', this.proactivePrompt.trigger);
+          this.proactivePrompt = null;
+        }
         this.dismissPreOpenPanel();
         if (!this.isOpen) this.toggle();
         setTimeout(() => {
@@ -1425,6 +1496,7 @@ export class ChatWidget {
       return;
     }
     this.applyWidgetState('open');
+    this.widgetOpenedOnce = true;
     if (!this.container) return;
     this.unreadCount = 0;
     this.updateBadge();
@@ -2588,6 +2660,8 @@ export class ChatWidget {
       }
     }
     this.setConnectionError(null);
+    // Token resolved: flush any queued visitor behavior events.
+    this.behaviorTracker?.scheduleFlush();
     // Token resolved: release any visitor messages queued while waiting.
     void this.flushPendingSends();
     // Fetch remote config now that we have a valid token, and keep it fresh.
