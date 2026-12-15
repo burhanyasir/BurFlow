@@ -16,7 +16,9 @@
  */
 import { createDatabase } from './database';
 import { PgDatabase } from './pg/pg-database';
-import type { SqlDatabase } from './types';
+import { PgPoolDatabase } from './pg/pg-pool';
+import { AsyncSqliteDatabase } from './async-sqlite';
+import type { AsyncSqlDatabase, SqlDatabase } from './types';
 import { isPostgresDatabase } from './types';
 
 export interface CreatePrimaryDatabaseOptions {
@@ -73,4 +75,56 @@ export function assertSaaSMigrationsApplied(db: SqlDatabase): void {
   if (!row) {
     throw new Error('BurFlow PostgreSQL database has no migrations recorded. Run `npm run db:migrate` before starting the application.');
   }
+}
+
+/**
+ * Async pool stage 1 — opt-in via BURFLOW_ASYNC_DB_POOL=1 (or true/yes/on).
+ *
+ * Flag OFF (the default) returns null and opens NO extra connections:
+ * behaviour is byte-for-byte the sync bridge alone. Flag ON creates the
+ * async seam BESIDE the sync primary, against the SAME database:
+ *   DATABASE_URL set → PgPoolDatabase (pg.Pool, max from
+ *                      BURFLOW_ASYNC_DB_POOL_MAX, default 5, clamped 1–10)
+ *   otherwise        → AsyncSqliteDatabase wrapping the sync primary
+ *                      (closeUnderlying false — the sync seam owns it)
+ *
+ * Only flag-gated read-only paths (health readiness, widget config) use
+ * it in stage 1; every write still goes through the sync bridge, so no
+ * logical transaction ever spans the two seams.
+ */
+export function isAsyncDbPoolEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.BURFLOW_ASYNC_DB_POOL || '').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+}
+
+export function asyncDbPoolMax(env: NodeJS.ProcessEnv = process.env): number {
+  const parsed = parseInt(env.BURFLOW_ASYNC_DB_POOL_MAX || '', 10);
+  if (Number.isNaN(parsed)) return 5;
+  return Math.min(10, Math.max(1, parsed));
+}
+
+export interface CreateAsyncDatabaseOptions {
+  databaseUrl?: string;
+  /** The sync primary; wrapped when there is no databaseUrl. */
+  syncDb: SqlDatabase;
+  env?: NodeJS.ProcessEnv;
+  /** Test seam: inject an async factory instead of constructing one. */
+  asyncFactory?: (url: string, max: number) => AsyncSqlDatabase;
+}
+
+/** Returns null when the flag is off — callers keep the sync path. */
+export function createAsyncDatabase(opts: CreateAsyncDatabaseOptions): AsyncSqlDatabase | null {
+  const env = opts.env ?? process.env;
+  if (!isAsyncDbPoolEnabled(env)) return null;
+
+  if (opts.databaseUrl) {
+    if (!/^postgres(ql)?:\/\//.test(opts.databaseUrl)) {
+      throw new Error('DATABASE_URL must be a postgres:// or postgresql:// URL.');
+    }
+    const max = asyncDbPoolMax(env);
+    if (opts.asyncFactory) return opts.asyncFactory(opts.databaseUrl, max);
+    return new PgPoolDatabase(opts.databaseUrl, { max });
+  }
+
+  return new AsyncSqliteDatabase(opts.syncDb);
 }

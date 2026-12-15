@@ -1,4 +1,4 @@
-import type { SqlDatabase } from './types';
+import type { AsyncSqlDatabase, SqlDatabase } from './types';
 import { User, Tenant, TenantApiKey, Conversation, Message, UsageRecord, TenantSettings, KnowledgeBase, KbDocument, OnboardingProgress, OnboardingStatus, WidgetConfig, RefreshToken, AnalyticsEvent, Subscription, SubscriptionPlan, Invoice, Payment, BillingEvent, PaddleCustomer, UnansweredQuestion, UnansweredQuestionCluster, KnowledgeSuggestion, CitationAnalytics, ConversationInsights, UnansweredQuestionStats, UsageAlert, TeamMember, Invitation, ActivityEvent, AuditLogEntry, EnhancedApiKey, ApiKeyPermission, ApiKeyUsageStats, Webhook, WebhookDelivery, UptimeHistory, SecurityStatus, Incident, ComplianceDocument, DpaDocument, Subprocessor, TopicResponseTemplate, TeamRole, WebhookEvent, SecurityStatusType, IncidentSeverity, IncidentStatus, Lead, QualificationStatus, BuyingIntentLevel, LeadSource, SessionState, SessionNote, WebsiteScan, ScannedPage, ScanStatus, ScanCrawlMode, ScanSchedule, ScannedPageStatus } from '../types';
 import { generateId, hashPassword, generateApiKey, slugify, hashToken } from '../auth';
 import { randomBytes } from 'crypto';
@@ -206,6 +206,19 @@ export class TenantRepository {
 
   findBySlug(slug: string): Tenant | null {
     const row = this.db.prepare('SELECT * FROM tenants WHERE slug = ?').get(slug) as any;
+    return row ? this.mapRow(row) : null;
+  }
+
+  /**
+   * Async-pool read (stage 1): id first, then slug — the exact precedence
+   * the widget config route used with findById/findBySlug, in one query.
+   * Read-only; writes stay on the sync seam until this repository converts.
+   */
+  async findByIdOrSlugAsync(asyncDb: AsyncSqlDatabase, idOrSlug: string): Promise<Tenant | null> {
+    const row = await asyncDb.get(
+      'SELECT * FROM tenants WHERE id = ? OR slug = ? ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END LIMIT 1',
+      [idOrSlug, idOrSlug, idOrSlug],
+    );
     return row ? this.mapRow(row) : null;
   }
 
@@ -953,6 +966,15 @@ export class WidgetConfigRepository {
 
   get(tenantId: string): WidgetConfig | null {
     const row = this.db.prepare('SELECT * FROM widget_configs WHERE tenant_id = ?').get(tenantId) as any;
+    return row ? this.mapRow(row) : null;
+  }
+
+  /**
+   * Async-pool read (stage 1): same row, same mapRow as `get`, fetched
+   * without blocking the event loop. Read-only; upsert stays sync.
+   */
+  async getAsync(asyncDb: AsyncSqlDatabase, tenantId: string): Promise<WidgetConfig | null> {
+    const row = await asyncDb.get('SELECT * FROM widget_configs WHERE tenant_id = ?', [tenantId]);
     return row ? this.mapRow(row) : null;
   }
 

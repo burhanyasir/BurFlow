@@ -1,13 +1,23 @@
 export { createDatabase } from './db/database';
 export { SqliteDatabase } from './db/sqlite';
-export type { SqlDatabase, SqlStatement, SqlRunResult, DatabaseDialect } from './db/types';
+export type {
+  SqlDatabase, SqlStatement, SqlRunResult, DatabaseDialect,
+  AsyncSqlDatabase, AsyncQueryOptions, AsyncTransactionOptions, AsyncPoolStats,
+} from './db/types';
 export { isPostgresDatabase } from './db/types';
 export { rewritePlaceholders } from './db/pg/placeholder';
 export type { RewrittenSql } from './db/pg/placeholder';
 export { PgDatabase } from './db/pg/pg-database';
 export type { PgDatabaseOptions } from './db/pg/pg-database';
-export { createPrimaryDatabase, assertSaaSMigrationsApplied } from './db/select';
-export type { CreatePrimaryDatabaseOptions } from './db/select';
+export { PgPoolDatabase } from './db/pg/pg-pool';
+export type { PgPoolOptions, PgPoolLike, PgPoolClientLike } from './db/pg/pg-pool';
+export { AsyncSqliteDatabase } from './db/async-sqlite';
+export type { AsyncSqliteOptions } from './db/async-sqlite';
+export {
+  createPrimaryDatabase, assertSaaSMigrationsApplied,
+  createAsyncDatabase, isAsyncDbPoolEnabled, asyncDbPoolMax,
+} from './db/select';
+export type { CreatePrimaryDatabaseOptions, CreateAsyncDatabaseOptions } from './db/select';
 export { serializeError, deserializeError, coerceRows } from './db/pg/protocol';
 export type { WorkerOp, WorkerReply, QueryReply } from './db/pg/protocol';
 export {
