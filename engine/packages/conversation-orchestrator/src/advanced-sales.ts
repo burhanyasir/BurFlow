@@ -536,6 +536,12 @@ const CHIP_FLOW: Record<string, ChipDef[]> = {
     { id: 'dyn_size3', topic: 'size', label: { en: 'Confirm my size', 'roman-urdu': 'Size confirm karo', urdu: 'سائز تصدیق کریں', arabic: 'تأكيد المقاس' }, payload: 'Which size should I choose?' },
     { id: 'dyn_help', topic: 'qualify', label: { en: 'Help me choose', 'roman-urdu': 'Choose karne mein madad', urdu: 'انتخاب میں مدد کریں', arabic: 'ساعدني في الاختيار' }, payload: 'Help me choose the right one for my pet' },
   ],
+  saas: [
+    { id: 'dyn_plans', topic: 'price', label: { en: 'See pricing plans', 'roman-urdu': 'Pricing plans batao', urdu: 'قیمت کے پلان', arabic: 'خطط الأسعار' }, payload: 'What are your pricing plans?' },
+    { id: 'dyn_demo', topic: 'qualify', label: { en: 'Book a demo', 'roman-urdu': 'Demo book karo', urdu: 'ڈیمو بک کریں', arabic: 'احجز عرضًا' }, payload: 'I want to book a demo' },
+    { id: 'dyn_features', topic: 'product', label: { en: 'What does it do?', 'roman-urdu': 'Yeh kya karta hai?', urdu: 'یہ کیا کرتا ہے؟', arabic: 'ماذا يفعل؟' }, payload: 'What does it do and what features are included?' },
+    { id: 'dyn_start', topic: 'buy', label: { en: 'Start free', 'roman-urdu': 'Free start karo', urdu: 'مفت شروع کریں', arabic: 'ابدأ مجانًا' }, payload: 'How do I start free?' },
+  ],
   general: [
     { id: 'dyn_best2', topic: 'product', label: { en: 'Best sellers?', 'roman-urdu': 'Sab se best kya hai?', urdu: 'سب سے بہترین کیا ہے؟', arabic: 'الأكثر مبيعاً؟' }, payload: 'What are your best-selling products?' },
     { id: 'dyn_price3', topic: 'price', label: { en: 'Check a price', 'roman-urdu': 'Price batao', urdu: 'قیمت بتائیں', arabic: 'ما السعر؟' }, payload: 'How much does it cost?' },
@@ -554,6 +560,7 @@ export interface DynamicChip { id: string; label: string; payload: string; topic
  */
 export interface ChipCapability {
   pet?: boolean; shipping?: boolean; sizing?: boolean; returns?: boolean; australia?: boolean;
+  kind?: string; trialDemo?: boolean;
 }
 
 export function dynamicChips(input: {
@@ -564,7 +571,11 @@ export function dynamicChips(input: {
   capability?: ChipCapability;
 }): DynamicChip[] {
   const cap = input.capability || {};
+  const isStore = cap.kind === 'store' || cap.kind === 'pet-store';
   const chipAllowed = (def: ChipDef): boolean => {
+    // Store-only chips (best sellers, shipping, sizing) never leak to
+    // SaaS/service tenants whose kind is known.
+    if (cap.kind && !isStore && /best-selling|shipping|delivery|which size|order this/i.test(def.payload)) return false;
     if (def.topic === 'size' && cap.sizing === false && !cap.pet) return false;
     if (def.topic === 'shipping' && cap.shipping === false) return false;
     if (def.topic === 'returns' && cap.returns === false) return false;
@@ -575,7 +586,7 @@ export function dynamicChips(input: {
   const language = input.language || detectVisitorLanguage(input.message);
   const intent = detectSalesIntent(input.message);
   const covered = coveredTopics(input.history || [], input.message);
-  const flow = CHIP_FLOW[intent] || CHIP_FLOW.general;
+  const flow = (cap.kind === 'saas' || cap.trialDemo) ? CHIP_FLOW.saas : (CHIP_FLOW[intent] || CHIP_FLOW.general);
   const chips: DynamicChip[] = [];
   const seen = new Set<string>();
 
@@ -607,7 +618,7 @@ export function dynamicChips(input: {
   }
   // Backfill from the general flow so the row is never empty, still
   // skipping covered topics.
-  for (const def of CHIP_FLOW.general) {
+  for (const def of ((cap.kind === 'saas' || cap.trialDemo) ? CHIP_FLOW.saas : CHIP_FLOW.general)) {
     if (!chipAllowed(def)) continue;
     if (chips.length >= 3) break;
     if (covered.has(def.topic as SalesIntent)) continue;
