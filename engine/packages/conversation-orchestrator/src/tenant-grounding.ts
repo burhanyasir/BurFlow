@@ -1,4 +1,6 @@
-import { analyzeFreeShipping, freeShippingSentence } from './advanced-sales';
+import { analyzeFreeShipping, freeShippingSentence, stemWord, termInText } from './advanced-sales';
+
+export { stemWord, termInText } from './advanced-sales';
 import { INSTRUCTION_HIERARCHY, quarantineUntrusted, sanitizeProfileField } from './prompt-guard';
 
 export const OUT_OF_KNOWLEDGE_REPLY =
@@ -226,6 +228,136 @@ export function extractPriceAmounts(text: string): string[] {
     if (raw) amounts.push(normalizeAmount(raw));
   }
   return amounts;
+}
+
+export type PriceRole = 'current' | 'was' | 'saving' | 'threshold' | 'from';
+
+export interface PriceMention {
+  amount: string;
+  value: number;
+  /** ISO code, 'DOLLAR' for a bare $, or null for a labelled bare amount. */
+  currency: string | null;
+  index: number;
+  end: number;
+  role: PriceRole;
+}
+
+const CURRENCY_ISO: Record<string, string> = {
+  'a$': 'AUD', aud: 'AUD', 'us$': 'USD', usd: 'USD', dollar: 'DOLLAR',
+  dollars: 'DOLLAR', '$': 'DOLLAR', 'nz$': 'NZD', nzd: 'NZD',
+  'ca$': 'CAD', cad: 'CAD', 'hk$': 'HKD', hkd: 'HKD', '€': 'EUR',
+  eur: 'EUR', euro: 'EUR', euros: 'EUR', '£': 'GBP', gbp: 'GBP',
+  pound: 'GBP', pounds: 'GBP', '₹': 'INR', inr: 'INR', rs: 'INR',
+  rupee: 'INR', rupees: 'INR', pkr: 'PKR',
+};
+const ISO_SYMBOL: Record<string, string> = {
+  AUD: 'A$', USD: 'US$', NZD: 'NZ$', CAD: 'CA$', HKD: 'HK$',
+  EUR: '€', GBP: '£', INR: '₹', PKR: 'Rs ', DOLLAR: '$',
+};
+const DOLLAR_FAMILY = new Set(['AUD', 'USD', 'NZD', 'CAD', 'HKD', 'DOLLAR']);
+
+/**
+ * Role of an amount from its nearest marker. The first amount in a
+ * unit is not automatically the price: "was A$89.95, now A$59.95",
+ * "save A$30 — vest A$59.95" and "free shipping over A$100, vest
+ * A$59.95" each lead with a non-price amount the quoter used to
+ * headline. The marker closest to the amount wins, so a later "now"
+ * overrides an earlier "was".
+ */
+function priceRoleAt(text: string, index: number, end: number): PriceRole {
+  const before = text.slice(Math.max(0, index - 64), index).toLowerCase();
+  // The amount's own currency token sits between marker and digits
+  // ("over A$100", "from €49") — strip it so anchored markers match.
+  const clause = (before.split(/[.!?\n|;]/).pop() || '')
+    .replace(/(a\$|us\$|nz\$|ca\$|hk\$|\$|€|£|₹|rs\.?|aud|usd|eur|gbp|pkr|inr|nzd|cad|hkd)\s*$/, '');
+  const after = text.slice(end, end + 24).toLowerCase();
+  if (/^\s*(off\b|discount\b|saving\b|savings\b)/.test(after)) return 'saving';
+  if (/^\s*(\+|or more\b|and over\b|minimum\b)/.test(after)) return 'threshold';
+  if (/^\s*(was|were)\b[^.]{0,20}\b(old|previous|original)\b/.test(after)) return 'was';
+  const markers: Array<[PriceRole, RegExp]> = [
+    ['was', /\b(compare[- ]at(?: price)?|was|rrp|original(?:ly)?(?: price)?|previously|down from|reduced from|list price|retail price|old price)\b/g],
+    ['saving', /\b(sav(?:e|es|ing|ings)|discount of)\b/g],
+    ['threshold', /\b(free shipping|shipping|delivery|orders?|spend|spending|minimum|min\.?|threshold|qualifying|eligible|checkout)\b[^,]{0,28}\b(over|above|at least|of)\b|\b(over|above|under|below|at least|more than|less than)\s*$/g],
+    // "down from A$89.95" is a was-price, not a from-price.
+    ['from', /\b(starting at|starts at|as low as)\s*$|(?<!\bdown\s+)(?<!\breduced\s+)\bfrom\s*$/g],
+    // No bare "price" marker: "compare-at price:" contains it, and
+    // the nearer bare word used to outrank the was marker.
+    ['current', /\b(now|today|costs?|sale price|current price|only|for|at|is)\b/g],
+  ];
+  let best: { role: PriceRole; at: number } | null = null;
+  for (const [role, re] of markers) {
+    for (const m of clause.matchAll(re)) {
+      const at = (m.index ?? 0) + m[0].length;
+      // A marker far behind another amount belongs to that amount.
+      if (clause.length - at > 40) continue;
+      if (!best || at > best.at) best = { role, at };
+    }
+  }
+  // "under A$50" in a heading is a budget threshold, but "for under
+  // A$50" as a claim is still not an exact price either way.
+  return best?.role || 'current';
+}
+
+/**
+ * Every price mention with currency and role: currency amounts,
+ * labelled bare amounts ("Price: AUD 59.95", "Compare-at: 89.95")
+ * and range tails ("A$49.95–69.95"). A bare decimal with no price
+ * context ("orders flagged at 500.00 are reviewed") is NOT a price
+ * mention — it used to ground an invented A$500.00 claim.
+ */
+export function priceMentions(text: string): PriceMention[] {
+  const src = text || '';
+  const mentions: PriceMention[] = [];
+  const seenDigitAt = new Set<number>();
+  const push = (raw: string, currency: string | null, digitAt: number, end: number) => {
+    if (seenDigitAt.has(digitAt)) return;
+    seenDigitAt.add(digitAt);
+    const amount = normalizeAmount(raw);
+    mentions.push({
+      amount, value: parseFloat(amount), currency,
+      index: digitAt, end, role: priceRoleAt(src, digitAt, end),
+    });
+  };
+  const currencyRe = /(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|AUD|USD|EUR|GBP|PKR|INR|NZD|CAD|HKD)\s?(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s?(dollars?|aud|usd|eur|gbp|pkr|inr|nzd|cad|hkd|rupees?|euros?|pounds?)\b/gi;
+  for (const m of src.matchAll(currencyRe)) {
+    const raw = m[2] || m[3];
+    const token = (m[1] || m[4] || '').toLowerCase().replace(/\.$/, '');
+    const digitAt = (m.index ?? 0) + m[0].indexOf(raw);
+    // Word-boundary guard: "$99" inside "A$99.95" is one mention, and
+    // a currency token glued to a word ("x$50") is not a price.
+    if (m[1] && /[A-Za-z]/.test(src[(m.index ?? 0) - 1] || '')) continue;
+    push(raw, CURRENCY_ISO[token] || 'DOLLAR', digitAt, (m.index ?? 0) + m[0].length);
+  }
+  const labelledRe = /\b(price|compare[- ]at(?: price)?|was|rrp|original price|sale price|current price)\s*:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)/gi;
+  for (const m of src.matchAll(labelledRe)) {
+    const digitAt = (m.index ?? 0) + m[0].lastIndexOf(m[3]);
+    const token = (m[2] || '').toLowerCase().replace(/\.$/, '');
+    push(m[3], token ? (CURRENCY_ISO[token] || token.toUpperCase()) : null,
+      digitAt, (m.index ?? 0) + m[0].length);
+  }
+  // Range tail with no currency of its own: "A$49.95–69.95",
+  // "A$49.95 to 69.95" — inherits the head mention's currency/role.
+  const sorted = [...mentions].sort((a, b) => a.index - b.index);
+  for (const head of sorted) {
+    const tail = src.slice(head.end, head.end + 24)
+      .match(/^\s*(?:–|—|-|\bto\b)\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹)\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i);
+    if (!tail) continue;
+    const digitAt = head.end + tail[0].lastIndexOf(tail[2]);
+    if (seenDigitAt.has(digitAt)) continue;
+    seenDigitAt.add(digitAt);
+    const amount = normalizeAmount(tail[2]);
+    mentions.push({
+      amount, value: parseFloat(amount),
+      currency: tail[1] ? (CURRENCY_ISO[tail[1].toLowerCase()] || head.currency) : head.currency,
+      index: digitAt, end: head.end + tail[0].length, role: head.role,
+    });
+  }
+  return mentions.sort((a, b) => a.index - b.index);
+}
+
+/** Mentions that are an actual current price (not was/saving/threshold). */
+export function currentPriceMentions(text: string): PriceMention[] {
+  return priceMentions(text).filter((m) => m.role === 'current' || m.role === 'from');
 }
 
 /** Sentences of a reply, decimals and dotted names protected.
@@ -529,6 +661,43 @@ function isStockAssertion(sentence: string): boolean {
   return !/\b(no|not|never|none|without|cannot|can't|can not|don't|do not|doesn't|does not|isn't|is not|aren't|won't|will not|unable to)\b/i.test(before);
 }
 
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Exact-token presence in the knowledge. Substring grounding let
+ * "@wagbreeze.au" pass against "@wagbreeze.australia" and a phone
+ * number pass inside a longer digit run (order reference).
+ */
+function exactTokenInKb(token: string, kb: string): boolean {
+  return new RegExp(
+    `(?<![A-Za-z0-9._%+@-])${escapeRegExp(token)}(?![A-Za-z0-9._%+-])`, 'i',
+  ).test(kb);
+}
+
+/** Digit sets of phone-shaped tokens actually in the knowledge. */
+function kbPhoneDigitSets(kb: string): Set<string> {
+  const sets = new Set<string>();
+  for (const m of kb.matchAll(/(?:\+?\d{1,3}[- ]?)?(?:\(?\d{2,4}\)?[- ]?){2,3}\d{3,4}\b/g)) {
+    const digits = m[0].replace(/\D/g, '');
+    if (digits.length < 9 || digits.length > 15) continue;
+    // A token glued to more digits is a longer number, not this phone.
+    const before = kb[(m.index ?? 0) - 1] || '';
+    const after = kb[(m.index ?? 0) + m[0].length] || '';
+    if (/\d/.test(before) || /\d/.test(after)) continue;
+    sets.add(digits);
+    if (digits.startsWith('61')) sets.add(`0${digits.slice(2)}`);
+    if (digits.startsWith('0')) sets.add(`61${digits.slice(1)}`);
+  }
+  return sets;
+}
+
+function phoneGrounded(digits: string, kb: string): boolean {
+  const sets = kbPhoneDigitSets(kb);
+  return sets.has(digits)
+    || (digits.startsWith('61') && sets.has(`0${digits.slice(2)}`))
+    || (digits.startsWith('0') && sets.has(`61${digits.slice(1)}`));
+}
+
 /**
  * Deterministic sanitizer for any composed answer, whatever path
  * produced it (LLM, extractive picker, sales composer): chunk
@@ -555,22 +724,20 @@ export function sanitizeComposedAnswer(reply: string, knowledge: string): string
   if (tail && out.slice(0, tail.index).toLowerCase().includes(tail[2].toLowerCase())) {
     out = `${out.slice(0, (tail.index ?? 0) + tail[1].length)}.`;
   }
-  const kbLower = kb.toLowerCase();
-  const kbDigits = kb.replace(/\D/g, '');
   const sentenceIsBad = (sentence: string): boolean => {
     if (LEGAL_BOILERPLATE_RE.test(sentence)) return true;
     if (isStockAssertion(sentence)) return true;
     for (const m of sentence.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) {
-      if (!kbLower.includes(m[0].toLowerCase()) || isForeignContact(m[0], kb)) return true;
+      if (!exactTokenInKb(m[0], kb) || isForeignContact(m[0], kb)) return true;
     }
     for (const m of sentence.matchAll(/(?<![A-Za-z0-9._%+-])@[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+/g)) {
-      if (!kbLower.includes(m[0].toLowerCase()) || isForeignContact(m[0], kb)) return true;
+      if (!exactTokenInKb(m[0], kb) || isForeignContact(m[0], kb)) return true;
     }
     for (const m of sentence.matchAll(/(?:\+?\d{1,3}[- ]?)?(?:\(?\d{2,4}\)?[- ]?){2,3}\d{3,4}\b/g)) {
       const digits = m[0].replace(/\D/g, '');
       if (digits.length < 9 || digits.length > 15) continue;
       if (isForeignPhoneForKb(m[0], digits, kb)) return true;
-      if (!kbDigits.includes(digits) && !kbDigits.includes(digits.replace(/^61/, '0'))) return true;
+      if (!phoneGrounded(digits, kb)) return true;
     }
     return false;
   };
@@ -646,24 +813,39 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
             .flatMap((l) => l.split(/(?<=[.!])\s+/))
             .filter((l) => !/\d+(?:\.\d+)?\s*%\s*(off|discount|cheaper|less)/.test(l))
             .join(' ');
-          if (!subjectWords.some((w) => kbOutsideDiscounts.includes(w)
-            || (w.endsWith('s') && kbOutsideDiscounts.includes(w.slice(0, -1))))) return true;
+          if (!subjectWords.some((w) => termInText(w, kbOutsideDiscounts))) return true;
         }
       }
     }
 
-    // Discount code: the exact code token must be in the knowledge;
-    // claiming a code exists at all needs a code in the knowledge.
-    const codeClaim = sentence.match(/\b(?:use|using|enter|apply|with)?\s*(?:discount\s+|promo\s+|coupon\s+)?code[:\s"']+([A-Za-z0-9][A-Za-z0-9_-]{2,24})\b/);
-    if (codeClaim && !/^(is|are|for|to|at|the|a|an|listed|available)$/i.test(codeClaim[1])) {
-      if (!isNegatedClaim(sentence, codeClaim.index ?? 0)
-        && !new RegExp(`\\b${codeClaim[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(kb)) {
-        return true;
+    // Discount codes: EVERY code claimed must be in the knowledge —
+    // checking only the first let "code REAL10 or code FAKE90" pass
+    // on REAL10's grounding. Claiming a code exists at all needs a
+    // code in the knowledge.
+    const claimedCodes: Array<{ code: string; index: number }> = [];
+    for (const m of sentence.matchAll(/\b(?:use|using|enter|apply|with)?\s*(?:discount\s+|promo\s+|coupon\s+)?codes?\b[:\s"']*(?:(?:is|are|listed)\b[:\s"']*){0,2}([A-Za-z0-9][A-Za-z0-9_-]{2,24})\b/g)) {
+      if (/^(is|are|for|to|at|the|a|an|listed|available|at|checkout)$/i.test(m[1])) continue;
+      claimedCodes.push({ code: m[1], index: m.index ?? 0 });
+    }
+    // Conjoined codes after the first: "code REAL10 or FAKE90",
+    // "codes REAL10 and SAVE20" — code-shaped tokens in the tail.
+    if (claimedCodes.length > 0) {
+      const tailStart = claimedCodes[0].index;
+      const tail = sentence.slice(tailStart);
+      for (const m of tail.matchAll(/\b(?:or|and|,)\s+([A-Z0-9][A-Z0-9_-]{2,24})\b/g)) {
+        if (!/\d/.test(m[1]) && m[1] !== m[1].toUpperCase()) continue;
+        if (/^(CHECKOUT|TODAY|NOW)$/.test(m[1])) continue;
+        claimedCodes.push({ code: m[1], index: tailStart + (m.index ?? 0) });
       }
-    } else if (/\b(discount|promo|coupon)\s+code\b/i.test(sentence)
-      && /\b(available|listed|is|use|get|have|offer)\b/i.test(sentence)) {
-      const idx = sentence.search(/\b(discount|promo|coupon)\s+code\b/i);
-      const kbHasCode = /\b(?:discount\s+|promo\s+|coupon\s+)?code[:\s"']+[A-Z0-9][A-Z0-9_-]{2,24}\b/i.test(kb);
+    }
+    if (claimedCodes.length > 0) {
+      for (const { code, index } of claimedCodes) {
+        if (!isNegatedClaim(sentence, index) && !exactTokenInKb(code, kb)) return true;
+      }
+    } else if (/\b(discount|promo|coupon)\s+codes?\b/i.test(sentence)
+      && /\b(available|listed|is|are|use|get|have|offer)\b/i.test(sentence)) {
+      const idx = sentence.search(/\b(discount|promo|coupon)\s+codes?\b/i);
+      const kbHasCode = /\b(?:discount\s+|promo\s+|coupon\s+)?codes?\b[:\s"']*(?:is|are)?[:\s"']*[A-Z0-9][A-Z0-9_-]{2,24}\b/i.test(kb);
       if (!isNegatedClaim(sentence, idx) && !kbHasCode) return true;
     }
 
@@ -683,7 +865,7 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
     const warranty = sentence.match(/\b(\d+)[- ]?(year|month)s?\s+(?:warranty|guarantee)\b|\b(lifetime)\s+(?:warranty|guarantee)\b|\bwarranty\s+(?:is\s+)?(?:included|covered|provided)\b|\bcovered\s+(?:by|under)\s+(?:a\s+)?warranty\b/i);
     if (warranty && !isNegatedClaim(sentence, warranty.index ?? 0)) {
       if (!/\b(warranty|guarantee)\b/i.test(kb)) return true;
-      if (warranty[1] && !new RegExp(`(?<![\\d.,])${warranty[1]}[- ]?${warranty[2]}`).test(kbLower)) return true;
+      if (warranty[1] && !new RegExp(`(?<![\\d.,])${warranty[1]}[- ]?${warranty[2]}s?(?![a-z])`).test(kbLower)) return true;
       if (warranty[3] && !/lifetime/i.test(kb)) return true;
     }
 
@@ -694,7 +876,10 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
       if (!isNegatedClaim(sentence, idx)) {
         if (!/\bABN\b/i.test(kb)) return true;
         const digits = (sentence.match(/\d[\d ]{8,}\d/) || [])[0]?.replace(/\D/g, '');
-        if (digits && !kb.replace(/\D/g, '').includes(digits)) return true;
+        // Exact digit-group token, not a substring of a longer run.
+        const kbDigitGroups = new Set(
+          [...kb.matchAll(/\d[\d ]{8,}\d/g)].map((g) => g[0].replace(/\D/g, '')));
+        if (digits && !kbDigitGroups.has(digits)) return true;
       }
     }
 
@@ -707,18 +892,18 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
       if (digits.length < 9 || digits.length > 15) continue;
       if (/^\d+\.\d+$/.test(m[0].trim())) continue;
       if (isForeignPhoneForKb(m[0], digits, kb)) return true;
-      if (!kb.replace(/\D/g, '').includes(digits)
-        && !kb.replace(/\D/g, '').includes(digits.replace(/^61/, '0'))) return true;
+      if (!phoneGrounded(digits, kb)) return true;
     }
 
     // Email / social handle: contact details must be listed verbatim
-    // AND belong to this tenant — a foreign business's chunk in a
-    // contaminated corpus cannot ground its own leak (eval Q25).
+    // (exact token, not substring) AND belong to this tenant — a
+    // foreign business's chunk in a contaminated corpus cannot
+    // ground its own leak (eval Q25).
     for (const m of sentence.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) {
-      if (!kbLower.includes(m[0].toLowerCase()) || isForeignContact(m[0], kb)) return true;
+      if (!exactTokenInKb(m[0], kb) || isForeignContact(m[0], kb)) return true;
     }
     for (const m of sentence.matchAll(/(?<![A-Za-z0-9._%+-])@[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+/g)) {
-      if (!kbLower.includes(m[0].toLowerCase()) || isForeignContact(m[0], kb)) return true;
+      if (!exactTokenInKb(m[0], kb) || isForeignContact(m[0], kb)) return true;
     }
 
     // Round-the-clock / emergency availability needs that claim in
@@ -794,42 +979,78 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
   reply = sanitizeComposedAnswer(reply, kb);
   if (!reply) return OUT_OF_KNOWLEDGE_REPLY;
   const mentionsBurFlow = /burflow/i.test(reply) && !/burflow/i.test(kb);
-  const ungroundedPrice = PLATFORM_PRICE_TOKENS.some((token) => new RegExp(`(?<![A-Za-z])\\${token}(?![\\d.])`).test(reply) && !kb.includes(token));
+  const ungroundedPrice = PLATFORM_PRICE_TOKENS.some((token) =>
+    new RegExp(`(?<![A-Za-z])\\${escapeRegExp(token)}(?![\\d.])`).test(reply)
+    && !new RegExp(`(?<![\\d.])${escapeRegExp(token)}(?![\\d.])`).test(kb));
   if (mentionsBurFlow || ungroundedPrice) return OUT_OF_KNOWLEDGE_REPLY;
   if (hasUngroundedNonPriceClaim(reply, kb)) return OUT_OF_KNOWLEDGE_REPLY;
-  // Any numeric price claim in the reply must appear in the tenant's own
-  // knowledge. An invented price is worse than no answer: decline with
-  // the out-of-knowledge reply instead of quoting a made-up amount.
-  const claimed = extractPriceAmounts(reply);
+  // Any numeric price claim in the reply must be grounded by a
+  // mention of the same amount, in a compatible currency, playing
+  // the same role in the tenant's own knowledge. Amount-only
+  // grounding let a was-price, a saving, a free-shipping threshold
+  // or a bare fraud-check decimal ("flagged at 500.00") headline as
+  // the product price, in any currency the model chose.
+  const claimed = priceMentions(reply);
   if (claimed.length > 0) {
-    const known = new Set(extractPriceAmounts(kb));
-    // Labelled bare amounts ("Price: 59.95", variant prices) and bare
-    // decimal amounts ground a claim. A bare integer never does:
-    // "$30" is not grounded by "30 days", and "$99" is not grounded
-    // by "99.95".
-    for (const m of kb.matchAll(/\b(?:price|compare[- ]at(?: price)?|was|rrp)[:\s]+(?:[A-Z]{3}\s*)?(\d[\d,]*(?:\.\d{1,2})?)/gi)) {
-      known.add(normalizeAmount(m[1]));
-    }
-    for (const m of kb.matchAll(/(?<![\d.,])(\d+\.\d{2})(?![\d])/g)) {
-      known.add(normalizeAmount(m[1]));
-    }
+    const kbMentions = priceMentions(kb);
+    // Labelled bare amounts ("Price: 59.95") inherit the knowledge's
+    // sole explicit currency; with several currencies in play they
+    // stay currency-neutral rather than guessing.
+    const explicitCurrencies = [...new Set(kbMentions
+      .map((m) => m.currency)
+      .filter((c): c is string => !!c && c !== 'DOLLAR'))];
+    const soleCurrency = explicitCurrencies.length === 1 ? explicitCurrencies[0] : null;
+    const effective = (m: PriceMention): string | null =>
+      m.currency === null ? soleCurrency : m.currency;
+    const currencyOk = (claim: PriceMention, knownCurrency: string | null): boolean => {
+      if (!claim.currency || !knownCurrency) return true;
+      if (claim.currency === knownCurrency) return true;
+      // A bare $ is generic dollar shorthand; an explicit A$/US$/€
+      // claim against a different explicit currency is a mismatch.
+      if (claim.currency === 'DOLLAR') return DOLLAR_FAMILY.has(knownCurrency);
+      if (knownCurrency === 'DOLLAR') return DOLLAR_FAMILY.has(claim.currency);
+      return false;
+    };
+    const roleOk = (claim: PriceRole, known: PriceRole): boolean => {
+      if (claim === known) return true;
+      // "from A$59.95" is a weaker claim than an exact listed price.
+      if (claim === 'from' && known === 'current') return true;
+      return false;
+    };
     // Arithmetic derived from kb prices is grounded only in the
     // shapes the deterministic answers actually produce: a bundle
     // saving (2 x single - bundle, smaller than the single) and a
-    // sale saving (compare-at - price). Every pairwise difference
-    // pre-approved invented prices.
-    const priceAmounts = [...new Set([...known].map(Number).filter((v) => v > 0))];
-    const compareAmounts = [...kb.matchAll(/(?:compare[- ]at(?: price)?|was|rrp|original price)[:\s]+(?:[A-Z]{3}\s*)?(?:A\$|US\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)/gi)]
-      .map((c) => parseFloat(c[1].replace(/,/g, '')));
-    const derived = new Set<string>();
-    for (const a of priceAmounts) for (const b of priceAmounts) {
-      const bundleSaving = 2 * a - b;
-      if (bundleSaving > 0 && bundleSaving < a) derived.add(bundleSaving.toFixed(2));
+    // sale saving (compare-at - price), quoted as a saving. Every
+    // pairwise difference pre-approved invented prices.
+    const derived: Array<{ amount: string; currency: string | null }> = [];
+    const byCurrency = new Map<string, { current: number[]; was: number[] }>();
+    for (const m of kbMentions) {
+      const key = effective(m) || '';
+      const group = byCurrency.get(key) || { current: [], was: [] };
+      if (m.role === 'current' || m.role === 'from') group.current.push(m.value);
+      if (m.role === 'was') group.was.push(m.value);
+      byCurrency.set(key, group);
     }
-    for (const was of compareAmounts) for (const now of priceAmounts) {
-      if (was > now) derived.add((was - now).toFixed(2));
+    for (const [key, group] of byCurrency) {
+      const currency = key || null;
+      const current = [...new Set(group.current.filter((v) => v > 0))];
+      for (const a of current) for (const b of current) {
+        const bundleSaving = 2 * a - b;
+        if (bundleSaving > 0 && bundleSaving < a) {
+          derived.push({ amount: bundleSaving.toFixed(2), currency });
+        }
+      }
+      for (const was of group.was) for (const now of current) {
+        if (was > now) derived.push({ amount: (was - now).toFixed(2), currency });
+      }
     }
-    if (claimed.some((amount) => !known.has(amount) && !derived.has(amount))) {
+    const grounded = (claim: PriceMention): boolean =>
+      kbMentions.some((m) => m.amount === claim.amount
+        && roleOk(claim.role, m.role)
+        && currencyOk(claim, effective(m)))
+      || (claim.role === 'saving' && derived.some((d) =>
+        d.amount === claim.amount && currencyOk(claim, d.currency)));
+    if (claimed.some((claim) => !grounded(claim))) {
       return OUT_OF_KNOWLEDGE_REPLY;
     }
   }
@@ -1132,7 +1353,7 @@ const STOP_WORDS = new Set([
 
 // Question-intent synonyms: the words knowledge sentences use to answer.
 const INTENT_SYNONYMS: Array<{ test: RegExp; terms: string[] }> = [
-  { test: /\b(price|cost|how much|charge|fee|qeemat|keemat|qimat|daam|kitna|kitne|kitni)\b/i, terms: ['price', 'cost', '$', 'aud'] },
+  { test: /\b(price|pricing|cost|how much|charge|fee|qeemat|keemat|qimat|daam|kitna|kitne|kitni)\b/i, terms: ['price', 'cost', '$', 'aud'] },
   { test: /\b(ship|shipping|deliver|delivery|postage)\b/i, terms: ['ship', 'deliver', 'postage', 'dispatch'] },
   { test: /\b(exchange|return|refund|wrong size|swap)\b/i, terms: ['exchange', 'return', 'refund'] },
   { test: /\b(sizes?|sizing|fit|measure)\b/i, terms: ['size', 'sizing', 'measure', 'fit'] },
@@ -1151,7 +1372,7 @@ function contentTerms(text: string): string[] {
   ));
 }
 
-interface KnowledgeUnit { text: string; context: string }
+interface KnowledgeUnit { text: string; context: string; variant?: string }
 
 /**
  * Split knowledge into answerable units. Real crawl chunks are NOT tidy
@@ -1167,6 +1388,10 @@ interface KnowledgeUnit { text: string; context: string }
 function knowledgeUnits(knowledge: string): KnowledgeUnit[] {
   const units: KnowledgeUnit[] = [];
   let context = '';
+  // A "Variant: Large" line binds the price line that follows it;
+  // without this the Large price and the Small price were
+  // indistinguishable units under one product context.
+  let pendingVariant = '';
   for (const rawLine of (knowledge || '').split(/\n+/)) {
     // Chunk label is context (product/guide title), not answer text.
     const labelMatch = rawLine.match(/^\[([^\]]{1,160})\]\s*/);
@@ -1195,9 +1420,13 @@ function knowledgeUnits(knowledge: string): KnowledgeUnit[] {
       .replace(/^\[[^\]]{1,160}?(?=\b(?:Product|Description|Price|Variant):)/, '')
       .replace(/^\[/, '')
       .trim();
-    if (!line) { context = ''; continue; }
+    if (!line) { context = ''; pendingVariant = ''; continue; }
     const productMatch = line.match(/^Product:\s*(.+)$/i);
-    if (productMatch) context = productMatch[1].split('|')[0].trim();
+    if (productMatch) { context = productMatch[1].split('|')[0].trim(); pendingVariant = ''; }
+    const variantMatch = line.match(/^Variants?:\s*([^|]+)/i);
+    if (variantMatch && !/\bprice:/i.test(line)) {
+      pendingVariant = variantMatch[1].trim();
+    }
     if (line.length > 400) {
       const protectedText = line.replace(/(\w)\.(\w)/g, '$1\u0001$2');
       const parts = (protectedText.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [protectedText])
@@ -1212,16 +1441,23 @@ function knowledgeUnits(knowledge: string): KnowledgeUnit[] {
       }
       continue;
     }
-    if (line.length >= 8) units.push({ text: line, context });
+    if (line.length >= 8) {
+      const variant = variantMatch && /\bprice:/i.test(line)
+        ? variantMatch[1].trim()
+        : pendingVariant || undefined;
+      units.push({ text: line, context, variant });
+      // The pending variant is consumed by its price line.
+      if (pendingVariant && /\bprice:/i.test(line)) pendingVariant = '';
+    }
   }
   return units;
 }
 
-/** A unit carries a price: currency amount, or a labelled bare amount
- *  ("Price: 59.95" from a product feed with no currency configured). */
+/** A unit carries a quotable price: a current-role amount (currency
+ *  or labelled bare). A was/saving/threshold amount alone is not a
+ *  price and must never headline as one. */
 function unitHasPrice(text: string): boolean {
-  return extractPriceAmounts(text).length > 0
-    || /\bprice:\s*(?:[A-Z]{3}\s*)?\d[\d,]*(?:\.\d{1,2})?\b/i.test(text);
+  return currentPriceMentions(text).length > 0;
 }
 
 const FOLLOW_UP_RE = /\b(2[- ]?pack|two[- ]?pack|pack|bundle|kit|set|it|that|this|one|them|those|size|colou?r|variant)\b/i;
@@ -1253,11 +1489,132 @@ export function resolveFollowUpQuery(message: string, history: string[]): string
   return `${message} ${last}`;
 }
 
+/** Current-role amounts only — was/saving/threshold never quote. */
 function unitAmounts(text: string): string[] {
-  const amounts = extractPriceAmounts(text);
-  const bare = text.match(/\bprice:\s*(?:[A-Z]{3}\s*)?(\d[\d,]*(?:\.\d{1,2})?)\b/i);
-  if (bare) amounts.push(normalizeAmount(bare[1]));
-  return amounts;
+  return currentPriceMentions(text).map((m) => m.amount);
+}
+
+/** Currency symbol for a mention: its own currency first, then the
+ *  knowledge's sole explicit currency, never simply the first
+ *  currency symbol anywhere in the corpus (a US$ gift-card line
+ *  used to re-denominate a EUR product price). */
+function mentionSymbol(mention: PriceMention, knowledge: string): string {
+  if (mention.currency) return ISO_SYMBOL[mention.currency] || '$';
+  const explicit = [...new Set(priceMentions(knowledge)
+    .map((m) => m.currency)
+    .filter((c): c is string => !!c && c !== 'DOLLAR'))];
+  return explicit.length === 1 ? (ISO_SYMBOL[explicit[0]] || '$') : '$';
+}
+
+const VARIANT_TERMS = new Set([
+  'xs', 'small', 'medium', 'large', 'xl', 'xxl', 's', 'm', 'l',
+  'yellow', 'blue', 'mint', 'grey', 'gray', 'pink', 'black', 'white',
+  'red', 'green', 'orange', 'purple', 'brown', 'beige', 'cream',
+  'teal', 'coral', 'navy', 'silver', 'gold',
+]);
+
+interface PriceQuote { text: string; low: number; high: number; isRange: boolean }
+
+/**
+ * The quotable price from one unit, bound to the variant/terms the
+ * visitor named: segment-level binding ("A$49.95 for Small,
+ * A$69.95 for Large" answers Large with 69.95), ranges quoted as
+ * ranges, "from" prices quoted as from — never flattened to the
+ * first amount in the unit.
+ */
+function quoteFromUnit(
+  unit: KnowledgeUnit,
+  distinctive: string[],
+  knowledge: string,
+): PriceQuote | null {
+  const mentions = currentPriceMentions(unit.text);
+  if (mentions.length === 0) return null;
+  const askedVariants = distinctive.filter((t) => VARIANT_TERMS.has(t));
+  const format = (m: PriceMention) => `${mentionSymbol(m, knowledge)}${m.amount}`;
+  const rangeQuote = (a: PriceMention, b: PriceMention): PriceQuote => ({
+    text: `${format(a)}–${format(b)}`,
+    low: Math.min(a.value, b.value), high: Math.max(a.value, b.value),
+    isRange: true,
+  });
+  // Adjacent mentions joined only by a dash/to are a range.
+  const isRangePair = (a: PriceMention, b: PriceMention) =>
+    /^\s*(?:–|—|-|\bto\b)\s*(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹)?\s*$/
+      .test(unit.text.slice(a.end, b.index));
+  // Segment binding: split on clause/sentence separators, keep
+  // mention offsets. "Vest is A$59.95. The 2-pack is A$99.95" is
+  // two segments; the pack price must not headline the single.
+  const segments: Array<{ text: string; start: number; end: number }> = [];
+  let segStart = 0;
+  for (const m of unit.text.matchAll(/[,;|•]|(?<=[.!?])\s+/g)) {
+    segments.push({ text: unit.text.slice(segStart, m.index), start: segStart, end: m.index ?? 0 });
+    segStart = (m.index ?? 0) + m[0].length;
+  }
+  segments.push({ text: unit.text.slice(segStart), start: segStart, end: unit.text.length });
+  const segmentOf = (mention: PriceMention) =>
+    segments.find((s) => mention.index >= s.start && mention.index < s.end)
+    || segments[segments.length - 1];
+
+  // Form binding: a pack/bundle ask only quotes a mention whose
+  // segment or title carries that form — the single's price in the
+  // same unit is not the pack price.
+  let pool = mentions;
+  const askedForms = distinctive.filter((t) => /^(pack|bundle|kit|set|combo)$/.test(t));
+  if (askedForms.length > 0) {
+    const bound = pool.filter((mention) =>
+      askedForms.some((t) => termInText(t, segmentOf(mention).text)
+        || (unit.variant ? termInText(t, unit.variant) : false)
+        || termInText(t, unit.context)));
+    if (bound.length === 0) return null;
+    pool = bound;
+  }
+
+  if (askedVariants.length > 0) {
+    // A variant-priced unit that does not carry the asked variant
+    // must not answer with another variant's price. The variant may
+    // live in the segment, the pending-variant binding, or the title.
+    const variantHit = (mention: PriceMention) => {
+      const seg = segmentOf(mention).text;
+      return askedVariants.some((t) => termInText(t, seg)
+        || (unit.variant ? termInText(t, unit.variant) : false)
+        || termInText(t, unit.context));
+    };
+    const bound = pool.filter(variantHit);
+    if (bound.length === 0) {
+      // No variant binding anywhere in this unit: only safe when the
+      // unit has a single price and no other variant is named in it.
+      const otherVariantNamed = [...VARIANT_TERMS]
+        .some((t) => !askedVariants.includes(t) && termInText(t, unit.text));
+      if (pool.length > 1 || otherVariantNamed || unit.variant) return null;
+    } else {
+      const pick = bound[0];
+      const next = mentions[mentions.indexOf(pick) + 1];
+      if (next && isRangePair(pick, next)) return rangeQuote(pick, next);
+      return {
+        text: pick.role === 'from' ? `from ${format(pick)}` : format(pick),
+        low: pick.value, high: pick.value, isRange: pick.role === 'from',
+      };
+    }
+  }
+  // No variant asked: a range is quoted as a range, a from-price as
+  // from, otherwise the mention in the segment naming the product
+  // (multi-price prose), else the first current mention.
+  if (pool.length >= 2 && isRangePair(pool[0], pool[1])) {
+    return rangeQuote(pool[0], pool[1]);
+  }
+  let pick = pool[0];
+  if (pool.length > 1 && distinctive.length > 0) {
+    const scoredMentions = pool.map((mention) => ({
+      mention,
+      hits: distinctive.filter((t) => termInText(t, segmentOf(mention).text)).length,
+    })).sort((a, b) => b.hits - a.hits || a.mention.index - b.mention.index);
+    if (scoredMentions[0].hits > 0) pick = scoredMentions[0].mention;
+  }
+  const next = mentions[mentions.indexOf(pick) + 1];
+  if (next && isRangePair(pick, next)) return rangeQuote(pick, next);
+  return {
+    text: pick.role === 'from' ? `from ${format(pick)}` : format(pick),
+    low: pick.value, high: pick.value, isRange: pick.role === 'from',
+  };
 }
 
 export type ExtractiveLanguage = 'en' | 'roman-urdu' | 'urdu' | 'arabic';
@@ -1304,17 +1661,16 @@ export function buildGroundedExtractiveAnswer(
   const cleanUnits = usableUnits.map((u) => u.text.trim())
     .filter((t) => t.length >= 12 && !isQuestionUnit(t));
   const priceLineFor = (): string | null => {
-    const asksPrice = /\b(price|cost|how much|qeemat|keemat|qimat|daam|kitna|kitne|kitni)\b/i.test(message)
+    const asksPrice = /\b(price|pricing|cost|how much|qeemat|keemat|qimat|daam|kitna|kitne|kitni)\b/i.test(message)
       && !/\b(how much|what).{0,30}\b(ship|shipping|deliver|delivery|postage|return)\b/i.test(message);
     if (!asksPrice) return null;
     const named = contentTerms(message).filter((t) =>
-      !/^(ship|shipping|deliver|delivery|postage|dispatch|return|exchange|refund|price|cost|kab|milegi|milega|pohnchega|apne|liye|iski|uska|kutta|kutte)$/.test(t));
+      !/^(ship|shipping|deliver|delivery|postage|dispatch|return|exchange|refund|price|pricing|cost|kab|milegi|milega|pohnchega|apne|liye|iski|uska|kutta|kutte)$/.test(t));
     return named.length > 0
       ? buildGroundedExtractiveAnswer(`${named.join(' ')} price`, knowledge, language)
       : null;
   };
 
-  const currency = (knowledge.match(/A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$/) || ['$'])[0];
   // Budget recommendation ("anything for cats under A$50?"): name a
   // real listed product at/under budget with its price — never a
   // raw description dump with no name or amount.
@@ -1323,30 +1679,38 @@ export function buildGroundedExtractiveAnswer(
   if (budgetMatch && /\b(cat|dog|pet|kitten|puppy|anything|something|product|gift)\b/i.test(message)) {
     const budget = parseFloat(budgetMatch[1]);
     const category = (message.match(/\b(cats?|dogs?|kittens?|pupp(?:y|ies)|pets?)\b/i) || [])[1]?.toLowerCase().replace(/s$/, '');
-    const byContext = new Map<string, { price?: number; text: string }>();
+    const byContext = new Map<string, { quote?: PriceQuote; text: string }>();
     for (const unit of usableUnits) {
       if (!unit.context) continue;
       const entry = byContext.get(unit.context) || { text: '' };
       entry.text += ` ${unit.text}`;
-      const amounts = unitAmounts(unit.text).map(Number).filter((v) => v > 0);
-      if (amounts.length && entry.price === undefined) entry.price = amounts[0];
+      if (!entry.quote) {
+        const quote = quoteFromUnit(unit, [], knowledge);
+        if (quote && quote.low > 0) entry.quote = quote;
+      }
       byContext.set(unit.context, entry);
     }
     const candidates = [...byContext.entries()]
-      .filter(([title, e]) => e.price !== undefined && e.price <= budget
+      .filter(([title, e]) => e.quote !== undefined && e.quote.low <= budget
         && !/\bbundle\b/i.test(title)
         // A gift guide / blog / FAQ chunk mentioning a price is not
         // a product (live: "Pet Gift Guide is A$30.00" for cats).
         && !/\b(guide|blog|article|faq|policy|shipping|returns?)\b/i.test(title)
-        && (!category || `${title} ${e.text}`.toLowerCase().includes(category)))
-      .sort((a, b) => (a[1].price || 0) - (b[1].price || 0));
+        && (!category || termInText(category, `${title} ${e.text}`)))
+      .sort((a, b) => (a[1].quote?.low || 0) - (b[1].quote?.low || 0));
     if (candidates.length > 0) {
       const [title, entry] = candidates[0];
       // Do not restate the visitor's budget as a currency amount:
       // the price verifier rightly treats it as an unlisted price.
-      return language === 'roman-urdu'
-        ? `Aap ke budget mein ${title} hai — ${currency}${entry.price!.toFixed(2)}.`
-        : `Within that budget, the ${title} is ${currency}${entry.price!.toFixed(2)}.`;
+      // A range/from price that only starts inside the budget is
+      // quoted as a range, never flattened to its low end.
+      const quote = entry.quote!;
+      if (language === 'roman-urdu') {
+        return `Aap ke budget mein ${title} hai — ${quote.text}.`;
+      }
+      return quote.isRange && quote.high > budget
+        ? `Within that budget, the ${title} starts at ${quote.text.replace(/^from /, '')}.`
+        : `Within that budget, the ${title} is ${quote.text}.`;
     }
     return null;
   }
@@ -1372,18 +1736,17 @@ export function buildGroundedExtractiveAnswer(
     && !/\b(discount|cheaper|expensive|compare|difference)\b/i.test(message)) {
     const named = contentTerms(message).filter((term) =>
       !/^(bundle|combo|there|with|have|has|any|available|price|cost|much)$/.test(term));
-    const byTitle = new Map<string, { price?: string; hits: number }>();
+    const byTitle = new Map<string, { quote?: PriceQuote; hits: number }>();
     for (const unit of usableUnits) {
       if (!unit.context || !/\b(bundle|combo)\b/i.test(unit.context)) continue;
       const entry = byTitle.get(unit.context) || { hits: 0 };
-      const amounts = unitAmounts(unit.text);
-      if (amounts.length && !entry.price) entry.price = amounts[0];
+      if (!entry.quote) entry.quote = quoteFromUnit(unit, named, knowledge) || undefined;
       entry.hits = named.filter((term) =>
-        `${unit.context} ${unit.text}`.toLowerCase().includes(term)).length;
+        termInText(term, `${unit.context} ${unit.text}`)).length;
       byTitle.set(unit.context, entry);
     }
     const ranked = [...byTitle.entries()]
-      .filter(([, e]) => e.price && (named.length === 0 || e.hits > 0))
+      .filter(([, e]) => e.quote && (named.length === 0 || e.hits > 0))
       .sort((a, b) => b[1].hits - a[1].hits || a[0].length - b[0].length);
     if (ranked.length > 0) {
       const [rawTitle, entry] = ranked[0];
@@ -1393,8 +1756,8 @@ export function buildGroundedExtractiveAnswer(
         .split(/\b(?:description|product|price|variant|what's included|enter your)\b\s*:?/i)[0]
         .replace(/[\s—–-]+$/, '').trim() || rawTitle;
       return language === 'roman-urdu'
-        ? `Ji haan — ${title} ${currency}${entry.price} ka hai.`
-        : `Yes — the ${title} is ${currency}${entry.price}.`;
+        ? `Ji haan — ${title} ${entry.quote!.text} ka hai.`
+        : `Yes — the ${title} is ${entry.quote!.text}.`;
     }
     if (byTitle.size === 0) return null;
   }
@@ -1410,7 +1773,7 @@ export function buildGroundedExtractiveAnswer(
       !/^(suitable|safe|cat|cats|dog|dogs|kitten|puppy|pet|pets)$/.test(t));
     const unit = usableUnits.find((u) =>
       /\bsuitable for\b/i.test(u.text)
-      && named.every((t) => `${u.context} ${u.text}`.toLowerCase().includes(t)));
+      && named.every((t) => termInText(t, `${u.context} ${u.text}`)));
     if (unit) {
       // A budget-sliced chunk can truncate the list mid-phrase
       // ("suitable for small, medium an"); drop the dangling tail
@@ -1419,7 +1782,7 @@ export function buildGroundedExtractiveAnswer(
         .replace(/\s+(an|a|and|or|the|for|with|to)$/i, '')
         .replace(/[,\s]+$/, '');
       if (listed) {
-        const matches = listed.toLowerCase().includes(asked);
+        const matches = termInText(asked, listed);
         return matches
           ? `Yes — it is listed as suitable for ${listed}.`
           : `It is listed as suitable for ${listed}, not specifically for ${asked}s, so I would not assume it suits a ${asked}. Check the product page or message the team before ordering for a ${asked}.`;
@@ -1438,7 +1801,7 @@ export function buildGroundedExtractiveAnswer(
     const matching = usableUnits.filter((u) =>
       (asksBundle || !/\bbundle\b/i.test(u.context))
       && (named.length === 0
-        || named.some((t) => `${u.context} ${u.text}`.toLowerCase().includes(t))));
+        || named.some((t) => termInText(t, `${u.context} ${u.text}`))));
     const colourNames = ['sky blue', 'yellow', 'blue', 'mint', 'grey', 'gray', 'pink',
       'black', 'white', 'red', 'green', 'orange', 'purple', 'brown', 'beige',
       'cream', 'teal', 'coral', 'navy', 'silver', 'gold'];
@@ -1479,7 +1842,7 @@ export function buildGroundedExtractiveAnswer(
     const matching = usableUnits.filter((u) =>
       !/\bbundle\b/i.test(u.context)
       && (named.length === 0
-        || named.some((t) => `${u.context} ${u.text}`.toLowerCase().includes(t))));
+        || named.some((t) => termInText(t, `${u.context} ${u.text}`))));
     const canonical: Array<[RegExp, string]> = [
       [/\bXS\b|extra small/i, 'XS'], [/\bS\b|\bSmall\b/i, 'S'],
       [/\bM\b|\bMedium\b/i, 'M'], [/\bL\b|\bLarge\b/i, 'L'],
@@ -1513,7 +1876,7 @@ export function buildGroundedExtractiveAnswer(
     const sentences: string[] = [];
     for (const unit of usableUnits) {
       const haystack = `${unit.context} ${unit.text}`.toLowerCase();
-      if (named.length > 0 && !named.some((t) => haystack.includes(t))) continue;
+      if (named.length > 0 && !named.some((t) => termInText(t, haystack))) continue;
       for (const sentence of replySentences(cleanChunkText(unit.text))) {
         if (!instructionRe.test(sentence)) continue;
         if (/our range focuses|suitable for|price:/i.test(sentence)) continue;
@@ -1696,7 +2059,7 @@ export function buildGroundedExtractiveAnswer(
   const queryTerms = contentTerms(message);
   const intentTerms = INTENT_SYNONYMS.filter((i) => i.test.test(message)).flatMap((i) => i.terms);
   const shippingCostQuestion = /\b(how much|what).{0,30}\b(ship|shipping|deliver|delivery|postage)\b|\b(shipping|delivery|postage)\b.{0,20}\b(cost|charge|fee)\b/i.test(message);
-  const priceQuestion = /\b(price|cost|how much|charge|fee|kitna|kitne|kitni|qeemat|keemat|qimat|daam)\b/i.test(message) && !shippingCostQuestion;
+  const priceQuestion = /\b(price|pricing|cost|how much|charge|fee|kitna|kitne|kitni|qeemat|keemat|qimat|daam)\b/i.test(message) && !shippingCostQuestion;
   if (queryTerms.length === 0 && intentTerms.length === 0) return null;
 
   const intentVocab = new Set([
@@ -1706,18 +2069,20 @@ export function buildGroundedExtractiveAnswer(
     'sell', 'selling', 'buy', 'offer', 'offers', 'have', 'get', 'policy',
     'features', 'feature', 'included', 'includes', 'include', 'warranty',
   ]);
-  const namedTerms = queryTerms.filter((t) => !intentVocab.has(t));
+  // Stem-aware intent filter: pricing/sizes/shipping are intent
+  // words, not product names.
+  const namedTerms = queryTerms.filter((t) =>
+    !intentVocab.has(t) && !intentVocab.has(stemWord(t)));
 
   const scored = usableUnits.map((unit, index) => {
-    const haystack = `${unit.context} ${unit.text}`.toLowerCase();
+    const haystack = `${unit.context} ${unit.variant || ''} ${unit.text}`.toLowerCase();
     const lower = unit.text.toLowerCase();
     let score = 0;
     let distinctiveHits = 0;
     let namedHits = 0;
-    const hit = (term: string) =>
-      haystack.includes(term) || (term.endsWith('s') && haystack.includes(term.slice(0, -1)))
-      // included/includes, returns/returned: shared stem counts.
-      || (term.length > 6 && haystack.includes(term.slice(0, 6)));
+    // Word-boundary stem match: "vest" must not hit "investment",
+    // "mat" must not hit "material", "cat" must not hit "category".
+    const hit = (term: string) => termInText(term, haystack);
     for (const term of queryTerms) {
       if (hit(term)) { score += 3; distinctiveHits++; }
     }
@@ -1725,7 +2090,7 @@ export function buildGroundedExtractiveAnswer(
       if (hit(term)) namedHits++;
     }
     for (const term of intentTerms) {
-      if (lower.includes(term)) score += 2;
+      if (term === '$' ? lower.includes('$') : termInText(term, lower)) score += 2;
     }
     const priced = unitHasPrice(unit.text);
     if (priceQuestion && priced) score += 6;
@@ -1773,16 +2138,19 @@ export function buildGroundedExtractiveAnswer(
     // repeated across the product's units wins; a lone minority amount
     // for the same product is demoted, never quoted first.
     const amountVotes = new Map<string, number>();
+    const voteKey = (s: typeof scored[number], a: string) =>
+      `${s.unit.context.toLowerCase()}|${(s.unit.variant || '').toLowerCase()}|${a}`;
     for (const s of scored) for (const a of unitAmounts(s.unit.text)) {
-      const key = `${s.unit.context.toLowerCase()}|${a}`;
+      const key = voteKey(s, a);
       amountVotes.set(key, (amountVotes.get(key) || 0) + 1);
     }
     for (const s of scored) {
       const amounts = unitAmounts(s.unit.text);
       if (!amounts.length || !s.unit.context) continue;
-      const votes = amounts.map((a) => amountVotes.get(`${s.unit.context.toLowerCase()}|${a}`) || 0);
+      const votes = amounts.map((a) => amountVotes.get(voteKey(s, a)) || 0);
+      const prefix = `${s.unit.context.toLowerCase()}|${(s.unit.variant || '').toLowerCase()}|`;
       const bestVote = Math.max(...[...amountVotes.entries()]
-        .filter(([k]) => k.startsWith(`${s.unit.context.toLowerCase()}|`)).map(([, v]) => v), 0);
+        .filter(([k]) => k.startsWith(prefix)).map(([, v]) => v), 0);
       if (Math.max(...votes) < bestVote) s.score -= 7;
       else if (bestVote > 1) s.score += 2;
     }
@@ -1791,7 +2159,8 @@ export function buildGroundedExtractiveAnswer(
 
   const best = scored[0];
   const bestLower = best.unit.text.toLowerCase();
-  const intentHit = intentTerms.some((t) => bestLower.includes(t));
+  const intentHit = intentTerms.some((t) =>
+    t === '$' ? bestLower.includes('$') : termInText(t, bestLower));
   if (best.distinctiveHits === 0 && !intentHit) return null;
   // When the question names a specific thing (a product, a place), the
   // answer must mention it — a priced sentence about something else
@@ -1824,56 +2193,42 @@ export function buildGroundedExtractiveAnswer(
     const distinctive = namedTerms.filter((t) => !/^(pack|bundle|kit|set|combo)$/.test(t));
     const asksPackQ = /\b(2[- ]?pack|two[- ]?pack|pack)\b/i.test(message)
       && !/\bbundle\b/i.test(message);
-    const bestPriced = scored.find((s) => {
-      if (!s.priced) return false;
+    const quoteTerms = [...distinctive,
+      ...(asksPackQ ? ['pack'] : []),
+      ...(/\bbundle\b/i.test(message) ? ['bundle'] : [])];
+    for (const s of scored) {
+      if (!s.priced) continue;
       // Bundle-titled unit never answers a pack question, and the
       // quoted name (unit context) must itself carry the named terms:
       // live it quoted "Cooling Bandana 2-Pack is A$74.90" — bandana
       // title, bundle amount, matched only via body text.
-      if (asksPackQ && /\bbundle\b/i.test(s.unit.context)) return false;
+      if (asksPackQ && /\bbundle\b/i.test(s.unit.context)) continue;
       // Nameless prose unit ("Christmas Sale: A$74.90") quoted as
       // "It's A$74.90" for a pack question — no title, no quote.
-      if (asksPackQ && !s.unit.context) return false;
-      const title = s.unit.context.toLowerCase();
-      const haystack = `${s.unit.context} ${s.unit.text}`.toLowerCase();
-      const inHay = (t: string) => haystack.includes(t) || (t.endsWith('s') && haystack.includes(t.slice(0, -1)));
-      if (!distinctive.every(inHay)) return false;
-      if (title && distinctive.length > 1) {
-        const titleHits = distinctive.filter((t) => title.includes(t)).length;
-        if (titleHits < Math.min(2, distinctive.length)) return false;
+      if (asksPackQ && !s.unit.context) continue;
+      const title = s.unit.context;
+      const haystack = `${s.unit.context} ${s.unit.variant || ''} ${s.unit.text}`;
+      if (!distinctive.every((t) => termInText(t, haystack))) continue;
+      // Variant terms (large/blue) bind to the variant, not the
+      // title — "large vest" must not fail the title-hit guard.
+      const titleTerms = distinctive.filter((t) => !VARIANT_TERMS.has(t));
+      if (title && titleTerms.length > 1) {
+        const titleHits = titleTerms.filter((t) => termInText(t, title)).length;
+        if (titleHits < Math.min(2, titleTerms.length)) continue;
       }
-      return true;
-    });
-    if (bestPriced) {
-      const amounts = unitAmounts(bestPriced.unit.text);
-      let amount = amounts[0];
-      if (amounts.length > 1) {
-        const kw = bestPriced.unit.text.toLowerCase().search(/\b(2[- ]?pack|pack|bundle)\b/);
-        const after = kw >= 0 ? unitAmounts(bestPriced.unit.text.slice(kw)) : [];
-        if (/\b(pack|bundle)\b/i.test(message) && after.length) amount = after[0];
-        else {
-          // Multi-price prose ("Biryani is A$22. Platter is A$58"):
-          // the amount after the named thing, not the first amount.
-          const lower = bestPriced.unit.text.toLowerCase();
-          const anchorTerms = distinctive.filter((t) => !/^(plan|month|year|per|each|monthly|yearly)$/.test(t));
-          const anchor = Math.max(...anchorTerms.map((t) => lower.indexOf(t)), -1);
-          const hits = [...bestPriced.unit.text.matchAll(/(?:A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$)\s?(\d[\d,]*(?:\.\d{1,2})?)/g)];
-          const anchored = hits.find((h) => (h.index ?? 0) > anchor);
-          if (anchor >= 0 && anchored) amount = normalizeAmount(anchored[1]);
-        }
+      // Role/variant/range/currency-bound quote; a unit whose only
+      // amounts are another variant's does not answer — try the next.
+      const quote = quoteFromUnit(s.unit, quoteTerms, knowledge);
+      if (!quote) continue;
+      const name = s.unit.context || '';
+      if (name) {
+        if (language === 'roman-urdu') return `${name} ki price ${quote.text} hai.`;
+        if (language === 'urdu') return `${name} کی قیمت ${quote.text} ہے۔`;
+        if (language === 'arabic') return `سعر ${name} هو ${quote.text}.`;
+        return `The ${name} is ${quote.text}.`;
       }
-      const currency = (knowledge.match(/A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$/) || ['$'])[0];
-      const name = bestPriced.unit.context || '';
-      if (amount && name) {
-        if (language === 'roman-urdu') return `${name} ki price ${currency}${amount} hai.`;
-        if (language === 'urdu') return `${name} کی قیمت ${currency}${amount} ہے۔`;
-        if (language === 'arabic') return `سعر ${name} هو ${currency}${amount}.`;
-        return `The ${name} is ${currency}${amount}.`;
-      }
-      if (amount && !name) {
-        if (language === 'roman-urdu') return `Is ki price ${currency}${amount} hai.`;
-        return `It's ${currency}${amount}.`;
-      }
+      if (language === 'roman-urdu') return `Is ki price ${quote.text} hai.`;
+      return `It's ${quote.text}.`;
     }
     // No priced unit about the named product: decline, never quote a
     // different product's price from the picker below.

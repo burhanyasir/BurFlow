@@ -125,15 +125,34 @@ const STOPWORDS = new Set([
   'please', 'tell', 'show', 'give', 'get', 'any', 'some', 'much', 'many',
 ]);
 
-/** Light suffix stemmer so "vests"/"cooling" match "vest"/"cool". */
+/**
+ * Light suffix stemmer so "vests"/"cooling" match "vest"/"cool" —
+ * and the audit trio: shipping/ship (undouble), pricing/price and
+ * sizes/size (silent-e restoration). Keep in sync with stemWord in
+ * conversation-orchestrator advanced-sales.
+ */
 export function stemToken(word: string): string {
   let w = word.toLowerCase();
   if (w.length < 4) return w;
-  if (w.endsWith('ies')) w = w.slice(0, -3) + 'y';
-  else if (/(ss|sh|ch|x|z)es$/.test(w) && w.length > 4) w = w.slice(0, -2);
+  if (w.endsWith('ies') && w.length > 4) w = w.slice(0, -3) + 'y';
+  else if (/sses$/.test(w)) w = w.slice(0, -2);
+  else if (/(sh|ch|x)es$/.test(w) && w.length > 4) w = w.slice(0, -2);
   else if (w.endsWith('s') && !w.endsWith('ss')) w = w.slice(0, -1);
-  if (w.endsWith('ing') && w.length > 5) w = w.slice(0, -3);
-  else if (w.endsWith('ed') && w.length > 4) w = w.slice(0, -2);
+  const undouble = (base: string) =>
+    /(pp|tt|nn|mm|gg|bb|dd|rr)$/.test(base) ? base.slice(0, -1) : base;
+  if (w.endsWith('ing') && w.length > 4) {
+    const base = w.slice(0, -3);
+    const un = undouble(base);
+    w = un !== base ? un
+      : (/[cgzv]$/.test(base) || (/s$/.test(base) && !/ss$/.test(base))
+        || (base.length <= 3 && /[kv]$/.test(base)))
+        ? `${base}e` : base;
+  } else if (w.endsWith('ed') && w.length > 3) {
+    const base = w.slice(0, -2);
+    const un = undouble(base);
+    w = un !== base ? un
+      : /[cgzvsd]$/.test(base) && !/ss$/.test(base) ? `${base}e` : base;
+  }
   return w;
 }
 
@@ -224,9 +243,12 @@ export function rankChunks<T extends RankableChunk>(
       // A priced chunk that also names the asked-about product must beat
       // generic pages that merely mention it (nav/collection text): the
       // product record is where the exact price lives.
-      const namedTerms = queryTerms.filter((t) => !/^(price|pricing|cost|fee|rate|charge|discount|sale|offer|deal|much)$/.test(t));
-      const haystack = `${chunk.title || ''} ${chunk.content}`.toLowerCase();
-      const namedHits = namedTerms.filter((t) => haystack.includes(t)).length;
+      // queryTerms are stemmed (pricing -> price); named hits are
+      // exact stemmed-token matches from the tf map — substring
+      // matching let "vest" hit "investment" and "mat" hit
+      // "material", boosting the wrong priced chunk.
+      const namedTerms = queryTerms.filter((t) => !/^(price|cost|fee|rate|charge|discount|sale|offer|deal|much)$/.test(t));
+      const namedHits = namedTerms.filter((t) => tf.has(t)).length;
       if (namedTerms.length > 0 && namedHits === namedTerms.length) keywordScore += 4;
       else if (namedHits > 0) keywordScore += 2;
       if (/^Product:/m.test(chunk.content)) keywordScore += 1.5;

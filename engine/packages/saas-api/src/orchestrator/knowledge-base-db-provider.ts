@@ -286,7 +286,13 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       const scoreExpr = terms
         .map(() => "(CASE WHEN LOWER(content) LIKE ? OR LOWER(COALESCE(metadata, '')) LIKE ? THEN 1 ELSE 0 END)")
         .join(' + ');
-      const likeParams = terms.flatMap((t) => [`%${t}%`, `%${t}%`]);
+      // Silent-e stems (price/size) must still prefilter-match
+      // pricing/sizing in chunk text; ranking then exact-matches
+      // stems, so the broader LIKE needle only affects recall.
+      const likeParams = terms.flatMap((t) => {
+        const needle = t.endsWith('e') && t.length > 3 ? t.slice(0, -1) : t;
+        return [`%${needle}%`, `%${needle}%`];
+      });
       const rows = db.prepare(
         `SELECT content, metadata, (${scoreExpr}) AS term_hits FROM kb_chunks
          WHERE tenant_id = ? AND content IS NOT NULL AND LENGTH(content) > 0

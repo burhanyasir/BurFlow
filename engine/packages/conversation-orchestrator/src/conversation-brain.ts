@@ -82,6 +82,7 @@ import {
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, parseRequestedQuantity, buildQuantityAnswer,
   ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer,
+  termInText,
 } from './advanced-sales';
 
 function detectSentimentPolarity(message: string): number {
@@ -2956,7 +2957,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         // whose title carries every named term (not a bundle variant).
         const pool = [...allCards, ...(dump ? extractProductCards(dump, 12) : [])];
         const card = pool.find((c) => c.price && !/bundle|2[- ]?pack/i.test(c.title)
-          && named.every((t) => c.title.toLowerCase().includes(t)));
+          && named.every((t) => termInText(t, c.title)));
         if (card) {
           priceLine = visitorLanguage === 'roman-urdu'
             ? `${card.title} ki price ${card.price} hai.`
