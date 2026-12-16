@@ -1095,7 +1095,11 @@ export function resolveCapabilityProfile(
   const serviceType = /clinic|dental|health|restaurant|salon|appointment|service|repair|legal|fitness/.test(typeText)
     || /\b(book an appointment|opening hours|our services|treatment|menu)\b/.test(kb.slice(0, 20000));
   const kind: CapabilityProfile['kind'] = pet && storeType ? 'pet-store'
-    : saasType && !/ecommerce|e-commerce|retail|store|shop|boutique/.test(typeText) && !/myshopify\.com/.test(domain) ? 'saas'
+    // Explicit SaaS industry beats a generic ecommerce business_type
+    // default left by onboarding (homepage tenant carried both).
+    : saasType && !/myshopify\.com/.test(domain)
+      && (!/ecommerce|e-commerce|retail|store|shop|boutique/.test(typeText)
+        || /saas|software|b2b|platform/.test(String(rec.industry || '').toLowerCase())) ? 'saas'
     : storeType ? 'store'
     : serviceType ? 'service'
     : 'generic';
