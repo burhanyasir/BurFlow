@@ -4,6 +4,7 @@ import { createLogger, createContextLogger, logAuditEvent } from '@conversation-
 import { requireJsonObject, validateEmail, validationError } from '../middleware/validate';
 import { authMiddleware } from '../middleware/auth';
 import { getEmailService } from '../services/email';
+import { frontendBaseUrl } from '../services/frontend-url';
 
 const baseLogger = createLogger('saas-api:auth-verify');
 
@@ -58,8 +59,8 @@ export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string):
       getEmailService().send({
         to: user.email,
         subject: 'Verify your email',
-        text: `Use this link to verify your email:\n\n${process.env.APP_URL}/verify-email?token=${token}\n\nThis link expires in 24 hours.`,
-        html: `<p>Use this link to verify your email:</p><p><a href="${process.env.APP_URL}/verify-email?token=${token}">Verify Email</a></p><p>This link expires in 24 hours.</p>`,
+        text: `Use this link to verify your email:\n\n${frontendBaseUrl()}/verify-email?token=${token}\n\nThis link expires in 24 hours.`,
+        html: `<p>Use this link to verify your email:</p><p><a href="${frontendBaseUrl()}/verify-email?token=${token}">Verify Email</a></p><p>This link expires in 24 hours.</p>`,
       }).catch((err: any) => {
         createContextLogger(baseLogger).error({ err }, 'Verification email failed (non-fatal)');
       });
@@ -94,8 +95,8 @@ export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string):
       emailService.send({
         to: user.email,
         subject: 'Verify your email',
-        text: `Use this link to verify your email:\n\n${process.env.APP_URL}/verify-email?token=${token}\n\nThis link expires in 24 hours.`,
-        html: `<p>Use this link to verify your email:</p><p><a href="${process.env.APP_URL}/verify-email?token=${token}">Verify Email</a></p><p>This link expires in 24 hours.</p>`,
+        text: `Use this link to verify your email:\n\n${frontendBaseUrl()}/verify-email?token=${token}\n\nThis link expires in 24 hours.`,
+        html: `<p>Use this link to verify your email:</p><p><a href="${frontendBaseUrl()}/verify-email?token=${token}">Verify Email</a></p><p>This link expires in 24 hours.</p>`,
       }).catch((err: any) => {
         createContextLogger(baseLogger).error({ err, to: user.email }, 'Verification email failed (non-fatal)');
       });

@@ -3,6 +3,7 @@ import { UserRepository, RefreshTokenRepository, generateResetToken, hashPasswor
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validationError, PASSWORD_MIN, PASSWORD_MAX } from '../middleware/validate';
 import { getEmailService } from '../services/email';
+import { frontendBaseUrl } from '../services/frontend-url';
 
 const baseLogger = createLogger('saas-api:auth-password-reset');
 
@@ -29,8 +30,8 @@ export function createPasswordResetRoutes(userRepo: UserRepository, refreshToken
       emailService.send({
         to: user.email,
         subject: 'Reset your password',
-        text: `You requested a password reset. Use this link to reset your password:\n\n${process.env.APP_URL}/reset-password?token=${token}\n\nThis link expires in 1 hour.\n\nIf you did not request this, please ignore this email.`,
-        html: `<p>You requested a password reset. Use this link to reset your password:</p><p><a href="${process.env.APP_URL}/reset-password?token=${token}">Reset Password</a></p><p>This link expires in 1 hour.</p><p>If you did not request this, please ignore this email.</p>`,
+        text: `You requested a password reset. Use this link to reset your password:\n\n${frontendBaseUrl()}/reset-password?token=${token}\n\nThis link expires in 1 hour.\n\nIf you did not request this, please ignore this email.`,
+        html: `<p>You requested a password reset. Use this link to reset your password:</p><p><a href="${frontendBaseUrl()}/reset-password?token=${token}">Reset Password</a></p><p>This link expires in 1 hour.</p><p>If you did not request this, please ignore this email.</p>`,
       }).catch((err: any) => {
         createContextLogger(baseLogger).error({ err, to: user.email }, 'Password reset email failed (non-fatal)');
       });

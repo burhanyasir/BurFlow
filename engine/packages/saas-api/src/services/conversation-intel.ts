@@ -433,8 +433,15 @@ export function aggregateAnalytics(entries: AnalyticsEntry[]): TenantAnalyticsPa
     if (intel.buyingIntentDetected) buyingIntentCount++;
     if (conversation.sessionState === 'human_takeover' || conversation.takeoverAt) handoffCount++;
     if (conversation.status === 'escalated') escalationCount++;
-    // A captured lead or a substantive multi-turn flow counts as qualified.
-    if (lead || intel.turnCount >= 3) qualifiedCount++;
+    // Qualified needs evidence: a lead with contact details or a
+    // qualified status/score, or a substantive multi-turn flow. A
+    // hollow lead row (no email/phone, no score) is not qualified.
+    const leadQualified = !!lead && (
+      Boolean(lead.email || lead.phone)
+      || ['qualified', 'sales_qualified', 'marketing_qualified'].includes(String((lead as any).qualificationStatus || ''))
+      || lead.leadScore >= 30
+    );
+    if (leadQualified || intel.turnCount >= 3) qualifiedCount++;
     if (lead) leadScores.push(lead.leadScore);
     stageCounts[intel.funnelStage] = (stageCounts[intel.funnelStage] || 0) + 1;
     for (const obj of intel.objections) {

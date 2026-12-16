@@ -29,7 +29,10 @@ export function GoogleButton({ next = '/dashboard' }: { next?: string }) {
         if (attempt < 4) {
           setTimeout(() => { if (!cancelled) void check(attempt + 1); }, 1500 * attempt);
         } else {
-          setEnabled(false);
+          // Status check unreachable (cold backend etc.) is not proof
+          // Google is unconfigured: stay optimistic and let the server
+          // redirect with an honest error if it truly is not set up.
+          setEnabled(true);
         }
       }
     };
@@ -53,7 +56,7 @@ export function GoogleButton({ next = '/dashboard' }: { next?: string }) {
       <button
         type="button"
         disabled
-        title={enabled === null ? 'Checking Google sign-in…' : 'Google sign-in is not set up yet'}
+        title={enabled === null ? 'Checking Google sign-in…' : 'Google sign-in is not available right now'}
         className={`${baseClass} opacity-50 cursor-not-allowed`}
       >
         {icon}
