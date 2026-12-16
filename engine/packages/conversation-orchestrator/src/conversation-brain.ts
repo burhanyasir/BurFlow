@@ -2804,6 +2804,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
     } catch {}
   }
 
+  // Signup intent on a SaaS tenant: deterministic next step, never a
+  // random free-tool chunk that happens to contain the word "free".
+  if (!declineReply && capability.trialDemo
+    && /^\s*(start(\s+free(\s+trial)?|\s+trial)?|sign\s?up|get started|create(\s+an?)?\s+account|how do i start(\s+free)?)\b/i.test(message)) {
+    declineReply = 'You can start on the free plan — use the Start free button to create your account, then scan your website so the agent learns your offer. Want me to walk you through the pricing plans first, or book a demo?';
+  }
+
   const groundedFallback = (): string =>
     buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage) || OUT_OF_KNOWLEDGE_REPLY;
 
