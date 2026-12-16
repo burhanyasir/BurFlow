@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import {
   WebhookRepository, WebhookDeliveryRepository, AuditLogRepository,
-  WebhookEvent, isPrivateHostname,
+  WebhookEvent, isPrivateHostname, isAllowedUrlPort,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validateUUID, validationError } from '../middleware/validate';
@@ -23,6 +23,9 @@ export function validateWebhookUrl(raw: unknown): string | null {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'url must use http or https';
   if (url.username || url.password) return 'url must not contain embedded credentials';
   if (!url.hostname || isPrivateHostname(url.hostname)) return 'url must be a public address';
+  if (process.env.WEBHOOK_ALLOW_NONSTANDARD_PORTS !== 'true' && !isAllowedUrlPort(url)) {
+    return 'url must use the standard port for its scheme (80/443)';
+  }
   return null;
 }
 

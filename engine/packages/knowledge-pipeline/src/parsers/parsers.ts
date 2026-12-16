@@ -1,10 +1,13 @@
 import { ParsedDocument, SourceType } from '../types';
 import { DocumentParser, WebCrawler } from '../interfaces';
 import { createHash, randomUUID } from 'crypto';
-import { lookup as dnsLookup } from 'dns';
-import { promisify } from 'util';
-
-const dnsLookupAsync = promisify(dnsLookup);
+import {
+  assertPublicUrl as assertPublicUrlGuard,
+  fetchPublicUrl,
+  isAllowedUrlPort,
+  isPrivateHostname,
+  isPrivateIpAddress,
+} from './ssrf';
 
 export class TextParser implements DocumentParser {
   supports(sourceType: string): boolean {
@@ -627,39 +630,20 @@ export function formatShopifyProducts(payload: unknown, origin: string, currency
   return records;
 }
 
-const PRIVATE_IP_PATTERNS = [
-  /^127\./, /^10\./, /^172\.(1[6-9]|2[0-9]|3[01])\./, /^192\.168\./,
-  /^169\.254\./, /^0\./, /^::1$/, /^fc00:/i, /^fd[0-9a-f]{2}:/i, /^fe80:/i,
-  /^::ffff:(\d{1,3}\.){3}\d{1,3}$/i, /^100\.6[4-9]\./, /^100\.[7-9]\d\./,
-  /^100\.1[0-1]\d\./, /^100\.12[0-7]\./,
-];
-
-function isPrivateHostLiteral(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
-  if (host.endsWith('.internal') || host.endsWith('.intranet') || host.endsWith('.home.arpa')) return true;
-  return PRIVATE_IP_PATTERNS.some((pattern) => pattern.test(host));
-}
-
 /**
- * SSRF check for one sitemap fetch hop: http/https only, no embedded
- * credentials, no private literal host, and every DNS answer public.
+ * SSRF check for one sitemap fetch hop: http/https only, standard port
+ * only, no embedded credentials, no private literal host, and every DNS
+ * answer public (full IPv4/IPv6 classification in ./ssrf — the old
+ * regex list missed NAT64, multicast, hex-mapped and bracketed forms).
  * Child sitemap URLs come from the scanned site's own sitemap index, so
  * they are attacker-controlled exactly like the entry URL.
  */
 async function assertSitemapUrlPublic(rawUrl: string, allowPrivateHosts: boolean): Promise<URL | null> {
-  let url: URL;
-  try { url = new URL(rawUrl); } catch { return null; }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-  if (url.username || url.password) return null;
-  if (allowPrivateHosts) return url;
-  if (isPrivateHostLiteral(url.hostname)) return null;
   try {
-    const answers = await dnsLookupAsync(url.hostname.replace(/^\[|\]$/g, ''), { all: true });
-    if (answers.length === 0) return null;
-    if (answers.some((a) => PRIVATE_IP_PATTERNS.some((pattern) => pattern.test(a.address)))) return null;
-  } catch { return null; }
-  return url;
+    return await assertPublicUrlGuard(rawUrl, { allowPrivateHosts });
+  } catch {
+    return null;
+  }
 }
 
 const SITEMAP_MAX_BYTES = 2 * 1024 * 1024;
@@ -668,7 +652,7 @@ const SITEMAP_MAX_BYTES = 2 * 1024 * 1024;
  *  15s timeout, body streamed with a hard cap. */
 async function fetchSitemapText(
   sitemapUrl: string,
-  fetchImpl: typeof fetch,
+  fetchImpl: typeof fetch | undefined,
   headers: Record<string, string>,
   allowPrivateHosts: boolean,
 ): Promise<string | null> {
@@ -678,14 +662,21 @@ async function fetchSitemapText(
     if (!validated) return null;
     let response: Response;
     try {
-      response = await fetchImpl(validated.toString(), {
+      const init: RequestInit = {
         signal: AbortSignal.timeout(15000),
         headers: { 'User-Agent': 'BurFlowBot/1.0 (+https://burflow.com/bot)', ...headers },
         redirect: 'manual',
-      });
+      };
+      // Pinned to the validated addresses by default (no rebinding
+      // window); an injected fetchImpl is a test seam. The timeout
+      // signal stays armed through the body read below.
+      response = fetchImpl
+        ? await fetchImpl(validated.toString(), init)
+        : await fetchPublicUrl(validated, init, { allowPrivateHosts });
     } catch { return null; }
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
+      try { await (response as any).body?.cancel?.(); } catch { /* best effort */ }
       if (!location) return null;
       try { currentUrl = new URL(location, validated).toString(); } catch { return null; }
       continue;
@@ -700,7 +691,8 @@ async function fetchSitemapText(
         const { done, value } = await reader.read();
         if (done) break;
         if (!value) continue;
-        chunks.push(value);
+        const room = SITEMAP_MAX_BYTES - total;
+        chunks.push(value.length > room ? value.subarray(0, room) : value);
         total += value.length;
         if (total >= SITEMAP_MAX_BYTES) {
           try { await reader.cancel(); } catch { /* already closed */ }
@@ -720,7 +712,7 @@ export async function parseSitemapUrl(
   sitemapUrl: string,
   depth = 0,
   budget: { remaining: number; childSitemapsLeft: number } = { remaining: 1000, childSitemapsLeft: 12 },
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: typeof fetch,
   headers: Record<string, string> = {},
   allowPrivateHosts = false,
 ): Promise<string[]> {
@@ -859,7 +851,6 @@ function contentQualityScore(text: string, rawHtml?: string): { score: number; r
 }
 
 export class WebsiteCrawler implements WebCrawler {
-  private static PRIVATE_IP_PATTERNS = PRIVATE_IP_PATTERNS;
   private static SCHEME_ALLOW = new Set(['http:', 'https:']);
   private static MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
   private static FIRST_BYTE_TIMEOUT_MS = 8000;
@@ -951,41 +942,39 @@ export class WebsiteCrawler implements WebCrawler {
   }
 
   private static isPrivateIp(ip: string): boolean {
-    return WebsiteCrawler.PRIVATE_IP_PATTERNS.some(p => p.test(ip));
+    return isPrivateIpAddress(ip);
   }
 
+  private static allowPrivateFromEnv(): boolean {
+    return process.env.NODE_ENV === 'development'
+      || process.env.ALLOW_LOCALHOST_CRAWL === 'true';
+  }
+
+  /** Literal check (no DNS): scheme, credentials, standard port, host. */
   private static isPrivateUrl(urlStr: string): boolean {
     try {
       const url = new URL(urlStr);
       if (!WebsiteCrawler.SCHEME_ALLOW.has(url.protocol)) return true;
-      const hostname = url.hostname;
-      const isDev = process.env.NODE_ENV === 'development';
-      const allowLocalhost = process.env.ALLOW_LOCALHOST_CRAWL === 'true';
-      if (/^localhost$/i.test(hostname)) return !(isDev || allowLocalhost);
-      if (hostname === '[::1]') return !(isDev || allowLocalhost);
-      if (/^127\./.test(hostname)) return !(isDev || allowLocalhost);
-      return WebsiteCrawler.PRIVATE_IP_PATTERNS.some(p => p.test(hostname));
+      if (url.username || url.password) return true;
+      if (WebsiteCrawler.allowPrivateFromEnv()) return false;
+      if (!isAllowedUrlPort(url)) return true;
+      return isPrivateHostname(url.hostname);
     } catch {
       return true;
     }
   }
 
-  private async resolveDns(hostname: string): Promise<string[]> {
+  /** Full check incl. DNS answers (every answer must be public). */
+  private async validateUrlPublic(urlStr: string): Promise<boolean> {
     try {
-      const result = await dnsLookupAsync(hostname, { all: true });
-      return result.map(r => r.address);
+      await assertPublicUrlGuard(urlStr, {
+        allowPrivateHosts: this.activeOptions.allowPrivateHosts
+          || WebsiteCrawler.allowPrivateFromEnv(),
+      });
+      return true;
     } catch {
-      return [];
+      return false;
     }
-  }
-
-  private async validateResolvedIp(hostname: string): Promise<boolean> {
-    const isDev = process.env.NODE_ENV === 'development';
-    const allowLocalhost = process.env.ALLOW_LOCALHOST_CRAWL === 'true';
-    if (/^localhost$/i.test(hostname) && (isDev || allowLocalhost)) return true;
-    const ips = await this.resolveDns(hostname);
-    if (ips.length === 0) return false;
-    return ips.every(ip => !WebsiteCrawler.isPrivateIp(ip));
   }
 
   private isHostCircuitOpen(hostname: string): boolean {
@@ -1047,39 +1036,50 @@ export class WebsiteCrawler implements WebCrawler {
     let redirectCount = 0;
 
     for (let hop = 0; hop <= WebsiteCrawler.MAX_REDIRECTS; hop++) {
-      const parsedUrl = new URL(currentUrl);
+      let parsedUrl: URL;
+      try { parsedUrl = new URL(currentUrl); } catch { return null; }
       const hostname = parsedUrl.hostname;
 
       if (this.isHostCircuitOpen(hostname)) return null;
-      if (!this.activeOptions.allowPrivateHosts && !(await this.validateResolvedIp(hostname))) return null;
+      // Full SSRF validation of THIS hop (scheme/port/credentials/host
+      // literal + every DNS answer public) before connecting.
+      if (!(await this.validateUrlPublic(currentUrl))) return null;
 
       await this.rateLimit(hostname);
 
       const controller = new AbortController();
+      // Total deadline covers headers AND body. Previously the timer
+      // was cleared as soon as headers arrived, so a slow-drip body
+      // (1 byte/8s) hung the crawl worker indefinitely.
       const totalTimer = setTimeout(
         () => controller.abort(),
         this.activeOptions.perPageTimeoutMs ?? WebsiteCrawler.TOTAL_TIMEOUT_MS,
       );
-      const fetchImpl = this.activeOptions.fetchImpl || fetch;
+      const fetchImpl = this.activeOptions.fetchImpl;
 
       try {
-        const response = await fetchImpl(currentUrl, {
+        const init: RequestInit = {
           signal: controller.signal,
           redirect: 'manual',
           headers: this.requestHeaders(opts?.acceptJson),
-        });
-
-        clearTimeout(totalTimer);
+        };
+        // Pinned to the guard-validated addresses by default (no
+        // DNS-rebinding window); injected fetchImpl is a test seam.
+        const response = fetchImpl
+          ? await fetchImpl(currentUrl, init)
+          : await fetchPublicUrl(currentUrl, init, {
+            allowPrivateHosts: this.activeOptions.allowPrivateHosts
+              || WebsiteCrawler.allowPrivateFromEnv(),
+          });
 
         if ([301, 302, 303, 307, 308].includes(response.status)) {
           const location = response.headers.get('location');
+          try { await (response as any).body?.cancel?.(); } catch { /* best effort */ }
           if (!location) break;
           try {
             currentUrl = new URL(location, currentUrl).href;
           } catch { break; }
-          const nextParsed = new URL(currentUrl);
-          if (!WebsiteCrawler.SCHEME_ALLOW.has(nextParsed.protocol)) return null;
-          if (!this.activeOptions.allowPrivateHosts && await this.validateResolvedIp(nextParsed.hostname) === false) return null;
+          // Next loop iteration re-validates the redirect target.
           redirected = true;
           redirectCount++;
           continue;
@@ -1089,12 +1089,20 @@ export class WebsiteCrawler implements WebCrawler {
         const ALLOWED_TYPES = ['text/html', 'application/xhtml+xml', 'text/plain', 'application/xml', 'text/xml', ...(opts?.acceptJson ? ['application/json'] : [])];
         const isAllowed = ALLOWED_TYPES.some(t => contentType.includes(t));
 
-
         const reader = response.body?.getReader?.();
         if (!reader) {
-          const body = (await response.text()).slice(0, WebsiteCrawler.MAX_RESPONSE_BYTES);
-          clearTimeout(totalTimer);
-          return { ok: response.ok, status: response.status, contentType, body, redirected };
+          // Test doubles only — the pinned fetch always streams. Race
+          // the abort signal so a hung text() cannot outlive the deadline.
+          const body = await Promise.race([
+            response.text(),
+            new Promise<string>((_resolve, reject) => {
+              controller.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+            }),
+          ]);
+          return {
+            ok: response.ok, status: response.status, contentType,
+            body: body.slice(0, WebsiteCrawler.MAX_RESPONSE_BYTES), redirected,
+          };
         }
         const chunks: Uint8Array[] = [];
         let totalBytes = 0;
@@ -1104,13 +1112,19 @@ export class WebsiteCrawler implements WebCrawler {
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
+            if (!value) continue;
             if (!firstByteReceived) { firstByteReceived = true; clearTimeout(firstByteTimer); }
-            chunks.push(value);
+            // Slice before retaining: one huge (decompressed) chunk
+            // must not blow past the cap in memory.
+            const room = WebsiteCrawler.MAX_RESPONSE_BYTES - totalBytes;
+            chunks.push(value.length > room ? value.subarray(0, room) : value);
             totalBytes += value.length;
-            if (totalBytes > WebsiteCrawler.MAX_RESPONSE_BYTES) { controller.abort(); break; }
+            if (totalBytes >= WebsiteCrawler.MAX_RESPONSE_BYTES) {
+              try { await reader.cancel(); } catch { /* already closed */ }
+              break;
+            }
           }
         } catch {} finally { clearTimeout(firstByteTimer); }
-        clearTimeout(totalTimer);
 
         const body = new TextDecoder('utf-8', { fatal: false }).decode(Buffer.concat(chunks));
         if (!isAllowed && contentType) {
@@ -1120,9 +1134,10 @@ export class WebsiteCrawler implements WebCrawler {
         }
         return { ok: response.ok, status: response.status, contentType, body, redirected };
       } catch {
-        clearTimeout(totalTimer);
         this.recordHostFailure(hostname);
         return null;
+      } finally {
+        clearTimeout(totalTimer);
       }
     }
     return null;
@@ -1244,7 +1259,7 @@ export class WebsiteCrawler implements WebCrawler {
       const targetDomain = initialParsed.hostname;
       const origin = `${initialParsed.protocol}//${initialParsed.host}`;
 
-      if (!options?.allowPrivateHosts && !(await this.validateResolvedIp(initialParsed.hostname))) {
+      if (!(await this.validateUrlPublic(url))) {
         throw new Error('DNS resolution failed or resolved to a private IP');
       }
 
@@ -1264,7 +1279,7 @@ export class WebsiteCrawler implements WebCrawler {
           if (found.length > 0) break;
           found.push(...await parseSitemapUrl(
             `${origin}${path}`, 0, budget,
-            options?.fetchImpl || fetch,
+            options?.fetchImpl,
             this.requestHeaders(),
             options?.allowPrivateHosts ?? false,
           ));

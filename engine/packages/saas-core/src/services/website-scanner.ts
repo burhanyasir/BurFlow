@@ -11,6 +11,7 @@ import { extractJsonLdText, formatShopifyProducts } from './structured-data';
 
 export { extractJsonLdText, formatShopifyProducts } from './structured-data';
 import { assertPublicUrl, isPrivateHostname } from './ssrf-guard';
+import { fetchPublicUrl } from './safe-fetch';
 import type { DnsLookupAll } from './ssrf-guard';
 
 export interface CrawlPage {
@@ -527,17 +528,28 @@ export class WebsiteScannerService {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        // S5: Manual redirect handling to re-validate each target
-        const res = await fetchImpl(currentUrl, {
+        // S5: Manual redirect handling to re-validate each target.
+        // Default path pins the connection to the validated addresses
+        // (no DNS-rebinding window); an injected fetchImpl is a test seam.
+        const init: RequestInit = {
           signal: controller.signal,
           redirect: 'manual', // Handle redirects ourselves
           headers: this.requestHeaders(acceptJson),
-        });
+        };
+        const res = this.options.fetchImpl
+          ? await fetchImpl(currentUrl, init)
+          : await fetchPublicUrl(currentUrl, init, {
+            allowPrivateHosts: this.options.allowPrivateHosts,
+            lookupImpl: this.options.dnsLookupImpl,
+          });
 
         // Follow redirects manually
         if (res.status >= 300 && res.status < 400) {
           const location = res.headers.get('location');
           if (!location) return null;
+          try {
+            await (res as any).body?.cancel?.();
+          } catch { /* best effort */ }
           try {
             currentUrl = new URL(location, currentUrl).toString();
           } catch {
@@ -566,7 +578,8 @@ export class WebsiteScannerService {
             const { done, value } = await reader.read();
             if (done) break;
             if (!value) continue;
-            chunks.push(value);
+            const room = cap - total;
+            chunks.push(value.length > room ? value.subarray(0, room) : value);
             total += value.length;
             if (total >= cap) {
               try { await reader.cancel(); } catch { /* already closed */ }

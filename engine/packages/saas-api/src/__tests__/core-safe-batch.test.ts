@@ -132,6 +132,61 @@ describe('webhook delivery worker', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it('never forwards the signed payload cross-origin or on 301/302/303 (batch D)', async () => {
+    for (const [status, location] of [
+      [307, 'https://other.example.com/hook'],
+      [308, 'http://example.com/hook'],
+      [302, 'https://example.com/hook2'],
+      [303, 'https://example.com/hook2'],
+    ] as const) {
+      const { delivery } = enqueue();
+      const fetchImpl = vi.fn(async () => new Response(null, { status, headers: { location } }));
+      const summary = await processPendingWebhookDeliveries({
+        webhookRepo, deliveryRepo, fetchImpl: fetchImpl as any, assertUrlImpl: okUrl,
+      });
+      expect(fetchImpl, `${status} ${location}`).toHaveBeenCalledTimes(1);
+      expect(summary.delivered, `${status} ${location}`).toBe(0);
+      expect(deliveryRepo.findById(delivery.id)!.status).toBe('failed');
+    }
+  });
+
+  it('follows a same-origin 307 redirect with the signature intact', async () => {
+    enqueue();
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 307, headers: { location: 'https://example.com/hook2' } }))
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    const summary = await processPendingWebhookDeliveries({
+      webhookRepo, deliveryRepo, fetchImpl: fetchImpl as any, assertUrlImpl: okUrl,
+    });
+    expect(summary.delivered).toBe(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const [, init2] = fetchImpl.mock.calls[1] as any[];
+    expect(init2.headers['X-BurFlow-Signature']).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('caps a huge/slow response body instead of buffering it whole (batch D)', async () => {
+    const { delivery } = enqueue();
+    const chunk = new Uint8Array(1024 * 1024).fill(97);
+    const fetchImpl = vi.fn(async () => ({
+      ok: true, status: 200,
+      headers: new Headers(),
+      body: {
+        getReader: () => ({
+          read: async () => ({ done: false, value: chunk }),
+          cancel: async () => {},
+        }),
+        cancel: async () => {},
+      },
+      text: async () => { throw new Error('must not buffer via text()'); },
+    }));
+    const summary = await processPendingWebhookDeliveries({
+      webhookRepo, deliveryRepo, fetchImpl: fetchImpl as any, assertUrlImpl: okUrl,
+    });
+    expect(summary.delivered).toBe(1);
+    expect((deliveryRepo.findById(delivery.id)!.responseBody || '').length)
+      .toBeLessThanOrEqual(2000);
+  });
+
   it('claim is atomic and an expired delivering lease is reclaimable', () => {
     const { delivery } = enqueue();
     expect(deliveryRepo.claimDelivery(delivery.id)).toBe(true);
@@ -150,6 +205,8 @@ describe('webhook delivery worker', () => {
     expect(validateWebhookUrl('https://user:pass@example.com/')).toBeTruthy();
     expect(validateWebhookUrl('file:///etc/passwd')).toBeTruthy();
     expect(validateWebhookUrl('not a url')).toBeTruthy();
+    expect(validateWebhookUrl('https://example.com:2379/hook')).toBeTruthy();
+    expect(validateWebhookUrl('https://example.com:443/hook')).toBeNull();
   });
 });
 

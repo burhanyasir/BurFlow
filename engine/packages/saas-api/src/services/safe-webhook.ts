@@ -1,4 +1,4 @@
-import { assertPublicUrl } from '@conversation-engine/saas-core';
+import { assertPublicUrl, fetchPublicUrl } from '@conversation-engine/saas-core';
 import type { DnsLookupAll } from '@conversation-engine/saas-core';
 
 /**
@@ -9,13 +9,17 @@ import type { DnsLookupAll } from '@conversation-engine/saas-core';
  * metadata or LAN services and hang the request on a slow endpoint.
  *
  * Every hop (initial URL and each redirect target) goes through the same
- * assertPublicUrl guard the scanner uses: http/https only, no embedded
- * credentials, no private/loopback/link-local hosts, and DNS answers
- * must all be public. Redirects are followed manually, at most 3, and
- * only 307/308 (which preserve the POST); other 3xx responses are
- * returned to the caller as-is. The whole exchange is time-boxed and the
- * response body is read with a small cap — callers only need a status
- * and a short error excerpt.
+ * assertPublicUrl guard the scanner uses: http/https only, standard port
+ * only, no embedded credentials, no private/loopback/link-local hosts,
+ * and DNS answers must all be public. The connection is pinned to the
+ * validated addresses (fetchPublicUrl) so DNS rebinding cannot swap in
+ * a private address between check and connect. Redirects are followed
+ * manually, at most 3, only 307/308 (which preserve the POST) and only
+ * same-origin: the payload carries lead PII, so a cross-origin bounce
+ * must never receive it — other 3xx responses are returned to the
+ * caller as-is. The whole exchange is time-boxed and the response body
+ * is read with a small cap — callers only need a status and a short
+ * error excerpt.
  */
 
 export interface SafeWebhookOptions {
@@ -59,7 +63,8 @@ async function readCapped(res: Response): Promise<string> {
       const { done, value } = await reader.read();
       if (done) break;
       if (value) {
-        chunks.push(value);
+        const room = MAX_BODY_BYTES - total;
+        chunks.push(value.length > room ? value.subarray(0, room) : value);
         total += value.length;
         if (total >= MAX_BODY_BYTES) {
           try { await reader.cancel(); } catch { /* already closed */ }
@@ -80,7 +85,7 @@ export async function postWebhookJson(
   payload: unknown,
   options: SafeWebhookOptions = {},
 ): Promise<SafeWebhookResult> {
-  const fetchImpl = options.fetchImpl || fetch;
+  const fetchImpl = options.fetchImpl;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxRedirects = options.maxRedirects ?? 3;
   const allowPrivateHosts = options.allowPrivateHosts
@@ -91,27 +96,43 @@ export async function postWebhookJson(
   for (let hop = 0; hop <= maxRedirects; hop++) {
     // Throws SsrfBlockedError for private/internal targets, including
     // public names that resolve to private addresses.
+    const allowedPorts = process.env.WEBHOOK_ALLOW_NONSTANDARD_PORTS === 'true'
+      ? 'any' as const : undefined;
     const validated = await assertPublicUrl(currentUrl, {
       allowPrivateHosts,
       lookupImpl: options.lookupImpl,
+      allowedPorts,
     });
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetchImpl(validated.toString(), {
+      const init: RequestInit = {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body,
         redirect: 'manual',
         signal: controller.signal,
-      });
+      };
+      const res = fetchImpl
+        ? await fetchImpl(validated.toString(), init)
+        : await fetchPublicUrl(validated, init, {
+          allowPrivateHosts,
+          lookupImpl: options.lookupImpl,
+          allowedPorts,
+        });
 
       if (res.status === 307 || res.status === 308) {
         const location = res.headers?.get?.('location');
         if (location && hop < maxRedirects) {
-          currentUrl = new URL(location, validated).toString();
-          continue;
+          const next = new URL(location, validated);
+          // Never forward the (PII-bearing) payload cross-origin or
+          // downgrade https->http; surface the redirect instead.
+          if (next.origin === validated.origin) {
+            try { await (res as any).body?.cancel?.(); } catch { /* best effort */ }
+            currentUrl = next.toString();
+            continue;
+          }
         }
       }
       const bodyText = await readCapped(res);
