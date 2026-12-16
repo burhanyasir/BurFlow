@@ -1229,8 +1229,10 @@ export class SubscriptionRepository {
     if (data.stripePriceId) { sets.push('stripe_price_id = ?'); vals.push(data.stripePriceId); }
     if (data.currentPeriodStart) { sets.push('current_period_start = ?'); vals.push(data.currentPeriodStart); }
     if (data.currentPeriodEnd) { sets.push('current_period_end = ?'); vals.push(data.currentPeriodEnd); }
-    if (data.trialEnd) { sets.push('trial_end = ?'); vals.push(data.trialEnd); }
-    // cancelledAt: use null to explicitly clear the field (resume), or string to set it (cancel)
+    // trialEnd/cancelledAt: null explicitly clears (activation/resume),
+    // a string sets it, undefined leaves it untouched. Callers previously
+    // passed undefined intending to clear, so stale dates survived.
+    if (data.trialEnd !== undefined) { sets.push('trial_end = ?'); vals.push(data.trialEnd ?? null); }
     if (data.cancelledAt !== undefined) { sets.push('cancelled_at = ?'); vals.push(data.cancelledAt ?? null); }
     vals.push(tenantId);
     this.db.prepare(`UPDATE subscriptions SET ${sets.join(', ')} WHERE tenant_id = ?`).run(...vals);

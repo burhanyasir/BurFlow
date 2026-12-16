@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from 'crypto';
 import {
   SubscriptionRepository, TenantRepository, UserRepository,
   InvoiceRepository, PaymentRepository, BillingEventRepository,
-  PaddleCustomerRepository, findPlanByWhopPlanId, SubscriptionPlan,
+  PaddleCustomerRepository, findPlanByWhopPlanId, getTierWhopPlanId, SubscriptionPlan,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 
@@ -215,17 +215,30 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
         return res.json({ received: true, ignored: 'unknown-variant', deadLetter: true });
       }
       if (!deps.subRepo.findByTenant(tenantId)) deps.subRepo.init(tenantId, 'free');
+      // Stamp a real period end: entitlement checks status + period end,
+      // and activation previously left whatever stale end the row had,
+      // so a paying workspace could read as expired. Yearly variants get
+      // a year; never shorten a period that already runs further.
+      const yearly = parsed.variantId !== '' && parsed.variantId === getTierWhopPlanId(planId, 'year');
+      const days = yearly ? 365 : 30;
+      const existingEnd = deps.subRepo.findByTenant(tenantId)?.currentPeriodEnd;
+      const freshEnd = new Date(Date.now() + days * 86400000).toISOString();
+      const periodEnd = existingEnd && existingEnd > freshEnd ? existingEnd : freshEnd;
       deps.subRepo.update(tenantId, {
         plan: planId as SubscriptionPlan,
         status: 'active',
+        currentPeriodStart: new Date().toISOString(),
+        currentPeriodEnd: periodEnd,
         paddleSubscriptionId: parsed.membershipId || undefined,
         paddleCustomerId: parsed.customerId || undefined,
         paddlePriceId: parsed.variantId || undefined,
-        cancelledAt: undefined,
+        trialEnd: null,
+        cancelledAt: null,
       } as any);
       deps.tenantRepo.update(tenantId, {
         plan: planId as SubscriptionPlan,
         subscriptionStatus: 'active',
+        subscriptionPeriodEnd: periodEnd,
         paddleCustomerId: parsed.customerId || undefined,
       } as any);
       if (type === 'payment.succeeded' && data.id) {

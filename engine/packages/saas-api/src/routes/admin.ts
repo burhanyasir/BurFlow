@@ -4,7 +4,7 @@ import {
   UsageRepository, KnowledgeBaseRepository, KbDocumentRepository,
   ApiKeyRepository, AnalyticsRepository, SubscriptionRepository,
   MessageRepository, LeadRepository, HandoffRequestRepository,
-  SessionNote, INDEXED_KB_DOCUMENT_STATUSES, PROCESSING_KB_DOCUMENT_STATUSES,
+  SessionNote, INDEXED_KB_DOCUMENT_STATUSES, PROCESSING_KB_DOCUMENT_STATUSES, normalizePlanId,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { parsePagination, requireJsonObject, validationError, validateRequiredString, validateRequiredEnum, validateUUID } from '../middleware/validate';
@@ -202,16 +202,20 @@ export function createAdminRoutes(
         return res.status(400).json({ error: `Invalid plan. Must be one of: ${VALID_MANUAL_PLANS.join(', ')}` });
       }
       const tid = targetTenantId || req.tenantId!;
+      if (!tenantRepo.findById(tid)) return res.status(404).json({ error: 'Tenant not found' });
       const now = new Date().toISOString();
       const periodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-      const normalizedPlan = plan === 'professional' ? 'pro' : plan;
+      const normalizedPlan = normalizePlanId(plan);
+      if (!subRepo.findByTenant(tid)) subRepo.init(tid, 'free');
       subRepo.update(tid, {
-        plan: normalizedPlan,
+        plan: normalizedPlan as any,
         status: 'active',
         currentPeriodStart: now,
         currentPeriodEnd: periodEnd,
+        trialEnd: null,
+        cancelledAt: null,
       });
-      tenantRepo.update(tid, { plan: normalizedPlan, subscriptionStatus: 'active', subscriptionPeriodEnd: periodEnd });
+      tenantRepo.update(tid, { plan: normalizedPlan as any, subscriptionStatus: 'active', subscriptionPeriodEnd: periodEnd });
       createContextLogger(logger).info({ tenantId: tid, plan: normalizedPlan }, 'Manual plan activation');
       res.json({ ok: true, plan: normalizedPlan, status: 'active', periodEnd });
     } catch (err: any) {

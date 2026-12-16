@@ -1,9 +1,12 @@
 import { Request, Response, NextFunction, RequestHandler } from 'express';
-import { getPlanConfig, isUnlimited } from '@conversation-engine/saas-core';
+import { getPlanConfig, isUnlimited, effectivePlanId, type EntitlementSubscription } from '@conversation-engine/saas-core';
 
 export interface QuotaGuardOptions {
   getCurrentMonthConversations: (tenantId: string) => number;
-  getPlan: (tenantId: string) => string | null;
+  getPlan?: (tenantId: string) => string | null;
+  /** Preferred: full subscription so entitlement can check status +
+   * period end, not just the stored plan. */
+  getSubscription?: (tenantId: string) => EntitlementSubscription | null;
   getConversationLimit?: (plan: string) => number;
   fallbackMessage?: string;
 }
@@ -23,7 +26,9 @@ export function createQuotaGuard(opts: QuotaGuardOptions): RequestHandler {
     if (!tenantId) return next();
 
     try {
-      const plan = opts.getPlan(tenantId) || 'free';
+      const plan = opts.getSubscription
+        ? effectivePlanId(opts.getSubscription(tenantId))
+        : (opts.getPlan?.(tenantId) || 'free');
       const limit = getLimit(plan);
       if (isUnlimited(limit)) return next();
 

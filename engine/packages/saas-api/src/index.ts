@@ -461,7 +461,7 @@ const tenantGuard = requireTenant(tenantRepo);
 // Blocks chat traffic once the current-month conversation count hits the plan limit
 const chatQuotaGuard = createQuotaGuard({
   getCurrentMonthConversations: (tenantId) => usageRepo.getCurrentMonthConversations(tenantId),
-  getPlan: (tenantId) => subRepo.findByTenant(tenantId)?.plan || null,
+  getSubscription: (tenantId) => subRepo.findByTenant(tenantId),
 });
 
 // Visitor behavior ingest: same widget-token auth + tenant + origin checks

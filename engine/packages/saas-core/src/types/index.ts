@@ -325,8 +325,8 @@ export interface Subscription {
   currentPeriodStart: string;
   currentPeriodEnd: string;
   trialStart?: string;
-  trialEnd?: string;
-  cancelledAt?: string;
+  trialEnd?: string | null;
+  cancelledAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }

@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { SubscriptionRepository, TenantRepository, InvoiceRepository, PaymentRepository, BillingEventRepository, getPlanConfig, getTierById, WHOP_TIERS, WHOP_TRIAL_DAYS, getTierCheckoutUrl, getTierWhopPlanId, isWhopConfigured, ConversationRepository, UsageRepository, KbDocumentRepository } from '@conversation-engine/saas-core';
+import { SubscriptionRepository, TenantRepository, InvoiceRepository, PaymentRepository, BillingEventRepository, getPlanConfig, getTierById, WHOP_TIERS, WHOP_TRIAL_DAYS, getTierCheckoutUrl, getTierWhopPlanId, isWhopConfigured, effectivePlanId, normalizePlanId, ConversationRepository, UsageRepository, KbDocumentRepository } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validationError, validateRequiredEnum, VALID_SUBSCRIPTION_PLANS } from '../middleware/validate';
 import { adminOrOwner, ownerOnly, effectiveRole } from '../middleware/roles';
@@ -84,7 +84,9 @@ export function createBillingRoutes(
   router.get('/current', (req: Request, res: Response) => {
     try {
       const sub = subRepo.findByTenant(req.tenantId!);
-      const planId = sub?.plan || 'free';
+      // Entitlement, not the stored row: a cancelled/expired/paused or
+      // period-ended paid subscription reports (and limits as) free.
+      const planId = effectivePlanId(sub);
       const planConfig = getPlanConfig(planId);
       const daysLeftInTrial = sub?.trialEnd
         ? Math.max(0, Math.ceil((new Date(sub.trialEnd).getTime() - Date.now()) / 86400000))
@@ -94,6 +96,8 @@ export function createBillingRoutes(
       const tier = getTierById(planId);
       res.json({
         planId,
+        storedPlan: normalizePlanId(sub?.plan),
+        entitled: planId !== 'free',
         planName: planDisplay(planId).name,
         // Display fields some dashboard surfaces read directly; without them
         // they rendered "$undefined/undefined" for the current plan.
@@ -131,7 +135,7 @@ export function createBillingRoutes(
       // Tenants without a subscription row are on the free plan — return free
       // usage defaults instead of 404 so a fresh workspace's billing page
       // renders cleanly (mirrors /current).
-      const plan = sub?.plan || 'free';
+      const plan = effectivePlanId(sub);
       const limits = getPlanConfig(plan);
       const tenantId = req.tenantId!;
 
@@ -158,7 +162,7 @@ export function createBillingRoutes(
 
       res.json({
         usage, plan, limits,
-        subscription: sub ? { plan: sub.plan, status: sub.status, currentPeriodEnd: sub.currentPeriodEnd || null, trialEnd: sub.trialEnd || null } : null,
+        subscription: sub ? { plan: normalizePlanId(sub.plan), status: sub.status, currentPeriodEnd: sub.currentPeriodEnd || null, trialEnd: sub.trialEnd || null } : null,
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Usage fetch failed');
@@ -210,10 +214,11 @@ export function createBillingRoutes(
   }
 
   router.post('/checkout', billingAdmin, requireJsonObject, async (req: Request, res: Response) => {
-    const plan = String(req.body?.plan || '');
+    const rawPlan = String(req.body?.plan || '');
     const interval = req.body?.billingPeriod === 'annual' || req.body?.interval === 'year' ? 'year' : 'month';
-    const error = validateRequiredEnum(plan, 'plan', VALID_SUBSCRIPTION_PLANS);
+    const error = validateRequiredEnum(rawPlan, 'plan', VALID_SUBSCRIPTION_PLANS);
     if (error) return validationError(res, [error]);
+    const plan = normalizePlanId(rawPlan);
     const boundUrl = await tenantBoundCheckoutUrl(plan, interval as 'month' | 'year', req.tenantId || '');
     const url = boundUrl || getTierCheckoutUrl(plan, interval as 'month' | 'year');
     if (!url) return res.status(503).json({ error: 'Online checkout is not configured yet. Submit a plan request and the owner will activate it after review.', provider: 'whop', checkoutConfigured: false });
@@ -234,7 +239,7 @@ export function createBillingRoutes(
         return res.status(409).json({ error: `Cannot change plan while subscription is ${sub.status}` });
       }
 
-      const newPlan = plan as SubscriptionPlan;
+      const newPlan = normalizePlanId(plan) as SubscriptionPlan;
       const interval = req.body?.billingPeriod === 'annual' || req.body?.interval === 'year' ? 'year' : 'month';
       // Tenant-bound checkout configuration first (metadata tenant_id), so a
       // plan-change purchase paid with a different email still credits this
@@ -285,8 +290,29 @@ export function createBillingRoutes(
         return res.status(409).json({ error: 'Resume your membership in Whop', portalUrl: process.env.WHOP_PORTAL_URL || 'https://whop.com/hub' });
       }
 
-      subRepo.update(req.tenantId!, { status: 'active', cancelledAt: undefined });
-      tenantRepo.update(req.tenantId!, { subscriptionStatus: 'active' });
+      // Resume only undoes a self-cancel, which downgrades to free at
+      // cancel time. Anything else must not self-reactivate for free:
+      // a cancelled PAID row was cancelled by the owner/provider (the
+      // customer could otherwise undo an owner cancel and keep the paid
+      // plan), and paused/expired/past_due need payment or the owner.
+      if (sub.status === 'active' || sub.status === 'trialing') {
+        return res.status(409).json({ error: 'Subscription is already active' });
+      }
+      if (sub.status !== 'cancelled') {
+        return res.status(409).json({ error: `Cannot resume a ${sub.status} subscription. Complete checkout or contact support.` });
+      }
+      if (normalizePlanId(sub.plan) !== 'free') {
+        return res.status(409).json({ error: 'This paid plan was cancelled and cannot be resumed for free. Complete checkout to reactivate it.' });
+      }
+
+      const now = new Date().toISOString();
+      subRepo.update(req.tenantId!, {
+        status: 'active', plan: 'free',
+        currentPeriodStart: now,
+        currentPeriodEnd: new Date(Date.now() + 30 * 86400000).toISOString(),
+        trialEnd: null, cancelledAt: null,
+      });
+      tenantRepo.update(req.tenantId!, { plan: 'free', subscriptionStatus: 'active' });
 
       res.json({ message: 'Subscription resumed' });
     } catch (err: any) {
