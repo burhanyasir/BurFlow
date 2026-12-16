@@ -7,7 +7,7 @@ import {
   validationError, PASSWORD_MIN, PASSWORD_MAX, EMAIL_MAX, NAME_MAX,
 } from '../middleware/validate';
 import { getEmailService } from '../services/email';
-import { randomBytes } from 'crypto';
+import { randomBytes, createHmac, timingSafeEqual } from 'crypto';
 import type { KbJobQueue } from '../workers/kb-job-queue';
 
 const baseLogger = createLogger('saas-api:auth');
@@ -59,7 +59,31 @@ function generateRefreshToken(): { token: string; hash: string; expiresAt: strin
   return { token, hash: hashToken(token), expiresAt };
 }
 
-export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRepository, refreshTokenRepo: RefreshTokenRepository, jwtSecret: string, widgetConfigRepo?: WidgetConfigRepository, kbJobQueue?: KbJobQueue, signupEventRepo?: SignupEventRepository): Router {
+export interface GoogleOAuthOptions {
+  clientId?: string;
+  clientSecret?: string;
+  redirectUri?: string;
+  appUrl?: string;
+  fetchFn?: typeof fetch;
+}
+
+function googleConfig(options?: GoogleOAuthOptions) {
+  const appUrl = (options?.appUrl || process.env.APP_URL || 'https://bur-flow.vercel.app').replace(/\/+$/, '');
+  return {
+    clientId: options?.clientId ?? process.env.GOOGLE_CLIENT_ID ?? '',
+    clientSecret: options?.clientSecret ?? process.env.GOOGLE_CLIENT_SECRET ?? '',
+    redirectUri: options?.redirectUri ?? process.env.GOOGLE_REDIRECT_URI ?? `${appUrl}/api/auth/google/callback`,
+    appUrl,
+    fetchFn: options?.fetchFn ?? fetch,
+  };
+}
+
+function safeNextPath(next: unknown): string {
+  if (typeof next === 'string' && /^\/(dashboard|onboarding)([/?#].*)?$/.test(next)) return next;
+  return '/dashboard';
+}
+
+export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRepository, refreshTokenRepo: RefreshTokenRepository, jwtSecret: string, widgetConfigRepo?: WidgetConfigRepository, kbJobQueue?: KbJobQueue, signupEventRepo?: SignupEventRepository, googleOptions?: GoogleOAuthOptions): Router {
   const router = Router();
   const auth = authMiddleware(jwtSecret);
 
@@ -73,6 +97,41 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
     } catch {
       return 'viewer';
     }
+  }
+
+  function issueSession(user: { id: string; email: string; name: string }, tenant: { id: string } | null | undefined) {
+    const accessToken = generateToken({
+      sub: user.id,
+      email: user.email,
+      name: user.name,
+      tenantId: tenant?.id,
+      role: roleForTenant(user.id, tenant?.id),
+    }, jwtSecret);
+    const { token: refreshTokenValue, expiresAt } = generateRefreshToken();
+    refreshTokenRepo.create(user.id, refreshTokenValue, expiresAt);
+    return { accessToken, refreshTokenValue };
+  }
+
+  function provisionWorkspace(user: { id: string; email: string; name: string }, companyName?: string) {
+    const tenant = tenantRepo.create({
+      name: companyName || `${user.name}'s Organization`,
+      ownerId: user.id,
+      notificationEmail: user.email,
+    });
+    widgetConfigRepo?.upsert(tenant.id, {
+      companyName: tenant.name,
+      primaryColor: '#006248',
+      position: 'bottom-right',
+      greeting: 'Hi! What brings you here today?',
+      launcherText: 'Chat with us',
+      starterOptions: [],
+      allowedDomains: [],
+      autoOpen: false,
+      autoOpenDelay: 3,
+    });
+    signupEventRepo?.create({ userId: user.id, email: user.email, name: user.name, companyName });
+    syncConfigToPipeline(tenant.id);
+    return tenant;
   }
 
   const handleSignup = (req: Request, res: Response) => {
@@ -396,6 +455,147 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
     refreshTokenRepo.revokeAllForUser(req.user.sub);
     logAuditEvent(createContextLogger(baseLogger), { event: 'logout', success: true, userId: req.user.sub });
     res.json({ message: 'Logged out' });
+  });
+
+  // ── Sign in with Google (OAuth 2.0 authorization-code flow) ──────
+  // Enabled only when GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET are set
+  // on the server; the values never reach the browser. Account linking
+  // is by Google-verified email: an existing BurFlow account with the
+  // same email is signed in (and marked verified), otherwise a new
+  // account + workspace is provisioned exactly like email signup.
+  const GOOGLE_STATE_COOKIE = 'burflow_google_state';
+
+  function signGoogleState(next: string): string {
+    const payload = Buffer.from(JSON.stringify({
+      next,
+      nonce: randomBytes(16).toString('base64url'),
+      exp: Date.now() + 10 * 60 * 1000,
+    })).toString('base64url');
+    const sig = createHmac('sha256', jwtSecret).update(payload).digest('base64url');
+    return `${payload}.${sig}`;
+  }
+
+  function verifyGoogleState(state: string): { next: string } | null {
+    const [payload, sig] = state.split('.');
+    if (!payload || !sig) return null;
+    const expected = createHmac('sha256', jwtSecret).update(payload).digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+    try {
+      const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+      if (!data.exp || data.exp < Date.now()) return null;
+      return { next: safeNextPath(data.next) };
+    } catch {
+      return null;
+    }
+  }
+
+  router.get('/google/status', (_req: Request, res: Response) => {
+    const cfg = googleConfig(googleOptions);
+    res.json({ enabled: Boolean(cfg.clientId && cfg.clientSecret) });
+  });
+
+  router.get('/google', (req: Request, res: Response) => {
+    const cfg = googleConfig(googleOptions);
+    if (!cfg.clientId || !cfg.clientSecret) {
+      return res.redirect(`${cfg.appUrl}/login?error=google_not_configured`);
+    }
+    const state = signGoogleState(safeNextPath(req.query.next));
+    res.cookie(GOOGLE_STATE_COOKIE, state, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      maxAge: 10 * 60 * 1000,
+      path: '/api/auth/google',
+    });
+    const params = new URLSearchParams({
+      client_id: cfg.clientId,
+      redirect_uri: cfg.redirectUri,
+      response_type: 'code',
+      scope: 'openid email profile',
+      state,
+      prompt: 'select_account',
+    });
+    return res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+  });
+
+  router.get('/google/callback', async (req: Request, res: Response) => {
+    const cfg = googleConfig(googleOptions);
+    const fail = (code: string) => res.redirect(`${cfg.appUrl}/login?error=${code}`);
+    try {
+      if (!cfg.clientId || !cfg.clientSecret) return fail('google_not_configured');
+      const { code, state } = req.query as { code?: string; state?: string };
+      const cookieState = (req.headers.cookie || '')
+        .split(';')
+        .map((part) => part.trim())
+        .find((part) => part.startsWith(`${GOOGLE_STATE_COOKIE}=`))
+        ?.slice(GOOGLE_STATE_COOKIE.length + 1);
+      res.clearCookie(GOOGLE_STATE_COOKIE, { path: '/api/auth/google' });
+      if (!code || !state || !cookieState || cookieState !== state) return fail('google_state_mismatch');
+      const verifiedState = verifyGoogleState(state);
+      if (!verifiedState) return fail('google_state_mismatch');
+
+      const tokenRes = await cfg.fetchFn('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          code,
+          client_id: cfg.clientId,
+          client_secret: cfg.clientSecret,
+          redirect_uri: cfg.redirectUri,
+          grant_type: 'authorization_code',
+        }).toString(),
+      });
+      if (!tokenRes.ok) return fail('google_token_failed');
+      const tokenData: any = await tokenRes.json();
+      if (!tokenData.access_token) return fail('google_token_failed');
+
+      const profileRes = await cfg.fetchFn('https://openidconnect.googleapis.com/v1/userinfo', {
+        headers: { Authorization: `Bearer ${tokenData.access_token}` },
+      });
+      if (!profileRes.ok) return fail('google_profile_failed');
+      const profile: any = await profileRes.json();
+      const email = typeof profile.email === 'string' ? profile.email.trim().toLowerCase() : '';
+      // Only a Google-verified email may link to an existing account;
+      // anything else could take over someone else's workspace.
+      if (!email || profile.email_verified !== true) return fail('google_email_unverified');
+      const name = typeof profile.name === 'string' && profile.name.trim() ? profile.name.trim() : email.split('@')[0];
+      const avatarUrl = typeof profile.picture === 'string' && /^https:\/\//.test(profile.picture) ? profile.picture : undefined;
+
+      let user = userRepo.findByEmail(email);
+      let tenant: { id: string } | null | undefined;
+      if (user) {
+        // Link: same verified email = same person. Mark verified and
+        // fill in the avatar if we do not have one yet.
+        user = userRepo.update(user.id, {
+          emailVerified: true,
+          ...(avatarUrl && !user.avatarUrl ? { avatarUrl } : {}),
+        }) || user;
+        tenant = tenantRepo.findByOwner(user.id)[0] || tenantRepo.findByMember(user.id)[0];
+        if (!tenant) tenant = provisionWorkspace(user);
+      } else {
+        // New account: random unusable password (Google is the login
+        // method; password reset can set one later if wanted).
+        user = userRepo.create({ email, password: randomBytes(32).toString('base64url'), name });
+        user = userRepo.update(user.id, { emailVerified: true, ...(avatarUrl ? { avatarUrl } : {}) }) || user;
+        tenant = provisionWorkspace(user);
+      }
+
+      const { accessToken, refreshTokenValue } = issueSession(user, tenant);
+      logAuditEvent(createContextLogger(baseLogger), { event: 'google_login', success: true, userId: user.id, tenantId: tenant?.id, ip: req.ip });
+      // Tokens travel in the URL fragment, which browsers never send
+      // to servers, so they stay out of access logs.
+      const fragment = new URLSearchParams({
+        token: accessToken,
+        refreshToken: refreshTokenValue,
+        next: verifiedState.next,
+      });
+      return res.redirect(`${cfg.appUrl}/auth/google/callback#${fragment.toString()}`);
+    } catch (err: any) {
+      createContextLogger(baseLogger).error({ err }, 'Google sign-in failed');
+      return fail('google_failed');
+    }
   });
 
   return router;
