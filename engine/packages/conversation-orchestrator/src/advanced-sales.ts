@@ -143,13 +143,49 @@ function boundSymbol(token: string | undefined, knowledge: string): string {
   return explicit.size === 1 ? [...explicit][0] : '$';
 }
 
+export type MoneyPeriod = 'week' | 'month' | 'year';
+
+/**
+ * Amount with an optional magnitude suffix: "$1.2k" is 1200, "$2m" is
+ * 2,000,000 — dropping the suffix understated the price 1000x. A bare
+ * "m" only counts when it is not a size/unit word ("$49 m" is a size,
+ * handled by requiring the suffix to touch the number or be a word).
+ */
+export function moneyAmountValue(amount: string, suffix?: string): number {
+  const base = parseFloat(String(amount || '').replace(/,/g, ''));
+  if (!Number.isFinite(base)) return NaN;
+  const s = (suffix || '').toLowerCase();
+  if (s === 'k' || s === 'thousand') return base * 1_000;
+  if (s === 'm' || s === 'million') return base * 1_000_000;
+  return base;
+}
+
+/** Billing period named right after an amount, normalised. */
+export function moneyPeriodOf(text: string): MoneyPeriod | null {
+  const t = (text || '').toLowerCase();
+  if (/^\s*(?:\/|per\s+|a\s+)(?:week|wk|weekly)\b/.test(t) || /^\s*weekly\b/.test(t)) return 'week';
+  if (/^\s*(?:\/|per\s+|a\s+)(?:month|mo|monthly)\b/.test(t) || /^\s*monthly\b/.test(t)) return 'month';
+  if (/^\s*(?:\/|per\s+|a\s+)(?:year|yr|annual(?:ly)?|yearly)\b/.test(t) || /^\s*(?:yearly|annually)\b/.test(t)) return 'year';
+  return null;
+}
+
+const PERIOD_SUFFIX = String.raw`(?:\s*(?:\/|per\s+|a\s+)(?:week|wk|month|mo|year|yr|annual(?:ly)?|weekly|monthly|yearly)\b|\s+(?:weekly|monthly|yearly|annually)\b)?`;
+
+/** "$49/week" stays "$49.00/week" — a weekly price is not a one-off. */
+export function formatMoney(symbol: string, amount: string, suffix?: string, periodText = ''): string {
+  const value = moneyAmountValue(amount, suffix);
+  const period = moneyPeriodOf(periodText);
+  return `${symbol}${value.toFixed(2)}${period ? `/${period}` : ''}`;
+}
+
 /**
  * First current-role amount in a prose line, formatted with its own
  * currency; ranges/from-prices keep their shape. Was/saving/
  * threshold amounts are skipped — they are not the product price.
  */
 function firstCurrentAmount(line: string): string | null {
-  const amounts = [...line.matchAll(/(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹)\s?(\d[\d,]*(?:\.\d{1,2})?)/g)];
+  const amounts = [...line.matchAll(new RegExp(
+    String.raw`(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹)\s?(\d[\d,]*(?:\.\d{1,2})?)(k|m|thousand|million)?(${PERIOD_SUFFIX})`, 'gi'))];
   for (let i = 0; i < amounts.length; i++) {
     const m = amounts[i];
     const before = line.slice(Math.max(0, (m.index ?? 0) - 64), m.index ?? 0)
@@ -161,11 +197,15 @@ function firstCurrentAmount(line: string): string | null {
     if (/\bsav(?:e|es|ing|ings)\b[^,]{0,24}$/.test(before)
       && !/\b(now|today|price|only)\b[^,]{0,16}$/.test(before)) continue;
     if (/\b(over|above|under|below|at least|more than|less than)\s*$/.test(before)) continue;
-    const formatted = `${m[1]}${parseFloat(m[2].replace(/,/g, '')).toFixed(2)}`;
+    const formatted = formatMoney(m[1], m[2], m[3], m[4] || '');
     const next = amounts[i + 1];
     if (next && /^\s*(?:–|—|-|\bto\b)\s*$/.test(
       line.slice((m.index ?? 0) + m[0].length, next.index ?? 0))) {
-      return `${formatted}–${next[1]}${parseFloat(next[2].replace(/,/g, '')).toFixed(2)}`;
+      // Range ends share the period named after the second amount.
+      const period = moneyPeriodOf(next[4] || m[4] || '');
+      const lo = formatMoney(m[1], m[2], m[3], '');
+      const hi = formatMoney(next[1], next[2], next[3], '');
+      return `${lo}–${hi}${period ? `/${period}` : ''}`;
     }
     if (/\b(from|starting at|starts at|as low as)\s*$/.test(before)) return `from ${formatted}`;
     return formatted;
@@ -192,7 +232,7 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
     const prices = [...new Set((card.variantPrices || []).map((v) => v.price))];
     if (prices.length <= 1) return;
     const valued = prices
-      .map((p) => ({ p, v: parseFloat(p.replace(/[^0-9.]/g, '')) }))
+      .map((p) => ({ p, v: moneyMonthlyValue(p) ?? NaN }))
       .filter((x) => Number.isFinite(x.v))
       .sort((a, b) => a.v - b.v);
     if (valued.length > 1) {
@@ -285,19 +325,39 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
       // Prose priced mentions: "Family Platter is A$58", "Starter plan
       // is US$19 per month" — non-Shopify businesses have no labelled
       // records, so comparison/cards must read menu/plan prose too.
-      for (const m of line.matchAll(/([A-Z][A-Za-z0-9&'’ -]{2,48}?)\s+is\s+(A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$)\s?(\d[\d,]*(?:\.\d{1,2})?)/g)) {
+      for (const m of line.matchAll(new RegExp(
+        String.raw`([A-Z][A-Za-z0-9&'’+ -]{2,48}?)\s+is\s+(A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$)\s?(\d[\d,]*(?:\.\d{1,2})?)(k|m|thousand|million)?(${PERIOD_SUFFIX})`, 'gi'))) {
         let title = m[1].split(/\.\s+/).pop()!.replace(/^(the|our)\s+/i, '').trim();
         if (/\b(delivery|shipping|postage|fee|charge|total|order|discount|saving|price|cost)\b/i.test(title)) continue;
         if (title.split(/\s+/).length > 6) title = title.split(/\s+/).slice(-5).join(' ');
         if (!title || byTitle.has(title.toLowerCase())) continue;
-        const card: ProductCard = { title: title.slice(0, 90), price: `${m[2]}${parseFloat(m[3].replace(/,/g, '')).toFixed(2)}` };
+        const card: ProductCard = { title: title.slice(0, 90), price: formatMoney(m[2], m[3], m[4], m[5] || '') };
         byTitle.set(title.toLowerCase(), card); cards.push(card);
       }
       continue;
     }
-    const price = line.match(/^Price:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i);
+    // Prose priced mention for a different offering after a labelled
+    // record ("Starter Plan is $30 per month") is its own card.
+    if (!/^(Price|Compare|Was|RRP|Original|Variants?|Availability|URL|Link|Product):/i.test(line)) {
+      for (const m of line.matchAll(new RegExp(
+        String.raw`([A-Z][A-Za-z0-9&'’+ -]{2,48}?)\s+is\s+(A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$)\s?(\d[\d,]*(?:\.\d{1,2})?)(k|m|thousand|million)?(${PERIOD_SUFFIX})`, 'gi'))) {
+        let title = m[1].split(/\.\s+/).pop()!.replace(/^(the|our)\s+/i, '').trim();
+        if (/\b(delivery|shipping|postage|fee|charge|total|order|discount|saving|price|cost)\b/i.test(title)) continue;
+        if (title.split(/\s+/).length > 6) title = title.split(/\s+/).slice(-5).join(' ');
+        if (!title || byTitle.has(title.toLowerCase())
+          || title.toLowerCase() === current.title.toLowerCase()) continue;
+        // Keep retrieval order: the labelled record came first.
+        if (current.price && !byTitle.has(current.title.toLowerCase())) {
+          byTitle.set(current.title.toLowerCase(), current); cards.push(current);
+        }
+        const card: ProductCard = { title: title.slice(0, 90), price: formatMoney(m[2], m[3], m[4], m[5] || '') };
+        byTitle.set(title.toLowerCase(), card); cards.push(card);
+      }
+    }
+    const price = line.match(new RegExp(
+      String.raw`^Price:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)(k|m|thousand|million)?(${PERIOD_SUFFIX})`, 'i'));
     if (price) {
-      const formatted = `${boundSymbol(price[1], knowledge)}${parseFloat(price[2].replace(/,/g, '')).toFixed(2)}`;
+      const formatted = formatMoney(boundSymbol(price[1], knowledge), price[2], price[3], price[4] || '');
       if (!current.price) {
         current.price = formatted;
         if (pendingVariant) {
@@ -317,9 +377,10 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
       pendingVariant = '';
       continue;
     }
-    const compare = line.match(/^(?:Compare[- ]at(?: price)?|Was|RRP|Original price):\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i);
+    const compare = line.match(new RegExp(
+      String.raw`^(?:Compare[- ]at(?: price)?|Was|RRP|Original price):\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)(k|m|thousand|million)?(${PERIOD_SUFFIX})`, 'i'));
     if (compare && !current.compareAtPrice) {
-      current.compareAtPrice = `${boundSymbol(compare[1], knowledge)}${parseFloat(compare[2].replace(/,/g, '')).toFixed(2)}`;
+      current.compareAtPrice = formatMoney(boundSymbol(compare[1], knowledge), compare[2], compare[3], compare[4] || '');
       continue;
     }
     const variant = line.match(/^Variants?:\s*(.+)$/i);
@@ -356,27 +417,54 @@ export function relevantProductCards(
 ): ProductCard[] {
   const hay = `${message} ${reply}`.toLowerCase();
   const wantsCombo = /\b(bundle|combo)\b/i.test(message);
-  const scored = cards.map((card, index) => {
-    const terms = card.title.toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
-      .split(/\s+/).filter((w) => w.length > 2);
+  // A term shared by most of the catalogue ("cooling") cannot make a
+  // card relevant on its own; a distinctive term can.
+  const termCards = new Map<string, number>();
+  for (const card of cards) {
+    for (const term of new Set(titleTerms(card.title))) {
+      termCards.set(term, (termCards.get(term) || 0) + 1);
+    }
+  }
+  const mapped = cards.map((card, index) => {
+    const terms = titleTerms(card.title);
     // Word-boundary stem match: "mat" in "material" is not a hit.
-    const hits = terms.filter((t) => termInText(t, hay)).length;
-    // The reply quoting this card's exact amount makes it relevant even
-    // when the long title only partially overlaps ("Wet, Wring & Wear").
+    const hitTerms = terms.filter((t) => termInText(t, hay));
+    const hits = hitTerms.length;
+    const distinctiveHit = hitTerms.some((t) => (termCards.get(t) || 0) <= Math.max(1, cards.length / 2));
+    // The reply quoting this card's exact amount supports relevance
+    // only alongside a title hit: the same amount on a shipping
+    // threshold or a neighbour product must not pull this card in.
     const amount = (card.price || '').match(/\d[\d,]*(?:\.\d{1,2})?/)?.[0] || '';
-    const amountHit = amountInText(amount, hay);
-    let adj = hits + (amountHit ? 2 : 0);
+    const amountHit = hits > 0 && amountInText(amount, hay);
+    let adj = hits + (amountHit ? 1 : 0);
     if (!wantsCombo && isComboBundle(card.title)) adj -= 4;
     if (/\b(2[- ]?pack|two[- ]?pack|pack)\b/i.test(message) && !wantsCombo) {
       if (/\b2[- ]?pack\b/i.test(card.title)) adj += 3;
     }
-    return { card, index, hits: adj, ratio: terms.length ? hits / terms.length : 0 };
-  }).filter((s) => s.hits >= 2 || s.ratio >= 0.5);
+    const negated = new RegExp(
+      String.raw`\b(?:not|no|never|instead of|rather than)\s+(?:the\s+|a\s+|an\s+)?${baseProductTitle(card.title).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\b`, 'i',
+    ).test(message);
+    return {
+      card, index, hits: adj, titleHits: hits, distinctiveHit, negated,
+      ratio: terms.length ? hits / terms.length : 0,
+    };
+  });
+  const negatedTitles = new Set(mapped.filter((s) => s.negated).map((s) => s.card.title.toLowerCase()));
+  const scored = mapped.filter((s) => !s.negated && s.titleHits > 0
+    && (s.titleHits >= 2 || s.distinctiveHit || cards.length === 1));
   scored.sort((a, b) => b.hits - a.hits || b.ratio - a.ratio
     || a.card.title.length - b.card.title.length || a.index - b.index);
   // Named binding (exact/shortest title match) decides the head of
   // the row; scored neighbours only fill the remaining slots.
-  const bound = bindNamedCards(cards, message);
+  const bound = bindNamedCards(cards, message)
+    .filter((c) => !negatedTitles.has(c.title.toLowerCase()))
+    .filter((c) => {
+      const terms = titleTerms(c.title);
+      const hitTerms = terms.filter((t) => termInText(t, message));
+      return hitTerms.length >= 2
+        || hitTerms.some((t) => (termCards.get(t) || 0) <= Math.max(1, cards.length / 2))
+        || cards.length === 1;
+    });
   const ordered: ProductCard[] = [];
   for (const card of [...bound, ...scored.map((s) => s.card)]) {
     if (!ordered.some((c) => c.title.toLowerCase() === card.title.toLowerCase())) {
@@ -406,36 +494,87 @@ export function isPlatformBoilerplateUrl(url: string): boolean {
   return false;
 }
 
+const CITATION_TOPICS: Array<{ re: RegExp; terms: string[] }> = [
+  { re: /\b(return|exchange|refund|swap|faulty|damaged)\b/i, terms: ['return', 'exchange', 'refund', 'faulty', 'damaged'] },
+  { re: /\b(ship|shipping|deliver|delivery|postage|dispatch|arrive)\b/i, terms: ['shipping', 'delivery', 'postage', 'dispatch'] },
+  { re: /\b(size|sizing|measure|fit|chest|weight)\b/i, terms: ['size', 'sizing', 'measure', 'fit'] },
+  { re: /\b(warranty|guarantee)\b/i, terms: ['warranty', 'guarantee'] },
+  { re: /\b(contact|phone|email|address|located|location)\b/i, terms: ['contact', 'phone', 'email', 'address', 'location'] },
+  { re: /\b(hours|open|opening|closed)\b/i, terms: ['hours', 'opening', 'open'] },
+  { re: /\b(price|pricing|cost|how much|plan|plans)\b/i, terms: ['pricing', 'price', 'plans', 'plan'] },
+  { re: /\b(wash|washing|clean|care|ingredients?|material)\b/i, terms: ['wash', 'care', 'ingredients', 'material'] },
+  { re: /\b(book|booking|appointment|demo|schedule)\b/i, terms: ['booking', 'appointment', 'demo', 'schedule'] },
+  { re: /\b(privacy|terms|policy|policies)\b/i, terms: ['privacy', 'terms', 'policy', 'policies'] },
+];
+
+function citationLabel(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const segments = parsed.pathname.split('/').filter(Boolean)
+      .filter((seg) => !/^[a-z]{2}(?:-[a-z]{2})?$/i.test(seg));
+    const last = segments[segments.length - 1];
+    if (!last) return parsed.hostname.replace(/^www\./, '');
+    return decodeURIComponent(last).replace(/[-_]+/g, ' ').replace(/\.[a-z0-9]+$/i, '')
+      .trim().slice(0, 48) || parsed.hostname;
+  } catch {
+    return 'Source';
+  }
+}
+
 export function extractCitations(knowledge: string, cards: ProductCard[], message = ''): Citation[] {
   const seen = new Set<string>();
   const citations: Citation[] = [];
+  const topic = CITATION_TOPICS.find((t) => t.re.test(message || ''));
+  const policyTopic = topic && !/price|pricing|plan/.test(topic.terms.join(' '));
+  // A product card is a citation for a product/price answer, not for a
+  // shipping/returns/size answer that merely had a card on screen.
+  // It still counts when the visitor named that product.
+  const namedCards = bindNamedCards(cards, message);
   for (const card of cards) {
-    if (card.url && !seen.has(card.url) && !isPlatformBoilerplateUrl(card.url)) {
-      seen.add(card.url);
-      citations.push({ label: card.title, url: card.url });
+    if (!card.url || seen.has(card.url) || isPlatformBoilerplateUrl(card.url)) continue;
+    if (policyTopic && !namedCards.some((c) => c.title === card.title)) continue;
+    seen.add(card.url);
+    citations.push({ label: card.title, url: card.url });
+  }
+  if (citations.length > 0 && !policyTopic) return citations.slice(0, 3);
+
+  // Topic pages: match on path tokens or the chunk text around the
+  // URL — never substring ("membership" is not "shipping") and never
+  // a bare FAQ/homepage just because it was first in the corpus.
+  const stop = new Set(['what', 'how', 'much', 'does', 'your', 'yours', 'the', 'and', 'for', 'with', 'about', 'tell', 'please', 'this', 'that', 'have', 'will', 'when', 'where']);
+  const messageTerms = [...new Set((message || '').toLowerCase().split(/[^a-z0-9]+/)
+    .filter((w) => w.length > 2 && !stop.has(w)))];
+  const wanted = topic ? topic.terms : messageTerms;
+  if (wanted.length === 0) return citations.slice(0, 3);
+  const scored: Array<{ url: string; score: number; index: number }> = [];
+  const lines = (knowledge || '').split(/\n+/);
+  let index = 0;
+  for (const line of lines) {
+    for (const match of line.match(URL_RE) || []) {
+      index += 1;
+      const url = cleanUrl(match);
+      if (seen.has(url) || IMAGE_RE.test(url) || isPlatformBoilerplateUrl(url)) continue;
+      let pathText = '';
+      try { pathText = new URL(url).pathname.replace(/[/\-_]+/g, ' '); } catch { continue; }
+      const pathHits = wanted.filter((t) => termInText(t, pathText)).length;
+      const contextHits = wanted.filter((t) => termInText(t, line)).length;
+      // Known topic: a path hit, or the surrounding chunk naming the
+      // topic at least twice (label + body). Unknown topic: a path
+      // hit on a message term, or two context hits.
+      const score = pathHits * 3 + contextHits;
+      const qualifies = topic
+        ? pathHits >= 1 || contextHits >= 2
+        : pathHits >= 1 || contextHits >= 2;
+      if (!qualifies) continue;
+      if (!topic && /\/products\//i.test(url) && pathHits === 0) continue;
+      if (!scored.some((s) => s.url === url)) scored.push({ url, score, index });
     }
   }
-  if (citations.length === 0) {
-    // No card in play: only cite a page that matches the question's
-    // topic. Live, a shipping answer cited a lick-mat product page
-    // because it was simply the first URL in the corpus.
-    const topicTerms = /\b(return|exchange|refund)\b/i.test(message)
-      ? ['return', 'exchange', 'refund', 'faq']
-      : /\b(ship|shipping|deliver|delivery|postage|dispatch)\b/i.test(message) ? ['ship', 'deliver', 'faq']
-      : /\b(size|sizing|measure)\b/i.test(message) ? ['size', 'sizing', 'measure', 'faq']
-      : [];
-    for (const match of (knowledge || '').match(URL_RE) || []) {
-      const url = cleanUrl(match);
-      if (seen.has(url) || IMAGE_RE.test(url)) continue;
-      if (isPlatformBoilerplateUrl(url)) continue; // platform boilerplate, cited live as label "en"; tenant *.myshopify.com stays citable
-      if (topicTerms.length && !topicTerms.some((t) => url.toLowerCase().includes(t))) continue;
-      if (!topicTerms.length && /\/products\//i.test(url)) continue;
-      seen.add(url);
-      const label = url.replace(/^https?:\/\//, '').split('/').slice(1).join(' ')
-        .replace(/[-_]/g, ' ').trim().slice(0, 48) || 'Source';
-      citations.push({ label, url });
-      if (citations.length >= 2) break;
-    }
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  for (const entry of scored.slice(0, 2)) {
+    if (seen.has(entry.url)) continue;
+    seen.add(entry.url);
+    citations.push({ label: citationLabel(entry.url), url: entry.url });
   }
   return citations.slice(0, 3);
 }
@@ -627,13 +766,46 @@ export function dynamicChips(input: {
   return chips.slice(0, 4);
 }
 
-function moneyValue(price?: string): number | null {
+/**
+ * Single amount in a price string, in its own billing period.
+ * Ranges ("$40-$60", "$40 to $60"), from-prices and multi-amount
+ * strings have no single value; concatenating their digits
+ * ("4060") fabricates sale/saving arithmetic.
+ */
+export function moneyValue(price?: string): number | null {
   if (!price) return null;
-  // A range/from price has no single value; parsing it as one
-  // fabricates sale/saving arithmetic.
   if (/–|—|\bfrom\b/i.test(price)) return null;
-  const n = parseFloat(price.replace(/[^0-9.]/g, ''));
+  const amounts = [...price.matchAll(/(\d[\d,]*(?:\.\d{1,2})?)(k|m|thousand|million)?\b/gi)];
+  if (amounts.length !== 1) return null;
+  // Hyphen/to between amounts is a range even without a second symbol.
+  if (/\d\s*(?:-|\bto\b)\s*(?:A\$|US\$|\$|€|£)?\s?\d/i.test(price)) return null;
+  const n = moneyAmountValue(amounts[0][1], amounts[0][2]);
   return Number.isFinite(n) ? n : null;
+}
+
+/** Period a price string bills in, if any. */
+export function pricePeriod(price?: string): MoneyPeriod | null {
+  if (!price) return null;
+  const m = price.match(/(?:\/|per\s+|a\s+)(week|wk|month|mo|year|yr)\b|\b(weekly|monthly|yearly|annually)\b/i);
+  if (!m) return null;
+  const word = (m[1] || m[2] || '').toLowerCase();
+  if (/week|wk/.test(word)) return 'week';
+  if (/month|mo/.test(word)) return 'month';
+  return 'year';
+}
+
+/**
+ * Monthly-equivalent value for ranking only: $10/week is dearer than
+ * $30/month, and $588/year equals $49/month. One-off prices rank at
+ * face value. Display always keeps the listed price and period.
+ */
+export function moneyMonthlyValue(price?: string): number | null {
+  const value = moneyValue(price);
+  if (value === null) return null;
+  const period = pricePeriod(price);
+  if (period === 'week') return (value * 52) / 12;
+  if (period === 'year') return value / 12;
+  return value;
 }
 
 const TITLE_STOP = new Set([
@@ -643,7 +815,7 @@ const TITLE_STOP = new Set([
 
 function titleTerms(title: string): string[] {
   return Array.from(new Set(
-    title.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+    (baseProductTitle(title) || title.toLowerCase()).replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
       .filter((w) => w.length > 2 && !TITLE_STOP.has(w)),
   ));
 }
@@ -862,7 +1034,7 @@ export function buildComparisonAnswer(
     // "cheapest" ranks the whole priced catalogue.
     const typePool = named.length >= 1 ? named : priced;
     pool = [...typePool]
-      .sort((a, b) => (moneyValue(a.price) ?? Infinity) - (moneyValue(b.price) ?? Infinity))
+      .sort((a, b) => (moneyMonthlyValue(a.price) ?? Infinity) - (moneyMonthlyValue(b.price) ?? Infinity))
       .slice(0, 3);
   } else if (named.length >= 2) {
     pool = named.slice(0, 3);
@@ -883,24 +1055,26 @@ export function buildComparisonAnswer(
   if (pool.length < 2) return null;
   const lines = pool.map((c) => {
     const bits = [c.title, c.price];
-    const was = moneyValue(c.compareAtPrice);
-    const now = moneyValue(c.price);
-    if (was !== null && now !== null && was > now) bits.push(`was ${c.compareAtPrice}`);
+    const was = moneyMonthlyValue(c.compareAtPrice);
+    const now = moneyMonthlyValue(c.price);
+    if (was !== null && now !== null && was > now
+      && pricePeriod(c.compareAtPrice) === pricePeriod(c.price)) bits.push(`was ${c.compareAtPrice}`);
     if (c.variants?.length) bits.push(`sizes ${c.variants.join(', ')}`);
     // Scanned availability is a crawl snapshot, not live stock:
     // never quoted in a comparison line.
     return `• ${bits.join(' — ')}`;
   });
-  const values = pool.map((c) => moneyValue(c.price)).filter((v): v is number => v !== null);
+  const values = pool.map((c) => moneyMonthlyValue(c.price)).filter((v): v is number => v !== null);
   const cheapest = pool[values.indexOf(Math.min(...values))];
+  const mixedPeriods = new Set(pool.map((c) => pricePeriod(c.price) || 'once')).size > 1;
   const intro = language === 'roman-urdu'
     ? 'Dono ka seedha comparison ye hai:'
     : language === 'urdu' ? 'دونوں کا سیدھا موازنہ یہ ہے:'
     : language === 'arabic' ? 'إليك مقارنة مباشرة:'
     : 'Here is the direct comparison:';
   const close = language === 'roman-urdu'
-    ? `Sab se kam price ${cheapest.title} ki hai (${cheapest.price}). Aap ke pet ki size/weight bata dein, main sahi wala recommend kar dunga.`
-    : `The lowest price is the ${cheapest.title} at ${cheapest.price}. Tell me your pet's size or weight and I will recommend the right one.`;
+    ? `Sab se kam price ${cheapest.title} ki hai (${cheapest.price})${mixedPeriods ? ' — mahinay ke hisaab se' : ''}. Bata dein aap ke liye sab se zaroori kya hai, main sahi wala recommend kar dunga.`
+    : `The lowest price is the ${cheapest.title} at ${cheapest.price}${mixedPeriods ? ' (lowest on a monthly-equivalent basis)' : ''}. Tell me what matters most and I will recommend the right one.`;
   return `${intro}\n${lines.join('\n')}\n${close}`;
 }
 
@@ -1298,7 +1472,7 @@ export function buildObjectionAnswer(
     const was = wasLine?.match(/(?:compare[- ]at(?: price)?|was)[:\s]+(?:AUD\s*)?(A\$|\$)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
     if (was && parseFloat(was[2]) > (moneyValue(single.price) || 0)
       && parseFloat(was[2]) < (moneyValue(single.price) || 0) * 3) {
-      const cur = (single.price || '').replace(/[0-9.,]/g, '') || '$';
+      const cur = currencyOf(single.price);
       facts.push(language === 'roman-urdu'
         ? `${single.title} is waqt sale par ${single.price} hai, pehle ${cur}${parseFloat(was[2]).toFixed(2)} tha.`
         : `The ${single.title} is currently on sale at ${single.price}, down from ${cur}${parseFloat(was[2]).toFixed(2)}.`);
@@ -1328,11 +1502,11 @@ export function buildObjectionAnswer(
 
   if (single && bundle) {
     const s = moneyValue(single.price); const b = moneyValue(bundle.price);
-    const sameCurrency = (single.price || '').replace(/[0-9.,]/g, '')
-      === (bundle.price || '').replace(/[0-9.,]/g, '');
+    const sameCurrency = currencyOf(single.price) === currencyOf(bundle.price)
+      && pricePeriod(single.price) === pricePeriod(bundle.price);
     if (s !== null && b !== null && sameCurrency && b < s * 2 && b > s) {
       const saving = (s * 2 - b).toFixed(2);
-      const currency = (single.price || '').replace(/[0-9.,]/g, '') || '$';
+      const currency = currencyOf(single.price);
       facts.push(language === 'roman-urdu'
         ? `${bundle.title} ${bundle.price} hai — do alag lene se ${currency}${saving} ki bachat hoti hai.`
         : `The ${bundle.title} is ${bundle.price} — that saves ${currency}${saving} versus buying two singles.`);
@@ -1412,7 +1586,8 @@ export function parseRequestedQuantity(message: string): number | null {
 }
 
 function currencyOf(price?: string): string {
-  return (price || '').replace(/[0-9.,\s]/g, '') || '$';
+  const m = (price || '').match(/A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?/);
+  return m ? m[0] : '$';
 }
 
 /** Binding for quantity asks: "buy two vests" names the product by

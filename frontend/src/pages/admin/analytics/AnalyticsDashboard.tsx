@@ -35,8 +35,8 @@ const FUNNEL_LABELS: Record<string, string> = {
   widget_open: 'Widget opened',
   message_sent: 'First message',
   lead: 'Lead captured',
-  booking: 'Booking requested',
-  purchase: 'Purchase (recorded)',
+  booking: 'Leads with booking request',
+  purchase: 'Leads with recorded revenue',
 };
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -125,6 +125,11 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
         </p>
       ) : (
         <>
+          <p className="mt-3 text-xs text-muted-foreground">
+            Stage totals count any session reaching that stage — they are not a
+            sequential conversion funnel. Percentages compare against page-view
+            sessions and are hidden when a stage has more sessions than page views.
+          </p>
           <div className="mt-5 space-y-3">
             {stages.map((stage) => (
               <div key={stage.type} className="flex flex-col gap-2 rounded-xl border border-hairline bg-surface-2/60 p-3 sm:flex-row sm:items-center sm:gap-3">
@@ -137,7 +142,7 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
                 </div>
                 <span className="text-xs tabular-nums text-muted-foreground sm:w-48 sm:shrink-0 sm:text-right">
                   {stage.sessions} sessions {'\u00b7'} {stage.events} events
-                  {stage.conversionFromPageViewPct != null ? ` \u00b7 ${stage.conversionFromPageViewPct}% of page-view sessions` : ''}
+                  {stage.conversionFromPageViewPct != null ? ` \u00b7 ${stage.conversionFromPageViewPct}% vs page-view sessions` : ''}
                 </span>
               </div>
             ))}
@@ -156,6 +161,7 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
                 Sessions only count at a step after completing every earlier step in order.
+                {data!.sequentialTruncated ? ' This window hit the event scan cap, so counts may undercount.' : ''}
               </p>
               <ol className="mt-3 space-y-2">
                 {data!.sequentialFunnel!.map((step, i) => (
@@ -208,7 +214,7 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
                       />
                     </div>
                     <span className="text-xs tabular-nums text-muted-foreground sm:w-72 sm:shrink-0 sm:text-right">
-                      {step.count} {step.basis === 'recorded' ? 'recorded' : 'sessions'}
+                      {step.count} {step.unit === 'leads' ? 'leads' : step.unit === 'leads_with_booking' ? 'leads' : step.unit === 'leads_with_recorded_revenue' ? 'leads' : step.basis === 'recorded' ? 'recorded' : 'sessions'}
                       {step.conversionFromPreviousPct != null ? ` · ${step.conversionFromPreviousPct}% of previous step` : ''}
                       {step.basis === 'recorded' ? ' · not session-joined' : ''}
                     </span>
@@ -658,12 +664,16 @@ export default function AnalyticsDashboard() {
           {/* Funnel stages */}
           <Panel>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold tracking-tight">Funnel Stages</h2>
+              <h2 className="text-lg font-bold tracking-tight">Conversation Stage Distribution</h2>
               {data?.stageDistribution && data.stageDistribution.length > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{data.stageDistribution.length} stages</span>
               )}
             </div>
             {data?.stageDistribution && data.stageDistribution.length > 0 ? (
+              <>
+              <p className="mt-2 text-xs text-muted-foreground">
+                Share of measured conversations ending at each stage — not a conversion rate between stages.
+              </p>
               <div className="mt-5 space-y-3">
                 {(() => {
                   const t = data.stageDistribution.reduce((s, d) => s + d.count, 0);
@@ -684,6 +694,7 @@ export default function AnalyticsDashboard() {
                   });
                 })()}
               </div>
+              </>
             ) : (
               <p className="py-6 text-center text-sm text-muted-foreground">No stage distribution data available.</p>
             )}
@@ -707,7 +718,7 @@ export default function AnalyticsDashboard() {
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-3">
                             <p className="truncate text-sm font-medium">{o.name}</p>
-                            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{o.count ?? 0} sessions {'\u00b7'} {pct}%</span>
+                            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{o.count ?? 0} sessions {'\u00b7'} {pct}% of objection mentions</span>
                           </div>
                           <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-2">
                             <div

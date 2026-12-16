@@ -360,11 +360,15 @@ export default function KnowledgeDashboard() {
 
               <div className="mt-5">
                 <div className="mb-1.5 flex items-center justify-between">
-                  <span className="text-xs text-muted-foreground">Crawl progress</span>
-                  <span className="text-xs font-semibold tabular-nums">{scanProgress}%</span>
+                  <span className="text-xs text-muted-foreground">{scanActive ? 'Crawling' : 'Pages read of those discovered'}</span>
+                  <span className="text-xs font-semibold tabular-nums">
+                    {scanActive
+                      ? `${latestScan.pagesScanned} read · ${latestScan.pagesDiscovered} discovered so far`
+                      : `${latestScan.pagesScanned} of ${latestScan.pagesDiscovered} (${scanProgress}%)`}
+                  </span>
                 </div>
-                <div className="h-2 overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuenow={scanProgress} aria-valuemin={0} aria-valuemax={100}>
-                  <div className={cn('h-full rounded-full transition-all duration-500', scanActive ? 'bg-primary animate-pulse' : 'bg-success')} style={{ width: `${Math.min(scanProgress, 100)}%` }} />
+                <div className="h-2 overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuenow={scanActive ? undefined : scanProgress} aria-valuemin={0} aria-valuemax={100} aria-label={scanActive ? 'Crawl in progress' : 'Pages read of those discovered'}>
+                  <div className={cn('h-full rounded-full transition-all duration-500', scanActive ? 'bg-primary animate-pulse w-1/3' : 'bg-success')} style={scanActive ? undefined : { width: `${Math.min(scanProgress, 100)}%` }} />
                 </div>
               </div>
 

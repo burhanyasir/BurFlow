@@ -313,8 +313,14 @@ export interface VisitorFunnelStage {
   type: VisitorEventType;
   events: number;
   sessions: number;
-  /** Share of page-view sessions reaching this stage, 0-100, or null. */
+  /**
+   * Sessions at this stage as a percentage of page-view sessions.
+   * These stages are NOT a sequential funnel: a session can open the
+   * widget without a recorded page view, so the ratio can exceed the
+   * page-view base — then it is null rather than a >100% "conversion".
+   */
   conversionFromPageViewPct: number | null;
+  basis: 'any_session';
 }
 
 export interface VisitorSourceStat {
@@ -368,6 +374,8 @@ export interface EngagementFunnelStage {
   type: 'page_view' | 'widget_open' | 'message_sent' | 'lead' | 'booking' | 'purchase';
   count: number;
   basis: 'sequential_session' | 'recorded';
+  /** What the count actually counts — booking/purchase count leads. */
+  unit: 'sessions' | 'leads' | 'leads_with_booking' | 'leads_with_recorded_revenue';
   conversionFromPreviousPct: number | null;
   conversionFromFirstPct: number | null;
 }
@@ -375,6 +383,8 @@ export interface EngagementFunnel {
   stages: EngagementFunnelStage[];
   /** True when the bounded recorded-stage scan hit its cap. */
   recordedTruncated: boolean;
+  /** True when the bounded sequential-event scan hit its cap. */
+  sequentialTruncated: boolean;
   note: string;
 }
 
@@ -405,6 +415,9 @@ export interface VisitorFunnelSummary {
   stages: VisitorFunnelStage[];
   /** In-order commerce funnel; a step only counts after the earlier steps. */
   sequentialFunnel: SequentialFunnelStage[];
+  /** True when a bounded event scan hit its cap; counts may undercount. */
+  sequentialTruncated: boolean;
+  journeysTruncated: boolean;
   engagementFunnel: EngagementFunnel;
   /** Previous equal-length window comparison, when requested. */
   comparison?: FunnelComparison;
@@ -497,9 +510,10 @@ export function getVisitorFunnelSummary(
       events: counts.events,
       sessions: counts.sessions,
       conversionFromPageViewPct:
-        pageViewSessions > 0
+        pageViewSessions > 0 && counts.sessions <= pageViewSessions
           ? Math.round((counts.sessions / pageViewSessions) * 1000) / 10
           : null,
+      basis: 'any_session' as const,
     };
   });
 
@@ -641,6 +655,7 @@ export function getVisitorFunnelSummary(
     const journey = collapsed.join(' → ');
     journeyCounts.set(journey, (journeyCounts.get(journey) || 0) + 1);
   }
+  const journeysTruncated = journeyRows.length >= 20000;
   const topJourneys = [...journeyCounts.entries()]
     .map(([journey, sessions]) => ({ journey, sessions }))
     .sort((a, b) => b.sessions - a.sessions || (a.journey < b.journey ? -1 : 1))
@@ -673,6 +688,7 @@ export function getVisitorFunnelSummary(
     });
     seqBySession.set(session, list);
   }
+  const sequentialTruncated = seqRows.length >= 20000;
   const sequentialCounts = SEQUENTIAL_FUNNEL_STAGES.map(() => 0);
   const engagementCounts = ENGAGEMENT_SEQUENTIAL_STAGES.map(() => 0);
   for (const events of seqBySession.values()) {
@@ -746,15 +762,17 @@ export function getVisitorFunnelSummary(
         type,
         count: engagementCounts[i],
         basis: 'sequential_session' as const,
+        unit: 'sessions' as const,
         conversionFromPreviousPct: i === 0 ? null : pctOf(engagementCounts[i], engagementCounts[i - 1]),
         conversionFromFirstPct: pctOf(engagementCounts[i], engagementCounts[0]),
       })),
-      { type: 'lead' as const, count: recordedLeadCount, basis: 'recorded' as const, conversionFromPreviousPct: null, conversionFromFirstPct: null },
-      { type: 'booking' as const, count: recordedBookingCount, basis: 'recorded' as const, conversionFromPreviousPct: null, conversionFromFirstPct: null },
-      { type: 'purchase' as const, count: recordedPurchaseCount, basis: 'recorded' as const, conversionFromPreviousPct: null, conversionFromFirstPct: null },
+      { type: 'lead' as const, count: recordedLeadCount, basis: 'recorded' as const, unit: 'leads' as const, conversionFromPreviousPct: null, conversionFromFirstPct: null },
+      { type: 'booking' as const, count: recordedBookingCount, basis: 'recorded' as const, unit: 'leads_with_booking' as const, conversionFromPreviousPct: null, conversionFromFirstPct: null },
+      { type: 'purchase' as const, count: recordedPurchaseCount, basis: 'recorded' as const, unit: 'leads_with_recorded_revenue' as const, conversionFromPreviousPct: null, conversionFromFirstPct: null },
     ],
     recordedTruncated,
-    note: 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead, booking and purchase are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Purchase counts recorded revenue only; there is no store order feed.',
+    sequentialTruncated,
+    note: 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead, booking and purchase are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Booking counts leads with a booking request and purchase counts leads with recorded revenue; there is no store order feed.',
   };
 
   let comparison: FunnelComparison | undefined;
@@ -809,7 +827,7 @@ export function getVisitorFunnelSummary(
     variantCounts.set(variant, entry);
   }
   const pct = (part: number, whole: number): number | null =>
-    whole > 0 ? Math.round((part / whole) * 1000) / 10 : null;
+    whole > 0 ? Math.min(100, Math.round((part / whole) * 1000) / 10) : null;
   const variantStat = (variant: ProactiveVariant | 'unassigned'): ProactiveVariantStat => {
     const counts = variantCounts.get(variant) || { shown: 0, clicked: 0, dismissed: 0 };
     return {
@@ -840,6 +858,8 @@ export function getVisitorFunnelSummary(
     totalSessions,
     stages,
     sequentialFunnel,
+    sequentialTruncated,
+    journeysTruncated,
     engagementFunnel,
     ...(comparison ? { comparison } : {}),
     topPaths,
@@ -852,7 +872,7 @@ export function getVisitorFunnelSummary(
       shown,
       clicked,
       dismissed: byType.get('proactive_dismissed')?.events || 0,
-      clickRatePct: shown > 0 ? Math.round((clicked / shown) * 1000) / 10 : null,
+      clickRatePct: shown > 0 ? Math.min(100, Math.round((clicked / shown) * 1000) / 10) : null,
       variants,
       leadingVariant,
       minShownForLeader: PROACTIVE_AB_MIN_SHOWN,

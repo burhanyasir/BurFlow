@@ -2,7 +2,7 @@
  * scan-brand-adapter.ts
  *
  * After a website crawl completes, this adapter reads the extracted brand signals
- * and automatically updates the tenant's widget configuration so the chatbot
+ * and automatically updates the tenant's widget configuration so the sales agent
  * fully adapts to the scanned website — colors, logo, greeting, starter options,
  * and a system-prompt hint that powers context-aware responses.
  */
@@ -103,20 +103,50 @@ function extractThemeColors(docs: ParsedDocument[]): {
   return { detectedPrimaryColor, detectedHeaderBg: headerBgCandidate };
 }
 
-/** Business type detection from crawled content. */
-function detectBusinessType(docs: ParsedDocument[]): string {
+/**
+ * Business type detection from crawled content, scored by distinct
+ * signals per type. First-keyword-wins misread a SaaS site mentioning
+ * checkout as a store and a pet store mentioning appointments as a
+ * clinic; a type now needs the strongest signal set, and a tie or a
+ * single weak hit reads as general rather than a confident guess.
+ */
+const BUSINESS_TYPE_SIGNALS: Array<{ type: string; signals: RegExp[] }> = [
+  { type: 'dental', signals: [/\bdentist\b/, /\bdental\b/, /\borthodont/, /\bteeth whitening\b/, /\bdental implant/] },
+  { type: 'restaurant', signals: [/\brestaurant\b/, /\bour menu\b/, /\bcuisine\b/, /\bdining\b/, /\bbistro\b/, /\bchef\b/] },
+  { type: 'fitness', signals: [/\bgym\b/, /\bfitness\b/, /\bworkout/, /\bpersonal trainer\b/, /\bclass schedule\b/] },
+  { type: 'salon', signals: [/\bsalon\b/, /\bspa\b/, /\bhaircut/, /\bnail salon\b/, /\bmassage\b/, /\bfacial\b/] },
+  { type: 'real_estate', signals: [/\breal estate\b/, /\bproperty listing/, /\bmortgage\b/, /\brealtor\b/, /\bhomes? for sale\b/] },
+  { type: 'legal', signals: [/\battorney\b/, /\blaw firm\b/, /\blitigation\b/, /\blegal counsel\b/, /\blawsuit\b/] },
+  { type: 'ecommerce', signals: [/\badd to cart\b/, /\bbuy now\b/, /\bfree shipping\b/, /\bshop now\b/, /\/products\//, /\be-?commerce\b/] },
+  { type: 'saas', signals: [/\bsaas\b/, /\bfree trial\b/, /\bapi\b/, /\bdashboard\b/, /\bintegrations?\b/, /\bsubscription\b/, /\bsoftware platform\b/] },
+  { type: 'education', signals: [/\buniversity\b/, /\btuition\b/, /\benroll/, /\bcampus\b/, /\bdegree program/] },
+  { type: 'healthcare', signals: [/\bhospital\b/, /\bclinic\b/, /\bpatients?\b/, /\bhealthcare\b/, /\bmedical centre\b/, /\bmedical center\b/] },
+];
+
+export function detectBusinessType(docs: ParsedDocument[]): string {
   const allText = docs.map(d => d.content || '').join(' ').toLowerCase();
-  if (/dentist|dental|teeth|orthodont|cavity|implant/.test(allText)) return 'dental';
-  if (/restaurant|menu|reservation|cuisine|dining|chef|bistro/.test(allText)) return 'restaurant';
-  if (/gym|fitness|workout|membership|personal trainer|class schedule/.test(allText)) return 'fitness';
-  if (/salon|spa|hair|nail|beauty|massage|facial/.test(allText)) return 'salon';
-  if (/real estate|property|listing|mortgage|realtor|home for sale/.test(allText)) return 'real_estate';
-  if (/law|attorney|legal|lawsuit|counsel|litigation/.test(allText)) return 'legal';
-  if (/ecommerce|e-commerce|add to cart|buy now|free shipping|checkout|product/.test(allText)) return 'ecommerce';
-  if (/api|dashboard|saas|subscription|free trial|enterprise|integration|software/.test(allText)) return 'saas';
-  if (/school|university|course|enroll|tuition|degree|campus/.test(allText)) return 'education';
-  if (/hospital|clinic|doctor|patient|appointment|healthcare|medical/.test(allText)) return 'healthcare';
-  return 'general';
+  const scored = BUSINESS_TYPE_SIGNALS
+    .map(({ type, signals }) => ({
+      type,
+      score: signals.filter((re) => re.test(allText)).length,
+    }))
+    .sort((a, b) => b.score - a.score);
+  if (!scored[0] || scored[0].score === 0) return 'general';
+  if (scored[1] && scored[1].score === scored[0].score) return 'general';
+  return scored[0].type;
+}
+
+/**
+ * The tenant's explicit business type, if they set one. A scan-derived
+ * type (marked _businessTypeSource='scan') may be refreshed by a
+ * rescan; an explicit type or industry must never be overwritten by
+ * classification.
+ */
+export function explicitBusinessType(profile: Record<string, unknown>): string | null {
+  if (!profile) return null;
+  if (profile._businessTypeSource === 'scan') return null;
+  const type = profile.businessType || profile.business_type || profile.industry;
+  return typeof type === 'string' && type.trim() ? type.trim() : null;
 }
 
 /** Generate smart starter options based on business type and crawled pages. */
@@ -261,8 +291,12 @@ export async function applyBrandAdaptation(
 
     const brandSignals: BrandSignals = (homePage?.metadata?.brandSignals as BrandSignals) || {};
 
-    // Detect business type
-    const businessType = detectBusinessType(docs);
+    // Detect business type — unless the tenant set one explicitly,
+    // in which case classification never overwrites it.
+    const priorConfig = widgetConfigRepo.get(tenantId) || {};
+    const priorProfile = (priorConfig as any).businessProfile || {};
+    const explicitType = explicitBusinessType(priorProfile);
+    const businessType = explicitType || detectBusinessType(docs);
 
     // Derive company name
     let companyName: string | undefined =
@@ -324,6 +358,8 @@ export async function applyBrandAdaptation(
     const businessProfile: Record<string, unknown> = {
       ...existingProfile,
       businessType,
+      business_type: businessType,
+      _businessTypeSource: explicitType ? (existingProfile._businessTypeSource || 'explicit') : 'scan',
       _adaptedAt: new Date().toISOString(),
       _sourceUrl: homePage?.metadata?.sourceUrl || '',
     };

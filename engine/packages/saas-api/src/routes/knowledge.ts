@@ -13,8 +13,8 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { validateId, validationError, validateRequiredString, LABEL_MAX } from '../middleware/validate';
 import { UnansweredQuestionRepository, BrandExtractor, WidgetConfigRepository, assertPublicUrl, SsrfBlockedError } from '@conversation-engine/saas-core';
 import Groq from 'groq-sdk';
-import { applyBrandAdaptation } from '../services/scan-brand-adapter';
-import { persistCrawledPages, embeddingProviderFromEnv, rankChunks, deserializeEmbedding, deleteKnowledgeEverywhere, sweepStaleCrawlPages, sweepBlockReason } from '../utils/knowledge-indexing';
+import { applyBrandAdaptation, explicitBusinessType } from '../services/scan-brand-adapter';
+import { persistCrawledPages, embeddingProviderFromEnv, rankChunks, deserializeEmbedding, deleteKnowledgeEverywhere, sweepStaleCrawlPagesDetailed, sweepBlockReason } from '../utils/knowledge-indexing';
 import { adminOrOwner } from '../middleware/roles';
 import {
   parseTesterRequest, evaluateTesterCase, summarizeTesterResults,
@@ -675,6 +675,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
           // is configured) to kb_chunks on the primary database,
           // replacing each page's previous chunks by sourceUrl.
           let chunksStored = 0;
+          let sweepWarning: string | undefined;
           try {
             const persisted = await persistCrawledPages({
               db: deps.db,
@@ -699,13 +700,20 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
               crawlUrl: url, maxDepth: crawlDepth, maxPages: crawlPages,
               docsSeen: docs.length, pagesFailed: failed,
             });
-            if (!sweepBlocked && chunksStored > 0) {
+            if (chunksStored > 0 && !sweepBlocked) {
               try {
-                sweepStaleCrawlPages(deps.db, tenantId, url,
+                const sweep = sweepStaleCrawlPagesDetailed(deps.db, tenantId, url,
                   docs.map((doc) => (doc.metadata?.sourceUrl as string) || url));
+                if (sweep.blockedByMassDeleteGuard && sweep.staleFound > 0) {
+                  sweepWarning = `${sweep.staleFound} previously scanned page(s) were not seen and were kept, because this crawl looked partial. They may be stale; run a full rescan to purge removed pages.`;
+                }
               } catch (err) {
                 createContextLogger(logger).warn({ err, tenantId }, 'Stale crawl sweep failed');
               }
+            } else if (chunksStored > 0 && sweepBlocked) {
+              // Partial crawl: removed pages may still answer. Say so
+              // instead of reporting a clean complete crawl.
+              sweepWarning = `Removed pages were not purged (${sweepBlocked}); previously scanned pages may be stale until a full root rescan.`;
             }
             await invalidateKnowledgeCache(tenantId);
           } catch (err) {
@@ -719,7 +727,8 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
             chunksStored,
             warning: chunksStored === 0
               ? `Crawl failed: 0 chunks indexed from ${docs.length} page(s) at ${url} — pages had no indexable text.`
-              : failed > 0 ? `${failed} of ${docs.length} pages failed to index` : undefined,
+              : failed > 0 ? `${failed} of ${docs.length} pages failed to index`
+              : sweepWarning,
           });
 
           const starterOptions = await generateStarterOptionsWithLLM(docs, tenantId);
@@ -740,9 +749,11 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
                 if (intelligence.confidenceScore > existingConfidence) {
                   brandProfileUpdate = {};
                   if (intelligence.primaryGoal) brandProfileUpdate.primary_goal = intelligence.primaryGoal;
-                  if (intelligence.businessType) {
+                  // Classification never overwrites an explicit type.
+                  if (intelligence.businessType && !explicitBusinessType(existingProfile)) {
                     brandProfileUpdate.businessType = intelligence.businessType;
                     brandProfileUpdate.business_type = intelligence.businessType;
+                    brandProfileUpdate._businessTypeSource = 'scan';
                   }
                   if (intelligence.topOffers?.length) brandProfileUpdate.top_offers = intelligence.topOffers;
                   if (intelligence.brandTone) brandProfileUpdate.brandTone = intelligence.brandTone;
