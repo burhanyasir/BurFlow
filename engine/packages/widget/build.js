@@ -1,13 +1,20 @@
-const { execSync } = require('child_process');
 const path = require('path');
 
-const esbuild = path.resolve(__dirname, '../../node_modules/esbuild/bin/esbuild');
+// Use the esbuild JS API: node_modules/esbuild/bin/esbuild is a native
+// binary on this platform, so `node <bin>` fails with a SyntaxError and
+// the tracked bundle silently stays stale.
+const esbuild = require(path.resolve(__dirname, '../../node_modules/esbuild'));
+
 const src = path.resolve(__dirname, 'src/index.ts');
 const out = path.resolve(__dirname, 'dist/widget.js');
 
-execSync(`node "${esbuild}" "${src}" --bundle --target=es2022 --format=iife --minify --outfile="${out}"`, {
-  cwd: __dirname,
-  stdio: 'inherit'
+esbuild.buildSync({
+  entryPoints: [src],
+  bundle: true,
+  target: 'es2022',
+  format: 'iife',
+  minify: true,
+  outfile: out,
 });
 
 console.log('Build complete:', out);

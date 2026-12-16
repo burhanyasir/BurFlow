@@ -16,6 +16,11 @@ export interface LeadNotificationConfig {
   /** Comma-separated additional email recipients (in addition to notificationEmail). */
   alertEmails?: string;
   notifyThreshold?: NotifyThreshold;
+  /**
+   * Settings > Notifications toggle. Explicit false suppresses lead
+   * alert EMAILS only; Slack/webhook dispatch is unaffected.
+   */
+  emailLeadAlerts?: boolean;
 }
 
 function escapeHtml(value: string): string {
@@ -278,7 +283,7 @@ export function dispatchLeadAlerts(
     alertEmails: opts.config.alertEmails,
     teamEmails: opts.teamEmails,
   });
-  if (recipients.length > 0) {
+  if (recipients.length > 0 && opts.config.emailLeadAlerts !== false) {
     dispatched += recipients.length;
     void sendLeadAlertEmails(mailer, recipients, opts.lead, {
       tenantName: opts.tenantName,

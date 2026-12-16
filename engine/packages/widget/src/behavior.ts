@@ -30,10 +30,19 @@ export type BehaviorEventType =
   | 'exit_intent'
   | 'proactive_shown'
   | 'proactive_clicked'
-  | 'proactive_dismissed';
+  | 'proactive_dismissed'
+  | 'widget_open'
+  | 'message_sent';
 
 export type BehaviorPageType = 'home' | 'product' | 'cart' | 'checkout' | 'pricing' | 'other';
 export type ProactiveTrigger = 'hesitation' | 'exit_intent';
+/**
+ * Proactive playbook variant. 'a' is the control copy; 'b' is a
+ * benefit-led alternative asking the same answerable questions. One
+ * variant is assigned per tab session (see assignProactiveVariant) so a
+ * visitor never sees both, and only the letter is reported.
+ */
+export type ProactiveVariant = 'a' | 'b';
 
 /**
  * Traffic-source bucket. Named buckets come from an allowlist only; any
@@ -64,6 +73,8 @@ export interface BehaviorEvent {
   path: string;
   pageType: BehaviorPageType;
   trigger?: ProactiveTrigger;
+  /** Playbook variant; attached to proactive_* events only. */
+  variant?: ProactiveVariant;
   dwellMs?: number;
   scrollDepthPct?: number;
   /** Source bucket; attached to page_view events only. */
@@ -165,8 +176,25 @@ export function behaviorSourceBucket(
 export interface ProactivePrompt {
   trigger: ProactiveTrigger;
   pageType: BehaviorPageType;
+  variant: ProactiveVariant;
   message: string;
   options: string[];
+}
+
+/**
+ * Deterministic 50/50 variant assignment from an opaque seed (tenant +
+ * ephemeral session key). FNV-1a hash, no device data involved: the same
+ * tab session always lands in the same variant across page loads, and
+ * nothing about the visitor influences the split.
+ */
+export function assignProactiveVariant(seed: string): ProactiveVariant {
+  let hash = 0x811c9dc5;
+  const text = seed || '';
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0) % 2 === 0 ? 'a' : 'b';
 }
 
 export type ConsentState = 'granted' | 'not_denied' | 'denied';
@@ -185,11 +213,42 @@ export function classifyBehaviorPath(pathname: string): BehaviorPageType {
 export function proactivePromptFor(
   trigger: ProactiveTrigger,
   pageType: BehaviorPageType,
+  variant: ProactiveVariant = 'a',
 ): ProactivePrompt {
+  // Variant B leads with the concrete benefit of asking now; the options
+  // stay the same answerable questions, so the test measures copy, not
+  // a different offer. Neither variant promises a discount or outcome.
+  if (variant === 'b') {
+    if (pageType === 'cart' || pageType === 'checkout') {
+      return {
+        trigger, pageType, variant,
+        message: 'Quick check before you pay — delivery timing, returns and payment, answered in seconds.',
+        options: ['How long does delivery take?', 'What is the return policy?'],
+      };
+    }
+    if (pageType === 'product') {
+      return {
+        trigger, pageType, variant,
+        message: 'Comparing options? Get the key details on this one — price, sizes and delivery — without digging.',
+        options: ['Tell me about this product', 'How long does delivery take?'],
+      };
+    }
+    if (pageType === 'pricing') {
+      return {
+        trigger, pageType, variant,
+        message: 'See exactly what each plan includes side by side, so you only pay for what you will use.',
+        options: ['Compare plans and pricing', 'Which plan is right for me?'],
+      };
+    }
+    return {
+      trigger, pageType, variant,
+      message: 'Tell me what you are after and I will point you straight to the right option.',
+      options: ['What do you offer?', 'How does pricing work?'],
+    };
+  }
   if (pageType === 'cart' || pageType === 'checkout') {
     return {
-      trigger,
-      pageType,
+      trigger, pageType, variant,
       message:
         trigger === 'exit_intent'
           ? 'Before you go — any question about delivery, returns or payment?'
@@ -199,8 +258,7 @@ export function proactivePromptFor(
   }
   if (pageType === 'product') {
     return {
-      trigger,
-      pageType,
+      trigger, pageType, variant,
       message:
         trigger === 'exit_intent'
           ? 'Before you go — want a quick answer about this product?'
@@ -210,8 +268,7 @@ export function proactivePromptFor(
   }
   if (pageType === 'pricing') {
     return {
-      trigger,
-      pageType,
+      trigger, pageType, variant,
       message:
         trigger === 'exit_intent'
           ? 'Before you go — want help picking the right plan?'
@@ -220,8 +277,7 @@ export function proactivePromptFor(
     };
   }
   return {
-    trigger,
-    pageType,
+    trigger, pageType, variant,
     message:
       trigger === 'exit_intent'
         ? 'Before you go — can I answer anything quickly?'
@@ -283,6 +339,9 @@ export class BehaviorTracker {
   private flushScheduled = false;
   private seq = 0;
   private source: BehaviorSource | null = null;
+  /** Playbook variant for this tab session, fixed at construction. */
+  readonly proactiveVariant: ProactiveVariant;
+  private lastProactiveVariant: ProactiveVariant | null = null;
 
   constructor(opts: BehaviorTrackerOptions) {
     this.opts = opts;
@@ -297,6 +356,9 @@ export class BehaviorTracker {
     // stays ordered server-side even when batches arrive out of order.
     const storedSeq = Number(storageGet(this.seqKey()));
     if (Number.isFinite(storedSeq) && storedSeq > 0) this.seq = Math.floor(storedSeq);
+    // Session key persists in sessionStorage, so re-deriving the variant
+    // on every page load keeps the same session in the same variant.
+    this.proactiveVariant = assignProactiveVariant(`${opts.tenantId || 'site'}:${this.sessionKey}`);
   }
 
   private proactiveKey(): string {
@@ -513,8 +575,33 @@ export class BehaviorTracker {
     if (this.proactiveFired || this.opts.isEngaged() || !this.allowed()) return;
     this.proactiveFired = true;
     storageSet(this.proactiveKey(), '1');
-    this.emit({ type: 'proactive_shown', path: this.currentPath, pageType, trigger });
-    this.opts.onProactive(proactivePromptFor(trigger, pageType));
+    this.lastProactiveVariant = this.proactiveVariant;
+    this.emit({
+      type: 'proactive_shown', path: this.currentPath, pageType, trigger,
+      variant: this.proactiveVariant,
+    });
+    this.opts.onProactive(proactivePromptFor(trigger, pageType, this.proactiveVariant));
+  }
+
+  /**
+   * Engagement funnel steps, once per tab session each so the server can
+   * count in-order page_view -> widget_open -> message_sent sessions.
+   * No message content or identity is attached.
+   */
+  recordWidgetOpen(): void {
+    this.recordEngagementOnce('widget_open');
+  }
+
+  recordMessageSent(): void {
+    this.recordEngagementOnce('message_sent');
+  }
+
+  private recordEngagementOnce(type: 'widget_open' | 'message_sent'): void {
+    const key = `burflow_behavior_${type}_${this.opts.tenantId || 'site'}`;
+    if (storageGet(key) === '1') return;
+    storageSet(key, '1');
+    const path = this.currentPath || window.location.pathname || '/';
+    this.emit({ type, path, pageType: classifyBehaviorPath(path) });
   }
 
   /** Called by the widget UI when the visitor acts on the prompt. */
@@ -524,6 +611,7 @@ export class BehaviorTracker {
       path: this.currentPath || window.location.pathname || '/',
       pageType: classifyBehaviorPath(this.currentPath || '/'),
       trigger,
+      variant: this.lastProactiveVariant || this.proactiveVariant,
     });
   }
 

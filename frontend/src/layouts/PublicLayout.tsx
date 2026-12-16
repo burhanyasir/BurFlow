@@ -11,8 +11,9 @@ export interface PublicLayoutProps {
 export function PublicLayout({ children, className }: PublicLayoutProps) {
   return (
     <div className="landing flex min-h-screen flex-col bg-background">
+      <a href="#main-content" className="skip-link">Skip to main content</a>
       <SiteHeader />
-      <main className={className ? `flex-1 ${className}` : 'flex-1'}>{children}</main>
+      <main id="main-content" tabIndex={-1} className={className ? `flex-1 ${className}` : 'flex-1'}>{children}</main>
       <SiteFooter />
       <WidgetLauncher />
     </div>

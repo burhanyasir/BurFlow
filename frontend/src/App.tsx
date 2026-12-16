@@ -117,6 +117,7 @@ const AgentInboxPage = lazy(() => import('./pages/admin/agent/AgentInboxPage'));
 const UnansweredDashboard = lazy(() => import('./pages/admin/unanswered/UnansweredDashboard'));
 const WidgetDashboard = lazy(() => import('./pages/admin/widget/WidgetDashboard'));
 const FollowUpQueuePage = lazy(() => import('./pages/admin/followups/FollowUpQueuePage'));
+const AutopilotHubPage = lazy(() => import('./pages/admin/autopilot/AutopilotHubPage'));
 const SettingsPage = lazy(() => import('./pages/admin/settings/SettingsPage'));
 const LoginPage = lazy(() => import('./pages/auth/LoginPage'));
 const SignupPage = lazy(() => import('./pages/auth/SignupPage'));
@@ -151,7 +152,7 @@ function PublicRoute({ children }: { children: React.ReactNode }) {
 function PageLoader() {
   return (
     <div className="flex min-h-[50vh] items-center justify-center">
-      <div className="h-8 w-8 animate-spin rounded-full border-2 border-[var(--color-accent-600)] border-t-transparent" aria-label="Loading" />
+      <div role="status" aria-label="Loading" className="h-8 w-8 animate-spin rounded-full border-2 border-[var(--color-accent-600)] border-t-transparent" />
     </div>
   );
 }
@@ -291,6 +292,7 @@ function RoutesWithAnimation() {
         <Route path="/dashboard/unanswered" element={<ProtectedRoute><AdminRoute><UnansweredDashboard /></AdminRoute></ProtectedRoute>} />
         <Route path="/dashboard/citations" element={<ProtectedRoute><AdminRoute><CitationDashboard /></AdminRoute></ProtectedRoute>} />
         <Route path="/dashboard/followups" element={<ProtectedRoute><FollowUpQueuePage /></ProtectedRoute>} />
+        <Route path="/dashboard/autopilot" element={<ProtectedRoute><AutopilotHubPage /></ProtectedRoute>} />
         <Route path="/dashboard/settings" element={<ProtectedRoute><AdminRoute><SettingsPage /></AdminRoute></ProtectedRoute>} />
         <Route path="/dashboard/onboarding" element={<ProtectedRoute><OnboardingPage /></ProtectedRoute>} />
 

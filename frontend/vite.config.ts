@@ -4,6 +4,11 @@ import react from '@vitejs/plugin-react'
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
+  build: {
+    // Modern evergreen browsers support modulepreload natively; skip the
+    // polyfill bytes on every page load.
+    modulePreload: { polyfill: false },
+  },
   server: {
     proxy: {
       // Dev proxy for all API traffic. The SaaS API's dev default port is 3457

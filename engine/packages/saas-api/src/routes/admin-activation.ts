@@ -13,16 +13,28 @@ import { adminOrOwner } from '../middleware/roles';
 
 const logger = createLogger('saas-api:activation');
 
-/** Pages through every conversation for a tenant (listByTenant is page-based). */
-function listAllTenantConversations(repo: ConversationRepository, tenantId: string): any[] {
-  const all: any[] = [];
-  const PAGE_SIZE = 200;
-  for (let page = 1; ; page++) {
-    const { conversations } = repo.listByTenant(tenantId, page, PAGE_SIZE);
-    all.push(...conversations);
-    if (conversations.length < PAGE_SIZE) break;
-  }
-  return all;
+/**
+ * Bounded insights scan: most recent conversations only, messages in
+ * one batched query. Previously this paged through every conversation
+ * plus a messages query per conversation on each insights load.
+ */
+export const INSIGHTS_SCAN_LIMIT = 500;
+function listRecentEntries(
+  conversationRepo: ConversationRepository,
+  messageRepo: MessageRepository,
+  tenantId: string,
+): { entries: { conversation: any; messages: any[]; lead: null }[]; total: number; sampled: boolean } {
+  const { conversations, total } = conversationRepo.listByTenant(tenantId, 1, INSIGHTS_SCAN_LIMIT);
+  const messagesByConv = messageRepo.listByConversations(conversations.map(c => c.id), 500);
+  return {
+    entries: conversations.map(conv => ({
+      conversation: conv,
+      messages: messagesByConv.get(conv.id) || [],
+      lead: null,
+    })),
+    total,
+    sampled: total > conversations.length,
+  };
 }
 
 export function createActivationRoutes(
@@ -194,16 +206,15 @@ export function createActivationRoutes(
   router.get('/insights/overview', adminOnly, (req: Request, res: Response) => {
     try {
       const days = Math.min(Math.max(parseInt(req.query.days as string || '30', 10), 1), 365);
-      const conversations = listAllTenantConversations(conversationRepo, req.tenantId!);
-      const entries = conversations.map(conv => ({
-        conversation: conv,
-        messages: messageRepo.listByConversation(conv.id, 1, 500).messages,
-        lead: null,
-      }));
+      const { entries, total, sampled } =
+        listRecentEntries(conversationRepo, messageRepo, req.tenantId!);
       // The insights table was never populated; compute real insights from the
       // stored conversations so the InsightsDashboard renders actual data in
       // the contract it expects ({ insights: InsightItem[] }).
-      res.json({ insights: computeInsightOverview(entries, days) });
+      res.json({
+        insights: computeInsightOverview(entries, days),
+        scannedConversations: entries.length, totalConversations: total, sampled,
+      });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Insights overview failed');
       res.status(500).json({ error: 'Failed to fetch insights' });
@@ -213,12 +224,7 @@ export function createActivationRoutes(
   router.get('/insights/trend', adminOnly, (req: Request, res: Response) => {
     try {
       const days = Math.min(Math.max(parseInt(req.query.days as string || '30', 10), 1), 365);
-      const conversations = listAllTenantConversations(conversationRepo, req.tenantId!);
-      const entries = conversations.map(conv => ({
-        conversation: conv,
-        messages: messageRepo.listByConversation(conv.id, 1, 500).messages,
-        lead: null,
-      }));
+      const { entries } = listRecentEntries(conversationRepo, messageRepo, req.tenantId!);
       // Match the frontend TrendItem[] contract ({ metric, currentPeriod,
       // previousPeriod, change }); the previous daily-aggregate shape crashed
       // the InsightsDashboard's trends table.

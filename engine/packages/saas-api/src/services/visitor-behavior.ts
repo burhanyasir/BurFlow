@@ -38,6 +38,8 @@ export const VISITOR_EVENT_TYPES = [
   'proactive_shown',
   'proactive_clicked',
   'proactive_dismissed',
+  'widget_open',
+  'message_sent',
 ] as const;
 export type VisitorEventType = (typeof VISITOR_EVENT_TYPES)[number];
 
@@ -53,6 +55,18 @@ export type VisitorPageType = (typeof VISITOR_PAGE_TYPES)[number];
 
 export const PROACTIVE_TRIGGERS = ['hesitation', 'exit_intent'] as const;
 export type ProactiveTrigger = (typeof PROACTIVE_TRIGGERS)[number];
+
+/**
+ * Proactive playbook A/B variants. The widget assigns one variant per
+ * tab session deterministically from its ephemeral session key, so the
+ * same session always sees the same playbook copy. Only the variant
+ * letter is reported, and only on proactive_* events — it carries no
+ * visitor identity and cannot be joined to a person.
+ */
+export const PROACTIVE_VARIANTS = ['a', 'b'] as const;
+export type ProactiveVariant = (typeof PROACTIVE_VARIANTS)[number];
+/** Both variants need at least this many shown prompts before a leader is named. */
+export const PROACTIVE_AB_MIN_SHOWN = 30;
 
 /** Source buckets the widget may report; anything else is dropped. */
 export const VISITOR_SOURCES = [
@@ -70,6 +84,8 @@ export interface SanitizedVisitorEvent {
   path: string;
   pageType: VisitorPageType;
   trigger?: ProactiveTrigger;
+  /** Playbook variant; present only on proactive_* events. */
+  variant?: ProactiveVariant;
   dwellBucket?: string;
   scrollBucket?: string;
   source?: VisitorSource;
@@ -229,6 +245,14 @@ export function validateVisitorBatch(
     if ((PROACTIVE_TRIGGERS as readonly string[]).includes(e.trigger as string)) {
       event.trigger = e.trigger as ProactiveTrigger;
     }
+    // Variant is allowlisted ('a' | 'b') and scoped to proactive events;
+    // anything else a tampered client sends is dropped, never stored.
+    if (
+      event.type.startsWith('proactive_')
+      && (PROACTIVE_VARIANTS as readonly string[]).includes(e.variant as string)
+    ) {
+      event.variant = e.variant as ProactiveVariant;
+    }
     const dwell = dwellBucket(e.dwellMs);
     if (dwell) event.dwellBucket = dwell;
     const scroll = scrollBucket(e.scrollDepthPct);
@@ -315,11 +339,75 @@ export interface VisitorDwellStat {
   sharePct: number | null;
 }
 
+/** Ordered commerce steps for the sequential funnel (in-order sessions only). */
+export const SEQUENTIAL_FUNNEL_STAGES = [
+  'page_view', 'product_view', 'add_to_cart', 'checkout_view',
+] as const;
+
+export interface SequentialFunnelStage {
+  type: (typeof SEQUENTIAL_FUNNEL_STAGES)[number];
+  /** Sessions reaching this step after every earlier step, in order. */
+  sessions: number;
+  /** Share of the previous sequential step, 0-100, or null. */
+  conversionFromPreviousPct: number | null;
+  /** Share of sequential page-view sessions, 0-100, or null. */
+  conversionFromFirstPct: number | null;
+}
+
+/**
+ * Engagement funnel: page_view -> widget_open -> message_sent are true
+ * in-order steps on the same hashed visitor session. Lead / booking /
+ * purchase cannot be joined to that hashed session (by design — the
+ * hash is one-way and carries no identity), so those stages are
+ * recorded counts from the leads table in the same window, labelled
+ * basis='recorded' with no sequential conversion percentage. Purchase
+ * means recorded revenue only; BurFlow has no store order feed.
+ */
+export const ENGAGEMENT_SEQUENTIAL_STAGES = ['page_view', 'widget_open', 'message_sent'] as const;
+export interface EngagementFunnelStage {
+  type: 'page_view' | 'widget_open' | 'message_sent' | 'lead' | 'booking' | 'purchase';
+  count: number;
+  basis: 'sequential_session' | 'recorded';
+  conversionFromPreviousPct: number | null;
+  conversionFromFirstPct: number | null;
+}
+export interface EngagementFunnel {
+  stages: EngagementFunnelStage[];
+  /** True when the bounded recorded-stage scan hit its cap. */
+  recordedTruncated: boolean;
+  note: string;
+}
+
+export interface FunnelComparison {
+  /** Length of each compared window, in days. */
+  days: number;
+  current: { totalSessions: number; stages: { type: VisitorEventType; events: number; sessions: number }[] };
+  previous: { totalSessions: number; stages: { type: VisitorEventType; events: number; sessions: number }[] };
+  /** Per-stage session change vs the previous window; pct null when previous is 0. */
+  stageDeltas: { type: VisitorEventType; sessionsDelta: number; sessionsDeltaPct: number | null }[];
+  totalSessionsDelta: number;
+  totalSessionsDeltaPct: number | null;
+}
+
+export interface ProactiveVariantStat {
+  variant: ProactiveVariant | 'unassigned';
+  shown: number;
+  clicked: number;
+  dismissed: number;
+  clickRatePct: number | null;
+  dismissRatePct: number | null;
+}
+
 export interface VisitorFunnelSummary {
   days: number;
   /** Distinct hashed sessions with any visitor event in the window. */
   totalSessions: number;
   stages: VisitorFunnelStage[];
+  /** In-order commerce funnel; a step only counts after the earlier steps. */
+  sequentialFunnel: SequentialFunnelStage[];
+  engagementFunnel: EngagementFunnel;
+  /** Previous equal-length window comparison, when requested. */
+  comparison?: FunnelComparison;
   topPaths: { path: string; pageType: string; views: number; sessions: number }[];
   /** Where sessions came from (source bucket on page_view). */
   sources: VisitorSourceStat[];
@@ -331,7 +419,21 @@ export interface VisitorFunnelSummary {
   dwellBuckets: VisitorDwellStat[];
   /** Most common ordered page-view journeys, by session. */
   topJourneys: { journey: string; sessions: number }[];
-  proactive: { shown: number; clicked: number; dismissed: number; clickRatePct: number | null };
+  proactive: {
+    shown: number;
+    clicked: number;
+    dismissed: number;
+    clickRatePct: number | null;
+    /** Per-variant playbook results ('unassigned' = pre-A/B events). */
+    variants: ProactiveVariantStat[];
+    /**
+     * Variant with the higher click rate, named only once both variants
+     * reach PROACTIVE_AB_MIN_SHOWN shown prompts; otherwise null, so a
+     * handful of clicks is never presented as a winner.
+     */
+    leadingVariant: ProactiveVariant | null;
+    minShownForLeader: number;
+  };
   privacyNote: string;
 }
 
@@ -343,6 +445,7 @@ export function getVisitorFunnelSummary(
   tenantId: string,
   days = 30,
   now: Date = new Date(),
+  options: { compare?: boolean } = {},
 ): VisitorFunnelSummary {
   const windowDays = Math.max(1, Math.min(90, Math.floor(days) || 30));
   const since = new Date(now.getTime() - windowDays * 86_400_000).toISOString();
@@ -357,21 +460,35 @@ export function getVisitorFunnelSummary(
   const dwellExpr = jsonExpr('dwellBucket');
   const seqExpr = jsonExpr('seq');
 
-  const rows = db
-    .prepare(
-      `SELECT event, COUNT(*) AS events, COUNT(DISTINCT ${sessionExpr}) AS sessions
-       FROM analytics_events
-       WHERE tenant_id = ? AND event LIKE 'visitor_%' AND occurred_at >= ?
-       GROUP BY event`,
-    )
-    .all(tenantId, since) as any[];
-  const byType = new Map<string, { events: number; sessions: number }>();
-  for (const row of rows) {
-    byType.set(String(row.event).replace(/^visitor_/, ''), {
-      events: Number(row.events) || 0,
-      sessions: Number(row.sessions) || 0,
-    });
-  }
+  const stageCounts = (from: string, to?: string) => {
+    const rows = db
+      .prepare(
+        `SELECT event, COUNT(*) AS events, COUNT(DISTINCT ${sessionExpr}) AS sessions
+         FROM analytics_events
+         WHERE tenant_id = ? AND event LIKE 'visitor_%' AND occurred_at >= ?
+           ${to ? 'AND occurred_at < ?' : ''}
+         GROUP BY event`,
+      )
+      .all(...(to ? [tenantId, from, to] : [tenantId, from])) as any[];
+    const map = new Map<string, { events: number; sessions: number }>();
+    for (const row of rows) {
+      map.set(String(row.event).replace(/^visitor_/, ''), {
+        events: Number(row.events) || 0,
+        sessions: Number(row.sessions) || 0,
+      });
+    }
+    const total = db
+      .prepare(
+        `SELECT COUNT(DISTINCT ${sessionExpr}) AS sessions
+         FROM analytics_events
+         WHERE tenant_id = ? AND event LIKE 'visitor_%' AND occurred_at >= ?
+           ${to ? 'AND occurred_at < ?' : ''}`,
+      )
+      .get(...(to ? [tenantId, from, to] : [tenantId, from])) as any;
+    return { byType: map, totalSessions: Number(total?.sessions) || 0 };
+  };
+  const currentWindow = stageCounts(since);
+  const byType = currentWindow.byType;
   const pageViewSessions = byType.get('page_view')?.sessions || 0;
   const stages: VisitorFunnelStage[] = VISITOR_EVENT_TYPES.map((type) => {
     const counts = byType.get(type) || { events: 0, sessions: 0 };
@@ -405,14 +522,7 @@ export function getVisitorFunnelSummary(
     sessions: Number(row.sessions) || 0,
   }));
 
-  const totalRow = db
-    .prepare(
-      `SELECT COUNT(DISTINCT ${sessionExpr}) AS sessions
-       FROM analytics_events
-       WHERE tenant_id = ? AND event LIKE 'visitor_%' AND occurred_at >= ?`,
-    )
-    .get(tenantId, since) as any;
-  const totalSessions = Number(totalRow?.sessions) || 0;
+  const totalSessions = currentWindow.totalSessions;
 
   // Source mix from page_view buckets; pre-source events read as 'unknown'
   // so shares still reconcile with page-view sessions.
@@ -536,12 +646,202 @@ export function getVisitorFunnelSummary(
     .sort((a, b) => b.sessions - a.sessions || (a.journey < b.journey ? -1 : 1))
     .slice(0, 8);
 
+  // Sequential funnel: a session only reaches a step if it fired every
+  // earlier step before it (client seq first, occurred_at breaks ties).
+  // Out-of-order or skipped-step sessions stop at the step they broke.
+  const seqStageTypes = [...new Set([...SEQUENTIAL_FUNNEL_STAGES, ...ENGAGEMENT_SEQUENTIAL_STAGES])];
+  const seqRows = db
+    .prepare(
+      `SELECT event, occurred_at, ${sessionExpr} AS session, ${seqExpr} AS seq
+       FROM analytics_events
+       WHERE tenant_id = ? AND occurred_at >= ?
+         AND event IN (${seqStageTypes.map((t) => `'visitor_${t}'`).join(', ')})
+       ORDER BY occurred_at DESC
+       LIMIT 20000`,
+    )
+    .all(tenantId, since) as any[];
+  const seqBySession = new Map<string, { type: string; seq: number; at: string }[]>();
+  for (const row of seqRows) {
+    const session = String(row.session || '');
+    if (!session) continue;
+    const seqNum = Number(row.seq);
+    const list = seqBySession.get(session) || [];
+    list.push({
+      type: String(row.event).replace(/^visitor_/, ''),
+      seq: Number.isFinite(seqNum) && seqNum > 0 ? seqNum : Number.MAX_SAFE_INTEGER,
+      at: String(row.occurred_at || ''),
+    });
+    seqBySession.set(session, list);
+  }
+  const sequentialCounts = SEQUENTIAL_FUNNEL_STAGES.map(() => 0);
+  const engagementCounts = ENGAGEMENT_SEQUENTIAL_STAGES.map(() => 0);
+  for (const events of seqBySession.values()) {
+    const ordered = [...events].sort((a, b) =>
+      a.seq - b.seq || (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+    let step = 0;
+    for (const event of ordered) {
+      if (event.type === SEQUENTIAL_FUNNEL_STAGES[step]) step += 1;
+      if (step >= SEQUENTIAL_FUNNEL_STAGES.length) break;
+    }
+    for (let i = 0; i < step; i += 1) sequentialCounts[i] += 1;
+    let eStep = 0;
+    for (const event of ordered) {
+      if (event.type === ENGAGEMENT_SEQUENTIAL_STAGES[eStep]) eStep += 1;
+      if (eStep >= ENGAGEMENT_SEQUENTIAL_STAGES.length) break;
+    }
+    for (let i = 0; i < eStep; i += 1) engagementCounts[i] += 1;
+  }
+  const pctOf = (value: number, base: number) =>
+    base > 0 ? Math.round((value / base) * 1000) / 10 : null;
+  const sequentialFunnel: SequentialFunnelStage[] = SEQUENTIAL_FUNNEL_STAGES.map((type, i) => ({
+    type,
+    sessions: sequentialCounts[i],
+    conversionFromPreviousPct: i === 0 ? null : pctOf(sequentialCounts[i], sequentialCounts[i - 1]),
+    conversionFromFirstPct: pctOf(sequentialCounts[i], sequentialCounts[0]),
+  }));
+
+  // Recorded stages (lead / booking / purchase) from the leads table.
+  // Bounded metadata scan; counts are labelled recorded, never presented
+  // as session-sequential conversions.
+  let recordedLeadCount = 0;
+  let recordedBookingCount = 0;
+  let recordedPurchaseCount = 0;
+  let recordedTruncated = false;
+  try {
+    const leadTotal = db
+      .prepare('SELECT COUNT(*) AS c FROM leads WHERE tenant_id = ? AND created_at >= ?')
+      .get(tenantId, since) as any;
+    recordedLeadCount = Number(leadTotal?.c) || 0;
+    const RECORDED_SCAN_LIMIT = 5000;
+    const leadRows = db
+      .prepare(
+        `SELECT metadata, created_at FROM leads
+         WHERE tenant_id = ? AND (created_at >= ? OR updated_at >= ?)
+         ORDER BY created_at DESC LIMIT ${RECORDED_SCAN_LIMIT}`,
+      )
+      .all(tenantId, since, since) as any[];
+    recordedTruncated = leadRows.length >= RECORDED_SCAN_LIMIT;
+    for (const row of leadRows) {
+      let metadata: any = {};
+      try { metadata = typeof row.metadata === 'string' ? JSON.parse(row.metadata) : (row.metadata || {}); } catch { metadata = {}; }
+      const bookings = Array.isArray(metadata?.bookingRequests)
+        ? metadata.bookingRequests
+        : metadata?.booking ? [metadata.booking] : [];
+      if (bookings.some((b: any) => b && String(b.requestedAt || row.created_at || '') >= since)) {
+        recordedBookingCount += 1;
+      }
+      const revenue = metadata?.revenue;
+      if (revenue && typeof revenue === 'object'
+        && Number(revenue.amount) > 0
+        && String(revenue.recordedAt || row.created_at || '') >= since) {
+        recordedPurchaseCount += 1;
+      }
+    }
+  } catch {
+    // Leads table absent in some test doubles: recorded stages read 0.
+  }
+  const engagementFunnel: EngagementFunnel = {
+    stages: [
+      ...ENGAGEMENT_SEQUENTIAL_STAGES.map((type, i) => ({
+        type,
+        count: engagementCounts[i],
+        basis: 'sequential_session' as const,
+        conversionFromPreviousPct: i === 0 ? null : pctOf(engagementCounts[i], engagementCounts[i - 1]),
+        conversionFromFirstPct: pctOf(engagementCounts[i], engagementCounts[0]),
+      })),
+      { type: 'lead' as const, count: recordedLeadCount, basis: 'recorded' as const, conversionFromPreviousPct: null, conversionFromFirstPct: null },
+      { type: 'booking' as const, count: recordedBookingCount, basis: 'recorded' as const, conversionFromPreviousPct: null, conversionFromFirstPct: null },
+      { type: 'purchase' as const, count: recordedPurchaseCount, basis: 'recorded' as const, conversionFromPreviousPct: null, conversionFromFirstPct: null },
+    ],
+    recordedTruncated,
+    note: 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead, booking and purchase are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Purchase counts recorded revenue only; there is no store order feed.',
+  };
+
+  let comparison: FunnelComparison | undefined;
+  if (options.compare) {
+    const prevSince = new Date(now.getTime() - windowDays * 2 * 86_400_000).toISOString();
+    const previousWindow = stageCounts(prevSince, since);
+    const stageList = (window: typeof currentWindow) => VISITOR_EVENT_TYPES.map((type) => ({
+      type,
+      events: window.byType.get(type)?.events || 0,
+      sessions: window.byType.get(type)?.sessions || 0,
+    }));
+    const deltaPct = (current: number, previous: number) =>
+      previous > 0 ? Math.round(((current - previous) / previous) * 1000) / 10 : null;
+    comparison = {
+      days: windowDays,
+      current: { totalSessions, stages: stageList(currentWindow) },
+      previous: { totalSessions: previousWindow.totalSessions, stages: stageList(previousWindow) },
+      stageDeltas: VISITOR_EVENT_TYPES.map((type) => {
+        const current = byType.get(type)?.sessions || 0;
+        const previous = previousWindow.byType.get(type)?.sessions || 0;
+        return { type, sessionsDelta: current - previous, sessionsDeltaPct: deltaPct(current, previous) };
+      }),
+      totalSessionsDelta: totalSessions - previousWindow.totalSessions,
+      totalSessionsDeltaPct: deltaPct(totalSessions, previousWindow.totalSessions),
+    };
+  }
+
   const shown = byType.get('proactive_shown')?.events || 0;
   const clicked = byType.get('proactive_clicked')?.events || 0;
+
+  // Playbook A/B split. Legacy proactive events (recorded before variants
+  // existed) have no variant field and read as 'unassigned' so the split
+  // still reconciles with the totals above.
+  const variantExpr = jsonExpr('variant');
+  const variantRows = db
+    .prepare(
+      `SELECT event, COALESCE(${variantExpr}, 'unassigned') AS variant, COUNT(*) AS events
+       FROM analytics_events
+       WHERE tenant_id = ? AND event IN ('visitor_proactive_shown', 'visitor_proactive_clicked', 'visitor_proactive_dismissed')
+         AND occurred_at >= ?
+       GROUP BY event, variant`,
+    )
+    .all(tenantId, since) as any[];
+  const variantCounts = new Map<string, { shown: number; clicked: number; dismissed: number }>();
+  for (const row of variantRows) {
+    const variant = ['a', 'b'].includes(String(row.variant)) ? String(row.variant) : 'unassigned';
+    const entry = variantCounts.get(variant) || { shown: 0, clicked: 0, dismissed: 0 };
+    const events = Number(row.events) || 0;
+    if (row.event === 'visitor_proactive_shown') entry.shown += events;
+    else if (row.event === 'visitor_proactive_clicked') entry.clicked += events;
+    else if (row.event === 'visitor_proactive_dismissed') entry.dismissed += events;
+    variantCounts.set(variant, entry);
+  }
+  const pct = (part: number, whole: number): number | null =>
+    whole > 0 ? Math.round((part / whole) * 1000) / 10 : null;
+  const variantStat = (variant: ProactiveVariant | 'unassigned'): ProactiveVariantStat => {
+    const counts = variantCounts.get(variant) || { shown: 0, clicked: 0, dismissed: 0 };
+    return {
+      variant,
+      ...counts,
+      clickRatePct: pct(counts.clicked, counts.shown),
+      dismissRatePct: pct(counts.dismissed, counts.shown),
+    };
+  };
+  const variants: ProactiveVariantStat[] = [variantStat('a'), variantStat('b')];
+  if ((variantCounts.get('unassigned')?.shown || 0) > 0
+    || (variantCounts.get('unassigned')?.clicked || 0) > 0
+    || (variantCounts.get('unassigned')?.dismissed || 0) > 0) {
+    variants.push(variantStat('unassigned'));
+  }
+  const [statA, statB] = variants;
+  const leadingVariant: ProactiveVariant | null =
+    statA.shown >= PROACTIVE_AB_MIN_SHOWN
+    && statB.shown >= PROACTIVE_AB_MIN_SHOWN
+    && statA.clickRatePct !== null
+    && statB.clickRatePct !== null
+    && statA.clickRatePct !== statB.clickRatePct
+      ? (statA.clickRatePct > statB.clickRatePct ? 'a' : 'b')
+      : null;
+
   return {
     days: windowDays,
     totalSessions,
     stages,
+    sequentialFunnel,
+    engagementFunnel,
+    ...(comparison ? { comparison } : {}),
     topPaths,
     sources,
     entryPages,
@@ -553,6 +853,9 @@ export function getVisitorFunnelSummary(
       clicked,
       dismissed: byType.get('proactive_dismissed')?.events || 0,
       clickRatePct: shown > 0 ? Math.round((clicked / shown) * 1000) / 10 : null,
+      variants,
+      leadingVariant,
+      minShownForLeader: PROACTIVE_AB_MIN_SHOWN,
     },
     privacyNote: FUNNEL_PRIVACY_NOTE,
   };

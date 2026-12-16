@@ -16,15 +16,19 @@ interface AuthContextValue extends AuthState {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
-function decodeTokenRole(token: string): string | undefined {
+function decodeTokenClaim(token: string, claim: string): string | undefined {
   try {
     const payload = token.split('.')[1];
     if (!payload) return undefined;
     const json = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
-    return typeof json.role === 'string' ? json.role : undefined;
+    return typeof json[claim] === 'string' ? json[claim] : undefined;
   } catch {
     return undefined;
   }
+}
+
+function decodeTokenRole(token: string): string | undefined {
+  return decodeTokenClaim(token, 'role');
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -51,7 +55,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
     const applyUser = (data: any) => {
-      const primaryTenant = data.tenants?.[0] || null;
+      // The token decides the active workspace (e.g. after a switch);
+      // falling back to the first owned tenant would show one
+      // workspace while API calls hit another.
+      const activeId = data.currentTenantId || decodeTokenClaim(token, 'tenantId');
+      const primaryTenant = data.tenants?.find((t: any) => t.id === activeId) || data.tenants?.[0] || null;
       setUser(
         { ...data.user, emailVerified: data.user.emailVerified ?? false, role: decodeTokenRole(token) },
         primaryTenant ? { id: primaryTenant.id, name: primaryTenant.name, slug: primaryTenant.slug, plan: primaryTenant.plan, subscriptionStatus: primaryTenant.subscriptionStatus } : null,

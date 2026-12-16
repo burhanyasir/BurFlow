@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
-  BehaviorTracker, classifyBehaviorPath, proactivePromptFor, behaviorSourceBucket,
+  BehaviorTracker, classifyBehaviorPath, proactivePromptFor, assignProactiveVariant, behaviorSourceBucket,
 } from '../behavior';
 
 function mockFetchOk() {
@@ -281,6 +281,83 @@ describe('journey signals: source, seq/ts, page_exit dwell', () => {
     ]);
     expect(events[0].dwellMs).toBe(12_000);
     expect(events.map((e: any) => e.seq)).toEqual([3, 4, 5]);
+    tracker.stop();
+  });
+});
+
+
+describe('proactive playbook A/B', () => {
+  it('assigns variants deterministically and roughly evenly', () => {
+    expect(assignProactiveVariant('t1:sess_abc')).toBe(assignProactiveVariant('t1:sess_abc'));
+    let a = 0;
+    for (let i = 0; i < 1000; i++) {
+      if (assignProactiveVariant(`t1:sess_${i}`) === 'a') a += 1;
+    }
+    expect(a).toBeGreaterThan(350);
+    expect(a).toBeLessThan(650);
+  });
+
+  it('variant B copy differs from control but keeps the same options', () => {
+    for (const pageType of ['cart', 'product', 'pricing', 'other'] as const) {
+      const control = proactivePromptFor('hesitation', pageType, 'a');
+      const benefit = proactivePromptFor('hesitation', pageType, 'b');
+      expect(benefit.variant).toBe('b');
+      expect(benefit.message).not.toBe(control.message);
+      expect(benefit.options).toEqual(control.options);
+      // Neither variant may promise a discount or an outcome.
+      expect(`${control.message} ${benefit.message}`).not.toMatch(/% off|discount|guarantee/i);
+    }
+    expect(proactivePromptFor('hesitation', 'cart').variant).toBe('a');
+  });
+
+  it('reports the session variant on shown and outcome events', async () => {
+    vi.useFakeTimers();
+    const fetchMock = mockFetchOk();
+    vi.stubGlobal('fetch', fetchMock);
+    const onProactive = vi.fn();
+    const tracker = new BehaviorTracker({
+      apiUrl: '', tenantId: 't1', getToken: () => 'tok', hesitationMs: 1000,
+      isEngaged: () => false, onProactive,
+    });
+    tracker.start();
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(onProactive).toHaveBeenCalledTimes(1);
+    const prompt = onProactive.mock.calls[0][0];
+    expect(prompt.variant).toBe(tracker.proactiveVariant);
+    expect(prompt.message).toBe(
+      proactivePromptFor('hesitation', 'product', tracker.proactiveVariant).message,
+    );
+    tracker.recordProactiveOutcome('clicked', 'hesitation');
+    await tracker.flush();
+    const events = sentEvents(fetchMock);
+    const shown = events.find((e: any) => e.type === 'proactive_shown');
+    const clicked = events.find((e: any) => e.type === 'proactive_clicked');
+    expect(shown.variant).toBe(tracker.proactiveVariant);
+    expect(clicked.variant).toBe(tracker.proactiveVariant);
+    // Non-proactive events never carry a variant.
+    expect(events.filter((e: any) => !e.type.startsWith('proactive_'))
+      .every((e: any) => e.variant === undefined)).toBe(true);
+    tracker.stop();
+  });
+
+  it('emits widget_open and message_sent once per tab session, in order', async () => {
+    const fetchMock = mockFetchOk();
+    vi.stubGlobal('fetch', fetchMock);
+    const tracker = new BehaviorTracker({
+      apiUrl: 'https://api.example', tenantId: 't1', getToken: () => 'tok',
+      isEngaged: () => false, onProactive: vi.fn(),
+    });
+    tracker.start();
+    tracker.recordWidgetOpen();
+    tracker.recordWidgetOpen();
+    tracker.recordMessageSent();
+    tracker.recordMessageSent();
+    await tracker.flush();
+    const types = sentEvents(fetchMock).map((e: any) => e.type);
+    expect(types.filter((x: string) => x === 'widget_open')).toHaveLength(1);
+    expect(types.filter((x: string) => x === 'message_sent')).toHaveLength(1);
+    expect(types.indexOf('page_view')).toBeLessThan(types.indexOf('widget_open'));
+    expect(types.indexOf('widget_open')).toBeLessThan(types.indexOf('message_sent'));
     tracker.stop();
   });
 });

@@ -400,6 +400,30 @@ export class ConversationRepository {
     return row ? this.mapRow(row) : null;
   }
 
+  /** Batch findById for dashboard enrichment (one query, bounded). */
+  findByIds(ids: string[]): Map<string, Conversation> {
+    const out = new Map<string, Conversation>();
+    const clean = [...new Set(ids.filter(Boolean))].slice(0, 500);
+    if (clean.length === 0) return out;
+    const rows = this.db.prepare(
+      `SELECT * FROM conversations WHERE id IN (${clean.map(() => '?').join(', ')})`,
+    ).all(...clean) as any[];
+    for (const row of rows) out.set(row.id, this.mapRow(row));
+    return out;
+  }
+
+  /** Batch findBySession within one tenant (one query, bounded). */
+  findBySessions(tenantId: string, sessionIds: string[]): Map<string, Conversation> {
+    const out = new Map<string, Conversation>();
+    const ids = [...new Set(sessionIds.filter(Boolean))].slice(0, 500);
+    if (ids.length === 0) return out;
+    const rows = this.db.prepare(
+      `SELECT * FROM conversations WHERE tenant_id = ? AND session_id IN (${ids.map(() => '?').join(', ')})`,
+    ).all(tenantId, ...ids) as any[];
+    for (const row of rows) if (!out.has(row.session_id)) out.set(row.session_id, this.mapRow(row));
+    return out;
+  }
+
   listByTenant(tenantId: string, page = 1, limit = 20, status?: string, q?: string): { conversations: (Conversation & { lastMessage?: string })[]; total: number } {
     let whereClause = 'WHERE c.tenant_id = ?';
     const params: any[] = [tenantId];
@@ -583,6 +607,28 @@ export class MessageRepository {
       'SELECT * FROM messages WHERE conversation_id = ? ORDER BY sequence_number ASC LIMIT ? OFFSET ?'
     ).all(conversationId, limit, (page - 1) * limit) as any[];
     return { messages: rows.map(r => this.mapRow(r)), total };
+  }
+
+  /**
+   * Batch variant of listByConversation for dashboard aggregates: one
+   * query for many conversations instead of N+1. Per-conversation cap
+   * is applied in JS (portable across SQLite/PostgreSQL); callers must
+   * bound the conversation id list themselves.
+   */
+  listByConversations(conversationIds: string[], perConversationLimit = 500): Map<string, Message[]> {
+    const out = new Map<string, Message[]>();
+    const ids = [...new Set(conversationIds.filter(Boolean))].slice(0, 500);
+    if (ids.length === 0) return out;
+    const rows = this.db.prepare(
+      `SELECT * FROM messages WHERE conversation_id IN (${ids.map(() => '?').join(', ')})
+       ORDER BY conversation_id ASC, sequence_number ASC`,
+    ).all(...ids) as any[];
+    for (const row of rows) {
+      const list = out.get(row.conversation_id) || [];
+      if (list.length < perConversationLimit) list.push(this.mapRow(row));
+      out.set(row.conversation_id, list);
+    }
+    return out;
   }
 
   /** Operator messages after a sequence, one query (widget polls this). */
@@ -2633,6 +2679,21 @@ export class LeadRepository {
     const row = this.db.prepare('SELECT * FROM leads WHERE tenant_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1')
       .get(tenantId, sessionId) as any;
     return row ? this.mapRow(row) : null;
+  }
+
+  /** Batch variant of findBySession: latest lead per session, one query. */
+  findBySessions(tenantId: string, sessionIds: string[]): Map<string, Lead> {
+    const out = new Map<string, Lead>();
+    const ids = [...new Set(sessionIds.filter(Boolean))].slice(0, 500);
+    if (ids.length === 0) return out;
+    const rows = this.db.prepare(
+      `SELECT * FROM leads WHERE tenant_id = ? AND session_id IN (${ids.map(() => '?').join(', ')})
+       ORDER BY created_at DESC`,
+    ).all(tenantId, ...ids) as any[];
+    for (const row of rows) {
+      if (!out.has(row.session_id)) out.set(row.session_id, this.mapRow(row));
+    }
+    return out;
   }
 
   findByEmail(tenantId: string, email: string): Lead | null {

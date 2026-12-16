@@ -1,4 +1,6 @@
 import { Conversation, Message, Lead } from '@conversation-engine/saas-core';
+import { crmOf, type LeadCrm } from './lead-crm';
+import { explainLeadScore, type LeadScoring } from './lead-scoring';
 
 /**
  * Lightweight conversation-intelligence derivation for the SaaS API.
@@ -211,7 +213,7 @@ export function deriveConversationScore(intel: ConversationIntel, lead: Lead | n
  * the right session. When no conversation exists for the lead yet, falls back
  * to the lead id so the row still renders.
  */
-export function buildLeadSummary(conversation: Conversation | null, messages: Message[], lead: Lead): EnrichedSession & { leadId: string; leadScore: number; conversationScore: number; email: string | null; name: string | null; phone: string | null; company: string | null; qualificationStatus: string; buyingIntent: string } {
+export function buildLeadSummary(conversation: Conversation | null, messages: Message[], lead: Lead): EnrichedSession & { leadId: string; leadScore: number; conversationScore: number; email: string | null; name: string | null; phone: string | null; company: string | null; qualificationStatus: string; buyingIntent: string; crm: LeadCrm; scoring: LeadScoring } {
   const intel = computeConversationIntel(conversation, messages, lead);
   const base = conversation ? buildSessionSummary(conversation, messages, lead) : {
     sessionId: lead.conversationId || lead.id,
@@ -249,6 +251,8 @@ export function buildLeadSummary(conversation: Conversation | null, messages: Me
     company: lead.company || null,
     qualificationStatus: lead.qualificationStatus,
     buyingIntent: lead.buyingIntent,
+    crm: crmOf(lead),
+    scoring: explainLeadScore(lead),
   };
 }
 

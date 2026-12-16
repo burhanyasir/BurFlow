@@ -9,6 +9,7 @@ import { cn } from '../../../utils/cn';
 import { AlertTriangle, BookOpen, BookPlus, CheckCircle2, ChevronLeft, ChevronRight, Clock, FileText, Globe, HelpCircle, RefreshCw, Search, Sparkles, Trash2, Upload } from 'lucide-react';
 import { WebsiteScannerModal } from '../../../components/dashboard/knowledge/WebsiteScannerModal';
 import { KbGapConvertModal } from '../../../components/dashboard/knowledge/KbGapConvertModal';
+import { KnowledgeTesterPanel } from '../../../components/dashboard/knowledge/KnowledgeTesterPanel';
 import type { WebsiteScan, UnansweredGap } from '../../../components/dashboard/knowledge/types';
 
 const NAV_ITEMS = [
@@ -510,6 +511,8 @@ export default function KnowledgeDashboard() {
             )}
           </div>
         </Panel>
+
+        <KnowledgeTesterPanel />
 
         {/* Empty state */}
         {!loading && monitoring && monitoring.totalDocuments === 0 && (

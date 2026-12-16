@@ -268,7 +268,7 @@ describe('GET /api/leads/export', () => {
     expect(res.headers['content-disposition']).toContain('leads-export.csv');
 
     const csv = res.body as string;
-    expect(csv.startsWith('Date,Name,Email,Phone,Company,Score,Status,Source,Session ID\r\n')).toBe(true);
+    expect(csv.startsWith('Date,Name,Email,Phone,Company,Score,Status,Source,Session ID,Stage,Tags,Assigned To,Next Follow-up\r\n')).toBe(true);
     expect(csv).toContain('Export One');
     expect(csv).toContain('export.one@seed.io');
     expect(csv).toContain('"Acme, ""Inc."""');

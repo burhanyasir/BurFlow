@@ -16,6 +16,10 @@ import Groq from 'groq-sdk';
 import { applyBrandAdaptation } from '../services/scan-brand-adapter';
 import { persistCrawledPages, embeddingProviderFromEnv, rankChunks, deserializeEmbedding } from '../utils/knowledge-indexing';
 import { adminOrOwner } from '../middleware/roles';
+import {
+  parseTesterRequest, evaluateTesterCase, summarizeTesterResults,
+  type TesterChunk,
+} from '../services/knowledge-tester';
 
 const logger = createLogger('saas-api:knowledge');
 
@@ -1101,6 +1105,54 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     } catch (err: any) {
       res.status(500).json({ error: 'Context assembly failed' });
     }
+  });
+
+  // POST /tester — Knowledge retrieval tester (admin only).
+  // Runs owner-supplied questions through the same retrieval path as
+  // /search (vector store, durable kb_chunks fallback) and returns an
+  // explainable pass/weak/fail verdict per case. Read-only: nothing is
+  // stored, and no answer is generated — only retrieved evidence.
+  router.post('/tester', adminOrOwner(), async (req: Request, res: Response) => {
+    if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
+    const parsed = parseTesterRequest(req.body);
+    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+    const tenantId = req.user.tenantId;
+    const startedAt = Date.now();
+    const results = [];
+    for (const testCase of parsed.cases) {
+      let chunks: TesterChunk[] = [];
+      try {
+        const retrieved = await retriever.retrieve({
+          query: testCase.query,
+          tenantId,
+          topK: parsed.topK,
+          threshold: 0,
+        });
+        chunks = retrieved.chunks.map((chunk: any) => ({
+          content: typeof chunk.content === 'string' ? chunk.content : '',
+          score: typeof chunk.score === 'number' ? chunk.score : undefined,
+          title: typeof chunk.metadata?.title === 'string' ? chunk.metadata.title : '',
+          sourceUrl: typeof chunk.metadata?.sourceUrl === 'string' ? chunk.metadata.sourceUrl : '',
+        }));
+      } catch (err: any) {
+        createContextLogger(logger).warn({ err, tenantId }, 'Knowledge tester retrieval failed; using durable chunks');
+      }
+      if (chunks.length === 0) {
+        chunks = searchDurableChunks(deps, tenantId, testCase.query, parsed.topK).map((chunk: any) => ({
+          content: typeof chunk.content === 'string' ? chunk.content : '',
+          score: typeof chunk.score === 'number' ? chunk.score : undefined,
+          title: typeof chunk.metadata?.title === 'string' ? chunk.metadata.title : '',
+          sourceUrl: typeof chunk.metadata?.sourceUrl === 'string' ? chunk.metadata.sourceUrl : '',
+        }));
+      }
+      results.push(evaluateTesterCase(testCase, chunks.filter((c) => c.content.trim())));
+    }
+    return res.json({
+      results,
+      summary: summarizeTesterResults(results),
+      topK: parsed.topK,
+      retrievalTimeMs: Date.now() - startedAt,
+    });
   });
 
   // POST /debug — Debug retrieval (admin only)

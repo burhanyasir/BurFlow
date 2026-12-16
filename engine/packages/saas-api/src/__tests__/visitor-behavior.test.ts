@@ -11,6 +11,7 @@ import { createAnalyticsRoutes } from '../routes/analytics';
 import { createVisitorBehaviorIngestRoutes } from '../routes/visitor-behavior';
 import {
   sanitizePath, classifyPageType, validateVisitorBatch,
+  recordVisitorEvents, getVisitorFunnelSummary,
 } from '../services/visitor-behavior';
 import { redactLogProperties } from '../routes/admin';
 
@@ -289,5 +290,78 @@ describe('visitor behavior API', () => {
       events: [{ type: 'page_view', path: '/' }],
     }, tokenA);
     expect(res.status).toBe(400);
+  });
+});
+
+
+describe('proactive playbook A/B', () => {
+  it('keeps allowlisted variants on proactive events only, drops the rest', () => {
+    const ok = validateVisitorBatch({
+      consent: 'granted', sessionKey: 'sess_variant_1',
+      events: [
+        { type: 'proactive_shown', path: '/cart', trigger: 'hesitation', variant: 'b' },
+        { type: 'proactive_clicked', path: '/cart', trigger: 'hesitation', variant: 'b' },
+        { type: 'page_view', path: '/cart', variant: 'b' },
+        { type: 'proactive_dismissed', path: '/cart', variant: 'evil-variant' },
+      ],
+    }, 't1');
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.batch.events[0].variant).toBe('b');
+      expect(ok.batch.events[1].variant).toBe('b');
+      expect(ok.batch.events[2].variant).toBeUndefined();
+      expect(ok.batch.events[3].variant).toBeUndefined();
+    }
+  });
+
+  it('splits funnel results by variant and names a leader only past the sample floor', () => {
+    const db = createDatabase(':memory:');
+    const users = new UserRepository(db);
+    const tenants = new TenantRepository(db);
+    const owner = users.create({ email: 'ab@test.example', password: 'password123', name: 'AB' });
+    // analytics_events.tenant_id is a foreign key, so the tenants must exist.
+    const tenantAb = tenants.create({ name: 'AB Co', ownerId: owner.id }).id;
+    const tenantOther = tenants.create({ name: 'Other Co', ownerId: owner.id }).id;
+    const batch = (events: any[]) => ({ sessionHash: 'hash-ab', events });
+    const shown = (variant: string, n: number) => Array.from({ length: n }, () => ({
+      type: 'proactive_shown', path: '/cart', pageType: 'cart', trigger: 'hesitation', variant,
+    }));
+    const clicked = (variant: string, n: number) => Array.from({ length: n }, () => ({
+      type: 'proactive_clicked', path: '/cart', pageType: 'cart', trigger: 'hesitation', variant,
+    }));
+
+    // Small sample: A looks better, but no leader may be named yet.
+    recordVisitorEvents(db as any, tenantAb, batch([
+      ...shown('a', 4), ...clicked('a', 2), ...shown('b', 4), ...clicked('b', 1),
+    ]) as any);
+    let summary = getVisitorFunnelSummary(db as any, tenantAb, 30);
+    expect(summary.proactive.leadingVariant).toBeNull();
+    expect(summary.proactive.variants).toEqual([
+      { variant: 'a', shown: 4, clicked: 2, dismissed: 0, clickRatePct: 50, dismissRatePct: 0 },
+      { variant: 'b', shown: 4, clicked: 1, dismissed: 0, clickRatePct: 25, dismissRatePct: 0 },
+    ]);
+
+    // Past the floor on both sides (plus legacy unassigned events):
+    // A 15/30 = 50%, B 6/30 = 20%, leader is A, totals reconcile.
+    recordVisitorEvents(db as any, tenantAb, batch([
+      ...shown('a', 26), ...clicked('a', 13),
+      ...shown('b', 26), ...clicked('b', 5),
+      { type: 'proactive_shown', path: '/cart', pageType: 'cart', trigger: 'hesitation' },
+      { type: 'proactive_shown', path: '/cart', pageType: 'cart', trigger: 'hesitation' },
+    ]) as any);
+    summary = getVisitorFunnelSummary(db as any, tenantAb, 30);
+    expect(summary.proactive.shown).toBe(62);
+    expect(summary.proactive.leadingVariant).toBe('a');
+    expect(summary.proactive.minShownForLeader).toBe(30);
+    expect(summary.proactive.variants).toEqual([
+      { variant: 'a', shown: 30, clicked: 15, dismissed: 0, clickRatePct: 50, dismissRatePct: 0 },
+      { variant: 'b', shown: 30, clicked: 6, dismissed: 0, clickRatePct: 20, dismissRatePct: 0 },
+      { variant: 'unassigned', shown: 2, clicked: 0, dismissed: 0, clickRatePct: 0, dismissRatePct: 0 },
+    ]);
+    // Tenant isolation holds for the split too.
+    const other = getVisitorFunnelSummary(db as any, tenantOther, 30);
+    expect(other.proactive.variants.every((v) => v.shown === 0)).toBe(true);
+    expect(other.proactive.leadingVariant).toBeNull();
+    db.close();
   });
 });
