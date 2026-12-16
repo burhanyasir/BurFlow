@@ -61,7 +61,7 @@ export function createAgentChatRoutes(
     const conversations = conversationRepo.listActiveByTenant(tenantId, 100);
     const sessions = conversations.map((c) => {
       const lead: Lead | null = leadRepo?.findBySession(tenantId, c.sessionId) ?? null;
-      const handoffReq: HandoffRequest | null = handoffReqRepo?.findBySession(c.sessionId) ?? null;
+      const handoffReq: HandoffRequest | null = handoffReqRepo?.findBySession(tenantId, c.sessionId) ?? null;
       const pendingHandoff = handoffReq?.status === 'pending';
       const leadScore = lead?.leadScore ?? 0;
       const needsTakeover = c.sessionState === 'ai_managed' && (

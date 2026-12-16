@@ -720,7 +720,7 @@ export function createAdminRoutes(
       const conversation = requireSession(req, res);
       if (!conversation) return;
       const messages = (messageRepo.listByConversation(conversation.id, 1, 500).messages || []);
-      const handoff = handoffReqRepo.findBySession(conversation.sessionId);
+      const handoff = handoffReqRepo.findBySession(conversation.tenantId, conversation.sessionId);
       res.json({ timeline: sessionTimeline(conversation, messages, conversation.notes || [], handoff), sessionId: conversation.id });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Session timeline fetch failed');

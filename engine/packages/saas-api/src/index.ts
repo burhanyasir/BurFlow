@@ -494,7 +494,7 @@ app.get('/api/conversations/:id/handoff', auth, tenantGuard, (req: Request, res:
     if (!conv || conv.tenantId !== tenantId) {
       return res.status(404).json({ error: 'Conversation not found' });
     }
-    const handoff = handoffRepo.findBySession(conv.sessionId);
+    const handoff = handoffRepo.findBySession(tenantId, conv.sessionId);
     res.json({ handoff: handoff || null });
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to fetch handoff info' });
@@ -512,9 +512,9 @@ app.patch('/api/conversations/:id/resolve', auth, tenantGuard, staffOrAbove(), (
       return res.status(404).json({ error: 'Conversation not found' });
     }
     conversationRepo.updateStatus(conv.id, 'ended');
-    const handoff = handoffRepo.findBySession(conv.sessionId);
+    const handoff = handoffRepo.findBySession(tenantId, conv.sessionId);
     if (handoff && handoff.status === 'pending') {
-      handoffRepo.resolve(handoff.id, req.user?.sub || 'owner');
+      handoffRepo.resolve(handoff.id, tenantId, req.user?.sub || 'owner');
     }
     res.json({ success: true });
   } catch (err: any) {

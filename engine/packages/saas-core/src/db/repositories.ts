@@ -2559,8 +2559,8 @@ export class HandoffRequestRepository {
     return row ? this.mapRow(row) : null;
   }
 
-  findBySession(sessionId: string): HandoffRequest | null {
-    const row = this.db.prepare('SELECT * FROM handoff_requests WHERE session_id = ? ORDER BY created_at DESC LIMIT 1').get(sessionId) as any;
+  findBySession(tenantId: string, sessionId: string): HandoffRequest | null {
+    const row = this.db.prepare('SELECT * FROM handoff_requests WHERE tenant_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1').get(tenantId, sessionId) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -2576,10 +2576,11 @@ export class HandoffRequestRepository {
     return rows.map(r => this.mapRow(r));
   }
 
-  resolve(id: string, resolvedBy: string): HandoffRequest | null {
-    this.db.prepare(
-      "UPDATE handoff_requests SET status = 'resolved', resolved_at = ?, resolved_by = ? WHERE id = ?"
-    ).run(new Date().toISOString(), resolvedBy, id);
+  resolve(id: string, tenantId: string, resolvedBy: string): HandoffRequest | null {
+    const result = this.db.prepare(
+      "UPDATE handoff_requests SET status = 'resolved', resolved_at = ?, resolved_by = ? WHERE id = ? AND tenant_id = ?"
+    ).run(new Date().toISOString(), resolvedBy, id, tenantId) as { changes?: number };
+    if (!result.changes) return null;
     return this.findById(id);
   }
 

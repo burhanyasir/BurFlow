@@ -18,7 +18,7 @@ describe('pipeline suggestedOptions', () => {
     });
     expect(result.isRapportHandled).toBe(true);
     expect(result.suggestedOptions).toEqual(['Book Appointment', 'View Pricing', 'Contact Team']);
-    stateManager.delete?.(sessionId);
+    stateManager.delete(sessionId, 'dental-tenant');
   });
 
   it('forwards brain suggestedOptions on the standard answer path', async () => {
