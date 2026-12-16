@@ -747,10 +747,11 @@ export function createWidgetRoutes(
    */
   router.get('/homepage-tenant', (_req: Request, res: Response) => {
     try {
+      const DEMO_SLUGS = ['burflow-saas', 'demo-tenant', 'demo-dental', 'demo-ecommerce', 'bright-smile-dental-4b7e29', 'burflow-store-212de6'];
       const configured = (process.env.HOMEPAGE_WIDGET_TENANT_ID || '').trim();
-      if (configured && tenantRepo) {
+      if (configured && tenantRepo && !DEMO_SLUGS.includes(configured)) {
         const t = tenantRepo.findById(configured) || tenantRepo.findBySlug(configured);
-        if (t) return res.json({ tenantId: t.slug || t.id });
+        if (t && !DEMO_SLUGS.includes(t.slug || '')) return res.json({ tenantId: t.slug || t.id });
         return res.status(404).json({ error: 'Configured homepage tenant not found' });
       }
       const ownerEmail = (process.env.OWNER_EMAIL || '').trim().toLowerCase();
@@ -764,6 +765,8 @@ export function createWidgetRoutes(
                   (SELECT COUNT(*) FROM kb_chunks k WHERE k.tenant_id = t.id) AS chunks
              FROM tenants t JOIN users u ON u.id = t.owner_id
             WHERE lower(u.email) = ?
+              AND coalesce(t.slug, '') NOT IN ('burflow-saas','demo-tenant','demo-dental','demo-ecommerce','bright-smile-dental-4b7e29','burflow-store-212de6')
+              AND (SELECT COUNT(*) FROM kb_chunks k2 WHERE k2.tenant_id = t.id) > 0
             ORDER BY (lower(t.name) LIKE '%burflow%') DESC, chunks DESC, t.created_at ASC
             LIMIT 1`,
         ).get(ownerEmail);
@@ -772,6 +775,7 @@ export function createWidgetRoutes(
           `SELECT t.id, t.slug, t.name FROM tenants t
              JOIN users u ON u.id = t.owner_id
             WHERE lower(u.email) = ?
+              AND coalesce(t.slug, '') NOT IN ('burflow-saas','demo-tenant','demo-dental','demo-ecommerce','bright-smile-dental-4b7e29','burflow-store-212de6')
             ORDER BY (lower(t.name) LIKE '%burflow%') DESC, t.created_at ASC
             LIMIT 1`,
         ).get(ownerEmail);
