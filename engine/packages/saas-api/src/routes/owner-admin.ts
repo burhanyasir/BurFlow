@@ -7,7 +7,7 @@ import {
   MessageRepository, LeadRepository, HandoffRequestRepository,
   TeamMemberRepository, findPlanByWhopPlanId,
 } from '@conversation-engine/saas-core';
-import { parseWhopEvent, WHOP_ACTIVATE_EVENTS, WHOP_DEACTIVATE_EVENTS } from './whop-webhooks';
+import { parseWhopEvent, whopEventAction } from './whop-webhooks';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { validateUUID } from '../middleware/validate';
 import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
@@ -502,8 +502,7 @@ export function createOwnerAdminRoutes(
     try {
       const event = JSON.parse(row.payload || '{}');
       parsed = parseWhopEvent(event);
-      const d = event?.data || {};
-      amount = typeof d.total === 'number' ? d.total : (typeof d.amount === 'number' ? d.amount : null);
+      amount = parsed.amount;
     } catch { /* payload unreadable — surface the row anyway */ }
     return {
       id: row.id,
@@ -545,8 +544,11 @@ export function createOwnerAdminRoutes(
     try { event = JSON.parse(row.payload || '{}'); } catch { /* parsed fields empty */ }
     const parsed = parseWhopEvent(event);
     const type = parsed.type || row.event_type;
+    // Same status-based classification as the webhook: a dead-lettered
+    // membership.updated resolves by its payload status, not its name.
+    const action = whopEventAction(parsed);
 
-    if (WHOP_ACTIVATE_EVENTS.has(type)) {
+    if (action === 'activate') {
       const planId = findPlanByWhopPlanId(parsed.variantId);
       if (!planId) {
         return res.status(409).json({ error: 'Variant does not map to a configured tier — fix WHOP_PLAN_*/WHOP_VARIANT_* env first, then resolve' });
@@ -557,21 +559,28 @@ export function createOwnerAdminRoutes(
         paddleSubscriptionId: parsed.membershipId || undefined,
         paddleCustomerId: parsed.customerId || undefined,
         paddlePriceId: parsed.variantId || undefined,
-        cancelledAt: undefined,
+        cancelledAt: null,
       } as any);
       tenantRepo.update(tenantId, {
         plan: planId as any, subscriptionStatus: 'active',
         paddleCustomerId: parsed.customerId || undefined,
       } as any);
-    } else if (WHOP_DEACTIVATE_EVENTS.has(type)) {
+    } else if (action === 'deactivate' || action === 'past_due') {
       const sub = subRepo.findByTenant(tenantId);
       const bound = sub?.paddleSubscriptionId || '';
       if (bound && parsed.membershipId && bound !== parsed.membershipId) {
         return res.status(409).json({ error: 'Membership does not match the workspace bound membership — refusing to downgrade' });
       }
       if (!sub) subRepo.init(tenantId, 'free');
-      subRepo.update(tenantId, { status: 'cancelled', plan: 'free', cancelledAt: new Date().toISOString() } as any);
-      tenantRepo.update(tenantId, { plan: 'free', subscriptionStatus: 'cancelled' } as any);
+      if (action === 'past_due') {
+        if (sub && sub.plan !== 'free') {
+          subRepo.update(tenantId, { status: 'past_due' } as any);
+          tenantRepo.update(tenantId, { subscriptionStatus: 'past_due' } as any);
+        }
+      } else {
+        subRepo.update(tenantId, { status: 'cancelled', plan: 'free', cancelledAt: new Date().toISOString() } as any);
+        tenantRepo.update(tenantId, { plan: 'free', subscriptionStatus: 'cancelled' } as any);
+      }
     } else {
       return res.status(409).json({ error: `Event type ${type} cannot be resolved into a plan change` });
     }

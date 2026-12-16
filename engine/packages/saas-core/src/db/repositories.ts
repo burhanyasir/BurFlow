@@ -1344,9 +1344,11 @@ export class InvoiceRepository {
     const existing = this.findByPaddleInvoiceId(data.paddleInvoiceId);
     const now = new Date().toISOString();
     if (existing) {
+      // Refresh amount/currency/subscription too: a reprocessed webhook
+      // must be able to repair a row first written with amount 0.
       this.db.prepare(
-        'UPDATE invoices SET status = ?, paid_at = ?, due_at = ?, updated_at = ? WHERE id = ?'
-      ).run(data.status, data.paidAt || null, data.dueAt || null, now, existing.id);
+        'UPDATE invoices SET status = ?, amount = ?, currency = ?, subscription_id = ?, paid_at = ?, due_at = ?, updated_at = ? WHERE id = ?'
+      ).run(data.status, data.amount, data.currency, data.subscriptionId, data.paidAt || null, data.dueAt || null, now, existing.id);
       return this.findById(existing.id)!;
     }
     const id = generateId();
@@ -1421,6 +1423,28 @@ export class BillingEventRepository {
     if (existing) return existing;
     const id = generateId();
     const now = new Date().toISOString();
+    this.db.prepare(
+      'INSERT INTO billing_events (id, tenant_id, paddle_event_id, event_type, status, payload, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(id, data.tenantId || null, data.paddleEventId, data.eventType, data.status, data.payload, now, now);
+    return this.findById(id)!;
+  }
+
+  /**
+   * Insert or transition an existing event record. Webhook redeliveries
+   * carry the same event id, so a dead-lettered/ignored event that later
+   * processes successfully must move to 'processed' instead of staying
+   * stuck at its first outcome (create() above is first-write-wins).
+   */
+  upsert(data: { tenantId?: string; paddleEventId: string; eventType: string; status: string; payload: string }): BillingEvent {
+    const existing = this.findByPaddleEventId(data.paddleEventId);
+    const now = new Date().toISOString();
+    if (existing) {
+      this.db.prepare(
+        'UPDATE billing_events SET tenant_id = ?, event_type = ?, status = ?, payload = ?, processed_at = ? WHERE id = ?'
+      ).run(data.tenantId || null, data.eventType, data.status, data.payload, now, existing.id);
+      return this.findById(existing.id)!;
+    }
+    const id = generateId();
     this.db.prepare(
       'INSERT INTO billing_events (id, tenant_id, paddle_event_id, event_type, status, payload, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, data.tenantId || null, data.paddleEventId, data.eventType, data.status, data.payload, now, now);
