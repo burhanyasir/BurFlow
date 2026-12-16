@@ -4,20 +4,29 @@ import { cn } from '../../utils/cn';
 export interface SwitchProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
+  /** Visible text beside the switch; also its accessible name. */
   label?: string;
+  /** Accessible name when the visible label lives outside this component. */
+  ariaLabel?: string;
+  /** Id of an element describing what the switch controls. */
+  ariaDescribedBy?: string;
   disabled?: boolean;
   className?: string;
 }
 
-export function Switch({ checked, onChange, label, disabled, className }: SwitchProps) {
+export function Switch({ checked, onChange, label, ariaLabel, ariaDescribedBy, disabled, className }: SwitchProps) {
   const id = useId();
+  const labelId = `${id}-label`;
   return (
-    <label htmlFor={id} className={cn('inline-flex items-center gap-2.5 cursor-pointer group', disabled && 'opacity-50 cursor-not-allowed', className)}>
+    <span className={cn('inline-flex items-center gap-2.5 group', disabled && 'opacity-50 cursor-not-allowed', className)}>
       <button
         id={id}
         role="switch"
         type="button"
         aria-checked={checked}
+        aria-label={ariaLabel}
+        aria-labelledby={!ariaLabel && label ? labelId : undefined}
+        aria-describedby={ariaDescribedBy}
         disabled={disabled}
         onClick={() => onChange(!checked)}
         className={cn(
@@ -26,12 +35,20 @@ export function Switch({ checked, onChange, label, disabled, className }: Switch
           checked ? 'bg-[var(--color-accent-600)]' : 'bg-[var(--color-neutral-200)]'
         )}
       >
-        <span className={cn(
+        <span aria-hidden="true" className={cn(
           'pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow transform ring-0 transition duration-200',
           checked ? 'translate-x-5' : 'translate-x-0'
         )} />
       </button>
-      {label && <span className="text-sm text-[var(--color-neutral-900)] select-none">{label}</span>}
-    </label>
+      {label && (
+        <span
+          id={labelId}
+          className={cn('text-sm text-[var(--color-neutral-900)] select-none', !disabled && 'cursor-pointer')}
+          onClick={() => { if (!disabled) onChange(!checked); }}
+        >
+          {label}
+        </span>
+      )}
+    </span>
   );
 }

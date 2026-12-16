@@ -47,8 +47,11 @@ export function visitorFunnelHandler(db: BehaviorDb) {
     const tenantId = req.tenantId;
     if (!tenantId) return res.status(403).json({ error: 'Tenant context required' });
     const days = Number(req.query.days);
+    const compare = req.query.compare === '1' || req.query.compare === 'true';
     try {
-      return res.json(getVisitorFunnelSummary(db, tenantId, Number.isFinite(days) ? days : 30));
+      return res.json(getVisitorFunnelSummary(
+        db, tenantId, Number.isFinite(days) ? days : 30, new Date(), { compare },
+      ));
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Visitor funnel summary failed');
       return res.status(500).json({ error: 'Failed to load visitor funnel' });

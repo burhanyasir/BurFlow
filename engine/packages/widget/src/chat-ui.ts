@@ -1497,6 +1497,7 @@ export class ChatWidget {
     }
     this.applyWidgetState('open');
     this.widgetOpenedOnce = true;
+    this.behaviorTracker?.recordWidgetOpen();
     if (!this.container) return;
     this.unreadCount = 0;
     this.updateBadge();
@@ -1518,6 +1519,7 @@ export class ChatWidget {
     this.inputEl!.style.height = 'auto';
     this.clearUiState();
     this.fadeOutStarterChips();
+    this.behaviorTracker?.recordMessageSent();
     if (this.isAwaitingToken()) {
       this.queueSend(text);
       return;

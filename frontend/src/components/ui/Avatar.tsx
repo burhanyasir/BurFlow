@@ -21,7 +21,7 @@ export function Avatar({ src, alt = '', name, size = 'md', className }: AvatarPr
   return (
     <div className={cn('relative shrink-0 rounded-full overflow-hidden bg-[var(--color-accent-200)] flex items-center justify-center font-medium text-[var(--color-accent-600)]', sizeMap[size], className)}>
       {src ? (
-        <img src={src} alt={alt} className="h-full w-full object-cover" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+        <img src={src} alt={alt} loading="lazy" decoding="async" className="h-full w-full object-cover" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
       ) : (
         <span aria-hidden="true">{fallback}</span>
       )}

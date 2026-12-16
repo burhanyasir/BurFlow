@@ -25,6 +25,11 @@ export function WidgetLauncher() {
     //   VITE_WIDGET_TENANT_ID=<tenant id or slug>
     const apiUrl = (import.meta.env.VITE_WIDGET_API_URL as string | undefined) || '';
     let cancelled = false;
+    // Defer to idle time (capped) so the agent bundle never competes with
+    // first paint / LCP on the marketing pages.
+    let idleId: number | undefined;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    const start = () => {
     void resolveHomepageTenantId().then((tenantId) => {
       if (cancelled || !tenantId || document.getElementById(SCRIPT_ID)) return;
 
@@ -49,11 +54,19 @@ export function WidgetLauncher() {
     script.setAttribute('data-title', 'BurFlow');
     document.body.appendChild(script);
     });
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      idleId = window.requestIdleCallback(start, { timeout: 1500 });
+    } else {
+      timerId = setTimeout(start, 300);
+    }
 
     // Clean up when this component unmounts so the widget doesn't linger
     // and cause duplicate windows if another component mounts a widget.
     return () => {
       cancelled = true;
+      if (idleId !== undefined) window.cancelIdleCallback?.(idleId);
+      if (timerId !== undefined) clearTimeout(timerId);
       const widget = (window as any).__BurFlowWidgetInstance as
         { destroy?: () => void; unmount?: () => void } | undefined;
       widget?.destroy?.() ?? widget?.unmount?.();

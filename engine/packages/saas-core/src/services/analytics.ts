@@ -24,6 +24,8 @@ export interface TopicCount {
 export interface TopicBreakdown {
   total: number;
   topics: TopicCount[];
+  /** True when only the most recent messages were scanned (bounded). */
+  sampled?: boolean;
 }
 
 export interface StarterOptionStat {
@@ -123,7 +125,12 @@ export class AnalyticsService {
     if (start) { where.push('created_at >= ?'); params.push(start); }
     if (end) { where.push('created_at <= ?'); params.push(end); }
 
-    const rows = this.db.prepare(`SELECT content FROM messages WHERE ${where.join(' AND ')}`).all(...params) as any[];
+    // Bounded scan: classify at most the 5,000 most recent user messages
+    // instead of loading every message the tenant has ever received.
+    const TOPIC_SCAN_LIMIT = 5000;
+    const rows = this.db.prepare(
+      `SELECT content FROM messages WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ${TOPIC_SCAN_LIMIT}`,
+    ).all(...params) as any[];
     const counts = new Map<VisitorIntentCategory, number>();
     for (const row of rows) {
       const intent = classifyMessageIntent(row.content);
@@ -138,7 +145,7 @@ export class AnalyticsService {
       }))
       .sort((a, b) => b.count - a.count || VISITOR_INTENT_CATEGORIES.indexOf(a.topic as VisitorIntentCategory) - VISITOR_INTENT_CATEGORIES.indexOf(b.topic as VisitorIntentCategory))
       .slice(0, 10);
-    return { total, topics };
+    return { total, topics, sampled: rows.length >= 5000 };
   }
 
   getStarterOptionStats(tenantId: string): StarterOptionStats {

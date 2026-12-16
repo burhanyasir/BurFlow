@@ -77,6 +77,8 @@ import { createQuotaGuard } from './middleware/quota-guard';
 import { setEmailProvider } from './services/email';
 import { ResendEmailProvider } from './services/resend-email';
 import { createAnalyticsRoutes } from './routes/analytics';
+import { createActionInboxRoutes } from './routes/action-inbox';
+import { createCopilotAutopilotRoutes, startAutopilotScheduler } from './routes/copilot-autopilot';
 import { createVisitorBehaviorIngestRoutes } from './routes/visitor-behavior';
 import { createHealthRoutes } from './routes/health';
 import { createSitemapRoutes } from './routes/sitemap';
@@ -554,14 +556,23 @@ const mailer = MailerService.fromEnv();
 const notifyLeadCaptured = (lead: Lead, context: { message: string }) => {
   try {
     const widgetConfig = widgetConfigRepo.get(lead.tenantId);
+    const tenant = tenantRepo.findById(lead.tenantId);
+    // Settings > Notifications is stored on tenant.settings; wire it in
+    // here (it previously saved values nothing ever read): the email
+    // toggle gates lead-alert email, and the Slack URL is a fallback
+    // when the widget config has none.
+    const tenantSettings: Record<string, unknown> =
+      (tenant?.settings && typeof tenant.settings === 'object') ? tenant.settings as any : {};
     const config: LeadNotificationConfig = {
       notificationEmail: widgetConfig?.notificationEmail,
-      slackWebhookUrl: widgetConfig?.slackWebhookUrl,
+      slackWebhookUrl: widgetConfig?.slackWebhookUrl
+        || (typeof tenantSettings.slackWebhookUrl === 'string' && tenantSettings.slackWebhookUrl
+          ? tenantSettings.slackWebhookUrl : undefined),
       customWebhookUrl: widgetConfig?.customWebhookUrl,
       alertEmails: widgetConfig?.alertEmails,
       notifyThreshold: widgetConfig?.notifyThreshold,
+      emailLeadAlerts: tenantSettings.emailLeadAlerts !== false,
     };
-    const tenant = tenantRepo.findById(lead.tenantId);
     dispatchLeadAlerts(mailer, {
       config,
       tenantNotificationEmail: tenant?.notificationEmail,
@@ -621,6 +632,10 @@ app.use('/api/owner/requests', createSubscriptionRequestRoutes(userRepo, tenantR
 
 // Support routes — tickets, payments, inbox
 app.use('/api/support', createSupportRoutes(userRepo, tenantRepo, conversationRepo, messageRepo, subRepo, widgetConfigRepo, teamMemberRepo, db, JWT_SECRET, mailer));
+
+// Unified Action Inbox (dashboard bell): handoffs, booking requests,
+// unanswered questions and hot-lead follow-ups in one tenant-scoped queue.
+app.use('/api/admin/action-inbox', auth, tenantGuard, createActionInboxRoutes(db));
 
 // Customer Activation routes
 app.use('/api/admin', auth, tenantGuard, createActivationRoutes(
@@ -720,7 +735,7 @@ app.use('/api/webhooks/whatsapp', createWhatsAppRoutes({
 app.use('/api/webhooks', auth, tenantGuard, createWebhookRoutes(webhookRepo, webhookDeliveryRepo, auditLogRepo));
 
 // Leads
-app.use('/api/leads', auth, tenantGuard, createLeadRoutes(leadRepo, webhookRepo, webhookDeliveryRepo, conversationRepo));
+app.use('/api/leads', auth, tenantGuard, createLeadRoutes(leadRepo, webhookRepo, webhookDeliveryRepo, conversationRepo, tenantRepo));
 
 // Analytics
 const analyticsService = new AnalyticsService(db);
@@ -728,6 +743,11 @@ const analyticsService = new AnalyticsService(db);
 // 300 req/min (5/s) so a busy dashboard never trips the 429 path.
 app.use('/api/analytics', createRateLimit({ windowMs: 60_000, max: 300, keyFn: (req) => `analytics:${req.ip || 'unknown'}` }));
 app.use('/api/analytics', auth, tenantGuard, createAnalyticsRoutes(analyticsService, db));
+
+// Copilot drafts, SLA + presence, follow-up autopilot, channel hub, ROI reports
+const autopilotDeps = { tenantRepo, conversationRepo, messageRepo, leadRepo, widgetConfigRepo };
+app.use('/api/autopilot', createRateLimit({ windowMs: 60_000, max: 300, keyFn: (req) => `autopilot:${req.ip || 'unknown'}` }));
+app.use('/api/autopilot', auth, tenantGuard, createCopilotAutopilotRoutes(autopilotDeps));
 
 // Trust Center
 app.use('/api/trust', auth, tenantGuard, createTrustRoutes(uptimeRepo, securityRepo, incidentRepo, complianceRepo, dpaRepo, subprocessorRepo));
@@ -864,6 +884,18 @@ if (require.main === module) {
       logger.info('Webhook delivery worker started');
     } catch (err) {
       logger.error({ err }, 'Webhook delivery worker failed to start (non-fatal)');
+    }
+
+    // Hourly autopilot tick: queue due follow-ups (approval still required
+    // to send) and email ROI reports whose schedule is due.
+    try {
+      startAutopilotScheduler({
+        ...autopilotDeps,
+        listTenantIds: () => (db.prepare('SELECT id FROM tenants').all() as Array<{ id: string }>).map((r) => r.id),
+      });
+      logger.info('Autopilot scheduler started');
+    } catch (err) {
+      logger.error({ err }, 'Autopilot scheduler failed to start (non-fatal)');
     }
 
     // Start the background KB index worker (polls kb_jobs table)

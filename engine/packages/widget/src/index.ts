@@ -4,7 +4,8 @@ import { WidgetConfig } from './types';
 export { ChatWidget } from './chat-ui';
 export { streamChat } from './stream-client';
 export type { WidgetConfig, ChatMessage, StreamEvent, StreamClientOptions } from './types';
-export { BehaviorTracker, classifyBehaviorPath, proactivePromptFor, behaviorSourceBucket, BEHAVIOR_SOURCES } from './behavior';
+export { BehaviorTracker, classifyBehaviorPath, proactivePromptFor, assignProactiveVariant, behaviorSourceBucket, BEHAVIOR_SOURCES } from './behavior';
+export type { ProactiveVariant } from './behavior';
 export type { BehaviorEvent, BehaviorEventType, BehaviorSource } from './behavior';
 
   // Capture the script element IMMEDIATELY during execution — currentScript is null after this.

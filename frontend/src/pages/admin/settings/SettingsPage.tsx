@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef, type KeyboardEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PremiumCard, PremiumCardContent, PremiumCardHeader, PremiumCardTitle } from '../../../components/premium/PremiumCard';
 import { Badge } from '../../../components/premium/Badge';
@@ -12,10 +12,14 @@ import { apiClient } from '../../../lib/api-client';
 import { useToast } from '../../../components/ui/Toast';
 import { useAuth } from '../../../lib/auth-context';
 import { cn } from '../../../utils/cn';
+import {
+  DEFAULT_DISPLAY_PREFERENCES, applyDisplayPreferences, initDisplayPreferences,
+  saveDisplayPreferences, updateDisplayPreference, type DisplayPreferences,
+} from '../../../lib/display-preferences';
 
 const TABS = [
   'Workspace', 'Branding', 'Team Members', 'API Keys', 'Webhooks',
-  'Billing', 'Security', 'Notifications', 'Audit Logs', 'Danger Zone',
+  'Billing', 'Security', 'Notifications', 'Accessibility', 'Audit Logs', 'Danger Zone',
 ] as const;
 
 type Tab = (typeof TABS)[number];
@@ -32,12 +36,6 @@ const LANGUAGES = [
   { value: 'it', label: 'Italian' }, { value: 'pt', label: 'Portuguese' },
   { value: 'ja', label: 'Japanese' }, { value: 'zh', label: 'Chinese' },
   { value: 'ko', label: 'Korean' }, { value: 'ar', label: 'Arabic' },
-];
-
-const SESSION_TIMEOUTS = [
-  { value: '15', label: '15 minutes' }, { value: '30', label: '30 minutes' },
-  { value: '60', label: '1 hour' }, { value: '240', label: '4 hours' },
-  { value: '0', label: 'Never' },
 ];
 
 // Category values map to the backend's resourceType filter.
@@ -130,6 +128,19 @@ async function saveMergedSettings(
 
 export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState<Tab>('Workspace');
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let next: number | null = null;
+    if (e.key === 'ArrowRight') next = (index + 1) % TABS.length;
+    else if (e.key === 'ArrowLeft') next = (index - 1 + TABS.length) % TABS.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = TABS.length - 1;
+    if (next === null) return;
+    e.preventDefault();
+    setActiveTab(TABS[next]);
+    tabRefs.current[next]?.focus();
+  };
 
   return (
     <div className="bg-[#08080A] min-h-screen p-4 md:p-6">
@@ -138,11 +149,14 @@ export default function SettingsPage() {
 
         <div className="overflow-x-auto mb-8 -mx-4 md:-mx-0 px-4 md:px-0">
           <div className="flex gap-1 min-w-max border-b border-[rgba(255,255,255,0.08)] pb-px" role="tablist" aria-label="Settings sections">
-            {TABS.map(tab => (
+            {TABS.map((tab, index) => (
               <button
                 key={tab}
+                ref={el => { tabRefs.current[index] = el; }}
                 role="tab"
                 aria-selected={activeTab === tab}
+                tabIndex={activeTab === tab ? 0 : -1}
+                onKeyDown={e => onTabKeyDown(e, index)}
                 onClick={() => setActiveTab(tab)}
                 className={cn(
                   'px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-all duration-[var(--motion-functional)] rounded-t-lg',
@@ -166,6 +180,7 @@ export default function SettingsPage() {
         {activeTab === 'Billing' && <BillingSection />}
         {activeTab === 'Security' && <SecuritySection />}
         {activeTab === 'Notifications' && <NotificationsSection />}
+        {activeTab === 'Accessibility' && <AccessibilitySection />}
         {activeTab === 'Audit Logs' && <AuditLogsSection />}
         {activeTab === 'Danger Zone' && <DangerZoneSection />}
       </div>
@@ -301,7 +316,7 @@ function BrandingSection() {
             <Input label="Company Logo URL" value={logoUrl} onChange={e => setLogoUrl(e.target.value)} placeholder="https://example.com/logo.png" />
             {logoUrl && (
               <div className="mt-3 flex items-center gap-3 p-3 rounded-[var(--radius-md)] bg-[rgba(255,255,255,0.03)] border border-[rgba(255,255,255,0.06)]">
-                <img src={logoUrl} alt="Logo preview" className="h-10 w-10 object-contain rounded" onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+                <img src={logoUrl} alt="Logo preview" loading="lazy" decoding="async" className="h-10 w-10 object-contain rounded" onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }} />
                 <span className="text-xs text-[rgba(255,255,255,0.4)]">Preview</span>
               </div>
             )}
@@ -1024,35 +1039,34 @@ function BillingSection() {
 
 function SecuritySection() {
   const { addToast } = useToast();
-  const { tenant } = useAuth();
-  const [sessionTimeout, setSessionTimeout] = useState('60');
-  const [allowlistedIPs, setAllowlistedIPs] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    if (!tenant?.id) { setLoading(false); return; }
-    let cancelled = false;
-    fetchTenant(tenant.id)
-      .then(t => {
-        if (cancelled) return;
-        if (t.settings.sessionTimeout !== undefined) setSessionTimeout(String(t.settings.sessionTimeout));
-        if (typeof t.settings.allowlistedIPs === 'string') setAllowlistedIPs(t.settings.allowlistedIPs);
-      })
-      .catch(() => { if (!cancelled) { setLoadFailed(true); addToast('Failed to load security settings', 'error'); } })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [tenant?.id, addToast]);
-
-  const handleSave = async () => {
-    if (!tenant?.id || loadFailed) return;
+  // Session-timeout and IP-allowlist controls used to live here but were
+  // never enforced anywhere (values were saved and ignored), so they
+  // were removed rather than left as dead toggles. What remains is the
+  // real, wired control: changing your password (PUT /auth/password,
+  // which also revokes existing refresh tokens server-side).
+  const handleChangePassword = async () => {
+    if (newPassword.length < 8) {
+      addToast('New password must be at least 8 characters', 'error');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      addToast('New passwords do not match', 'error');
+      return;
+    }
     setSaving(true);
     try {
-      await saveMergedSettings(tenant.id, () => ({ sessionTimeout, allowlistedIPs }));
-      addToast('Security settings saved', 'success');
-    } catch {
-      addToast('Failed to save security settings', 'error');
+      await apiClient.put('/auth/password', { currentPassword, newPassword });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      addToast('Password updated. Other sessions have been signed out.', 'success');
+    } catch (err: any) {
+      addToast(err?.message || 'Failed to change password', 'error');
     } finally {
       setSaving(false);
     }
@@ -1062,28 +1076,26 @@ function SecuritySection() {
     <PremiumCard padding="lg">
       <PremiumCardHeader><PremiumCardTitle>Security Settings</PremiumCardTitle></PremiumCardHeader>
       <PremiumCardContent>
-        {loading ? (
-          <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
-        ) : (
         <div className="space-y-6 max-w-xl">
-          <Select label="Session Timeout" options={SESSION_TIMEOUTS} value={sessionTimeout} onChange={e => setSessionTimeout(e.target.value)} />
-
           <div>
-            <p className="text-sm font-medium text-[var(--color-neutral-700)] mb-1">Password Policy</p>
-            <div className="p-3 rounded-[var(--radius-md)] bg-[rgba(255,255,255,0.03)] border border-[rgba(255,255,255,0.06)] text-sm text-[rgba(255,255,255,0.6)] space-y-1">
-              <p>• Minimum 8 characters</p>
-              <p>• At least one uppercase letter</p>
-              <p>• At least one number</p>
-              <p>• At least one special character</p>
+            <p className="text-sm font-medium text-[var(--color-neutral-700)] mb-1">Change Password</p>
+            <p className="text-xs text-[rgba(255,255,255,0.4)] mb-3">
+              Minimum 8 characters. Changing your password signs out other sessions.
+            </p>
+            <div className="space-y-3">
+              <Input label="Current password" type="password" value={currentPassword}
+                onChange={e => setCurrentPassword(e.target.value)} autoComplete="current-password" />
+              <Input label="New password" type="password" value={newPassword}
+                onChange={e => setNewPassword(e.target.value)} autoComplete="new-password" />
+              <Input label="Confirm new password" type="password" value={confirmPassword}
+                onChange={e => setConfirmPassword(e.target.value)} autoComplete="new-password" />
             </div>
           </div>
-
-          <Input label="IP Allowlist (one per line)" value={allowlistedIPs} onChange={e => setAllowlistedIPs(e.target.value)}
-            placeholder="203.0.113.1&#10;198.51.100.0/24" />
-
-          <Button onClick={handleSave} loading={saving} disabled={loadFailed}>Save Security Settings</Button>
+          <Button onClick={handleChangePassword} loading={saving}
+            disabled={!currentPassword || !newPassword || !confirmPassword}>
+            Change Password
+          </Button>
         </div>
-        )}
       </PremiumCardContent>
     </PremiumCard>
   );
@@ -1092,12 +1104,11 @@ function SecuritySection() {
 function NotificationsSection() {
   const { addToast } = useToast();
   const { tenant } = useAuth();
-  const [emailNewConversation, setEmailNewConversation] = useState(true);
-  const [emailWeeklySummary, setEmailWeeklySummary] = useState(true);
-  const [emailMonthlyReport, setEmailMonthlyReport] = useState(true);
-  const [emailErrorAlerts, setEmailErrorAlerts] = useState(true);
-  const [emailBillingAlerts, setEmailBillingAlerts] = useState(true);
-  const [inAppNotifications, setInAppNotifications] = useState(true);
+  // Only wired controls remain: the email toggle gates lead-alert email
+  // dispatch and the Slack URL is used for lead alerts (see the API's
+  // lead notifier). Weekly/monthly/error/billing/in-app toggles were
+  // removed — nothing ever sent those notifications.
+  const [emailLeadAlerts, setEmailLeadAlerts] = useState(true);
   const [slackWebhookUrl, setSlackWebhookUrl] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -1110,12 +1121,7 @@ function NotificationsSection() {
       .then(t => {
         if (cancelled) return;
         const st = t.settings;
-        if (typeof st.emailNewConversation === 'boolean') setEmailNewConversation(st.emailNewConversation);
-        if (typeof st.emailWeeklySummary === 'boolean') setEmailWeeklySummary(st.emailWeeklySummary);
-        if (typeof st.emailMonthlyReport === 'boolean') setEmailMonthlyReport(st.emailMonthlyReport);
-        if (typeof st.emailErrorAlerts === 'boolean') setEmailErrorAlerts(st.emailErrorAlerts);
-        if (typeof st.emailBillingAlerts === 'boolean') setEmailBillingAlerts(st.emailBillingAlerts);
-        if (typeof st.inAppNotifications === 'boolean') setInAppNotifications(st.inAppNotifications);
+        if (typeof st.emailLeadAlerts === 'boolean') setEmailLeadAlerts(st.emailLeadAlerts);
         if (typeof st.slackWebhookUrl === 'string') setSlackWebhookUrl(st.slackWebhookUrl);
       })
       .catch(() => { if (!cancelled) { setLoadFailed(true); addToast('Failed to load notification settings', 'error'); } })
@@ -1125,11 +1131,14 @@ function NotificationsSection() {
 
   const handleSave = async () => {
     if (!tenant?.id || loadFailed) return;
+    if (slackWebhookUrl && !/^https:\/\//i.test(slackWebhookUrl.trim())) {
+      addToast('Slack Webhook URL must start with https://', 'error');
+      return;
+    }
     setSaving(true);
     try {
       await saveMergedSettings(tenant.id, () => ({
-        emailNewConversation, emailWeeklySummary, emailMonthlyReport,
-        emailErrorAlerts, emailBillingAlerts, inAppNotifications, slackWebhookUrl,
+        emailLeadAlerts, slackWebhookUrl: slackWebhookUrl.trim(),
       }));
       addToast('Notification settings saved', 'success');
     } catch {
@@ -1147,46 +1156,81 @@ function NotificationsSection() {
           <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
         ) : (
         <div className="space-y-6 max-w-xl">
-          <div>
-            <p className="text-sm font-semibold text-white mb-3">Email Notifications</p>
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-[rgba(255,255,255,0.7)]">New conversation alert</span>
-                <Switch checked={emailNewConversation} onChange={setEmailNewConversation} />
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-[rgba(255,255,255,0.7)]">Weekly summary</span>
-                <Switch checked={emailWeeklySummary} onChange={setEmailWeeklySummary} />
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-[rgba(255,255,255,0.7)]">Monthly report</span>
-                <Switch checked={emailMonthlyReport} onChange={setEmailMonthlyReport} />
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-[rgba(255,255,255,0.7)]">Error alerts</span>
-                <Switch checked={emailErrorAlerts} onChange={setEmailErrorAlerts} />
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-[rgba(255,255,255,0.7)]">Billing alerts</span>
-                <Switch checked={emailBillingAlerts} onChange={setEmailBillingAlerts} />
-              </div>
-            </div>
-          </div>
-
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-sm font-medium text-white">In-App Notifications</p>
-              <p className="text-xs text-[rgba(255,255,255,0.4)] mt-0.5">Show notifications within the dashboard</p>
+              <p className="text-sm font-medium text-white">Email lead alerts</p>
+              <p className="text-xs text-[rgba(255,255,255,0.4)] mt-0.5">
+                Email the workspace when a new lead is captured. Turning this off
+                stops lead-alert email only; Slack alerts below still fire.
+              </p>
             </div>
-            <Switch checked={inAppNotifications} onChange={setInAppNotifications} />
+            <Switch checked={emailLeadAlerts} onChange={setEmailLeadAlerts} ariaLabel="Email lead alerts" />
           </div>
 
-          <Input label="Slack Webhook URL" value={slackWebhookUrl} onChange={e => setSlackWebhookUrl(e.target.value)}
+          <Input label="Slack Webhook URL (lead alerts)" value={slackWebhookUrl}
+            onChange={e => setSlackWebhookUrl(e.target.value)}
             placeholder="https://hooks.slack.com/services/..." />
 
           <Button onClick={handleSave} loading={saving} disabled={loadFailed}>Save Notification Settings</Button>
         </div>
         )}
+      </PremiumCardContent>
+    </PremiumCard>
+  );
+}
+
+const DISPLAY_PREFERENCE_ROWS: Array<{
+  key: keyof DisplayPreferences; title: string; description: string;
+}> = [
+  { key: 'reduceMotion', title: 'Reduce motion', description: 'Minimise animations and transitions, and turn off smooth scrolling.' },
+  { key: 'highContrast', title: 'High contrast', description: 'Darker secondary text and underlined links for easier reading.' },
+  { key: 'largeText', title: 'Larger text', description: 'Increase the base text size across the dashboard and public pages.' },
+  { key: 'strongFocus', title: 'Strong focus highlight', description: 'Show a thick outline on the element selected with the keyboard.' },
+  { key: 'reduceEffects', title: 'Reduce visual effects', description: 'Turn off blur, shadows and filters for smoother scrolling on slower devices.' },
+];
+
+function AccessibilitySection() {
+  const { addToast } = useToast();
+  const [prefs, setPrefs] = useState<DisplayPreferences>(() => initDisplayPreferences());
+
+  const apply = (next: DisplayPreferences) => {
+    setPrefs(next);
+    saveDisplayPreferences(next);
+    applyDisplayPreferences(next);
+  };
+
+  return (
+    <PremiumCard padding="lg">
+      <PremiumCardHeader><PremiumCardTitle>Accessibility &amp; Display</PremiumCardTitle></PremiumCardHeader>
+      <PremiumCardContent>
+        <div className="space-y-6 max-w-xl">
+          <p className="text-sm text-[rgba(255,255,255,0.6)]">
+            These apply immediately and are saved on this browser only, so each
+            person can set up their own screen without changing the workspace
+            for anyone else.
+          </p>
+          <div className="space-y-4">
+            {DISPLAY_PREFERENCE_ROWS.map(row => (
+              <div key={row.key} className="flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-sm font-medium text-white">{row.title}</p>
+                  <p id={`display-pref-${row.key}-desc`} className="text-xs text-[rgba(255,255,255,0.4)] mt-0.5">{row.description}</p>
+                </div>
+                <Switch
+                  checked={prefs[row.key]}
+                  onChange={value => apply(updateDisplayPreference(prefs, row.key, value))}
+                  ariaLabel={row.title}
+                  ariaDescribedBy={`display-pref-${row.key}-desc`}
+                />
+              </div>
+            ))}
+          </div>
+          <Button
+            onClick={() => { apply({ ...DEFAULT_DISPLAY_PREFERENCES }); addToast('Display preferences reset', 'success'); }}
+          >
+            Reset to defaults
+          </Button>
+        </div>
       </PremiumCardContent>
     </PremiumCard>
   );

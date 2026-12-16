@@ -123,6 +123,32 @@ export interface LeadSummary extends SessionSummary {
   company?: string | null;
   qualificationStatus?: string;
   buyingIntent?: string;
+  crm?: LeadCrm;
+  scoring?: LeadScoring;
+}
+
+export interface LeadScoring {
+  score: number;
+  decayedScore: number;
+  decayHalfLifeDays: number;
+  daysSinceActivity: number;
+  lastActivityAt: string;
+  reasons: string[];
+  value: { amount: number; currency: string; basis: 'recorded_revenue' | 'team_estimate' } | null;
+  valueNote: string | null;
+}
+
+export type CrmStage = 'new' | 'contacted' | 'qualified' | 'proposal' | 'won' | 'lost';
+
+export interface LeadCrm {
+  stage: CrmStage;
+  expectedValue?: { amount: number; currency: string } | null;
+  tags: string[];
+  assignedToUserId: string | null;
+  assignedToEmail: string | null;
+  nextFollowUpAt: string | null;
+  lastContactedAt: string | null;
+  activity: Array<{ type: string; at: string; by: string | null; detail?: string }>;
 }
 
 export interface FollowUpSummary extends LeadSummary {

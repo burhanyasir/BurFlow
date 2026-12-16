@@ -349,10 +349,21 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       return res.status(404).json({ error: 'User not found' });
     }
 
-    const tenants = tenantRepo.findByOwner(user.id);
+    // Owned AND member workspaces: after a workspace switch the token
+    // may point at a workspace the user only belongs to, and the UI
+    // must show that workspace — not silently fall back to the first
+    // owned one while API calls still hit the switched workspace.
+    const byId = new Map<string, any>();
+    for (const t of [...tenantRepo.findByOwner(user.id), ...tenantRepo.findByMember(user.id)]) {
+      byId.set(t.id, t);
+    }
+    const tenants = [...byId.values()];
+    const claimTenantId = (req.user as any)?.tenantId as string | undefined;
+    const currentTenantId = claimTenantId && byId.has(claimTenantId) ? claimTenantId : null;
     res.json({
       user: { id: user.id, email: user.email, name: user.name, avatarUrl: user.avatarUrl, emailVerified: user.emailVerified },
-      tenants: tenants.map(t => ({ id: t.id, name: t.name, slug: t.slug, plan: t.plan, subscriptionStatus: t.subscriptionStatus })),
+      tenants: tenants.map(t => ({ id: t.id, name: t.name, slug: t.slug, plan: t.plan, subscriptionStatus: t.subscriptionStatus, role: tenantRepo.roleForUser(t.id, user.id) })),
+      currentTenantId,
     });
   });
 

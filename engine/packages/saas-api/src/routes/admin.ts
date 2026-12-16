@@ -12,6 +12,7 @@ import { createTtlCache } from '../utils/ttl-cache';
 import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
 import { buildSessionSummary, aggregateAnalytics, computeConversationIntel, buildLeadSummary, buildFollowUpSummary, isFollowUpExcluded } from '../services/conversation-intel';
 import type { KbJobQueue } from '../workers/kb-job-queue';
+import { parseCrmFilter, hasCrmFilter, matchesCrmFilter } from '../services/lead-crm';
 
 const logger = createLogger('saas-api:admin');
 
@@ -42,16 +43,19 @@ const SESSIONS_CACHE_TTL_MS = 15_000;
 const sessionsCache = createTtlCache<unknown>(SESSIONS_CACHE_TTL_MS);
 const analyticsCache = createTtlCache<unknown>(SESSIONS_CACHE_TTL_MS);
 
-/** Pages through every conversation for a tenant (listByTenant is page-based). */
-function listAllTenantConversations(repo: ConversationRepository, tenantId: string): Conversation[] {
-  const all: Conversation[] = [];
-  const PAGE_SIZE = 200;
-  for (let page = 1; ; page++) {
-    const { conversations } = repo.listByTenant(tenantId, page, PAGE_SIZE);
-    all.push(...conversations);
-    if (conversations.length < PAGE_SIZE) break;
-  }
-  return all;
+/**
+ * Bounded analytics scan: most recent conversations only. The previous
+ * implementation paged through EVERY conversation and then ran a
+ * messages query + lead query per conversation (unbounded N+1) on a
+ * 15s-polled endpoint. Aggregates now cover at most
+ * ANALYTICS_SCAN_LIMIT recent conversations and say so via `sampled`.
+ */
+export const ANALYTICS_SCAN_LIMIT = 500;
+function listRecentTenantConversations(
+  repo: ConversationRepository, tenantId: string,
+): { conversations: Conversation[]; total: number; sampled: boolean } {
+  const { conversations, total } = repo.listByTenant(tenantId, 1, ANALYTICS_SCAN_LIMIT);
+  return { conversations, total, sampled: total > conversations.length };
 }
 
 // Conversation status mixes the engine lifecycle (active/ended/escalated) with
@@ -174,16 +178,22 @@ export function createAdminRoutes(
         return res.json(cached);
       }
 
-      const conversations = listAllTenantConversations(conversationRepo, req.tenantId!);
-      const entries = conversations.map(conv => {
-        const { messages } = messageRepo.listByConversation(conv.id, 1, 500);
-        return {
-          conversation: conv,
-          messages,
-          lead: leadRepo.findBySession(req.tenantId!, conv.sessionId),
-        };
-      });
-      const payload = aggregateAnalytics(entries);
+      const { conversations, total, sampled } =
+        listRecentTenantConversations(conversationRepo, req.tenantId!);
+      const messagesByConv = messageRepo.listByConversations(conversations.map(c => c.id), 500);
+      const leadsBySession = leadRepo.findBySessions(
+        req.tenantId!, conversations.map(c => c.sessionId));
+      const entries = conversations.map(conv => ({
+        conversation: conv,
+        messages: messagesByConv.get(conv.id) || [],
+        lead: leadsBySession.get(conv.sessionId) || null,
+      }));
+      const payload = {
+        ...aggregateAnalytics(entries),
+        scannedConversations: conversations.length,
+        totalConversations: total,
+        sampled,
+      };
       analyticsCache.set(cacheKey, payload);
       res.json(payload);
     } catch (err: any) {
@@ -467,11 +477,13 @@ export function createAdminRoutes(
       // Enrich each conversation with intelligence derived from its stored
       // transcript + captured lead so the dashboard's hasIntel gate passes and
       // persona/funnel/buying-intent fields render real values.
-      const sessions = result.conversations.map(conv => {
-        const { messages } = messageRepo.listByConversation(conv.id, 1, 500);
-        const lead = leadRepo.findBySession(req.tenantId!, conv.sessionId);
-        return buildSessionSummary(conv, messages, lead);
-      });
+      const messagesByConv = messageRepo.listByConversations(
+        result.conversations.map(c => c.id), 500);
+      const leadsBySession = leadRepo.findBySessions(
+        req.tenantId!, result.conversations.map(c => c.sessionId));
+      const sessions = result.conversations.map(conv =>
+        buildSessionSummary(
+          conv, messagesByConv.get(conv.id) || [], leadsBySession.get(conv.sessionId) || null));
       const payload = { sessions, total: result.total || 0, limit: limitNum, offset: (pageNum - 1) * limitNum };
       sessionsCache.set(cacheKey, payload);
       res.json(payload);
@@ -732,46 +744,64 @@ export function createAdminRoutes(
   // so the Lead Inbox renders persona/funnel/intent/turns instead of blanks, and
   // sessionId points at the conversation id (the detail page + status/owner
   // actions resolve by conversation id).
-  const enrichLead = (tenantId: string) => (lead: import('@conversation-engine/saas-core').Lead) => {
-    // Only enrich from a conversation owned by this tenant. A lead row
-    // pointing at another tenant's conversation (legacy/bad data) must
-    // not leak that transcript — or even its id — into this tenant.
-    const linked = lead.conversationId
-      ? conversationRepo.findById(lead.conversationId)
-      : null;
-    const conversation = linked && linked.tenantId === tenantId ? linked : null;
-    const conv = conversation || conversationRepo.findBySession(tenantId, lead.sessionId);
-    const messages = conv ? (messageRepo.listByConversation(conv.id, 1, 500).messages || []) : [];
-    const safeLead = conversation || !lead.conversationId
-      ? lead
-      : { ...lead, conversationId: undefined };
-    return buildLeadSummary(conv, messages, safeLead);
+  // Batched enrichment: 3 queries total for a page of leads instead of
+  // up to 3 queries per lead. Only enrich from a conversation owned by
+  // this tenant — a lead row pointing at another tenant's conversation
+  // (legacy/bad data) must not leak that transcript, or even its id.
+  const enrichLeadsBatched = <T,>(
+    tenantId: string,
+    leads: import('@conversation-engine/saas-core').Lead[],
+    build: (conv: Conversation | null, messages: any[], lead: any) => T,
+  ): T[] => {
+    const linkedById = conversationRepo.findByIds(
+      leads.map(l => l.conversationId).filter(Boolean) as string[]);
+    const convBySession = conversationRepo.findBySessions(
+      tenantId, leads.map(l => l.sessionId));
+    const convFor = (lead: import('@conversation-engine/saas-core').Lead) => {
+      const linked = lead.conversationId ? linkedById.get(lead.conversationId) : undefined;
+      const conversation = linked && linked.tenantId === tenantId ? linked : null;
+      return {
+        conversation,
+        conv: conversation || convBySession.get(lead.sessionId) || null,
+      };
+    };
+    const messagesByConv = messageRepo.listByConversations(
+      leads.map(l => convFor(l).conv?.id).filter(Boolean) as string[], 500);
+    return leads.map(lead => {
+      const { conversation, conv } = convFor(lead);
+      const safeLead = conversation || !lead.conversationId
+        ? lead
+        : { ...lead, conversationId: undefined };
+      return build(conv, conv ? (messagesByConv.get(conv.id) || []) : [], safeLead);
+    });
   };
 
   router.get('/leads', adminOnly, (req: Request, res: Response) => {
     try {
       const { page, limit } = parsePagination(req.query as any, { limit: 50, maxLimit: 200 });
-      const result = leadRepo.findByTenant(req.tenantId!, page, limit);
+      const { filter: crmFilter, error: crmError } = parseCrmFilter(req.query as Record<string, any>);
+      if (crmError) return res.status(400).json({ error: crmError });
+      // CRM fields live in lead metadata: filter before paginating.
+      const result = hasCrmFilter(crmFilter)
+        ? (() => {
+            const scanned = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: 1000, maxLimit: 1000 });
+            const matched = scanned.leads.filter(l => matchesCrmFilter(l, crmFilter, (req.user as any)?.sub));
+            return { leads: matched.slice((page - 1) * limit, page * limit), total: matched.length };
+          })()
+        : leadRepo.findByTenant(req.tenantId!, page, limit);
       // The header must not call every lead "qualified": report the real
       // qualified count (sales + marketing qualified) alongside the total.
       const qualifiedTotal =
         leadRepo.searchLeads(req.tenantId!, { status: 'sales_qualified', page: 1, limit: 1 }).total +
         leadRepo.searchLeads(req.tenantId!, { status: 'marketing_qualified', page: 1, limit: 1 }).total;
-      res.json({ leads: result.leads.map(enrichLead(req.tenantId!)), total: result.total, qualifiedTotal, limit, offset: (page - 1) * limit });
+      res.json({ leads: enrichLeadsBatched(req.tenantId!, result.leads, buildLeadSummary), total: result.total, qualifiedTotal, limit, offset: (page - 1) * limit });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Admin leads fetch failed');
       res.status(500).json({ error: 'Failed to fetch leads' });
     }
   });
 
-  const enrichFollowUp = (tenantId: string) => (lead: import('@conversation-engine/saas-core').Lead) => {
-    const conversation = lead.conversationId
-      ? conversationRepo.findById(lead.conversationId)
-      : null;
-    const conv = conversation || conversationRepo.findBySession(tenantId, lead.sessionId);
-    const messages = conv ? (messageRepo.listByConversation(conv.id, 1, 500).messages || []) : [];
-    return buildFollowUpSummary(conv, messages, lead);
-  };
+
 
   router.get('/followups', adminOnly, (req: Request, res: Response) => {
     try {
@@ -784,7 +814,7 @@ export function createAdminRoutes(
         l.qualificationStatus !== 'disqualified' && !isFollowUpExcluded(l));
       const pageLeads = queue.slice((page - 1) * limit, page * limit);
       res.json({
-        followups: pageLeads.map(enrichFollowUp(req.tenantId!)),
+        followups: enrichLeadsBatched(req.tenantId!, pageLeads, buildFollowUpSummary),
         total: queue.length,
         limit,
         offset: (page - 1) * limit,

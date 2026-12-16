@@ -1,20 +1,29 @@
 import { Router, Request, Response } from 'express';
 import {
   LeadRepository, LeadService, WebhookRepository, WebhookDeliveryRepository, ConversationRepository,
-  Lead, QualificationStatus, BuyingIntentLevel,
+  TenantRepository, Lead, QualificationStatus, BuyingIntentLevel,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validationError, validateUUID } from '../middleware/validate';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { toCsv } from '../utils/csv-formatter';
 import { adminOrOwner, staffOrAbove } from '../middleware/roles';
+import {
+  crmOf, validateCrmPatch, hasCrmPatch, applyCrmPatch,
+  parseCrmFilter, hasCrmFilter, matchesCrmFilter, CRM_STAGES,
+} from '../services/lead-crm';
+import {
+  buildIcsCalendar, buildReminders, isValidTimezone, REMINDER_DELIVERY_NOTE,
+} from '../services/booking-calendar';
+import { buildRevenueAttribution, validateRevenueInput } from '../services/revenue-attribution';
+import { explainLeadScore } from '../services/lead-scoring';
 
 const logger = createLogger('saas-api:leads');
 
 const VALID_QUALIFICATION_STATUSES: QualificationStatus[] = ['unqualified', 'marketing_qualified', 'sales_qualified', 'disqualified'];
 const VALID_BUYING_INTENTS: BuyingIntentLevel[] = ['low', 'medium', 'high'];
 
-const EXPORT_HEADERS = ['Date', 'Name', 'Email', 'Phone', 'Company', 'Score', 'Status', 'Source', 'Session ID'];
+const EXPORT_HEADERS = ['Date', 'Name', 'Email', 'Phone', 'Company', 'Score', 'Status', 'Source', 'Session ID', 'Stage', 'Tags', 'Assigned To', 'Next Follow-up'];
 
 function serializeLead(lead: Lead) {
   return {
@@ -30,6 +39,8 @@ function serializeLead(lead: Lead) {
     buyingIntent: lead.buyingIntent,
     source: lead.source,
     metadata: lead.metadata,
+    crm: crmOf(lead),
+    scoring: explainLeadScore(lead),
     notes: lead.notes,
     createdAt: lead.createdAt,
     updatedAt: lead.updatedAt,
@@ -47,6 +58,10 @@ function leadToCsvRow(lead: Lead): (string | number)[] {
     lead.qualificationStatus,
     lead.source,
     lead.sessionId,
+    crmOf(lead).stage,
+    crmOf(lead).tags.join('; '),
+    crmOf(lead).assignedToEmail || crmOf(lead).assignedToUserId || '',
+    crmOf(lead).nextFollowUpAt || '',
   ];
 }
 
@@ -55,6 +70,7 @@ export function createLeadRoutes(
   webhookRepo?: WebhookRepository,
   webhookDeliveryRepo?: WebhookDeliveryRepository,
   conversationRepo?: ConversationRepository,
+  tenantRepo?: TenantRepository,
 ): Router {
   const router = Router();
   const leadService = new LeadService(leadRepo);
@@ -70,9 +86,19 @@ export function createLeadRoutes(
       const minScore = req.query.minScore !== undefined ? parseInt(req.query.minScore as string, 10) : undefined;
       const startDate = req.query.startDate as string | undefined;
       const endDate = req.query.endDate as string | undefined;
+      const { filter: crmFilter, error: crmError } = parseCrmFilter(req.query as Record<string, any>);
+      if (crmError) return res.status(400).json({ error: crmError });
 
       let result: { leads: Lead[]; total: number };
-      if (email) {
+      if (hasCrmFilter(crmFilter)) {
+        // CRM fields live in metadata, so filter before paginating over a
+        // bounded scan (same pattern as the follow-up queue).
+        const scanned = leadRepo.searchLeads(tenantId, {
+          status, search, minScore, startDate, endDate, page: 1, limit: 1000, maxLimit: 1000,
+        });
+        const matched = scanned.leads.filter(l => matchesCrmFilter(l, crmFilter, (req.user as any)?.sub));
+        result = { leads: matched.slice((page - 1) * limit, page * limit), total: matched.length };
+      } else if (email) {
         const byEmail = leadRepo.findByEmail(tenantId, email);
         result = {
           leads: byEmail ? [byEmail] : [],
@@ -96,6 +122,53 @@ export function createLeadRoutes(
     }
   });
 
+
+  // CRM-lite pipeline summary: stage counts, overdue follow-ups and
+  // unassigned open leads over a bounded scan. Counts only, no PII.
+  router.get('/pipeline', (req: Request, res: Response) => {
+    try {
+      const { leads, total } = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: 1000, maxLimit: 1000 });
+      const stages: Record<string, number> = Object.fromEntries(CRM_STAGES.map(s => [s, 0]));
+      let overdue = 0;
+      let unassignedOpen = 0;
+      const expectedOpenByCurrency = new Map<string, number>();
+      const recordedByCurrency = new Map<string, number>();
+      let leadsWithValue = 0;
+      const now = new Date().toISOString();
+      for (const lead of leads) {
+        const crm = crmOf(lead);
+        stages[crm.stage]++;
+        const open = crm.stage !== 'won' && crm.stage !== 'lost';
+        if (open && crm.nextFollowUpAt && crm.nextFollowUpAt < now) overdue++;
+        if (open && !crm.assignedToUserId) unassignedOpen++;
+        const scoring = explainLeadScore(lead);
+        if (scoring.value) {
+          leadsWithValue++;
+          const map = scoring.value.basis === 'recorded_revenue'
+            ? recordedByCurrency : expectedOpenByCurrency;
+          if (scoring.value.basis === 'recorded_revenue' || open) {
+            map.set(scoring.value.currency,
+              Math.round(((map.get(scoring.value.currency) || 0) + scoring.value.amount) * 100) / 100);
+          }
+        }
+      }
+      res.json({
+        stages, overdue, unassignedOpen, scanned: leads.length, total,
+        truncated: total > leads.length,
+        // Value is only what was recorded or team-entered, per currency;
+        // currencies are never summed together and scores never imply money.
+        value: {
+          expectedOpenByCurrency: [...expectedOpenByCurrency.entries()].map(([currency, amount]) => ({ currency, amount })),
+          recordedByCurrency: [...recordedByCurrency.entries()].map(([currency, amount]) => ({ currency, amount })),
+          leadsWithValue,
+          coveragePct: leads.length ? Math.round((leadsWithValue / leads.length) * 1000) / 10 : null,
+        },
+      });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Lead pipeline summary failed');
+      res.status(500).json({ error: 'Failed to load lead pipeline' });
+    }
+  });
 
   // Booking requests collected by the widget (demo / appointment /
   // Booking requests carry visitor name/contact PII: staff and above only.
@@ -136,6 +209,8 @@ export function createLeadRoutes(
       requestedAt: booking.requestedAt || lead.createdAt,
       decidedAt: booking.decidedAt || null,
       decidedBy: booking.decidedBy || null,
+      timezone: booking.timezone || null,
+      reminders: Array.isArray(booking.reminders) ? booking.reminders : [],
       createdAt: lead.createdAt,
     };
   }
@@ -174,6 +249,84 @@ export function createLeadRoutes(
     }
   });
 
+  // Calendar sync: .ics export for one booking or the whole list.
+  // Staff-only and no-store: events carry visitor name/contact PII.
+  function sendIcs(res: Response, bookings: any[], filename: string) {
+    const { ics, included, skipped } = buildIcsCalendar(bookings, { calendarName: 'BurFlow bookings' });
+    res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Calendar-Events', String(included));
+    res.setHeader('X-Calendar-Skipped', String(skipped));
+    return res.send(ics);
+  }
+
+  router.get('/bookings/calendar.ics', staffOrAbove(), (req: Request, res: Response) => {
+    try {
+      const status = typeof req.query.status === 'string' ? req.query.status : 'confirmed';
+      if (status !== 'all' && !BOOKING_STATUSES.includes(status as BookingStatus)) {
+        return res.status(400).json({ error: `status must be one of: ${BOOKING_STATUSES.join(', ')}, all` });
+      }
+      const bookings = collectBookings(req.tenantId!)
+        .filter(b => status === 'all' || b.status === status);
+      return sendIcs(res, bookings, 'burflow-bookings.ics');
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Booking calendar export failed');
+      return res.status(500).json({ error: 'Failed to export booking calendar' });
+    }
+  });
+
+  router.get('/bookings/:id/calendar.ics', staffOrAbove(), (req: Request, res: Response) => {
+    try {
+      const booking = collectBookings(req.tenantId!).find(b => b.id === String(req.params.id));
+      if (!booking) return res.status(404).json({ error: 'Booking request not found' });
+      if (!booking.date || !booking.time) {
+        return res.status(422).json({ error: 'Booking has no preferred date/time to put on a calendar' });
+      }
+      return sendIcs(res, [booking], `burflow-booking-${booking.id}.ics`);
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Booking calendar export failed');
+      return res.status(500).json({ error: 'Failed to export booking calendar' });
+    }
+  });
+
+  // Reminder queue across confirmed bookings. Queued only: delivery is
+  // reported as not_sent because no visitor-reminder sender is wired up.
+  router.get('/bookings/reminders', staffOrAbove(), (req: Request, res: Response) => {
+    try {
+      const reminders = collectBookings(req.tenantId!)
+        .flatMap(b => (Array.isArray(b.reminders) ? b.reminders : []))
+        .filter((r: any) => r && r.status !== 'cancelled')
+        .sort((a: any, b: any) => String(a.dueAtUtc || a.dueLocal).localeCompare(String(b.dueAtUtc || b.dueLocal)));
+      res.json({ reminders, total: reminders.length, deliveryNote: REMINDER_DELIVERY_NOTE });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'List booking reminders failed');
+      res.status(500).json({ error: 'Failed to list booking reminders' });
+    }
+  });
+
+  // ROI centre: assisted revenue from values recorded on leads only.
+  router.get('/revenue-attribution', staffOrAbove(), (req: Request, res: Response) => {
+    try {
+      const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
+      const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : undefined;
+      for (const [field, value] of [['startDate', startDate], ['endDate', endDate]] as const) {
+        if (value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+          return res.status(400).json({ error: `${field} must be yyyy-mm-dd`, field });
+        }
+      }
+      const CAP = 10000;
+      const { leads, total } = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: CAP, maxLimit: CAP });
+      res.json(buildRevenueAttribution(leads, collectBookings(req.tenantId!), {
+        startDate, endDate, truncated: total > leads.length,
+      }));
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Revenue attribution failed');
+      res.status(500).json({ error: 'Failed to load revenue attribution' });
+    }
+  });
+
   // Confirm / decline / reopen one booking request. Tenant-scoped: a
   // booking id from another workspace is a 404, never a cross-tenant write.
   router.patch('/bookings/:id', staffOrAbove(), requireJsonObject, (req: Request, res: Response) => {
@@ -188,18 +341,33 @@ export function createLeadRoutes(
         bookingCopies(l).some((b: any) => b && (b.id || l.id) === bookingId));
       if (!lead) return res.status(404).json({ error: 'Booking request not found' });
 
+      const timezoneInput = (req.body || {}).timezone;
+      if (timezoneInput !== undefined && timezoneInput !== null && !isValidTimezone(timezoneInput)) {
+        return res.status(400).json({ error: 'timezone must be a valid IANA timezone, e.g. Asia/Karachi', field: 'timezone' });
+      }
       const now = new Date().toISOString();
       const actor = (req.user as any)?.email || (req.user as any)?.sub || null;
-      const decide = (booking: any) => ({
-        ...booking,
-        status,
-        decidedAt: status === 'requested' ? null : now,
-        decidedBy: status === 'requested' ? null : actor,
-        statusHistory: [
-          ...(Array.isArray(booking.statusHistory) ? booking.statusHistory : []),
-          { status, at: now, by: actor },
-        ],
-      });
+      const decide = (booking: any) => {
+        const decided = {
+          ...booking,
+          status,
+          timezone: timezoneInput !== undefined ? timezoneInput : (booking.timezone || null),
+          decidedAt: status === 'requested' ? null : now,
+          decidedBy: status === 'requested' ? null : actor,
+          statusHistory: [
+            ...(Array.isArray(booking.statusHistory) ? booking.statusHistory : []),
+            { status, at: now, by: actor },
+          ],
+        };
+        // Confirming queues reminders; declining/reopening stands them down.
+        // Queued only — nothing is sent (see REMINDER_DELIVERY_NOTE).
+        decided.reminders = buildReminders({
+          ...decided,
+          email: decided.email || lead.email || null,
+          phone: decided.phone || lead.phone || null,
+        }, new Date(now));
+        return decided;
+      };
       const metadata: any = { ...(lead.metadata || {}) };
       let updatedBooking: any = null;
       if (Array.isArray(metadata.bookingRequests) && metadata.bookingRequests.length) {
@@ -298,25 +466,76 @@ export function createLeadRoutes(
           errors.push('leadScore must be a number between 0 and 100');
         }
       }
+      let revenueMetadata: Record<string, unknown> | undefined;
+      if (body.revenue !== undefined) {
+        if (body.revenue === null) {
+          revenueMetadata = { ...(lead.metadata || {}) };
+          delete revenueMetadata.revenue;
+        } else {
+          const checked = validateRevenueInput(body.revenue);
+          if ('error' in checked) errors.push(checked.error);
+          else {
+            revenueMetadata = {
+              ...(lead.metadata || {}),
+              revenue: {
+                ...checked.revenue,
+                source: 'manual',
+                recordedAt: new Date().toISOString(),
+                recordedBy: (req.user as any)?.email || (req.user as any)?.sub || null,
+              },
+            };
+          }
+        }
+      }
       if (body.notes !== undefined) {
-        if (typeof body.notes === 'string') {
+        if (typeof body.notes === 'string' && body.notes.length <= 10000) {
           updates.notes = body.notes;
         } else {
-          errors.push('notes must be a string');
+          errors.push('notes must be a string (max 10000 chars)');
         }
       }
       for (const field of ['email', 'phone', 'name', 'company'] as const) {
         if (body[field] !== undefined) {
-          if (typeof body[field] === 'string') {
-            updates[field] = body[field];
+          if (typeof body[field] === 'string' && body[field].length <= 320) {
+            updates[field] = body[field].trim();
           } else {
-            errors.push(`${field} must be a string`);
+            errors.push(`${field} must be a string (max 320 chars)`);
           }
+        }
+      }
+      if (updates.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(updates.email)) {
+        errors.push('email must be a valid email address');
+      }
+
+      // CRM-lite fields (stage/tags/assignee/follow-up/activity).
+      let crmMetadata: Record<string, unknown> | undefined;
+      if (hasCrmPatch(body)) {
+        const { patch, errors: crmErrors } = validateCrmPatch(body);
+        errors.push(...crmErrors);
+        if (patch.assignedToUserId) {
+          // Assignee must be a real member/owner of THIS workspace;
+          // assigning to a foreign user id would leak the lead's
+          // existence and strand it with someone who cannot open it.
+          const assigneeId = patch.assignedToUserId === 'me' ? (req.user as any)?.sub : patch.assignedToUserId;
+          const role = tenantRepo ? tenantRepo.roleForUser(req.tenantId!, assigneeId) : null;
+          if (!tenantRepo || !role) {
+            errors.push('assignedToUserId must be a member of this workspace');
+          } else {
+            patch.assignedToUserId = assigneeId;
+            patch.assignedToEmail = assigneeId === (req.user as any)?.sub
+              ? ((req.user as any)?.email || null) : null;
+          }
+        }
+        if (crmErrors.length === 0 && errors.length === 0) {
+          const actor = (req.user as any)?.email || (req.user as any)?.sub || null;
+          crmMetadata = applyCrmPatch(lead, patch, actor);
         }
       }
 
       if (errors.length > 0) return validationError(res, errors as any);
+      if (crmMetadata) updates.metadata = crmMetadata;
 
+      if (revenueMetadata) updates.metadata = revenueMetadata;
       const updated = leadRepo.updateLead(lead.id, req.tenantId!, updates);
       res.json({ lead: serializeLead(updated!) });
     } catch (err: any) {
@@ -376,6 +595,21 @@ export function createLeadRoutes(
           }
           conversationId = conversation.id;
         }
+        let webhookMetadata = data.metadata && typeof data.metadata === 'object' ? { ...data.metadata } : undefined;
+        const revenueInput = data.revenue !== undefined ? data.revenue : webhookMetadata?.revenue;
+        if (revenueInput !== undefined && revenueInput !== null) {
+          const checked = validateRevenueInput(revenueInput);
+          if ('error' in checked) {
+            return res.status(400).json({ error: checked.error, field: 'revenue' });
+          }
+          webhookMetadata = {
+            ...(webhookMetadata || {}),
+            revenue: {
+              ...checked.revenue, source: 'webhook',
+              recordedAt: new Date().toISOString(), recordedBy: null,
+            },
+          };
+        }
         const leadScore = typeof data.leadScore === 'number' ? data.leadScore : 0;
         const buyingIntent = (data.buyingIntent || 'low') as BuyingIntentLevel;
         const sessionId = data.sessionId || `webhook_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -391,7 +625,7 @@ export function createLeadRoutes(
           leadScore,
           buyingIntent,
           source: 'api',
-          metadata: data.metadata && typeof data.metadata === 'object' ? data.metadata : undefined,
+          metadata: webhookMetadata,
         });
         if (!result) {
           return res.status(400).json({ error: 'Lead requires at least one contact field (email, phone, name, company)' });

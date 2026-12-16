@@ -1,0 +1,79 @@
+/* Display preferences (Settings → Accessibility) + baseline a11y helpers.
+   Attributes are set on <html> by lib/display-preferences.ts before paint. */
+
+/* Skip link: visually hidden until keyboard focus lands on it. */
+.skip-link {
+  position: absolute;
+  left: 1rem;
+  top: -100%;
+  z-index: 100;
+  padding: 0.5rem 1rem;
+  border-radius: 0.5rem;
+  background: var(--color-accent-600, #006248);
+  color: #fff;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.skip-link:focus-visible {
+  top: 1rem;
+}
+
+/* Large text: rem-based layout scales with the root size. */
+html[data-large-text='true'] {
+  font-size: 112.5%;
+}
+
+/* Reduced motion: user toggle, and the OS setting even without a toggle. */
+html[data-reduce-motion='true'] {
+  scroll-behavior: auto;
+}
+html[data-reduce-motion='true'] *,
+html[data-reduce-motion='true'] *::before,
+html[data-reduce-motion='true'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* High contrast: deepen secondary text/accent, underline prose links. */
+html[data-high-contrast='true'] {
+  --color-neutral-400: #4b4b55;
+  --color-neutral-500: #33333b;
+  --color-accent-600: #003d2c;
+}
+html[data-high-contrast='true'] p a,
+html[data-high-contrast='true'] li a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Strong focus: one unmissable outline for keyboard navigation. */
+html[data-strong-focus='true'] :focus-visible {
+  outline: 3px solid var(--color-accent-600, #006248) !important;
+  outline-offset: 2px;
+}
+
+/* Reduced effects (performance): blur/shadow/filter are the expensive
+   paint paths on low-end devices; dropping them keeps scrolling smooth. */
+html[data-reduce-effects='true'] *,
+html[data-reduce-effects='true'] *::before,
+html[data-reduce-effects='true'] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+  filter: none !important;
+}

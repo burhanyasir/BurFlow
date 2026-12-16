@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode, type ComponentType } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode, type ComponentType } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
@@ -24,6 +24,147 @@ import { Logo } from '../landing/primitives';
 import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
 import { fetchWithAuth } from '../../lib/api-client';
+import { fetchActionInbox, useBackoffPolling, type ActionInbox, type ActionKind } from '../../hooks/useConversationIntelligence';
+
+const ACTION_KIND_LABELS: Record<ActionKind, string> = {
+  handoff: 'Handoff',
+  booking: 'Booking',
+  unanswered: 'Unanswered',
+  followup: 'Follow-up',
+};
+
+function timeAgo(iso: string): string {
+  const ms = Date.now() - new Date(iso).getTime();
+  if (!Number.isFinite(ms) || ms < 60_000) return 'just now';
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
+/**
+ * Unified Action Inbox bell: handoffs, booking requests, unanswered
+ * questions and hot-lead follow-ups in one queue, with a live badge.
+ */
+function ActionInboxBell() {
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
+  const [inbox, setInbox] = useState<ActionInbox | null>(null);
+  const [error, setError] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  const load = useCallback(async (): Promise<boolean> => {
+    try {
+      setInbox(await fetchActionInbox(20));
+      setError(false);
+      return true;
+    } catch {
+      setError(true);
+      return false;
+    }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+  useBackoffPolling(load, 60_000);
+
+  useEffect(() => {
+    if (!open) return;
+    load();
+    const onPointerDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open, load]);
+
+  const total = inbox?.total ?? 0;
+  return (
+    <div ref={rootRef} className="relative shrink-0">
+      <button
+        aria-label={total > 0 ? `Action inbox, ${total} items need attention` : 'Action inbox'}
+        aria-haspopup="true"
+        aria-expanded={open}
+        title="Action inbox"
+        onClick={() => setOpen((o) => !o)}
+        className="relative grid size-10 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground"
+      >
+        <Bell className="size-4" />
+        {total > 0 && (
+          <span className="absolute -right-0.5 -top-0.5 grid min-w-5 place-items-center rounded-full bg-primary px-1 text-[10px] font-bold leading-5 text-primary-foreground">
+            {total > 99 ? '99+' : total}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div
+          role="menu"
+          aria-label="Action inbox"
+          className="absolute right-0 top-12 z-40 w-[min(22rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-hairline bg-surface shadow-soft"
+        >
+          <div className="flex items-center justify-between border-b border-hairline px-4 py-3">
+            <p className="text-sm font-semibold">Action inbox</p>
+            <span className="text-xs text-muted-foreground">
+              {total > 0 ? `${total} need${total === 1 ? 's' : ''} attention` : 'All caught up'}
+            </span>
+          </div>
+          {error && !inbox ? (
+            <div className="px-4 py-6 text-center">
+              <p className="text-sm text-muted-foreground">Could not load your action inbox.</p>
+              <button onClick={load} className="mt-2 text-xs font-semibold text-primary hover:underline">
+                Retry
+              </button>
+            </div>
+          ) : !inbox ? (
+            <div className="space-y-2 px-4 py-4" aria-label="Loading action inbox">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="h-12 animate-pulse rounded-xl bg-surface-2" />
+              ))}
+            </div>
+          ) : inbox.items.length === 0 ? (
+            <p className="px-4 py-6 text-center text-sm text-muted-foreground">
+              Nothing needs attention. Handoffs, booking requests, unanswered
+              questions and hot-lead follow-ups will appear here.
+            </p>
+          ) : (
+            <ul className="max-h-[min(24rem,70vh)] overflow-y-auto py-1">
+              {inbox.items.map((item) => (
+                <li key={item.id}>
+                  <button
+                    role="menuitem"
+                    onClick={() => { setOpen(false); navigate(item.href); }}
+                    className="flex w-full items-start gap-3 px-4 py-2.5 text-left transition hover:bg-surface-2"
+                  >
+                    <span className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                      item.priority === 'high' ? 'bg-primary text-primary-foreground' : 'bg-ember-soft text-foreground'
+                    }`}>
+                      {ACTION_KIND_LABELS[item.kind]}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium">{item.title}</span>
+                      <span className="block truncate text-xs text-muted-foreground">{item.detail}</span>
+                    </span>
+                    <span className="shrink-0 text-[11px] text-muted-foreground">{timeAgo(item.createdAt)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {inbox && inbox.total > inbox.items.length && (
+            <p className="border-t border-hairline px-4 py-2 text-center text-[11px] text-muted-foreground">
+              Showing {inbox.items.length} of {inbox.total}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 interface DashNavItem {
   to: string;
@@ -50,6 +191,7 @@ const NAV_MORE: DashNavItem[] = [
   { to: '/dashboard/unanswered', label: 'Unanswered', icon: HelpCircle, admin: true },
   { to: '/dashboard/citations', label: 'Citations', icon: Quote, admin: true },
   { to: '/dashboard/followups', label: 'Follow-ups', icon: Clock, admin: true },
+  { to: '/dashboard/autopilot', label: 'Copilot & Autopilot', icon: Bot, admin: true },
   { to: '/dashboard/settings', label: 'Settings', icon: Settings, admin: true },
 ];
 
@@ -123,6 +265,7 @@ export function DashShell({
 
   return (
     <div className="flex min-h-screen w-full bg-background text-foreground">
+      <a href="#main-content" className="skip-link">Skip to main content</a>
       {/* ─── Sidebar (desktop) ─────────────────────────────────── */}
       <aside
         className={`sticky top-0 hidden h-screen shrink-0 flex-col border-r border-hairline bg-surface md:flex ${
@@ -229,14 +372,7 @@ export function DashShell({
               className="h-10 w-full rounded-full border border-hairline bg-surface pl-9 pr-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
             />
           </div>
-          <button
-            aria-label="Unanswered questions"
-            title="Unanswered questions"
-            onClick={() => navigate('/dashboard/unanswered')}
-            className="relative grid size-10 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground"
-          >
-            <Bell className="size-4" />
-          </button>
+          <ActionInboxBell />
           <button
             aria-label="Log out"
             onClick={logout}
@@ -247,6 +383,8 @@ export function DashShell({
         </header>
 
         <main
+          id="main-content"
+          tabIndex={-1}
           className={`flex-1 px-4 py-8 md:px-8 md:py-10 ${
             className ? className.replace('p-0', 'p-0') : ''
           }`}

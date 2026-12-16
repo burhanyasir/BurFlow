@@ -20,7 +20,7 @@ export function WorkspaceSwitcher() {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!user?.role || !['admin', 'owner'].includes(user.role)) return;
+    if (!user) return;
     let cancelled = false;
     authClient.listAgencyWorkspaces()
       .then((data) => {
@@ -35,7 +35,7 @@ export function WorkspaceSwitcher() {
       })
       .catch(() => { if (!cancelled) setEntries([]); });
     return () => { cancelled = true; };
-  }, [user?.role, tenant]);
+  }, [user, tenant]);
 
   useEffect(() => {
     if (!open) return;
