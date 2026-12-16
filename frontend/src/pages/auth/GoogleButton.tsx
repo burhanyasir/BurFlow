@@ -12,10 +12,28 @@ export function GoogleButton({ next = '/dashboard' }: { next?: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    fetch(`${API_BASE}/auth/google/status`)
-      .then((res) => (res.ok ? res.json() : { enabled: false }))
-      .then((data) => { if (!cancelled) setEnabled(Boolean(data.enabled)); })
-      .catch(() => { if (!cancelled) setEnabled(false); });
+    // A single transient failure (cold backend, rate limit, deploy in
+    // flight) must not grey the button out for the whole page view:
+    // retry a few times with a per-attempt timeout before giving up.
+    const check = async (attempt: number): Promise<void> => {
+      try {
+        const res = await fetch(`${API_BASE}/auth/google/status`, {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!res.ok) throw new Error(`status ${res.status}`);
+        const data = await res.json();
+        if (!cancelled) setEnabled(Boolean(data.enabled));
+      } catch {
+        if (cancelled) return;
+        if (attempt < 4) {
+          setTimeout(() => { if (!cancelled) void check(attempt + 1); }, 1500 * attempt);
+        } else {
+          setEnabled(false);
+        }
+      }
+    };
+    void check(1);
     return () => { cancelled = true; };
   }, []);
 
@@ -47,7 +65,7 @@ export function GoogleButton({ next = '/dashboard' }: { next?: string }) {
   return (
     <a
       href={`${API_BASE}/auth/google?next=${encodeURIComponent(next)}`}
-      className={`${baseClass} hover:border-[var(--color-neutral-300)] hover:shadow-sm active:scale-[0.98]`}
+      className={`${baseClass} bg-white hover:border-[var(--color-neutral-300)] hover:shadow-sm active:scale-[0.98]`}
     >
       {icon}
       Continue with Google
