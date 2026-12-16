@@ -3392,7 +3392,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     console.warn(`[brain] DEGRADED TURN (LLM fallback) — tenant=${tenantId || 'unknown'} — ${message.slice(0, 80)}`);
   }
 
-  if (tenantOwnKnowledge && isGenericSalesSpeech(enrichedResponse)) {
+  if (tenantOwnKnowledge && !declineReply && isGenericSalesSpeech(enrichedResponse)) {
     console.warn(`[brain] Generic sales speech replaced with grounded answer — tenant=${tenantId || 'unknown'}`);
     enrichedResponse = groundedFallback();
     usedFallback = true;
