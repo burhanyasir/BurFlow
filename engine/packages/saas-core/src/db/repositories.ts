@@ -807,23 +807,30 @@ export class KbDocumentRepository {
       .run(status, error || null, new Date().toISOString(), id);
   }
 
+  /** Remove a document's retrievable chunks (delete must stop answers). */
+  deleteChunks(documentId: string): number {
+    try {
+      return this.db.prepare('DELETE FROM kb_chunks WHERE document_id = ?').run(documentId).changes;
+    } catch { return 0; }
+  }
+
   listByTenant(tenantId: string): KbDocument[] {
     const rows = this.db.prepare(
-      'SELECT * FROM kb_documents WHERE tenant_id = ? ORDER BY created_at DESC'
+      "SELECT * FROM kb_documents WHERE tenant_id = ? AND status != 'deleted' ORDER BY created_at DESC"
     ).all(tenantId) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
   countByStatus(tenantId: string): { total: number; published: number; failed: number; processing: number; queued: number; totalChunks: number; websiteDocuments: number } {
-    const total = (this.db.prepare('SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ?').get(tenantId) as any).c;
+    const total = (this.db.prepare("SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status != 'deleted'").get(tenantId) as any).c;
     const published = (this.db.prepare(`SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status IN (${statusPlaceholders(INDEXED_KB_DOCUMENT_STATUSES)})`).get(tenantId, ...INDEXED_KB_DOCUMENT_STATUSES) as any).c;
     const failed = (this.db.prepare('SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status = ?').get(tenantId, 'failed') as any).c;
     const processing = (this.db.prepare(`SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status IN (${statusPlaceholders(PROCESSING_KB_DOCUMENT_STATUSES)})`).get(tenantId, ...PROCESSING_KB_DOCUMENT_STATUSES) as any).c;
     const queued = (this.db.prepare('SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status = ?').get(tenantId, 'queued') as any).c;
-    const chunkSum = (this.db.prepare('SELECT COALESCE(SUM(chunk_count), 0) as c FROM kb_documents WHERE tenant_id = ?').get(tenantId) as any).c;
+    const chunkSum = (this.db.prepare("SELECT COALESCE(SUM(chunk_count), 0) as c FROM kb_documents WHERE tenant_id = ? AND status != 'deleted'").get(tenantId) as any).c;
     // Crawled pages are stored with source_type 'url' (website-scanner /
     // knowledge-indexing), never 'website'.
-    const websiteDocuments = (this.db.prepare("SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND source_type IN ('url', 'website')").get(tenantId) as any).c;
+    const websiteDocuments = (this.db.prepare("SELECT COUNT(*) as c FROM kb_documents WHERE tenant_id = ? AND status != 'deleted' AND source_type IN ('url', 'website')").get(tenantId) as any).c;
     return { total, published, failed, processing, queued, totalChunks: chunkSum, websiteDocuments };
   }
 
@@ -3042,7 +3049,14 @@ export class SignupEventRepository {
     }
 
     const total = (this.db.prepare(`SELECT COUNT(*) as c FROM signup_events ${where}`).get(...params) as any).c;
-    const items = this.db.prepare(`SELECT * FROM signup_events ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`).all(...params, limit, offset);
+    const rows = this.db.prepare(`SELECT * FROM signup_events ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`).all(...params, limit, offset) as any[];
+    const items = rows.map((r) => ({
+      id: r.id, userId: r.user_id, email: r.email, name: r.name,
+      company: r.company_name, website: r.website_url, plan: r.plan,
+      createdAt: r.created_at,
+      // No per-signup scan record exists; do not claim scanned/pending.
+      scanned: null,
+    }));
     return { items, total, page, totalPages: Math.ceil(total / limit) };
   }
 

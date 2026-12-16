@@ -43,7 +43,7 @@ export default function WidgetDashboard() {
   const [primaryColor, setPrimaryColor] = useState('#006248');
   const [position, setPosition] = useState<'right' | 'left'>('right');
   const [welcomeMessage, setWelcomeMessage] = useState('Hi! What brings you here today?');
-  const [placeholder, setPlaceholder] = useState('Type your message here\u2026');
+  const [placeholder, setPlaceholder] = useState('Ask us anything');
   const [suggestedQuestions, setSuggestedQuestions] = useState<string[]>([]);
   const [questionInput, setQuestionInput] = useState('');
   const [autoOpen, setAutoOpen] = useState(false);
@@ -328,7 +328,7 @@ export default function WidgetDashboard() {
                       ))}
                     </div>
                     <div className="flex items-center gap-2 border-t border-hairline p-3">
-                      <div className="flex h-8 flex-1 items-center rounded-lg border border-hairline bg-surface-2/60 px-2.5 text-xs text-muted-foreground">{placeholder}</div>
+                      <div className="flex h-8 flex-1 items-center rounded-lg border border-hairline bg-surface-2/60 px-2.5 text-xs text-muted-foreground">Type your message…</div>
                       <button disabled title="Preview only — sending is disabled here" className="flex h-8 w-8 cursor-not-allowed items-center justify-center rounded-full text-white opacity-60" style={{ backgroundColor: primaryColor }} aria-label="Send (disabled in preview)"><Send className="h-3.5 w-3.5" /></button>
                     </div>
                   </div>

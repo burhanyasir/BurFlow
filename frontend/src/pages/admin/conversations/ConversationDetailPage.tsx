@@ -42,9 +42,7 @@ const STATUS_OPTIONS = [
 
 const OWNER_OPTIONS = [
   { value: '', label: 'Unassigned' },
-  { value: 'alice', label: 'Alice Johnson' },
-  { value: 'bob', label: 'Bob Smith' },
-  { value: 'carol', label: 'Carol Davis' },
+  { value: 'me', label: 'Assign to me' },
 ];
 
 export default function ConversationDetailPage() {
@@ -52,7 +50,7 @@ export default function ConversationDetailPage() {
   const navigate = useNavigate();
   const { data, loading, reload } = useSessionDetail(sessionId ?? null);
 
-  const [noteAuthor, setNoteAuthor] = useState('alice');
+  const [noteAuthor, setNoteAuthor] = useState('me');
   const [noteMessage, setNoteMessage] = useState('');
   const [customTag, setCustomTag] = useState('');
   const [localTags, setLocalTags] = useState<string[]>([]);

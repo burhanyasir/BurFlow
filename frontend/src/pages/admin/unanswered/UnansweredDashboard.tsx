@@ -46,6 +46,17 @@ interface Suggestion {
   createdAt: string;
 }
 
+function normalizeSuggestion(s: any): Suggestion {
+  return {
+    id: s.id,
+    question: s.title || s.question || 'Suggestion',
+    answer: s.description || s.answer || '',
+    impactScore: s.impactScore ?? 0,
+    status: s.status || 'pending',
+    createdAt: s.createdAt,
+  };
+}
+
 type PeriodFilter = 'today' | 'week' | 'month' | undefined;
 
 function formatDate(dateStr: string): string {
@@ -85,29 +96,12 @@ export default function UnansweredDashboard() {
   const [loading, setLoading] = useState(true);
   const [generatingSuggestions, setGeneratingSuggestions] = useState(false);
 
-  const buildPeriod = useCallback((p: PeriodFilter): string => {
-    if (!p) return '';
-    const now = new Date();
-    switch (p) {
-      case 'today':
-        return now.toISOString().split('T')[0];
-      case 'week': {
-        const weekAgo = new Date(now);
-        weekAgo.setDate(weekAgo.getDate() - 7);
-        return weekAgo.toISOString().split('T')[0];
-      }
-      case 'month': {
-        const monthAgo = new Date(now);
-        monthAgo.setMonth(monthAgo.getMonth() - 1);
-        return monthAgo.toISOString().split('T')[0];
-      }
-    }
-  }, []);
+  const buildPeriod = useCallback((p: PeriodFilter): string => p || '', []);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     const since = buildPeriod(period);
-    const params = since ? `?since=${since}` : '';
+    const params = since ? `?period=${since}` : '';
     try {
       const [statsRes, clustersRes, questionsRes, suggestionsRes] = await Promise.allSettled([
         fetchWithAuth(`/api/admin/unanswered/stats${params}`),
@@ -117,22 +111,42 @@ export default function UnansweredDashboard() {
       ]);
       if (statsRes.status === 'fulfilled') {
         const data = await statsRes.value.json();
-        if (statsRes.value.ok) setStats(data);
+        if (statsRes.value.ok) setStats({
+          totalUnanswered: data.totalUnanswered ?? 0,
+          trend: 0,
+          mostRequestedTopic: data.mostRequestedTopic || '',
+          mostRequestedTopicCount: data.mostRequestedTopicCount ?? 0,
+          resolutionRate: data.resolutionRate ?? 0,
+          // API confidence is 0-1; UI renders percent.
+          averageConfidence: Math.round((data.avgConfidence ?? data.averageConfidence ?? 0) * ((data.avgConfidence ?? 1) <= 1 ? 100 : 1)),
+          period: period || 'all',
+        });
         else addToast('Failed to load unanswered stats', 'error');
       } else addToast('Failed to load unanswered stats', 'error');
       if (clustersRes.status === 'fulfilled') {
         const data = await clustersRes.value.json();
-        if (clustersRes.value.ok) setClusters(data.clusters || data);
+        if (clustersRes.value.ok) setClusters((data.clusters || data).map((c: any) => ({
+          ...c,
+          averageConfidence: Math.round((c.avgConfidence ?? c.averageConfidence ?? 0) * ((c.avgConfidence ?? 1) <= 1 ? 100 : 1)),
+        })));
         else addToast('Failed to load clusters', 'error');
       } else addToast('Failed to load clusters', 'error');
       if (questionsRes.status === 'fulfilled') {
         const data = await questionsRes.value.json();
-        if (questionsRes.value.ok) setQuestions(data.questions || data);
+        if (questionsRes.value.ok) setQuestions((data.questions || data).map((q: any) => ({
+          id: q.id,
+          question: q.question,
+          confidence: Math.round((q.confidence ?? 0) * ((q.confidence ?? 1) <= 1 ? 100 : 1)),
+          status: q.resolvedAt ? 'resolved' : 'open',
+          escalated: q.escalationStatus === 'escalated',
+          createdAt: q.createdAt,
+          clusterTopic: q.clusterTopic,
+        })));
         else addToast('Failed to load unanswered questions', 'error');
       } else addToast('Failed to load unanswered questions', 'error');
       if (suggestionsRes.status === 'fulfilled') {
         const data = await suggestionsRes.value.json();
-        if (suggestionsRes.value.ok) setSuggestions(data.suggestions || data);
+        if (suggestionsRes.value.ok) setSuggestions((data.suggestions || data).map(normalizeSuggestion));
       }
     } catch {
       addToast('Failed to load unanswered dashboard data', 'error');
@@ -164,8 +178,9 @@ export default function UnansweredDashboard() {
       const res = await fetchWithAuth('/api/admin/knowledge/suggestions/generate', { method: 'POST' });
       if (!res.ok) { addToast('Failed to generate suggestions', 'error'); return; }
       const data = await res.json();
-      if (data.suggestions) setSuggestions(prev => [...data.suggestions, ...prev]);
-      addToast('Suggestions generated', 'success');
+      const generated = (Array.isArray(data) ? data : data.suggestions || []).map(normalizeSuggestion);
+      if (generated.length) setSuggestions(prev => [...generated, ...prev]);
+      addToast(generated.length ? 'Suggestions generated' : 'No new suggestions — no question clusters yet', generated.length ? 'success' : 'info');
     } catch {
       addToast('Failed to generate suggestions', 'error');
     } finally {
@@ -189,7 +204,7 @@ export default function UnansweredDashboard() {
       const res = await fetchWithAuth(`/api/admin/knowledge/suggestions/${id}/apply`, { method: 'PUT' });
       if (!res.ok) { addToast('Failed to apply suggestion', 'error'); return; }
       setSuggestions(prev => prev.map(s => s.id === id ? { ...s, status: 'applied' as const } : s));
-      addToast('Suggestion applied to knowledge base', 'success');
+      addToast('Suggestion marked applied — add the content in Knowledge to use it', 'success');
     } catch {
       addToast('Failed to apply suggestion', 'error');
     }
@@ -233,11 +248,7 @@ export default function UnansweredDashboard() {
                 <CardContent>
                   <p className="text-xs text-[var(--color-neutral-500)]">Total Unanswered</p>
                   <p className="text-2xl font-bold text-[var(--color-neutral-900)] mt-1">{stats?.totalUnanswered ?? 0}</p>
-                  {stats && (
-                    <p className={`text-xs mt-1 ${(stats.trend || 0) <= 0 ? 'text-[var(--color-success-600)]' : 'text-[var(--color-error-600)]'}`}>
-                      {(stats.trend || 0) > 0 ? '↑' : '↓'} {Math.abs(stats.trend || 0)}% vs previous period
-                    </p>
-                  )}
+                  <p className="text-xs mt-1 text-[var(--color-neutral-400)]">In selected period</p>
                 </CardContent>
               </Card>
               <Card variant="elevated" padding="md">
@@ -389,7 +400,7 @@ export default function UnansweredDashboard() {
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 mb-1">
                             <p className="text-sm font-medium text-[var(--color-neutral-900)]">{s.question}</p>
-                            <Badge variant="primary" size="sm">Impact: {Math.round(s.impactScore)}%</Badge>
+                            <Badge variant="primary" size="sm">Impact score: {s.impactScore.toFixed(1)}</Badge>
                           </div>
                           <p className="text-xs text-[var(--color-neutral-500)] line-clamp-2">{s.answer}</p>
                         </div>

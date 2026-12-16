@@ -132,8 +132,8 @@ export default function ExecutiveDashboard() {
     return Math.round(parts.reduce((s, p) => s + p.value * p.weight, 0) / totalWeight);
   }, [totalDocs, knowledgeCoverage, avgConfidence, resolutionRate, totalSessions]);
 
-  const usageThisMonth = subscription?.usageThisMonth ?? totalSessions;
-  const usageLimit = subscription?.usageLimit ?? 1000;
+  const usageThisMonth = subscription?.conversationsUsed ?? totalSessions;
+  const usageLimit = subscription?.conversationsLimit ?? 0;
   const planName = subscription?.planName || 'Free';
   const planTrial = subscription?.onTrial || false;
   const workspaceName = subscription?.companyName || subscription?.workspaceName || tenant?.name || 'Workspace';

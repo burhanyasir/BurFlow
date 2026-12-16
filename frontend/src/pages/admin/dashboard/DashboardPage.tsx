@@ -222,8 +222,8 @@ export default function DashboardPage() {
     return Math.round(parts.reduce((s, p) => s + p.value * p.weight, 0) / totalWeight);
   }, [totalDocs, knowledgeCoverage, avgConfidence, resolutionRate, totalSessions]);
 
-  const usageThisMonth = subscription?.usageThisMonth ?? totalSessions;
-  const usageLimit = subscription?.usageLimit ?? 1000;
+  const usageThisMonth = subscription?.conversationsUsed ?? 0;
+  const usageLimit = subscription?.conversationsLimit ?? 0;
   const workspaceName = subscription?.companyName || subscription?.workspaceName || tenant?.name || 'Workspace';
   const planName = subscription?.planName || 'Free';
   const planTrial = subscription?.onTrial || false;
@@ -243,7 +243,7 @@ export default function DashboardPage() {
     }
     const sources: KnowledgeSource[] = [];
     if (indexedDocs > 0) {
-      sources.push({ name: `${indexedDocs} indexed documents`, citationCount: sessions.filter(s => s.hasIntel).length, status: 'indexed' });
+      sources.push({ name: `${indexedDocs} indexed documents`, citationCount: 0, status: 'indexed' });
     }
     if (monitoring?.failedDocuments > 0) {
       sources.push({ name: `${monitoring.failedDocuments} failed documents`, citationCount: 0, status: 'failed' });
@@ -258,7 +258,7 @@ export default function DashboardPage() {
       map.set(stage, (map.get(stage) || 0) + 1);
     }
     const sorted = [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
-    const total = sorted.reduce((sum, [, count]) => sum + count, 0) || 1;
+    const total = sessions.length || 1;
     return sorted.map(([topic, count]) => ({ topic, count, percentage: Math.round((count / total) * 100) }));
   }, [sessions]);
 
@@ -363,7 +363,7 @@ export default function DashboardPage() {
           body="Start by uploading knowledge sources and installing the widget. Your analytics and metrics will appear here once you have conversations."
           actions={
             <>
-              <DashButton onClick={() => navigate('/dashboard/knowledge')}>
+              <DashButton onClick={() => navigate(recommendedNextAction.startsWith('Install') ? '/dashboard/widget' : '/dashboard/knowledge')}>
                 <Upload className="size-4" /> Upload documents
               </DashButton>
               <DashButton variant="ghost" onClick={() => navigate('/dashboard/widget')}>
@@ -406,7 +406,7 @@ export default function DashboardPage() {
               <div>
                 <p className="text-xs uppercase tracking-wider text-muted-foreground">Grounded answers</p>
                 <p className="mt-1 font-display text-lg font-bold tabular-nums">
-                  {dashboard?.groundedAnswerRate ? `${Math.round(dashboard.groundedAnswerRate * 100)}%` : '—'}
+                  {dashboard?.groundedAnswerRate != null ? `${Math.min(100, Math.round(dashboard.groundedAnswerRate))}%` : '—'}
                 </p>
               </div>
               <div>
@@ -422,7 +422,7 @@ export default function DashboardPage() {
               icon={<MessageSquare className="size-4" />}
               label="Conversations"
               value={totalSessions.toLocaleString()}
-              hint="Total captured this period"
+              hint="All time"
             />
             <StatCard
               icon={<Target className="size-4" />}
@@ -449,7 +449,7 @@ export default function DashboardPage() {
             <p className="text-xs uppercase tracking-wider text-muted-foreground">Recommended next move</p>
             <div className="mt-2 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <p className="max-w-xl text-sm leading-7 text-foreground/85">{recommendedNextAction}</p>
-              <DashButton onClick={() => navigate('/dashboard/knowledge')}>
+              <DashButton onClick={() => navigate(recommendedNextAction.startsWith('Install') ? '/dashboard/widget' : '/dashboard/knowledge')}>
                 {recommendedNextAction.startsWith('Install') ? 'Install widget' : 'Go to knowledge'}
                 <ArrowRight className="size-4" />
               </DashButton>

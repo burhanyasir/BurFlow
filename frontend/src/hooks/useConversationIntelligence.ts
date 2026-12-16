@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import type { SessionsResponse, SessionDetail, AnalyticsResponse, DashboardMetrics, SessionSummary, LeadSummary, FollowUpSummary, Note, TimelineEvent } from '../types/conversation-intelligence';
 import { storage } from '../lib/storage';
 
@@ -21,15 +21,17 @@ async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
 
 // ─── Session List ────────────────────────────────────────
 export function useSessions(limit = 50, offset = 0, pollMs?: number) {
+  const hasDataRef = useRef(false);
   const [data, setData] = useState<(SessionsResponse & { sessions: SessionSummary[] }) | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!hasDataRef.current) setLoading(true);
     setError(null);
     try {
       const res = await fetchJson<SessionsResponse>(`/admin/sessions?limit=${limit}&offset=${offset}`);
+      hasDataRef.current = true;
       setData(res);
     } catch (err: any) {
       setError(err.message);
@@ -77,15 +79,17 @@ export function useSessionDetail(sessionId: string | null) {
 
 // ─── Analytics ───────────────────────────────────────────
 export function useAnalytics(pollMs?: number) {
+  const hasDataRef = useRef(false);
   const [data, setData] = useState<AnalyticsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!hasDataRef.current) setLoading(true);
     setError(null);
     try {
       const res = await fetchJson<AnalyticsResponse>('/admin/analytics');
+      hasDataRef.current = true;
       setData(res);
     } catch (err: any) {
       setError(err.message);
@@ -170,7 +174,7 @@ export async function updateSessionStatus(sessionId: string, status: string): Pr
 export async function assignSessionOwner(sessionId: string, owner: string): Promise<void> {
   await fetchJson(`/admin/sessions/${sessionId}/owner`, {
     method: 'PUT',
-    body: JSON.stringify({ owner }),
+    body: JSON.stringify({ ownerId: owner || null }),
   });
 }
 
@@ -191,7 +195,7 @@ export async function toggleSessionArchive(sessionId: string, archived: boolean)
 export async function createSessionNote(sessionId: string, author: string, message: string): Promise<Note> {
   return fetchJson<Note>(`/admin/sessions/${sessionId}/notes`, {
     method: 'POST',
-    body: JSON.stringify({ author, message }),
+    body: JSON.stringify({ content: message }),
   });
 }
 

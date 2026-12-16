@@ -35,7 +35,7 @@ interface SignupItem {
   company: string;
   website: string;
   createdAt: string;
-  scanned: boolean;
+  scanned: boolean | null;
 }
 
 interface SignupStats {
@@ -120,15 +120,6 @@ export default function SignupDashboard() {
 
   const handleRefresh = () => { loadStats(); loadSignups(); };
 
-  const handleRescan = async (signupId: string) => {
-    try {
-      await ownerFetch(`/signups/${signupId}/rescan`, { method: 'POST' });
-      addToast('Rescan initiated', 'success');
-      loadSignups();
-    } catch {
-      addToast('Failed to initiate rescan', 'error');
-    }
-  };
 
   const items = pageData?.items || [];
   const total = pageData?.total || 0;
@@ -174,15 +165,15 @@ export default function SignupDashboard() {
           />
           <StatCard
             icon={<Globe className="size-4" />}
-            label="Active Scanned Websites"
+            label="Widget colour detected"
             value={statsLoading ? '—' : String(stats?.scannedWebsites ?? 0)}
-            hint="Websites with completed crawl"
+            hint="Workspaces with a detected brand colour"
           />
           <StatCard
             icon={<TrendingUp className="size-4" />}
-            label="Conversion Rate"
+            label="Colour-detected ratio"
             value={statsLoading ? '—' : `${stats?.conversionRate ?? 0}%`}
-            hint="Signup to active widget"
+            hint="Detected-colour workspaces vs signups"
           />
         </div>
 
@@ -258,28 +249,10 @@ export default function SignupDashboard() {
                         <span className="text-muted-foreground">{formatRelativeTime(item.createdAt)}</span>
                       </td>
                       <td className="py-3 pr-4">
-                        {item.scanned ? (
-                          <span className="inline-flex items-center gap-1.5 rounded-full bg-success/15 px-2.5 py-1 text-xs font-semibold text-success">
-                            <span className="size-1.5 rounded-full bg-success" />
-                            Scanned
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 rounded-full bg-warning-300/25 px-2.5 py-1 text-xs font-semibold text-warning-500">
-                            <span className="size-1.5 rounded-full bg-warning-500" />
-                            Pending
-                          </span>
-                        )}
+                        <span className="text-xs text-muted-foreground">{item.website ? 'Website given' : 'No website'}</span>
                       </td>
                       <td className="py-3 text-right">
                         <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            onClick={() => handleRescan(item.id)}
-                            className="grid size-8 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground"
-                            title="Run Rescan"
-                            aria-label="Run rescan"
-                          >
-                            <Scan className="size-3.5" />
-                          </button>
                           {item.website && (
                             <a
                               href={item.website}

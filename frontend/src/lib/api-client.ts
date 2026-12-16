@@ -175,5 +175,10 @@ export function fetchWithAuth(input: RequestInfo | URL, init?: RequestInit): Pro
   const token = storage.getToken();
   const headers = new Headers(init?.headers);
   if (token) headers.set('Authorization', `Bearer ${token}`);
-  return fetch(input, { ...init, headers });
+  // Callers pass literal /api/... paths; honour a configured cross-origin
+  // API base instead of always hitting the frontend origin.
+  const url = typeof input === 'string' && input.startsWith('/api/')
+    ? `${API_BASE}${input.slice(4)}`
+    : input;
+  return fetch(url, { ...init, headers });
 }

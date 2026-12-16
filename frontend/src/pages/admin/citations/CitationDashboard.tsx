@@ -38,7 +38,9 @@ interface TopDocument {
   lastCited: string;
 }
 
-const CONFIDENCE_LABELS = ['0-20%', '21-40%', '41-60%', '61-80%', '81-100%'];
+const CONFIDENCE_LABELS = ['low', 'medium', 'high'];
+const CONFIDENCE_TEXT: Record<string,string> = { low: 'Low (<30%)', medium: 'Medium (30-70%)', high: 'High (>70%)' };
+const pct = (v: number) => Math.round((v ?? 0) * ((v ?? 1) <= 1 ? 100 : 1));
 
 function formatDate(iso: string): string {
   if (!iso) return '—';
@@ -130,8 +132,8 @@ export default function CitationDashboard() {
               <Card variant="elevated" padding="md">
                 <CardContent>
                   <p className="text-xs text-[var(--color-neutral-500)] uppercase tracking-wider font-medium">Average Citation Confidence</p>
-                  <p className="text-2xl font-bold text-[var(--color-neutral-900)] mt-1">{overview?.averageConfidence ?? 0}%</p>
-                  <Progress value={overview?.averageConfidence ?? 0} variant={confidenceVariant(overview?.averageConfidence ?? 0)} size="sm" showLabel className="mt-2" />
+                  <p className="text-2xl font-bold text-[var(--color-neutral-900)] mt-1">{pct(overview?.averageConfidence ?? 0)}%</p>
+                  <Progress value={pct(overview?.averageConfidence ?? 0)} variant={confidenceVariant(pct(overview?.averageConfidence ?? 0))} size="sm" showLabel className="mt-2" />
                 </CardContent>
               </Card>
             </div>
@@ -156,13 +158,13 @@ export default function CitationDashboard() {
                       return (
                         <div key={label}>
                           <div className="flex items-center justify-between text-sm mb-1">
-                            <span className="font-medium text-[var(--color-neutral-700)]">{label}</span>
-                            <span className="text-[var(--color-neutral-500)]">{count} citations ({pct}%)</span>
+                            <span className="font-medium text-[var(--color-neutral-700)]">{CONFIDENCE_TEXT[label]}</span>
+                            <span className="text-[var(--color-neutral-500)]">{count} documents ({pct}%)</span>
                           </div>
                           <Progress
                             value={pct}
                             max={100}
-                            variant={confidenceVariant(parseInt(label))}
+                            variant={label === 'low' ? 'danger' : label === 'medium' ? 'warning' : 'success'}
                             size="md"
                           />
                         </div>
@@ -198,13 +200,13 @@ export default function CitationDashboard() {
                       <tbody>
                         {topDocs.map((doc, i) => (
                           <tr key={i} className="border-b border-[var(--color-neutral-100)] hover:bg-[var(--color-neutral-50)] transition-colors">
-                            <td className="py-3 pr-4 font-medium text-[var(--color-neutral-900)]">{doc.documentName}</td>
+                            <td className="py-3 pr-4 font-medium text-[var(--color-neutral-900)]">{doc.documentName || 'Deleted document'}</td>
                             <td className="py-3 px-4 text-right">
                               <Badge variant="primary" size="sm">{doc.citationCount}</Badge>
                             </td>
                             <td className="py-3 px-4 text-right">
-                              <span className={`font-semibold ${confidenceVariant(doc.avgConfidence) === 'danger' ? 'text-[var(--color-error-600)]' : confidenceVariant(doc.avgConfidence) === 'warning' ? 'text-[var(--color-warning-600)]' : 'text-[var(--color-success-600)]'}`}>
-                                {doc.avgConfidence}%
+                              <span className={`font-semibold ${confidenceVariant(pct(doc.avgConfidence)) === 'danger' ? 'text-[var(--color-error-600)]' : confidenceVariant(pct(doc.avgConfidence)) === 'warning' ? 'text-[var(--color-warning-600)]' : 'text-[var(--color-success-600)]'}`}>
+                                {pct(doc.avgConfidence)}%
                               </span>
                             </td>
                             <td className="py-3 pl-4 text-right text-[var(--color-neutral-500)]">{formatDate(doc.lastCited)}</td>

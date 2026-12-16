@@ -109,9 +109,7 @@ export default function FollowUpQueuePage() {
                           onChange={e => handleAssign(fu.sessionId, e.target.value)}
                         >
                           <option value="">Assign</option>
-                          <option value="alice">Alice</option>
-                          <option value="bob">Bob</option>
-                          <option value="carol">Carol</option>
+                          <option value="me">Assign to me</option>
                         </select>
                         <button className="text-xs text-[var(--color-accent-600)] hover:underline px-1" onClick={() => handleComplete(fu.sessionId)}>Complete</button>
                         <button className="text-xs text-[var(--color-neutral-400)] hover:underline px-1" onClick={() => handleSnooze(fu.sessionId)}>Snooze</button>

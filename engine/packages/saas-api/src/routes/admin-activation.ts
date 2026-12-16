@@ -93,6 +93,8 @@ export function createActivationRoutes(
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
+      const target = unansweredRepo.findById(req.params.id);
+      if (!target || target.tenantId !== req.tenantId) return res.status(404).json({ error: 'Question not found' });
       unansweredRepo.resolve(req.params.id);
       res.json({ success: true });
     } catch (err: any) {
@@ -128,6 +130,8 @@ export function createActivationRoutes(
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
+      const target = suggestionRepo.findById(req.params.id);
+      if (!target || target.tenantId !== req.tenantId) return res.status(404).json({ error: 'Suggestion not found' });
       suggestionRepo.dismiss(req.params.id);
       res.json({ success: true });
     } catch (err: any) {
@@ -140,6 +144,8 @@ export function createActivationRoutes(
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
+      const target = suggestionRepo.findById(req.params.id);
+      if (!target || target.tenantId !== req.tenantId) return res.status(404).json({ error: 'Suggestion not found' });
       suggestionRepo.apply(req.params.id);
       res.json({ success: true });
     } catch (err: any) {
