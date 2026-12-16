@@ -7,6 +7,7 @@ import {
   validationError, PASSWORD_MIN, PASSWORD_MAX, EMAIL_MAX, NAME_MAX,
 } from '../middleware/validate';
 import { getEmailService } from '../services/email';
+import { frontendBaseUrl } from '../services/frontend-url';
 import { randomBytes, createHmac, timingSafeEqual } from 'crypto';
 import type { KbJobQueue } from '../workers/kb-job-queue';
 
@@ -231,8 +232,8 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       emailService.send({
         to: user.email,
         subject: 'Verify your email',
-        text: `Welcome! Use this link to verify your email:\n\n${process.env.APP_URL}/verify-email?token=${verificationToken}\n\nThis link expires in 24 hours.`,
-        html: `<p>Welcome! Use this link to verify your email:</p><p><a href="${process.env.APP_URL}/verify-email?token=${verificationToken}">Verify Email</a></p><p>This link expires in 24 hours.</p>`,
+        text: `Welcome! Use this link to verify your email:\n\n${frontendBaseUrl()}/verify-email?token=${verificationToken}\n\nThis link expires in 24 hours.`,
+        html: `<p>Welcome! Use this link to verify your email:</p><p><a href="${frontendBaseUrl()}/verify-email?token=${verificationToken}">Verify Email</a></p><p>This link expires in 24 hours.</p>`,
       }).catch((err: any) => {
         createContextLogger(baseLogger).error({ err, to: user.email }, 'Verification email failed (non-fatal)');
       });
@@ -283,7 +284,19 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         return res.status(401).json({ error: 'Invalid credentials' });
       }
 
-      const valid = comparePassword(password, user.passwordHash);
+      let valid = comparePassword(password, user.passwordHash);
+      if (!valid) {
+        // Owner parity: /owner accepts OWNER_PASSWORD (env bcrypt hash)
+        // for OWNER_EMAIL, so the same saved login must work here too
+        // instead of "Invalid credentials" on one surface only.
+        const ownerEmail = process.env.OWNER_EMAIL;
+        const ownerHash = process.env.OWNER_PASSWORD;
+        if (ownerEmail && ownerHash && /^\$2[aby]\$\d{2}\$/.test(ownerHash)
+          && typeof email === 'string' && email.toLowerCase() === ownerEmail.toLowerCase()
+          && user.email.toLowerCase() === ownerEmail.toLowerCase()) {
+          valid = comparePassword(password, ownerHash);
+        }
+      }
       if (!valid) {
         logAuditEvent(createContextLogger(baseLogger), { event: 'login', success: false, tenantId: user.id, ip: req.ip, detail: 'wrong password' });
         return res.status(401).json({ error: 'Invalid credentials' });

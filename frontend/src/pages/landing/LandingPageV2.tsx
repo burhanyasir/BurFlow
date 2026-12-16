@@ -634,7 +634,11 @@ export default function LandingPage() {
             <p className="mt-4 text-lg text-[var(--color-neutral-600)]">The widget greets visitors confidently, offers smart suggestions, and guides them toward the next best action.</p>
           </motion.div>
           <motion.div {...fadeUp} transition={{ duration: 0.5, delay: 0.06 }} className="mt-10">
-            {WIDGET_TENANT_ID ? <WidgetEmbedLoader /> : <div className="rounded-2xl border border-[var(--color-neutral-200)] bg-white p-10 text-center text-sm text-[var(--color-neutral-500)]">Widget tenant missing. Set <code>VITE_WIDGET_TENANT_ID</code> in local dev to preview the live widget.</div>}
+            <WidgetEmbedLoader />
+            <div className="rounded-2xl border border-[var(--color-neutral-200)] bg-white p-10 text-center">
+              <p className="text-sm text-[var(--color-neutral-600)]">This page runs the real BurFlow agent — the same widget your visitors would get.</p>
+              <button type="button" onClick={openWidget} className="mt-4 inline-flex h-11 items-center justify-center rounded-full bg-[var(--color-accent-600)] px-6 text-sm font-semibold text-white hover:bg-[var(--color-accent-700)]">Try the live agent</button>
+            </div>
           </motion.div>
         </Container>
       </section>

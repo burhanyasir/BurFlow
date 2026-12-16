@@ -663,7 +663,12 @@ function buildOverview(db: any, tenantRepo: any, subRepo: any, conversationRepo:
     totalConversations,
     conversations7d: count('SELECT COUNT(*) as c FROM conversations WHERE started_at >= ?', since7),
     conversations30d: count('SELECT COUNT(*) as c FROM conversations WHERE started_at >= ?', since30),
-    activeConversations: count("SELECT COUNT(*) as c FROM conversations WHERE status = 'active'"),
+    // "Active now" = touched in the last 30 minutes; status alone
+    // counts every conversation that was never closed.
+    activeConversations: count(
+      "SELECT COUNT(*) as c FROM conversations WHERE status = 'active' AND COALESCE(updated_at, started_at) >= ?",
+      new Date(Date.now() - 30 * 60 * 1000).toISOString(),
+    ),
     totalLeads,
     leads7d: count('SELECT COUNT(*) as c FROM leads WHERE created_at >= ?', since7),
     leads30d: count('SELECT COUNT(*) as c FROM leads WHERE created_at >= ?', since30),

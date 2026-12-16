@@ -464,6 +464,10 @@ export function guardPublicWidgetRoutes(
   return (req: Request, res: Response, next: NextFunction) => {
     const path = req.path;
 
+    // GET /homepage-tenant — public: which real tenant powers the
+    // BurFlow homepage widget. Returns only a public tenant slug.
+    if (req.method === 'GET' && path === '/homepage-tenant') return next();
+
     // GET /public-token?tenantId=... — unauthenticated token minting.
     if (req.method === 'GET' && path === '/public-token') {
       const requestedId = typeof req.query.tenantId === 'string' ? req.query.tenantId : '';

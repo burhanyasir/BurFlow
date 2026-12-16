@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { resolveHomepageTenantId } from '../../lib/homepage-tenant';
 
 declare global {
   interface Window {
@@ -22,16 +23,10 @@ export function WidgetLauncher() {
     // Tokenless bootstrap: the widget exchanges the public tenant id for a
     // fresh widget token at runtime. Configure via .env.development:
     //   VITE_WIDGET_TENANT_ID=<tenant id or slug>
-    const configured = (
-      import.meta.env.VITE_WIDGET_TENANT_ID as string | undefined
-    )?.trim();
-    // Hard guard: seeded demo slugs must never boot in production, even
-    // if a stale VITE_WIDGET_TENANT_ID still points at one.
-    const DEMO_SLUGS = ['burflow-saas', 'demo-tenant', 'demo-ecommerce'];
-    const tenantId =
-      configured && !DEMO_SLUGS.includes(configured) ? configured : undefined;
     const apiUrl = (import.meta.env.VITE_WIDGET_API_URL as string | undefined) || '';
-    if (!tenantId || document.getElementById(SCRIPT_ID)) return;
+    let cancelled = false;
+    void resolveHomepageTenantId().then((tenantId) => {
+      if (cancelled || !tenantId || document.getElementById(SCRIPT_ID)) return;
 
     if (!document.getElementById(STYLE_ID)) {
       const style = document.createElement('link');
@@ -53,10 +48,12 @@ export function WidgetLauncher() {
     script.setAttribute('data-position', 'bottom-right');
     script.setAttribute('data-title', 'BurFlow');
     document.body.appendChild(script);
+    });
 
     // Clean up when this component unmounts so the widget doesn't linger
     // and cause duplicate windows if another component mounts a widget.
     return () => {
+      cancelled = true;
       const widget = (window as any).__BurFlowWidgetInstance as
         { destroy?: () => void; unmount?: () => void } | undefined;
       widget?.destroy?.() ?? widget?.unmount?.();

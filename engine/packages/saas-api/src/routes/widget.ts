@@ -737,6 +737,52 @@ export function createWidgetRoutes(
    * chat-as-tenant capabilities that are already public to site visitors, and
    * the global rate limiter bounds minting per IP.
    */
+
+  /**
+   * Which real tenant powers the BurFlow homepage widget.
+   * HOMEPAGE_WIDGET_TENANT_ID (id or slug) wins when set; otherwise
+   * resolve the operator's own tenant (OWNER_EMAIL) that actually has
+   * knowledge, preferring a BurFlow-named workspace. No demo fallback:
+   * 404 when nothing real exists, so the homepage stays honestly off.
+   */
+  router.get('/homepage-tenant', (_req: Request, res: Response) => {
+    try {
+      const configured = (process.env.HOMEPAGE_WIDGET_TENANT_ID || '').trim();
+      if (configured && tenantRepo) {
+        const t = tenantRepo.findById(configured) || tenantRepo.findBySlug(configured);
+        if (t) return res.json({ tenantId: t.slug || t.id });
+        return res.status(404).json({ error: 'Configured homepage tenant not found' });
+      }
+      const ownerEmail = (process.env.OWNER_EMAIL || '').trim().toLowerCase();
+      if (!ownerEmail || !primaryDb) {
+        return res.status(404).json({ error: 'Homepage tenant not configured' });
+      }
+      let row: any;
+      try {
+        row = primaryDb.prepare(
+          `SELECT t.id, t.slug, t.name,
+                  (SELECT COUNT(*) FROM kb_chunks k WHERE k.tenant_id = t.id) AS chunks
+             FROM tenants t JOIN users u ON u.id = t.owner_id
+            WHERE lower(u.email) = ?
+            ORDER BY (lower(t.name) LIKE '%burflow%') DESC, chunks DESC, t.created_at ASC
+            LIMIT 1`,
+        ).get(ownerEmail);
+      } catch {
+        row = primaryDb.prepare(
+          `SELECT t.id, t.slug, t.name FROM tenants t
+             JOIN users u ON u.id = t.owner_id
+            WHERE lower(u.email) = ?
+            ORDER BY (lower(t.name) LIKE '%burflow%') DESC, t.created_at ASC
+            LIMIT 1`,
+        ).get(ownerEmail);
+      }
+      if (!row) return res.status(404).json({ error: 'Homepage tenant not found' });
+      return res.json({ tenantId: row.slug || row.id });
+    } catch {
+      return res.status(500).json({ error: 'Failed to resolve homepage tenant' });
+    }
+  });
+
   router.get('/public-token', (req: Request, res: Response) => {
     try {
       const tenantId = (req.query.tenantId as string) || '';
