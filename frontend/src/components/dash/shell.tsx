@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode, type ComponentType } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
   Bell,
@@ -66,12 +66,14 @@ export function DashShell({
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const [search, setSearch] = useState('');
   const { user, logout } = useAuth();
 
   const [billing, setBilling] = useState<{
     planName?: string;
-    usageThisMonth?: number;
-    usageLimit?: number;
+    conversationsUsed?: number;
+    conversationsLimit?: number;
     companyName?: string;
   } | null>(null);
 
@@ -94,8 +96,8 @@ export function DashShell({
   const mainNav = visibleNav.filter((n) => !n.admin);
   const moreNav = visibleNav.filter((n) => n.admin);
   const planName = billing?.planName || 'Free';
-  const usageThisMonth = billing?.usageThisMonth ?? 0;
-  const usageLimit = billing?.usageLimit ?? 100;
+  const usageThisMonth = billing?.conversationsUsed ?? 0;
+  const usageLimit = billing?.conversationsLimit ?? 0;
   const usagePercent = usageLimit > 0 ? Math.min(Math.round((usageThisMonth / usageLimit) * 100), 100) : 0;
   const email = user?.email || '';
   const displayName = user?.name || email.split('@')[0] || 'User';
@@ -106,6 +108,7 @@ export function DashShell({
       <Link
         to={item.to}
         title={item.label}
+        aria-current={active ? 'page' : undefined}
         className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
           active
             ? 'bg-accent text-accent-foreground shadow-soft'
@@ -218,16 +221,21 @@ export function DashShell({
           <div className="relative ml-auto hidden w-full max-w-sm sm:block">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <input
-              placeholder="Search conversations, documents…"
+              aria-label="Search conversations"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter' && search.trim()) navigate(`/dashboard/conversations?q=${encodeURIComponent(search.trim())}`); }}
+              placeholder="Search conversations…"
               className="h-10 w-full rounded-full border border-hairline bg-surface pl-9 pr-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
             />
           </div>
           <button
-            aria-label="Notifications"
+            aria-label="Unanswered questions"
+            title="Unanswered questions"
+            onClick={() => navigate('/dashboard/unanswered')}
             className="relative grid size-10 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground"
           >
             <Bell className="size-4" />
-            <span className="live-dot absolute right-2.5 top-2.5 size-2 rounded-full bg-success" />
           </button>
           <button
             aria-label="Log out"
@@ -248,7 +256,7 @@ export function DashShell({
 
         {/* ─── Mobile bottom nav ───────────────────────────────── */}
         <nav className="sticky bottom-0 z-30 flex items-center gap-1 overflow-x-auto border-t border-hairline bg-background/95 px-2 py-2 backdrop-blur md:hidden">
-          {mainNav.map((item) => {
+          {visibleNav.map((item) => {
             const active = isActive(item, pathname);
             return (
               <Link

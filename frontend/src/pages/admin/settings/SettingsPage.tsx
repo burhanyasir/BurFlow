@@ -565,7 +565,11 @@ function ApiKeysSection() {
             </div>
             <Button onClick={handleCreate} loading={creating} disabled={!newKeyName}>Generate Key</Button>
 
-            {generatedKey && (
+          </div>
+        )}
+
+
+        {generatedKey && (
               <div className="p-3 rounded-[var(--radius-md)] bg-[rgba(31,157,107,0.1)] border border-[rgba(31,157,107,0.2)]">
                 <p className="text-xs text-[#3DDC97] font-medium mb-2">Key generated — copy it now. It will not be shown again.</p>
                 <div className="flex items-center gap-2">
@@ -575,8 +579,6 @@ function ApiKeysSection() {
                   </Button>
                 </div>
               </div>
-            )}
-          </div>
         )}
 
         {keys.length === 0 ? (
@@ -606,8 +608,8 @@ function ApiKeysSection() {
                     <td className="py-3 pr-4 text-[rgba(255,255,255,0.5)] text-xs">{k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleDateString() : '—'}</td>
                     <td className="py-3 pr-4"><Badge variant={k.status === 'active' ? 'success' : 'error'} dot size="sm">{k.status}</Badge></td>
                     <td className="py-3 flex gap-1">
-                      <Button size="sm" variant="ghost" onClick={() => handleRotate(k.id)}>Rotate</Button>
-                      <Button size="sm" variant="ghost" onClick={() => handleRevoke(k.id)}>Revoke</Button>
+                      <Button size="sm" variant="ghost" onClick={() => { if (window.confirm('Rotate this key? The old key stops working immediately.')) handleRotate(k.id); }}>Rotate</Button>
+                      <Button size="sm" variant="ghost" onClick={() => { if (window.confirm('Revoke this key? Integrations using it will stop.')) handleRevoke(k.id); }}>Revoke</Button>
                     </td>
                   </tr>
                 ))}

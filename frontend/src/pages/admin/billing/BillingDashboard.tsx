@@ -117,7 +117,15 @@ export default function BillingDashboard() {
     try {
       const res = await apiClient.post<{ url?: string }>('/billing/checkout', { plan: plan.id, interval: billingPeriod });
       serverUrl = res?.url || '';
-    } catch { /* fall back to the static hosted link below */ }
+    } catch (err: any) {
+      // A permission refusal must not fall through to a static purchase
+      // link; only an unconfigured checkout may use the hosted fallback.
+      if (err?.status === 403) {
+        setCheckoutPlan(null);
+        addToast('Your role cannot change billing. Ask the workspace owner.', 'error');
+        return;
+      }
+    }
     if (!serverUrl) {
       serverUrl = (billingPeriod === 'year' ? plan.whopCheckoutUrls?.yearly : plan.whopCheckoutUrls?.monthly) || '';
     }
@@ -277,7 +285,7 @@ export default function BillingDashboard() {
                     onClick={() => setBillingPeriod('year')}
                     className={cn('rounded-full px-4 py-1.5 text-sm font-semibold transition', billingPeriod === 'year' ? 'bg-primary text-white shadow' : 'text-muted-foreground hover:text-foreground')}
                   >
-                    Yearly <span className="text-emerald-500">−17%</span>
+                    Yearly <span className="text-emerald-500">−20%</span>
                   </button>
                 </div>
               </div>

@@ -354,7 +354,11 @@ export function createAdminRoutes(
       const { documentId } = req.params;
       const doc = docRepo.findById(documentId);
       if (!doc || doc.tenantId !== req.tenantId) return res.status(404).json({ error: 'Document not found' });
+      docRepo.deleteChunks(documentId);
       docRepo.updateStatus(documentId, 'deleted' as any);
+      import('../orchestrator/knowledge-base-db-provider')
+        .then((m) => m.clearTenantKnowledgeCache(req.tenantId!))
+        .catch(() => { /* cache TTL will expire */ });
       res.json({ status: 'deleted' });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Failed to delete document');
@@ -559,7 +563,7 @@ export function createAdminRoutes(
       if (err) return res.status(400).json({ error: err.message, field: err.field });
       const conversation = requireSession(req, res);
       if (!conversation) return;
-      const ownerId = req.body.ownerId;
+      const ownerId = req.body.ownerId === 'me' ? req.user!.sub : req.body.ownerId;
       if (ownerId !== null && (typeof ownerId !== 'string' || ownerId.length === 0)) {
         return res.status(400).json({ error: 'ownerId must be a string or null' });
       }

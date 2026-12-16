@@ -165,9 +165,11 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
         // factual question fell through to a slow LLM decline.
         // Keyword ranking is the live path; vectors are not needed.
         const rows = db.prepare(
-          `SELECT content, metadata FROM kb_chunks
-           WHERE tenant_id = ? AND content IS NOT NULL AND LENGTH(content) > 0
-           ORDER BY created_at DESC LIMIT ?`,
+          `SELECT kb_chunks.content, kb_chunks.metadata FROM kb_chunks
+           LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
+           WHERE kb_chunks.tenant_id = ? AND kb_chunks.content IS NOT NULL AND LENGTH(kb_chunks.content) > 0
+             AND (kb_documents.id IS NULL OR kb_documents.status != 'deleted')
+           ORDER BY kb_chunks.created_at DESC LIMIT ?`,
         ).all(tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS) as Array<{
           content: string; metadata: string | null;
         }>;
