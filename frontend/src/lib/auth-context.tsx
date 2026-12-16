@@ -11,6 +11,7 @@ interface AuthContextValue extends AuthState {
   refreshUser: () => Promise<void>;
   updateProfile: (name?: string, avatarUrl?: string) => Promise<void>;
   switchWorkspace: (subTenantId: string) => Promise<AuthTenant | null>;
+  completeGoogleLogin: (token: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -138,8 +139,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return tenant;
   }, [state.user, setUser]);
 
+  const completeGoogleLogin = useCallback(async (token: string) => {
+    storage.setAuthSession(token);
+    const data = await authClient.getMe();
+    const primaryTenant = data.tenants?.[0] || null;
+    const user = { id: data.user.id, email: data.user.email, name: data.user.name, emailVerified: data.user.emailVerified ?? false, role: decodeTokenRole(token) };
+    const tenant = primaryTenant ? { id: primaryTenant.id, name: primaryTenant.name, slug: primaryTenant.slug, plan: primaryTenant.plan, subscriptionStatus: primaryTenant.subscriptionStatus } : null;
+    storage.setAuthSession(token, user, tenant);
+    setUser(user, tenant);
+  }, [setUser]);
+
   return (
-    <AuthContext.Provider value={{ ...state, login, signup, logout, refreshUser, updateProfile, switchWorkspace }}>
+    <AuthContext.Provider value={{ ...state, login, signup, logout, refreshUser, updateProfile, switchWorkspace, completeGoogleLogin }}>
       {children}
     </AuthContext.Provider>
   );

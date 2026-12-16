@@ -3,6 +3,7 @@ import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { AuthLayout } from './AuthLayout';
 import { useAuth } from '../../lib/auth-context';
 import { useToast } from '../../components/ui/Toast';
+import { GoogleButton, AuthDivider } from './GoogleButton';
 
 export default function LoginPage() {
   const { login } = useAuth();
@@ -42,6 +43,12 @@ export default function LoginPage() {
   }
 
   const socialProofText = "Sign in to your BurFlow workspace.";
+  const googleError = new URLSearchParams(location.search).get('error');
+  const googleErrorText = googleError === 'google_not_configured'
+    ? 'Google sign-in is not set up yet. Please use your email and password.'
+    : googleError
+      ? 'Google sign-in did not complete. Please try again or use your email and password.'
+      : null;
 
   return (
     <AuthLayout
@@ -49,6 +56,15 @@ export default function LoginPage() {
       subtitle={socialProofText}
       showTrustBadges
     >
+      <div className="space-y-4 mb-4">
+        {googleErrorText && (
+          <p className="rounded-[var(--radius-md)] border border-[var(--color-error-500)]/40 bg-[var(--color-error-500)]/10 px-3 py-2.5 text-sm text-[var(--color-neutral-900)]" role="alert">
+            {googleErrorText}
+          </p>
+        )}
+        <GoogleButton next={from} />
+        <AuthDivider />
+      </div>
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label htmlFor="login-email" className="block text-sm font-medium text-[var(--color-neutral-900)] mb-1.5">

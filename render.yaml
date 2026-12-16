@@ -52,6 +52,16 @@ services:
       # Demo/seed data stays off in production.
       - key: ALLOW_DEMO_SEED
         value: "false"
+      # Sign in with Google (optional): create an OAuth client in
+      # Google Cloud Console with authorized redirect URI
+      # https://bur-flow.vercel.app/api/auth/google/callback
+      # Button stays disabled until both values are set here.
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        value: https://bur-flow.vercel.app/api/auth/google/callback
 
       # --- URLs / CORS ---
       - key: APP_URL

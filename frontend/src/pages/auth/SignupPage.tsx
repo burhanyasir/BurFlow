@@ -4,6 +4,7 @@ import { SEO } from '../../components/SEO';
 import { AuthLayout } from './AuthLayout';
 import { useAuth } from '../../lib/auth-context';
 import { useToast } from '../../components/ui/Toast';
+import { GoogleButton, AuthDivider } from './GoogleButton';
 
 function PasswordStrength({ password }: { password: string }) {
   const strength = useMemo(() => {
@@ -153,6 +154,10 @@ export default function SignupPage() {
           Setting up your sales agent for <span className="font-semibold">{normalizedScannedUrl}</span> — this site is saved and will be pre-filled during setup.
         </div>
       )}
+      <div className="space-y-4 mb-4">
+        <GoogleButton next={normalizedScannedUrl ? '/dashboard/onboarding' : '/dashboard'} />
+        <AuthDivider />
+      </div>
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label htmlFor="signup-name" className="block text-sm font-medium text-[var(--color-neutral-900)] mb-1.5">

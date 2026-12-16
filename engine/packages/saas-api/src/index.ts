@@ -437,6 +437,7 @@ app.use('/api/auth/signup', createRateLimit({ windowMs: 900000, max: 10 }));
 app.use('/api/auth/forgot-password', createRateLimit({ windowMs: 900000, max: 5 }));
 app.use('/api/auth/resend-verification', createRateLimit({ windowMs: 900000, max: 5 }));
 app.use('/api/auth/resend-verification-by-email', createRateLimit({ windowMs: 900000, max: 5 }));
+app.use('/api/auth/google', createRateLimit({ windowMs: 900000, max: 30 }));
 
 // Public routes
 app.use('/api/auth', createAuthRoutes(userRepo, tenantRepo, refreshTokenRepo, JWT_SECRET, widgetConfigRepo, kbJobQueue, signupEventRepo));
