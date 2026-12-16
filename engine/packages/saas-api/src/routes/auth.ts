@@ -68,11 +68,20 @@ export interface GoogleOAuthOptions {
 }
 
 function googleConfig(options?: GoogleOAuthOptions) {
-  const appUrl = (options?.appUrl || process.env.APP_URL || 'https://bur-flow.vercel.app').replace(/\/+$/, '');
+  const configuredAppUrl = (options?.appUrl || process.env.APP_URL || 'https://bur-flow.vercel.app').replace(/\/+$/, '');
+  const redirectUri = options?.redirectUri ?? process.env.GOOGLE_REDIRECT_URI ?? `${configuredAppUrl}/api/auth/google/callback`;
+  // APP_URL is sometimes set to the API host in production. The token
+  // handoff must land on the frontend callback page, whose origin is
+  // the authorized redirect URI origin, never the API host.
+  let appUrl = configuredAppUrl;
+  try {
+    const appHost = new URL(configuredAppUrl).hostname;
+    if (appHost.endsWith('.onrender.com')) appUrl = new URL(redirectUri).origin;
+  } catch { /* keep configured value; validation happens elsewhere */ }
   return {
     clientId: options?.clientId ?? process.env.GOOGLE_CLIENT_ID ?? '',
     clientSecret: options?.clientSecret ?? process.env.GOOGLE_CLIENT_SECRET ?? '',
-    redirectUri: options?.redirectUri ?? process.env.GOOGLE_REDIRECT_URI ?? `${appUrl}/api/auth/google/callback`,
+    redirectUri,
     appUrl,
     fetchFn: options?.fetchFn ?? fetch,
   };
