@@ -65,7 +65,9 @@ beforeAll(() => {
     clientId: 'test-client-id',
     clientSecret: 'test-client-secret',
     redirectUri: 'https://bur-flow.vercel.app/api/auth/google/callback',
-    appUrl: 'https://bur-flow.vercel.app',
+    // Regression: production APP_URL pointed at the API host and the
+    // token handoff landed there with Cannot GET. Frontend origin wins.
+    appUrl: 'https://burflow.onrender.com',
     fetchFn: fakeFetch as any,
   }));
 });
