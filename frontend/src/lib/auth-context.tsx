@@ -6,7 +6,7 @@ import type { AuthState, AuthUser, AuthTenant } from './auth-types';
 
 interface AuthContextValue extends AuthState {
   login: (email: string, password: string) => Promise<void>;
-  signup: (email: string, password: string, name: string, companyName?: string) => Promise<void>;
+  signup: (email: string, password: string, name: string, companyName?: string) => Promise<string>;
   logout: () => void;
   refreshUser: () => Promise<void>;
   updateProfile: (name?: string, avatarUrl?: string) => Promise<void>;
@@ -90,7 +90,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshUser]);
 
   const login = useCallback(async (email: string, password: string) => {
-    const data = await authClient.login(email, password);
+    const data = await authClient.login(email.trim().toLowerCase(), password);
     const user = { id: data.user.id, email: data.user.email, name: data.user.name, emailVerified: data.user.emailVerified ?? false, role: decodeTokenRole(data.token) };
     const tenant = data.tenant ? { id: data.tenant.id, name: data.tenant.name, slug: data.tenant.slug, plan: data.tenant.plan } : null;
     storage.setAuthSession(data.token, user, tenant);
@@ -98,11 +98,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [setUser]);
 
   const signup = useCallback(async (email: string, password: string, name: string, companyName?: string) => {
-    const data = await authClient.signup(email, password, name, companyName);
+    const data = await authClient.signup(email.trim().toLowerCase(), password, name, companyName);
     const user = { id: data.user.id, email: data.user.email, name: data.user.name, emailVerified: data.user.emailVerified ?? false, role: decodeTokenRole(data.token) };
     const tenant = data.tenant ? { id: data.tenant.id, name: data.tenant.name, slug: data.tenant.slug, plan: data.tenant.plan } : null;
     storage.setAuthSession(data.token, user, tenant);
     setUser(user, tenant);
+    return user.id;
   }, [setUser]);
 
   const logout = useCallback(async () => {

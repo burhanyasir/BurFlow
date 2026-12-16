@@ -27,7 +27,7 @@ export class UserRepository {
     const passwordHash = hashPassword(data.password);
     this.db.prepare(
       'INSERT INTO users (id, email, password_hash, name, verification_token, verification_token_expiry, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(id, data.email, passwordHash, data.name, data.verificationToken ? hashToken(data.verificationToken) : null, data.verificationTokenExpiry || null, now, now);
+    ).run(id, data.email.trim().toLowerCase(), passwordHash, data.name, data.verificationToken ? hashToken(data.verificationToken) : null, data.verificationTokenExpiry || null, now, now);
     return this.findById(id)!;
   }
 
@@ -37,7 +37,11 @@ export class UserRepository {
   }
 
   findByEmail(email: string): User | null {
-    const row = this.db.prepare('SELECT * FROM users WHERE email = ?').get(email) as any;
+    // Emails are case-insensitive identifiers: normalize on write (create)
+    // and match case-insensitively here so legacy mixed-case rows and
+    // Google sign-in (already lowercased) resolve to the same account
+    // instead of provisioning a duplicate user + tenant.
+    const row = this.db.prepare('SELECT * FROM users WHERE lower(email) = ?').get(email.trim().toLowerCase()) as any;
     return row ? this.mapRow(row) : null;
   }
 

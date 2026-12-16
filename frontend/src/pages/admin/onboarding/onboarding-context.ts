@@ -5,7 +5,20 @@ import { useAuth } from '../../../lib/auth-context';
 import { deriveBusinessIntelligenceSnapshot } from '../../../utils/business-profile';
 import { buildWidgetSnippet, htmlHasWidgetInstall } from '../../../lib/widget-snippet';
 
-const STORAGE_KEY = 'onboarding_v2_progress';
+const STORAGE_KEY_PREFIX = 'onboarding_v2_progress:';
+// Progress is scoped to the signed-in user: a shared/global key leaked
+// one account's websites, FAQs, widget token and verified tick into the
+// next account on the same browser (audit P0). The legacy global key is
+// deleted on sight, never read.
+export function onboardingStorageKey(userId: string | null | undefined): string | null {
+  return userId ? `${STORAGE_KEY_PREFIX}${userId}` : null;
+}
+function currentUserId(): string | null {
+  try {
+    const session = storage.getAuthSession() as any;
+    return typeof session?.user?.id === 'string' ? session.user.id : null;
+  } catch { return null; }
+}
 
 /** Normalize a user-entered website to an absolute URL for carry-over. */
 export function normalizeWebsiteUrl(raw: string): string {
@@ -94,7 +107,9 @@ const defaultData: OnboardingData = {
 
 function loadSaved(): OnboardingData {
   try {
-    const saved = localStorage.getItem(STORAGE_KEY);
+    localStorage.removeItem('onboarding_v2_progress');
+    const key = onboardingStorageKey(currentUserId());
+    const saved = key ? localStorage.getItem(key) : null;
     if (saved) {
       const parsed = JSON.parse(saved);
       const currentStep = Math.min(Math.max(Number(parsed.currentStep) || 0, 0), STEPS.length - 1);
@@ -135,7 +150,8 @@ export function useOnboardingState() {
   const { refreshUser } = useAuth();
   const persist = useCallback((next: OnboardingData) => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      const key = onboardingStorageKey(currentUserId());
+      if (key) localStorage.setItem(key, JSON.stringify(next));
     } catch (err) {
       console.error('[Onboarding] Failed to persist state:', err);
     }
@@ -247,7 +263,9 @@ export function useOnboardingState() {
   }, [persist]);
 
   const resetOnboarding = useCallback(() => {
-    localStorage.removeItem(STORAGE_KEY);
+    const key = onboardingStorageKey(currentUserId());
+    if (key) localStorage.removeItem(key);
+    localStorage.removeItem('onboarding_v2_progress');
     setData({ ...defaultData });
   }, []);
 
