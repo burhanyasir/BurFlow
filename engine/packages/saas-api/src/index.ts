@@ -50,7 +50,7 @@ import { createKnowledgeBaseRoutes } from './routes/knowledge-base';
 import { createKnowledgeRoutes } from './routes/knowledge';
 import { createOnboardingRoutes } from './routes/onboarding';
 import { createChatRoutes } from './routes/chat';
-import { DbKnowledgeBaseProvider } from './orchestrator';
+import { DbKnowledgeBaseProvider, clearTenantKnowledgeCache } from './orchestrator';
 import { createWidgetRoutes } from './routes/widget';
 import { createPublicRoutes } from './routes/public';
 import { createBillingRoutes } from './routes/billing';
@@ -313,6 +313,7 @@ const websiteScanner = new WebsiteScannerService({
   chunkRepo: kbChunkRepo,
   brandExtractor: new BrandExtractor(),
   embedTexts: embeddingProviderFromEnv(),
+  onKnowledgeChanged: (tenantId: string) => clearTenantKnowledgeCache(tenantId),
 });
 
 // ─── Background KB Index Worker ───────────────────────────────────
@@ -608,7 +609,7 @@ app.use('/api/billing', auth, tenantGuard, createBillingRoutes(subRepo, tenantRe
 // (≈8 req/min per tenant); 300 req/min/IP leaves ample headroom without
 // exposing admin routes to public traffic.
 app.use('/api/admin', createRateLimit({ windowMs: 60_000, max: 300 }));
-app.use('/api/admin', auth, tenantGuard, createAdminRoutes(userRepo, tenantRepo, conversationRepo, usageRepo, kbRepo, docRepo, apiKeyRepo, analyticsRepo, subRepo, messageRepo, leadRepo, handoffRepo, kbJobQueue));
+app.use('/api/admin', auth, tenantGuard, createAdminRoutes(userRepo, tenantRepo, conversationRepo, usageRepo, kbRepo, docRepo, apiKeyRepo, analyticsRepo, subRepo, messageRepo, leadRepo, handoffRepo, kbJobQueue, { primaryDb: db, knowledgeDb }));
 
 // Owner-only admin panel — full control over tenants, plans, subscriptions
 app.use('/api/owner', createRateLimit({ windowMs: 60_000, max: 300 }));

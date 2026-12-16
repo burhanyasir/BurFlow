@@ -14,10 +14,22 @@ import { validateId, validationError, validateRequiredString, LABEL_MAX } from '
 import { UnansweredQuestionRepository, BrandExtractor, WidgetConfigRepository, assertPublicUrl, SsrfBlockedError } from '@conversation-engine/saas-core';
 import Groq from 'groq-sdk';
 import { applyBrandAdaptation } from '../services/scan-brand-adapter';
-import { persistCrawledPages, embeddingProviderFromEnv, rankChunks, deserializeEmbedding } from '../utils/knowledge-indexing';
+import { persistCrawledPages, embeddingProviderFromEnv, rankChunks, deserializeEmbedding, deleteKnowledgeEverywhere, sweepStaleCrawlPages, sweepBlockReason } from '../utils/knowledge-indexing';
 import { adminOrOwner } from '../middleware/roles';
 
 const logger = createLogger('saas-api:knowledge');
+
+/**
+ * Chat retrieval caches tenant chunks for 10 minutes. Every write path
+ * (upload, FAQ, crawl, process, delete) must invalidate immediately or
+ * the assistant keeps answering from stale/empty knowledge.
+ */
+async function invalidateKnowledgeCache(tenantId: string): Promise<void> {
+  try {
+    const { clearTenantKnowledgeCache } = await import('../orchestrator/knowledge-base-db-provider');
+    clearTenantKnowledgeCache(tenantId);
+  } catch { /* cache TTL will expire */ }
+}
 
 export interface KnowledgeRouteDeps {
   /** Primary SaaS database (SQLite or PostgreSQL) — used for SaaS entities only. */
@@ -312,6 +324,7 @@ async function persistProcessedDocument(
     { tenantId, documentId, chunkCount: persisted.chunksStored },
     'Persisted uploaded document chunks to kb_chunks',
   );
+  if (persisted.chunksStored > 0) await invalidateKnowledgeCache(tenantId);
 }
 
 /** Fire-and-forget wrapper: persistence failure is logged, never fatal to the request. */
@@ -324,7 +337,10 @@ function persistProcessedDocumentInBackground(
   fallbackText?: string,
 ): void {
   processing
-    .then((result) => persistProcessedDocument(deps, tenantId, documentId, title, result.chunks, fallbackText))
+    .then(async (result) => {
+      await persistProcessedDocument(deps, tenantId, documentId, title, result.chunks, fallbackText);
+      await invalidateKnowledgeCache(tenantId);
+    })
     .catch((err: any) => {
       createContextLogger(logger).warn({ err, documentId, tenantId }, 'Background document processing/persistence failed');
     });
@@ -673,6 +689,21 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
               { tenantId, chunkCount: chunksStored, embeddedChunks: persisted.embeddedChunks },
               'Persisted crawled chunks to kb_chunks',
             );
+            // Full root crawl only: removed pages stop answering.
+            // Partial/capped/failed crawls never sweep (see guard).
+            const sweepBlocked = sweepBlockReason({
+              crawlUrl: url, maxDepth: crawlDepth, maxPages: crawlPages,
+              docsSeen: docs.length, pagesFailed: failed,
+            });
+            if (!sweepBlocked && chunksStored > 0) {
+              try {
+                sweepStaleCrawlPages(deps.db, tenantId, url,
+                  docs.map((doc) => (doc.metadata?.sourceUrl as string) || url));
+              } catch (err) {
+                createContextLogger(logger).warn({ err, tenantId }, 'Stale crawl sweep failed');
+              }
+            }
+            await invalidateKnowledgeCache(tenantId);
           } catch (err) {
             createContextLogger(logger).warn({ err, tenantId }, 'Failed to persist crawl results to kb_chunks');
           }
@@ -838,54 +869,43 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     return res.status(404).json({ error: 'Source not found' });
   });
 
-  // DELETE /sources/:id — Soft delete (set status to failed, mark as deleted)
+  // DELETE /sources/:id — hard delete from every store
   router.delete('/sources/:id', adminOrOwner(), async (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
 
     const idErr = validateId(req.params.id, 'id');
     if (idErr) return validationError(res, [idErr]);
 
-    const status = pipeline.getQueueStatus(req.params.id);
-    if (!status || status.tenantId !== req.user.tenantId) {
+    const tenantId = req.user.tenantId;
+    const docId = req.params.id;
+    const status = pipeline.getQueueStatus(docId);
+    if (status && status.tenantId !== tenantId) {
       return res.status(404).json({ error: 'Source not found' });
     }
 
     try {
-      const tenantId = req.user.tenantId;
-      const docId = req.params.id;
-      const vectorStore = getVectorStore(deps);
-
-      // 1. Delete vectors from SQLite
-      await vectorStore.deleteByDocument(docId, tenantId);
-
-      // 2. Delete from PostgreSQL kb_chunks
-      try {
-        deps.db.prepare('DELETE FROM kb_chunks WHERE document_id = ? AND tenant_id = ?').run(docId, tenantId);
-        deps.db.prepare('DELETE FROM kb_documents WHERE id = ? AND tenant_id = ?').run(docId, tenantId);
-      } catch { /* PG cleanup is best-effort */ }
-
-      // 3. Republish snapshot from remaining vectors so chat reads the updated content
-      try {
-        const knowledgeStore = getKnowledgeStore(deps);
-        const latestSnapshot = await knowledgeStore.getLatestSnapshot(tenantId);
-        if (latestSnapshot?.chunks) {
-          const remainingChunks = latestSnapshot.chunks.filter((c: any) => c.documentId !== docId);
-          if (remainingChunks.length > 0) {
-            await knowledgeStore.publishSnapshot(tenantId, remainingChunks, latestSnapshot.embeddingVersion, latestSnapshot.embeddingModel, latestSnapshot.chunkingVersion);
-          } else {
-            // All chunks deleted — remove the snapshot entirely
-            await knowledgeStore.deleteSnapshot(tenantId, latestSnapshot.knowledgeVersion);
-          }
-        }
-      } catch { /* snapshot republish is best-effort */ }
-
-      // 4. Invalidate the knowledge cache immediately (not just TTL-based)
-      try {
-        const { clearTenantKnowledgeCache } = await import('../orchestrator/knowledge-base-db-provider');
-        clearTenantKnowledgeCache(tenantId);
-        createContextLogger(logger).info({ tenantId, docId }, 'Source deleted — cache invalidated immediately');
-      } catch { /* cache invalidation is best-effort */ }
-
+      // The pipeline queue row is only one of the places this source
+      // lives — and after a deploy wipes the SQLite store it may not
+      // exist at all, while durable kb_chunks (persisted under a
+      // different kb_documents id, source_url upload://<docId>) keep
+      // answering. Delete by every identity, from every store:
+      // kb_chunks + kb_documents, all snapshot versions, vectors,
+      // and the queue row itself.
+      const deleted = deleteKnowledgeEverywhere({
+        primaryDb: deps.db,
+        knowledgeDb: getKnowledgeRawDb(deps) as unknown as SqlDatabase,
+        tenantId,
+        documentIds: [docId],
+        originalNames: status?.originalName ? [status.originalName] : [],
+      });
+      if (!status && !deleted.found) {
+        return res.status(404).json({ error: 'Source not found' });
+      }
+      await invalidateKnowledgeCache(tenantId);
+      createContextLogger(logger).info(
+        { tenantId, docId, ...deleted },
+        'Source deleted from all knowledge stores',
+      );
       res.json({ message: 'Source deleted', documentId: docId });
     } catch (err: any) {
       createContextLogger(logger).error({ err, tenantId: req.user.tenantId }, 'Failed to delete source');
@@ -982,6 +1002,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
       ).catch((err: any) => {
         createContextLogger(logger).warn({ err, docId: req.params.id }, 'Failed to persist processed document to kb_chunks');
       });
+      await invalidateKnowledgeCache(req.user.tenantId);
       res.json({
         documentId: req.params.id,
         status: 'published',

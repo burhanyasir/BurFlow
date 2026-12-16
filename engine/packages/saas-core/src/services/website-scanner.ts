@@ -54,6 +54,12 @@ export interface ScannerDeps {
    * without embeddings and retrieval uses keyword ranking.
    */
   embedTexts?: ((texts: string[]) => Promise<number[][]>) | null;
+  /**
+   * Called after a scan changes tenant knowledge (chunks written or
+   * deleted pages swept) so the API layer can invalidate its chat
+   * knowledge cache immediately instead of serving stale chunks.
+   */
+  onKnowledgeChanged?: (tenantId: string) => void;
 }
 
 const NON_HTML_EXTENSIONS = /\.(pdf|png|jpe?g|gif|svg|webp|ico|zip|tar|gz|7z|mp3|mp4|mov|avi|wav|css|js|json|xml|woff2?|ttf|eot|xlsx?|docx?|pptx?|exe|dmg|apk|deb|rpm)$/i;
@@ -254,8 +260,21 @@ export class WebsiteScannerService {
       const current = this.deps.scanRepo.findById(scanId);
       if (!current || current.status === 'cancelled') return current!;
       const statusByUrl = this.diffAgainstBaseline(scan.tenantId, crawled);
+      // A partial crawl must not mark baseline pages deleted either:
+      // once marked, the next scan's baseline excludes them and their
+      // chunks could never be swept. Keep them in the baseline until
+      // a complete crawl proves deletion.
+      if (!this.canSweepDeletedPages(scan, crawled, statusByUrl)) {
+        for (const [url, status] of [...statusByUrl.entries()]) {
+          if (status === 'deleted') statusByUrl.delete(url);
+        }
+      }
       this.persistPageStates(scan, statusByUrl, crawled);
       const chunksIndexed = await this.syncKnowledgeBase(scan, crawled, statusByUrl);
+      const chunksSwept = this.sweepDeletedPages(scan, crawled, statusByUrl);
+      if (chunksIndexed > 0 || chunksSwept > 0) {
+        try { this.deps.onKnowledgeChanged?.(scan.tenantId); } catch { /* cache TTL will expire */ }
+      }
       if (chunksIndexed === 0 && this.deps.chunkRepo.countByTenant(scan.tenantId) === 0) {
         throw new Error(
           `Scan of ${scan.rootUrl} produced 0 chunks from ${crawled.length} page(s): ` +
@@ -643,6 +662,53 @@ export class WebsiteScannerService {
         status,
       });
     }
+  }
+
+  /**
+   * Delete chunks/documents for pages the baseline had but this crawl
+   * no longer sees — ONLY on a complete discover crawl. Absence on a
+   * partial crawl proves nothing: 'update' mode filters pages by
+   * design, a page-limit-capped crawl never reached the rest, and a
+   * blocked/challenge crawl that returned a page or two must not wipe
+   * the site. Returns chunks deleted.
+   */
+  canSweepDeletedPages(
+    scan: WebsiteScan,
+    crawled: CrawlPage[],
+    statusByUrl: Map<string, ScannedPageStatus>,
+  ): boolean {
+    if (scan.crawlMode === 'update') return false;
+    const deletedCount = [...statusByUrl.values()].filter(s => s === 'deleted').length;
+    if (deletedCount === 0) return false;
+    // Page-capped: queue was not drained, unseen != deleted. Product
+    // records are appended beyond the cap, so compare non-record pages.
+    const crawledPages = crawled.filter(p => !/^Product:/m.test(p.text)).length;
+    if (crawledPages >= scan.pageLimit) return false;
+    // Mass-delete guard: losing more pages than the crawl saw means
+    // the crawl was partial (blocked/robots), not that the site shrank.
+    const baselineCount = crawled.length + deletedCount;
+    if (baselineCount >= 4 && deletedCount > baselineCount / 2) return false;
+    return true;
+  }
+
+  sweepDeletedPages(
+    scan: WebsiteScan,
+    crawled: CrawlPage[],
+    statusByUrl: Map<string, ScannedPageStatus>,
+  ): number {
+    if (!this.canSweepDeletedPages(scan, crawled, statusByUrl)) return 0;
+    const deletedUrls = [...statusByUrl.entries()]
+      .filter(([, status]) => status === 'deleted')
+      .map(([url]) => url);
+    let chunksDeleted = 0;
+    for (const url of deletedUrls) {
+      chunksDeleted += this.deps.chunkRepo.deleteBySourceUrl(scan.tenantId, url);
+      const doc = this.deps.docRepo.findBySourceUrl(scan.tenantId, url);
+      if (doc && doc.tenantId === scan.tenantId) {
+        this.deps.docRepo.updateStatus(doc.id, 'deleted' as any);
+      }
+    }
+    return chunksDeleted;
   }
 
   /**

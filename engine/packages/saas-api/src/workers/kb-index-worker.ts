@@ -10,7 +10,7 @@ import {
 import type { ParsedDocument } from '@conversation-engine/knowledge-pipeline';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { KbJobQueue, type KbJob } from './kb-job-queue';
-import { persistCrawledPages, embeddingProviderFromEnv, sweepStaleCrawlPages } from '../utils/knowledge-indexing';
+import { persistCrawledPages, embeddingProviderFromEnv, sweepStaleCrawlPages, sweepBlockReason } from '../utils/knowledge-indexing';
 
 /** Deterministic crawl failure: retrying will not produce chunks. */
 export class ZeroChunksError extends Error {
@@ -136,6 +136,9 @@ export class KbIndexWorker {
 
     let delay = POLL_INTERVAL_MS;
     try {
+      // Lease reclaim: a crashed/deployed worker must not leave jobs
+      // 'running' forever (which also blocks re-enqueue via dedupe).
+      try { this.queue.reclaimStaleRunning(); } catch { /* claim below surfaces DB errors */ }
       while (this.activeJobs.size < MAX_CONCURRENCY) {
         const job = this.queue.claimNext();
         if (!job) break;
@@ -293,6 +296,12 @@ export class KbIndexWorker {
         failed++;
         log.warn({ jobId: job.id, err: err?.message, sourceUrl }, 'Failed to process page');
       }
+      // Heartbeat: bump updated_at so the lease reclaimer never steals
+      // a long indexing phase from this live worker.
+      this.queue.updateProgress(job.id, {
+        phase: 'indexing', pagesCrawled: docs.length, queueRemaining: 0,
+        chunksStored: 0, pagesProcessed: processed + failed,
+      });
     }
 
     // 4. Persist ~1200-char chunks (with embeddings when a real provider
@@ -320,14 +329,22 @@ export class KbIndexWorker {
     }
 
     // Deleted pages must stop answering after a rescan — but absence
-    // only proves deletion on a complete crawl. A page-capped crawl
-    // (docs at the limit) may simply not have reached live pages, so
-    // sweeping then would delete real knowledge.
-    const pageCap = job.maxPages || 0;
-    if (!pageCap || docs.length < pageCap) {
+    // only proves deletion on a FULL crawl. A single-document retry
+    // (maxDepth 1 / maxPages 5 for one page), a page-capped crawl, or
+    // one with failures must never sweep: unseen pages are unreached,
+    // not deleted, and sweeping would wipe the site's knowledge.
+    let pagesSwept = 0;
+    const sweepBlocked = sweepBlockReason({
+      payload, crawlUrl: url, maxDepth: job.maxDepth, maxPages: job.maxPages,
+      docsSeen: docs.length, pagesFailed: failed,
+    });
+    if (sweepBlocked) {
+      log.info({ jobId: job.id, sweepBlocked }, 'Stale crawl sweep skipped');
+    } else {
       try {
-        sweepStaleCrawlPages(this.deps.db, tenantId, url,
-          docs.map((doc) => (doc.metadata?.sourceUrl as string) || url));
+        pagesSwept = sweepStaleCrawlPages(this.deps.db, tenantId, url,
+          docs.map((doc) => (doc.metadata?.sourceUrl as string) || url),
+          { explicitFullCrawl: payload.fullCrawl === true });
       } catch (err: any) {
         log.warn({ jobId: job.id, err: err?.message }, 'Stale crawl sweep failed');
       }
@@ -349,6 +366,8 @@ export class KbIndexWorker {
       chunkCount: persisted.chunksStored,
       embeddedChunks: persisted.embeddedChunks,
       totalDocs: docs.length,
+      pagesSwept,
+      sweepBlocked,
       starterOptions,
       completedAt: new Date().toISOString(),
     };
