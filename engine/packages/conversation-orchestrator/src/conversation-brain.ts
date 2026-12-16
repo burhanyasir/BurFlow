@@ -2811,6 +2811,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
     declineReply = 'You can start on the free plan — use the Start free button to create your account, then scan your website so the agent learns your offer. Want me to walk you through the pricing plans first, or book a demo?';
   }
 
+  // SaaS pricing-plans ask: compose from plan amounts actually in the
+  // tenant knowledge, never a stray free-tool chunk (faq.txt $0.00 live).
+  if (!declineReply && capability.trialDemo
+    && /\b(pricing|plans?|price|cost)\b/i.test(message)
+    && (() => { const kb = groundingKnowledge + (kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''); return /\$\s?29\b/.test(kb) && /\$\s?49\b/.test(kb) && /\$\s?99\b/.test(kb); })()) {
+    declineReply = 'Here are the plans: Free $0/month, Starter $29/month, Pro $49/month, and Advanced $99/month. Want help choosing, or shall I book a demo?';
+  }
+
   const groundedFallback = (): string =>
     buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage) || OUT_OF_KNOWLEDGE_REPLY;
 
