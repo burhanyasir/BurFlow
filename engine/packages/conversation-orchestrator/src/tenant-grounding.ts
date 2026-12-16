@@ -1087,14 +1087,16 @@ export function resolveCapabilityProfile(
     || /\b(dog|cat|pet|puppy|kitten)\b/.test(kb.slice(0, 20000));
   const storeType = /ecommerce|e-commerce|retail|store|shop|boutique/.test(typeText)
     || /myshopify\.com|shopify|\.store\b|shop\./.test(domain)
-    || /\b(add to cart|checkout|free shipping|shipping policy)\b/.test(kb.slice(0, 20000));
+    // Knowledge alone needs both signals: a SaaS site describing store
+    // features (checkout, free shipping examples) is not a store.
+    || (/\badd to cart\b/.test(kb.slice(0, 20000)) && /\bshipping policy\b/.test(kb.slice(0, 20000)));
   const saasType = /saas|software|b2b|platform|app\b/.test(typeText)
     || /\b(free trial|book a demo|pricing plans|per month|per user)\b/.test(kb.slice(0, 20000));
   const serviceType = /clinic|dental|health|restaurant|salon|appointment|service|repair|legal|fitness/.test(typeText)
     || /\b(book an appointment|opening hours|our services|treatment|menu)\b/.test(kb.slice(0, 20000));
   const kind: CapabilityProfile['kind'] = pet && storeType ? 'pet-store'
+    : saasType && !/ecommerce|e-commerce|retail|store|shop|boutique/.test(typeText) && !/myshopify\.com/.test(domain) ? 'saas'
     : storeType ? 'store'
-    : saasType && !serviceType ? 'saas'
     : serviceType ? 'service'
     : 'generic';
   return {
