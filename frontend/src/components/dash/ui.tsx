@@ -26,12 +26,14 @@ export function DashButton({
   onClick,
   className = '',
   disabled = false,
+  type = 'button',
 }: {
   children: ReactNode;
   variant?: 'primary' | 'ghost';
   onClick?: () => void;
   className?: string;
   disabled?: boolean;
+  type?: 'button' | 'submit';
 }) {
   const styles =
     variant === 'primary'
@@ -39,6 +41,7 @@ export function DashButton({
       : 'border border-hairline bg-surface text-foreground hover:border-foreground/25';
   return (
     <button
+      type={type}
       onClick={disabled ? undefined : onClick}
       disabled={disabled}
       aria-disabled={disabled || undefined}

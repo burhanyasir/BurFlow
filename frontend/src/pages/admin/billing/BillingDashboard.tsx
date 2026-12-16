@@ -38,15 +38,27 @@ interface PendingRequest { id: string; plan: string; billingPeriod: string; stat
 
 type BillingPeriod = 'month' | 'year';
 
-const DEFAULT_PLANS: Plan[] = [
-  { id: 'free', name: 'Free', price: 0, priceYearly: 0, currency: 'usd', interval: 'mo', features: ['100 conversations per month'], limits: { conversations: 100, documents: 5, knowledgeBases: 1, teamMembers: 1, apiCalls: 0, storageMb: 100, widgets: 1, analytics: true, customBranding: false, prioritySupport: false } },
-  { id: 'starter', name: 'Starter', price: 29, priceYearly: 278, currency: 'usd', interval: 'mo', trialDays: 14, features: ['3,000 conversations per month', '50 documents', '5 knowledge bases', '5 team members', 'Email support'], limits: { conversations: 3000, documents: 50, knowledgeBases: 5, teamMembers: 5, apiCalls: 5000, storageMb: 500, widgets: 3, analytics: true, customBranding: false, prioritySupport: false } },
-  { id: 'pro', name: 'Pro', price: 49, priceYearly: 470, currency: 'usd', interval: 'mo', trialDays: 14, features: ['10,000 conversations per month', '200 documents', '20 knowledge bases', '20 team members', 'Advanced analytics', 'Custom branding', 'Priority support'], limits: { conversations: 10000, documents: 200, knowledgeBases: 20, teamMembers: 20, apiCalls: 25000, storageMb: 2000, widgets: 10, analytics: true, customBranding: true, prioritySupport: true } },
-  { id: 'advanced', name: 'Advanced', price: 99, priceYearly: 950, currency: 'usd', interval: 'mo', trialDays: 14, features: ['25,000 conversations per month', '1,000 documents', '50 knowledge bases', '50 team members', 'White-label branding', 'Dedicated support', 'Advanced controls'], limits: { conversations: 25000, documents: 1000, knowledgeBases: 50, teamMembers: 50, apiCalls: 250000, storageMb: 10000, widgets: 50, analytics: true, customBranding: true, prioritySupport: true } },
-];
-
 function usagePercent(used: number, limit: number) {
   return Math.round((used / Math.max(limit, 1)) * 100);
+}
+
+/** Legacy rows may carry monthly/yearly/annual; canonical is month/year. */
+function normalizePeriod(value: string | undefined): BillingPeriod {
+  return ['year', 'yearly', 'annual', 'annually', 'yr'].includes((value || '').trim().toLowerCase())
+    ? 'year'
+    : 'month';
+}
+
+type BillingSection = 'current' | 'plans' | 'usage' | 'pending' | 'tickets';
+
+function SectionError({ title, message, onRetry }: { title: string; message: string; onRetry: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-error-500/20 bg-error-300/25 px-4 py-3" role="alert">
+      <AlertTriangle className="size-5 shrink-0 text-error-500" />
+      <p className="flex-1 text-sm"><span className="font-semibold">{title}</span> — {message}</p>
+      <DashButton variant="ghost" onClick={onRetry}><RefreshCw className="size-4" /> Retry</DashButton>
+    </div>
+  );
 }
 
 export default function BillingDashboard() {
@@ -56,12 +68,15 @@ export default function BillingDashboard() {
   const [plans, setPlans] = useState<Plan[]>([]);
   const [usage, setUsage] = useState<UsageRecord[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  // Per-section load errors: one failed request must not blank the page
+  // or masquerade as empty data (no subscription / no tickets / …).
+  const [sectionErrors, setSectionErrors] = useState<Partial<Record<BillingSection, string>>>({});
+  const [serverCheckoutConfigured, setServerCheckoutConfigured] = useState<boolean | null>(null);
   const [billingPeriod, setBillingPeriod] = useState<BillingPeriod>('month');
   const [pendingRequest, setPendingRequest] = useState<PendingRequest | null>(null);
   const [requestingPlan, setRequestingPlan] = useState<string | null>(null);
   const [checkoutPlan, setCheckoutPlan] = useState<string | null>(null);
-  const checkoutConfigured = isWhopConfigured();
+  const checkoutConfigured = isWhopConfigured() || serverCheckoutConfigured === true;
 
   const [supportSubject, setSupportSubject] = useState('');
   const [supportMessage, setSupportMessage] = useState('');
@@ -69,20 +84,35 @@ export default function BillingDashboard() {
   const [supportTickets, setSupportTickets] = useState<{ id: string; subject: string; status: string; created_at: string; updated_at: string }[]>([]);
 
   const loadData = useCallback(async () => {
-    setLoading(true); setError(null); try {
-      const [currentRes, plansRes, usageRes, pendingRes, ticketsRes] = await Promise.allSettled([
-        apiClient.get<CurrentSubscription>('/billing/current'),
-        apiClient.get<{ plans: Plan[] }>('/billing/plans'),
-        apiClient.get<{ usage: UsageRecord[] }>('/billing/usage'),
-        apiClient.get<{ request: PendingRequest | null }>('/billing/requests/pending'),
-        apiClient.get<{ tickets: any[] }>('/support/tickets?status=all'),
-      ]);
-      if (currentRes.status === 'fulfilled') setCurrentSub(currentRes.value);
-      if (plansRes.status === 'fulfilled') setPlans(plansRes.value.plans || []);
-      if (usageRes.status === 'fulfilled') setUsage(usageRes.value.usage || []);
-      if (pendingRes.status === 'fulfilled') setPendingRequest(pendingRes.value.request);
-      if (ticketsRes.status === 'fulfilled') setSupportTickets(ticketsRes.value.tickets || []);
-    } catch (err: any) { setError(err.message || 'Failed to load billing data'); } finally { setLoading(false); }
+    // Skeleton only on first load; retries/refresh keep sections visible
+    // and report failures per section instead of blanking the page.
+    const [currentRes, plansRes, usageRes, pendingRes, ticketsRes] = await Promise.allSettled([
+      apiClient.get<CurrentSubscription>('/billing/current'),
+      apiClient.get<{ plans: Plan[]; checkoutConfigured?: boolean }>('/billing/plans'),
+      apiClient.get<{ usage: UsageRecord[] }>('/billing/usage'),
+      apiClient.get<{ request: PendingRequest | null }>('/billing/requests/pending'),
+      apiClient.get<{ tickets: any[] }>('/support/tickets?status=all'),
+    ]);
+    const errors: Partial<Record<BillingSection, string>> = {};
+    const fail = (section: BillingSection, res: PromiseRejectedResult, fallback: string) => {
+      errors[section] = res.reason?.message || fallback;
+    };
+    if (currentRes.status === 'fulfilled') setCurrentSub(currentRes.value);
+    else fail('current', currentRes, 'Failed to load your current plan');
+    if (plansRes.status === 'fulfilled') {
+      setPlans(plansRes.value.plans || []);
+      if (typeof plansRes.value.checkoutConfigured === 'boolean') {
+        setServerCheckoutConfigured(plansRes.value.checkoutConfigured);
+      }
+    } else fail('plans', plansRes, 'Failed to load plans');
+    if (usageRes.status === 'fulfilled') setUsage(usageRes.value.usage || []);
+    else fail('usage', usageRes, 'Failed to load usage history');
+    if (pendingRes.status === 'fulfilled') setPendingRequest(pendingRes.value.request);
+    else fail('pending', pendingRes, 'Failed to check for a pending plan request');
+    if (ticketsRes.status === 'fulfilled') setSupportTickets(ticketsRes.value.tickets || []);
+    else fail('tickets', ticketsRes, 'Failed to load your support messages');
+    setSectionErrors(errors);
+    setLoading(false);
   }, []);
 
   useEffect(() => { loadData(); }, [loadData]);
@@ -110,31 +140,38 @@ export default function BillingDashboard() {
   // URL first: when Whop API credentials are configured it returns a
   // tenant-bound checkout configuration (metadata tenant_id), so the
   // purchase credits this workspace even if paid with a different email.
-  // The static hosted link is only a fallback.
+  // The static hosted link is only a fallback when checkout is not configured.
   const handleUpgrade = async (plan: Plan) => {
     setCheckoutPlan(plan.id);
-    let serverUrl = '';
     try {
       const res = await apiClient.post<{ url?: string }>('/billing/checkout', { plan: plan.id, interval: billingPeriod });
-      serverUrl = res?.url || '';
-    } catch (err: any) {
-      // A permission refusal must not fall through to a static purchase
-      // link; only an unconfigured checkout may use the hosted fallback.
-      if (err?.status === 403) {
+      // Server URL is authoritative — no static fallback on a bad reply.
+      if (!openWhopCheckout(plan.id, billingPeriod, res?.url, { allowEnvFallback: false })) {
         setCheckoutPlan(null);
-        addToast('Your role cannot change billing. Ask the workspace owner.', 'error');
+        addToast('Checkout returned an invalid link. Please try again shortly.', 'error');
+      }
+    } catch (err: any) {
+      const notConfigured = err?.code === 'checkout_not_configured' || err?.checkoutConfigured === false;
+      if (notConfigured) {
+        // Only an explicitly unconfigured checkout may use the static
+        // hosted link, then the owner-reviewed plan request.
+        const staticUrl = (billingPeriod === 'year' ? plan.whopCheckoutUrls?.yearly : plan.whopCheckoutUrls?.monthly) || '';
+        if (openWhopCheckout(plan.id, billingPeriod, staticUrl)) return;
+        setCheckoutPlan(null);
+        addToast('Online checkout is not configured yet — submit a plan request and the owner will activate it after review.', 'info');
         return;
       }
-    }
-    if (!serverUrl) {
-      serverUrl = (billingPeriod === 'year' ? plan.whopCheckoutUrls?.yearly : plan.whopCheckoutUrls?.monthly) || '';
-    }
-    if (!openWhopCheckout(plan.id, billingPeriod, serverUrl)) {
+      // Permission refusals, provider failures and network errors must
+      // not fall through to a static purchase link.
       setCheckoutPlan(null);
-      addToast('Online checkout is not configured yet — submit a plan request and the owner will activate it after review.', 'info');
+      addToast(
+        err?.status === 403
+          ? 'Your role cannot change billing. Ask the workspace owner.'
+          : err?.message || 'Checkout is temporarily unavailable. Please try again shortly.',
+        'error',
+      );
     }
   };
-
 
   const handleSendSupport = async () => {
     if (!supportSubject.trim() || !supportMessage.trim()) { addToast('Please enter a subject and message.', 'error'); return; }
@@ -157,7 +194,7 @@ export default function BillingDashboard() {
     return 'Active';
   };
 
-  const displayPlans = plans.length > 0 ? plans : DEFAULT_PLANS;
+  const displayPlans = plans;
 
   const planPriceLabel = (plan: Plan): string => {
     if (!plan.price) return '$0';
@@ -181,19 +218,6 @@ export default function BillingDashboard() {
     );
   }
 
-  if (error && !currentSub) {
-    return (
-      <DashboardLayout sidebarItems={NAV_ITEMS} onNavigate={(item) => item.href && navigate(item.href)} workspaceName={workspaceName} userName={user?.name} userEmail={user?.email} onLogout={logout} onSettings={() => navigate('/dashboard/settings')}>
-        <EmptyState
-          icon={<AlertTriangle className="size-6" />}
-          title="Couldn't load billing"
-          body={error}
-          actions={<DashButton onClick={loadData}><RefreshCw className="size-4" /> Retry</DashButton>}
-        />
-      </DashboardLayout>
-    );
-  }
-
   return (
     <DashboardLayout sidebarItems={NAV_ITEMS} onNavigate={(item) => item.href && navigate(item.href)} workspaceName={workspaceName} userName={user?.name} userEmail={user?.email} onLogout={logout} onSettings={() => navigate('/dashboard/settings')}>
       <div className="space-y-6">
@@ -207,12 +231,8 @@ export default function BillingDashboard() {
           }
         />
 
-        {error && (
-          <div className="flex items-center gap-3 rounded-2xl border border-error-500/20 bg-error-300/25 px-4 py-3">
-            <AlertTriangle className="size-5 shrink-0 text-error-500" />
-            <p className="flex-1 text-sm">{error}</p>
-            <button onClick={() => setError(null)} className="text-xs font-medium text-muted-foreground hover:text-foreground">Dismiss</button>
-          </div>
+        {sectionErrors.pending && (
+          <SectionError title="Couldn't check for a pending plan request" message={sectionErrors.pending} onRetry={loadData} />
         )}
 
         {pendingRequest && (
@@ -220,7 +240,7 @@ export default function BillingDashboard() {
             <div className="flex items-center gap-3 mb-4">
               <Clock className="size-5 shrink-0 text-amber-500" />
               <div className="text-sm">
-                <span className="font-semibold">Pending plan request</span> — your request for the <span className="font-semibold">{pendingRequest.plan}</span> plan ({pendingRequest.billingPeriod}) is being reviewed.
+                <span className="font-semibold">Pending plan request</span> — your request for the <span className="font-semibold">{pendingRequest.plan}</span> plan ({normalizePeriod(pendingRequest.billingPeriod) === 'year' ? 'yearly' : 'monthly'}) is being reviewed.
               </div>
             </div>
             <p className="text-xs text-muted-foreground">
@@ -231,15 +251,11 @@ export default function BillingDashboard() {
           </div>
         )}
 
-        {!currentSub ? (
-          <EmptyState
-            icon={<CreditCard className="size-6" />}
-            title="No active subscription"
-            body="Subscribe to a plan to continue using the service."
-            actions={<DashButton onClick={() => navigate('/dashboard/onboarding')}>View plans</DashButton>}
-          />
-        ) : (
+        {currentSub ? (
           <>
+            {sectionErrors.current && (
+              <SectionError title="Couldn't refresh your current plan" message={sectionErrors.current} onRetry={loadData} />
+            )}
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
               <StatCard icon={<CreditCard className="size-4" />} label="Current plan" value={currentSub.planName} hint={statusLabel(currentSub)} />
               <StatCard icon={<MessageSquare className="size-4" />} label="Conversations this month" value={currentSub.conversationsUsed.toLocaleString()} hint={`${currentSub.conversationsLimit.toLocaleString()} included in your plan`} />
@@ -260,6 +276,22 @@ export default function BillingDashboard() {
               </div>
               <p className="mt-3 text-sm text-muted-foreground">{currentSub.conversationsUsed.toLocaleString()} / {currentSub.conversationsLimit.toLocaleString()} conversations this month</p>
             </Panel>
+          </>
+        ) : sectionErrors.current ? (
+          <EmptyState
+            icon={<AlertTriangle className="size-6" />}
+            title="Couldn't load your current plan"
+            body={sectionErrors.current}
+            actions={<DashButton onClick={loadData}><RefreshCw className="size-4" /> Retry</DashButton>}
+          />
+        ) : (
+          <EmptyState
+            icon={<CreditCard className="size-6" />}
+            title="No active subscription"
+            body="Subscribe to a plan to continue using the service."
+            actions={<DashButton onClick={() => navigate('/dashboard/onboarding')}>View plans</DashButton>}
+          />
+        )}
 
             <Panel>
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -269,7 +301,9 @@ export default function BillingDashboard() {
                     Scale your digital sales employee as conversation volume grows.
                     {checkoutConfigured
                       ? ' Upgrades activate after secure Whop checkout.'
-                      : ' Online checkout is not configured yet — submit a plan request and the owner will review and activate it.'}
+                      : serverCheckoutConfigured === false
+                        ? ' Online checkout is not configured yet — submit a plan request and the owner will review and activate it.'
+                        : ''}
                   </p>
                 </div>
                 <div className="flex items-center gap-1 rounded-full border border-hairline bg-surface-2 p-1">
@@ -289,10 +323,18 @@ export default function BillingDashboard() {
                   </button>
                 </div>
               </div>
+              {sectionErrors.plans && (
+                <div className="mt-4">
+                  <SectionError title="Couldn't load plans" message={sectionErrors.plans} onRetry={loadData} />
+                </div>
+              )}
+              {!sectionErrors.plans && displayPlans.length === 0 && (
+                <p className="mt-6 text-sm text-muted-foreground">No plans are available right now.</p>
+              )}
               <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 {displayPlans.map(plan => {
-                  const isCurrent = plan.id === currentSub.planId;
-                  const isRequested = pendingRequest?.plan === plan.id && pendingRequest?.billingPeriod === billingPeriod;
+                  const isCurrent = plan.id === currentSub?.planId;
+                  const isRequested = pendingRequest?.plan === plan.id && normalizePeriod(pendingRequest.billingPeriod) === billingPeriod;
                   return (
                     <div key={plan.id} className={cn('flex flex-col rounded-3xl border p-6 transition', isCurrent ? 'border-primary shadow-glow' : 'border-hairline')}>
                       <div className="flex items-center justify-between gap-2">
@@ -347,9 +389,15 @@ export default function BillingDashboard() {
               </div>
             </Panel>
 
-            {usage.length > 0 && (
-              <Panel>
+            <Panel>
                 <h2 className="text-lg font-bold tracking-tight">Usage history</h2>
+                {sectionErrors.usage ? (
+                  <div className="mt-4">
+                    <SectionError title="Couldn't load usage history" message={sectionErrors.usage} onRetry={loadData} />
+                  </div>
+                ) : usage.length === 0 ? (
+                  <p className="mt-4 text-sm text-muted-foreground">No usage history yet.</p>
+                ) : (
                 <div className="mt-4 overflow-x-auto rounded-2xl border border-hairline">
                   <table className="w-full text-sm">
                     <thead>
@@ -372,8 +420,8 @@ export default function BillingDashboard() {
                     </tbody>
                   </table>
                 </div>
-              </Panel>
-            )}
+                )}
+            </Panel>
 
             <div id="support"><Panel>
               <div className="flex items-center gap-3 mb-4">
@@ -402,6 +450,11 @@ export default function BillingDashboard() {
                 </DashButton>
               </div>
 
+              {sectionErrors.tickets && (
+                <div className="mt-6">
+                  <SectionError title="Couldn't load your messages" message={sectionErrors.tickets} onRetry={loadData} />
+                </div>
+              )}
               {supportTickets.length > 0 && (
                 <div className="mt-6">
                   <h3 className="text-sm font-semibold text-muted-foreground mb-3">Your messages</h3>
@@ -419,8 +472,6 @@ export default function BillingDashboard() {
                 </div>
               )}
             </Panel></div>
-          </>
-        )}
       </div>
     </DashboardLayout>
   );

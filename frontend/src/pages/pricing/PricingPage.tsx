@@ -76,17 +76,40 @@ export default function PricingPage() {
     setRequestResult(null);
 
     // Preferred path: Whop-hosted checkout (server returns the configured
-    // purchase URL; frontend env is the fallback). Webhook activates plan.
+    // purchase URL). The static link / plan-request fallback below is
+    // ONLY for an explicitly unconfigured checkout — a permission
+    // refusal, provider failure or network error must surface, not
+    // silently become a purchase or a plan request.
+    let checkoutNotConfigured = false;
     try {
       const res = await fetch(`${API_BASE}/billing/checkout`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${storage.getToken()}` },
-        body: JSON.stringify({ plan, billingPeriod: annual ? 'annual' : 'monthly' }),
+        body: JSON.stringify({ plan, billingPeriod: annual ? 'year' : 'month' }),
       });
       const data = await res.json().catch(() => ({}));
-      if (res.ok && openWhopCheckout(plan, annual ? 'year' : 'month', data.url)) return;
+      if (res.ok) {
+        if (openWhopCheckout(plan, annual ? 'year' : 'month', data.url, { allowEnvFallback: false })) return;
+        setRequestError('Checkout returned an invalid link. Please try again shortly.');
+        setRequesting(null);
+        return;
+      }
+      checkoutNotConfigured = data.code === 'checkout_not_configured' || data.checkoutConfigured === false;
+      if (!checkoutNotConfigured) {
+        setRequestError(
+          res.status === 403
+            ? 'Your role cannot change billing. Ask the workspace owner.'
+            : data.error || 'Checkout is temporarily unavailable. Please try again shortly.',
+        );
+        setRequesting(null);
+        return;
+      }
       if (openWhopCheckout(plan, annual ? 'year' : 'month')) return;
-    } catch { /* fall through to the request flow below */ }
+    } catch {
+      setRequestError('Network error. Please try again.');
+      setRequesting(null);
+      return;
+    }
 
     // Fallback when online checkout is not configured: an owner-reviewed
     // plan request (no payment details are collected on this page).
@@ -99,7 +122,7 @@ export default function PricingPage() {
         },
         body: JSON.stringify({
           plan,
-          billingPeriod: annual ? 'annual' : 'monthly',
+          billingPeriod: annual ? 'year' : 'month',
         }),
       });
 

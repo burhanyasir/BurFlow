@@ -267,7 +267,9 @@ export default function KnowledgeDashboard() {
   }, [gaps]);
 
   const websiteCount = monitoring?.websiteDocuments ?? docs.filter(d => d.sourceType === 'url' || d.sourceType === 'website').length;
-  const processingCount = (monitoring?.processingDocuments || 0) + (monitoring?.queuedDocuments || 0);
+  // Server processingDocuments already includes queued documents; adding
+  // queuedDocuments on top double-counted every queued source.
+  const processingCount = monitoring?.processingDocuments ?? processingDocs.length;
   const totalPages = Math.ceil(total / pageSize);
 
   const scanProgress = latestScan && latestScan.pagesDiscovered > 0

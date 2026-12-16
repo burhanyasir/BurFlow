@@ -120,6 +120,7 @@ const FollowUpQueuePage = lazy(() => import('./pages/admin/followups/FollowUpQue
 const SettingsPage = lazy(() => import('./pages/admin/settings/SettingsPage'));
 const LoginPage = lazy(() => import('./pages/auth/LoginPage'));
 const SignupPage = lazy(() => import('./pages/auth/SignupPage'));
+const AcceptInvitePage = lazy(() => import('./pages/auth/AcceptInvitePage'));
 const GoogleCallbackPage = lazy(() => import('./pages/auth/GoogleCallbackPage'));
 const VerifyEmailPage = lazy(() => import('./pages/auth/VerifyEmailPage'));
 const ResetPasswordPage = lazy(() => import('./pages/auth/ResetPasswordPage'));
@@ -271,6 +272,7 @@ function RoutesWithAnimation() {
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
 
         {/* Admin Dashboard Routes */}
+        <Route path="/invite/:token" element={<ProtectedRoute><AcceptInvitePage /></ProtectedRoute>} />
         <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
         <Route path="/agent" element={<ProtectedRoute><AgentInboxPage /></ProtectedRoute>} />
         <Route path="/dashboard/executive" element={<ProtectedRoute><ExecutiveDashboard /></ProtectedRoute>} />

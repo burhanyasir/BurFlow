@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import {
-  LeadRepository, LeadService, WebhookRepository, WebhookDeliveryRepository,
+  LeadRepository, LeadService, WebhookRepository, WebhookDeliveryRepository, ConversationRepository,
   Lead, QualificationStatus, BuyingIntentLevel,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
@@ -54,6 +54,7 @@ export function createLeadRoutes(
   leadRepo: LeadRepository,
   webhookRepo?: WebhookRepository,
   webhookDeliveryRepo?: WebhookDeliveryRepository,
+  conversationRepo?: ConversationRepository,
 ): Router {
   const router = Router();
   const leadService = new LeadService(leadRepo);
@@ -97,49 +98,128 @@ export function createLeadRoutes(
 
 
   // Booking requests collected by the widget (demo / appointment /
-  // table), stored on tenant-scoped leads. Status stays "requested":
-  // the team confirms with the visitor, nothing is auto-confirmed.
-  router.get('/bookings', (req: Request, res: Response) => {
-    try {
-      const tenantId = req.tenantId!;
-      const kind = typeof req.query.kind === 'string' ? req.query.kind : undefined;
-      const { leads } = leadRepo.searchLeads(tenantId, { page: 1, limit: 1000, maxLimit: 1000 });
-      const bookings: any[] = [];
-      for (const lead of leads) {
-        const metadata: any = lead.metadata || {};
-        const requests: any[] = Array.isArray(metadata.bookingRequests) && metadata.bookingRequests.length
-          ? metadata.bookingRequests
-          : (metadata.booking?.status === 'requested' ? [metadata.booking] : []);
-        for (const booking of requests) {
-          if (!booking || booking.status !== 'requested') continue;
-          if (kind && booking.kind !== kind) continue;
-          bookings.push({
-            id: booking.id || lead.id,
-            leadId: lead.id,
-            kind: booking.kind || null,
-            status: 'requested',
-            name: booking.name || lead.name || null,
-            contact: booking.contact || lead.email || lead.phone || null,
-            email: booking.email || lead.email || null,
-            phone: booking.phone || lead.phone || null,
-            date: booking.date || null,
-            dateText: booking.dateText || null,
-            time: booking.time || null,
-            service: booking.service || null,
-            partySize: booking.partySize || null,
-            sessionId: lead.sessionId,
-            requestedAt: booking.requestedAt || lead.createdAt,
-            createdAt: lead.createdAt,
-          });
-        }
+  // Booking requests carry visitor name/contact PII: staff and above only.
+  // table), stored on tenant-scoped leads. A request starts as
+  // "requested" — nothing is auto-confirmed — and the team then moves
+  // it through its lifecycle (confirmed / declined, or back to
+  // requested to reopen) from the dashboard. The decision is persisted
+  // on every stored copy of the booking (metadata.bookingRequests and
+  // the legacy metadata.booking) so the list, a later widget turn and
+  // any re-read all agree on the status.
+  const BOOKING_STATUSES = ['requested', 'confirmed', 'declined'] as const;
+  type BookingStatus = typeof BOOKING_STATUSES[number];
+
+  function bookingCopies(lead: Lead): any[] {
+    const metadata: any = lead.metadata || {};
+    if (Array.isArray(metadata.bookingRequests) && metadata.bookingRequests.length) {
+      return metadata.bookingRequests;
+    }
+    return metadata.booking ? [metadata.booking] : [];
+  }
+
+  function serializeBooking(lead: Lead, booking: any) {
+    return {
+      id: booking.id || lead.id,
+      leadId: lead.id,
+      kind: booking.kind || null,
+      status: booking.status as BookingStatus,
+      name: booking.name || lead.name || null,
+      contact: booking.contact || lead.email || lead.phone || null,
+      email: booking.email || lead.email || null,
+      phone: booking.phone || lead.phone || null,
+      date: booking.date || null,
+      dateText: booking.dateText || null,
+      time: booking.time || null,
+      service: booking.service || null,
+      partySize: booking.partySize || null,
+      sessionId: lead.sessionId,
+      requestedAt: booking.requestedAt || lead.createdAt,
+      decidedAt: booking.decidedAt || null,
+      decidedBy: booking.decidedBy || null,
+      createdAt: lead.createdAt,
+    };
+  }
+
+  function collectBookings(tenantId: string) {
+    const { leads } = leadRepo.searchLeads(tenantId, { page: 1, limit: 1000, maxLimit: 1000 });
+    const bookings: ReturnType<typeof serializeBooking>[] = [];
+    for (const lead of leads) {
+      for (const booking of bookingCopies(lead)) {
+        if (!booking || !BOOKING_STATUSES.includes(booking.status)) continue;
+        bookings.push(serializeBooking(lead, booking));
       }
-      bookings.sort((a, b) =>
-        `${a.date || ''} ${a.time || ''}`.localeCompare(`${b.date || ''} ${b.time || ''}`) ||
-        String(a.requestedAt).localeCompare(String(b.requestedAt)));
+    }
+    // Pending requests first (they need a decision), then by preferred slot.
+    const rank = (b: { status: string }) => (b.status === 'requested' ? 0 : 1);
+    bookings.sort((a, b) =>
+      rank(a) - rank(b) ||
+      `${a.date || ''} ${a.time || ''}`.localeCompare(`${b.date || ''} ${b.time || ''}`) ||
+      String(a.requestedAt).localeCompare(String(b.requestedAt)));
+    return bookings;
+  }
+
+  router.get('/bookings', staffOrAbove(), (req: Request, res: Response) => {
+    try {
+      const kind = typeof req.query.kind === 'string' ? req.query.kind : undefined;
+      const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+      if (status && !BOOKING_STATUSES.includes(status as BookingStatus)) {
+        return res.status(400).json({ error: `status must be one of: ${BOOKING_STATUSES.join(', ')}` });
+      }
+      const bookings = collectBookings(req.tenantId!)
+        .filter(b => (!kind || b.kind === kind) && (!status || b.status === status));
       res.json({ bookings, total: bookings.length });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'List booking requests failed');
       res.status(500).json({ error: 'Failed to list booking requests' });
+    }
+  });
+
+  // Confirm / decline / reopen one booking request. Tenant-scoped: a
+  // booking id from another workspace is a 404, never a cross-tenant write.
+  router.patch('/bookings/:id', staffOrAbove(), requireJsonObject, (req: Request, res: Response) => {
+    try {
+      const status = (req.body || {}).status;
+      if (!BOOKING_STATUSES.includes(status)) {
+        return res.status(400).json({ error: `status must be one of: ${BOOKING_STATUSES.join(', ')}` });
+      }
+      const bookingId = String(req.params.id);
+      const { leads } = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: 1000, maxLimit: 1000 });
+      const lead = leads.find(l =>
+        bookingCopies(l).some((b: any) => b && (b.id || l.id) === bookingId));
+      if (!lead) return res.status(404).json({ error: 'Booking request not found' });
+
+      const now = new Date().toISOString();
+      const actor = (req.user as any)?.email || (req.user as any)?.sub || null;
+      const decide = (booking: any) => ({
+        ...booking,
+        status,
+        decidedAt: status === 'requested' ? null : now,
+        decidedBy: status === 'requested' ? null : actor,
+        statusHistory: [
+          ...(Array.isArray(booking.statusHistory) ? booking.statusHistory : []),
+          { status, at: now, by: actor },
+        ],
+      });
+      const metadata: any = { ...(lead.metadata || {}) };
+      let updatedBooking: any = null;
+      if (Array.isArray(metadata.bookingRequests) && metadata.bookingRequests.length) {
+        metadata.bookingRequests = metadata.bookingRequests.map((b: any) => {
+          if (b && (b.id || lead.id) === bookingId) { updatedBooking = decide(b); return updatedBooking; }
+          return b;
+        });
+      }
+      if (metadata.booking && (metadata.booking.id || lead.id) === bookingId) {
+        metadata.booking = decide(metadata.booking);
+        updatedBooking = updatedBooking || metadata.booking;
+      }
+      if (!updatedBooking) return res.status(404).json({ error: 'Booking request not found' });
+
+      const updated = leadRepo.updateLead(lead.id, req.tenantId!, { metadata });
+      if (!updated) return res.status(404).json({ error: 'Booking request not found' });
+      res.json({ booking: serializeBooking(updated, updatedBooking) });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Update booking request failed');
+      res.status(500).json({ error: 'Failed to update booking request' });
     }
   });
 
@@ -281,6 +361,21 @@ export function createLeadRoutes(
         const data = body.lead && typeof body.lead === 'object'
           ? { ...body.lead, ...body }
           : body;
+        // A caller-supplied conversationId must belong to this tenant;
+        // otherwise a lead could be linked to another tenant's transcript
+        // and surface it through lead enrichment. Fail closed when the
+        // conversation cannot be verified.
+        let conversationId: string | undefined;
+        if (data.conversationId !== undefined && data.conversationId !== null && data.conversationId !== '') {
+          if (typeof data.conversationId !== 'string') {
+            return res.status(400).json({ error: 'conversationId must be a string', field: 'conversationId' });
+          }
+          const conversation = conversationRepo?.findById(data.conversationId);
+          if (!conversation || conversation.tenantId !== tenantId) {
+            return res.status(404).json({ error: 'Conversation not found', field: 'conversationId' });
+          }
+          conversationId = conversation.id;
+        }
         const leadScore = typeof data.leadScore === 'number' ? data.leadScore : 0;
         const buyingIntent = (data.buyingIntent || 'low') as BuyingIntentLevel;
         const sessionId = data.sessionId || `webhook_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -288,7 +383,7 @@ export function createLeadRoutes(
         const result = leadService.upsertLead({
           tenantId,
           sessionId: String(sessionId),
-          conversationId: data.conversationId ? String(data.conversationId) : undefined,
+          conversationId,
           email: data.email ? String(data.email) : undefined,
           phone: data.phone ? String(data.phone) : undefined,
           name: data.name ? String(data.name) : undefined,

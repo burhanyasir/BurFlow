@@ -1607,6 +1607,11 @@ export class ChatWidget {
   private async streamResponse(userMessage: string): Promise<void> {
     this.isStreaming = true;
     this.updateSendButton();
+    // Stale-clear: last turn's product cards/citations must never render
+    // under this turn's answer if the stream sends none (or fails).
+    if (this.uiState) {
+      this.uiState = { ...this.uiState, productCards: [], citations: [] } as any;
+    }
 
     const assistantMsg = this.addMessage({ role: 'assistant', content: '', streaming: true });
     this.scrollToBottom();

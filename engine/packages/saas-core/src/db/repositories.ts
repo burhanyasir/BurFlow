@@ -400,12 +400,23 @@ export class ConversationRepository {
     return row ? this.mapRow(row) : null;
   }
 
-  listByTenant(tenantId: string, page = 1, limit = 20, status?: string): { conversations: (Conversation & { lastMessage?: string })[]; total: number } {
+  listByTenant(tenantId: string, page = 1, limit = 20, status?: string, q?: string): { conversations: (Conversation & { lastMessage?: string })[]; total: number } {
     let whereClause = 'WHERE c.tenant_id = ?';
     const params: any[] = [tenantId];
     if (status) {
       whereClause += ' AND c.status = ?';
       params.push(status);
+    }
+    const term = (q || '').trim().slice(0, 200);
+    if (term) {
+      // Search message text and session id within this tenant only.
+      // LOWER() on both sides keeps matching case-insensitive on
+      // PostgreSQL as well as SQLite; LIKE metacharacters are escaped
+      // so a literal % or _ in the query cannot widen the match.
+      const pattern = `%${term.replace(/[\\%_]/g, '\\$&')}%`;
+      whereClause += ` AND (LOWER(c.session_id) LIKE LOWER(?) ESCAPE '\\'
+        OR EXISTS (SELECT 1 FROM messages sm WHERE sm.conversation_id = c.id AND LOWER(sm.content) LIKE LOWER(?) ESCAPE '\\'))`;
+      params.push(pattern, pattern);
     }
     const total = (this.db.prepare(`SELECT COUNT(*) as c FROM conversations c ${whereClause}`).get(...params) as any).c;
     const rows = this.db.prepare(
@@ -874,6 +885,10 @@ export class OnboardingProgressRepository {
     firstSuccessfulConversation?: string;
     completedAt?: string | null;
   }): OnboardingProgress | null {
+    // Upsert: completion writes can arrive before any progress row exists
+    // (fresh tenant, progress never fetched). A bare UPDATE would silently
+    // drop the completion, so create the row first.
+    this.init(tenantId);
     const sets: string[] = [];
     const vals: any[] = [];
     if (data.completedSteps !== undefined) { sets.push('completed_steps = ?'); vals.push(JSON.stringify(data.completedSteps)); }
@@ -897,8 +912,7 @@ export class OnboardingProgressRepository {
   }
 
   markStepComplete(tenantId: string, step: string): OnboardingProgress | null {
-    const progress = this.get(tenantId);
-    if (!progress) return this.init(tenantId);
+    const progress = this.get(tenantId) || this.init(tenantId);
     const completed = progress.completedSteps.includes(step) ? progress.completedSteps : [...progress.completedSteps, step];
     const TOTAL_ONBOARDING_STEPS = 9;
     const pct = Math.round((completed.length / TOTAL_ONBOARDING_STEPS) * 100);
@@ -907,8 +921,7 @@ export class OnboardingProgressRepository {
   }
 
   skipStep(tenantId: string, step: string): OnboardingProgress | null {
-    const progress = this.get(tenantId);
-    if (!progress) return this.init(tenantId);
+    const progress = this.get(tenantId) || this.init(tenantId);
     const skipped = progress.skippedSteps.includes(step) ? progress.skippedSteps : [...progress.skippedSteps, step];
     return this.update(tenantId, { skippedSteps: skipped });
   }
@@ -1435,8 +1448,42 @@ export class BillingEventRepository {
   }
 }
 
+const UNANSWERED_TOPIC_RULES: Array<[string, RegExp]> = [
+  ['shipping', /\b(ship|shipping|deliver|delivery|dispatch|postage|tracking)\b/i],
+  ['pricing', /\b(price|pricing|cost|charge|fee|quote|discount|offer|sale)\b/i],
+  ['returns', /\b(return|refund|exchange|warranty|guarantee)\b/i],
+  ['sizing', /\b(size|sizing|measure|measurement|fit|fits)\b/i],
+  ['stock', /\b(stock|available|availability|sold out|in stock)\b/i],
+  ['booking', /\b(book|booking|appointment|demo|schedule|trial)\b/i],
+  ['integration', /\b(integrat\w*|api|connect|plugin|shopify|wordpress)\b/i],
+  ['security', /\b(security|privacy|gdpr|data|password|login|sign in)\b/i],
+  ['support', /\b(support|contact|human|agent|phone|email|help)\b/i],
+];
+
+/** Deterministic topic bucket for a knowledge-gap question, so similar
+ *  unanswered questions cluster together at capture time. */
+export function deriveUnansweredTopic(question: string): string {
+  const text = (question || '').trim();
+  for (const [topic, re] of UNANSWERED_TOPIC_RULES) {
+    if (re.test(text)) return topic;
+  }
+  const words = text.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+    .filter(w => w.length > 3 && !['what', 'when', 'where', 'which', 'does', 'have', 'your', 'with', 'this', 'that', 'about', 'there'].includes(w));
+  return words.slice(0, 2).join(' ') || 'general';
+}
+
 export class UnansweredQuestionRepository {
   constructor(private db: SqlDatabase) {}
+
+  /** Capture a knowledge gap AND its cluster in one step. Clusters were
+   *  previously never created in production (findOrCreate had no caller),
+   *  so the clusters panel and suggestion generation stayed empty. */
+  capture(data: { tenantId: string; conversationId: string; question: string; confidence: number; retrievalStatus?: string; escalationStatus?: string }): UnansweredQuestion {
+    const topic = deriveUnansweredTopic(data.question);
+    const cluster = new UnansweredQuestionClusterRepository(this.db)
+      .findOrCreate(data.tenantId, topic, data.question.slice(0, 200), data.confidence);
+    return this.create({ ...data, clusterId: cluster.id });
+  }
 
   create(data: { tenantId: string; conversationId: string; question: string; confidence: number; retrievalStatus?: string; escalationStatus?: string; clusterId?: string }): UnansweredQuestion {
     const id = generateId();
@@ -1463,13 +1510,19 @@ export class UnansweredQuestionRepository {
     if (filter?.period === 'today') { conditions.push('created_at >= ?'); params.push(dayUtc(0)); }
     else if (filter?.period === 'week') { conditions.push('created_at >= ?'); params.push(dayUtc(7)); }
     else if (filter?.period === 'month') { conditions.push('created_at >= ?'); params.push(dayUtc(30)); }
-    const rows = this.db.prepare(`SELECT * FROM unanswered_questions WHERE ${conditions.join(' AND ')} ORDER BY created_at DESC`).all(...params) as any[];
+    const rows = this.db.prepare(`SELECT q.*, c.topic AS cluster_topic FROM unanswered_questions q LEFT JOIN unanswered_question_clusters c ON c.id = q.cluster_id WHERE ${conditions.map(c => c.replace('tenant_id', 'q.tenant_id').replace('resolved_at', 'q.resolved_at').replace('created_at', 'q.created_at')).join(' AND ')} ORDER BY q.created_at DESC`).all(...params) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
   resolve(id: string): void {
+    const existing = this.findById(id);
     this.db.prepare('UPDATE unanswered_questions SET resolved_at = ?, escalation_status = ? WHERE id = ?')
       .run(new Date().toISOString(), 'resolved', id);
+    // Count each question's resolution once against its cluster.
+    if (existing && !existing.resolvedAt && existing.clusterId) {
+      this.db.prepare('UPDATE unanswered_question_clusters SET resolution_count = COALESCE(resolution_count, 0) + 1 WHERE id = ?')
+        .run(existing.clusterId);
+    }
   }
 
   getStats(tenantId: string, period?: 'today' | 'week' | 'month'): UnansweredQuestionStats {
@@ -1482,13 +1535,19 @@ export class UnansweredQuestionRepository {
     const resolvedRow = this.db.prepare(`SELECT COUNT(*) as c FROM unanswered_questions q WHERE tenant_id = ? AND resolved_at IS NOT NULL ${dateFilter}`).get(tenantId, ...dateParams) as any;
     const avgRow = this.db.prepare(`SELECT COALESCE(AVG(confidence), 0) as c FROM unanswered_questions q WHERE tenant_id = ? ${dateFilter}`).get(tenantId, ...dateParams) as any;
 
-    const topTopic = this.db.prepare(`SELECT c.topic FROM unanswered_question_clusters c WHERE c.tenant_id = ? ORDER BY c.occurrence_count DESC LIMIT 1`).get(tenantId) as any;
+    const topTopic = this.db.prepare(`SELECT c.topic, c.occurrence_count FROM unanswered_question_clusters c WHERE c.tenant_id = ? ORDER BY c.occurrence_count DESC LIMIT 1`).get(tenantId) as any;
 
     const trendRows = this.db.prepare(`SELECT substr(created_at, 1, 10) as date, COUNT(*) as count FROM unanswered_questions q WHERE tenant_id = ? ${dateFilter} GROUP BY substr(created_at, 1, 10) ORDER BY date ASC LIMIT 30`).all(tenantId, ...dateParams) as any[];
 
     const total = totalRow?.c || 0;
+    const resolved = resolvedRow?.c || 0;
     return {
       totalUnanswered: total,
+      // "Total Unanswered" in the UI means still-open gaps; resolved rows
+      // must not inflate it.
+      unresolvedCount: Math.max(0, total - resolved),
+      resolvedCount: resolved,
+      mostRequestedTopicCount: topTopic?.occurrence_count || 0,
       mostRequestedTopic: topTopic?.topic || null,
       resolutionRate: total > 0 ? ((resolvedRow?.c || 0) / total) * 100 : 0,
       avgConfidence: avgRow?.c || 0,
@@ -1502,7 +1561,8 @@ export class UnansweredQuestionRepository {
       id: row.id, tenantId: row.tenant_id, conversationId: row.conversation_id,
       question: row.question, confidence: row.confidence,
       retrievalStatus: row.retrieval_status, escalationStatus: row.escalation_status,
-      resolvedAt: row.resolved_at, clusterId: row.cluster_id, createdAt: row.created_at,
+      resolvedAt: row.resolved_at, clusterId: row.cluster_id,
+      clusterTopic: row.cluster_topic || undefined, createdAt: row.created_at,
     };
   }
 }
@@ -1564,7 +1624,10 @@ export class KnowledgeSuggestionRepository {
   listByTenant(tenantId: string, status?: string): KnowledgeSuggestion[] {
     const conditions = ['tenant_id = ?'];
     const params: any[] = [tenantId];
-    if (status) { conditions.push('status = ?'); params.push(status); }
+    // The dashboard vocabulary is pending/applied/dismissed; stored rows
+    // use 'active' for pending (schema default + CHECK constraint).
+    const normalized = status === 'pending' ? 'active' : status;
+    if (normalized) { conditions.push('status = ?'); params.push(normalized); }
     const rows = this.db.prepare(`SELECT * FROM knowledge_suggestions WHERE ${conditions.join(' AND ')} ORDER BY impact_score DESC`).all(...params) as any[];
     return rows.map(r => this.mapRow(r));
   }
@@ -1581,6 +1644,12 @@ export class KnowledgeSuggestionRepository {
     const clusters = this.db.prepare('SELECT * FROM unanswered_question_clusters WHERE tenant_id = ? ORDER BY occurrence_count DESC').all(tenantId) as any[];
     const suggestions: KnowledgeSuggestion[] = [];
     for (const cluster of clusters) {
+      // Regenerating must not stack duplicate pending suggestions for the
+      // same cluster; only clusters without an active one get a new card.
+      const existing = this.db.prepare(
+        "SELECT id FROM knowledge_suggestions WHERE tenant_id = ? AND cluster_id = ? AND status = 'active'"
+      ).get(tenantId, cluster.id) as any;
+      if (existing) continue;
       const title = `Add documentation for "${cluster.topic}"`;
       const desc = `Customers have asked about "${cluster.topic}" ${cluster.occurrence_count} time(s). Consider adding knowledge base content.`;
       suggestions.push(this.create({
@@ -2290,12 +2359,15 @@ export class IncidentRepository {
     return rows.map(r => this.mapRow(r));
   }
 
-  updateStatus(id: string, status: IncidentStatus): Incident | null {
+  updateStatus(id: string, tenantId: string, status: IncidentStatus): Incident | null {
     const now = new Date().toISOString();
     const resolvedAt = status === 'resolved' ? now : null;
-    this.db.prepare('UPDATE incidents SET status = ?, resolved_at = ?, updated_at = ? WHERE id = ?')
-      .run(status, resolvedAt, now, id);
-    return this.findById(id);
+    const result = this.db.prepare(
+      'UPDATE incidents SET status = ?, resolved_at = ?, updated_at = ? WHERE id = ? AND tenant_id = ?'
+    ).run(status, resolvedAt, now, id, tenantId) as { changes?: number };
+    if (!result.changes) return null;
+    const updated = this.findById(id);
+    return updated && updated.tenantId === tenantId ? updated : null;
   }
 
   private mapRow(row: any): Incident {

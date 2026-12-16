@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
-  BehaviorTracker, classifyBehaviorPath, proactivePromptFor,
+  BehaviorTracker, classifyBehaviorPath, proactivePromptFor, behaviorSourceBucket,
 } from '../behavior';
 
 function mockFetchOk() {
@@ -171,6 +171,116 @@ describe('BehaviorTracker', () => {
     const events = sentEvents(fetchMock);
     expect(events.filter((e: any) => e.type === 'add_to_cart')).toHaveLength(1);
     expect(JSON.stringify(events)).not.toContain('Read reviews');
+    tracker.stop();
+  });
+});
+
+describe('behaviorSourceBucket', () => {
+  it('buckets referrer domains by category, never returning the URL', () => {
+    expect(behaviorSourceBucket('https://www.google.com/search?q=vest', '', 'shop.example')).toBe('google');
+    expect(behaviorSourceBucket('https://l.instagram.com/?u=https://shop.example', '', 'shop.example')).toBe('instagram');
+    expect(behaviorSourceBucket('https://www.pinterest.com/pin/1', '', 'shop.example')).toBe('social');
+    expect(behaviorSourceBucket('https://search.yahoo.com/search', '', 'shop.example')).toBe('search');
+    expect(behaviorSourceBucket('https://some-blog.example/post?email=jane@example.com', '', 'shop.example')).toBe('referral');
+    expect(behaviorSourceBucket('https://notgoogle.com/', '', 'shop.example')).toBe('referral');
+    expect(behaviorSourceBucket('', '', 'shop.example')).toBe('direct');
+    expect(behaviorSourceBucket('https://shop.example/cart', '', 'shop.example')).toBe('direct');
+    expect(behaviorSourceBucket('not a url', '', 'shop.example')).toBe('direct');
+  });
+
+  it('allowlisted utm_source wins; unlisted collapses to campaign', () => {
+    expect(behaviorSourceBucket('https://www.google.com/', '?utm_source=Instagram', 'shop.example')).toBe('instagram');
+    expect(behaviorSourceBucket('', '?utm_source=fb', 'shop.example')).toBe('facebook');
+    expect(behaviorSourceBucket('', '?utm_source=jane@example.com', 'shop.example')).toBe('campaign');
+    expect(behaviorSourceBucket('', '?utm_source=partner-42-secret', 'shop.example')).toBe('campaign');
+  });
+});
+
+describe('journey signals: source, seq/ts, page_exit dwell', () => {
+  function makeTracker(fetchMock: any, nowRef: { t: number }) {
+    vi.stubGlobal('fetch', fetchMock);
+    return new BehaviorTracker({
+      apiUrl: '', tenantId: 't1', getToken: () => 'tok',
+      isEngaged: () => false, onProactive: vi.fn(), now: () => nowRef.t,
+    });
+  }
+
+  it('stamps monotonic seq + ts and attaches the source bucket to page_view only', async () => {
+    window.history.replaceState({}, '', '/products/cooling-vest?utm_source=tiktok&email=jane@example.com');
+    const fetchMock = mockFetchOk();
+    const tracker = makeTracker(fetchMock, { t: 1_700_000_000_000 });
+    tracker.start();
+    await tracker.flush();
+    const events = sentEvents(fetchMock);
+    expect(events.map((e: any) => e.seq)).toEqual([1, 2]);
+    expect(events.every((e: any) => e.ts === 1_700_000_000_000)).toBe(true);
+    expect(events[0]).toMatchObject({ type: 'page_view', source: 'tiktok' });
+    expect(events[1].source).toBeUndefined();
+    expect(JSON.stringify(fetchMock.mock.calls)).not.toContain('jane');
+    expect(JSON.stringify(fetchMock.mock.calls)).not.toContain('utm');
+    tracker.stop();
+
+    // Next page load in the same tab: seq continues, source is remembered
+    // even though this page has no utm and a same-site referrer.
+    window.history.replaceState({}, '', '/cart');
+    const fetch2 = mockFetchOk();
+    const second = makeTracker(fetch2, { t: 1_700_000_060_000 });
+    second.start();
+    await second.flush();
+    const events2 = sentEvents(fetch2);
+    expect(events2[0]).toMatchObject({ type: 'page_view', path: '/cart', source: 'tiktok', seq: 3 });
+    second.stop();
+  });
+
+  it('emits page_exit with dwell on pagehide once, and on visibility hide/show cycles', async () => {
+    const fetchMock = mockFetchOk();
+    const nowRef = { t: 1_000_000 };
+    const tracker = makeTracker(fetchMock, nowRef);
+    tracker.start();
+    await tracker.flush();
+    fetchMock.mockClear();
+
+    nowRef.t += 45_000;
+    window.dispatchEvent(new Event('pagehide'));
+    window.dispatchEvent(new Event('pagehide'));
+    await tracker.flush();
+    let exits = sentEvents(fetchMock).filter((e: any) => e.type === 'page_exit');
+    expect(exits).toHaveLength(1);
+    expect(exits[0]).toMatchObject({ path: '/products/cooling-vest', dwellMs: 45_000 });
+
+    // Tab hidden again after returning: a fresh dwell segment is measured.
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    nowRef.t += 5_000;
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await tracker.flush();
+    exits = sentEvents(fetchMock).filter((e: any) => e.type === 'page_exit');
+    expect(exits).toHaveLength(2);
+    expect(exits[1].dwellMs).toBe(5_000);
+    tracker.stop();
+  });
+
+  it('emits page_exit for the previous page on SPA route change', async () => {
+    const fetchMock = mockFetchOk();
+    const nowRef = { t: 2_000_000 };
+    const tracker = makeTracker(fetchMock, nowRef);
+    tracker.start();
+    await tracker.flush();
+    fetchMock.mockClear();
+
+    nowRef.t += 12_000;
+    window.history.replaceState({}, '', '/cart');
+    window.dispatchEvent(new Event('popstate'));
+    await tracker.flush();
+    const events = sentEvents(fetchMock);
+    expect(events.map((e: any) => `${e.type}:${e.path}`)).toEqual([
+      'page_exit:/products/cooling-vest',
+      'page_view:/cart',
+      'cart_view:/cart',
+    ]);
+    expect(events[0].dwellMs).toBe(12_000);
+    expect(events.map((e: any) => e.seq)).toEqual([3, 4, 5]);
     tracker.stop();
   });
 });

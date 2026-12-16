@@ -35,6 +35,25 @@ export function validateUUID(value: unknown, field: string): ValidationErrorDeta
   return null;
 }
 
+// ─── Entity ID Validation (dashed UUID or 32-char hex) ────────
+// Several tables mint IDs as randomBytes(16).toString('hex') — 32 hex
+// chars, no dashes (support tickets, payment confirmations, plan
+// requests, widget-created conversations). Dashed-UUID validation on
+// those routes rejected every real ID, so owner inbox actions always
+// 400'd. Accept both minted formats; anything else still fails.
+const HEX32_RE = /^[0-9a-f]{32}$/i;
+
+export function isValidEntityId(value: unknown): boolean {
+  return typeof value === 'string' && (UUID_RE.test(value) || HEX32_RE.test(value));
+}
+
+export function validateEntityId(value: unknown, field: string): ValidationErrorDetail | null {
+  if (!isValidEntityId(value)) {
+    return { field, message: `Must be a valid id` };
+  }
+  return null;
+}
+
 // ─── Generic ID Validation (accepts pipeline IDs, UUIDs, etc.) ─
 const SAFE_ID_RE = /^[a-zA-Z0-9_\-:.]+$/;
 

@@ -170,6 +170,16 @@ describe('live misses: 2-pack vs bundle, objection verified sale', () => {
     const cites = extractCitations(K2 + '\nhttps://privacy.shopify.com/en', [], "That's too expensive");
     expect(cites.every((c) => !c.url.includes('privacy.shopify'))).toBe(true);
   });
+
+  it("citations keep the tenant's own myshopify storefront domain", () => {
+    const knowledge = [
+      'Shipping policy https://wagbreeze-au.myshopify.com/pages/shipping-policy',
+      'Platform https://privacy.shopify.com/en https://www.shopify.com/pricing',
+    ].join('\n');
+    const cites = extractCitations(knowledge, [], 'How much is shipping?');
+    expect(cites.map((c) => c.url)).toContain('https://wagbreeze-au.myshopify.com/pages/shipping-policy');
+    expect(cites.every((c) => !c.url.includes('privacy.shopify') && !c.url.includes('www.shopify.com'))).toBe(true);
+  });
 });
 
 describe('live miss round 2: name/amount coherence', () => {

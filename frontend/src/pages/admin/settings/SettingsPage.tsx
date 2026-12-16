@@ -75,7 +75,8 @@ interface ApiKey {
 
 interface Webhook {
   id: string; url: string; events: string[]; isActive: boolean;
-  createdAt: string; deliveryLogsCount: number; lastDeliveryStatus: string | null;
+  createdAt: string; lastSuccessAt?: string | null; lastFailureAt?: string | null;
+  consecutiveFailures?: number;
 }
 
 interface Invoice {
@@ -340,15 +341,21 @@ function TeamMembersSection() {
   // Backend roles: owner/admin/support_agent/viewer — 'member' is not valid.
   const [inviteRole, setInviteRole] = useState('support_agent');
   const [inviting, setInviting] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  // The API returns the invite token once and sends no email, so the link
+  // must be surfaced here for the admin to deliver — it cannot be re-shown.
+  const [inviteLink, setInviteLink] = useState<{ url: string; email: string; expiresAt?: string } | null>(null);
 
   const loadMembers = useCallback(async () => {
     setLoading(true);
+    setLoadFailed(false);
     try {
       // Backend returns a bare array; accept either that or a { members } wrapper.
       const res = await apiClient.get<TeamMember[] | { members: TeamMember[] }>('/team/members');
       const list = Array.isArray(res) ? res : (res.members || []);
       setMembers(list.map(m => ({ ...m, status: m.status || 'active' })));
     } catch {
+      setLoadFailed(true);
       addToast('Failed to load team members', 'error');
     } finally {
       setLoading(false);
@@ -361,14 +368,23 @@ function TeamMembersSection() {
     if (!inviteEmail) return;
     setInviting(true);
     try {
-      await apiClient.post('/team/invite', { email: inviteEmail, role: inviteRole });
-      addToast('Invitation sent', 'success');
+      const res = await apiClient.post<{ token?: string; email?: string; expiresAt?: string }>('/team/invite', { email: inviteEmail, role: inviteRole });
+      if (res.token) {
+        setInviteLink({
+          url: `${window.location.origin}/invite/${encodeURIComponent(res.token)}`,
+          email: res.email || inviteEmail,
+          expiresAt: res.expiresAt,
+        });
+        addToast('Invitation created — copy the link and share it. No email was sent.', 'success');
+      } else {
+        addToast('Invitation created, but no invite link was returned', 'error');
+      }
       setInviteEmail('');
       setInviteRole('support_agent');
       setShowInvite(false);
       loadMembers();
     } catch {
-      addToast('Failed to send invitation', 'error');
+      addToast('Failed to create invitation', 'error');
     } finally {
       setInviting(false);
     }
@@ -410,13 +426,29 @@ function TeamMembersSection() {
                 { value: 'admin', label: 'Admin' }, { value: 'support_agent', label: 'Member' }, { value: 'viewer', label: 'Viewer' },
               ]} value={inviteRole} onChange={e => setInviteRole(e.target.value)} />
               <div className="flex items-end">
-                <Button onClick={handleInvite} loading={inviting} disabled={!inviteEmail}>Send Invite</Button>
+                <Button onClick={handleInvite} loading={inviting} disabled={!inviteEmail}>Create invite link</Button>
               </div>
             </div>
           </div>
         )}
 
-        {members.length === 0 ? (
+        {inviteLink && (
+          <div className="mb-6 p-4 rounded-[var(--radius-md)] bg-[rgba(31,157,107,0.1)] border border-[rgba(31,157,107,0.2)]">
+            <p className="text-sm text-[#3DDC97] font-medium">Invite link for {inviteLink.email} — copy and share it now. It is shown only once and no email was sent.</p>
+            <p className="mt-1 text-xs text-[rgba(255,255,255,0.6)]">The invitee must sign in (or sign up) with that exact email address, then open this link{inviteLink.expiresAt ? ` before ${new Date(inviteLink.expiresAt).toLocaleDateString()}` : ''}.</p>
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+              <code className="flex-1 text-sm text-white bg-[rgba(0,0,0,0.3)] px-3 py-2 rounded font-mono break-all">{inviteLink.url}</code>
+              <div className="flex gap-2 shrink-0">
+                <Button size="sm" variant="secondary" onClick={async () => { try { await navigator.clipboard.writeText(inviteLink.url); addToast('Invite link copied', 'success'); } catch { addToast('Copy failed — select the link and copy it manually', 'error'); } }}>Copy link</Button>
+                <Button size="sm" variant="ghost" onClick={() => setInviteLink(null)}>Dismiss</Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {loadFailed ? (
+          <EmptyState icon="⚠️" title="Couldn't load team members" description="This is a loading error, not an empty team. Retry before inviting or removing anyone." primaryAction={{ label: 'Retry', onClick: loadMembers }} />
+        ) : members.length === 0 ? (
           <EmptyState icon="👥" title="No team members" description="Invite your team to collaborate on this workspace." primaryAction={{ label: 'Invite Member', onClick: () => setShowInvite(true) }} />
         ) : (
           <div className="overflow-x-auto">
@@ -632,13 +664,19 @@ function WebhooksSection() {
   const [formEvents, setFormEvents] = useState<string[]>([]);
   const [formActive, setFormActive] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  // Create/regenerate return the signing secret once; list responses never
+  // include it, so it must be captured and shown here or it is lost.
+  const [generatedSecret, setGeneratedSecret] = useState<{ secret: string; url: string } | null>(null);
 
   const loadWebhooks = useCallback(async () => {
     setLoading(true);
+    setLoadFailed(false);
     try {
       const res = await apiClient.get<{ webhooks: Webhook[] }>('/webhooks/');
       setWebhooks(res.webhooks || []);
     } catch {
+      setLoadFailed(true);
       addToast('Failed to load webhooks', 'error');
     } finally {
       setLoading(false);
@@ -671,8 +709,9 @@ function WebhooksSection() {
         await apiClient.put(`/webhooks/${editingId}`, { url: formUrl, events: formEvents, isActive: formActive });
         addToast('Webhook updated', 'success');
       } else {
-        await apiClient.post('/webhooks/', { url: formUrl, events: formEvents, isActive: formActive });
-        addToast('Webhook created', 'success');
+        const res = await apiClient.post<{ signingSecret?: string }>('/webhooks/', { url: formUrl, events: formEvents, isActive: formActive });
+        if (res.signingSecret) setGeneratedSecret({ secret: res.signingSecret, url: formUrl });
+        addToast('Webhook created — copy the signing secret now', 'success');
       }
       resetForm();
       loadWebhooks();
@@ -690,6 +729,17 @@ function WebhooksSection() {
       loadWebhooks();
     } catch {
       addToast('Failed to delete webhook', 'error');
+    }
+  };
+
+  const handleRegenerateSecret = async (wh: Webhook) => {
+    if (!window.confirm('Regenerate this signing secret? The old secret stops verifying deliveries immediately.')) return;
+    try {
+      const res = await apiClient.post<{ signingSecret?: string }>(`/webhooks/${wh.id}/regenerate-secret`);
+      if (res.signingSecret) setGeneratedSecret({ secret: res.signingSecret, url: wh.url });
+      addToast('Signing secret regenerated — copy it now', 'success');
+    } catch {
+      addToast('Failed to regenerate signing secret', 'error');
     }
   };
 
@@ -740,7 +790,22 @@ function WebhooksSection() {
           </div>
         )}
 
-        {webhooks.length === 0 ? (
+        {generatedSecret && (
+          <div className="mb-6 p-4 rounded-[var(--radius-md)] bg-[rgba(31,157,107,0.1)] border border-[rgba(31,157,107,0.2)]">
+            <p className="text-sm text-[#3DDC97] font-medium">Signing secret for {generatedSecret.url} — copy it now. It will not be shown again.</p>
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+              <code className="flex-1 text-sm text-white bg-[rgba(0,0,0,0.3)] px-3 py-2 rounded font-mono break-all">{generatedSecret.secret}</code>
+              <div className="flex gap-2 shrink-0">
+                <Button size="sm" variant="secondary" onClick={async () => { try { await navigator.clipboard.writeText(generatedSecret.secret); addToast('Signing secret copied', 'success'); } catch { addToast('Copy failed — select the secret and copy it manually', 'error'); } }}>Copy secret</Button>
+                <Button size="sm" variant="ghost" onClick={() => setGeneratedSecret(null)}>Dismiss</Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {loadFailed ? (
+          <EmptyState icon="⚠️" title="Couldn't load webhooks" description="This is a loading error, not an empty list. Retry before adding or deleting webhooks." primaryAction={{ label: 'Retry', onClick: loadWebhooks }} />
+        ) : webhooks.length === 0 ? (
           <EmptyState icon="🔗" title="No webhooks configured" description="Send real-time events to your own endpoints."
             primaryAction={{ label: 'Add Webhook', onClick: () => setShowForm(true) }} />
         ) : (
@@ -751,8 +816,8 @@ function WebhooksSection() {
                   <th className="py-3 pr-4 font-medium">URL</th>
                   <th className="py-3 pr-4 font-medium">Events</th>
                   <th className="py-3 pr-4 font-medium">Status</th>
-                  <th className="py-3 pr-4 font-medium">Deliveries</th>
-                  <th className="py-3 pr-4 font-medium">Last Delivery</th>
+                  <th className="py-3 pr-4 font-medium">Last Success</th>
+                  <th className="py-3 pr-4 font-medium">Failures</th>
                   <th className="py-3 pr-4 font-medium">Created</th>
                   <th className="py-3 font-medium">Actions</th>
                 </tr>
@@ -763,16 +828,12 @@ function WebhooksSection() {
                     <td className="py-3 pr-4 text-white font-mono text-xs max-w-[200px] truncate">{wh.url}</td>
                     <td className="py-3 pr-4"><div className="flex gap-1 flex-wrap">{wh.events.map(ev => <Badge key={ev} variant="info" size="sm">{ev}</Badge>)}</div></td>
                     <td className="py-3 pr-4"><Badge variant={wh.isActive ? 'success' : 'neutral'} dot size="sm">{wh.isActive ? 'Active' : 'Inactive'}</Badge></td>
-                    <td className="py-3 pr-4 text-[rgba(255,255,255,0.5)] text-xs">{wh.deliveryLogsCount}</td>
-                    <td className="py-3 pr-4">
-                      {wh.lastDeliveryStatus
-                        ? <Badge variant={wh.lastDeliveryStatus === 'success' ? 'success' : 'error'} size="sm">{wh.lastDeliveryStatus}</Badge>
-                        : <span className="text-[rgba(255,255,255,0.3)] text-xs">—</span>
-                      }
-                    </td>
+                    <td className="py-3 pr-4 text-[rgba(255,255,255,0.5)] text-xs">{wh.lastSuccessAt ? new Date(wh.lastSuccessAt).toLocaleDateString() : '—'}</td>
+                    <td className="py-3 pr-4 text-[rgba(255,255,255,0.5)] text-xs">{wh.consecutiveFailures ?? 0}</td>
                     <td className="py-3 pr-4 text-[rgba(255,255,255,0.5)] text-xs">{new Date(wh.createdAt).toLocaleDateString()}</td>
                     <td className="py-3 flex gap-1">
                       <Button size="sm" variant="ghost" onClick={() => openEdit(wh)}>Edit</Button>
+                      <Button size="sm" variant="ghost" onClick={() => handleRegenerateSecret(wh)}>New secret</Button>
                       <Button size="sm" variant="ghost" onClick={() => handleDelete(wh.id)}>Delete</Button>
                     </td>
                   </tr>

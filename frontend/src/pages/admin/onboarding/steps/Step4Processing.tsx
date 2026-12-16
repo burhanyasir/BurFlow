@@ -19,7 +19,12 @@ const STAGES = [
   { key: 'ready', label: 'Ready', desc: 'Ready for questions' },
 ];
 
+const READY_STATUSES = ['ready', 'published', 'completed', 'indexed'];
+const FAILED_STATUSES = ['error', 'failed'];
+
 function getStageIndex(status: string): number {
+  if (READY_STATUSES.includes(status)) return 6;
+  if (FAILED_STATUSES.includes(status)) return 7;
   const order = ['pending', 'uploaded', 'parsing', 'chunking', 'embedding', 'indexing', 'ready', 'published', 'error'];
   const idx = order.indexOf(status);
   return idx >= 0 ? idx : 0;
@@ -65,7 +70,7 @@ export function Step4Processing({ knowledge, processing, onCheckStatus }: Props)
   const allReady = (() => {
     const vals = Object.values(processing.statuses);
     if (vals.length === 0) return false;
-    const doneCount = vals.filter(s => s === 'ready' || s === 'published').length;
+    const doneCount = vals.filter(s => READY_STATUSES.includes(s)).length;
     return doneCount === vals.length;
   })();
 
@@ -87,7 +92,7 @@ export function Step4Processing({ knowledge, processing, onCheckStatus }: Props)
 
   const hasError = !!processing.error || timedOut;
   const allFailed = Object.values(processing.statuses).length > 0 &&
-    Object.values(processing.statuses).every(s => s === 'error');
+    Object.values(processing.statuses).every(s => FAILED_STATUSES.includes(s));
   const showTerminalFailure = (timedOut && !allReady) || allFailed;
 
   return (

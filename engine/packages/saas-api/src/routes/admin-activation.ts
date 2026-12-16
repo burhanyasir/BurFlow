@@ -4,6 +4,7 @@ import {
   KnowledgeSuggestionRepository, CitationAnalyticsRepository,
   ConversationInsightsRepository, TenantRepository, UsageRepository,
   SubscriptionRepository, ConversationRepository, MessageRepository,
+  getPlanConfig, isUnlimited,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { computeInsightOverview, computeInsightTrends } from '../services/conversation-intel';
@@ -46,7 +47,7 @@ export function createActivationRoutes(
     try {
       const { conversationId, question, confidence } = req.body;
       const tenantId = req.tenantId!;
-      const uq = unansweredRepo.create({ tenantId, conversationId, question, confidence: confidence || 0 });
+      const uq = unansweredRepo.capture({ tenantId, conversationId, question, confidence: confidence || 0 });
       res.status(201).json(uq);
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Record unanswered failed');
@@ -239,25 +240,27 @@ export function createActivationRoutes(
       const usage = usageRepo.getOrCreate(tenantId, today);
       const convs = conversationRepo.listByTenant(tenantId, 1, 1);
 
-      const planLimits: Record<string, { messages: number; tokens: number; storage: number; apiCalls: number; seats: number }> = {
-        free: { messages: 100, tokens: 100000, storage: 100, apiCalls: 1000, seats: 1 },
-        starter: { messages: 3000, tokens: 500000, storage: 500, apiCalls: 5000, seats: 5 },
-        pro: { messages: 10000, tokens: 2000000, storage: 2000, apiCalls: 50000, seats: 20 },
-        advanced: { messages: 25000, tokens: 10000000, storage: 10000, apiCalls: 500000, seats: 50 },
-      };
-
-      const normalizedPlan = tenant?.plan === 'professional' ? 'pro' : tenant?.plan === 'enterprise' ? 'advanced' : tenant?.plan || 'free';
-      const limits = planLimits[normalizedPlan] || planLimits.free;
-      const pct = (used: number, limit: number) => limit > 0 ? Math.round((used / limit) * 100) : 0;
+      // Quota unit is conversations, end to end: the meter's numerator,
+      // quota, percent and alerts must all count the same thing. This
+      // used to pair a conversation count with a messages limit and a
+      // messages-based percent from a hardcoded limit table that had
+      // drifted from the canonical plan config (and mapped enterprise
+      // down to advanced). Plan comes from the subscription first,
+      // matching /billing/current.
+      const plan = sub?.plan || tenant?.plan || 'free';
+      const conversationLimit = getPlanConfig(plan).conversationLimit;
+      const currentMonthConversations = usageRepo.getCurrentMonthConversations(tenantId);
+      const pct = (used: number, limit: number) =>
+        isUnlimited(limit) || limit <= 0 ? 0 : Math.round((used / limit) * 1000) / 10;
+      const convPct = pct(currentMonthConversations, conversationLimit);
 
       const humanEscalations = conversationRepo.countTakeovers(tenantId);
       const activeUsers = Math.max(1, conversationRepo.countActiveUsers(tenantId) + 1);
 
       const alerts: any[] = [];
-      const msgPct = pct(usage.messagesUsed, limits.messages);
-      if (msgPct >= 100) alerts.push({ type: 'exceeded', metric: 'messages', used: usage.messagesUsed, limit: limits.messages, percentage: msgPct });
-      else if (msgPct >= 90) alerts.push({ type: 'critical', metric: 'messages', used: usage.messagesUsed, limit: limits.messages, percentage: msgPct });
-      else if (msgPct >= 80) alerts.push({ type: 'warning', metric: 'messages', used: usage.messagesUsed, limit: limits.messages, percentage: msgPct });
+      if (convPct >= 100) alerts.push({ type: 'exceeded', metric: 'conversations', used: currentMonthConversations, limit: conversationLimit, percentage: convPct });
+      else if (convPct >= 90) alerts.push({ type: 'critical', metric: 'conversations', used: currentMonthConversations, limit: conversationLimit, percentage: convPct });
+      else if (convPct >= 80) alerts.push({ type: 'warning', metric: 'conversations', used: currentMonthConversations, limit: conversationLimit, percentage: convPct });
 
       // Current-month window for the InsightsDashboard usage meter.
       const monthStart = new Date(today + '-01T00:00:00.000Z').toISOString();
@@ -271,15 +274,17 @@ export function createActivationRoutes(
         activeUsers,
         aiResponses: usage.messagesUsed,
         humanEscalations,
-        monthlyUsage: usage.messagesUsed,
-        planLimit: limits.messages,
-        planUsagePct: msgPct,
-        remainingQuota: Math.max(0, limits.messages - usage.messagesUsed),
+        // Conversation-quota fields (same unit as monthlyQuota below).
+        monthlyUsage: currentMonthConversations,
+        planLimit: conversationLimit,
+        planUsagePct: convPct,
+        remainingQuota: isUnlimited(conversationLimit) ? null : Math.max(0, conversationLimit - currentMonthConversations),
         alerts,
         // InsightsDashboard Usage Meter contract.
-        currentMonthConversations: usageRepo.getCurrentMonthConversations(tenantId),
-        monthlyQuota: limits.messages,
-        usagePercent: msgPct,
+        currentMonthConversations,
+        monthlyQuota: conversationLimit,
+        usagePercent: convPct,
+        quotaUnit: 'conversations',
         periodStart: monthStart,
         periodEnd: monthEnd,
       });
@@ -293,15 +298,22 @@ export function createActivationRoutes(
     try {
       const result = usageRepo.listByTenant(req.tenantId!);
       // Map raw usage records to the InsightsDashboard UsageHistoryItem
-      // contract ({ month, conversations, quota, percent }). The previous raw
-      // record shape crashed the history table (item.conversations undefined).
+      // contract ({ month, conversations, quota, percent }). Quota and
+      // percent are conversation-based like the current meter — they
+      // used to be the record's messages limit / messages percent,
+      // which did not describe the conversation count beside them.
+      // No per-period conversation limit is stored, so the canonical
+      // limit for the tenant's current plan applies.
+      const tenant = tenantRepo.findById(req.tenantId!);
+      const sub = subRepo.findByTenant(req.tenantId!);
+      const quota = getPlanConfig(sub?.plan || tenant?.plan || 'free').conversationLimit;
       const history = result.records.map(record => {
         const conversations = usageRepo.countByMonth(req.tenantId!, record.period);
         return {
           month: record.period,
           conversations,
-          quota: record.messagesLimit,
-          percent: record.messagesLimit > 0 ? Math.round((record.messagesUsed / record.messagesLimit) * 100) : 0,
+          quota,
+          percent: isUnlimited(quota) || quota <= 0 ? 0 : Math.round((conversations / quota) * 1000) / 10,
         };
       });
       res.json(history);

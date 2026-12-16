@@ -52,7 +52,9 @@ function normalizeSuggestion(s: any): Suggestion {
     question: s.title || s.question || 'Suggestion',
     answer: s.description || s.answer || '',
     impactScore: s.impactScore ?? 0,
-    status: s.status || 'pending',
+    // Stored suggestions use 'active' for pending review; the UI
+    // vocabulary is pending/applied/dismissed, so map before filtering.
+    status: s.status === 'active' || !s.status ? 'pending' : s.status,
     createdAt: s.createdAt,
   };
 }
@@ -112,7 +114,8 @@ export default function UnansweredDashboard() {
       if (statsRes.status === 'fulfilled') {
         const data = await statsRes.value.json();
         if (statsRes.value.ok) setStats({
-          totalUnanswered: data.totalUnanswered ?? 0,
+          // Still-open gaps only; resolved rows are not "unanswered".
+          totalUnanswered: data.unresolvedCount ?? data.totalUnanswered ?? 0,
           trend: 0,
           mostRequestedTopic: data.mostRequestedTopic || '',
           mostRequestedTopicCount: data.mostRequestedTopicCount ?? 0,

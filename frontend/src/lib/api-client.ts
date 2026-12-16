@@ -62,6 +62,12 @@ class ApiClient {
     if (!res.ok) {
       const err = new Error(data.error?.message || data.error || `Request failed (${res.status})`);
       (err as any).status = res.status;
+      // Preserve machine-readable fields (e.g. checkout_not_configured)
+      // so callers can tell "not configured" apart from a real failure
+      // instead of falling back on every error.
+      (err as any).code = data.code;
+      (err as any).checkoutConfigured = data.checkoutConfigured;
+      (err as any).data = data;
       throw err;
     }
 

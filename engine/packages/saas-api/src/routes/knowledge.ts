@@ -1212,9 +1212,11 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
         durableChunks,
         sources: {
           total: sources.length,
-          published: sources.filter(s => s.status === 'published').length,
-          failed: sources.filter(s => s.status === 'failed').length,
-          processing: sources.filter(s => ['queued', 'parsing', 'normalizing', 'chunking', 'embedding', 'indexed'].includes(s.status)).length,
+          // published/completed/indexed all mean indexed; 'indexed' is
+          // a finished state, not still processing.
+          published: sources.filter(s => ['published', 'completed', 'indexed'].includes(s.status as string)).length,
+          failed: sources.filter(s => ['failed', 'error'].includes(s.status as string)).length,
+          processing: sources.filter(s => ['pending', 'queued', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding'].includes(s.status as string)).length,
         },
       });
     } catch (err: any) {

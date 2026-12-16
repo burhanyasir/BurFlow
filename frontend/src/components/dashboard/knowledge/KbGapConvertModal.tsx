@@ -89,7 +89,7 @@ export function KbGapConvertModal({ gap, onClose, onConverted }: KbGapConvertMod
             value={answer}
             onChange={(e) => setAnswer(e.target.value)}
             rows={5}
-            placeholder="Write the answer your chatbot should give…"
+            placeholder="Write the answer your sales agent should give…"
             className="w-full resize-none rounded-lg border border-[var(--color-neutral-200)] bg-white px-3 py-2 text-sm text-[var(--color-neutral-900)] placeholder:text-[var(--color-neutral-400)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)]"
           />
           <p className="mt-1.5 text-xs text-[var(--color-neutral-500)]">

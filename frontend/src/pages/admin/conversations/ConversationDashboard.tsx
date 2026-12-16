@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
 import type { NavItem } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
@@ -94,6 +94,10 @@ const FILTER_BUTTONS: { key: FilterStatus; label: string }[] = [
 
 export default function ConversationDashboard() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  // The shell search navigates here with ?q=... — it must actually filter.
+  const query = (searchParams.get('q') || '').trim();
+  const [searchInput, setSearchInput] = useState(query);
   const { user, tenant, logout } = useAuth();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [total, setTotal] = useState(0);
@@ -110,7 +114,7 @@ export default function ConversationDashboard() {
     setError(null);
     try {
       const statusParam = mapApiStatus(activeFilter);
-      const qs = `?page=${page}&limit=${pageSize}${statusParam ? `&status=${statusParam}` : ''}`;
+      const qs = `?page=${page}&limit=${pageSize}${statusParam ? `&status=${statusParam}` : ''}${query ? `&q=${encodeURIComponent(query)}` : ''}`;
       const data = await apiClient.get<ConversationsResponse>(`/conversations${qs}`);
       setConversations(data.conversations || []);
       setTotal(data.total || 0);
@@ -119,9 +123,16 @@ export default function ConversationDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [page, activeFilter]);
+  }, [page, activeFilter, query]);
 
   useEffect(() => { fetchConversations(); }, [fetchConversations]);
+  useEffect(() => { setSearchInput(query); setPage(1); }, [query]);
+
+  const submitSearch = () => {
+    const next = searchInput.trim();
+    setSearchParams(next ? { q: next } : {});
+  };
+  const clearSearch = () => { setSearchInput(''); setSearchParams({}); };
 
   const handleFilterChange = useCallback((filter: FilterStatus) => {
     setActiveFilter(filter);
@@ -161,13 +172,13 @@ export default function ConversationDashboard() {
             icon={<MessageSquare className="size-4" />}
             label="Conversations today"
             value={String(todayCount)}
-            hint="Started in the last 24 hours"
+            hint="Started today, on this page"
           />
           <StatCard
             icon={<Users className="size-4" />}
             label="Handoff requests pending"
             value={String(handoffCount)}
-            hint="Escalated and awaiting a human"
+            hint="Escalated, on this page"
           />
           <StatCard
             icon={<Clock className="size-4" />}
@@ -176,6 +187,22 @@ export default function ConversationDashboard() {
             hint="Across the current page"
           />
         </div>
+
+        <form
+          className="flex flex-wrap items-center gap-2"
+          onSubmit={(e) => { e.preventDefault(); submitSearch(); }}
+          role="search"
+        >
+          <input
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder="Search message text or session ID…"
+            aria-label="Search conversations"
+            className="h-10 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 sm:max-w-sm"
+          />
+          <DashButton type="submit" variant="ghost">Search</DashButton>
+          {query && <DashButton type="button" variant="ghost" onClick={clearSearch}>Clear “{query}”</DashButton>}
+        </form>
 
         <div className="flex flex-wrap items-center gap-2">
           {FILTER_BUTTONS.map((f) => (
@@ -213,10 +240,12 @@ export default function ConversationDashboard() {
         ) : conversations.length === 0 ? (
           <EmptyState
             icon={<MessageSquare className="size-6" />}
-            title="No conversations found"
-            body="Visitor conversations will appear here as soon as the widget engages someone. Try a different filter if you expect to see results."
+            title={query ? `No conversations match “${query}”` : 'No conversations found'}
+            body={query ? 'Search matches message text and session IDs in this workspace. Try a shorter term or clear the search.' : 'Visitor conversations will appear here as soon as the widget engages someone. Try a different filter if you expect to see results.'}
             actions={
-              activeFilter !== 'all' ? (
+              query ? (
+                <DashButton variant="ghost" onClick={clearSearch}>Clear search</DashButton>
+              ) : activeFilter !== 'all' ? (
                 <DashButton variant="ghost" onClick={() => handleFilterChange('all')}>
                   Clear filters
                 </DashButton>

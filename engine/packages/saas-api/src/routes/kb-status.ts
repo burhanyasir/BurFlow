@@ -57,6 +57,17 @@ export function createKbStatusRoutes(deps: KbStatusDeps): Router {
 
       const tenantId = req.params.tenantId;
 
+      // The path tenant must match the authenticated tenant. The mount-level
+      // guard cannot see :tenantId (route params are not parsed yet when it
+      // runs), so enforce the match here. Owner-panel tokens deliberately
+      // carry no tenant claim and may select a tenant explicitly.
+      const user: any = req.user;
+      const isOwnerPanel = user.role === 'owner' && user.panel === 'owner';
+      const claimTenantId = req.tenantId || user.tenantId;
+      if (!isOwnerPanel && (!claimTenantId || tenantId !== claimTenantId)) {
+        return res.status(403).json({ error: 'Cross-tenant access denied' });
+      }
+
       // ── 1. Chunk count (indexed SQL lookup) ──────────────────
       const chunkCount = countChunks(deps.db, tenantId);
 

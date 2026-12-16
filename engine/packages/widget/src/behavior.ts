@@ -3,8 +3,12 @@
  *
  * Privacy rules (enforced here and again on the server):
  * - Coarse funnel signals only: pathname (never query/hash), page type,
- *   dwell/scroll buckets. No form values, page titles, referrers, device
- *   fingerprints, keystrokes, mouse trails or replay of any kind.
+ *   dwell/scroll buckets, a per-session sequence number + client timestamp
+ *   (so the journey can be ordered), and a traffic-source bucket derived
+ *   locally from the referrer's domain category / an allowlisted
+ *   utm_source value. The full referrer URL, raw utm values and every
+ *   other query parameter never leave the page. No form values, page
+ *   titles, device fingerprints, keystrokes, mouse trails or replay.
  * - The session key is a random per-tab value in sessionStorage; it is not
  *   derived from the device and the server stores only a one-way hash.
  * - Opt-out is honored before anything is recorded or sent: Do Not Track,
@@ -17,6 +21,7 @@
 
 export type BehaviorEventType =
   | 'page_view'
+  | 'page_exit'
   | 'product_view'
   | 'cart_view'
   | 'add_to_cart'
@@ -30,6 +35,30 @@ export type BehaviorEventType =
 export type BehaviorPageType = 'home' | 'product' | 'cart' | 'checkout' | 'pricing' | 'other';
 export type ProactiveTrigger = 'hesitation' | 'exit_intent';
 
+/**
+ * Traffic-source bucket. Named buckets come from an allowlist only; any
+ * other campaign tag collapses to 'campaign' and any other referrer to a
+ * coarse category, so no raw utm value or referrer URL is ever sent.
+ */
+export type BehaviorSource =
+  | 'direct'
+  | 'google'
+  | 'bing'
+  | 'duckduckgo'
+  | 'facebook'
+  | 'instagram'
+  | 'tiktok'
+  | 'youtube'
+  | 'x'
+  | 'linkedin'
+  | 'whatsapp'
+  | 'email'
+  | 'newsletter'
+  | 'search'
+  | 'social'
+  | 'campaign'
+  | 'referral';
+
 export interface BehaviorEvent {
   type: BehaviorEventType;
   path: string;
@@ -37,6 +66,100 @@ export interface BehaviorEvent {
   trigger?: ProactiveTrigger;
   dwellMs?: number;
   scrollDepthPct?: number;
+  /** Source bucket; attached to page_view events only. */
+  source?: BehaviorSource;
+  /** Monotonic per-tab-session sequence number, stamped by emit(). */
+  seq?: number;
+  /** Client epoch-ms timestamp, stamped by emit(). */
+  ts?: number;
+}
+
+export const BEHAVIOR_SOURCES: BehaviorSource[] = [
+  'direct', 'google', 'bing', 'duckduckgo', 'facebook', 'instagram',
+  'tiktok', 'youtube', 'x', 'linkedin', 'whatsapp', 'email', 'newsletter',
+  'search', 'social', 'campaign', 'referral',
+];
+
+const UTM_SOURCE_ALLOWLIST: Record<string, BehaviorSource> = {
+  google: 'google',
+  bing: 'bing',
+  duckduckgo: 'duckduckgo',
+  facebook: 'facebook',
+  fb: 'facebook',
+  instagram: 'instagram',
+  ig: 'instagram',
+  tiktok: 'tiktok',
+  youtube: 'youtube',
+  yt: 'youtube',
+  x: 'x',
+  twitter: 'x',
+  linkedin: 'linkedin',
+  whatsapp: 'whatsapp',
+  email: 'email',
+  newsletter: 'newsletter',
+};
+
+/** Known referrer hosts (suffix match) mapped to a named/category bucket. */
+const REFERRER_HOSTS: [string, BehaviorSource][] = [
+  ['google.', 'google'],
+  ['bing.com', 'bing'],
+  ['duckduckgo.com', 'duckduckgo'],
+  ['facebook.com', 'facebook'],
+  ['instagram.com', 'instagram'],
+  ['tiktok.com', 'tiktok'],
+  ['youtube.com', 'youtube'],
+  ['youtu.be', 'youtube'],
+  ['twitter.com', 'x'],
+  ['x.com', 'x'],
+  ['linkedin.com', 'linkedin'],
+  ['whatsapp.com', 'whatsapp'],
+  ['search.yahoo.', 'search'],
+  ['ecosia.org', 'search'],
+  ['search.brave.com', 'search'],
+  ['yandex.', 'search'],
+  ['baidu.com', 'search'],
+  ['pinterest.', 'social'],
+  ['reddit.com', 'social'],
+  ['snapchat.com', 'social'],
+  ['threads.net', 'social'],
+];
+
+/**
+ * Derive the source bucket locally. An allowlisted utm_source wins; an
+ * unlisted one becomes 'campaign' (the raw value is dropped). Otherwise
+ * the referrer hostname is categorized — never sent — and a missing or
+ * same-site referrer is 'direct'.
+ */
+export function behaviorSourceBucket(
+  referrer: string,
+  search: string,
+  currentHost?: string,
+): BehaviorSource {
+  try {
+    const utm = new URLSearchParams(search || '').get('utm_source');
+    if (utm) {
+      return UTM_SOURCE_ALLOWLIST[utm.trim().toLowerCase()] || 'campaign';
+    }
+  } catch {
+    /* malformed query — fall through to referrer */
+  }
+  if (!referrer) return 'direct';
+  let host = '';
+  try {
+    host = new URL(referrer).hostname.toLowerCase();
+  } catch {
+    return 'direct';
+  }
+  if (!host || (currentHost && host === currentHost.toLowerCase())) return 'direct';
+  for (const [suffix, bucket] of REFERRER_HOSTS) {
+    // 'google.' matches a whole DNS label (any TLD); 'bing.com' matches the
+    // host or a subdomain. Substring matching would let lookalike hosts in.
+    const matches = suffix.endsWith('.')
+      ? host.startsWith(suffix) || host.includes(`.${suffix}`)
+      : host === suffix || host.endsWith(`.${suffix}`);
+    if (matches) return bucket;
+  }
+  return 'referral';
 }
 
 export interface ProactivePrompt {
@@ -155,8 +278,11 @@ export class BehaviorTracker {
   private routeTimer: ReturnType<typeof setInterval> | null = null;
   private proactiveFired = false;
   private exitFired = false;
+  private pageExitSent = false;
   private sessionKey: string;
   private flushScheduled = false;
+  private seq = 0;
+  private source: BehaviorSource | null = null;
 
   constructor(opts: BehaviorTrackerOptions) {
     this.opts = opts;
@@ -167,10 +293,44 @@ export class BehaviorTracker {
       storageSet(key, this.sessionKey);
     }
     this.proactiveFired = storageGet(this.proactiveKey()) === '1';
+    // Sequence survives page loads within the tab so the whole journey
+    // stays ordered server-side even when batches arrive out of order.
+    const storedSeq = Number(storageGet(this.seqKey()));
+    if (Number.isFinite(storedSeq) && storedSeq > 0) this.seq = Math.floor(storedSeq);
   }
 
   private proactiveKey(): string {
     return `burflow_proactive_shown_${this.opts.tenantId || 'site'}`;
+  }
+
+  private seqKey(): string {
+    return `burflow_behavior_seq_${this.opts.tenantId || 'site'}`;
+  }
+
+  private sourceKey(): string {
+    return `burflow_behavior_source_${this.opts.tenantId || 'site'}`;
+  }
+
+  /**
+   * Source bucket for this tab session, derived once from the landing
+   * page's referrer/utm and reused on later pages (whose referrer would
+   * just be the previous page on the same site). Only the bucket — never
+   * the referrer URL or raw utm value — is kept or sent.
+   */
+  private sessionSource(): BehaviorSource {
+    if (this.source) return this.source;
+    const stored = storageGet(this.sourceKey()) as BehaviorSource | null;
+    if (stored && BEHAVIOR_SOURCES.includes(stored)) {
+      this.source = stored;
+      return stored;
+    }
+    this.source = behaviorSourceBucket(
+      document.referrer || '',
+      window.location.search || '',
+      window.location.hostname,
+    );
+    storageSet(this.sourceKey(), this.source);
+    return this.source;
   }
 
   consentState(): ConsentState {
@@ -195,6 +355,9 @@ export class BehaviorTracker {
     this.enterPage();
     document.addEventListener('click', this.onClick, { capture: true, passive: true });
     document.addEventListener('mouseleave', this.onMouseLeave);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+    window.addEventListener('pagehide', this.onPageHide);
+    window.addEventListener('pageshow', this.onPageShow);
     window.addEventListener('popstate', this.onRouteChange);
     window.addEventListener('scroll', this.onScroll, { passive: true });
     // SPA route changes without history patching: cheap pathname poll.
@@ -206,6 +369,9 @@ export class BehaviorTracker {
     this.started = false;
     document.removeEventListener('click', this.onClick, { capture: true } as any);
     document.removeEventListener('mouseleave', this.onMouseLeave);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    window.removeEventListener('pagehide', this.onPageHide);
+    window.removeEventListener('pageshow', this.onPageShow);
     window.removeEventListener('popstate', this.onRouteChange);
     window.removeEventListener('scroll', this.onScroll);
     if (this.routeTimer) clearInterval(this.routeTimer);
@@ -222,10 +388,11 @@ export class BehaviorTracker {
     this.currentPath = window.location.pathname || '/';
     this.pageEnteredAt = this.now();
     this.maxScrollPct = 0;
+    this.pageExitSent = false;
     const pageType = classifyBehaviorPath(this.currentPath);
     if (!this.seenPageViews.has(this.currentPath)) {
       this.seenPageViews.add(this.currentPath);
-      this.emit({ type: 'page_view', path: this.currentPath, pageType });
+      this.emit({ type: 'page_view', path: this.currentPath, pageType, source: this.sessionSource() });
       if (pageType === 'product') this.emit({ type: 'product_view', path: this.currentPath, pageType });
       if (pageType === 'cart') this.emit({ type: 'cart_view', path: this.currentPath, pageType });
       if (pageType === 'checkout') this.emit({ type: 'checkout_view', path: this.currentPath, pageType });
@@ -251,9 +418,56 @@ export class BehaviorTracker {
     }, delay);
   }
 
+  /**
+   * Close out the current page with its dwell + scroll depth. Fires once
+   * per page entry: on SPA route change, on tab hide, and on pagehide.
+   * If the tab becomes visible again, a fresh dwell segment starts so a
+   * later hide/exit is recorded too.
+   */
+  private exitPage(): void {
+    if (!this.started || this.pageExitSent || !this.currentPath) return;
+    this.pageExitSent = true;
+    this.emit({
+      type: 'page_exit',
+      path: this.currentPath,
+      pageType: classifyBehaviorPath(this.currentPath),
+      dwellMs: Math.max(0, this.now() - this.pageEnteredAt),
+      scrollDepthPct: this.maxScrollPct,
+    });
+  }
+
+  private onPageHide = (): void => {
+    this.exitPage();
+    // Start the keepalive fetch synchronously; the page may be gone
+    // before the scheduled microtask flush runs.
+    void this.flush();
+  };
+
+  private onPageShow = (event: PageTransitionEvent): void => {
+    // Restored from the back/forward cache after pagehide: start a fresh
+    // dwell segment so the eventual real exit is still measured.
+    if (event.persisted && this.pageExitSent) {
+      this.pageExitSent = false;
+      this.pageEnteredAt = this.now();
+    }
+  };
+
+  private onVisibilityChange = (): void => {
+    if (document.visibilityState === 'hidden') {
+      this.exitPage();
+      void this.flush();
+    } else if (document.visibilityState === 'visible' && this.pageExitSent) {
+      this.pageExitSent = false;
+      this.pageEnteredAt = this.now();
+    }
+  };
+
   private onRouteChange = (): void => {
     if (!this.started) return;
-    if ((window.location.pathname || '/') !== this.currentPath) this.enterPage();
+    if ((window.location.pathname || '/') !== this.currentPath) {
+      this.exitPage();
+      this.enterPage();
+    }
   };
 
   private onScroll = (): void => {
@@ -316,7 +530,9 @@ export class BehaviorTracker {
   emit(event: BehaviorEvent): void {
     if (!this.allowed()) return;
     if (this.sentCount + this.queue.length >= MAX_EVENTS) return;
-    this.queue.push(event);
+    this.seq += 1;
+    storageSet(this.seqKey(), String(this.seq));
+    this.queue.push({ ...event, seq: this.seq, ts: this.now() });
     this.scheduleFlush();
   }
 

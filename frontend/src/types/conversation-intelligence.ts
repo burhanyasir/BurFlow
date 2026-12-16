@@ -114,6 +114,7 @@ export interface DashboardMetrics {
 }
 
 export interface LeadSummary extends SessionSummary {
+  leadId?: string;
   leadScore: number;
   conversationScore: number;
   email?: string | null;
@@ -121,10 +122,16 @@ export interface LeadSummary extends SessionSummary {
   phone?: string | null;
   company?: string | null;
   qualificationStatus?: string;
+  buyingIntent?: string;
 }
 
-export interface FollowUpSummary extends SessionSummary {
+export interface FollowUpSummary extends LeadSummary {
   followUpReason: string;
+  followUp?: {
+    status: 'completed' | 'snoozed' | 'open';
+    completedAt?: string | null;
+    snoozedUntil?: string | null;
+  } | null;
 }
 
 export type SentimentLabel = 'positive' | 'negative' | 'neutral';
@@ -207,6 +214,9 @@ export function followUpReasonLabel(r: string): string {
     abandoned: 'Abandoned',
     purchase_intent: 'Purchase Intent',
     needs_followup: 'Needs Follow-up',
+    booking_requested: 'Booking Requested',
+    sales_qualified: 'Sales Qualified',
+    stale_unassigned: 'Stale · Unassigned',
   };
   return map[r] || r;
 }
@@ -246,3 +256,22 @@ const PREDEFINED_TAGS = [
 
 export type PredefinedTag = typeof PREDEFINED_TAGS[number];
 export const PREDEFINED_TAG_SET = PREDEFINED_TAGS;
+
+export function qualificationLabel(q?: string | null): string {
+  const map: Record<string, string> = {
+    sales_qualified: 'Sales qualified',
+    marketing_qualified: 'Marketing qualified',
+    unqualified: 'Unqualified',
+    disqualified: 'Disqualified',
+  };
+  return (q && map[q]) || 'Not qualified yet';
+}
+
+export function qualificationVariant(q?: string | null): 'success' | 'info' | 'error' | 'neutral' {
+  switch (q) {
+    case 'sales_qualified': return 'success';
+    case 'marketing_qualified': return 'info';
+    case 'disqualified': return 'error';
+    default: return 'neutral';
+  }
+}

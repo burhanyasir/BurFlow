@@ -21,6 +21,7 @@ const NAV_ITEMS: NavItem[] = [
 
 const FUNNEL_LABELS: Record<string, string> = {
   page_view: 'Page views',
+  page_exit: 'Page exits',
   product_view: 'Product views',
   cart_view: 'Cart views',
   add_to_cart: 'Add to cart',
@@ -31,6 +32,53 @@ const FUNNEL_LABELS: Record<string, string> = {
   proactive_clicked: 'Proactive clicked',
   proactive_dismissed: 'Proactive dismissed',
 };
+
+const SOURCE_LABELS: Record<string, string> = {
+  direct: 'Direct',
+  google: 'Google',
+  bing: 'Bing',
+  duckduckgo: 'DuckDuckGo',
+  facebook: 'Facebook',
+  instagram: 'Instagram',
+  tiktok: 'TikTok',
+  youtube: 'YouTube',
+  x: 'X',
+  linkedin: 'LinkedIn',
+  whatsapp: 'WhatsApp',
+  email: 'Email',
+  newsletter: 'Newsletter',
+  search: 'Other search',
+  social: 'Other social',
+  campaign: 'Campaign',
+  referral: 'Other referral',
+  unknown: 'Unknown',
+};
+
+function JourneyList({ title, rows, empty }: {
+  title: string;
+  rows: { label: string; sessions: number; detail?: string }[];
+  empty: string;
+}) {
+  return (
+    <div className="rounded-xl border border-hairline bg-surface-2/60 p-4">
+      <p className="text-sm font-semibold">{title}</p>
+      {rows.length > 0 ? (
+        <ul className="mt-1 space-y-1 text-sm text-muted-foreground">
+          {rows.map((r) => (
+            <li key={r.label} className="flex justify-between gap-3">
+              <span className="truncate">{r.label}</span>
+              <span className="shrink-0 tabular-nums">
+                {r.sessions} sessions{r.detail ? ` \u00b7 ${r.detail}` : ''}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-1 text-sm text-muted-foreground">{empty}</p>
+      )}
+    </div>
+  );
+}
 
 function VisitorFunnelPanel({ days }: { days: number }) {
   const { data, loading, error } = useVisitorFunnel(days);
@@ -60,17 +108,17 @@ function VisitorFunnelPanel({ days }: { days: number }) {
         <>
           <div className="mt-5 space-y-3">
             {stages.map((stage) => (
-              <div key={stage.type} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
-                <span className="w-36 shrink-0 text-sm font-medium">{FUNNEL_LABELS[stage.type] || stage.type}</span>
-                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-2">
+              <div key={stage.type} className="flex flex-col gap-2 rounded-xl border border-hairline bg-surface-2/60 p-3 sm:flex-row sm:items-center sm:gap-3">
+                <span className="text-sm font-medium sm:w-36 sm:shrink-0">{FUNNEL_LABELS[stage.type] || stage.type}</span>
+                <div className="h-1.5 w-full flex-1 overflow-hidden rounded-full bg-surface-2">
                   <div
                     className="h-full rounded-full bg-gradient-to-r from-primary/25 to-primary/60 transition-all duration-500"
                     style={{ width: `${Math.round((stage.sessions / maxSessions) * 100)}%` }}
                   />
                 </div>
-                <span className="w-40 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+                <span className="text-xs tabular-nums text-muted-foreground sm:w-48 sm:shrink-0 sm:text-right">
                   {stage.sessions} sessions {'\u00b7'} {stage.events} events
-                  {stage.conversionFromPageViewPct != null ? ` \u00b7 ${stage.conversionFromPageViewPct}%` : ''}
+                  {stage.conversionFromPageViewPct != null ? ` \u00b7 ${stage.conversionFromPageViewPct}% of page-view sessions` : ''}
                 </span>
               </div>
             ))}
@@ -90,7 +138,9 @@ function VisitorFunnelPanel({ days }: { days: number }) {
                   {data!.topPaths.slice(0, 5).map((t) => (
                     <li key={`${t.path}-${t.pageType}`} className="flex justify-between gap-3">
                       <span className="truncate">{t.path}</span>
-                      <span className="tabular-nums">{t.views}</span>
+                      <span className="shrink-0 tabular-nums">
+                        {t.views} views{t.sessions != null ? ` \u00b7 ${t.sessions} sessions` : ''}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -99,11 +149,60 @@ function VisitorFunnelPanel({ days }: { days: number }) {
               )}
             </div>
           </div>
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <JourneyList
+              title="Traffic sources"
+              empty="No source data yet."
+              rows={(data!.sources || []).slice(0, 6).map((s) => ({
+                label: SOURCE_LABELS[s.source] || s.source,
+                sessions: s.sessions,
+                detail: s.sharePct != null ? `${s.sharePct}%` : undefined,
+              }))}
+            />
+            <JourneyList
+              title="Time on page (dwell)"
+              empty="No page exits measured yet."
+              rows={(data!.dwellBuckets || []).filter((d) => d.exits > 0).map((d) => ({
+                label: d.bucket,
+                sessions: d.sessions,
+                detail: `${d.exits} exits${d.sharePct != null ? ` \u00b7 ${d.sharePct}%` : ''}`,
+              }))}
+            />
+            <JourneyList
+              title="Entry pages"
+              empty="No entry pages yet."
+              rows={(data!.entryPages || []).slice(0, 5).map((p) => ({
+                label: p.path,
+                sessions: p.sessions,
+              }))}
+            />
+            <JourneyList
+              title="Exit pages"
+              empty="No page exits measured yet."
+              rows={(data!.exitPages || []).slice(0, 5).map((p) => ({
+                label: p.path,
+                sessions: p.sessions,
+              }))}
+            />
+          </div>
+          {(data!.topJourneys || []).length > 0 && (
+            <div className="mt-4">
+              <JourneyList
+                title="Top journeys"
+                empty="No journeys yet."
+                rows={(data!.topJourneys || []).slice(0, 5).map((j) => ({
+                  label: j.journey,
+                  sessions: j.sessions,
+                }))}
+              />
+            </div>
+          )}
         </>
       )}
       <p className="mt-4 text-xs text-muted-foreground">
-        Aggregate only: coarse page types and sanitized paths with hashed ephemeral sessions.
-        No names, contacts, fingerprints, replay, or per-visitor records. Visitors who opt out
+        Aggregate only: coarse page types, sanitized paths and source buckets with hashed
+        ephemeral sessions. No names, contacts, referrer URLs, fingerprints, replay, or
+        per-visitor records. Visitors who opt out
         (Do Not Track or a denied consent flag) are never recorded.
       </p>
     </Panel>
@@ -115,7 +214,10 @@ export default function AnalyticsDashboard() {
   const { data, loading, error, reload } = useAnalytics(15000);
   const { data: sessionsData } = useSessions(200, 0, 15000);
   const workspaceName = tenant?.name || 'Conversation Engine';
-  const DATE_RANGES = ['Last 7 days', 'Last 30 days', 'Last 90 days', 'All time'];
+  // This range only drives the visitor funnel panel; the panels below use
+  // the most recent sessions the API returns, so it is labelled as such
+  // and offers no fake "All time" option the funnel cannot honour.
+  const DATE_RANGES = ['Last 7 days', 'Last 30 days', 'Last 90 days'];
   const [dateRange, setDateRange] = useState('Last 7 days');
 
   const sessions = sessionsData?.sessions || [];
@@ -182,7 +284,7 @@ export default function AnalyticsDashboard() {
         title="Analytics"
         sub="Intelligence metrics for your sales agent conversations."
         actions={
-          <div className="inline-flex flex-wrap items-center gap-1 rounded-full border border-hairline bg-surface p-1">
+          <div className="inline-flex flex-wrap items-center gap-1 rounded-full border border-hairline bg-surface p-1" role="group" aria-label="Visitor funnel range">
             {DATE_RANGES.map(r => (
               <button
                 key={r}
@@ -203,6 +305,7 @@ export default function AnalyticsDashboard() {
 
       <div className="mb-6">
         <VisitorFunnelPanel days={dateRange === 'Last 7 days' ? 7 : dateRange === 'Last 30 days' ? 30 : 90} />
+        <p className="mt-2 text-xs text-muted-foreground">The range above applies to the visitor funnel only. Panels below cover the most recent {sessions.length} sessions loaded{sessionsData && sessionsData.total > sessions.length ? ` of ${sessionsData.total} total` : ''}; conversation volume always shows the last 7 days.</p>
       </div>
 
       {intelSessions.length === 0 ? (
@@ -228,8 +331,8 @@ export default function AnalyticsDashboard() {
             <StatCard
               icon={<MessageSquare className="size-4" />}
               label="Conversations"
-              value={String(sessions.length)}
-              hint={intelSessions.length > 0 ? `${intelSessions.length} with intelligence` : undefined}
+              value={String(sessionsData?.total ?? sessions.length)}
+              hint={intelSessions.length > 0 ? `${intelSessions.length} of the ${sessions.length} most recent have intelligence` : `Most recent ${sessions.length} loaded`}
             />
             <StatCard
               icon={<CheckCircle2 className="size-4" />}
@@ -298,15 +401,15 @@ export default function AnalyticsDashboard() {
                   return data.stageDistribution.map(item => {
                     const pct = t > 0 ? Math.round((item.count / t) * 100) : 0;
                     return (
-                      <div key={item.stage} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
-                        <span className="w-28 shrink-0 text-sm font-medium">{funnelLabel(item.stage)}</span>
-                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-2">
+                      <div key={item.stage} className="flex flex-col gap-2 rounded-xl border border-hairline bg-surface-2/60 p-3 sm:flex-row sm:items-center sm:gap-3">
+                        <span className="text-sm font-medium sm:w-28 sm:shrink-0">{funnelLabel(item.stage)}</span>
+                        <div className="h-1.5 w-full flex-1 overflow-hidden rounded-full bg-surface-2">
                           <div
                             className="h-full rounded-full bg-gradient-to-r from-primary/25 to-primary/60 transition-all duration-500"
                             style={{ width: `${pct}%` }}
                           />
                         </div>
-                        <span className="w-20 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{item.count} {'\u00b7'} {pct}%</span>
+                        <span className="text-xs tabular-nums text-muted-foreground sm:w-20 sm:shrink-0 sm:text-right">{item.count} {'\u00b7'} {pct}%</span>
                       </div>
                     );
                   });
@@ -330,7 +433,7 @@ export default function AnalyticsDashboard() {
                   return data.topObjections.map((o, i) => {
                     const pct = t > 0 ? Math.round(((o.count ?? 0) / t) * 100) : 0;
                     return (
-                      <div key={i} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
+                      <div key={i} className="flex items-start gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3 sm:items-center">
                         <span className="grid size-6 shrink-0 place-items-center rounded-full bg-ember-soft text-xs font-semibold text-foreground">{i + 1}</span>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-3">

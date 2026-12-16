@@ -6,26 +6,21 @@ import {
 import { createLogger } from '@conversation-engine/logger';
 import { MESSAGE_MAX, validateUUID } from '../middleware/validate';
 import { takeoverEvents, writeSseEvent, openSessionEventStream } from '../services/takeover-events';
-import { staffOrAbove } from '../middleware/roles';
+import { staffOrAbove, effectiveRole, ADMIN_OR_OWNER } from '../middleware/roles';
 
 const logger = createLogger('saas-api:agent-chat');
 
 const AGENT_DISCONNECT_GRACE_MS = 30_000;
 
 /** Timers for sessions pending release after an agent disconnects. Keyed by sessionId. */
-const pendingReleaseTimers = new Map<string, NodeJS.Timeout>();
-
-function cancelPendingRelease(sessionId: string): void {
-  const timer = pendingReleaseTimers.get(sessionId);
-  if (timer) {
-    clearTimeout(timer);
-    pendingReleaseTimers.delete(sessionId);
-  }
-}
+const pendingReleaseTimers = new Map<string, { timer: NodeJS.Timeout; agentId: string }>();
 
 function cancelAllPendingReleases(agentId: string): void {
-  for (const [sessionId, timer] of pendingReleaseTimers) {
-    clearTimeout(timer);
+  // Only this agent's pending releases: another agent reconnecting must
+  // not cancel releases queued for sessions they do not hold.
+  for (const [sessionId, pending] of pendingReleaseTimers) {
+    if (pending.agentId !== agentId) continue;
+    clearTimeout(pending.timer);
     pendingReleaseTimers.delete(sessionId);
   }
 }
@@ -60,7 +55,8 @@ export function createAgentChatRoutes(
   const router = Router();
 
   // GET /api/sessions — active sessions for the agent inbox
-  router.get('/', (req: Request, res: Response) => {
+  // Inbox reads expose visitor identity/transcripts: viewers are blocked.
+  router.get('/', staffOrAbove(), (req: Request, res: Response) => {
     const tenantId = req.tenantId!;
     const conversations = conversationRepo.listActiveByTenant(tenantId, 100);
     const sessions = conversations.map((c) => {
@@ -99,9 +95,9 @@ export function createAgentChatRoutes(
   // holds this connection open, the session stays in human_takeover. When the
   // agent closes the tab / navigates away, the connection drops and every
   // session that agent was holding is handed back to the AI automatically.
-  router.get('/events', (req: Request, res: Response) => {
+  router.get('/events', staffOrAbove(), (req: Request, res: Response) => {
     const tenantId = req.tenantId!;
-    const agentId = req.user?.sub || 'agent';
+    const agentId = req.user!.sub;
 
     // If this agent reconnects within the grace period, cancel pending releases.
     cancelAllPendingReleases(agentId);
@@ -137,6 +133,12 @@ export function createAgentChatRoutes(
         if (pendingReleaseTimers.has(conversation.sessionId)) continue;
         const timer = setTimeout(() => {
           pendingReleaseTimers.delete(conversation.sessionId);
+          // The session may have been released/reassigned during the grace
+          // period; only release a takeover this agent still holds.
+          const current = conversationRepo.findById(conversation.id);
+          if (!current || current.tenantId !== tenantId
+            || current.sessionState !== 'human_takeover'
+            || current.assignedAgentId !== agentId) return;
           const released = handoff.releaseTakeover(tenantId, conversation.sessionId);
           if (!released) return;
           takeoverEvents.untrackAgentSession(agentId, conversationId);
@@ -150,7 +152,7 @@ export function createAgentChatRoutes(
           logger.info({ tenantId, sessionId: conversation.sessionId, agentId }, 'Agent grace period expired — takeover released, AI resumed');
         }, AGENT_DISCONNECT_GRACE_MS);
         if (timer.unref) timer.unref();
-        pendingReleaseTimers.set(conversation.sessionId, timer);
+        pendingReleaseTimers.set(conversation.sessionId, { timer, agentId });
       }
       try {
         res.end();
@@ -164,7 +166,7 @@ export function createAgentChatRoutes(
   });
 
   // GET /api/sessions/:id/messages — full thread history for a session
-  router.get('/:id/messages', (req: Request, res: Response) => {
+  router.get('/:id/messages', staffOrAbove(), (req: Request, res: Response) => {
     const err = validateUUID(req.params.id, 'id');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
 
@@ -191,10 +193,9 @@ export function createAgentChatRoutes(
     if (err) return res.status(400).json({ error: err.message, field: err.field });
 
     const { id } = req.params;
-    const body = (typeof req.body === 'object' && req.body !== null ? req.body : {}) as { agentId?: unknown };
-    const agentId = typeof body.agentId === 'string' && body.agentId.trim()
-      ? body.agentId.trim()
-      : (req.user?.sub || 'agent');
+    // Identity comes from the JWT only; a body-supplied agentId would let
+    // one staff member impersonate (and later release/message as) another.
+    const agentId = req.user!.sub;
 
     const conversation = conversationRepo.findById(id);
     if (!conversation || conversation.tenantId !== req.tenantId) {
@@ -202,6 +203,11 @@ export function createAgentChatRoutes(
     }
     if (conversation.sessionState === 'closed') {
       return res.status(409).json({ error: 'Session is closed and can no longer be taken over' });
+    }
+    if (conversation.sessionState === 'human_takeover'
+      && conversation.assignedAgentId
+      && conversation.assignedAgentId !== agentId) {
+      return res.status(409).json({ error: 'Session is already assigned to another agent' });
     }
 
     const updated = handoff.initiateTakeover(req.tenantId!, conversation.sessionId, agentId);
@@ -256,6 +262,15 @@ export function createAgentChatRoutes(
       return res.status(404).json({ error: 'Session not found' });
     }
 
+    // Only the agent holding the takeover, or an admin/owner, may release
+    // it — another support agent cannot end a colleague's live session.
+    if (conversation.sessionState === 'human_takeover'
+      && conversation.assignedAgentId
+      && conversation.assignedAgentId !== req.user!.sub
+      && !(ADMIN_OR_OWNER as readonly string[]).includes(effectiveRole(req))) {
+      return res.status(403).json({ error: 'Only the assigned agent or an admin can release this session' });
+    }
+
     const priorAgent = conversation.assignedAgentId;
     const updated = handoff.releaseTakeover(req.tenantId!, conversation.sessionId);
     if (!updated) {
@@ -301,7 +316,7 @@ export function createAgentChatRoutes(
       return res.status(409).json({ error: 'Session is closed and can no longer receive messages' });
     }
 
-    const agentId = req.user?.sub || 'agent';
+    const agentId = req.user!.sub;
     if (conversation.sessionState !== 'human_takeover' || conversation.assignedAgentId !== agentId) {
       return res.status(403).json({ error: 'You are not assigned to this session or it is not in human takeover' });
     }

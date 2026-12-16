@@ -169,7 +169,7 @@ export default function InsightsDashboard() {
             <div className="flex items-center justify-between">
               <div>
                 <h1 className="text-xl font-bold text-[var(--color-neutral-900)]">Insights & Usage</h1>
-                <p className="text-sm text-[var(--color-neutral-500)] mt-0.5">Monitor conversation intelligence and API usage across your account.</p>
+                <p className="text-sm text-[var(--color-neutral-500)] mt-0.5">Monitor conversation intelligence and monthly conversation usage across your account.</p>
               </div>
               <Button size="sm" variant="secondary" onClick={loadData}>Refresh</Button>
             </div>
@@ -199,26 +199,26 @@ export default function InsightsDashboard() {
               <CardContent>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
                   <StatCard label="Current Month Conversations" value={usage?.currentMonthConversations?.toLocaleString() ?? '—'} sub={usage ? `${new Date(usage.periodStart).toLocaleDateString()} - ${new Date(usage.periodEnd).toLocaleDateString()}` : undefined} />
-                  <StatCard label="Monthly Quota" value={usage?.monthlyQuota?.toLocaleString() ?? '—'} />
-                  <StatCard label="Usage" value={`${usagePct.toFixed(1)}%`} trend={usagePct >= 80 ? 'up' : 'neutral'} sub={usagePct >= 100 ? `${Math.round(usagePct - 100)}% over limit` : `${Math.round(100 - usagePct)}% remaining`} />
+                  <StatCard label="Monthly Conversation Quota" value={usage?.monthlyQuota?.toLocaleString() ?? '—'} sub={usage ? 'conversations / month' : undefined} />
+                  <StatCard label="Usage" value={usage ? `${usagePct.toFixed(1)}%` : '—'} trend={usage && usagePct >= 80 ? 'up' : 'neutral'} sub={!usage ? 'Usage unavailable' : usagePct >= 100 ? `${Math.round(usagePct - 100)}% over limit` : `${Math.round(100 - usagePct)}% remaining`} />
                 </div>
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <span className="text-xs text-[var(--color-neutral-500)]">Monthly usage progress</span>
-                    <span className="text-xs font-medium text-[var(--color-neutral-600)]">{usagePct.toFixed(1)}%</span>
+                    <span className="text-xs font-medium text-[var(--color-neutral-600)]">{usage ? `${usagePct.toFixed(1)}%` : '—'}</span>
                   </div>
-                  <Progress value={usagePct} variant={usageVariant} size="lg" />
-                  {usagePct >= 80 && (
+                  <Progress value={usage ? Math.min(usagePct, 100) : 0} variant={usageVariant} size="lg" />
+                  {usage && usagePct >= 80 && (
                     <div className={`mt-2 p-2 rounded text-xs ${
                       usagePct >= 100 ? 'bg-[var(--color-error-50)] text-[var(--color-error-700)]' :
                       usagePct >= 90 ? 'bg-[var(--color-error-50)] text-[var(--color-error-700)]' :
                       'bg-[var(--color-warning-50)] text-[var(--color-warning-700)]'
                     }`}>
                       {usagePct >= 100
-                        ? 'You have exceeded your monthly conversation quota. Additional conversations may be billed or limited.'
+                        ? 'You have reached your monthly conversation quota. New conversations are paused until the quota resets next month or you upgrade — there are no per-conversation overage charges.'
                         : usagePct >= 90
-                        ? 'You are at 90% of your monthly quota. Consider upgrading your plan to avoid overage charges.'
-                        : 'You have used 80% of your monthly quota. Monitor your usage to avoid hitting the limit.'}
+                        ? `You have used ${usagePct.toFixed(0)}% of your monthly conversation quota. Consider upgrading your plan so new conversations are not paused when the quota runs out.`
+                        : `You have used ${usagePct.toFixed(0)}% of your monthly conversation quota. Monitor your usage to avoid hitting the limit.`}
                       {' '}<button onClick={() => navigate('/dashboard/billing')} className="underline font-medium">View billing</button>
                     </div>
                   )}
@@ -244,6 +244,7 @@ export default function InsightsDashboard() {
                         <tr className="border-b border-[var(--color-neutral-200)]">
                           <th className="text-left py-2 px-3 text-xs font-medium text-[var(--color-neutral-500)] uppercase tracking-wider">Month</th>
                           <th className="text-right py-2 px-3 text-xs font-medium text-[var(--color-neutral-500)] uppercase tracking-wider">Conversations</th>
+                          <th className="text-right py-2 px-3 text-xs font-medium text-[var(--color-neutral-500)] uppercase tracking-wider">Conversation Quota</th>
                           <th className="text-right py-2 px-3 text-xs font-medium text-[var(--color-neutral-500)] uppercase tracking-wider">% of Quota</th>
                           <th className="text-right py-2 px-3 text-xs font-medium text-[var(--color-neutral-500)] uppercase tracking-wider">Status</th>
                         </tr>
@@ -257,6 +258,7 @@ export default function InsightsDashboard() {
                             <tr key={item.month || i} className="border-b border-[var(--color-neutral-100)] hover:bg-[var(--color-neutral-50)]">
                               <td className="py-2.5 px-3 font-medium text-[var(--color-neutral-900)]">{item.month}</td>
                               <td className="py-2.5 px-3 text-right text-[var(--color-neutral-700)]">{item.conversations.toLocaleString()}</td>
+                              <td className="py-2.5 px-3 text-right text-[var(--color-neutral-700)]">{item.quota.toLocaleString()}</td>
                               <td className="py-2.5 px-3 text-right text-[var(--color-neutral-700)]">{pct.toFixed(1)}%</td>
                               <td className="py-2.5 px-3 text-right">
                                 <Badge variant={statusVariant} size="sm">{statusLabel}</Badge>

@@ -4,6 +4,7 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validationError, validateRequiredEnum, VALID_SUBSCRIPTION_PLANS } from '../middleware/validate';
 import { adminOrOwner, ownerOnly, effectiveRole } from '../middleware/roles';
 import type { SubscriptionPlan } from '@conversation-engine/saas-core';
+import { billingPeriodFromBody } from '../utils/billing-period';
 
 const logger = createLogger('saas-api:billing');
 
@@ -173,7 +174,9 @@ export function createBillingRoutes(
   // even when the buyer pays with a different email. Without API
   // credentials, fall back to the static purchase URL (the webhook then
   // binds by membership/customer link or buyer email, and dead-letters
-  // anything it cannot attribute).
+  // anything it cannot attribute). That fallback is ONLY for the
+  // not-configured case: once credentials exist, a provider failure
+  // throws so callers report it instead of selling an unbound checkout.
   async function tenantBoundCheckoutUrl(plan: string, interval: 'month' | 'year', tenantId: string): Promise<string> {
     const apiKey = process.env.WHOP_API_KEY;
     const accountId = process.env.WHOP_ACCOUNT_ID;
@@ -197,27 +200,39 @@ export function createBillingRoutes(
         }),
       });
       if (!resp.ok) {
-        createContextLogger(logger).warn({ status: resp.status, plan }, 'Whop checkout configuration failed — falling back to static URL');
-        return '';
+        // Provider is configured but refused: surface the failure.
+        // Falling back to the static link here would silently drop the
+        // tenant binding, so the purchase might credit no workspace.
+        createContextLogger(logger).warn({ status: resp.status, plan }, 'Whop checkout configuration failed');
+        throw new Error(`Whop checkout configuration failed (${resp.status})`);
       }
       const body: any = await resp.json().catch(() => null);
       const url = typeof body?.purchase_url === 'string' ? body.purchase_url : '';
-      return /^https:\/\/(sandbox\.)?whop\.com\//.test(url) ? url : '';
+      if (!/^https:\/\/(sandbox\.)?whop\.com\//.test(url)) {
+        throw new Error('Whop checkout configuration returned no purchase URL');
+      }
+      return url;
     } catch (err: any) {
-      createContextLogger(logger).warn({ err, plan }, 'Whop checkout configuration error — falling back to static URL');
-      return '';
+      createContextLogger(logger).warn({ err, plan }, 'Whop checkout configuration error');
+      throw err;
     }
   }
 
   router.post('/checkout', billingAdmin, requireJsonObject, async (req: Request, res: Response) => {
     const plan = String(req.body?.plan || '');
-    const interval = req.body?.billingPeriod === 'annual' || req.body?.interval === 'year' ? 'year' : 'month';
+    const interval = billingPeriodFromBody(req.body);
     const error = validateRequiredEnum(plan, 'plan', VALID_SUBSCRIPTION_PLANS);
     if (error) return validationError(res, [error]);
-    const boundUrl = await tenantBoundCheckoutUrl(plan, interval as 'month' | 'year', req.tenantId || '');
-    const url = boundUrl || getTierCheckoutUrl(plan, interval as 'month' | 'year');
-    if (!url) return res.status(503).json({ error: 'Online checkout is not configured yet. Submit a plan request and the owner will activate it after review.', provider: 'whop', checkoutConfigured: false });
-    res.json({ url, provider: 'whop', tenantBound: Boolean(boundUrl) });
+    if (!interval) return validationError(res, [{ field: 'billingPeriod', message: 'Must be month or year' }]);
+    let boundUrl = '';
+    try {
+      boundUrl = await tenantBoundCheckoutUrl(plan, interval, req.tenantId || '');
+    } catch {
+      return res.status(502).json({ error: 'Checkout is temporarily unavailable. Please try again shortly.', provider: 'whop', checkoutConfigured: true, code: 'checkout_provider_error' });
+    }
+    const url = boundUrl || getTierCheckoutUrl(plan, interval);
+    if (!url) return res.status(503).json({ error: 'Online checkout is not configured yet. Submit a plan request and the owner will activate it after review.', provider: 'whop', checkoutConfigured: false, code: 'checkout_not_configured' });
+    res.json({ url, provider: 'whop', tenantBound: Boolean(boundUrl), interval });
   });
 
   router.post('/change-plan', billingAdmin, requireJsonObject, async (req: Request, res: Response) => {
@@ -235,14 +250,20 @@ export function createBillingRoutes(
       }
 
       const newPlan = plan as SubscriptionPlan;
-      const interval = req.body?.billingPeriod === 'annual' || req.body?.interval === 'year' ? 'year' : 'month';
+      const interval = billingPeriodFromBody(req.body);
+      if (!interval) return validationError(res, [{ field: 'billingPeriod', message: 'Must be month or year' }]);
       // Tenant-bound checkout configuration first (metadata tenant_id), so a
       // plan-change purchase paid with a different email still credits this
-      // workspace; static hosted link only as fallback.
-      const boundUrl = await tenantBoundCheckoutUrl(newPlan, interval as 'month' | 'year', req.tenantId || '');
-      const url = boundUrl || getTierCheckoutUrl(newPlan, interval as 'month' | 'year');
+      // workspace; static hosted link only when checkout is not configured.
+      let boundUrl = '';
+      try {
+        boundUrl = await tenantBoundCheckoutUrl(newPlan, interval, req.tenantId || '');
+      } catch {
+        return res.status(502).json({ error: 'Checkout is temporarily unavailable. Please try again shortly.', provider: 'whop', checkoutConfigured: true, code: 'checkout_provider_error' });
+      }
+      const url = boundUrl || getTierCheckoutUrl(newPlan, interval);
       if (!url) {
-        return res.status(503).json({ error: `Plan "${newPlan}" checkout is not configured yet on Whop` });
+        return res.status(503).json({ error: `Plan "${newPlan}" checkout is not configured yet on Whop`, checkoutConfigured: false, code: 'checkout_not_configured' });
       }
       // Plan changes happen by purchasing the new tier on Whop; the webhook
       // activates it. Never flip the plan locally without payment.
