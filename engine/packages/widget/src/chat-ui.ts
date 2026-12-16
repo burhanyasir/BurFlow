@@ -493,7 +493,7 @@ export class ChatWidget {
       @keyframes cw-slide-up { from{opacity:0;transform:translateY(20px)} to{opacity:1;transform:translateY(0)} }
       @keyframes cw-slide-in { from{opacity:0;transform:translateX(20px) scale(0.95)} to{opacity:1;transform:translateX(0) scale(1)} }
       @keyframes cw-bubble-pulse { 0%,100%{box-shadow:0 8px 32px rgba(0,98,72,0.45),0 2px 8px rgba(0,0,0,0.1)} 50%{box-shadow:0 8px 40px rgba(0,98,72,0.6),0 2px 12px rgba(0,0,0,0.15)} }
-      .cw-bubble { background:linear-gradient(135deg,var(--cw-primary-color,#006248) 0%,var(--cw-primary-color,#004d38) 100%); }
+      .cw-bubble { max-width:min(248px,calc(100vw - 32px)) !important; box-sizing:border-box !important; } .cw-bubble-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; } .cw-bubble-icon { flex-shrink:0; display:flex; } .cw-bubble { background:linear-gradient(135deg,var(--cw-primary-color,#006248) 0%,var(--cw-primary-color,#004d38) 100%); }
       .cw-send { background:linear-gradient(135deg,var(--cw-primary-color,#006248) 0%,var(--cw-primary-color,#004d38) 100%); }
       .cw-header { background: var(--burflow-header-bg, var(--cw-primary-color, #006248)) !important; }
       .cw-bubble:hover { transform:scale(1.05) !important; box-shadow:0 12px 40px color-mix(in srgb, var(--cw-primary-color,#006248) 55%, transparent) !important; }
@@ -574,14 +574,14 @@ export class ChatWidget {
       @media (max-width:640px) {
         .cw-container { left:10px !important; right:10px !important; bottom:10px !important; width:auto !important; height:min(70dvh, 600px) !important; border-radius:20px !important; }
         .cw-container .cw-header { border-radius:20px 20px 0 0 !important; }
-        .cw-bubble { bottom:16px !important; }
+        .cw-bubble { bottom:calc(16px + env(safe-area-inset-bottom,0px)) !important; max-width:min(200px,calc(100vw - 32px)) !important; padding:0 14px !important; height:46px !important; }
         .cw-preopen-panel { bottom:72px !important; left:auto !important; right:16px !important; max-width:264px !important; border-radius:14px !important; }
         .cw-preopen-pill { padding:8px 12px !important; font-size:12.5px !important; }
         .cw-header { padding:10px 12px !important; }
         .cw-header .cw-logo { width:28px !important; height:28px !important; }
         .cw-messages { padding:12px 12px !important; gap:10px !important; }
         .cw-input-area { padding:0 12px !important; }
-        .cw-input { padding:8px 10px !important; font-size:13px !important; min-height:36px !important; border-radius:12px !important; }
+        .cw-input { padding:8px 10px !important; font-size:16px !important; min-height:36px !important; border-radius:12px !important; }
         .cw-send { width:36px !important; height:36px !important; border-radius:12px !important; }
         .cw-action-panel { padding:8px 12px 6px !important; gap:8px !important; }
         .cw-welcome-card { padding:8px 10px !important; gap:8px !important; }
@@ -679,7 +679,13 @@ export class ChatWidget {
 
   /** Visible launcher label: configured text wins over the generic label. */
   private launcherLabelText(): string {
-    return this.config.launcherText?.trim() || t('bubble.label', this.config.locale);
+    const raw = (this.config.launcherText?.trim() || t('bubble.label', this.config.locale)).replace(/\.+$/, '').trim();
+    if (raw.length <= 28) return raw;
+    // A welcome sentence configured as launcher text must not become a
+    // screen-wide pill: keep the first clause, else a short cut.
+    const clause = raw.split(/[,;]|\s+(?:or|and)\s+/i)[0].trim();
+    if (clause.length >= 8 && clause.length <= 28) return clause;
+    return `${raw.slice(0, 25).trimEnd()}\u2026`;
   }
 
   private applyLauncherLabel(): void {
@@ -1614,6 +1620,9 @@ export class ChatWidget {
     if (this.uiState) {
       this.uiState = { ...this.uiState, productCards: [], citations: [] } as any;
     }
+    this.quickReplies = [];
+    this.suggestedOptions = [];
+    this.cta = null;
 
     const assistantMsg = this.addMessage({ role: 'assistant', content: '', streaming: true });
     this.scrollToBottom();
@@ -1666,7 +1675,7 @@ export class ChatWidget {
         if (Array.isArray(suggestedOptions)) {
           this.suggestedOptions = suggestedOptions;
         }
-        if (Array.isArray(quickReplies) && quickReplies.length > 0) {
+        if (Array.isArray(quickReplies)) {
           this.quickReplies = quickReplies;
         }
         if (shouldShowHandoffForUiState(this.uiState, this.cta)) this.maybeShowHandoffForm();
@@ -1680,6 +1689,9 @@ export class ChatWidget {
       },
       onComplete: (fullContent) => {
         if (fullContent) assistantMsg.content = fullContent;
+        if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
+          assistantMsg.content = t('error.unavailable', this.config.locale);
+        }
         assistantMsg.streaming = false;
         this.updateMessageContent(assistantMsg);
         this.hideTypingIndicator();
@@ -1969,7 +1981,7 @@ export class ChatWidget {
     const uc = this.config.primaryColor || '#006248';
 
     const getChipStyle = (category: string, variant: string): string => {
-      const base = 'border-radius:16px;padding:6px 14px;font-size:12px;cursor:pointer;white-space:nowrap;transition:all .15s;font-weight:500;border:1px solid;display:inline-flex;align-items:center;gap:4px;';
+      const base = 'border-radius:16px;padding:6px 14px;font-size:12px;cursor:pointer;white-space:normal;text-align:left;max-width:100%;overflow-wrap:anywhere;line-height:1.35;transition:all .15s;font-weight:500;border:1px solid;display:inline-flex;align-items:center;gap:4px;';
       const catStyles: Record<string, string> = {
         demo: `background:${uc};color:#fff;border-color:${uc};`,
         pricing: 'background:#f0fdf4;color:#166534;border-color:#bbf7d0;',
@@ -2010,13 +2022,20 @@ export class ChatWidget {
       container.appendChild(btn);
     };
 
-    chips.slice(0, 5).forEach((chip: any) => {
-      renderBtn(chip.label, chip.category || '', chip.variant || 'secondary', chip.payload || chip.label, chip.action || 'send_text');
+    const seen = new Set<string>();
+    const clean = (label: unknown): string => String(label ?? '').trim().slice(0, 64);
+    chips.forEach((chip: any) => {
+      const label = clean(chip?.label);
+      if (!label || seen.has(label.toLowerCase()) || seen.size >= 4) return;
+      seen.add(label.toLowerCase());
+      renderBtn(label, chip.category || '', chip.variant || 'secondary', chip.payload || label, chip.action || 'send_text');
     });
-
-    if (chips.length === 0) {
-      options.slice(0, 5).forEach((opt) => {
-        renderBtn(opt, 'followup', 'secondary', opt, 'send_text');
+    if (seen.size === 0) {
+      options.forEach((opt) => {
+        const label = clean(opt);
+        if (!label || seen.has(label.toLowerCase()) || seen.size >= 4) return;
+        seen.add(label.toLowerCase());
+        renderBtn(label, 'followup', 'secondary', label, 'send_text');
       });
     }
 

@@ -521,7 +521,20 @@ export function createChatRoutes(
           } catch { /* draft restore is best-effort */ }
         }
         const turn = advanceBooking(existingDraft, normalizedText, { businessType });
-        if (turn) {
+        if (turn?.escaped) {
+          // Topic switch: drop + tombstone the draft, then fall through
+          // to the normal pipeline for the new intent.
+          setBookingDraft(tenantId!, convSessionId, null);
+          try {
+            const prior = leadOptions?.leadRepo?.findBySession(tenantId!, convSessionId);
+            if (prior) {
+              leadOptions!.leadRepo!.upsertBySession({
+                tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
+                metadata: { ...((prior.metadata as any) || {}), booking: { ...turn.draft, status: 'cancelled' } },
+              } as any);
+            }
+          } catch { /* in-memory draft already cleared */ }
+        } else if (turn) {
           let reply = turn.reply;
           let savedLead: Lead | null = null;
           const draft = turn.draft;

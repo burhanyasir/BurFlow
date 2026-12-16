@@ -45,6 +45,8 @@ export interface BookingTurn {
   suggestedOptions: string[];
   complete: boolean;
   cancelled: boolean;
+  /** Visitor switched topic mid-flow: caller clears the draft and routes normally. */
+  escaped?: boolean;
   invalidField?: BookingField;
 }
 
@@ -356,6 +358,21 @@ export function bookingSummary(draft: BookingDraft): string {
   return parts.join(' ');
 }
 
+const TOPIC_SWITCH_RE =
+  /^(start(\s+free(\s+trial)?|\s+trial)?|sign\s?up|get started|create(\s+an?)?\s+account|pricing(\s+plans?)?|plans?|features?|talk to (a\s+)?(human|person|agent|sales)|human|agent|shipping|delivery|returns?|refund|exchange|support|help|menu|options?|back|home)[.!]?$/i;
+const TOPIC_QUESTION_RE =
+  /\b(how much|what('s| is) the (price|cost)|price|pricing|cost|do you (ship|deliver|offer|have)|shipping|delivery|return policy|refund|exchange|warranty|in stock|discount|coupon|where are you|opening hours)\b/i;
+
+export function isTopicSwitch(text: string): boolean {
+  const t = text.trim();
+  if (TOPIC_SWITCH_RE.test(t)) return true;
+  // A question is never a name/contact/date/time answer. Service answers
+  // are short noun phrases, so a priced/policy question escapes too.
+  if (t.includes('?') && TOPIC_QUESTION_RE.test(t)) return true;
+  if (/^(how|what|when|where|why|do|does|can|could|is|are)\b/i.test(t) && TOPIC_QUESTION_RE.test(t)) return true;
+  return false;
+}
+
 let draftCounter = 0;
 
 /**
@@ -383,6 +400,16 @@ export function advanceBooking(
         createdAt: now.toISOString(),
         updatedAt: now.toISOString(),
       };
+
+  // Topic switch mid-flow ("start free", "how much is it?", "talk to a
+  // human") is not a field answer. Escape so the caller drops the draft
+  // and the normal pipeline answers the new intent instead of swallowing
+  // it as a name/service or leaving an empty reply.
+  if (!isNew && isTopicSwitch(text)) {
+    draft.awaiting = undefined;
+    draft.updatedAt = now.toISOString();
+    return { draft, reply: '', suggestedOptions: [], complete: false, cancelled: false, escaped: true };
+  }
 
   if (/\b(cancel|never mind|nevermind|stop|forget it)\b/i.test(text) && !isNew) {
     draft.status = 'collecting';
