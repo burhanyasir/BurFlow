@@ -52,18 +52,21 @@ describe('postWebhookJson SSRF guard', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('re-validates redirect hops and blocks a bounce to a private host', async () => {
+  it('never bounces the payload to a private host', async () => {
+    // Cross-origin 308: not followed at all (batch D), so the private
+    // target is never contacted and the redirect surfaces to the caller.
     const fetchImpl = vi.fn(async () => okResponse('', 308, { location: 'https://127.0.0.1/admin' }));
-    await expect(postWebhookJson('https://hooks.example.com/lead', {}, {
+    const res = await postWebhookJson('https://hooks.example.com/lead', {}, {
       fetchImpl: fetchImpl as any,
       lookupImpl: publicLookup,
-    })).rejects.toThrow(/private|Local/i);
+    });
+    expect(res.status).toBe(308);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it('follows a 308 redirect to another public host', async () => {
+  it('follows a same-origin 308 redirect', async () => {
     const fetchImpl = vi.fn()
-      .mockResolvedValueOnce(okResponse('', 308, { location: 'https://hooks2.example.com/lead' }))
+      .mockResolvedValueOnce(okResponse('', 308, { location: 'https://hooks.example.com/lead2' }))
       .mockResolvedValueOnce(okResponse('done'));
     const res = await postWebhookJson('https://hooks.example.com/lead', {}, {
       fetchImpl: fetchImpl as any,
@@ -71,6 +74,31 @@ describe('postWebhookJson SSRF guard', () => {
     });
     expect(res).toEqual({ ok: true, status: 200, bodyText: 'done' });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('never forwards the payload on a cross-origin redirect (batch D)', async () => {
+    // The payload carries lead PII: a bounce to another origin (or an
+    // https->http downgrade) must surface the 308, not re-POST there.
+    for (const location of [
+      'https://hooks2.example.com/lead',
+      'http://hooks.example.com/lead',
+    ]) {
+      const fetchImpl = vi.fn(async () => okResponse('', 308, { location }));
+      const res = await postWebhookJson('https://hooks.example.com/lead', { email: 'a@b.c' }, {
+        fetchImpl: fetchImpl as any,
+        lookupImpl: publicLookup,
+      });
+      expect(res.status, location).toBe(308);
+      expect(fetchImpl, location).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('blocks non-standard ports (batch D)', async () => {
+    const fetchImpl = vi.fn(async () => okResponse());
+    await expect(postWebhookJson('https://hooks.example.com:2379/lead', {}, {
+      fetchImpl: fetchImpl as any, lookupImpl: publicLookup,
+    })).rejects.toThrow(/port/);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('rejects non-http schemes and embedded credentials', async () => {

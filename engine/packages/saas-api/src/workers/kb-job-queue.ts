@@ -47,6 +47,14 @@ export interface EnqueueCrawlJobOpts {
 export class KbJobQueue {
   private db: SqlDatabase;
 
+  /**
+   * A running job whose heartbeat (updated_at, bumped by progress
+   * updates) is older than this is presumed dead — worker crash,
+   * deploy, or a crawl that outlived its timeout. Default 10 min:
+   * comfortably above the worker's 3-min job timeout.
+   */
+  static readonly DEFAULT_LEASE_MS = 600_000;
+
   constructor(db: SqlDatabase) {
     this.db = db;
   }
@@ -59,6 +67,7 @@ export class KbJobQueue {
    */
   enqueueCrawl(opts: EnqueueCrawlJobOpts): KbJob {
     const log = createContextLogger(baseLogger);
+    try { this.reclaimStaleRunning(); } catch { /* lease reclaim is best-effort here */ }
 
     // Deduplicate: return existing pending/running job for same tenant+URL
     const existing = this.db.prepare(
@@ -107,6 +116,55 @@ export class KbJobQueue {
     return job;
   }
 
+  // ── Lease reclaim ─────────────────────────────────────────────
+
+  /**
+   * Reclaim jobs stuck in 'running' past their lease. Without this a
+   * worker crash/deploy leaves the job running forever — and the
+   * enqueue dedupe then blocks every future crawl for that
+   * tenant+URL. Reclaimed jobs go back to 'pending' (retry count +1)
+   * or 'failed' when retries are exhausted. The UPDATE is fenced on
+   * the observed updated_at so a job that heartbeated between the
+   * SELECT and the UPDATE is never stolen from a live worker.
+   * Returns the number of jobs reclaimed.
+   */
+  reclaimStaleRunning(leaseMs = KbJobQueue.DEFAULT_LEASE_MS, now = new Date()): number {
+    const log = createContextLogger(baseLogger);
+    const cutoff = new Date(now.getTime() - leaseMs).toISOString();
+    const stale = this.db.prepare(
+      `SELECT id, retry_count, max_retries, updated_at, started_at, created_at FROM kb_jobs
+       WHERE status = 'running' AND COALESCE(updated_at, started_at, created_at) < ?
+       ORDER BY created_at ASC LIMIT 100`,
+    ).all(cutoff) as Array<Record<string, unknown>>;
+    let reclaimed = 0;
+    for (const row of stale) {
+      const retryCount = Number(row.retry_count || 0);
+      const maxRetries = Number(row.max_retries ?? 3);
+      const heartbeat = (row.updated_at as string) || (row.started_at as string) || (row.created_at as string);
+      const error = `Job lease expired (no heartbeat since ${heartbeat}); worker presumed dead`;
+      let result: { changes?: number };
+      if (retryCount < maxRetries) {
+        result = this.db.prepare(
+          `UPDATE kb_jobs
+           SET status = 'pending', error_message = ?, retry_count = retry_count + 1,
+               next_retry_at = ?, started_at = NULL, updated_at = ?
+           WHERE id = ? AND status = 'running' AND COALESCE(updated_at, started_at, created_at) = ?`,
+        ).run(error, now.toISOString(), now.toISOString(), row.id, heartbeat) as { changes?: number };
+      } else {
+        result = this.db.prepare(
+          `UPDATE kb_jobs
+           SET status = 'failed', error_message = ?, completed_at = ?, updated_at = ?
+           WHERE id = ? AND status = 'running' AND COALESCE(updated_at, started_at, created_at) = ?`,
+        ).run(error, now.toISOString(), now.toISOString(), row.id, heartbeat) as { changes?: number };
+      }
+      if ((result.changes ?? 0) > 0) {
+        reclaimed++;
+        log.warn({ jobId: row.id, retryCount: retryCount + 1 }, 'Reclaimed stale running kb job');
+      }
+    }
+    return reclaimed;
+  }
+
   // ── Poll ──────────────────────────────────────────────────────
 
   /**
@@ -137,7 +195,7 @@ export class KbJobQueue {
   markCompleted(jobId: string, result: Record<string, unknown>): void {
     const now = new Date().toISOString();
     this.db.prepare(
-      `UPDATE kb_jobs SET status = 'completed', result = ?, completed_at = ?, updated_at = ? WHERE id = ?`
+      `UPDATE kb_jobs SET status = 'completed', result = ?, completed_at = ?, updated_at = ? WHERE id = ? AND status = 'running'`
     ).run(JSON.stringify(result), now, now, jobId);
     createContextLogger(baseLogger).info({ jobId }, 'Job completed');
   }
@@ -158,7 +216,7 @@ export class KbJobQueue {
   markFailed(jobId: string, error: string, opts?: { permanent?: boolean }): void {
     const log = createContextLogger(baseLogger);
     const job = this.getById(jobId);
-    if (!job) return;
+    if (!job || job.status !== 'running') return;
 
     // Deterministic failures (e.g. crawl produced zero chunks) will not
     // fix themselves on retry — fail visibly at once instead of hiding
@@ -173,14 +231,14 @@ export class KbJobQueue {
         `UPDATE kb_jobs
          SET status = 'pending', error_message = ?, retry_count = retry_count + 1,
              next_retry_at = ?, updated_at = ?
-         WHERE id = ?`
+         WHERE id = ? AND status = 'running'`
       ).run(error, nextRetry, now, jobId);
 
       log.warn({ jobId, retryCount: job.retryCount + 1, nextRetry }, 'Job failed — scheduling retry');
     } else {
       const now = new Date().toISOString();
       this.db.prepare(
-        `UPDATE kb_jobs SET status = 'failed', error_message = ?, completed_at = ?, updated_at = ? WHERE id = ?`
+        `UPDATE kb_jobs SET status = 'failed', error_message = ?, completed_at = ?, updated_at = ? WHERE id = ? AND status = 'running'`
       ).run(error, now, now, jobId);
       log.error({ jobId, error }, 'Job failed permanently after max retries');
     }

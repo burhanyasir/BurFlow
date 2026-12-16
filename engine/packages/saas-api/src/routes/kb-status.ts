@@ -56,6 +56,12 @@ export function createKbStatusRoutes(deps: KbStatusDeps): Router {
       }
 
       const tenantId = req.params.tenantId;
+      // enforceTenantAccess is mounted at /api/tenants where req.params is
+      // still empty, so it cannot see :tenantId — enforce here. req.tenantId
+      // is the JWT claim (or owner-panel selection via header/query).
+      if (!req.tenantId || tenantId !== req.tenantId) {
+        return res.status(403).json({ error: 'Cross-tenant access denied' });
+      }
 
       // The path tenant must match the authenticated tenant. The mount-level
       // guard cannot see :tenantId (route params are not parsed yet when it

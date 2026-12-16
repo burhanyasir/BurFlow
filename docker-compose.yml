@@ -8,7 +8,9 @@
 
 services:
   BurFlow:
-    build: .
+    build:
+      context: .
+      target: runner
     container_name: BurFlow-ai
     ports:
       - "3456:3456"

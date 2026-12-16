@@ -51,11 +51,15 @@ class ApiClient {
       return text as T;
     }
 
+    // 204 No Content (e.g. webhook delete) is success with no body —
+    // parsing it as JSON used to report a successful delete as failed.
+    if (res.status === 204) return {} as T;
     let data: any;
     try {
       data = await res.json();
     } catch {
       const text = await res.text().catch(() => '');
+      if (res.ok && !text) return {} as T;
       throw new Error(text ? `Server error: ${text.slice(0, 200)}` : `HTTP ${res.status}: Empty response`);
     }
 

@@ -102,6 +102,16 @@ export function detectBookingIntent(
   return { kind: kindFromBusinessType(businessType) };
 }
 
+/** Deterministic emergency intercept: a visitor describing a medical
+ * emergency must never be routed into booking field collection or a
+ * sales answer. Checked before booking and before the answer pipeline. */
+const EMERGENCY_RE = /\b(chest pain|heart attack|can'?t breathe|cannot breathe|difficulty breathing|severe bleeding|bleeding heavily|unconscious|not breathing|stroke|seizure|overdose|suicidal|kill myself|severe allergic|anaphylaxis|broken bone|head injury)\b/i;
+export function detectEmergency(message: string): boolean {
+  return EMERGENCY_RE.test(message || '');
+}
+export const EMERGENCY_REPLY =
+  'This sounds like a medical emergency. Please call your local emergency number now (for example 911, 112, 999 or 000 depending on your country) or go to your nearest emergency department. Do not wait for a reply here — this chat cannot send help.';
+
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/;
 
 function extractEmail(text: string): string | undefined {

@@ -74,9 +74,23 @@ export const STRIPE_PLANS: Record<string, StripePlanConfig> = {
   },
 };
 
+/** Legacy plan ids are aliases, never distinct tiers: 'professional' is
+ * 'pro' and 'enterprise' is 'advanced' (the Whop catalog's top tier).
+ * Every write path normalizes through here so tenant row, subscription
+ * row, limits, and modelled price cannot disagree about what a legacy
+ * 'enterprise' workspace is entitled to (previously: unlimited limits,
+ * advanced owner limits, and a $299 list price simultaneously). */
+export function normalizePlanId(plan: string | null | undefined): string {
+  if (plan === 'professional') return 'pro';
+  if (plan === 'enterprise') return 'advanced';
+  return plan || 'free';
+}
+
 export function getPlanConfig(plan: string): PlanConfig {
-  const p = STRIPE_PLANS[plan];
+  const normalized = normalizePlanId(plan);
+  const p = STRIPE_PLANS[normalized];
   if (!p) return getPlanConfig('free');
+  plan = normalized;
   return {
     id: p.id,
     name: p.name,

@@ -24,7 +24,7 @@ import { executePipeline, getState } from '../orchestrator';
 import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
-import { advanceBooking, bookingSummary, BookingDraft } from '../services/booking';
+import { advanceBooking, bookingSummary, BookingDraft, detectEmergency, EMERGENCY_REPLY } from '../services/booking';
 
 const logger = createLogger('saas-api:chat');
 
@@ -449,6 +449,53 @@ export function createChatRoutes(
       }
 
 
+      // ─── Emergency intercept ───────────────────────────────
+      // Before booking and before the answer pipeline: never collect
+      // booking fields from, or sell to, a visitor in an emergency.
+      if (detectEmergency(normalizedText)) {
+        const emergencyPayload = {
+          response: EMERGENCY_REPLY,
+          sessionId: convSessionId,
+          conversationId: conversation.id,
+          strategy: 'emergency_redirect',
+          mood: 'neutral',
+          trustScore: 0,
+          buyingIntentScore: 0,
+          stage: 'emergency',
+          composition: {},
+          policy: {},
+          latencyMs: Date.now() - startTime,
+          quickReplies: [],
+          uiState: { state: 'emergency' },
+          cta: null,
+          suggestedOptions: [],
+          productCards: [],
+        };
+        if (!persistenceDegraded) {
+          try {
+            messageRepo.create({
+              conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
+              content: EMERGENCY_REPLY, sequenceNumber: conversation.messageCount + 2,
+            });
+            conversationRepo.incrementMessageCount(conversation.id);
+            conversationRepo.incrementMessageCount(conversation.id);
+          } catch { /* answer still returned */ }
+        }
+        if (stream && !String(req.headers.accept || '').includes('application/json')) {
+          res.setHeader('Content-Type', 'text/event-stream');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Connection', 'keep-alive');
+          res.setHeader('X-Accel-Buffering', 'no');
+          res.flushHeaders?.();
+          writeSseEvent(res, { type: 'token', content: EMERGENCY_REPLY });
+          writeSseEvent(res, { type: 'ui_state', ...emergencyPayload });
+          writeSseEvent(res, { type: 'complete', fullContent: EMERGENCY_REPLY, turnId: convSessionId, suggestedOptions: [] });
+          writeSseEvent(res, { type: 'done', finishReason: 'stop' });
+          return res.end();
+        }
+        return res.json(emergencyPayload);
+      }
+
       // ─── Booking-request flow ────────────────────────────────
       // Demo / appointment / table intent is handled deterministically
       // before the answer pipeline: collect name, contact, date, time
@@ -513,6 +560,20 @@ export function createChatRoutes(
             draft.status = 'collecting';
             draft.requestedAt = undefined;
             reply = "I have all the details, but I could not save the request just now, so nothing has been sent yet. Please send 'retry' in a moment and I will try again.";
+          }
+          if (turn.cancelled && leadOptions?.leadRepo) {
+            // Tombstone: without this the persisted collecting draft on
+            // the lead restores on the next message and cancel undoes
+            // itself.
+            try {
+              const prior = leadOptions.leadRepo.findBySession(tenantId!, convSessionId);
+              if (prior) {
+                leadOptions.leadRepo.upsertBySession({
+                  tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
+                  metadata: { ...((prior.metadata as any) || {}), booking: { ...draft, status: 'cancelled' } },
+                } as any);
+              }
+            } catch { /* in-memory draft already cleared below */ }
           }
           setBookingDraft(tenantId!, convSessionId, turn.cancelled || (turn.complete && savedLead) ? null : draft);
 

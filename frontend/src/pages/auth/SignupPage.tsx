@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, type FormEvent } from 'react';
+import { useState, useMemo, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { SEO } from '../../components/SEO';
 import { AuthLayout } from './AuthLayout';
@@ -88,21 +88,10 @@ export default function SignupPage() {
   // this browser belongs to a previous account/site (stale tenantId,
   // embed snippet, completed steps) and must not leak into it, and the
   // freshly scanned URL must win over a stale saved website.
-  useEffect(() => {
-    if (!normalizedScannedUrl) return;
-    try {
-      const key = 'onboarding_v2_progress';
-      const fresh = {
-        currentStep: 0,
-        completedSteps: [],
-        workspace: { name: '', website: normalizedScannedUrl, industry: '', tenantId: null, slug: null },
-        knowledge: { files: [], websites: [normalizedScannedUrl], faqs: '', uploaded: false, knowledgeBaseId: null },
-        onboardingComplete: false,
-        demoDataLoaded: false,
-      };
-      localStorage.setItem(key, JSON.stringify(fresh));
-    } catch { /* storage unavailable — signup still works */ }
-  }, [normalizedScannedUrl]);
+  // The scanned-site carry is written AFTER signup into the new
+  // account's own scoped onboarding key (see handleSubmit). Writing a
+  // global key here leaked it into whichever account used this browser
+  // next (audit P0).
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -125,7 +114,21 @@ export default function SignupPage() {
     if (!validate()) return;
     setLoading(true);
     try {
-      await signup(email.trim(), password, name.trim(), companyName.trim() || undefined);
+      const userId = await signup(email.trim().toLowerCase(), password, name.trim(), companyName.trim() || undefined);
+      if (normalizedScannedUrl && userId) {
+        try {
+          const fresh = {
+            currentStep: 0,
+            completedSteps: [],
+            workspace: { name: '', website: normalizedScannedUrl, industry: '', tenantId: null, slug: null },
+            knowledge: { files: [], websites: [normalizedScannedUrl], faqs: '', uploaded: false, knowledgeBaseId: null },
+            onboardingComplete: false,
+            demoDataLoaded: false,
+          };
+          localStorage.setItem(`onboarding_v2_progress:${userId}`, JSON.stringify(fresh));
+          localStorage.removeItem('onboarding_v2_progress');
+        } catch { /* storage unavailable — signup still works */ }
+      }
       addToast('Welcome to BurFlow. Your sales agent workspace is ready.', 'success');
       // Scanned-site signups go straight into setup with the URL
       // pre-filled; landing on the empty dashboard discarded the carry.

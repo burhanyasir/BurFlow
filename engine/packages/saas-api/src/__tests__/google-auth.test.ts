@@ -119,6 +119,20 @@ describe('Google sign-in', () => {
     expect(tenantRepo.findByOwner(existing.id).map((t) => t.id)).toEqual([tenant.id]);
   });
 
+  it('callback to a pre-registered unverified account rotates its password (pre-hijacking guard)', async () => {
+    const squatter = userRepo.create({ email: 'squatted@company.com', password: 'attacker-chosen-1', name: 'Squatter' });
+    expect(squatter.emailVerified).toBeFalsy();
+    const beforeHash = userRepo.findByEmail('squatted@company.com')!.passwordHash;
+    profile = { email: 'squatted@company.com', email_verified: true, name: 'Real Owner' };
+    const { state, cookie } = await startFlow();
+    const res = await request(`/api/auth/google/callback?code=abc&state=${encodeURIComponent(state)}`, cookie);
+    expect(res.status).toBe(302);
+    const after = userRepo.findByEmail('squatted@company.com')!;
+    expect(after.id).toBe(squatter.id);
+    expect(after.emailVerified).toBe(true);
+    expect(after.passwordHash).not.toBe(beforeHash);
+  });
+
   it('callback rejects an unverified Google email', async () => {
     profile = { email: 'victim@company.com', email_verified: false, name: 'Attacker' };
     const { state, cookie } = await startFlow();

@@ -27,7 +27,7 @@ export class UserRepository {
     const passwordHash = hashPassword(data.password);
     this.db.prepare(
       'INSERT INTO users (id, email, password_hash, name, verification_token, verification_token_expiry, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(id, data.email, passwordHash, data.name, data.verificationToken ? hashToken(data.verificationToken) : null, data.verificationTokenExpiry || null, now, now);
+    ).run(id, data.email.trim().toLowerCase(), passwordHash, data.name, data.verificationToken ? hashToken(data.verificationToken) : null, data.verificationTokenExpiry || null, now, now);
     return this.findById(id)!;
   }
 
@@ -37,7 +37,11 @@ export class UserRepository {
   }
 
   findByEmail(email: string): User | null {
-    const row = this.db.prepare('SELECT * FROM users WHERE email = ?').get(email) as any;
+    // Emails are case-insensitive identifiers: normalize on write (create)
+    // and match case-insensitively here so legacy mixed-case rows and
+    // Google sign-in (already lowercased) resolve to the same account
+    // instead of provisioning a duplicate user + tenant.
+    const row = this.db.prepare('SELECT * FROM users WHERE lower(email) = ?').get(email.trim().toLowerCase()) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -1288,8 +1292,10 @@ export class SubscriptionRepository {
     if (data.stripePriceId) { sets.push('stripe_price_id = ?'); vals.push(data.stripePriceId); }
     if (data.currentPeriodStart) { sets.push('current_period_start = ?'); vals.push(data.currentPeriodStart); }
     if (data.currentPeriodEnd) { sets.push('current_period_end = ?'); vals.push(data.currentPeriodEnd); }
-    if (data.trialEnd) { sets.push('trial_end = ?'); vals.push(data.trialEnd); }
-    // cancelledAt: use null to explicitly clear the field (resume), or string to set it (cancel)
+    // trialEnd/cancelledAt: null explicitly clears (activation/resume),
+    // a string sets it, undefined leaves it untouched. Callers previously
+    // passed undefined intending to clear, so stale dates survived.
+    if (data.trialEnd !== undefined) { sets.push('trial_end = ?'); vals.push(data.trialEnd ?? null); }
     if (data.cancelledAt !== undefined) { sets.push('cancelled_at = ?'); vals.push(data.cancelledAt ?? null); }
     vals.push(tenantId);
     this.db.prepare(`UPDATE subscriptions SET ${sets.join(', ')} WHERE tenant_id = ?`).run(...vals);
@@ -1390,9 +1396,11 @@ export class InvoiceRepository {
     const existing = this.findByPaddleInvoiceId(data.paddleInvoiceId);
     const now = new Date().toISOString();
     if (existing) {
+      // Refresh amount/currency/subscription too: a reprocessed webhook
+      // must be able to repair a row first written with amount 0.
       this.db.prepare(
-        'UPDATE invoices SET status = ?, paid_at = ?, due_at = ?, updated_at = ? WHERE id = ?'
-      ).run(data.status, data.paidAt || null, data.dueAt || null, now, existing.id);
+        'UPDATE invoices SET status = ?, amount = ?, currency = ?, subscription_id = ?, paid_at = ?, due_at = ?, updated_at = ? WHERE id = ?'
+      ).run(data.status, data.amount, data.currency, data.subscriptionId, data.paidAt || null, data.dueAt || null, now, existing.id);
       return this.findById(existing.id)!;
     }
     const id = generateId();
@@ -1467,6 +1475,28 @@ export class BillingEventRepository {
     if (existing) return existing;
     const id = generateId();
     const now = new Date().toISOString();
+    this.db.prepare(
+      'INSERT INTO billing_events (id, tenant_id, paddle_event_id, event_type, status, payload, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(id, data.tenantId || null, data.paddleEventId, data.eventType, data.status, data.payload, now, now);
+    return this.findById(id)!;
+  }
+
+  /**
+   * Insert or transition an existing event record. Webhook redeliveries
+   * carry the same event id, so a dead-lettered/ignored event that later
+   * processes successfully must move to 'processed' instead of staying
+   * stuck at its first outcome (create() above is first-write-wins).
+   */
+  upsert(data: { tenantId?: string; paddleEventId: string; eventType: string; status: string; payload: string }): BillingEvent {
+    const existing = this.findByPaddleEventId(data.paddleEventId);
+    const now = new Date().toISOString();
+    if (existing) {
+      this.db.prepare(
+        'UPDATE billing_events SET tenant_id = ?, event_type = ?, status = ?, payload = ?, processed_at = ? WHERE id = ?'
+      ).run(data.tenantId || null, data.eventType, data.status, data.payload, now, existing.id);
+      return this.findById(existing.id)!;
+    }
+    const id = generateId();
     this.db.prepare(
       'INSERT INTO billing_events (id, tenant_id, paddle_event_id, event_type, status, payload, processed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(id, data.tenantId || null, data.paddleEventId, data.eventType, data.status, data.payload, now, now);
@@ -2605,8 +2635,8 @@ export class HandoffRequestRepository {
     return row ? this.mapRow(row) : null;
   }
 
-  findBySession(sessionId: string): HandoffRequest | null {
-    const row = this.db.prepare('SELECT * FROM handoff_requests WHERE session_id = ? ORDER BY created_at DESC LIMIT 1').get(sessionId) as any;
+  findBySession(tenantId: string, sessionId: string): HandoffRequest | null {
+    const row = this.db.prepare('SELECT * FROM handoff_requests WHERE tenant_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1').get(tenantId, sessionId) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -2622,10 +2652,11 @@ export class HandoffRequestRepository {
     return rows.map(r => this.mapRow(r));
   }
 
-  resolve(id: string, resolvedBy: string): HandoffRequest | null {
-    this.db.prepare(
-      "UPDATE handoff_requests SET status = 'resolved', resolved_at = ?, resolved_by = ? WHERE id = ?"
-    ).run(new Date().toISOString(), resolvedBy, id);
+  resolve(id: string, tenantId: string, resolvedBy: string): HandoffRequest | null {
+    const result = this.db.prepare(
+      "UPDATE handoff_requests SET status = 'resolved', resolved_at = ?, resolved_by = ? WHERE id = ? AND tenant_id = ?"
+    ).run(new Date().toISOString(), resolvedBy, id, tenantId) as { changes?: number };
+    if (!result.changes) return null;
     return this.findById(id);
   }
 

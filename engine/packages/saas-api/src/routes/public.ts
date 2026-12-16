@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { LeadRepository, TenantRepository, assertPublicUrl, SsrfBlockedError, WHOP_TIERS, WHOP_TRIAL_DAYS, isWhopConfigured } from '@conversation-engine/saas-core';
+import { LeadRepository, TenantRepository, assertPublicUrl, fetchPublicUrl, SsrfBlockedError, WHOP_TIERS, WHOP_TRIAL_DAYS, isWhopConfigured } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validateRequiredEnum, validationError } from '../middleware/validate';
 import { isDemoSeedAllowed } from '../middleware/auth';
@@ -28,7 +28,8 @@ export async function readBodyCapped(
       const { done, value } = await reader.read();
       if (done) break;
       if (!value) continue;
-      chunks.push(value);
+      const room = maxBytes - total;
+      chunks.push(value.length > room ? value.subarray(0, room) : value);
       total += value.length;
       if (total >= maxBytes) {
         try { await reader.cancel(); } catch { /* already closed */ }
@@ -349,7 +350,9 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), timeoutMs);
           try {
-            const res = await fetch(currentUrl, {
+            // Pinned to the guard-validated addresses (no rebinding
+            // window); timer stays armed through readBodyCapped.
+            const res = await fetchPublicUrl(currentUrl, {
               signal: controller.signal,
               headers: {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
@@ -361,6 +364,7 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
             if (res.status >= 300 && res.status < 400) {
               const location = res.headers.get('location');
               if (!location) throw new Error(`HTTP ${res.status}`);
+              try { await res.body?.cancel(); } catch { /* best effort */ }
               currentUrl = new URL(location, currentUrl).toString();
               continue;
             }
