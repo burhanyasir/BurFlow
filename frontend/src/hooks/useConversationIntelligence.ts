@@ -325,6 +325,7 @@ export interface VisitorFunnelStage {
   events: number;
   sessions: number;
   conversionFromPageViewPct: number | null;
+  basis?: 'any_session';
 }
 export interface SequentialFunnelStage {
   type: string;
@@ -345,14 +346,18 @@ export interface VisitorFunnel {
   totalSessions?: number;
   stages: VisitorFunnelStage[];
   sequentialFunnel?: SequentialFunnelStage[];
+  sequentialTruncated?: boolean;
+  journeysTruncated?: boolean;
   engagementFunnel?: {
     stages: {
       type: string; count: number;
       basis: 'sequential_session' | 'recorded';
+      unit?: 'sessions' | 'leads' | 'leads_with_booking' | 'leads_with_recorded_revenue';
       conversionFromPreviousPct: number | null;
       conversionFromFirstPct: number | null;
     }[];
     recordedTruncated: boolean;
+    sequentialTruncated?: boolean;
     note: string;
   };
   comparison?: FunnelComparison;

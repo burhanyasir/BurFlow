@@ -1,13 +1,13 @@
 import { Router, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
-import { UserRepository, TenantRepository, ConversationRepository, MessageRepository, SubscriptionRepository, WidgetConfigRepository, TeamMemberRepository, normalizePlanId, type SqlDatabase, MailerService } from '@conversation-engine/saas-core';
+import { UserRepository, TenantRepository, ConversationRepository, MessageRepository, SubscriptionRepository, WidgetConfigRepository, TeamMemberRepository, HandoffRequestRepository, LeadRepository, normalizePlanId, type SqlDatabase, MailerService } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { randomBytes } from 'crypto';
 import { verifyWidgetToken, checkAllowedOrigin } from '../middleware/auth';
 import { validateEntityId } from '../middleware/validate';
 import { normalizeBillingPeriod, billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
 import { dispatchLeadAlerts, LeadNotificationConfig } from '../services/lead-notifier';
-import { takeoverEvents } from '../services/takeover-events';
+import { requestHandoff } from '../services/handoff-request';
 
 const logger = createLogger('saas-api:support');
 function generateId(): string { return randomBytes(16).toString('hex'); }
@@ -386,101 +386,75 @@ export function createSupportRoutes(
       if (!originCheck.ok) return res.status(originCheck.status).json({ error: originCheck.error });
 
       const now = new Date().toISOString();
+      const note = typeof message === 'string' && message.trim()
+        ? message.trim().slice(0, 2000)
+        : "I'd like to talk to a human agent.";
 
-      // Mark conversation for human handoff so agent inbox picks it up
-      // Keep status='active' (inbox only queries active conversations)
-      // and use session_state to indicate handoff request
-      try {
-        let conv = conversationRepo.findBySession(tenantId, sessionId);
-        // If no conversation exists yet (visitor clicked Talk to Human without chatting), create one
-        if (!conv) {
-          const convId = generateId();
+      // Single handoff path (shared with the widget follow-up form):
+      // one pending handoff row, takeover state, lead/alert wiring.
+      // No separate support ticket — that duplicate was invisible to
+      // the agent inbox and action inbox.
+      const { handoff, created, conversation } = requestHandoff(
+        {
+          conversationRepo,
+          handoffRepo: new HandoffRequestRepository(db),
+          leadRepo: new LeadRepository(db),
+          onHandoffCreated: (handoff, conversation) => {
+            try {
+              const wc = widgetConfigRepo.get(tenantId);
+              if (!wc) return;
+              const config: LeadNotificationConfig = {
+                notificationEmail: wc.notificationEmail,
+                slackWebhookUrl: wc.slackWebhookUrl,
+                customWebhookUrl: wc.customWebhookUrl,
+                alertEmails: wc.alertEmails,
+                notifyThreshold: wc.notifyThreshold,
+              };
+              const tenant = tenantRepo.findById(tenantId);
+              const teamEmails = teamMemberRepo ? teamMemberRepo.findByTenant(tenantId).map(m => m.email) : [];
+              dispatchLeadAlerts(mailer, {
+                config,
+                tenantNotificationEmail: tenant?.notificationEmail,
+                teamEmails,
+                lead: {
+                  id: handoff.id,
+                  tenantId,
+                  sessionId,
+                  conversationId: conversation.id,
+                  email: 'visitor',
+                  name: 'Website Visitor',
+                  leadScore: 100,
+                  buyingIntent: 'high',
+                  source: 'widget_handoff',
+                  createdAt: now,
+                  updatedAt: now,
+                } as any,
+                tenantName: tenant?.name || 'Tenant',
+                conversationSummary: `[Session: ${sessionId}] ${note}`.slice(0, 500),
+              });
+            } catch (err: any) {
+              createContextLogger(logger).error({ err, tenantId }, 'Human handoff notification dispatch failed');
+            }
+          },
+        },
+        { tenantId, sessionId, message: note },
+      );
+
+      if (created) {
+        try {
+          const msgId = generateId();
           db.prepare(
-            'INSERT INTO conversations (id, tenant_id, session_id, message_count, status, session_state, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-          ).run(convId, tenantId, sessionId, 0, 'active', 'human_takeover', now);
-          conv = conversationRepo.findById(convId);
-        } else {
-          try {
-            db.prepare('UPDATE conversations SET session_state = ? WHERE id = ?').run('human_takeover', conv.id);
-          } catch { /* non-critical */ }
-        }
-        // Also record the visitor message in the conversation
-        if (conv) {
-          try {
-            const msgId = generateId();
-            db.prepare(
-              'INSERT INTO messages (id, conversation_id, tenant_id, role, content, sequence_number, sender, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-            ).run(msgId, conv.id, tenantId, 'user', message || "I'd like to talk to a human agent.", 1, 'visitor', now);
-            db.prepare('UPDATE conversations SET message_count = message_count + 1 WHERE id = ?').run(conv.id);
-          } catch { /* non-critical */ }
-        }
-      } catch {
-        // non-critical — ticket creation is the primary path
+            'INSERT INTO messages (id, conversation_id, tenant_id, role, content, sequence_number, sender, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+          ).run(msgId, conversation.id, tenantId, 'user', note, (conversation.messageCount || 0) + 1, 'visitor', now);
+          db.prepare('UPDATE conversations SET message_count = message_count + 1 WHERE id = ?').run(conversation.id);
+        } catch { /* non-critical */ }
       }
 
-      // Create a support ticket so owner sees it in inbox
-      const ticketId = generateId();
-      db.prepare(
-        'INSERT INTO support_tickets (id, tenant_id, user_email, user_name, subject, source, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-      ).run(ticketId, tenantId, 'visitor', 'Website Visitor', `Human agent requested — session ${sessionId.slice(0, 8)}`, 'widget', 'open', now, now);
-
-      db.prepare(
-        'INSERT INTO support_messages (id, ticket_id, sender_type, sender_email, content, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-      ).run(generateId(), ticketId, 'user', 'visitor', `[Session: ${sessionId}] ${message || "I'd like to talk to a human agent."}`, now);
-
-      createContextLogger(logger).info({ ticketId, sessionId, tenantId }, 'Human agent requested from widget');
-
-      // Dispatch tenant-specific notification (email/slack/webhook) using widget config
-      try {
-        const wc = widgetConfigRepo.get(tenantId);
-        if (wc) {
-          const config: LeadNotificationConfig = {
-            notificationEmail: wc.notificationEmail,
-            slackWebhookUrl: wc.slackWebhookUrl,
-            customWebhookUrl: wc.customWebhookUrl,
-            alertEmails: wc.alertEmails,
-            notifyThreshold: wc.notifyThreshold,
-          };
-          const tenant = tenantRepo.findById(tenantId);
-          const teamEmails = teamMemberRepo ? teamMemberRepo.findByTenant(tenantId).map(m => m.email) : [];
-          dispatchLeadAlerts(mailer, {
-            config,
-            tenantNotificationEmail: tenant?.notificationEmail,
-            teamEmails,
-            lead: {
-              id: ticketId,
-              tenantId,
-              sessionId,
-              conversationId: '',
-              email: 'visitor',
-              name: 'Website Visitor',
-              leadScore: 100,
-              buyingIntent: 'high',
-              source: 'widget_handoff',
-              createdAt: now,
-              updatedAt: now,
-            } as any,
-            tenantName: tenant?.name || 'Tenant',
-            conversationSummary: `[Session: ${sessionId}] ${message || "I'd like to talk to a human agent."}`.slice(0, 500),
-          });
-        }
-      } catch (err: any) {
-        createContextLogger(logger).error({ err, tenantId }, 'Human handoff notification dispatch failed');
-      }
-
-      // Emit TAKEOVER_STARTED so widget gets real-time SSE notification
-      try {
-        const conv = conversationRepo.findBySession(tenantId, sessionId);
-        takeoverEvents.emit({
-          type: 'TAKEOVER_STARTED',
-          tenantId,
-          sessionId,
-          conversationId: conv?.id || '',
-          payload: { reason: 'visitor_requested', ticketId },
-        });
-      } catch { /* non-critical */ }
-
-      res.json({ ok: true, ticketId });
+      createContextLogger(logger).info(
+        { handoffId: handoff.id, created, sessionId, tenantId },
+        'Human agent requested from widget',
+      );
+      res.json({ ok: true, handoffId: handoff.id, ticketId: handoff.id, created });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Request human agent failed');
       res.status(500).json({ error: 'Failed' });

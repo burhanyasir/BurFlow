@@ -868,6 +868,13 @@ export class KbDocumentRepository {
       .run(status, error || null, new Date().toISOString(), id);
   }
 
+  /** Deleted documents carry no chunks: count must not stay stale. */
+  markDeleted(id: string): void {
+    this.db.prepare(
+      "UPDATE kb_documents SET status = 'deleted', chunk_count = 0, error = NULL, updated_at = ? WHERE id = ?",
+    ).run(new Date().toISOString(), id);
+  }
+
   /** Remove a document's retrievable chunks (delete must stop answers). */
   deleteChunks(documentId: string): number {
     try {
@@ -2638,6 +2645,28 @@ export class HandoffRequestRepository {
   findBySession(tenantId: string, sessionId: string): HandoffRequest | null {
     const row = this.db.prepare('SELECT * FROM handoff_requests WHERE tenant_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1').get(tenantId, sessionId) as any;
     return row ? this.mapRow(row) : null;
+  }
+
+  /**
+   * One pending handoff per tenant+session, whichever entry point the
+   * visitor used. A second request enriches the pending row (contact
+   * details arriving after a bare "talk to a human") instead of
+   * minting a duplicate the team must triage twice.
+   */
+  createOrReusePending(data: { tenantId: string; sessionId: string; visitorEmail?: string; conversationSummary?: string }): { handoff: HandoffRequest; created: boolean } {
+    const existing = this.findBySession(data.tenantId, data.sessionId);
+    if (existing && existing.status === 'pending') {
+      const email = data.visitorEmail || existing.visitorEmail || null;
+      const summary = data.conversationSummary || existing.conversationSummary || null;
+      if (email !== (existing.visitorEmail || null) || summary !== (existing.conversationSummary || null)) {
+        this.db.prepare(
+          'UPDATE handoff_requests SET visitor_email = ?, conversation_summary = ? WHERE id = ? AND tenant_id = ?',
+        ).run(email, summary, existing.id, data.tenantId);
+        return { handoff: this.findById(existing.id)!, created: false };
+      }
+      return { handoff: existing, created: false };
+    }
+    return { handoff: this.create(data), created: true };
   }
 
   listByTenant(tenantId: string, status?: string): HandoffRequest[] {

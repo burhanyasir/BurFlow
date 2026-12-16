@@ -164,7 +164,7 @@ describe('E5: POST /api/support/request-human requires a widget token', () => {
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(true);
     expect(res.body.ticketId).toBeTruthy();
-    const ticket = db.prepare('SELECT tenant_id FROM support_tickets WHERE id = ?').get(res.body.ticketId) as any;
+    const ticket = db.prepare('SELECT tenant_id FROM handoff_requests WHERE id = ?').get(res.body.ticketId) as any;
     expect(ticket.tenant_id).toBe(tenantA.id);
   });
 });

@@ -58,10 +58,10 @@ export { AnalyticsService } from './services/analytics';
 export {
   WebsiteScannerService, computeNextScanAt, hashContent, cleanHtml,
   chunkText, extractLinks, isSameOrigin, validateRootUrl, extractTitle,
-  sanitizeCrawledContent,
+  sanitizeCrawledContent, mergeDuplicatePages, scanHostKey,
 } from './services/website-scanner';
 export type {
-  CrawlPage, ScannerOptions, ScanStartOptions, ScannerDeps,
+  CrawlPage, ScannerOptions, ScanStartOptions, ScannerDeps, CrawlDetailedResult,
 } from './services/website-scanner';
 export { BrandExtractor } from './services/brand-extractor';
 export { assertPublicUrl, resolvePublicUrl, isPrivateHostname, isPrivateIpAddress, isAllowedUrlPort, SsrfBlockedError } from './services/ssrf-guard';

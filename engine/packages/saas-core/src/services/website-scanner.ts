@@ -208,6 +208,48 @@ function countStatus(statusByUrl: Map<string, ScannedPageStatus>, status: Scanne
   return count;
 }
 
+/** Host identity for baseline scoping: www and apex are one site. */
+export function scanHostKey(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * One entry per URL. A crawled product page and its labelled product
+ * record share a URL; diffing them separately made the last record
+ * win the hash, so a changed page could read "unchanged" (stale
+ * chunks kept) or flip updated/unchanged every scan.
+ */
+export function mergeDuplicatePages(pages: CrawlPage[]): CrawlPage[] {
+  const byUrl = new Map<string, CrawlPage>();
+  for (const page of pages) {
+    const existing = byUrl.get(page.url);
+    if (!existing) {
+      byUrl.set(page.url, { ...page });
+      continue;
+    }
+    if (page.text && !existing.text.includes(page.text)) {
+      existing.text = existing.text ? `${existing.text}\n\n${page.text}` : page.text;
+    }
+    if (!existing.title && page.title) existing.title = page.title;
+    existing.depth = Math.min(existing.depth, page.depth);
+  }
+  return [...byUrl.values()];
+}
+
+export interface CrawlDetailedResult {
+  pages: CrawlPage[];
+  /** URLs encountered (queued), including failed and over-limit ones. */
+  discovered: number;
+  /** Fetches that failed without proving the page is gone. */
+  failures: number;
+  /** URLs that answered 404/410: absence is proven, sweep may proceed. */
+  gone: number;
+}
+
 export class WebsiteScannerService {
   constructor(
     private deps: ScannerDeps,
@@ -257,15 +299,26 @@ export class WebsiteScannerService {
     this.deps.scanRepo.markRunning(scanId);
 
     try {
-      const crawled = await this.crawl(scan);
+      const detailed = await this.crawlDetailed(scan, (progress) => {
+        // Live, measured counts while crawling — the dashboard used to
+        // sit at 0% for the whole scan because counts were only
+        // written at completion.
+        try {
+          this.deps.scanRepo.setCounts(scanId, {
+            pagesDiscovered: progress.discovered,
+            pagesScanned: progress.pages.length,
+          });
+        } catch { /* progress is best-effort */ }
+      });
+      const crawled = mergeDuplicatePages(detailed.pages);
       const current = this.deps.scanRepo.findById(scanId);
       if (!current || current.status === 'cancelled') return current!;
-      const statusByUrl = this.diffAgainstBaseline(scan.tenantId, crawled);
+      const statusByUrl = this.diffAgainstBaseline(scan.tenantId, crawled, scan.rootUrl);
       // A partial crawl must not mark baseline pages deleted either:
       // once marked, the next scan's baseline excludes them and their
       // chunks could never be swept. Keep them in the baseline until
       // a complete crawl proves deletion.
-      if (!this.canSweepDeletedPages(scan, crawled, statusByUrl)) {
+      if (!this.canSweepDeletedPages(scan, crawled, statusByUrl, detailed.failures)) {
         for (const [url, status] of [...statusByUrl.entries()]) {
           if (status === 'deleted') statusByUrl.delete(url);
         }
@@ -284,7 +337,9 @@ export class WebsiteScannerService {
       }
 
       const counts = {
-        pagesDiscovered: crawled.length,
+        // Discovered = URLs encountered; scanned = unique pages read.
+        // They differ when links exceed the page limit or fetches fail.
+        pagesDiscovered: Math.max(detailed.discovered, crawled.length),
         pagesScanned: crawled.length,
         pagesUnchanged: countStatus(statusByUrl, 'unchanged'),
         pagesAdded: countStatus(statusByUrl, 'added'),
@@ -418,6 +473,13 @@ export class WebsiteScannerService {
   }
 
   async crawl(scan: WebsiteScan): Promise<CrawlPage[]> {
+    return (await this.crawlDetailed(scan)).pages;
+  }
+
+  async crawlDetailed(
+    scan: WebsiteScan,
+    onProgress?: (progress: { pages: CrawlPage[]; discovered: number; failures: number }) => void,
+  ): Promise<CrawlDetailedResult> {
     const root = new URL(scan.rootUrl);
     const fetchImpl = this.options.fetchImpl || globalThis.fetch;
     const timeoutMs = this.options.timeoutMs || 10_000;
@@ -439,14 +501,22 @@ export class WebsiteScannerService {
     }
     const pages: CrawlPage[] = [];
     const failures = new Map<string, string>();
+    let goneCount = 0;
 
     while (queue.length > 0 && pages.length < scan.pageLimit) {
       queue.sort((a, b) => b.priority - a.priority || a.depth - b.depth);
       const batch = queue.splice(0, Math.min(concurrency, scan.pageLimit - pages.length));
       const fetched = await Promise.all(batch.map(async (item) => {
         try {
-          const html = await this.fetchHtml(fetchImpl, item.url, timeoutMs);
-          if (html === null) return null;
+          const result = await this.fetchHtmlDetailed(fetchImpl, item.url, timeoutMs);
+          const html = result.text;
+          if (html === null) {
+            // 404/410 proves the page is gone; a block, timeout or
+            // server error proves nothing and must block the sweep.
+            if (result.status === 404 || result.status === 410) goneCount += 1;
+            else failures.set(item.url, result.status ? `HTTP ${result.status}` : 'unreachable or non-HTML');
+            return null;
+          }
           const visible = cleanHtml(html);
           const structured = extractJsonLdText(html);
           const page: CrawlPage = {
@@ -475,7 +545,9 @@ export class WebsiteScannerService {
 
       for (const page of fetched) {
         if (page && page.text.trim()) pages.push(page);
+        else if (page) failures.set(page.url, 'no readable text');
       }
+      onProgress?.({ pages: mergeDuplicatePages(pages), discovered: seen.size, failures: failures.size });
     }
 
     if (pages.length === 0) {
@@ -505,10 +577,17 @@ export class WebsiteScannerService {
       const existingUrls = new Set(existing.map(p => p.url));
       // Product records always refresh (prices change); pages only when
       // already known, matching update-mode semantics.
-      return pages.filter(p => existingUrls.has(p.url) || /^Product:/m.test(p.text));
+      const kept = pages.filter(p => existingUrls.has(p.url) || /^Product:/m.test(p.text));
+      return { pages: kept, discovered: seen.size, failures: failures.size, gone: goneCount };
     }
 
-    return pages;
+    const productUrls = new Set(pages.map((p) => p.url));
+    return {
+      pages,
+      discovered: Math.max(seen.size, productUrls.size),
+      failures: failures.size,
+      gone: goneCount,
+    };
   }
 
   private async fetchHtml(
@@ -518,6 +597,16 @@ export class WebsiteScannerService {
     acceptJson = false,
     acceptXml = false,
   ): Promise<string | null> {
+    return (await this.fetchHtmlDetailed(fetchImpl, url, timeoutMs, acceptJson, acceptXml)).text;
+  }
+
+  private async fetchHtmlDetailed(
+    fetchImpl: typeof globalThis.fetch,
+    url: string,
+    timeoutMs: number,
+    acceptJson = false,
+    acceptXml = false,
+  ): Promise<{ text: string | null; status?: number }> {
     const MAX_REDIRECTS = 5;
     const MAX_RESPONSE_BYTES = 5 * 1024 * 1024; // 5MB
     let currentUrl = url;
@@ -535,12 +624,12 @@ export class WebsiteScannerService {
         });
       } catch {
         console.warn(`[Scanner] SSRF BLOCKED — ${currentUrl}`);
-        return null;
+        return { text: null };
       }
 
       if (visitedUrls.has(currentUrl)) {
         console.warn(`[Scanner] SSRF BLOCKED — redirect loop detected: ${currentUrl}`);
-        return null;
+        return { text: null };
       }
       visitedUrls.add(currentUrl);
 
@@ -565,31 +654,31 @@ export class WebsiteScannerService {
         // Follow redirects manually
         if (res.status >= 300 && res.status < 400) {
           const location = res.headers.get('location');
-          if (!location) return null;
+          if (!location) return { text: null };
           try {
             await (res as any).body?.cancel?.();
           } catch { /* best effort */ }
           try {
             currentUrl = new URL(location, currentUrl).toString();
           } catch {
-            return null;
+            return { text: null };
           }
           continue;
         }
 
-        if (!res.ok) return null;
+        if (!res.ok) return { text: null, status: res.status };
         const type = res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') : '';
         if (acceptJson) {
-          if (type && !type.includes('json') && !type.includes('text/plain')) return null;
+          if (type && !type.includes('json') && !type.includes('text/plain')) return { text: null };
         } else if (acceptXml) {
-          if (type && !type.includes('xml') && !type.includes('text/plain')) return null;
-        } else if (type && !type.includes('text/html') && !type.includes('application/xhtml')) return null;
+          if (type && !type.includes('xml') && !type.includes('text/plain')) return { text: null };
+        } else if (type && !type.includes('text/html') && !type.includes('application/xhtml')) return { text: null };
 
         // Enforce the size limit while streaming: buffering the whole
         // body and slicing afterwards is a memory DoS on hostile sites.
         const cap = acceptXml ? 2 * 1024 * 1024 : MAX_RESPONSE_BYTES;
         const reader = (res as any).body?.getReader?.();
-        if (!reader) return (await res.text()).slice(0, cap);
+        if (!reader) return { text: (await res.text()).slice(0, cap), status: res.status };
         const chunks: Uint8Array[] = [];
         let total = 0;
         try {
@@ -608,27 +697,36 @@ export class WebsiteScannerService {
         } catch {
           /* partial body is still parseable */
         }
-        return new TextDecoder('utf-8', { fatal: false })
-          .decode(Buffer.concat(chunks))
-          .slice(0, cap);
+        return {
+          text: new TextDecoder('utf-8', { fatal: false })
+            .decode(Buffer.concat(chunks))
+            .slice(0, cap),
+          status: res.status,
+        };
       } catch {
-        return null;
+        return { text: null };
       } finally {
         clearTimeout(timer);
       }
     }
-    return null;
+    return { text: null };
   }
 
-  diffAgainstBaseline(tenantId: string, crawled: CrawlPage[]): Map<string, ScannedPageStatus> {
+  diffAgainstBaseline(tenantId: string, crawled: CrawlPage[], rootUrl?: string): Map<string, ScannedPageStatus> {
     const baseline = this.deps.pageRepo.listLatestByTenant(tenantId);
+    // Baseline is scoped to the scanned site: scanning a second site
+    // must not mark the first site's pages deleted.
+    const hostKey = rootUrl ? scanHostKey(rootUrl) : '';
     const baselineByUrl = new Map(
-      baseline.filter(p => p.status !== 'deleted').map(p => [p.url, p]),
+      baseline
+        .filter(p => p.status !== 'deleted')
+        .filter(p => !hostKey || scanHostKey(p.url) === hostKey)
+        .map(p => [p.url, p]),
     );
     const statusByUrl = new Map<string, ScannedPageStatus>();
     const crawledUrls = new Set<string>();
 
-    for (const page of crawled) {
+    for (const page of mergeDuplicatePages(crawled)) {
       crawledUrls.add(page.url);
       const prev = baselineByUrl.get(page.url);
       if (!prev) {
@@ -689,8 +787,12 @@ export class WebsiteScannerService {
     scan: WebsiteScan,
     crawled: CrawlPage[],
     statusByUrl: Map<string, ScannedPageStatus>,
+    failures = 0,
   ): boolean {
     if (scan.crawlMode === 'update') return false;
+    // A fetch that failed without proving deletion (block/timeout/5xx)
+    // means absence in this crawl is not proof the page is gone.
+    if (failures > 0) return false;
     const deletedCount = [...statusByUrl.values()].filter(s => s === 'deleted').length;
     if (deletedCount === 0) return false;
     // Page-capped: queue was not drained, unseen != deleted. Product
@@ -718,7 +820,7 @@ export class WebsiteScannerService {
       chunksDeleted += this.deps.chunkRepo.deleteBySourceUrl(scan.tenantId, url);
       const doc = this.deps.docRepo.findBySourceUrl(scan.tenantId, url);
       if (doc && doc.tenantId === scan.tenantId) {
-        this.deps.docRepo.updateStatus(doc.id, 'deleted' as any);
+        this.deps.docRepo.markDeleted(doc.id);
       }
     }
     return chunksDeleted;
@@ -742,7 +844,7 @@ export class WebsiteScannerService {
       kb = this.deps.kbRepo.create(scan.tenantId, `Website: ${host}`, `Auto-created by Website Scanner from ${scan.rootUrl}`);
     }
 
-    const changed = pages.filter(p => {
+    const changed = mergeDuplicatePages(pages).filter(p => {
       const status = statusByUrl.get(p.url);
       return status === 'added' || status === 'updated';
     });
@@ -791,7 +893,13 @@ export class WebsiteScannerService {
       chunksWritten += entry.chunks.length;
     }
 
-    this.deps.kbRepo.updateStatus(kb.id, chunksWritten > 0 ? 'completed' : 'pending', byUrl.size);
+    // Status/count describe the whole knowledge base, not just this
+    // scan's changed pages: an unchanged rescan used to flip a
+    // completed KB back to pending with 0 documents.
+    const liveDocs = this.deps.docRepo.listByKnowledgeBase(kb.id)
+      .filter((d) => (d.status as string) !== 'deleted');
+    const hasChunks = liveDocs.some((d) => (d.chunkCount || 0) > 0) || chunksWritten > 0;
+    this.deps.kbRepo.updateStatus(kb.id, hasChunks ? 'completed' : 'pending', liveDocs.length);
     return chunksWritten;
   }
 }

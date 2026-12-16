@@ -270,7 +270,8 @@ describe('WebsiteScannerService', () => {
     const scan = scanner.startScan(TENANT, 'https://acme.test/', { maxDepth: 1, pageLimit: 2 });
     const done = await waitForScan(scan.id);
     expect(done.pagesScanned).toBe(2);
-    expect(done.pagesDiscovered).toBe(2);
+    // Discovered = URLs encountered (home + linked pages), not pages read.
+    expect(done.pagesDiscovered).toBeGreaterThan(2);
   });
 
   it('update mode only re-scans previously discovered pages', async () => {

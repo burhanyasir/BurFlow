@@ -42,6 +42,10 @@ export function ScanProgressCard({ scan, onRefresh, onScheduleChange, className 
   if (!scan) return null;
 
   const active = scan.status === 'queued' || scan.status === 'crawling';
+  // While crawling the total is still growing, so a percentage would
+  // be invented: show measured counts. After completion the bar
+  // shows scanned vs discovered (links beyond the limit or failed
+  // fetches keep it below 100, honestly).
   const progress = scan.pagesDiscovered > 0 ? Math.min(100, Math.round((scan.pagesScanned / scan.pagesDiscovered) * 100)) : 0;
 
   return (
@@ -89,11 +93,13 @@ export function ScanProgressCard({ scan, onRefresh, onScheduleChange, className 
 
       <div className="mt-4">
         <div className="flex items-center justify-between mb-1.5">
-          <span className="text-xs text-muted-foreground">Crawl progress</span>
-          <span className="text-xs font-medium text-foreground tabular-nums">{progress}%</span>
+          <span className="text-xs text-muted-foreground">{active ? 'Crawling' : 'Pages read of those discovered'}</span>
+          <span className="text-xs font-medium text-foreground tabular-nums">
+            {active ? `${scan.pagesScanned} read · ${scan.pagesDiscovered} discovered so far` : `${scan.pagesScanned} of ${scan.pagesDiscovered} (${progress}%)`}
+          </span>
         </div>
-        <div className="h-2 rounded-full bg-white/[0.04] overflow-hidden" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
-          <div className={cn('h-full rounded-full transition-all duration-500', active ? 'bg-wine animate-pulse' : 'bg-success/70')} style={{ width: `${Math.min(progress, 100)}%` }} />
+        <div className="h-2 rounded-full bg-white/[0.04] overflow-hidden" role="progressbar" aria-valuenow={active ? undefined : progress} aria-valuemin={0} aria-valuemax={100} aria-label={active ? 'Crawl in progress' : 'Pages read of those discovered'}>
+          <div className={cn('h-full rounded-full transition-all duration-500', active ? 'bg-wine animate-pulse w-1/3' : 'bg-success/70')} style={active ? undefined : { width: `${Math.min(progress, 100)}%` }} />
         </div>
       </div>
 

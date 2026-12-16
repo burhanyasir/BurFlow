@@ -366,7 +366,8 @@ export function normalizePageUrl(raw: string): string {
     const u = new URL(raw);
     u.hash = '';
     const path = u.pathname.length > 1 ? u.pathname.replace(/\/+$/, '') : u.pathname;
-    return `${u.protocol}//${u.host.toLowerCase()}${path}${u.search}`;
+    const host = u.host.toLowerCase().replace(/^www\./, '');
+    return `${u.protocol}//${host}${path}${u.search}`;
   } catch {
     return raw;
   }
@@ -423,22 +424,38 @@ export function sweepBlockReason(input: SweepGuardInput): string | null {
  * page or two) is treated as partial and sweeps nothing, unless the
  * caller explicitly declared a full crawl.
  */
-export function sweepStaleCrawlPages(
+export interface SweepStaleResult {
+  swept: number;
+  /** Same-site pages not seen in this crawl. */
+  staleFound: number;
+  /** Mass-delete guard kept stale pages; caller should surface this. */
+  blockedByMassDeleteGuard: boolean;
+}
+
+export function sweepStaleCrawlPagesDetailed(
   db: SqlDatabase,
   tenantId: string,
   crawlUrl: string,
   seenSourceUrls: string[],
   opts?: { explicitFullCrawl?: boolean },
-): number {
+): SweepStaleResult {
   let host = '';
-  try { host = new URL(crawlUrl).hostname.toLowerCase(); } catch { return 0; }
-  if (!host || seenSourceUrls.length === 0) return 0;
+  try { host = new URL(crawlUrl).hostname.toLowerCase().replace(/^www\./, ''); } catch {
+    return { swept: 0, staleFound: 0, blockedByMassDeleteGuard: false };
+  }
+  if (!host || seenSourceUrls.length === 0) {
+    return { swept: 0, staleFound: 0, blockedByMassDeleteGuard: false };
+  }
   const seen = new Set(seenSourceUrls.map(normalizePageUrl));
   const rows = db.prepare(
     "SELECT id, source_url FROM kb_documents WHERE tenant_id = ? AND source_type = 'url' AND source_url IS NOT NULL",
   ).all(tenantId) as Array<{ id: string; source_url: string }>;
+  // www and apex are the same site: a host-spelling change must not
+  // strand the old spelling's pages in knowledge forever.
   const sameHost = rows.filter((row) => {
-    try { return new URL(row.source_url).hostname.toLowerCase() === host; } catch { return false; }
+    try {
+      return new URL(row.source_url).hostname.toLowerCase().replace(/^www\./, '') === host;
+    } catch { return false; }
   });
   const stale = sameHost.filter((row) => !seen.has(normalizePageUrl(row.source_url)));
   if (
@@ -446,7 +463,7 @@ export function sweepStaleCrawlPages(
     && sameHost.length >= 4
     && stale.length > sameHost.length / 2
   ) {
-    return 0;
+    return { swept: 0, staleFound: stale.length, blockedByMassDeleteGuard: true };
   }
   let swept = 0;
   for (const row of stale) {
@@ -456,7 +473,17 @@ export function sweepStaleCrawlPages(
     db.prepare('DELETE FROM kb_documents WHERE tenant_id = ? AND id = ?').run(tenantId, row.id);
     swept++;
   }
-  return swept;
+  return { swept, staleFound: stale.length, blockedByMassDeleteGuard: false };
+}
+
+export function sweepStaleCrawlPages(
+  db: SqlDatabase,
+  tenantId: string,
+  crawlUrl: string,
+  seenSourceUrls: string[],
+  opts?: { explicitFullCrawl?: boolean },
+): number {
+  return sweepStaleCrawlPagesDetailed(db, tenantId, crawlUrl, seenSourceUrls, opts).swept;
 }
 
 // ─── Delete everywhere ────────────────────────────────────────────
