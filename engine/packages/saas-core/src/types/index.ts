@@ -412,6 +412,7 @@ export interface UnansweredQuestion {
   escalationStatus: 'none' | 'pending' | 'escalated' | 'resolved';
   resolvedAt?: string;
   clusterId?: string;
+  clusterTopic?: string;
   createdAt: string;
 }
 
@@ -469,6 +470,9 @@ export interface ConversationInsights {
 
 export interface UnansweredQuestionStats {
   totalUnanswered: number;
+  unresolvedCount: number;
+  resolvedCount: number;
+  mostRequestedTopicCount: number;
   mostRequestedTopic: string | null;
   resolutionRate: number;
   avgConfidence: number;

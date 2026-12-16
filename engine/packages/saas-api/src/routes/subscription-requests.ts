@@ -3,6 +3,8 @@ import jwt from 'jsonwebtoken';
 import { UserRepository, TenantRepository, SubscriptionRepository, type SqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { randomBytes } from 'crypto';
+import { normalizeBillingPeriod, billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
+import { isValidEntityId } from '../middleware/validate';
 
 const logger = createLogger('saas-api:subscription-requests');
 
@@ -10,12 +12,15 @@ function generateId(): string {
   return randomBytes(16).toString('hex');
 }
 
-// Request IDs are minted above as 32-char hex (no dashes), so dashed-UUID
-// validation here rejected every real ID and owner approve/reject always
-// 400'd. Accept the minted format (and dashed UUIDs, for any legacy rows).
-const REQUEST_ID_RE = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
-function isValidRequestId(value: unknown): boolean {
-  return typeof value === 'string' && REQUEST_ID_RE.test(value);
+// Request IDs are minted above as 32-char hex (no dashes); the shared
+// entity-ID validator accepts that and dashed UUIDs (legacy rows).
+const isValidRequestId = isValidEntityId;
+
+/** Legacy rows stored 'monthly'/'yearly'/'annual'; serve canonical month/year. */
+function withCanonicalPeriod<T extends Record<string, any>>(row: T): T {
+  if (!row) return row;
+  const period = normalizeBillingPeriod(row.billingPeriod ?? row.billing_period) ?? 'month';
+  return { ...row, ...(row.billingPeriod !== undefined ? { billingPeriod: period } : {}), ...(row.billing_period !== undefined ? { billing_period: period } : {}) };
 }
 
 export function createSubscriptionRequestRoutes(
@@ -46,10 +51,14 @@ export function createSubscriptionRequestRoutes(
         return res.status(401).json({ error: 'Invalid token' });
       }
 
-      const { plan, billingPeriod } = req.body;
+      const { plan } = req.body;
       const VALID = ['starter', 'pro', 'advanced'];
       if (!plan || !VALID.includes(plan)) {
         return res.status(400).json({ error: `Invalid plan. Must be one of: ${VALID.join(', ')}` });
+      }
+      const billingPeriod = billingPeriodFromBody(req.body);
+      if (!billingPeriod) {
+        return res.status(400).json({ error: 'Invalid billingPeriod. Must be month or year' });
       }
 
       const user = userRepo.findById(userId);
@@ -75,10 +84,10 @@ export function createSubscriptionRequestRoutes(
       const id = generateId();
       db.prepare(
         'INSERT INTO subscription_requests (id, tenant_id, user_email, user_name, requested_plan, billing_period, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-      ).run(id, tenantId, user.email, user.name, plan, billingPeriod || 'monthly', 'pending', now, now);
+      ).run(id, tenantId, user.email, user.name, plan, billingPeriod, 'pending', now, now);
 
       createContextLogger(logger).info({ tenantId, email: user.email, plan }, 'Plan request submitted');
-      res.json({ ok: true, message: 'Your plan request has been submitted. The owner will review it shortly.' });
+      res.json({ ok: true, billingPeriod, message: 'Your plan request has been submitted. The owner will review it shortly.' });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Plan request failed');
       res.status(500).json({ error: 'Failed to submit request' });
@@ -98,8 +107,10 @@ export function createSubscriptionRequestRoutes(
         tenantId = payload.tenantId;
         userId = payload.sub;
       } catch { return res.status(401).json({ error: 'Invalid token' }); }
+      // Viewing the pending state is read-only billing info every tenant
+      // member sees on the billing page; only submitting is owner/admin.
       const role = tenantId ? tenantRepo.roleForUser(tenantId, userId) : null;
-      if (!role || !['owner', 'admin'].includes(role)) {
+      if (!role) {
         return res.status(403).json({ error: 'Insufficient permissions' });
       }
 
@@ -107,7 +118,7 @@ export function createSubscriptionRequestRoutes(
         'SELECT id, requested_plan as "plan", billing_period as "billingPeriod", status, created_at as "createdAt" FROM subscription_requests WHERE tenant_id = ? AND status = ? ORDER BY created_at DESC LIMIT 1'
       ).get(tenantId, 'pending') as any;
 
-      res.json({ request: row || null });
+      res.json({ request: row ? withCanonicalPeriod(row) : null });
     } catch (err: any) {
       res.status(500).json({ error: 'Failed to check pending request' });
     }
@@ -136,7 +147,7 @@ export function createSubscriptionRequestRoutes(
       const rows = db.prepare(
         'SELECT * FROM subscription_requests WHERE status = ? ORDER BY created_at DESC'
       ).all(status) as any[];
-      res.json({ requests: rows });
+      res.json({ requests: rows.map(withCanonicalPeriod) });
     } catch (err: any) {
       res.status(500).json({ error: 'Failed to list requests' });
     }
@@ -147,7 +158,7 @@ export function createSubscriptionRequestRoutes(
       const rows = db.prepare(
         'SELECT * FROM subscription_requests ORDER BY created_at DESC'
       ).all() as any[];
-      res.json({ requests: rows });
+      res.json({ requests: rows.map(withCanonicalPeriod) });
     } catch (err: any) {
       res.status(500).json({ error: 'Failed to list requests' });
     }
@@ -164,7 +175,8 @@ export function createSubscriptionRequestRoutes(
       if (row.status !== 'pending') return res.status(400).json({ error: 'Request is not pending' });
 
       const now = new Date().toISOString();
-      const periodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      // Yearly requests activate for a year, not the old fixed 30 days.
+      const periodEnd = approvalPeriodEnd(row.billing_period);
 
       // Activate the plan on the tenant — ensure subscription row exists first
       subRepo.init(row.tenant_id, row.requested_plan as any);
@@ -186,7 +198,7 @@ export function createSubscriptionRequestRoutes(
       db.prepare('UPDATE subscription_requests SET status = ?, updated_at = ? WHERE id = ?').run('approved', now, id);
 
       createContextLogger(logger).info({ requestId: id, tenantId: row.tenant_id, plan: row.requested_plan }, 'Plan request approved');
-      res.json({ ok: true, plan: row.requested_plan, periodEnd });
+      res.json({ ok: true, plan: row.requested_plan, billingPeriod: normalizeBillingPeriod(row.billing_period) ?? 'month', periodEnd });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Approve request failed');
       res.status(500).json({ error: 'Failed to approve request' });

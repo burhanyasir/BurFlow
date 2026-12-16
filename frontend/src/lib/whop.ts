@@ -13,16 +13,34 @@ const URLS: Record<string, string> = {
   'advanced:year': import.meta.env.VITE_WHOP_CHECKOUT_ADVANCED_YEARLY || '',
 };
 
+export function isWhopCheckoutUrl(url: unknown): url is string {
+  return typeof url === 'string' && /^https:\/\/(sandbox\.)?whop\.com\//.test(url);
+}
+
 export function getWhopCheckoutUrl(planId: string, interval: 'month' | 'year'): string {
   const url = (URLS[`${planId}:${interval}`] || '').trim();
-  return /^https:\/\/(sandbox\.)?whop\.com\//.test(url) ? url : '';
+  return isWhopCheckoutUrl(url) ? url : '';
 }
 export function isWhopConfigured(): boolean {
   return Object.keys(URLS).some(k => getWhopCheckoutUrl(k.split(':')[0], k.split(':')[1] as 'month' | 'year'));
 }
 /** Redirect to Whop-hosted checkout. Returns false when not configured. */
-export function openWhopCheckout(planId: string, interval: 'month' | 'year', serverUrl?: string): boolean {
-  const url = (serverUrl && /^https:\/\/(sandbox\.)?whop\.com\//.test(serverUrl) ? serverUrl : '') || getWhopCheckoutUrl(planId, interval);
+export function openWhopCheckout(
+  planId: string,
+  interval: 'month' | 'year',
+  serverUrl?: string,
+  opts?: { allowEnvFallback?: boolean },
+): boolean {
+  // A server-supplied URL is authoritative: when the caller disallows
+  // the env fallback, an invalid/missing server URL must not silently
+  // become a static purchase link. Callers allow the fallback only
+  // after the server reports checkout is not configured.
+  const allowEnvFallback = opts?.allowEnvFallback ?? true;
+  const url = isWhopCheckoutUrl(serverUrl)
+    ? serverUrl
+    : allowEnvFallback
+      ? getWhopCheckoutUrl(planId, interval)
+      : '';
   if (!url) return false;
   window.location.href = url;
   return true;

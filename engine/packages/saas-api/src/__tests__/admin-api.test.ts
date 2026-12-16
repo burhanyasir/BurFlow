@@ -348,6 +348,78 @@ describe('Admin leads and followups', () => {
     expect(res.body.leads.some((l: any) => l.email === 'admin-lead@corp.com')).toBe(true);
   });
 
+  it('derives a follow-up reason and complete/snooze really exclude from the queue', async () => {
+    const mkLead = (sessionId: string, email: string, extra: Record<string, unknown> = {}) =>
+      leadRepo.create({
+        tenantId: tenantAId, sessionId, email, name: 'Follow Up',
+        qualificationStatus: 'sales_qualified', leadScore: 80, buyingIntent: 'high',
+        source: 'chat', metadata: extra,
+      });
+    const completeLead = mkLead('fu-complete-1', 'fu-complete@corp.com');
+    const snoozeLead = mkLead('fu-snooze-1', 'fu-snooze@corp.com');
+    const bookingLead = mkLead('fu-booking-1', 'fu-booking@corp.com', {
+      bookingRequests: [{ id: 'booking_fu_1', kind: 'demo', status: 'requested' }],
+    });
+
+    const before = await request('GET', '/api/admin/followups?limit=200', undefined, tenantAToken);
+    expect(before.status).toBe(200);
+    const row = (email: string) => before.body.followups.find((l: any) => l.email === email);
+    expect(row('fu-complete@corp.com')).toMatchObject({ leadId: completeLead.id, followUpReason: 'high_buying_intent' });
+    expect(row('fu-booking@corp.com').followUpReason).toBe('booking_requested');
+    const totalBefore = before.body.total;
+
+    const completed = await request('PATCH', `/api/admin/followups/${completeLead.id}`, { action: 'complete' }, tenantAToken);
+    expect(completed.status).toBe(200);
+    expect(completed.body.followUp.status).toBe('completed');
+    expect((leadRepo.findById(completeLead.id)?.metadata as any)?.followUp.status).toBe('completed');
+
+    const snoozed = await request('PATCH', `/api/admin/followups/${snoozeLead.id}`, { action: 'snooze', snoozeDays: 3 }, tenantAToken);
+    expect(snoozed.status).toBe(200);
+    expect(new Date(snoozed.body.followUp.snoozedUntil).getTime()).toBeGreaterThan(Date.now());
+
+    const after = await request('GET', '/api/admin/followups?limit=200', undefined, tenantAToken);
+    expect(after.body.followups.some((l: any) => l.email === 'fu-complete@corp.com')).toBe(false);
+    expect(after.body.followups.some((l: any) => l.email === 'fu-snooze@corp.com')).toBe(false);
+    expect(after.body.followups.some((l: any) => l.email === 'fu-booking@corp.com')).toBe(true);
+    expect(after.body.total).toBe(totalBefore - 2);
+
+    // An expired snooze resurfaces on its own; reopen also brings it back.
+    const snoozeMeta: any = { ...(leadRepo.findById(snoozeLead.id)?.metadata as any) };
+    snoozeMeta.followUp = { ...snoozeMeta.followUp, snoozedUntil: new Date(Date.now() - 1000).toISOString() };
+    leadRepo.updateLead(snoozeLead.id, tenantAId, { metadata: snoozeMeta });
+    const resurfaced = await request('GET', '/api/admin/followups?limit=200', undefined, tenantAToken);
+    expect(resurfaced.body.followups.some((l: any) => l.email === 'fu-snooze@corp.com')).toBe(true);
+
+    const reopened = await request('PATCH', `/api/admin/followups/${completeLead.id}`, { action: 'reopen' }, tenantAToken);
+    expect(reopened.status).toBe(200);
+    const final = await request('GET', '/api/admin/followups?limit=200', undefined, tenantAToken);
+    expect(final.body.followups.some((l: any) => l.email === 'fu-complete@corp.com')).toBe(true);
+    expect(bookingLead.id).toBeTruthy();
+  });
+
+  it('rejects invalid follow-up actions and other-tenant leads', async () => {
+    const lead = leadRepo.create({
+      tenantId: tenantAId, sessionId: 'fu-guard-1', email: 'fu-guard@corp.com',
+      qualificationStatus: 'unqualified', leadScore: 10, buyingIntent: 'low', source: 'chat', metadata: {},
+    });
+    const invalid = await request('PATCH', `/api/admin/followups/${lead.id}`, { action: 'delete' }, tenantAToken);
+    expect(invalid.status).toBe(400);
+    const badSnooze = await request('PATCH', `/api/admin/followups/${lead.id}`, { action: 'snooze', snoozeDays: 99 }, tenantAToken);
+    expect(badSnooze.status).toBe(400);
+    const crossTenant = await request('PATCH', `/api/admin/followups/${lead.id}`, { action: 'complete' }, tenantBToken);
+    expect(crossTenant.status).toBe(404);
+    const unauth = await request('PATCH', `/api/admin/followups/${lead.id}`, { action: 'complete' });
+    expect(unauth.status).toBe(401);
+  });
+
+  it('reports an honest qualified count on the leads list', async () => {
+    const res = await request('GET', '/api/admin/leads?limit=200', undefined, tenantAToken);
+    expect(res.status).toBe(200);
+    expect(typeof res.body.qualifiedTotal).toBe('number');
+    expect(res.body.qualifiedTotal).toBeLessThanOrEqual(res.body.total);
+    expect(res.body.leads[0].leadId).toBeTruthy();
+  });
+
   it('lists followups excluding disqualified leads', async () => {
     await request('POST', '/api/chat', { message: 'Reach me at admin-followup@corp.com', sessionId: 'admin-followup-1' }, tenantAToken);
     const lead = leadRepo.findBySession(tenantAId, 'admin-followup-1')!;

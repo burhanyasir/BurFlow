@@ -263,4 +263,64 @@ describe('booking API', () => {
     const res = await request('GET', '/api/leads/bookings');
     expect(res.status).toBe(401);
   });
+
+  it('confirm / decline / reopen persist and the list reflects the lifecycle', async () => {
+    const list = await request('GET', '/api/leads/bookings', undefined, tokenA);
+    const demo = list.body.bookings.find((b: any) => b.kind === 'demo');
+    const table = list.body.bookings.find((b: any) => b.kind === 'table');
+    expect(demo.status).toBe('requested');
+    expect(table.partySize).toBe(4);
+
+    const confirmed = await request('PATCH', `/api/leads/bookings/${demo.id}`, { status: 'confirmed' }, tokenA);
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.body.booking).toMatchObject({ id: demo.id, status: 'confirmed' });
+    expect(confirmed.body.booking.decidedAt).toBeTruthy();
+
+    const declined = await request('PATCH', `/api/leads/bookings/${table.id}`, { status: 'declined' }, tokenA);
+    expect(declined.status).toBe(200);
+    expect(declined.body.booking.status).toBe('declined');
+
+    const after = await request('GET', '/api/leads/bookings', undefined, tokenA);
+    expect(after.body.bookings.find((b: any) => b.id === demo.id).status).toBe('confirmed');
+    expect(after.body.bookings.find((b: any) => b.id === table.id).status).toBe('declined');
+
+    const onlyConfirmed = await request('GET', '/api/leads/bookings?status=confirmed', undefined, tokenA);
+    expect(onlyConfirmed.body.bookings.map((b: any) => b.id)).toEqual([demo.id]);
+    const onlyRequested = await request('GET', '/api/leads/bookings?status=requested', undefined, tokenA);
+    expect(onlyRequested.body.total).toBe(0);
+
+    // Persisted on the lead itself, not just echoed back.
+    const lead = leadRepo.findBySession(tenantA, 'booking-session-a');
+    expect((lead?.metadata as any)?.booking.status).toBe('confirmed');
+    expect((lead?.metadata as any)?.bookingRequests[0].status).toBe('confirmed');
+    expect((lead?.metadata as any)?.bookingRequests[0].statusHistory.at(-1).status).toBe('confirmed');
+
+    const reopened = await request('PATCH', `/api/leads/bookings/${demo.id}`, { status: 'requested' }, tokenA);
+    expect(reopened.status).toBe(200);
+    expect(reopened.body.booking).toMatchObject({ status: 'requested', decidedAt: null });
+  });
+
+  it('rejects invalid status, other-tenant bookings and unauthenticated writes', async () => {
+    const listB = await request('GET', '/api/leads/bookings', undefined, tokenB);
+    const foreign = listB.body.bookings[0];
+
+    const invalid = await request('PATCH', `/api/leads/bookings/${foreign.id}`, { status: 'maybe' }, tokenB);
+    expect(invalid.status).toBe(400);
+
+    const crossTenant = await request('PATCH', `/api/leads/bookings/${foreign.id}`, { status: 'confirmed' }, tokenA);
+    expect(crossTenant.status).toBe(404);
+
+    const missing = await request('PATCH', '/api/leads/bookings/booking_nope_1', { status: 'confirmed' }, tokenA);
+    expect(missing.status).toBe(404);
+
+    const unauth = await request('PATCH', `/api/leads/bookings/${foreign.id}`, { status: 'confirmed' });
+    expect(unauth.status).toBe(401);
+
+    const badFilter = await request('GET', '/api/leads/bookings?status=maybe', undefined, tokenA);
+    expect(badFilter.status).toBe(400);
+
+    // None of the rejected writes changed tenant B's booking.
+    const after = await request('GET', '/api/leads/bookings', undefined, tokenB);
+    expect(after.body.bookings[0].status).toBe('requested');
+  });
 });

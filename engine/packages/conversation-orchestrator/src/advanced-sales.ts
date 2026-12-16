@@ -224,11 +224,29 @@ export function relevantProductCards(
 
 export interface Citation { label: string; url: string }
 
+/** Platform boilerplate that must never be cited as a tenant source.
+ *  A tenant's own storefront domain (e.g. store.myshopify.com) IS a
+ *  valid citation target — only the platform's own hosts/paths are not. */
+export function isPlatformBoilerplateUrl(url: string): boolean {
+  let host = '';
+  let path = '';
+  try {
+    const parsed = new URL(url);
+    host = parsed.hostname.toLowerCase();
+    path = parsed.pathname.toLowerCase();
+  } catch {
+    return /privacy\.|\/privacy/i.test(url);
+  }
+  if (host === 'privacy.shopify.com' || host === 'shopify.com' || host === 'www.shopify.com') return true;
+  if (path.includes('/privacy')) return true;
+  return false;
+}
+
 export function extractCitations(knowledge: string, cards: ProductCard[], message = ''): Citation[] {
   const seen = new Set<string>();
   const citations: Citation[] = [];
   for (const card of cards) {
-    if (card.url && !seen.has(card.url)) {
+    if (card.url && !seen.has(card.url) && !isPlatformBoilerplateUrl(card.url)) {
       seen.add(card.url);
       citations.push({ label: card.title, url: card.url });
     }
@@ -245,7 +263,7 @@ export function extractCitations(knowledge: string, cards: ProductCard[], messag
     for (const match of (knowledge || '').match(URL_RE) || []) {
       const url = cleanUrl(match);
       if (seen.has(url) || IMAGE_RE.test(url)) continue;
-      if (/privacy\.|\/privacy|shopify\.com/i.test(url)) continue; // platform boilerplate, cited live as label "en"
+      if (isPlatformBoilerplateUrl(url)) continue; // platform boilerplate, cited live as label "en"; tenant *.myshopify.com stays citable
       if (topicTerms.length && !topicTerms.some((t) => url.toLowerCase().includes(t))) continue;
       if (!topicTerms.length && /\/products\//i.test(url)) continue;
       seen.add(url);

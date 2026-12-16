@@ -2,13 +2,19 @@ import { Router, Request, Response } from 'express';
 import {
   UptimeRepository, SecurityStatusRepository, IncidentRepository,
   ComplianceDocumentRepository, DpaRepository, SubprocessorRepository,
-  SecurityStatusType, IncidentSeverity,
+  SecurityStatusType, IncidentSeverity, IncidentStatus,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { validateUUID } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
 
 const logger = createLogger('saas-api:trust');
+
+const INCIDENT_STATUSES: readonly IncidentStatus[] = ['investigating', 'identified', 'monitoring', 'resolved'];
+
+function isIncidentStatus(value: unknown): value is IncidentStatus {
+  return typeof value === 'string' && (INCIDENT_STATUSES as readonly string[]).includes(value);
+}
 
 export function createTrustRoutes(
   uptimeRepo: UptimeRepository,
@@ -77,6 +83,9 @@ export function createTrustRoutes(
   router.get('/incidents', (req: Request, res: Response) => {
     try {
       const status = req.query.status as string | undefined;
+      if (status !== undefined && !isIncidentStatus(status)) {
+        return res.status(400).json({ error: `status must be one of: ${INCIDENT_STATUSES.join(', ')}`, field: 'status' });
+      }
       const incidents = incidentRepo.listByTenant(req.tenantId!, status);
       res.json(incidents);
     } catch (err: any) {
@@ -100,8 +109,11 @@ export function createTrustRoutes(
     const idErr = validateUUID(req.params.id, 'id');
     if (idErr) return res.status(400).json({ error: idErr.message, field: idErr.field });
     try {
-      const { status } = req.body as { status: string };
-      const updated = incidentRepo.updateStatus(req.params.id, status as any);
+      const { status } = (req.body || {}) as { status?: unknown };
+      if (!isIncidentStatus(status)) {
+        return res.status(400).json({ error: `status must be one of: ${INCIDENT_STATUSES.join(', ')}`, field: 'status' });
+      }
+      const updated = incidentRepo.updateStatus(req.params.id, req.tenantId!, status);
       if (!updated) return res.status(404).json({ error: 'Incident not found' });
       res.json(updated);
     } catch (err: any) {

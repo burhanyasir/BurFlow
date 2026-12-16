@@ -6,7 +6,7 @@ import {
   Clock, Mail, ChevronDown, ExternalLink, Loader2, X, User,
 } from 'lucide-react';
 
-type InboxTab = 'tickets' | 'chatbot' | 'payments';
+type InboxTab = 'tickets' | 'conversations' | 'payments';
 
 interface SupportTicket {
   id: string; tenant_id: string | null; user_email: string; user_name: string;
@@ -18,7 +18,7 @@ interface SupportMessage {
   content: string; attachment_url: string | null; created_at: string;
 }
 
-interface ChatbotConversation {
+interface AgentConversation {
   id: string; session_id: string; tenant_id: string; tenant_name: string;
   started_at: string; message_count: number; status: string;
   last_message: string; last_message_at: string;
@@ -49,7 +49,7 @@ function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
 export default function OwnerInbox() {
   const [tab, setTab] = useState<InboxTab>('tickets');
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
-  const [chatConvs, setChatConvs] = useState<ChatbotConversation[]>([]);
+  const [chatConvs, setChatConvs] = useState<AgentConversation[]>([]);
   const [payments, setPayments] = useState<PaymentConfirmation[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -58,7 +58,7 @@ export default function OwnerInbox() {
   const [newMessage, setNewMessage] = useState('');
   const [sending, setSending] = useState(false);
 
-  const [selectedConv, setSelectedConv] = useState<ChatbotConversation | null>(null);
+  const [selectedConv, setSelectedConv] = useState<AgentConversation | null>(null);
   const [convMessages, setConvMessages] = useState<ChatMessage[]>([]);
   const [convReply, setConvReply] = useState('');
   const [sendingConvReply, setSendingConvReply] = useState(false);
@@ -70,7 +70,7 @@ export default function OwnerInbox() {
     try {
       const [ticketsRes, chatRes, paymentsRes] = await Promise.allSettled([
         ownerFetch<{ tickets: SupportTicket[] }>('/tickets'),
-        ownerFetch<{ conversations: ChatbotConversation[] }>('/chatbot-conversations?limit=50'),
+        ownerFetch<{ conversations: AgentConversation[] }>('/agent-conversations?limit=50'),
         ownerFetch<{ payments: PaymentConfirmation[] }>('/payments'),
       ]);
       if (ticketsRes.status === 'fulfilled') setTickets(ticketsRes.value.tickets || []);
@@ -110,12 +110,12 @@ export default function OwnerInbox() {
     if (selectedTicket?.id === id) setSelectedTicket(null);
   };
 
-  const openConversation = async (conv: ChatbotConversation) => {
+  const openConversation = async (conv: AgentConversation) => {
     setSelectedConv(conv);
     setSelectedTicket(null);
     setSelectedPayment(null);
     try {
-      const res = await ownerFetch<{ messages: ChatMessage[] }>(`/chatbot-conversations/${conv.id}/messages`);
+      const res = await ownerFetch<{ messages: ChatMessage[] }>(`/agent-conversations/${conv.id}/messages`);
       setConvMessages(res.messages || []);
     } catch { /* ignore */ }
   };
@@ -124,11 +124,11 @@ export default function OwnerInbox() {
     if (!selectedConv || !convReply.trim()) return;
     setSendingConvReply(true);
     try {
-      await ownerFetch(`/chatbot-conversations/${selectedConv.id}/reply`, {
+      await ownerFetch(`/agent-conversations/${selectedConv.id}/reply`, {
         method: 'POST', body: JSON.stringify({ content: convReply.trim() }),
       });
       setConvReply('');
-      const res = await ownerFetch<{ messages: ChatMessage[] }>(`/chatbot-conversations/${selectedConv.id}/messages`);
+      const res = await ownerFetch<{ messages: ChatMessage[] }>(`/agent-conversations/${selectedConv.id}/messages`);
       setConvMessages(res.messages || []);
     } catch { /* ignore */ } finally { setSendingConvReply(false); }
   };
@@ -160,7 +160,7 @@ export default function OwnerInbox() {
           <div className="space-y-1">
             {([
               { key: 'tickets' as InboxTab, label: 'Support Tickets', icon: <MessageSquare className="size-3.5" />, badge: openTickets },
-              { key: 'chatbot' as InboxTab, label: 'Sales Agent Conversations', icon: <Mail className="size-3.5" />, badge: null },
+              { key: 'conversations' as InboxTab, label: 'Sales Agent Conversations', icon: <Mail className="size-3.5" />, badge: null },
               { key: 'payments' as InboxTab, label: 'Payments', icon: <CreditCard className="size-3.5" />, badge: pendingPayments },
             ]).map(item => (
               <button
@@ -197,7 +197,7 @@ export default function OwnerInbox() {
                 <p className="text-[9px] text-muted-foreground/60 mt-0.5">{fmtDate(t.updated_at)}</p>
               </button>
             ))
-          ) : tab === 'chatbot' ? (
+          ) : tab === 'conversations' ? (
             chatConvs.length === 0 ? <p className="p-4 text-xs text-muted-foreground text-center">No conversations</p> :
             chatConvs.map(c => (
               <button key={c.id} onClick={() => openConversation(c)} className={cn('w-full border-b border-hairline px-4 py-3 text-left transition hover:bg-surface-2', selectedConv?.id === c.id && 'bg-surface-2')}>
@@ -234,7 +234,7 @@ export default function OwnerInbox() {
               <p className="text-sm text-muted-foreground">Select a conversation from the sidebar</p>
               <p className="mt-1 text-xs text-muted-foreground/60">
                 {tab === 'tickets' && 'View support tickets from dashboard users'}
-                {tab === 'chatbot' && 'Read sales agent conversations from the landing page'}
+                {tab === 'conversations' && 'Read sales agent conversations from the landing page'}
                 {tab === 'payments' && 'Review payment confirmations and activate plans'}
               </p>
             </div>
@@ -245,7 +245,7 @@ export default function OwnerInbox() {
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="text-sm font-bold">Payment from {selectedPayment.user_email}</h3>
-                  <p className="text-xs text-muted-foreground">{selectedPayment.requested_plan} plan &middot; {selectedPayment.amount} {selectedPayment.currency} &middot; {selectedPayment.billing_period}</p>
+                  <p className="text-xs text-muted-foreground">{selectedPayment.requested_plan} plan &middot; {selectedPayment.amount} {selectedPayment.currency} &middot; {['year', 'yearly', 'annual'].includes(selectedPayment.billing_period) ? 'yearly' : 'monthly'}</p>
                 </div>
                 <span className={cn('rounded-full px-2.5 py-1 text-xs font-bold uppercase', selectedPayment.status === 'pending' ? 'bg-warning-300/20 text-warning-300' : selectedPayment.status === 'approved' ? 'bg-success-300/20 text-success-300' : 'bg-error-300/20 text-error-300')}>{selectedPayment.status}</span>
               </div>
@@ -339,7 +339,7 @@ export default function OwnerInbox() {
             <div className="flex-1 overflow-y-auto px-6 py-4 space-y-3">
               {convMessages.map(m => (
                 <div key={m.id} className={cn('max-w-[80%] rounded-2xl px-4 py-3', m.role === 'user' ? 'bg-surface-2 border border-hairline' : m.sender === 'agent' ? 'ml-auto bg-warning-300/10 border border-warning-300/20' : 'ml-auto bg-primary/10 border border-primary/20')}>
-                  <p className="text-xs font-medium mb-1">{m.role === 'user' ? 'Visitor' : m.sender === 'agent' ? 'Agent (Human)' : 'AI Bot'}</p>
+                  <p className="text-xs font-medium mb-1">{m.role === 'user' ? 'Visitor' : m.sender === 'agent' ? 'Agent (Human)' : 'Sales Agent'}</p>
                   <p className="text-sm whitespace-pre-wrap">{m.content}</p>
                   <p className="text-[9px] text-muted-foreground/60 mt-1">{fmtDate(m.created_at)}</p>
                 </div>

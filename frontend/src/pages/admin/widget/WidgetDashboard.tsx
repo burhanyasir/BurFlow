@@ -52,6 +52,9 @@ export default function WidgetDashboard() {
   const [agentId, setAgentId] = useState<string | null>(null);
   const [tenantId, setTenantId] = useState<string | null>(null);
   const [configLoaded, setConfigLoaded] = useState(false);
+  // A failed load must never fall through to the editable defaults below:
+  // saving them would overwrite the real saved config with factory values.
+  const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
   const [businessProfile, setBusinessProfile] = useState<Record<string, unknown> | null>(null);
@@ -63,40 +66,50 @@ export default function WidgetDashboard() {
   const snippet = agentId ? buildWidgetSnippet(activeTab, { tenantId: agentId, primaryColor, position }) : DEFAULT_SNIPPET;
 
   const loadConfig = useCallback(async () => {
+    setConfigLoaded(false);
+    setLoadFailed(false);
     try {
       const tenantRes = await apiClient.get<{ tenants: Array<{ id: string; slug: string }> }>('/tenants');
       const ts = tenantRes.tenants || [];
       if (ts.length > 0) {
-        setTenantId(ts[0].id);
-        const slug = ts[0].slug;
-        setAgentId(slug);
+        // Edit the workspace the user is signed into, not whichever tenant
+        // happens to list first.
+        const current = ts.find(t => t.id === tenant?.id) || ts.find(t => t.slug === tenant?.slug) || ts[0];
+        setTenantId(current.id);
+        setAgentId(current.slug);
         const tokenRes = await apiClient.post<{ token: string }>('/widget/token');
-        if (tokenRes.token) {
-          const widgetRes = await apiClient.get<{ theme?: any; position?: string; primaryColor?: string; greeting?: string; launcherText?: string; starterOptions?: string[]; autoOpen?: boolean; autoOpenDelay?: number; businessProfile?: Record<string, unknown>; customPrimaryColor?: string; customHeaderBg?: string; detectedPrimaryColor?: string; detectedHeaderBg?: string; autoDetectTheme?: boolean }>(`/widget/config?token=${tokenRes.token}`);
-          if (widgetRes.primaryColor) setPrimaryColor(widgetRes.primaryColor);
-          if (widgetRes.position) {
-            const normalized = widgetRes.position === 'bottom-right' ? 'right' : widgetRes.position === 'bottom-left' ? 'left' : widgetRes.position;
-            setPosition(normalized as 'right' | 'left');
-          }
-          if (widgetRes.greeting) setWelcomeMessage(widgetRes.greeting);
-          if (widgetRes.launcherText) setPlaceholder(widgetRes.launcherText);
-          if (Array.isArray(widgetRes.starterOptions)) setSuggestedQuestions(widgetRes.starterOptions);
-          if (typeof widgetRes.autoOpen === 'boolean') setAutoOpen(widgetRes.autoOpen);
-          if (typeof widgetRes.autoOpenDelay === 'number') setAutoOpenDelay(widgetRes.autoOpenDelay);
-          if (widgetRes.businessProfile) setBusinessProfile(widgetRes.businessProfile);
-          setCustomPrimaryColor(widgetRes.customPrimaryColor || widgetRes.primaryColor || '#006248');
-          setCustomHeaderBg(widgetRes.customHeaderBg || widgetRes.detectedHeaderBg || widgetRes.primaryColor || '#006248');
-          setAutoDetectTheme(widgetRes.autoDetectTheme !== false);
-          setDetectedPrimaryColor(widgetRes.detectedPrimaryColor || null);
-          setDetectedHeaderBg(widgetRes.detectedHeaderBg || null);
+        if (!tokenRes.token) throw new Error('Widget token unavailable');
+        const widgetRes = await apiClient.get<{ theme?: any; position?: string; primaryColor?: string; greeting?: string; launcherText?: string; starterOptions?: string[]; autoOpen?: boolean; autoOpenDelay?: number; businessProfile?: Record<string, unknown>; customPrimaryColor?: string; customHeaderBg?: string; detectedPrimaryColor?: string; detectedHeaderBg?: string; autoDetectTheme?: boolean }>(`/widget/config?token=${tokenRes.token}`);
+        if (widgetRes.primaryColor) setPrimaryColor(widgetRes.primaryColor);
+        if (widgetRes.position) {
+          const normalized = widgetRes.position === 'bottom-right' ? 'right' : widgetRes.position === 'bottom-left' ? 'left' : widgetRes.position;
+          setPosition(normalized as 'right' | 'left');
         }
+        if (widgetRes.greeting) setWelcomeMessage(widgetRes.greeting);
+        if (widgetRes.launcherText) setPlaceholder(widgetRes.launcherText);
+        if (Array.isArray(widgetRes.starterOptions)) setSuggestedQuestions(widgetRes.starterOptions);
+        if (typeof widgetRes.autoOpen === 'boolean') setAutoOpen(widgetRes.autoOpen);
+        if (typeof widgetRes.autoOpenDelay === 'number') setAutoOpenDelay(widgetRes.autoOpenDelay);
+        if (widgetRes.businessProfile) setBusinessProfile(widgetRes.businessProfile);
+        setCustomPrimaryColor(widgetRes.customPrimaryColor || widgetRes.primaryColor || '#006248');
+        setCustomHeaderBg(widgetRes.customHeaderBg || widgetRes.detectedHeaderBg || widgetRes.primaryColor || '#006248');
+        setAutoDetectTheme(widgetRes.autoDetectTheme !== false);
+        setDetectedPrimaryColor(widgetRes.detectedPrimaryColor || null);
+        setDetectedHeaderBg(widgetRes.detectedHeaderBg || null);
       }
-    } catch { addToast('Failed to load widget config', 'error'); } finally { setConfigLoaded(true); }
-  }, [addToast]);
+    } catch {
+      setLoadFailed(true);
+      addToast('Failed to load widget config', 'error');
+    } finally { setConfigLoaded(true); }
+  }, [addToast, tenant?.id, tenant?.slug]);
 
   useEffect(() => { loadConfig(); }, [loadConfig]);
 
   const handleSave = async () => {
+    if (loadFailed || !configLoaded) {
+      addToast('Widget settings did not load — retry before saving so your saved config is not overwritten', 'error');
+      return;
+    }
     setSaving(true); try {
       await apiClient.put('/widget/config', {
         tenantId: tenantId || undefined,
@@ -121,7 +134,14 @@ export default function WidgetDashboard() {
 
   return (
     <DashboardLayout sidebarItems={NAV_ITEMS} onNavigate={(item) => item.href && navigate(item.href)} workspaceName={workspaceName} userName={user?.name} userEmail={user?.email} onLogout={logout} onSettings={() => navigate('/dashboard/settings')}>
-      {!agentId && configLoaded ? (
+      {loadFailed && configLoaded ? (
+        <EmptyState
+          icon={<Palette className="size-6" />}
+          title="Couldn't load widget settings"
+          body="Your saved widget settings were not changed. Editing is paused until they load, so the defaults on this page can never overwrite your real configuration."
+          actions={<DashButton onClick={loadConfig}>Retry</DashButton>}
+        />
+      ) : !agentId && configLoaded ? (
         <EmptyState
           icon={<Palette className="size-6" />}
           title="No workspace configured"
@@ -148,7 +168,7 @@ export default function WidgetDashboard() {
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">
-              <span className="size-2 rounded-full bg-success" /> Workspace connected
+              Workspace: {agentId}
             </span>
             <span className="text-sm text-muted-foreground">Agent: <span className="font-medium text-foreground">{agentId}</span></span>
             <span className="text-sm text-muted-foreground">Theme: <span className="font-medium" style={{ color: primaryColor }}>{primaryColor}</span></span>
@@ -316,7 +336,7 @@ export default function WidgetDashboard() {
                       <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/20 text-sm font-bold text-white">{(workspaceName || 'B').charAt(0).toUpperCase()}</div>
                       <div>
                         <p className="text-sm font-semibold text-white">{workspaceName}</p>
-                        <p className="text-xs text-white/70">Online</p>
+                        <p className="text-xs text-white/70">Preview</p>
                       </div>
                     </div>
                     <div className="space-y-3 p-3">

@@ -12,6 +12,7 @@ import { createVisitorBehaviorIngestRoutes } from '../routes/visitor-behavior';
 import {
   sanitizePath, classifyPageType, validateVisitorBatch,
 } from '../services/visitor-behavior';
+import { redactLogProperties } from '../routes/admin';
 
 describe('visitor behavior validation + sanitization', () => {
   it('strips query/hash and redacts identifying path segments', () => {
@@ -69,6 +70,41 @@ describe('visitor behavior validation + sanitization', () => {
       expect(JSON.stringify(ok.batch)).not.toContain('jane');
       expect(JSON.stringify(ok.batch)).not.toContain('sess_abc12345');
     }
+  });
+
+  it('keeps allowlisted source/seq/clientTs and drops raw referrer, utm and wild clocks', () => {
+    const now = 1_700_000_000_000;
+    const ok = validateVisitorBatch({
+      consent: 'not_denied', sessionKey: 'sess_abc12345',
+      events: [
+        { type: 'page_view', path: '/', source: 'google', seq: 1, ts: now - 1000 },
+        { type: 'page_exit', path: '/', dwellMs: 200_000, seq: 2, ts: now },
+        // Tampered client: raw referrer/utm as source, absurd seq, future ts.
+        { type: 'page_view', path: '/cart', source: 'https://google.com/?q=jane@example.com', seq: 999_999_999, ts: now + 86_400_000 },
+        { type: 'page_view', path: '/cart', source: 'partner-42-secret', seq: 1.5, ts: now - 30 * 86_400_000 },
+      ],
+    }, 't1', now);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.batch.events[0]).toMatchObject({ source: 'google', seq: 1, clientTs: now - 1000 });
+      expect(ok.batch.events[1]).toMatchObject({ type: 'page_exit', dwellBucket: '180s+', seq: 2, clientTs: now });
+      expect(ok.batch.events[2].source).toBeUndefined();
+      expect(ok.batch.events[2].seq).toBeUndefined();
+      expect(ok.batch.events[2].clientTs).toBeUndefined();
+      expect(ok.batch.events[3].source).toBeUndefined();
+      expect(ok.batch.events[3].seq).toBeUndefined();
+      expect(ok.batch.events[3].clientTs).toBeUndefined();
+      expect(JSON.stringify(ok.batch)).not.toContain('jane');
+      expect(JSON.stringify(ok.batch)).not.toContain('partner-42');
+    }
+  });
+
+  it('redacts sessionHash from admin log properties', () => {
+    expect(redactLogProperties({ path: '/', sessionHash: 'abc123', source: 'google' }))
+      .toEqual({ path: '/', source: 'google' });
+    expect(redactLogProperties({ sessionKey: 'raw-key', seq: 3 })).toEqual({ seq: 3 });
+    expect(redactLogProperties(null)).toBeNull();
+    expect(redactLogProperties('plain')).toBe('plain');
   });
 
   it('hashes the session key per tenant', () => {
@@ -163,7 +199,7 @@ describe('visitor behavior API', () => {
     expect(stage('checkout_view')).toMatchObject({ events: 0, sessions: 0 });
     expect(funnel.body.proactive).toMatchObject({ shown: 1, clicked: 1, clickRatePct: 100 });
     expect(funnel.body.topPaths).toEqual([
-      { path: '/products/cooling-vest', pageType: 'product', views: 1 },
+      { path: '/products/cooling-vest', pageType: 'product', views: 1, sessions: 1 },
     ]);
     expect(funnel.body.privacyNote).toContain('Aggregate only');
     expect(JSON.stringify(funnel.body)).not.toContain('jane');
@@ -189,6 +225,62 @@ describe('visitor behavior API', () => {
       events: [{ type: 'page_view', path: '/' }],
     });
     expect(ingestNoAuth.status).toBe(401);
+  });
+
+  it('aggregates source, entry/exit, dwell buckets and journeys by session', async () => {
+    const now = Date.now();
+    const journey = [
+      { type: 'page_view', path: '/', pageType: 'home', source: 'google', seq: 1, ts: now - 6000 },
+      { type: 'page_exit', path: '/', pageType: 'home', dwellMs: 45_000, seq: 2, ts: now - 5000 },
+      { type: 'page_view', path: '/products/vest', pageType: 'product', source: 'google', seq: 3, ts: now - 4000 },
+      { type: 'page_exit', path: '/products/vest', pageType: 'product', dwellMs: 5_000, seq: 4, ts: now - 3000 },
+      { type: 'page_view', path: '/cart', pageType: 'cart', source: 'google', seq: 5, ts: now - 2000 },
+      { type: 'page_exit', path: '/cart', pageType: 'cart', dwellMs: 90_000, seq: 6, ts: now - 1000 },
+    ];
+    // Delivered out of order: seq, not arrival order, defines the journey.
+    const shuffled = [journey[4], journey[0], journey[5], journey[2], journey[1], journey[3]];
+    const a = await request('POST', '/api/widget/behavior', {
+      consent: 'not_denied', sessionKey: 'sess_journey_a', events: shuffled,
+    }, tokenB);
+    expect(a.status).toBe(202);
+    const b = await request('POST', '/api/widget/behavior', {
+      consent: 'not_denied', sessionKey: 'sess_journey_b',
+      events: [
+        { type: 'page_view', path: '/', pageType: 'home', source: 'instagram', seq: 1, ts: now - 2000 },
+        { type: 'page_exit', path: '/', pageType: 'home', dwellMs: 5_000, seq: 2, ts: now - 1000 },
+      ],
+    }, tokenB);
+    expect(b.status).toBe(202);
+
+    const funnel = await request('GET', '/api/analytics/visitor-funnel?days=30', undefined, tokenB);
+    expect(funnel.status).toBe(200);
+    expect(funnel.body.totalSessions).toBe(2);
+    expect(funnel.body.stages.find((s: any) => s.type === 'page_exit'))
+      .toMatchObject({ events: 4, sessions: 2 });
+    expect(funnel.body.sources).toEqual([
+      { source: 'google', sessions: 1, pageViews: 3, sharePct: 50 },
+      { source: 'instagram', sessions: 1, pageViews: 1, sharePct: 50 },
+    ]);
+    expect(funnel.body.entryPages).toEqual([{ path: '/', pageType: 'home', sessions: 2 }]);
+    expect(funnel.body.exitPages).toEqual([
+      { path: '/', pageType: 'home', sessions: 1 },
+      { path: '/cart', pageType: 'cart', sessions: 1 },
+    ]);
+    expect(funnel.body.dwellBuckets).toEqual([
+      { bucket: '<10s', exits: 2, sessions: 2, sharePct: 50 },
+      { bucket: '10-30s', exits: 0, sessions: 0, sharePct: 0 },
+      { bucket: '30-60s', exits: 1, sessions: 1, sharePct: 25 },
+      { bucket: '60-180s', exits: 1, sessions: 1, sharePct: 25 },
+      { bucket: '180s+', exits: 0, sessions: 0, sharePct: 0 },
+    ]);
+    expect(funnel.body.topJourneys).toContainEqual({
+      journey: '/ → /products/vest → /cart', sessions: 1,
+    });
+    expect(funnel.body.topPaths).toContainEqual(
+      { path: '/', pageType: 'home', views: 2, sessions: 2 },
+    );
+    expect(JSON.stringify(funnel.body)).not.toContain('sessionHash');
+    expect(JSON.stringify(funnel.body)).not.toContain('sess_journey');
   });
 
   it('rejects denied consent at the API boundary', async () => {

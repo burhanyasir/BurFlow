@@ -5,22 +5,46 @@ import { Badge } from '../../../components/ui/Badge';
 import { Pagination } from '../../../components/ui/Pagination';
 import { AppLayout } from '../../../layouts/AppLayout';
 import { fetchLeads, updateSessionStatus } from '../../../hooks/useConversationIntelligence';
-import { personaLabel, funnelLabel, statusLabel, statusVariant } from '../../../types/conversation-intelligence';
+import { personaLabel, funnelLabel, statusLabel, statusVariant, qualificationLabel, qualificationVariant } from '../../../types/conversation-intelligence';
 import type { SidebarItem } from '../../../layouts/Sidebar';
 import type { LeadSummary } from '../../../types/conversation-intelligence';
 import { apiClient } from '../../../lib/api-client';
 
+type BookingStatus = 'requested' | 'confirmed' | 'declined';
+
 interface BookingRequest {
   id: string;
+  leadId?: string;
   kind: string | null;
-  status: string;
+  status: BookingStatus;
   name: string | null;
   contact: string | null;
+  email?: string | null;
+  phone?: string | null;
   date: string | null;
   time: string | null;
   service: string | null;
   partySize: number | null;
   requestedAt: string;
+  decidedAt?: string | null;
+}
+
+const BOOKING_BADGE: Record<BookingStatus, { label: string; variant: 'info' | 'success' | 'error' }> = {
+  requested: { label: 'Requested — not confirmed', variant: 'info' },
+  confirmed: { label: 'Confirmed', variant: 'success' },
+  declined: { label: 'Declined', variant: 'error' },
+};
+
+function ContactLinks({ booking }: { booking: BookingRequest }) {
+  const email = booking.email || (booking.contact?.includes('@') ? booking.contact : null);
+  const phone = booking.phone || (!email && booking.contact ? booking.contact : null);
+  if (!email && !phone) return <div className="text-xs text-[var(--color-neutral-500)]">No contact</div>;
+  return (
+    <div className="text-xs">
+      {email && <a href={`mailto:${email}`} className="block text-[var(--color-accent-600)] hover:underline">{email}</a>}
+      {phone && <a href={`tel:${phone.replace(/[^+\d]/g, '')}`} className="block text-[var(--color-accent-600)] hover:underline">{phone}</a>}
+    </div>
+  );
 }
 
 const NAV_ITEMS: SidebarItem[] = [
@@ -38,36 +62,75 @@ export default function LeadInboxPage() {
   const [leads, setLeads] = useState<LeadSummary[]>([]);
   const [bookings, setBookings] = useState<BookingRequest[]>([]);
   const [total, setTotal] = useState(0);
+  const [qualifiedTotal, setQualifiedTotal] = useState<number | null>(null);
   const [page, setPage] = useState(0);
-  const [loading, setLoading] = useState(true);
+  // Bookings and leads load independently: one failing or still loading
+  // must not blank, block or masquerade as "empty" for the other.
+  const [leadsLoading, setLeadsLoading] = useState(true);
+  const [leadsError, setLeadsError] = useState<string | null>(null);
+  const [bookingsLoading, setBookingsLoading] = useState(true);
+  const [bookingsError, setBookingsError] = useState<string | null>(null);
+  const [bookingActionId, setBookingActionId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const pageSize = 20;
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const loadLeads = useCallback(async () => {
+    setLeadsLoading(true);
+    setLeadsError(null);
     try {
       const res = await fetchLeads(pageSize, page * pageSize);
       setLeads(res.leads);
       setTotal(res.total);
-      try {
-        const bookingRes = await apiClient.get<{ bookings: BookingRequest[] }>('/leads/bookings');
-        setBookings(bookingRes.bookings || []);
-      } catch { setBookings([]); }
-    } catch {} finally {
-      setLoading(false);
+      setQualifiedTotal(typeof res.qualifiedTotal === 'number' ? res.qualifiedTotal : null);
+    } catch (err: any) {
+      setLeadsError(err?.message || 'Failed to load leads');
+    } finally {
+      setLeadsLoading(false);
     }
   }, [page]);
 
-  useEffect(() => { load(); }, [load]);
+  const loadBookings = useCallback(async () => {
+    setBookingsLoading(true);
+    setBookingsError(null);
+    try {
+      const res = await apiClient.get<{ bookings: BookingRequest[] }>('/leads/bookings');
+      setBookings(res.bookings || []);
+    } catch (err: any) {
+      setBookingsError(err?.message || 'Failed to load booking requests');
+    } finally {
+      setBookingsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { loadLeads(); }, [loadLeads]);
+  useEffect(() => { loadBookings(); }, [loadBookings]);
 
   const handleNavigate = (item: SidebarItem) => {
     if (item.href) navigate(item.href);
   };
 
   const handleStatus = async (sessionId: string, status: string) => {
+    setActionError(null);
     try {
       await updateSessionStatus(sessionId, status);
-      load();
-    } catch {}
+      loadLeads();
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to update lead status');
+    }
+  };
+
+  const handleBookingStatus = async (booking: BookingRequest, status: BookingStatus) => {
+    setBookingActionId(booking.id);
+    setActionError(null);
+    try {
+      const res = await apiClient.patch<{ booking: BookingRequest }>(
+        `/leads/bookings/${encodeURIComponent(booking.id)}`, { status });
+      setBookings(prev => prev.map(b => (b.id === booking.id ? { ...b, ...res.booking } : b)));
+    } catch (err: any) {
+      setActionError(err?.message || `Failed to ${status === 'confirmed' ? 'confirm' : 'decline'} booking request`);
+    } finally {
+      setBookingActionId(null);
+    }
   };
 
   const totalPages = Math.ceil(total / pageSize);
@@ -77,9 +140,15 @@ export default function LeadInboxPage() {
       <div className="space-y-6">
         <div>
           <h1 className="text-xl font-bold text-[var(--color-neutral-900)]">Lead Inbox</h1>
-          <p className="text-sm text-[var(--color-neutral-500)] mt-1">{total} qualified leads</p>
+          <p className="text-sm text-[var(--color-neutral-500)] mt-1">{total} leads{qualifiedTotal !== null ? ` · ${qualifiedTotal} qualified` : ''}</p>
         </div>
 
+
+        {actionError && (
+          <div role="alert" className="rounded-lg border border-[var(--color-error-500)] px-4 py-3 text-sm text-[var(--color-error-500)]">
+            {actionError}
+          </div>
+        )}
 
         <Card>
           <CardHeader><CardTitle>Booking requests</CardTitle></CardHeader>
@@ -87,7 +156,18 @@ export default function LeadInboxPage() {
             <p className="text-sm text-[var(--color-neutral-500)] mb-3">
               Requests from the website widget. Each one still needs your team to confirm with the visitor — nothing here is auto-confirmed.
             </p>
-            {bookings.length === 0 ? (
+            {bookingsLoading ? (
+              <div className="space-y-3" aria-label="Loading booking requests">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <div key={i} className="h-12 bg-[var(--color-neutral-50)] animate-pulse rounded-lg" />
+                ))}
+              </div>
+            ) : bookingsError ? (
+              <div role="alert" className="py-4 text-center">
+                <p className="text-sm text-[var(--color-error-500)]">Could not load booking requests: {bookingsError}</p>
+                <button className="mt-2 text-sm text-[var(--color-accent-600)] hover:underline" onClick={loadBookings}>Retry</button>
+              </div>
+            ) : bookings.length === 0 ? (
               <p className="text-sm text-[var(--color-neutral-500)] py-4 text-center">No booking requests yet. Demo, appointment and table requests will appear here.</p>
             ) : (
               <div className="overflow-x-auto">
@@ -98,22 +178,60 @@ export default function LeadInboxPage() {
                       <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Visitor</th>
                       <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Preferred</th>
                       <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Service</th>
+                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Party</th>
                       <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Status</th>
+                      <th className="text-right py-2 font-medium text-[var(--color-neutral-500)]">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {bookings.map(booking => (
-                      <tr key={booking.id} className="border-b border-[var(--color-neutral-100)]">
-                        <td className="py-3 capitalize text-[var(--color-neutral-800)]">{booking.kind || 'Booking'}</td>
-                        <td className="py-3 text-[var(--color-neutral-700)]">
-                          <div className="font-medium">{booking.name || '—'}</div>
-                          <div className="text-xs text-[var(--color-neutral-500)]">{booking.contact || 'No contact'}</div>
-                        </td>
-                        <td className="py-3 text-[var(--color-neutral-700)]">{booking.date || '—'}{booking.time ? ` at ${booking.time}` : ''}</td>
-                        <td className="py-3 text-[var(--color-neutral-700)]">{booking.service || '—'}</td>
-                        <td className="py-3"><Badge variant="info" size="sm">Requested — not confirmed</Badge></td>
-                      </tr>
-                    ))}
+                    {bookings.map(booking => {
+                      const badge = BOOKING_BADGE[booking.status] || BOOKING_BADGE.requested;
+                      const busy = bookingActionId === booking.id;
+                      return (
+                        <tr key={booking.id} className="border-b border-[var(--color-neutral-100)]">
+                          <td className="py-3 capitalize text-[var(--color-neutral-800)]">{booking.kind || 'Booking'}</td>
+                          <td className="py-3 text-[var(--color-neutral-700)]">
+                            <div className="font-medium">{booking.name || '—'}</div>
+                            <ContactLinks booking={booking} />
+                          </td>
+                          <td className="py-3 text-[var(--color-neutral-700)]">{booking.date || '—'}{booking.time ? ` at ${booking.time}` : ''}</td>
+                          <td className="py-3 text-[var(--color-neutral-700)]">{booking.service || '—'}</td>
+                          <td className="py-3 text-[var(--color-neutral-700)]">{booking.partySize ? `Party of ${booking.partySize}` : '—'}</td>
+                          <td className="py-3"><Badge variant={badge.variant} size="sm">{badge.label}</Badge></td>
+                          <td className="py-3 text-right">
+                            <div className="flex gap-2 justify-end">
+                              {booking.status !== 'confirmed' && (
+                                <button
+                                  className="text-xs font-medium text-[var(--color-success-500)] hover:underline disabled:opacity-50"
+                                  disabled={busy}
+                                  onClick={() => handleBookingStatus(booking, 'confirmed')}
+                                >
+                                  {busy ? 'Saving…' : 'Confirm'}
+                                </button>
+                              )}
+                              {booking.status !== 'declined' && (
+                                <button
+                                  className="text-xs font-medium text-[var(--color-error-500)] hover:underline disabled:opacity-50"
+                                  disabled={busy}
+                                  onClick={() => handleBookingStatus(booking, 'declined')}
+                                >
+                                  {busy ? 'Saving…' : 'Decline'}
+                                </button>
+                              )}
+                              {booking.status !== 'requested' && (
+                                <button
+                                  className="text-xs text-[var(--color-neutral-500)] hover:underline disabled:opacity-50"
+                                  disabled={busy}
+                                  onClick={() => handleBookingStatus(booking, 'requested')}
+                                >
+                                  Reopen
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -124,14 +242,19 @@ export default function LeadInboxPage() {
         <Card>
           <CardHeader><CardTitle>Leads</CardTitle></CardHeader>
           <CardContent>
-            {loading ? (
-              <div className="space-y-3">
+            {leadsLoading ? (
+              <div className="space-y-3" aria-label="Loading leads">
                 {Array.from({ length: 5 }).map((_, i) => (
                   <div key={i} className="h-16 bg-[var(--color-neutral-50)] animate-pulse rounded-lg" />
                 ))}
               </div>
+            ) : leadsError ? (
+              <div role="alert" className="py-8 text-center">
+                <p className="text-sm text-[var(--color-error-500)]">Could not load leads: {leadsError}</p>
+                <button className="mt-2 text-sm text-[var(--color-accent-600)] hover:underline" onClick={loadLeads}>Retry</button>
+              </div>
             ) : leads.length === 0 ? (
-              <p className="text-sm text-[var(--color-neutral-500)] py-8 text-center">No leads yet. Qualified conversations will appear here.</p>
+              <p className="text-sm text-[var(--color-neutral-500)] py-8 text-center">No leads yet. Captured leads will appear here.</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
@@ -179,6 +302,9 @@ export default function LeadInboxPage() {
                         <td className="py-3 text-[var(--color-neutral-700)]">{lead.owner || '—'}</td>
                         <td className="py-3">
                           <Badge variant={statusVariant(lead.status || 'new')} size="sm">{statusLabel(lead.status || 'new')}</Badge>
+                          <div className="mt-1">
+                            <Badge variant={qualificationVariant(lead.qualificationStatus)} size="sm">{qualificationLabel(lead.qualificationStatus)}</Badge>
+                          </div>
                         </td>
                         <td className="py-3 text-right text-[var(--color-neutral-500)]">{lead.turnCount}</td>
                         <td className="py-3 text-right">

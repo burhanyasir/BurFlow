@@ -742,7 +742,7 @@ export function createChatRoutes(
         // add answers from the dashboard. Never fails the chat turn.
         if (pipelineResult.isFallback && unansweredRepo) {
           try {
-            unansweredRepo.create({
+            unansweredRepo.capture({
               tenantId: tenantId!,
               conversationId: conversation.id,
               question: normalizedText.slice(0, 500),

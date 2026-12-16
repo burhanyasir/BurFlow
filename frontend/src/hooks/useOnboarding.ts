@@ -48,9 +48,11 @@ export function useOnboarding() {
   const [dashboard, setDashboard] = useState<FirstSuccessDashboard | null>(null);
   const [checklist, setChecklist] = useState<ActivationChecklist | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const [progRes, dashRes, checkRes] = await Promise.allSettled([
         apiClient.get<{ progress: OnboardingProgress }>('/onboarding/progress'),
@@ -60,6 +62,8 @@ export function useOnboarding() {
       if (progRes.status === 'fulfilled') setProgress(progRes.value.progress);
       if (dashRes.status === 'fulfilled') setDashboard(dashRes.value);
       if (checkRes.status === 'fulfilled') setChecklist(checkRes.value);
+      const failed = [progRes, dashRes, checkRes].filter(r => r.status === 'rejected');
+      if (failed.length > 0) setError('Some setup data could not be loaded.');
     } finally {
       setLoading(false);
     }
@@ -79,5 +83,5 @@ export function useOnboarding() {
 
   const refresh = useCallback(() => { loadAll(); }, [loadAll]);
 
-  return { progress, dashboard, checklist, loading, completeStep, skipStep, refresh };
+  return { progress, dashboard, checklist, loading, error, completeStep, skipStep, refresh };
 }

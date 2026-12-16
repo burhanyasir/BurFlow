@@ -10,6 +10,7 @@ import {
 import { parseWhopEvent, WHOP_ACTIVATE_EVENTS, WHOP_DEACTIVATE_EVENTS } from './whop-webhooks';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { validateUUID } from '../middleware/validate';
+import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
 
 const logger = createLogger('saas-api:owner-admin');
 
@@ -230,9 +231,13 @@ export function createOwnerAdminRoutes(
         return res.status(400).json({ error: `Invalid plan. Must be one of: ${VALID_PLANS.join(', ')}` });
       }
 
+      const billingPeriod = billingPeriodFromBody(req.body);
+      if (!billingPeriod) {
+        return res.status(400).json({ error: 'Invalid billingPeriod. Must be month or year' });
+      }
       const normalizedPlan = plan === 'professional' ? 'pro' : plan;
       const now = new Date().toISOString();
-      const end = periodEnd || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      const end = periodEnd || approvalPeriodEnd(billingPeriod);
 
       subRepo.update(tenantId, {
         plan: normalizedPlan,

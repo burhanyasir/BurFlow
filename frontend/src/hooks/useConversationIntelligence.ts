@@ -219,17 +219,24 @@ export async function getSessionTimeline(sessionId: string): Promise<TimelineEve
 }
 
 // ─── Leads ───────────────────────────────────────────────
-export async function fetchLeads(limit = 50, offset = 0): Promise<{ leads: LeadSummary[]; total: number }> {
+export async function fetchLeads(limit = 50, offset = 0): Promise<{ leads: LeadSummary[]; total: number; qualifiedTotal?: number }> {
   // Backend paginates by page/limit and ignores offset — sending offset made
   // every page repeat page 1.
   const page = Math.floor(offset / limit) + 1;
-  return fetchJson<{ leads: LeadSummary[]; total: number }>(`/admin/leads?limit=${limit}&page=${page}`);
+  return fetchJson<{ leads: LeadSummary[]; total: number; qualifiedTotal?: number }>(`/admin/leads?limit=${limit}&page=${page}`);
 }
 
 // ─── Follow-ups ──────────────────────────────────────────
 export async function fetchFollowUps(limit = 50, offset = 0): Promise<{ followups: FollowUpSummary[]; total: number }> {
   const page = Math.floor(offset / limit) + 1;
   return fetchJson<{ followups: FollowUpSummary[]; total: number }>(`/admin/followups?limit=${limit}&page=${page}`);
+}
+
+export async function updateFollowUp(leadId: string, action: 'complete' | 'snooze' | 'reopen', snoozeDays?: number): Promise<void> {
+  await fetchJson(`/admin/followups/${leadId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(snoozeDays === undefined ? { action } : { action, snoozeDays }),
+  });
 }
 
 // ─── Export ──────────────────────────────────────────────
@@ -276,8 +283,14 @@ export interface VisitorFunnelStage {
 }
 export interface VisitorFunnel {
   days: number;
+  totalSessions?: number;
   stages: VisitorFunnelStage[];
-  topPaths: { path: string; pageType: string; views: number }[];
+  topPaths: { path: string; pageType: string; views: number; sessions?: number }[];
+  sources?: { source: string; sessions: number; pageViews: number; sharePct: number | null }[];
+  entryPages?: { path: string; pageType: string; sessions: number }[];
+  exitPages?: { path: string; pageType: string; sessions: number }[];
+  dwellBuckets?: { bucket: string; exits: number; sessions: number; sharePct: number | null }[];
+  topJourneys?: { journey: string; sessions: number }[];
   proactive: { shown: number; clicked: number; dismissed: number; clickRatePct: number | null };
   privacyNote: string;
 }

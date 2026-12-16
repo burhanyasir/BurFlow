@@ -20,7 +20,7 @@ const LEAD_SCORE_HIGH = 60;
 
 const NAV_ITEMS: SidebarItem[] = [
   { label: 'Dashboard', href: '/dashboard' },
-  { label: 'Agent Inbox', href: '/agent', active: true, badge: 'live' },
+  { label: 'Agent Inbox', href: '/agent', active: true },
   { label: 'Leads', href: '/dashboard/leads' },
   { label: 'Conversations', href: '/dashboard/conversations' },
   { label: 'Analytics', href: '/dashboard/analytics' },
@@ -229,13 +229,18 @@ export default function AgentInboxPage() {
   const inputDisabled = !selected || selected.sessionState === 'closed';
 
   return (
-    <AppLayout sidebarItems={NAV_ITEMS} onNavigate={handleNavigate} workspaceName="Conversation Engine" className="p-0">
-      <div className="flex h-[calc(100vh-4rem)] min-h-[480px]">
+    <AppLayout sidebarItems={NAV_ITEMS} onNavigate={handleNavigate} workspaceName={tenant?.name || 'Workspace'} className="p-0">
+      <div className="flex h-[calc(100dvh-4rem)] min-h-[480px] flex-col md:flex-row">
         {/* ─── Session list ─────────────────────────────────────── */}
-        <aside className="w-80 shrink-0 border-r border-[var(--color-neutral-200)] bg-white flex flex-col min-w-0">
+        <aside className={`${selected ? 'hidden md:flex' : 'flex'} w-full shrink-0 border-r border-[var(--color-neutral-200)] bg-white flex-col min-w-0 flex-1 md:w-80 md:flex-none`}>
           <div className="p-4 border-b border-[var(--color-neutral-200)]">
             <h1 className="text-lg font-bold text-[var(--color-neutral-900)]">Agent Inbox</h1>
             <p className="text-xs text-[var(--color-neutral-500)] mt-0.5">Live sessions · refreshes every 3s</p>
+            {pollError && (
+              <p role="alert" className="mt-2 rounded-lg bg-[var(--color-error-100)] px-3 py-2 text-xs text-[var(--color-error-700)]">
+                Live refresh failed: {pollError}
+              </p>
+            )}
             <div className="flex gap-1 mt-3">
               {FILTERS.map(f => {
                 const count = f.id === 'all' ? sessions.length : f.id === 'needs' ? needsCount : activeCount;
@@ -312,7 +317,7 @@ export default function AgentInboxPage() {
         </aside>
 
         {/* ─── Chat area ────────────────────────────────────────── */}
-        <section className="flex-1 flex flex-col min-w-0 bg-[var(--color-neutral-0)]">
+        <section className={`${selected ? 'flex' : 'hidden md:flex'} flex-1 flex-col min-w-0 bg-[var(--color-neutral-0)]`}>
           {!selected ? (
             <div className="flex-1 flex items-center justify-center">
               <EmptyState
@@ -323,8 +328,15 @@ export default function AgentInboxPage() {
           ) : (
             <>
               {/* Header */}
-              <div className="px-5 py-4 border-b border-[var(--color-neutral-200)] bg-white flex items-center justify-between gap-4">
+              <div className="px-4 py-4 border-b border-[var(--color-neutral-200)] bg-white flex flex-wrap items-center justify-between gap-3 sm:px-5">
                 <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    onClick={() => setSelectedId(null)}
+                    className="shrink-0 rounded-lg border border-[var(--color-neutral-200)] px-2.5 py-1.5 text-xs font-semibold text-[var(--color-neutral-700)] md:hidden"
+                    aria-label="Back to session list"
+                  >
+                    ← Sessions
+                  </button>
                   <Avatar name={displayName(selected)} size="md" />
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
@@ -338,7 +350,7 @@ export default function AgentInboxPage() {
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center gap-2 flex-wrap justify-end">
+                <div className="flex items-center gap-2 flex-wrap sm:justify-end">
                   {selected.leadScore != null && (
                     <Badge variant={selected.leadScore >= LEAD_SCORE_HIGH ? 'success' : 'neutral'} size="sm">
                       Lead score {selected.leadScore}/100
@@ -364,7 +376,7 @@ export default function AgentInboxPage() {
               )}
 
               {/* Thread */}
-              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+              <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3 sm:px-5">
                 {threadLoading ? (
                   <div className="space-y-3">
                     {Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} variant="card" />)}
@@ -378,7 +390,7 @@ export default function AgentInboxPage() {
                     return (
                       <div key={m.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
                         <div
-                          className={`max-w-[75%] px-4 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                          className={`max-w-[88%] sm:max-w-[75%] px-4 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
                             isUser
                               ? 'bg-[var(--color-accent-600)] text-white rounded-br-md'
                               : isAgent
@@ -401,15 +413,15 @@ export default function AgentInboxPage() {
               </div>
 
               {/* Composer */}
-              <div className="px-5 py-3 border-t border-[var(--color-neutral-200)] bg-white">
+              <div className="px-4 py-3 border-t border-[var(--color-neutral-200)] bg-white sm:px-5">
                 {!isTakenOver && selected.sessionState !== 'closed' && (
                   <p className="text-[11px] text-[var(--color-neutral-400)] mb-2">
                     Take over the conversation to reply to the visitor directly.
                   </p>
                 )}
-                <div className="flex items-end gap-2">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
                   <textarea
-                    className="flex-1 resize-none rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-3 py-2.5 text-sm text-[var(--color-neutral-900)] placeholder:text-[var(--color-neutral-300)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)] focus:border-transparent"
+                    className="min-w-0 flex-1 resize-none rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-3 py-2.5 text-sm text-[var(--color-neutral-900)] placeholder:text-[var(--color-neutral-300)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)] focus:border-transparent"
                     rows={2}
                     placeholder={isTakenOver ? 'Type your reply…' : 'Take over to reply…'}
                     value={draft}

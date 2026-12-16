@@ -9,10 +9,33 @@ import {
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { parsePagination, requireJsonObject, validationError, validateRequiredString, validateRequiredEnum, validateUUID } from '../middleware/validate';
 import { createTtlCache } from '../utils/ttl-cache';
-import { buildSessionSummary, aggregateAnalytics, computeConversationIntel, buildLeadSummary } from '../services/conversation-intel';
+import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
+import { buildSessionSummary, aggregateAnalytics, computeConversationIntel, buildLeadSummary, buildFollowUpSummary, isFollowUpExcluded } from '../services/conversation-intel';
 import type { KbJobQueue } from '../workers/kb-job-queue';
 
 const logger = createLogger('saas-api:admin');
+
+/**
+ * Visitor-behavior rows carry a hashed ephemeral session id for aggregate
+ * counting. It must never surface in the admin log viewer, where it would
+ * turn an aggregate signal into a per-visitor trail — strip it (and any
+ * raw session key, defensively) from log properties before responding.
+ */
+export function redactLogProperties(properties: unknown): unknown {
+  if (typeof properties === 'string') {
+    try {
+      return redactLogProperties(JSON.parse(properties));
+    } catch {
+      return properties;
+    }
+  }
+  if (!properties || typeof properties !== 'object' || Array.isArray(properties)) {
+    return properties;
+  }
+  const { sessionHash: _sessionHash, sessionKey: _sessionKey, ...rest } =
+    properties as Record<string, unknown>;
+  return rest;
+}
 
 /** 15s TTL cache for the session list + analytics — the dashboard polls at 15s. */
 const SESSIONS_CACHE_TTL_MS = 15_000;
@@ -176,7 +199,18 @@ export function createAdminRoutes(
       if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
       const owner = userRepo.findById(tenant.ownerId);
       if (!owner) return res.status(404).json({ error: 'Owner not found' });
-      res.json({ users: [owner], total: 1, page, limit });
+      // Never serialize credential material (password hash, verification /
+      // reset tokens) — allowlist the public profile fields only.
+      const safeOwner = {
+        id: owner.id,
+        email: owner.email,
+        name: owner.name,
+        avatarUrl: owner.avatarUrl ?? null,
+        emailVerified: owner.emailVerified,
+        createdAt: owner.createdAt,
+        updatedAt: owner.updatedAt,
+      };
+      res.json({ users: [safeOwner], total: 1, page, limit });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Admin users fetch failed');
       res.status(500).json({ error: 'Failed to fetch users' });
@@ -201,9 +235,13 @@ export function createAdminRoutes(
       if (!plan || !VALID_MANUAL_PLANS.includes(plan)) {
         return res.status(400).json({ error: `Invalid plan. Must be one of: ${VALID_MANUAL_PLANS.join(', ')}` });
       }
+      const billingPeriod = billingPeriodFromBody(req.body);
+      if (!billingPeriod) {
+        return res.status(400).json({ error: 'Invalid billingPeriod. Must be month or year' });
+      }
       const tid = targetTenantId || req.tenantId!;
       const now = new Date().toISOString();
-      const periodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      const periodEnd = approvalPeriodEnd(billingPeriod);
       const normalizedPlan = plan === 'professional' ? 'pro' : plan;
       subRepo.update(tid, {
         plan: normalizedPlan,
@@ -213,7 +251,7 @@ export function createAdminRoutes(
       });
       tenantRepo.update(tid, { plan: normalizedPlan, subscriptionStatus: 'active', subscriptionPeriodEnd: periodEnd });
       createContextLogger(logger).info({ tenantId: tid, plan: normalizedPlan }, 'Manual plan activation');
-      res.json({ ok: true, plan: normalizedPlan, status: 'active', periodEnd });
+      res.json({ ok: true, plan: normalizedPlan, status: 'active', billingPeriod, periodEnd });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Manual activation failed');
       res.status(500).json({ error: 'Failed to activate plan' });
@@ -259,7 +297,7 @@ export function createAdminRoutes(
       const { page, limit } = parsePagination(req.query as any, { limit: 20, maxLimit: 100 });
       const result = analyticsRepo.query(req.tenantId!, undefined, undefined, undefined, page, limit);
       res.json({ ...result, events: result.events.map(e => ({
-        id: e.id, event: e.event, properties: e.properties, occurredAt: e.occurredAt,
+        id: e.id, event: e.event, properties: redactLogProperties(e.properties), occurredAt: e.occurredAt,
       })) });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Logs fetch failed');
@@ -695,34 +733,112 @@ export function createAdminRoutes(
   // sessionId points at the conversation id (the detail page + status/owner
   // actions resolve by conversation id).
   const enrichLead = (tenantId: string) => (lead: import('@conversation-engine/saas-core').Lead) => {
-    const conversation = lead.conversationId
+    // Only enrich from a conversation owned by this tenant. A lead row
+    // pointing at another tenant's conversation (legacy/bad data) must
+    // not leak that transcript — or even its id — into this tenant.
+    const linked = lead.conversationId
       ? conversationRepo.findById(lead.conversationId)
       : null;
+    const conversation = linked && linked.tenantId === tenantId ? linked : null;
     const conv = conversation || conversationRepo.findBySession(tenantId, lead.sessionId);
     const messages = conv ? (messageRepo.listByConversation(conv.id, 1, 500).messages || []) : [];
-    return buildLeadSummary(conv, messages, lead);
+    const safeLead = conversation || !lead.conversationId
+      ? lead
+      : { ...lead, conversationId: undefined };
+    return buildLeadSummary(conv, messages, safeLead);
   };
 
   router.get('/leads', adminOnly, (req: Request, res: Response) => {
     try {
       const { page, limit } = parsePagination(req.query as any, { limit: 50, maxLimit: 200 });
       const result = leadRepo.findByTenant(req.tenantId!, page, limit);
-      res.json({ leads: result.leads.map(enrichLead(req.tenantId!)), total: result.total, limit, offset: (page - 1) * limit });
+      // The header must not call every lead "qualified": report the real
+      // qualified count (sales + marketing qualified) alongside the total.
+      const qualifiedTotal =
+        leadRepo.searchLeads(req.tenantId!, { status: 'sales_qualified', page: 1, limit: 1 }).total +
+        leadRepo.searchLeads(req.tenantId!, { status: 'marketing_qualified', page: 1, limit: 1 }).total;
+      res.json({ leads: result.leads.map(enrichLead(req.tenantId!)), total: result.total, qualifiedTotal, limit, offset: (page - 1) * limit });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Admin leads fetch failed');
       res.status(500).json({ error: 'Failed to fetch leads' });
     }
   });
 
+  const enrichFollowUp = (tenantId: string) => (lead: import('@conversation-engine/saas-core').Lead) => {
+    const conversation = lead.conversationId
+      ? conversationRepo.findById(lead.conversationId)
+      : null;
+    const conv = conversation || conversationRepo.findBySession(tenantId, lead.sessionId);
+    const messages = conv ? (messageRepo.listByConversation(conv.id, 1, 500).messages || []) : [];
+    return buildFollowUpSummary(conv, messages, lead);
+  };
+
   router.get('/followups', adminOnly, (req: Request, res: Response) => {
     try {
       const { page, limit } = parsePagination(req.query as any, { limit: 50, maxLimit: 200 });
-      const result = leadRepo.findByTenant(req.tenantId!, page, limit);
-      const followups = result.leads.filter(l => l.qualificationStatus !== 'disqualified');
-      res.json({ followups: followups.map(enrichLead(req.tenantId!)), total: result.total, limit, offset: (page - 1) * limit });
+      // Filter before paginating so total and pages describe the queue the
+      // team actually sees: disqualified, completed and still-snoozed
+      // leads are out (an expired snooze resurfaces by itself).
+      const { leads } = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: 1000, maxLimit: 1000 });
+      const queue = leads.filter(l =>
+        l.qualificationStatus !== 'disqualified' && !isFollowUpExcluded(l));
+      const pageLeads = queue.slice((page - 1) * limit, page * limit);
+      res.json({
+        followups: pageLeads.map(enrichFollowUp(req.tenantId!)),
+        total: queue.length,
+        limit,
+        offset: (page - 1) * limit,
+      });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Followups fetch failed');
       res.status(500).json({ error: 'Failed to fetch followups' });
+    }
+  });
+
+  // Complete / snooze / reopen a follow-up. The state lives on the lead's
+  // metadata (merged, not overwritten, by later widget upserts), and the
+  // queue above excludes completed and unexpired-snoozed leads — so the
+  // action really removes the row instead of flipping a session status
+  // the queue never read.
+  router.patch('/followups/:leadId', adminOnly, requireJsonObject, (req: Request, res: Response) => {
+    try {
+      const err = validateUUID(req.params.leadId, 'leadId');
+      if (err) return res.status(400).json({ error: err.message, field: err.field });
+      const lead = leadRepo.findById(String(req.params.leadId));
+      if (!lead || lead.tenantId !== req.tenantId) {
+        return res.status(404).json({ error: 'Lead not found' });
+      }
+      const { action, snoozeDays } = req.body || {};
+      if (!['complete', 'snooze', 'reopen'].includes(action)) {
+        return res.status(400).json({ error: 'action must be one of: complete, snooze, reopen' });
+      }
+      const now = new Date();
+      const actor = (req.user as any)?.email || (req.user as any)?.sub || null;
+      let followUp: Record<string, unknown>;
+      if (action === 'complete') {
+        followUp = { status: 'completed', completedAt: now.toISOString(), snoozedUntil: null, updatedAt: now.toISOString(), by: actor };
+      } else if (action === 'snooze') {
+        const days = snoozeDays === undefined ? 3 : Number(snoozeDays);
+        if (!Number.isFinite(days) || days < 1 || days > 30) {
+          return res.status(400).json({ error: 'snoozeDays must be a number between 1 and 30' });
+        }
+        followUp = {
+          status: 'snoozed',
+          completedAt: null,
+          snoozedUntil: new Date(now.getTime() + days * 86_400_000).toISOString(),
+          updatedAt: now.toISOString(),
+          by: actor,
+        };
+      } else {
+        followUp = { status: 'open', completedAt: null, snoozedUntil: null, updatedAt: now.toISOString(), by: actor };
+      }
+      const metadata = { ...((lead.metadata as any) || {}), followUp };
+      const updated = leadRepo.updateLead(lead.id, req.tenantId!, { metadata });
+      if (!updated) return res.status(404).json({ error: 'Lead not found' });
+      res.json({ leadId: lead.id, followUp });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Follow-up update failed');
+      res.status(500).json({ error: 'Failed to update follow-up' });
     }
   });
 

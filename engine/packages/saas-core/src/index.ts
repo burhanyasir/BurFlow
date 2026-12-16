@@ -27,7 +27,7 @@ export {
   WidgetConfigRepository, RefreshTokenRepository, AnalyticsRepository,
   SubscriptionRepository, InvoiceRepository, PaymentRepository,
   BillingEventRepository, PaddleCustomerRepository,
-  UnansweredQuestionRepository, UnansweredQuestionClusterRepository,
+  UnansweredQuestionRepository, UnansweredQuestionClusterRepository, deriveUnansweredTopic,
   KnowledgeSuggestionRepository, CitationAnalyticsRepository,
   ConversationInsightsRepository,
   // Enterprise

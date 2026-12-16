@@ -4,7 +4,8 @@ import { UserRepository, TenantRepository, ConversationRepository, MessageReposi
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { randomBytes } from 'crypto';
 import { verifyWidgetToken, checkAllowedOrigin } from '../middleware/auth';
-import { validateUUID } from '../middleware/validate';
+import { validateEntityId } from '../middleware/validate';
+import { normalizeBillingPeriod, billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
 import { dispatchLeadAlerts, LeadNotificationConfig } from '../services/lead-notifier';
 import { takeoverEvents } from '../services/takeover-events';
 
@@ -37,7 +38,7 @@ export function createSupportRoutes(
       attachment_url TEXT, created_at TEXT NOT NULL)`);
     db.exec(`CREATE TABLE IF NOT EXISTS payment_confirmations (
       id TEXT PRIMARY KEY, tenant_id TEXT, user_email TEXT NOT NULL, requested_plan TEXT NOT NULL,
-      billing_period TEXT DEFAULT 'monthly', amount TEXT NOT NULL, currency TEXT DEFAULT 'PKR',
+      billing_period TEXT DEFAULT 'month', amount TEXT NOT NULL, currency TEXT DEFAULT 'PKR',
       wallet_account TEXT NOT NULL, screenshot_url TEXT, status TEXT DEFAULT 'pending',
       owner_notes TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_support_tickets_status ON support_tickets(status)`);
@@ -84,8 +85,8 @@ export function createSupportRoutes(
     }
   });
 
-  // ─── OWNER: Chatbot conversations (from all tenants) ────────────────
-  router.get('/chatbot-conversations', ownerOnly, (req: Request, res: Response) => {
+  // ─── OWNER: Agent conversations (from all tenants) ────────────────
+  router.get('/agent-conversations', ownerOnly, (req: Request, res: Response) => {
     try {
       const limit = parseInt(req.query.limit as string) || 50;
       const rows = db.prepare(`
@@ -105,8 +106,8 @@ export function createSupportRoutes(
   });
 
   // ─── OWNER: Messages for a conversation ─────────────────────────────
-  router.get('/chatbot-conversations/:convId/messages', ownerOnly, (req: Request, res: Response) => {
-    const err = validateUUID(req.params.convId, 'convId');
+  router.get('/agent-conversations/:convId/messages', ownerOnly, (req: Request, res: Response) => {
+    const err = validateEntityId(req.params.convId, 'convId');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
     try {
       const { messages } = messageRepo.listByConversation(req.params.convId, 1, 100);
@@ -146,21 +147,27 @@ export function createSupportRoutes(
     }
   });
 
-  // ─── OWNER: List tickets ────────────────────────────────────────────
-  router.get('/tickets', ownerOnly, (req: Request, res: Response) => {
+  // ─── List tickets: platform owner sees all, a signed-in user sees
+  // only their own (the billing page's "Your messages" list used to hit
+  // the owner-only route and always 403). ─────────────────────────────
+  router.get('/tickets', userAuth, (req: Request, res: Response) => {
     try {
+      const payload = jwt.verify(req.headers.authorization!.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;
+      const isPlatformOwner = payload.role === 'owner' && payload.panel === 'owner';
       const status = (req.query.status as string) || 'all';
-      const sql = status === 'all'
-        ? 'SELECT * FROM support_tickets ORDER BY updated_at DESC'
-        : 'SELECT * FROM support_tickets WHERE status = ? ORDER BY updated_at DESC';
-      const rows = status === 'all' ? db.prepare(sql).all() : db.prepare(sql).all(status);
+      const clauses: string[] = [];
+      const args: any[] = [];
+      if (!isPlatformOwner) { clauses.push('user_email = ?'); args.push(typeof payload.email === 'string' ? payload.email : ''); }
+      if (status !== 'all') { clauses.push('status = ?'); args.push(status); }
+      const sql = `SELECT * FROM support_tickets${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''} ORDER BY updated_at DESC`;
+      const rows = db.prepare(sql).all(...args);
       res.json({ tickets: rows });
     } catch (err: any) { res.status(500).json({ error: 'Failed' }); }
   });
 
   // ─── OWNER: Get ticket messages ─────────────────────────────────────
   router.get('/tickets/:ticketId', ownerOnly, (req: Request, res: Response) => {
-    const err = validateUUID(req.params.ticketId, 'ticketId');
+    const err = validateEntityId(req.params.ticketId, 'ticketId');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
     try {
       const ticket = db.prepare('SELECT * FROM support_tickets WHERE id = ?').get(req.params.ticketId);
@@ -172,7 +179,7 @@ export function createSupportRoutes(
 
   // ─── OWNER: Send message ────────────────────────────────────────────
   router.post('/tickets/:ticketId/messages', ownerOnly, (req: Request, res: Response) => {
-    const err = validateUUID(req.params.ticketId, 'ticketId');
+    const err = validateEntityId(req.params.ticketId, 'ticketId');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
     try {
       const { content } = req.body;
@@ -188,7 +195,7 @@ export function createSupportRoutes(
 
   // ─── OWNER: Close ticket ────────────────────────────────────────────
   router.post('/tickets/:ticketId/close', ownerOnly, (req: Request, res: Response) => {
-    const err = validateUUID(req.params.ticketId, 'ticketId');
+    const err = validateEntityId(req.params.ticketId, 'ticketId');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
     try {
       db.prepare('UPDATE support_tickets SET status = ?, updated_at = ? WHERE id = ?').run('closed', new Date().toISOString(), req.params.ticketId);
@@ -211,17 +218,19 @@ export function createSupportRoutes(
         return res.status(403).json({ error: 'Insufficient permissions' });
       }
 
-      const { requestedPlan, amount, walletAccount, screenshotUrl, billingPeriod } = req.body;
+      const { requestedPlan, amount, walletAccount, screenshotUrl } = req.body;
       if (!requestedPlan) return res.status(400).json({ error: 'Plan required' });
+      const billingPeriod = billingPeriodFromBody(req.body);
+      if (!billingPeriod) return res.status(400).json({ error: 'Invalid billingPeriod. Must be month or year' });
 
       const id = generateId();
       const now = new Date().toISOString();
       db.prepare(
         'INSERT INTO payment_confirmations (id, tenant_id, user_email, requested_plan, billing_period, amount, currency, wallet_account, screenshot_url, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-      ).run(id, tenant?.id || null, user?.email || payload.email, requestedPlan, billingPeriod || 'monthly', amount || '0', 'PKR', walletAccount || process.env.DEFAULT_WALLET_ACCOUNT || '', screenshotUrl || null, 'pending', now, now);
+      ).run(id, tenant?.id || null, user?.email || payload.email, requestedPlan, billingPeriod, amount || '0', 'PKR', walletAccount || process.env.DEFAULT_WALLET_ACCOUNT || '', screenshotUrl || null, 'pending', now, now);
 
       createContextLogger(logger).info({ paymentId: id, email: user?.email, plan: requestedPlan }, 'Payment confirmation submitted');
-      res.json({ ok: true, paymentId: id });
+      res.json({ ok: true, paymentId: id, billingPeriod });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Payment confirm failed');
       res.status(500).json({ error: 'Failed' });
@@ -235,14 +244,14 @@ export function createSupportRoutes(
       const sql = status === 'all'
         ? 'SELECT * FROM payment_confirmations ORDER BY created_at DESC'
         : 'SELECT * FROM payment_confirmations WHERE status = ? ORDER BY created_at DESC';
-      const rows = status === 'all' ? db.prepare(sql).all() : db.prepare(sql).all(status);
-      res.json({ payments: rows });
+      const rows = (status === 'all' ? db.prepare(sql).all() : db.prepare(sql).all(status)) as any[];
+      res.json({ payments: rows.map(r => ({ ...r, billing_period: normalizeBillingPeriod(r.billing_period) ?? 'month' })) });
     } catch (err: any) { res.status(500).json({ error: 'Failed' }); }
   });
 
   // ─── OWNER: Approve payment ─────────────────────────────────────────
   router.post('/payments/:id/approve', ownerOnly, (req: Request, res: Response) => {
-    const err = validateUUID(req.params.id, 'id');
+    const err = validateEntityId(req.params.id, 'id');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
     try {
       const { id } = req.params;
@@ -251,7 +260,8 @@ export function createSupportRoutes(
       if (row.status !== 'pending') return res.status(400).json({ error: 'Already processed' });
 
       const now = new Date().toISOString();
-      const periodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      // Yearly payments activate for a year, not the old fixed 30 days.
+      const periodEnd = approvalPeriodEnd(row.billing_period);
 
       // Activate plan on tenant — ensure subscription row exists first
       subRepo.init(row.tenant_id, row.requested_plan);
@@ -287,7 +297,7 @@ export function createSupportRoutes(
 
   // ─── OWNER: Reject payment ──────────────────────────────────────────
   router.post('/payments/:id/reject', ownerOnly, (req: Request, res: Response) => {
-    const err = validateUUID(req.params.id, 'id');
+    const err = validateEntityId(req.params.id, 'id');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
     try {
       const now = new Date().toISOString();
@@ -364,7 +374,7 @@ export function createSupportRoutes(
       const ticketId = generateId();
       db.prepare(
         'INSERT INTO support_tickets (id, tenant_id, user_email, user_name, subject, source, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-      ).run(ticketId, tenantId, 'visitor', 'Chatbot Visitor', `Human agent requested — session ${sessionId.slice(0, 8)}`, 'chatbot', 'open', now, now);
+      ).run(ticketId, tenantId, 'visitor', 'Website Visitor', `Human agent requested — session ${sessionId.slice(0, 8)}`, 'widget', 'open', now, now);
 
       db.prepare(
         'INSERT INTO support_messages (id, ticket_id, sender_type, sender_email, content, created_at) VALUES (?, ?, ?, ?, ?, ?)'
@@ -395,10 +405,10 @@ export function createSupportRoutes(
               sessionId,
               conversationId: '',
               email: 'visitor',
-              name: 'Chatbot Visitor',
+              name: 'Website Visitor',
               leadScore: 100,
               buyingIntent: 'high',
-              source: 'chatbot_handoff',
+              source: 'widget_handoff',
               createdAt: now,
               updatedAt: now,
             } as any,
@@ -429,9 +439,9 @@ export function createSupportRoutes(
     }
   });
 
-  // ─── OWNER: Reply to chatbot conversation ──────────────────────────
-  router.post('/chatbot-conversations/:convId/reply', ownerOnly, (req: Request, res: Response) => {
-    const err = validateUUID(req.params.convId, 'convId');
+  // ─── OWNER: Reply to agent conversation ──────────────────────────
+  router.post('/agent-conversations/:convId/reply', ownerOnly, (req: Request, res: Response) => {
+    const err = validateEntityId(req.params.convId, 'convId');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
     try {
       const { convId } = req.params;

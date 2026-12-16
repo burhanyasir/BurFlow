@@ -211,7 +211,7 @@ export function deriveConversationScore(intel: ConversationIntel, lead: Lead | n
  * the right session. When no conversation exists for the lead yet, falls back
  * to the lead id so the row still renders.
  */
-export function buildLeadSummary(conversation: Conversation | null, messages: Message[], lead: Lead): EnrichedSession & { leadScore: number; conversationScore: number; email: string | null; name: string | null; phone: string | null; company: string | null; qualificationStatus: string } {
+export function buildLeadSummary(conversation: Conversation | null, messages: Message[], lead: Lead): EnrichedSession & { leadId: string; leadScore: number; conversationScore: number; email: string | null; name: string | null; phone: string | null; company: string | null; qualificationStatus: string; buyingIntent: string } {
   const intel = computeConversationIntel(conversation, messages, lead);
   const base = conversation ? buildSessionSummary(conversation, messages, lead) : {
     sessionId: lead.conversationId || lead.id,
@@ -238,6 +238,7 @@ export function buildLeadSummary(conversation: Conversation | null, messages: Me
   };
   return {
     ...base,
+    leadId: lead.id,
     leadScore: lead.leadScore,
     conversationScore: deriveConversationScore(intel, lead),
     // Preserve the captured lead's contact + qualification fields — the raw
@@ -247,6 +248,69 @@ export function buildLeadSummary(conversation: Conversation | null, messages: Me
     phone: lead.phone || null,
     company: lead.company || null,
     qualificationStatus: lead.qualificationStatus,
+    buyingIntent: lead.buyingIntent,
+  };
+}
+
+/** Follow-up state the team sets from the queue, stored on lead metadata. */
+export interface FollowUpState {
+  status: 'completed' | 'snoozed' | 'open';
+  completedAt?: string | null;
+  snoozedUntil?: string | null;
+  updatedAt?: string;
+  by?: string | null;
+}
+
+export function followUpStateOf(lead: Lead): FollowUpState | null {
+  const state = (lead.metadata as any)?.followUp;
+  return state && typeof state === 'object' ? state as FollowUpState : null;
+}
+
+/**
+ * A completed follow-up leaves the queue for good; a snoozed one leaves
+ * until its snooze expires, then it resurfaces on its own.
+ */
+export function isFollowUpExcluded(lead: Lead, now = new Date()): boolean {
+  const state = followUpStateOf(lead);
+  if (!state) return false;
+  if (state.status === 'completed') return true;
+  if (state.status === 'snoozed' && state.snoozedUntil) {
+    return new Date(state.snoozedUntil).getTime() > now.getTime();
+  }
+  return false;
+}
+
+/**
+ * Why this lead is in the follow-up queue, derived from real signals —
+ * a pending booking request first, then buying intent / qualification,
+ * then staleness. Never a constant placeholder.
+ */
+export function deriveFollowUpReason(
+  conversation: Conversation | null,
+  messages: Message[],
+  lead: Lead,
+  now = new Date(),
+): string {
+  const metadata: any = lead.metadata || {};
+  const requests: any[] = Array.isArray(metadata.bookingRequests) && metadata.bookingRequests.length
+    ? metadata.bookingRequests
+    : (metadata.booking ? [metadata.booking] : []);
+  if (requests.some((b: any) => b?.status === 'requested')) return 'booking_requested';
+  const intel = computeConversationIntel(conversation, messages, lead);
+  if (lead.buyingIntent === 'high' || lead.leadScore >= 60) return 'high_buying_intent';
+  if (intel.funnelStage === 'purchase_intent') return 'purchase_intent';
+  if (lead.qualificationStatus === 'sales_qualified') return 'sales_qualified';
+  const owner = conversation?.assignedAgentId || null;
+  const staleMs = now.getTime() - new Date(lead.updatedAt).getTime();
+  if (!owner && staleMs > 3 * 86_400_000) return 'stale_unassigned';
+  return 'needs_followup';
+}
+
+export function buildFollowUpSummary(conversation: Conversation | null, messages: Message[], lead: Lead) {
+  return {
+    ...buildLeadSummary(conversation, messages, lead),
+    followUpReason: deriveFollowUpReason(conversation, messages, lead),
+    followUp: followUpStateOf(lead),
   };
 }
 

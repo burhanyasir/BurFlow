@@ -720,7 +720,7 @@ app.use('/api/webhooks/whatsapp', createWhatsAppRoutes({
 app.use('/api/webhooks', auth, tenantGuard, createWebhookRoutes(webhookRepo, webhookDeliveryRepo, auditLogRepo));
 
 // Leads
-app.use('/api/leads', auth, tenantGuard, createLeadRoutes(leadRepo, webhookRepo, webhookDeliveryRepo));
+app.use('/api/leads', auth, tenantGuard, createLeadRoutes(leadRepo, webhookRepo, webhookDeliveryRepo, conversationRepo));
 
 // Analytics
 const analyticsService = new AnalyticsService(db);

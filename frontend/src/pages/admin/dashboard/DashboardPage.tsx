@@ -31,7 +31,7 @@ function formatDate(value?: string) {
 
 interface KnowledgeSource {
   name: string;
-  citationCount: number;
+  citationCount?: number;
   status: 'indexed' | 'failed' | 'processing';
 }
 
@@ -157,32 +157,35 @@ function SetupStep({ done, label, to, onNavigate, index }: { done: boolean; labe
 export default function DashboardPage() {
   const navigate = useNavigate();
   const { user, tenant } = useAuth();
-  const { data: analyticsData, loading: analyticsLoading } = useAnalytics();
-  const { data: sessionsData, loading: sessionsLoading } = useSessions(200, 0);
-  const { progress, dashboard, loading: onboardingLoading } = useOnboarding();
+  const { data: analyticsData, loading: analyticsLoading, error: analyticsError, reload: reloadAnalytics } = useAnalytics();
+  const { data: sessionsData, loading: sessionsLoading, error: sessionsError, reload: reloadSessions } = useSessions(200, 0);
+  const { progress, dashboard, loading: onboardingLoading, error: onboardingError, refresh: refreshOnboarding } = useOnboarding();
 
   const [monitoring, setMonitoring] = useState<any>(null);
   const [subscription, setSubscription] = useState<any>(null);
+  const [externalError, setExternalError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const loadExternal = useCallback(async () => {
-    try {
-      const [monRes, subRes] = await Promise.allSettled([
-        fetchWithAuth('/api/admin/knowledge/monitoring'),
-        fetchWithAuth('/api/billing/current'),
-      ]);
-      if (monRes.status === 'fulfilled') {
-        const body = await monRes.value.json();
-        setMonitoring(body);
-      }
-      if (subRes.status === 'fulfilled') {
-        const body = await subRes.value.json();
-        setSubscription(body);
-      }
-    } catch {
-    } finally {
-      setLoading(false);
+    setExternalError(null);
+    // A non-2xx response is a load failure, not data: treating its error
+    // body as monitoring/subscription rendered fake zeros and a fake
+    // "Free" plan.
+    const loadJson = async (path: string) => {
+      const res = await fetchWithAuth(path);
+      if (!res.ok) throw new Error(`${path} failed (${res.status})`);
+      return res.json();
+    };
+    const [monRes, subRes] = await Promise.allSettled([
+      loadJson('/api/admin/knowledge/monitoring'),
+      loadJson('/api/billing/current'),
+    ]);
+    if (monRes.status === 'fulfilled') setMonitoring(monRes.value);
+    if (subRes.status === 'fulfilled') setSubscription(subRes.value);
+    if (monRes.status === 'rejected' || subRes.status === 'rejected') {
+      setExternalError('Some dashboard data could not be loaded.');
     }
+    setLoading(false);
   }, []);
 
   useEffect(() => { loadExternal(); }, [loadExternal]);
@@ -202,7 +205,9 @@ export default function DashboardPage() {
 
   // qualificationCompletionRate is already a 0-100 percentage (matches the
   // AnalyticsResponse contract); multiplying by 100 inflated it 100x.
-  const resolutionRate = analyticsData ? Math.round(analyticsData.qualificationCompletionRate || 0) : 0;
+  const resolutionRate = analyticsData?.qualificationCompletionRate != null
+    ? Math.round(analyticsData.qualificationCompletionRate)
+    : null; // not loaded — render —, never a fabricated 0%
 
   const indexedDocs = monitoring?.indexedDocuments || 0;
   const totalDocs = monitoring?.totalDocuments || 0;
@@ -215,17 +220,17 @@ export default function DashboardPage() {
     const parts: Array<{ value: number; weight: number }> = [];
     if (totalDocs > 0) parts.push({ value: knowledgeCoverage, weight: 40 });
     if (avgConfidence !== null) parts.push({ value: avgConfidence, weight: 30 });
-    if (totalSessions > 0) parts.push({ value: resolutionRate, weight: 20 });
+    if (totalSessions > 0 && resolutionRate !== null) parts.push({ value: resolutionRate, weight: 20 });
     if (totalSessions > 0) parts.push({ value: Math.min(totalSessions / 100, 1) * 100, weight: 10 });
     const totalWeight = parts.reduce((s, p) => s + p.weight, 0);
-    if (totalWeight === 0) return 0;
+    if (totalWeight === 0) return null; // nothing measured yet
     return Math.round(parts.reduce((s, p) => s + p.value * p.weight, 0) / totalWeight);
   }, [totalDocs, knowledgeCoverage, avgConfidence, resolutionRate, totalSessions]);
 
-  const usageThisMonth = subscription?.conversationsUsed ?? 0;
-  const usageLimit = subscription?.conversationsLimit ?? 0;
+  const usageThisMonth = subscription?.conversationsUsed ?? null;
+  const usageLimit = subscription?.conversationsLimit ?? null;
   const workspaceName = subscription?.companyName || subscription?.workspaceName || tenant?.name || 'Workspace';
-  const planName = subscription?.planName || 'Free';
+  const planName = subscription ? (subscription.planName || 'Free') : null;
   const planTrial = subscription?.onTrial || false;
 
   const last7Days = useMemo(() => getLast7Days(), []);
@@ -237,16 +242,16 @@ export default function DashboardPage() {
     if (monitoring?.documents?.length > 0) {
       return monitoring.documents.slice(0, 5).map((d: any) => ({
         name: d.name || d.filename || 'Untitled',
-        citationCount: d.citationCount || 0,
+        citationCount: typeof d.citationCount === 'number' ? d.citationCount : undefined,
         status: (d.status === 'failed' ? 'failed' : d.status === 'processing' ? 'processing' : 'indexed') as KnowledgeSource['status'],
       }));
     }
     const sources: KnowledgeSource[] = [];
     if (indexedDocs > 0) {
-      sources.push({ name: `${indexedDocs} indexed documents`, citationCount: 0, status: 'indexed' });
+      sources.push({ name: `${indexedDocs} indexed documents`, status: 'indexed' });
     }
     if (monitoring?.failedDocuments > 0) {
-      sources.push({ name: `${monitoring.failedDocuments} failed documents`, citationCount: 0, status: 'failed' });
+      sources.push({ name: `${monitoring.failedDocuments} failed documents`, status: 'failed' });
     }
     return sources;
   }, [monitoring, indexedDocs, sessions]);
@@ -296,16 +301,16 @@ export default function DashboardPage() {
         severity: 'error',
       });
     }
-    if (items.length === 0 && totalSessions > 0) {
+    if (items.length === 0 && totalSessions > 0 && !analyticsError && !sessionsError && !onboardingError && !externalError) {
       items.push({
         id: 'all-clear',
-        message: 'Everything looks good — no recommendations at this time',
+        message: 'No issues flagged from the data loaded — no recommendations at this time',
         href: '/dashboard',
         severity: 'info',
       });
     }
     return items;
-  }, [totalDocs, knowledgeCoverage, avgConfidence, dashboard, totalSessions]);
+  }, [totalDocs, knowledgeCoverage, avgConfidence, dashboard, totalSessions, analyticsError, sessionsError, onboardingError, externalError]);
 
   const hasData = totalSessions > 0 || totalDocs > 0;
 
@@ -314,14 +319,14 @@ export default function DashboardPage() {
     const industry = (businessProfile?.industry as string) || progress?.businessType || 'your market';
     const companyName = (businessProfile?.businessName as string) || workspaceName;
     const knowledgeLabel = totalDocs > 0
-      ? `${totalDocs} source${totalDocs === 1 ? '' : 's'} indexed`
-      : 'knowledge is still being prepared';
+      ? `${indexedDocs} of ${totalDocs} source${totalDocs === 1 ? '' : 's'} indexed`
+      : 'no knowledge sources uploaded yet';
     const widgetLabel = dashboard?.widgetInstalled ? 'installed and ready to engage visitors' : 'pending installation';
     const conversationLabel = totalSessions > 0
       ? `${totalSessions} conversations captured`
       : 'waiting for the first visitor conversation';
-    return `${companyName} has a working profile for ${industry}. ${knowledgeLabel}, the widget is ${widgetLabel}, and ${conversationLabel}.`;
-  }, [dashboard?.widgetInstalled, businessProfile?.businessName, businessProfile?.industry, progress?.businessType, totalDocs, totalSessions, workspaceName]);
+    return `${companyName} is set up for ${industry}. ${knowledgeLabel}, the widget is ${widgetLabel}, and ${conversationLabel}.`;
+  }, [dashboard?.widgetInstalled, businessProfile?.businessName, businessProfile?.industry, progress?.businessType, totalDocs, indexedDocs, totalSessions, workspaceName]);
 
   const recommendedNextAction = useMemo(() => {
     if (!dashboard?.widgetInstalled) return 'Install the widget to start turning visitors into real conversations.';
@@ -341,7 +346,7 @@ export default function DashboardPage() {
         actions={
           <>
             <span className="inline-flex items-center rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold text-foreground">
-              {planTrial ? 'Trial' : planName} plan
+              {planName ? `${planTrial ? 'Trial' : planName} plan` : 'Plan unavailable'}
             </span>
             <DashButton onClick={() => navigate('/dashboard/widget')}>
               <Zap className="size-4" /> Open widget
@@ -349,6 +354,17 @@ export default function DashboardPage() {
           </>
         }
       />
+
+      {(analyticsError || sessionsError || onboardingError || externalError) && !isBusy && (
+        <Panel className="mb-6 flex flex-wrap items-center justify-between gap-3">
+          <p role="alert" className="text-sm text-muted-foreground">
+            Some dashboard data could not be loaded, so figures below may be incomplete or unavailable. Unavailable values show as — rather than zero.
+          </p>
+          <DashButton variant="ghost" onClick={() => { reloadAnalytics(); reloadSessions(); refreshOnboarding(); loadExternal(); }}>
+            Retry
+          </DashButton>
+        </Panel>
+      )}
 
       {isBusy ? (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -387,12 +403,12 @@ export default function DashboardPage() {
                     <div
                       className={cn(
                         'h-full rounded-full transition-all duration-500',
-                        healthScore >= 70 ? 'bg-success' : healthScore >= 40 ? 'bg-warning-500' : 'bg-error-500',
+                        healthScore === null ? 'bg-surface-2' : healthScore >= 70 ? 'bg-success' : healthScore >= 40 ? 'bg-warning-500' : 'bg-error-500',
                       )}
-                      style={{ width: `${healthScore}%` }}
+                      style={{ width: `${healthScore ?? 0}%` }}
                     />
                   </div>
-                  <span className="font-display text-2xl font-bold tabular-nums">{healthScore}</span>
+                  <span className="font-display text-2xl font-bold tabular-nums">{healthScore ?? '—'}</span>
                 </div>
               </div>
             </div>
@@ -400,7 +416,9 @@ export default function DashboardPage() {
               <div>
                 <p className="text-xs uppercase tracking-wider text-muted-foreground">Usage this month</p>
                 <p className="mt-1 font-display text-lg font-bold tabular-nums">
-                  {usageThisMonth} <span className="font-normal text-muted-foreground">/ {usageLimit}</span>
+                  {usageThisMonth === null || usageLimit === null
+                    ? '—'
+                    : <>{usageThisMonth} <span className="font-normal text-muted-foreground">/ {usageLimit}</span></>}
                 </p>
               </div>
               <div>
@@ -427,8 +445,8 @@ export default function DashboardPage() {
             <StatCard
               icon={<Target className="size-4" />}
               label="Qualification rate"
-              value={`${resolutionRate}%`}
-              hint="Lead captured or 3+ turns"
+              value={resolutionRate === null ? '—' : `${resolutionRate}%`}
+              hint={resolutionRate === null ? 'Not loaded yet' : 'Lead captured or 3+ turns'}
             />
             <StatCard
               icon={<TrendingUp className="size-4" />}
@@ -461,7 +479,7 @@ export default function DashboardPage() {
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold tracking-tight">Finish setup</h2>
               <span className="inline-flex items-center gap-1.5 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold text-foreground">
-                <Rocket className="size-3.5" /> {isOnboardingComplete ? 'On track' : `${Math.min(3, (totalDocs > 0 ? 1 : 0) + (dashboard?.widgetInstalled ? 1 : 0) + (totalSessions > 0 ? 1 : 0))} of 3 done`}
+                <Rocket className="size-3.5" /> {isOnboardingComplete ? 'Complete' : `${Math.min(3, (totalDocs > 0 ? 1 : 0) + (dashboard?.widgetInstalled ? 1 : 0) + (totalSessions > 0 ? 1 : 0))} of 3 done`}
               </span>
             </div>
             <div className="mt-4 grid gap-3 sm:grid-cols-3">
@@ -509,7 +527,7 @@ export default function DashboardPage() {
               <div className="mt-4 space-y-3 text-sm">
                 <div>
                   <p className="text-xs uppercase tracking-wider text-muted-foreground">Sales opportunity</p>
-                  <p className="mt-1 leading-6 text-foreground/85">{businessProfile?.recommendedNextAction || 'A stronger first-contact path should increase demo conversion as soon as the widget engages visitors.'}</p>
+                  <p className="mt-1 leading-6 text-foreground/85">{businessProfile?.recommendedNextAction || 'No sales-opportunity recommendation has been recorded yet. Review recent conversations to see what visitors ask about most.'}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-2.5 py-1 text-xs font-medium">
@@ -551,7 +569,7 @@ export default function DashboardPage() {
                         <span className="truncate text-sm">{source.name}</span>
                       </div>
                       <span className="ml-3 shrink-0 text-xs tabular-nums text-muted-foreground">
-                        {source.citationCount} citation{source.citationCount !== 1 ? 's' : ''}
+                        {source.citationCount === undefined ? source.status : `${source.citationCount} citation${source.citationCount !== 1 ? 's' : ''}`}
                       </span>
                     </div>
                   ))}
@@ -566,8 +584,8 @@ export default function DashboardPage() {
             </Panel>
             <Panel>
               <div className="flex items-center justify-between">
-                <h2 className="text-lg font-bold tracking-tight">Most asked topics</h2>
-                <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{topTopics.length} topics</span>
+                <h2 className="text-lg font-bold tracking-tight">Conversation stages</h2>
+                <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{topTopics.length} stages · recent {sessions.length}</span>
               </div>
               {topTopics.length === 0 ? (
                 <p className="mt-6 text-sm text-muted-foreground">No conversation data yet</p>

@@ -443,12 +443,21 @@ export function useOnboardingState() {
     const sources = result.sources || [];
     const statuses: Record<string, string> = {};
     const completedIds: string[] = [];
+    // Server document statuses: published/completed/indexed all mean
+    // indexed and ready; failed means terminal error. Mapping only
+    // ready/published left legacy 'completed' sources polling forever
+    // and 'failed' sources never surfacing as failures.
+    const normalize = (status: string) =>
+      status === 'completed' || status === 'indexed' ? 'published'
+      : status === 'failed' ? 'error'
+      : status;
     sources.forEach(s => {
-      statuses[s.id] = s.status;
-      if (s.status === 'ready' || s.status === 'published') completedIds.push(s.id);
+      const status = normalize(s.status);
+      statuses[s.id] = status;
+      if (status === 'ready' || status === 'published') completedIds.push(s.id);
     });
     const sourceIds = sources.map(s => s.id);
-    const allReady = sources.length > 0 && sources.every(s => s.status === 'ready' || s.status === 'published');
+    const allReady = sources.length > 0 && Object.values(statuses).every(s => s === 'ready' || s === 'published');
     setData(prev => {
       const next = { ...prev, processing: { sourceIds, completedIds, statuses, error: null } };
       persist(next);
