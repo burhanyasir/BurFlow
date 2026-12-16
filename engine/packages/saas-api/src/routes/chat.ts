@@ -25,6 +25,8 @@ import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
 import { advanceBooking, bookingSummary, BookingDraft } from '../services/booking';
+import { detectDbQuestion, answerFromSyncedRecords } from '../services/db-connector';
+import type { DataSourceStore } from '../services/db-connector';
 
 const logger = createLogger('saas-api:chat');
 
@@ -149,6 +151,15 @@ export interface LeadCaptureOptions {
   notifyLeadCaptured?: (lead: Lead, context: { message: string }) => void;
   analyticsRepo?: AnalyticsRepository;
   getStarterOptions?: (tenantId: string) => string[] | undefined;
+  /**
+   * Tenant external-DB connector store. When present, questions that
+   * look like database/record lookups are answered from the tenant's
+   * synced records before the normal answer pipeline. Optional and
+   * backwards compatible: absent (or any failure) falls through.
+   */
+  dataSourceStore?: InstanceType<typeof DataSourceStore> | {
+    listSyncedRecords: (tenantId: string, limit?: number) => Promise<any> | any;
+  };
 }
 
 
@@ -583,6 +594,96 @@ export function createChatRoutes(
             return res.end();
           }
           return res.json(bookingPayload);
+        }
+      }
+
+      // ─── Synced database-record answers ──────────────────────
+      // Tenants may connect an external database (see
+      // routes/data-sources.ts); allowlisted rows are synced locally.
+      // Record-lookup questions ("do you have X in stock", "price of
+      // Y", order/status lookups) are answered deterministically from
+      // those tenant-scoped synced records before the answer pipeline.
+      // Any failure, no records, or no confident answer falls through
+      // to the normal pipeline — this block never 502s a visitor turn.
+      if (leadOptions?.dataSourceStore) {
+        try {
+          const detected: any = detectDbQuestion(normalizedText);
+          const isDbQuestion = detected === true
+            || (detected && typeof detected === 'object'
+              && detected.isDbQuestion !== false && detected.detected !== false);
+          if (isDbQuestion) {
+            const listed: any = await (leadOptions.dataSourceStore as any)
+              .listSyncedRecords(tenantId!, 500);
+            const records: any[] = (Array.isArray(listed) ? listed : (listed?.records ?? []))
+              .filter((r: any) => {
+                const owner = r?.tenantId ?? r?.tenant_id;
+                return !owner || owner === tenantId;
+              });
+            if (records.length) {
+              const answered: any = await answerFromSyncedRecords(records, normalizedText, {});
+              const reply = typeof answered === 'string'
+                ? answered
+                : (answered?.response ?? answered?.answer ?? answered?.text);
+              if (typeof reply === 'string' && reply.trim()) {
+                const suggestedOptions: string[] = Array.isArray(answered?.suggestedOptions)
+                  ? answered.suggestedOptions
+                  : Array.isArray(answered?.quickReplies)
+                    ? answered.quickReplies
+                    : ['Check another item', 'Shipping & delivery', 'Talk to the team'];
+
+                if (!persistenceDegraded) {
+                  try {
+                    messageRepo.create({
+                      conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
+                      content: reply, sequenceNumber: conversation.messageCount + 2,
+                    });
+                    conversationRepo.incrementMessageCount(conversation.id);
+                    conversationRepo.incrementMessageCount(conversation.id);
+                  } catch { /* answer still returned */ }
+                }
+                try { usageRepo.incrementMessages(tenantId!, period); } catch { /* non-critical */ }
+
+                const dbPayload = {
+                  response: reply,
+                  sessionId: convSessionId,
+                  conversationId: conversation.id,
+                  strategy: 'db_record',
+                  mood: 'neutral',
+                  trustScore: 0,
+                  buyingIntentScore: 0,
+                  stage: 'discovery',
+                  composition: {},
+                  policy: {},
+                  latencyMs: Date.now() - startTime,
+                  quickReplies: suggestedOptions,
+                  uiState: { state: 'idle' },
+                  cta: null,
+                  suggestedOptions,
+                  productCards: Array.isArray(answered?.productCards) ? answered.productCards : [],
+                };
+                if (stream && !String(req.headers.accept || '').includes('application/json')) {
+                  res.setHeader('Content-Type', 'text/event-stream');
+                  res.setHeader('Cache-Control', 'no-cache');
+                  res.setHeader('Connection', 'keep-alive');
+                  res.setHeader('X-Accel-Buffering', 'no');
+                  res.flushHeaders?.();
+                  writeSseEvent(res, { type: 'token', content: reply });
+                  writeSseEvent(res, { type: 'ui_state', ...dbPayload });
+                  writeSseEvent(res, { type: 'complete', fullContent: reply, turnId: convSessionId, suggestedOptions });
+                  writeSseEvent(res, { type: 'done', finishReason: 'stop' });
+                  return res.end();
+                }
+                return res.json(dbPayload);
+              }
+            }
+          }
+        } catch (err: any) {
+          // Fall through to the normal pipeline. Message only (never
+          // the raw error object) in case it embeds record contents.
+          createContextLogger(logger).error(
+            { tenantId, traceId, error: String(err?.message || err).slice(0, 300) },
+            'Synced-record answer failed — falling through to pipeline',
+          );
         }
       }
 
