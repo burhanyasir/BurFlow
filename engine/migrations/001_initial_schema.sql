@@ -33,7 +33,7 @@ CREATE TABLE tenants (
   slug TEXT UNIQUE NOT NULL,
   owner_id TEXT NOT NULL REFERENCES users(id),
   plan TEXT DEFAULT 'free' CHECK (plan IN ('free','starter','professional','enterprise')),
-  subscription_status TEXT DEFAULT 'trialing' CHECK (subscription_status IN ('active','trialing','past_due','cancelled','expired')),
+  subscription_status TEXT DEFAULT 'trialing' CHECK (subscription_status IN ('active','trialing','past_due','cancelled','expired','paused')),
   stripe_customer_id TEXT,
   stripe_subscription_id TEXT,
   subscription_period_end TEXT,

@@ -204,7 +204,7 @@ describe('Full conversation flows',()=>{
   it('never qualifies on turn 0/1',async()=>{const s=sid();expect((await pip(s,'Tell me about features',fakeBrain('AI.'))).policy.canQualify).toBe(false);expect((await pip(s,'What about pricing?',fakeBrain('$99.'))).policy.canQualify).toBe(false);});
   it('detects industries',()=>{const c=createInitialState(sid(),tenant,policy);expect(processPolicyEngine('We run an ecommerce store',c,{handled:false,strategy:'answer'}).detectedIndustry).toBe('ecommerce');const c2=createInitialState(sid(),tenant,policy);const r2=processPolicyEngine('Our healthcare clinic needs HIPAA',c2,{handled:false,strategy:'answer'});expect(r2.detectedIndustry).toBe('healthcare');expect(r2.detectedTopics).toContain('security');});
   it('detects use cases',()=>{const c=createInitialState(sid(),tenant,policy);expect(processPolicyEngine('Reduce support tickets',c,{handled:false,strategy:'answer'}).detectedUseCase).toBe('reduce support tickets');const c2=createInitialState(sid(),tenant,policy);expect(processPolicyEngine('Faster response times',c2,{handled:false,strategy:'answer'}).detectedUseCase).toBe('faster response times');});
-  it('accumulates summary',async()=>{const s=sid();await pip(s,'Hi');await pip(s,'How does it work?',fakeBrain('AI.'));await pip(s,'Pricing?',fakeBrain('$99.'));const st=stateManager.get(s);expect(st).toBeTruthy();if(st){expect(st.conversationSummary.length).toBeGreaterThan(0);expect(st.conversationSummary).toContain('User:');expect(st.conversationSummary).toContain('Bot:');}});
+  it('accumulates summary',async()=>{const s=sid();await pip(s,'Hi');await pip(s,'How does it work?',fakeBrain('AI.'));await pip(s,'Pricing?',fakeBrain('$99.'));const st=stateManager.get(s, tenant);expect(st).toBeTruthy();if(st){expect(st.conversationSummary.length).toBeGreaterThan(0);expect(st.conversationSummary).toContain('User:');expect(st.conversationSummary).toContain('Bot:');}});
   it('all caps processed',()=>{const c=createInitialState(sid(),tenant,policy);expect(processPolicyEngine('HOW DOES THIS WORK?',c,{handled:false,strategy:'answer'}).strategy).toBe('answer');});
   it('numbers-only no crash',async()=>{const s=sid();const r=await pip(s,'12345',okBrain);expect(r.response).toBeTruthy();expect(r.state.turnCount).toBe(1);});
   it('special chars no crash',async()=>{const s=sid();const r=await pip(s,'@#$%^&*()',okBrain);expect(r.response).toBeTruthy();});
@@ -335,7 +335,7 @@ describe('Pipeline integrity',()=>{
   it('all fields present',async()=>{const r=await pip(sid(),'How?',okBrain);['response','strategy','mood','trustScore','buyingIntentScore','stage','state','composition','policy'].forEach(k=>expect(r).toHaveProperty(k));expect(r).toHaveProperty('traceId');expect(r).toHaveProperty('latencyMs');});
   it('trustScore capped',()=>{const c=createInitialState(sid(),tenant,policy);for(let i=0;i<20;i++)c.trustScore=Math.min(100,c.trustScore+10);expect(c.trustScore).toBe(100);});
   it('buyingScore capped',()=>{const c=createInitialState(sid(),tenant,policy);for(let i=0;i<10;i++)c.buyingIntentScore=Math.min(100,c.buyingIntentScore+25);expect(c.buyingIntentScore).toBe(100);});
-  it('turnCount increments',async()=>{const s=sid();for(let i=0;i<5;i++)await pip(s,`M${i}`,fakeBrain(`R${i}`));expect(stateManager.get(s)?.turnCount).toBe(5);});
+  it('turnCount increments',async()=>{const s=sid();for(let i=0;i<5;i++)await pip(s,`M${i}`,fakeBrain(`R${i}`));expect(stateManager.get(s, tenant)?.turnCount).toBe(5);});
   it('latency non-negative',async()=>{expect((await pip(sid(),'How?',okBrain)).latencyMs).toBeGreaterThanOrEqual(0);});
   it('detects buying on first msg',async()=>{expect((await pip(sid(),'How much?',fakeBrain('$99.'))).policy.buyingSignalDetected).toBe(true);});
   it('strips leakage from complex brain',async()=>{const leaky=fakeBrain('Based on intent classification and pipeline routing, the conversation brain detected a buying intent. Our orchestrator decided to answer.');const r=await pip(sid(),'How?',leaky);expect(r.response).not.toMatch(/intent classification|pipeline routing|conversation brain|orchestrator/);});
@@ -432,13 +432,13 @@ describe('Conversation flow',()=>{
 // ═══════════════════════════════════ 41. MEMORY EXPANDED — 8 ═══════════════════════════════════
 describe('Memory expanded',()=>{
   it('previously answered question not re-asked',()=>{const c=createInitialState(sid(),tenant,policy);c.ledger.questionsAnswered.push('How does it work?');c.ledger.topicsCovered.push('features');c.turnCount=3;c.trustScore=50;c.turnsSinceLastQualification=3;const r=processPolicyEngine('How does it work?',c,{handled:false,strategy:'answer'});expect(r.strategy).toBe('answer');});
-  it('previously answered question noted in ledger',async()=>{const s=sid();await pip(s,'How does it work?',fakeBrain('AI.'));const state=stateManager.get(s);expect(state?.ledger.questionsAnswered.length).toBeGreaterThanOrEqual(0);});
+  it('previously answered question noted in ledger',async()=>{const s=sid();await pip(s,'How does it work?',fakeBrain('AI.'));const state=stateManager.get(s, tenant);expect(state?.ledger.questionsAnswered.length).toBeGreaterThanOrEqual(0);});
   it('previous objection remembered in ledger',()=>{const c=createInitialState(sid(),tenant,policy);c.ledger.objectionsEncountered.push('too expensive');expect(c.ledger.objectionsEncountered).toContain('too expensive');});
   it('previous trust signal recorded',()=>{const c=createInitialState(sid(),tenant,policy);c.ledger.trustSignalsShown.push('SOC2 cert');expect(c.ledger.trustSignalsShown).toContain('SOC2 cert');});
   it('multiple objections accumulated',()=>{const c=createInitialState(sid(),tenant,policy);c.ledger.objectionsEncountered.push('too expensive');c.ledger.objectionsEncountered.push('already use competitor');expect(c.ledger.objectionsEncountered.length).toBe(2);});
   it('previous CTAs tracked',()=>{const c=createInitialState(sid(),tenant,policy);c.ledger.ctasShown.push('book demo');expect(c.ledger.ctasShown.length).toBe(1);});
   it('max 2 qualification attempts tracked',()=>{const c=createInitialState(sid(),tenant,policy);c.qualificationAttempts=0;expect(c.qualificationAttempts).toBe(0);c.qualificationAttempts=2;expect(c.qualificationAttempts).toBe(2);});
-  it('turnCount persists across messages',async()=>{const s=sid();await pip(s,'A',fakeBrain('R1'));await pip(s,'B',fakeBrain('R2'));await pip(s,'C',fakeBrain('R3'));const state=stateManager.get(s);expect(state?.turnCount).toBe(3);});
+  it('turnCount persists across messages',async()=>{const s=sid();await pip(s,'A',fakeBrain('R1'));await pip(s,'B',fakeBrain('R2'));await pip(s,'C',fakeBrain('R3'));const state=stateManager.get(s, tenant);expect(state?.turnCount).toBe(3);});
 });
 
 // ═══════════════════════════════════ 42. NO GENERIC FALLBACK — 4 ═══════════════════════════════════
@@ -645,10 +645,10 @@ describe('Claim 7 — buyingIntentScore increments exactly +25 per buying signal
   it('two consecutive buying messages add +25 each (+50 total)', async () => {
     const s = sid();
     await pip(s, 'I want to buy');
-    const after1 = stateManager.get(s);
+    const after1 = stateManager.get(s, tenant);
     expect(after1!.buyingIntentScore).toBe(25);
     await pip(s, 'sign me up');
-    const after2 = stateManager.get(s);
+    const after2 = stateManager.get(s, tenant);
     expect(after2!.buyingIntentScore).toBe(50);
   });
 });

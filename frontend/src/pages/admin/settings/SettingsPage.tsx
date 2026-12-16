@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef, type KeyboardEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { DashboardLayout } from '../../../components/dashboard';
 import { PremiumCard, PremiumCardContent, PremiumCardHeader, PremiumCardTitle } from '../../../components/premium/PremiumCard';
 import { Badge } from '../../../components/premium/Badge';
 import { Skeleton } from '../../../components/premium/Skeleton';
@@ -127,7 +128,14 @@ async function saveMergedSettings(
 }
 
 export default function SettingsPage() {
-  const [activeTab, setActiveTab] = useState<Tab>('Workspace');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get('tab');
+  const initialTab = (TABS as readonly string[]).includes(tabParam || '') ? (tabParam as Tab) : 'Workspace';
+  const [activeTab, setActiveTabState] = useState<Tab>(initialTab);
+  const setActiveTab = (tab: Tab) => {
+    setActiveTabState(tab);
+    setSearchParams(tab === 'Workspace' ? {} : { tab }, { replace: true });
+  };
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -143,7 +151,7 @@ export default function SettingsPage() {
   };
 
   return (
-    <div className="bg-[#08080A] min-h-screen p-4 md:p-6">
+    <DashboardLayout>
       <div className="max-w-6xl mx-auto">
         <h1 className="text-2xl font-bold text-white mb-6">Settings</h1>
 
@@ -184,7 +192,7 @@ export default function SettingsPage() {
         {activeTab === 'Audit Logs' && <AuditLogsSection />}
         {activeTab === 'Danger Zone' && <DangerZoneSection />}
       </div>
-    </div>
+    </DashboardLayout>
   );
 }
 

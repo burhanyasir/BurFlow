@@ -43,5 +43,16 @@ export const storage = {
   getAuthSession: (): AuthSessionPayload | null => readSession(),
   removeToken: (): void => {
     writeSession(null);
+    // Onboarding progress holds websites/FAQs/widget token for one
+    // account; it must never survive into the next account on this
+    // browser (audit P0 cross-account leak).
+    try {
+      const keys: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && (k === 'onboarding_v2_progress' || k.startsWith('onboarding_v2_progress:'))) keys.push(k);
+      }
+      keys.forEach(k => localStorage.removeItem(k));
+    } catch {}
   },
 };

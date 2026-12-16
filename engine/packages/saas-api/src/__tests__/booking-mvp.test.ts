@@ -11,7 +11,7 @@ import { requireTenant } from '../middleware/tenant';
 import { createAuthRoutes } from '../routes/auth';
 import { createChatRoutes } from '../routes/chat';
 import { createLeadRoutes } from '../routes/leads';
-import { advanceBooking, detectBookingIntent } from '../services/booking';
+import { advanceBooking, detectBookingIntent, detectEmergency } from '../services/booking';
 
 const NOW = new Date('2026-12-15T09:00:00.000Z'); // a Tuesday
 
@@ -322,5 +322,18 @@ describe('booking API', () => {
     // None of the rejected writes changed tenant B's booking.
     const after = await request('GET', '/api/leads/bookings', undefined, tokenB);
     expect(after.body.bookings[0].status).toBe('requested');
+  });
+});
+
+
+describe('emergency intercept detection', () => {
+  it('flags medical emergencies even inside a booking request', () => {
+    expect(detectEmergency('I have chest pain, book me an appointment')).toBe(true);
+    expect(detectEmergency('my father is unconscious, need a doctor visit')).toBe(true);
+    expect(detectEmergency('severe bleeding, please schedule me')).toBe(true);
+  });
+  it('does not flag ordinary booking or pricing messages', () => {
+    expect(detectEmergency('book me a demo tomorrow')).toBe(false);
+    expect(detectEmergency('how much is the cooling vest?')).toBe(false);
   });
 });

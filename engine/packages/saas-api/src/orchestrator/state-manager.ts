@@ -67,6 +67,12 @@ export function createInitialState(sessionId: string, tenantId: string, policy?:
 }
 
 export class ConversationStateManager {
+  // Keyed by tenant+session: sessionIds are client-supplied and only unique
+  // within a tenant, so a sessionId-only key lets one tenant's state bleed
+  // into another tenant that reuses the same sessionId.
+  private static key(tenantId: string, sessionId: string): string {
+    return `${tenantId}\u0000${sessionId}`;
+  }
   private stores = new Map<string, OrchestratorState>();
   private timestamps = new Map<string, number>();
   private static readonly TTL_MS = 30 * 60 * 1000; // 30 minutes
@@ -74,33 +80,36 @@ export class ConversationStateManager {
 
   getOrCreate(sessionId: string, tenantId: string, policy?: Partial<TenantPolicy>): OrchestratorState {
     this.evictStale();
-    let state = this.stores.get(sessionId);
+    const key = ConversationStateManager.key(tenantId, sessionId);
+    let state = this.stores.get(key);
     if (!state) {
       if (this.stores.size >= ConversationStateManager.MAX_ENTRIES) {
         this.evictOldest();
       }
       state = createInitialState(sessionId, tenantId, policy);
-      this.stores.set(sessionId, state);
-      this.timestamps.set(sessionId, Date.now());
+      this.stores.set(key, state);
+      this.timestamps.set(key, Date.now());
     } else {
-      this.timestamps.set(sessionId, Date.now());
+      this.timestamps.set(key, Date.now());
     }
     return state;
   }
 
-  get(sessionId: string): OrchestratorState | undefined {
+  get(sessionId: string, tenantId: string): OrchestratorState | undefined {
     this.evictStale();
-    return this.stores.get(sessionId);
+    return this.stores.get(ConversationStateManager.key(tenantId, sessionId));
   }
 
   save(sessionId: string, state: OrchestratorState): void {
-    this.stores.set(sessionId, state);
-    this.timestamps.set(sessionId, Date.now());
+    const key = ConversationStateManager.key(state.tenantId, sessionId);
+    this.stores.set(key, state);
+    this.timestamps.set(key, Date.now());
   }
 
-  delete(sessionId: string): void {
-    this.stores.delete(sessionId);
-    this.timestamps.delete(sessionId);
+  delete(sessionId: string, tenantId: string): void {
+    const key = ConversationStateManager.key(tenantId, sessionId);
+    this.stores.delete(key);
+    this.timestamps.delete(key);
   }
 
   private evictStale(): void {

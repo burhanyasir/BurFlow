@@ -7,6 +7,7 @@ import {
   persistCrawledPages,
   rankChunks,
   sliceChunkToBudget,
+  stemToken,
   sweepStaleCrawlPages,
 } from '../utils/knowledge-indexing';
 import { DbKnowledgeBaseProvider } from '../orchestrator/knowledge-base-db-provider';
@@ -190,6 +191,39 @@ describe('keyword ranking without embeddings', () => {
   it('ranks the shipping chunk first for a shipping query', () => {
     const ranked = rankChunks('Do you offer free shipping?', chunks);
     expect(ranked[0].chunk.sourceUrl).toContain('shipping');
+  });
+});
+
+describe('batch F — stemmer and named-term binding', () => {
+  it('stemmer meets shipping/ship, pricing/price, sizes/size', () => {
+    expect(stemToken('shipping')).toBe(stemToken('ship'));
+    expect(stemToken('ships')).toBe(stemToken('shipping'));
+    expect(stemToken('pricing')).toBe(stemToken('price'));
+    expect(stemToken('prices')).toBe(stemToken('pricing'));
+    expect(stemToken('sizes')).toBe(stemToken('size'));
+    expect(stemToken('sizing')).toBe(stemToken('sizes'));
+    expect(stemToken('charges')).toBe(stemToken('charging'));
+    expect(stemToken('cooling')).toBe(stemToken('cool'));
+  });
+
+  it('shipping/pricing/sizes queries rank ship/price/size chunks first', () => {
+    const chunks = [
+      { content: 'We ship orders within 1-3 business days with tracking.', title: 'Delivery', sourceUrl: 'https://shop.example/pages/delivery' },
+      { content: 'Product: Cooling Vest\nPrice: A$59.95\nSize guide: measure the chest for the right size.', title: 'Cooling Vest', sourceUrl: 'https://shop.example/products/vest' },
+      { content: 'Our story and values since 2020, dog lovers making summer gear.', title: 'About', sourceUrl: 'https://shop.example/pages/about' },
+    ];
+    expect(rankChunks('What is your shipping time?', chunks)[0].chunk.title).toBe('Delivery');
+    expect(rankChunks('Pricing for the cooling vest?', chunks)[0].chunk.title).toBe('Cooling Vest');
+    expect(rankChunks('What sizes does the vest come in?', chunks)[0].chunk.title).toBe('Cooling Vest');
+  });
+
+  it('named-term boost is not substring: vest does not boost investment', () => {
+    const chunks = [
+      { content: 'Investment planning session is A$199.00 for founders. Material formats explained.', title: 'Invest', sourceUrl: 'https://shop.example/pages/invest' },
+      { content: 'Product: Dog Cooling Vest\nPrice: A$59.95', title: 'Dog Cooling Vest', sourceUrl: 'https://shop.example/products/vest' },
+    ];
+    const ranked = rankChunks('How much is the vest?', chunks);
+    expect(ranked[0].chunk.title).toBe('Dog Cooling Vest');
   });
 });
 

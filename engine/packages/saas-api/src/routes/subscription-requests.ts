@@ -32,6 +32,20 @@ export function createSubscriptionRequestRoutes(
 ): Router {
   const router = Router();
 
+  // Table ships via PG migration 003 only — ensure it exists on
+  // SQLite/dev too, or every plan request 500s there.
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS subscription_requests (
+      id TEXT PRIMARY KEY, tenant_id TEXT, user_email TEXT NOT NULL, user_name TEXT,
+      requested_plan TEXT NOT NULL, billing_period TEXT DEFAULT 'monthly',
+      status TEXT DEFAULT 'pending', owner_notes TEXT,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_subscription_requests_status ON subscription_requests(status)`);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_subscription_requests_tenant ON subscription_requests(tenant_id)`);
+  } catch (err: any) {
+    console.error('[subscription-requests] Failed to ensure table:', err?.message);
+  }
+
   // ─── USER: Submit a plan request ─────────────────────────────────────
   // Any authenticated user can request a plan upgrade
   router.post('/request', (req: Request, res: Response) => {
@@ -174,6 +188,9 @@ export function createSubscriptionRequestRoutes(
       if (!row) return res.status(404).json({ error: 'Request not found' });
       if (row.status !== 'pending') return res.status(400).json({ error: 'Request is not pending' });
 
+      if (!row.tenant_id || !tenantRepo.findById(row.tenant_id)) {
+        return res.status(404).json({ error: 'Tenant not found' });
+      }
       const now = new Date().toISOString();
       // Yearly requests activate for a year, not the old fixed 30 days.
       const periodEnd = approvalPeriodEnd(row.billing_period);
@@ -185,8 +202,8 @@ export function createSubscriptionRequestRoutes(
         status: 'active',
         currentPeriodStart: now,
         currentPeriodEnd: periodEnd,
-        trialEnd: undefined,
-        cancelledAt: undefined,
+        trialEnd: null,
+        cancelledAt: null,
       });
       tenantRepo.update(row.tenant_id, {
         plan: row.requested_plan,
@@ -211,6 +228,9 @@ export function createSubscriptionRequestRoutes(
       if (!isValidRequestId(req.params.id)) return res.status(400).json({ error: 'Must be a valid request id', field: 'id' });
 
       const { id } = req.params;
+      const row = db.prepare('SELECT status FROM subscription_requests WHERE id = ?').get(id) as any;
+      if (!row) return res.status(404).json({ error: 'Request not found' });
+      if (row.status !== 'pending') return res.status(400).json({ error: 'Request is not pending' });
       const now = new Date().toISOString();
       db.prepare('UPDATE subscription_requests SET status = ?, owner_notes = ?, updated_at = ? WHERE id = ?')
         .run('rejected', req.body.reason || '', now, id);

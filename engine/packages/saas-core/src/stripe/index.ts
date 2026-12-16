@@ -5,6 +5,7 @@ export {
   PlanConfig,
   StripePlanConfig,
   getPlanConfig,
+  normalizePlanId,
   isUnlimited,
   findPlanByPriceId,
   UNLIMITED_THRESHOLD,

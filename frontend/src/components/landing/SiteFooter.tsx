@@ -45,6 +45,8 @@ const footerColumns = [
       { label: 'How grounding works', to: '/methodology' },
       { label: 'Trust center', to: '/trust' },
       { label: 'Privacy policy', to: '/privacy' },
+      { label: 'Terms of service', to: '/terms' },
+      { label: 'Cookie policy', to: '/cookies' },
     ],
   },
 ];

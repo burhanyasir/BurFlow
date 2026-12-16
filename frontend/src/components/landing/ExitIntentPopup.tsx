@@ -43,7 +43,7 @@ export function ExitIntentPopup() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!url || url === 'https://') return;
+    if (!url || url === 'https://' || !email.trim()) return;
 
     setIsSubmitting(true);
     setSubmitError('');
@@ -109,15 +109,16 @@ export function ExitIntentPopup() {
               You're all set!
             </h3>
             <p className="mt-3 text-[var(--color-neutral-500)]">
-              We'll scan your website and show you exactly how your autonomous AI sales agent
-              would convert your visitors into demos.
+              Request received. We'll scan your website and email you how your autonomous AI
+              sales agent would convert your visitors into demos. No scan has run yet —
+              this is a request, not instant results.
             </p>
             <Link
-              to="/"
+              to="/signup"
               onClick={() => handleDismiss()}
               className="mt-6 inline-flex h-12 items-center justify-center rounded-full bg-[var(--color-accent-600)] px-8 text-sm font-semibold text-white transition-all hover:-translate-y-0.5 hover:shadow-lg"
             >
-              See the scan results →
+              Or start setup yourself →
             </Link>
           </div>
         ) : (
@@ -131,8 +132,8 @@ export function ExitIntentPopup() {
                 Don't lose another visitor
               </h3>
               <p className="mt-2 text-[var(--color-neutral-500)]">
-                See how a digital sales employee would convert your website traffic into qualified
-                demos — free, no card required.
+                Request a free website scan and we'll email you how a digital sales employee
+                would convert your traffic into qualified demos — no card required.
               </p>
             </div>
 
@@ -154,7 +155,7 @@ export function ExitIntentPopup() {
 
               <div>
                 <label htmlFor="exit-email" className="block text-sm font-medium text-[var(--color-neutral-700)] mb-1">
-                  Email <span className="text-[var(--color-neutral-400)]">(optional)</span>
+                  Email <span className="text-[var(--color-neutral-400)]">(where we send the scan)</span>
                 </label>
                 <input
                   id="exit-email"
@@ -162,6 +163,7 @@ export function ExitIntentPopup() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@company.com"
+                  required
                   className="w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm outline-none focus:border-[var(--color-accent-600)] focus:ring-2 focus:ring-[var(--color-accent-600)]/20"
                 />
               </div>
@@ -174,17 +176,16 @@ export function ExitIntentPopup() {
 
               <button
                 type="submit"
-                disabled={isSubmitting || !url || url === 'https://'}
+                disabled={isSubmitting || !url || url === 'https://' || !email.trim()}
                 className="w-full rounded-xl bg-[var(--color-accent-600)] px-6 py-3 text-sm font-semibold text-white transition-all hover:-translate-y-0.5 hover:shadow-lg disabled:pointer-events-none disabled:opacity-60"
               >
-                {isSubmitting ? 'Scanning...' : 'Scan my website free →'}
+                {isSubmitting ? 'Sending request...' : 'Request my free scan →'}
               </button>
             </form>
 
             <div className="mt-4 flex flex-wrap items-center justify-center gap-4 text-xs text-[var(--color-neutral-400)]">
               <span>✓ No credit card</span>
-              <span>✓ Results in 2 minutes</span>
-              <span>✓ Free forever</span>
+              <span>✓ Results by email</span>
             </div>
           </>
         )}

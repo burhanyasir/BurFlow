@@ -8,7 +8,10 @@ import { API_BASE } from '../../lib/api-client';
  * sending people into a broken flow.
  */
 export function GoogleButton({ next = '/dashboard' }: { next?: string }) {
-  const [enabled, setEnabled] = useState<boolean | null>(null);
+  // Enabled by default: the status check only disables the button when
+  // the server explicitly says Google is unconfigured. Starting greyed
+  // out made a working button look broken on every page load.
+  const [enabled, setEnabled] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
@@ -56,7 +59,7 @@ export function GoogleButton({ next = '/dashboard' }: { next?: string }) {
       <button
         type="button"
         disabled
-        title={enabled === null ? 'Checking Google sign-in…' : 'Google sign-in is not available right now'}
+        title="Google sign-in is not available right now"
         className={`${baseClass} opacity-50 cursor-not-allowed`}
       >
         {icon}

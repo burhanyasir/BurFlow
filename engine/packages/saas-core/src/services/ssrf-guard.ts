@@ -3,20 +3,27 @@ import { isIP } from 'net';
 
 /**
  * SSRF guard for server-side fetching of user-supplied URLs (website
- * scanner, preview scan, knowledge crawler entry points).
+ * scanner, preview scan, knowledge crawler entry points, webhooks).
  *
- * Checks, in order: http/https only, no embedded credentials, hostname is
- * not a private/loopback/link-local literal or local name, and — the part
- * a literal check cannot do — every DNS answer for the hostname is a
+ * Checks, in order: http/https only, no embedded credentials, standard
+ * port for the scheme (80/http, 443/https — a public host must not be
+ * usable to probe etcd/Redis/admin ports), hostname is not a
+ * private/loopback/link-local literal or local name, and — the part a
+ * literal check cannot do — every DNS answer for the hostname is a
  * public address. A public name resolving to 169.254.169.254 or a LAN
  * address is blocked.
  *
- * Residual risk (documented): resolution is checked immediately before
- * each fetch/redirect hop, which narrows but does not eliminate DNS
- * rebinding TOCTOU — the fetch itself re-resolves. Fully pinning the
- * validated address requires a custom HTTP dispatcher/agent with a lookup
- * override (undici Agent), which is not a declared dependency today; add
- * it as one and pin per-request to close the window completely.
+ * DNS rebinding: assertPublicUrl alone cannot pin the address the
+ * eventual fetch connects to (fetch re-resolves). Callers fetching
+ * user-supplied URLs must use fetchPublicUrl (services/safe-fetch.ts),
+ * which resolves through this guard and pins the connection to the
+ * validated address set via a custom lookup. assertPublicUrl remains
+ * for registration-time validation and as a pre-check.
+ *
+ * NOTE: engine/packages/knowledge-pipeline/src/parsers/ssrf.ts mirrors
+ * this classification (that package cannot depend on saas-core without
+ * pulling in the whole barrel). Keep the two in sync; both are covered
+ * by the same test vectors.
  */
 
 export class SsrfBlockedError extends Error {
@@ -36,7 +43,7 @@ function ipv4ToInt(ip: string): number | null {
     if (v > 255) return null;
     n = n * 256 + v;
   }
-  return n;
+  return n >>> 0;
 }
 
 function inV4Range(ip: number, base: string, prefix: number): boolean {
@@ -54,7 +61,12 @@ const BLOCKED_V4: Array<[string, number]> = [
   ['172.16.0.0', 12],    // RFC 1918
   ['192.0.0.0', 29],     // IETF protocol assignments
   ['192.0.2.0', 24],     // TEST-NET-1 documentation
+  ['192.12.109.0', 24],  // AS112-v4 anycast
+  ['192.31.196.0', 24],  // AS112 anycast
+  ['192.52.193.0', 24],  // AMT anycast
+  ['192.88.99.0', 24],   // deprecated 6to4 relay anycast
   ['192.168.0.0', 16],   // RFC 1918
+  ['192.175.48.0', 24],  // direct delegation AS112
   ['198.18.0.0', 15],    // benchmarking
   ['198.51.100.0', 24],  // TEST-NET-2 documentation
   ['203.0.113.0', 24],   // TEST-NET-3 documentation
@@ -62,28 +74,85 @@ const BLOCKED_V4: Array<[string, number]> = [
   ['240.0.0.0', 4],      // reserved (incl. broadcast)
 ];
 
+function isPrivateIpv4Int(n: number): boolean {
+  return BLOCKED_V4.some(([base, prefix]) => inV4Range(n, base, prefix));
+}
+
+/** Expand an IPv6 literal to its 8 hextets, or null if unparseable. */
+function expandIpv6(ip: string): number[] | null {
+  let addr = ip.toLowerCase().split('%')[0];
+  // Embedded IPv4 tail (::ffff:127.0.0.1) -> two hextets.
+  const v4Tail = addr.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (v4Tail) {
+    const n = ipv4ToInt(v4Tail[1]);
+    if (n === null) return null;
+    addr = addr.slice(0, addr.length - v4Tail[1].length)
+      + ((n >>> 16) & 0xffff).toString(16) + ':' + (n & 0xffff).toString(16);
+  }
+  const halves = addr.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const out: number[] = [];
+    for (const part of side.split(':')) {
+      if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+      out.push(parseInt(part, 16));
+    }
+    return out;
+  };
+  const head = parseSide(halves[0]);
+  const tail = halves.length === 2 ? parseSide(halves[1]) : [];
+  if (head === null || tail === null) return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  const missing = 8 - head.length - tail.length;
+  if (missing < 1) return null;
+  return [...head, ...new Array(missing).fill(0), ...tail];
+}
+
+function isPrivateIpv6(ip: string): boolean {
+  const h = expandIpv6(ip);
+  if (!h) return true; // unparseable — fail closed
+  const embeddedV4 = ((h[6] << 16) | h[7]) >>> 0;
+  // ::/128 unspecified, ::1/128 loopback.
+  if (h.every((x) => x === 0)) return true;
+  if (h.slice(0, 7).every((x) => x === 0) && h[7] === 1) return true;
+  // IPv4-mapped ::ffff:0:0/96 and IPv4-compatible ::a.b.c.d (incl. hex
+  // forms like ::ffff:7f00:1 / ::7f00:1): judge the embedded address.
+  if (h.slice(0, 5).every((x) => x === 0) && h[5] === 0xffff) return isPrivateIpv4Int(embeddedV4);
+  if (h.slice(0, 6).every((x) => x === 0)) return isPrivateIpv4Int(embeddedV4);
+  // IPv4-translated ::ffff:0:0:0/96.
+  if (h.slice(0, 4).every((x) => x === 0) && h[4] === 0xffff && h[5] === 0) {
+    return isPrivateIpv4Int(embeddedV4);
+  }
+  // NAT64: 64:ff9b::/96 (well-known) and 64:ff9b:1::/48 (local-use) —
+  // the translator can reach the embedded (possibly private) IPv4.
+  if (h[0] === 0x0064 && h[1] === 0xff9b) return true;
+  // 100::/64 discard-only.
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true;
+  // 2001::/32 Teredo (embeds an IPv4), 2001:2::/48 benchmarking,
+  // 2001:db8::/32 documentation, 2001:10::/28 + 2001:20::/28 ORCHID.
+  if (h[0] === 0x2001 && (h[1] === 0 || h[1] === 0x0002 || h[1] === 0x0db8
+    || (h[1] >= 0x0010 && h[1] <= 0x002f))) return true;
+  // 2002::/16 6to4: judge the embedded IPv4 in hextets 1-2.
+  if (h[0] === 0x2002) return isPrivateIpv4Int(((h[1] << 16) | h[2]) >>> 0);
+  // 5f00::/16 SRv6 segment IDs.
+  if (h[0] === 0x5f00) return true;
+  if ((h[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+  if ((h[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((h[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
+  if ((h[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  return false;
+}
+
 export function isPrivateIpAddress(ip: string): boolean {
   const clean = ip.replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
   const kind = isIP(clean);
   if (kind === 4) {
     const n = ipv4ToInt(clean);
     if (n === null) return true;
-    return BLOCKED_V4.some(([base, prefix]) => inV4Range(n, base, prefix));
+    return isPrivateIpv4Int(n);
   }
-  if (kind === 6) {
-    if (clean === '::' || clean === '::1') return true;
-    // IPv4-mapped / compatible: judge by the embedded IPv4 address.
-    const mapped = clean.match(/^::(?:ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/);
-    if (mapped) return isPrivateIpAddress(mapped[1]);
-    const firstHextet = parseInt(clean.split(':')[0] || '0', 16);
-    if ((firstHextet & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
-    if ((firstHextet & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-    if ((firstHextet & 0xff00) === 0xff00) return true; // ff00::/8 multicast
-    if (clean.startsWith('2001:db8:') || clean === '2001:db8::') return true; // documentation
-    if (clean.startsWith('100::') || clean.startsWith('0100:')) return true; // 100::/64 discard-only (approx.)
-    if (clean.startsWith('64:ff9b:')) return true; // NAT64 well-known prefix can embed private v4
-    return false;
-  }
+  if (kind === 6) return isPrivateIpv6(clean);
   return true; // unparseable — fail closed
 }
 
@@ -98,6 +167,21 @@ export function isPrivateHostname(hostname: string): boolean {
   return false;
 }
 
+/**
+ * Only the scheme's standard port is allowed by default: a tenant URL
+ * like https://public-host:2379/ or :6379/ must not become a probe of
+ * whatever service happens to listen there. `allowedPorts: 'any'` is an
+ * operator escape hatch (e.g. self-hosted webhook receivers on :5678),
+ * never tenant-controlled.
+ */
+export function isAllowedUrlPort(url: URL, allowedPorts?: number[] | 'any'): boolean {
+  if (allowedPorts === 'any') return true;
+  const standard = url.protocol === 'https:' ? 443 : 80;
+  const port = url.port ? Number(url.port) : standard;
+  if (allowedPorts) return allowedPorts.includes(port);
+  return port === standard;
+}
+
 export type DnsLookupAll = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
 
 const defaultLookup: DnsLookupAll = (hostname) =>
@@ -107,17 +191,27 @@ export interface AssertPublicUrlOptions {
   /** Local-dev escape hatch (ALLOW_LOCALHOST_CRAWL). Never set in prod. */
   allowPrivateHosts?: boolean;
   lookupImpl?: DnsLookupAll;
+  /** Extra/any ports beyond the scheme standard. Operator-set only. */
+  allowedPorts?: number[] | 'any';
+}
+
+export interface ResolvedPublicUrl {
+  url: URL;
+  /** Validated public addresses; pin the connection to these. */
+  addresses: Array<{ address: string; family: number }>;
 }
 
 /**
  * Validates a user-supplied URL for server-side fetching, including DNS
- * resolution of the hostname. Throws SsrfBlockedError when blocked.
- * Call immediately before every fetch and every redirect hop.
+ * resolution of the hostname, and returns the validated address set so
+ * the caller can pin the connection (see fetchPublicUrl). Throws
+ * SsrfBlockedError when blocked. Call immediately before every fetch
+ * and every redirect hop.
  */
-export async function assertPublicUrl(
+export async function resolvePublicUrl(
   rawUrl: string | URL,
   options: AssertPublicUrlOptions = {},
-): Promise<URL> {
+): Promise<ResolvedPublicUrl> {
   let url: URL;
   try {
     url = typeof rawUrl === 'string' ? new URL(rawUrl) : rawUrl;
@@ -131,13 +225,25 @@ export async function assertPublicUrl(
     throw new SsrfBlockedError('URLs with embedded credentials are not allowed');
   }
   if (!url.hostname) throw new SsrfBlockedError('URL must include a hostname');
-  if (options.allowPrivateHosts) return url;
-
+  const bare = url.hostname.replace(/^\[|\]$/g, '');
+  if (options.allowPrivateHosts) {
+    // Dev/test only: still resolve so a pinned fetch has an address set.
+    if (isIP(bare)) return { url, addresses: [{ address: bare, family: isIP(bare) }] };
+    try {
+      const answers = await (options.lookupImpl || defaultLookup)(bare);
+      if (answers.length) return { url, addresses: answers };
+    } catch { /* fall through to hostname-as-address for the lookup pin */ }
+    return { url, addresses: [] };
+  }
+  if (!isAllowedUrlPort(url, options.allowedPorts)) {
+    throw new SsrfBlockedError('URL port is not allowed');
+  }
   if (isPrivateHostname(url.hostname)) {
     throw new SsrfBlockedError('Local and private network addresses are not allowed');
   }
-  const bare = url.hostname.replace(/^\[|\]$/g, '');
-  if (isIP(bare)) return url; // literal already judged above
+  if (isIP(bare)) {
+    return { url, addresses: [{ address: bare, family: isIP(bare) }] };
+  }
 
   let answers: Array<{ address: string; family: number }>;
   try {
@@ -151,5 +257,12 @@ export async function assertPublicUrl(
       throw new SsrfBlockedError('Hostname resolves to a private network address');
     }
   }
-  return url;
+  return { url, addresses: answers };
+}
+
+export async function assertPublicUrl(
+  rawUrl: string | URL,
+  options: AssertPublicUrlOptions = {},
+): Promise<URL> {
+  return (await resolvePublicUrl(rawUrl, options)).url;
 }

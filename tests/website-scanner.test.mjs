@@ -47,8 +47,7 @@ describe('WebsiteScannerService', () => {
         </body>
       </html>`;
 
-    const originalFetch = global.fetch;
-    global.fetch = async (input) => {
+    const fetchImpl = async (input) => {
       const url = String(input);
       if (url === 'https://example.com/') {
         return createHtmlResponse(html);
@@ -65,7 +64,7 @@ describe('WebsiteScannerService', () => {
       return createHtmlResponse('<html><body><h1>Fallback</h1></body></html>');
     };
 
-    const service = createWebsiteScannerService({ dbPath, dnsLookup: async () => [{ address: '93.184.215.14', family: 4 }] });
+    const service = createWebsiteScannerService({ dbPath, fetchImpl, dnsLookup: async () => [{ address: '93.184.215.14', family: 4 }] });
     try {
       const result = await service.scanWebsite({ tenantId: 'tenant-1', url: 'https://example.com', maxPages: 4, respectRobotsTxt: false });
 
@@ -76,7 +75,6 @@ describe('WebsiteScannerService', () => {
       expect(result.report.extracted.contact).toEqual(expect.arrayContaining([expect.stringContaining('hello@acme.example')]) );
       expect(result.report.summary.tenantId).toBe('tenant-1');
     } finally {
-      global.fetch = originalFetch;
       service.close();
     }
   });
@@ -112,14 +110,13 @@ describe('WebsiteScannerService', () => {
       "sameAs": ["https://www.linkedin.com/company/northwind-labs"]
     }`;
 
-    const originalFetch = global.fetch;
-    global.fetch = async () => ({
+    const fetchImpl = async () => ({
       ok: true,
       headers: { get: () => 'text/html; charset=utf-8' },
       text: async () => `<html><head><script type="application/ld+json">${structuredData}</script>${html.replace(/<body[^>]*>/, '<body>')}</head></html>`,
     });
 
-    const service = createWebsiteScannerService({ dbPath, dnsLookup: async () => [{ address: '93.184.215.14', family: 4 }] });
+    const service = createWebsiteScannerService({ dbPath, fetchImpl, dnsLookup: async () => [{ address: '93.184.215.14', family: 4 }] });
     try {
       const result = await service.scanWebsite({ tenantId: 'tenant-3', url: 'https://northwind.example', maxPages: 1, respectRobotsTxt: false });
 
@@ -140,7 +137,6 @@ describe('WebsiteScannerService', () => {
         db.close();
       }
     } finally {
-      global.fetch = originalFetch;
       service.close();
     }
   });
@@ -148,10 +144,9 @@ describe('WebsiteScannerService', () => {
   it('supports rescanning and detects unchanged pages', async () => {
     const html = '<html><head><title>Acme Studio</title></head><body><h1>Acme Studio</h1><p>We help brands grow.</p></body></html>';
 
-    const originalFetch = global.fetch;
-    global.fetch = async () => createHtmlResponse(html);
+    const fetchImpl = async () => createHtmlResponse(html);
 
-    const service = createWebsiteScannerService({ dbPath, dnsLookup: async () => [{ address: '93.184.215.14', family: 4 }] });
+    const service = createWebsiteScannerService({ dbPath, fetchImpl, dnsLookup: async () => [{ address: '93.184.215.14', family: 4 }] });
     try {
       const first = await service.scanWebsite({ tenantId: 'tenant-2', url: 'https://example.com', maxPages: 1, respectRobotsTxt: false });
       const second = await service.scanWebsite({ tenantId: 'tenant-2', url: 'https://example.com', maxPages: 1, respectRobotsTxt: false });
@@ -162,7 +157,6 @@ describe('WebsiteScannerService', () => {
       expect(second.report.summary.changedPageCount).toBe(0);
       expect(second.report.summary.unchangedPageCount).toBeGreaterThan(0);
     } finally {
-      global.fetch = originalFetch;
       service.close();
     }
   });

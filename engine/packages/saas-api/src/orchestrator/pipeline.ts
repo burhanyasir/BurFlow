@@ -6,7 +6,6 @@ import { composeResponse, CompositionResult } from './response-composer';
 import { TenantPolicy } from './types';
 import { TAKEOVER_ACKNOWLEDGEMENT } from '@conversation-engine/saas-core';
 import { KnowledgeBaseProvider, PayloadValidationError, UpstreamLLMError } from '@conversation-engine/conversation-orchestrator';
-import { maybeTrigger } from '../services/lead-alert-service';
 
 export interface PipelineInput {
   message: string;
@@ -71,7 +70,10 @@ function evictStaleLocks(): void {
 
 const SESSION_LOCK_WAIT_MS = 12_000;
 
-async function acquireSessionLock(sessionId: string): Promise<() => void> {
+async function acquireSessionLock(tenantId: string, sessionId: string): Promise<() => void> {
+  // Tenant-scoped: identical sessionIds under different tenants must not
+  // serialize (or block) each other.
+  sessionId = `${tenantId}\u0000${sessionId}`;
   evictStaleLocks();
   // Bounded wait: a wedged previous turn must not queue this visitor
   // forever (empty bubble, no error). After the wait budget, proceed
@@ -114,7 +116,7 @@ export async function executePipeline(input: PipelineInput): Promise<PipelineRes
   const { message, sessionId, tenantId, brainFunction, policy, knowledgeBaseProvider: kbProvider, businessProfile } = input;
 
   // Acquire per-session lock to prevent concurrent state corruption
-  const releaseLock = await acquireSessionLock(sessionId);
+  const releaseLock = await acquireSessionLock(tenantId, sessionId);
   try {
   const traceId = `${sessionId.slice(-8)}-${Date.now() % 10000}`;
 
@@ -336,27 +338,11 @@ export async function executePipeline(input: PipelineInput): Promise<PipelineRes
     stateManager.recordTurn(state, message, finalResponse, state.ledger.questionsAnswered);
   }
 
-  // Non-blocking lead qualification alert
-  // Fires when funnelStage transitions to 'qualify'/'booking' or when contact details are provided.
-  // NOTE: only the legacy LEAD_ALERT_WEBHOOK_URL path is used here. Tenant
-  // configured channels (widget config) are dispatched by the chat/whatsapp
-  // routes via captureLeadFromTurn (dispatchLeadNotifications / notifyLeadCaptured),
-  // which gates on isNew / qualificationChanged and honors notifyThreshold.
-  // Plumb the tenant config into this call and every turn double-alerts.
-  try {
-    // Fire-and-forget: a slow webhook/email must never hold the visitor's
-    // turn (or the session lock) hostage.
-    void maybeTrigger(
-      state.tenantId ?? input.tenantId,
-      state.stage,
-      brainOutput?.extractedLead
-        ? { email: brainOutput.extractedLead.email ?? undefined, phone: brainOutput.extractedLead.phone ?? undefined }
-        : null,
-      state.knownFacts.useCase || state.knownFacts.industry || '',
-      [...state.ledger.topicsCovered, ...state.ledger.topicsPending]
-    ).catch(() => {});
-  } catch {}
-
+  // Lead alerts are dispatched by the chat/whatsapp routes via
+  // captureLeadFromTurn, gated on isNew/qualificationChanged and sent only
+  // to the tenant's own configured channels. The pipeline must not fire a
+  // global webhook here: it ran every turn for every tenant and shipped
+  // lead PII (email/phone/summary) to one shared endpoint.
   // Log metrics
   stateManager.logMetrics(state, traceId);
 
@@ -451,8 +437,8 @@ function logBrainTrace(traceId: string, output: any): void {
   console.log(`[ORCH:${traceId}] Strat: primary=${strategy.primaryGoal || '?'} topic=${strategy.topicToAnswer || '?'} follow=${strategy.followUpTopic || '?'}`);
 }
 
-export function getState(sessionId: string): OrchestratorState | undefined {
-  return stateManager.get(sessionId);
+export function getState(sessionId: string, tenantId: string): OrchestratorState | undefined {
+  return stateManager.get(sessionId, tenantId);
 }
 
 const BANNED_QUICK_REPLY_KEYWORDS = ['human', 'person', 'contact', 'support', 'talk', 'representative', 'agent', 'team', 'help', 'speak to', 'call us', 'reach out', 'talk later'];

@@ -5,9 +5,9 @@ import {
   UsageRepository, KnowledgeBaseRepository, KbDocumentRepository,
   ApiKeyRepository, AnalyticsRepository, SubscriptionRepository,
   MessageRepository, LeadRepository, HandoffRequestRepository,
-  TeamMemberRepository, findPlanByWhopPlanId,
+  TeamMemberRepository, findPlanByWhopPlanId, normalizePlanId,
 } from '@conversation-engine/saas-core';
-import { parseWhopEvent, WHOP_ACTIVATE_EVENTS, WHOP_DEACTIVATE_EVENTS } from './whop-webhooks';
+import { parseWhopEvent, whopEventAction } from './whop-webhooks';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { validateUUID } from '../middleware/validate';
 import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
@@ -64,6 +64,20 @@ export function createOwnerAdminRoutes(
     }
   };
 
+  // Owner actions on a tenant that does not exist used to return ok:true
+  // (both UPDATEs no-op'd), and on a tenant with no subscription row they
+  // updated only the tenant row — split state the billing page then
+  // contradicted. Every action now 404s on a missing tenant and inits
+  // the subscription row first when one is missing.
+  function requireTenant(tenantId: string, res: Response): boolean {
+    if (!tenantRepo.findById(tenantId)) {
+      res.status(404).json({ error: 'Tenant not found' });
+      return false;
+    }
+    if (!subRepo.findByTenant(tenantId)) subRepo.init(tenantId, 'free');
+    return true;
+  }
+
   // ─── TENANT LIST with full details ───────────────────────────────────
   router.get('/tenants', ownerOnly, (req: Request, res: Response) => {
     try {
@@ -96,7 +110,7 @@ export function createOwnerAdminRoutes(
           slug: tenant.slug || '',
           ownerEmail: owner?.email || 'Unknown',
           ownerName: owner?.name || 'Unknown',
-          plan: s?.plan || tenant.plan || 'free',
+          plan: normalizePlanId(s?.plan || tenant.plan || 'free'),
           subscriptionStatus: s?.status || tenant.subscriptionStatus || 'none',
           currentPeriodEnd: s?.currentPeriodEnd || tenant.subscriptionPeriodEnd || null,
           trialEnd: s?.trialEnd || tenant.trialEndsAt || null,
@@ -163,14 +177,14 @@ export function createOwnerAdminRoutes(
       const leads = leadRepo.findByTenant(tenantId, 1, 1);
       const apiKeys = apiKeyRepo.findByTenant(tenantId);
 
-      const planLimits = getPlanLimits(sub?.plan || 'free');
+      const planLimits = getPlanLimits(sub?.plan || tenant.plan || 'free');
 
       res.json({
         tenant: {
           id: tenant.id,
           name: tenant.name,
           slug: tenant.slug,
-          plan: tenant.plan,
+          plan: normalizePlanId(tenant.plan),
           subscriptionStatus: tenant.subscriptionStatus,
           subscriptionPeriodEnd: tenant.subscriptionPeriodEnd,
           customDomain: tenant.customDomain,
@@ -180,7 +194,7 @@ export function createOwnerAdminRoutes(
         },
         owner: owner ? { id: owner.id, email: owner.email, name: owner.name, emailVerified: owner.emailVerified } : null,
         subscription: sub ? {
-          plan: sub.plan,
+          plan: normalizePlanId(sub.plan),
           status: sub.status,
           currentPeriodStart: sub.currentPeriodStart,
           currentPeriodEnd: sub.currentPeriodEnd,
@@ -235,19 +249,21 @@ export function createOwnerAdminRoutes(
       if (!billingPeriod) {
         return res.status(400).json({ error: 'Invalid billingPeriod. Must be month or year' });
       }
-      const normalizedPlan = plan === 'professional' ? 'pro' : plan;
+      if (!requireTenant(tenantId, res)) return;
+      const normalizedPlan = normalizePlanId(plan);
       const now = new Date().toISOString();
       const end = periodEnd || approvalPeriodEnd(billingPeriod);
 
       subRepo.update(tenantId, {
-        plan: normalizedPlan,
+        plan: normalizedPlan as any,
         status: 'active',
         currentPeriodStart: now,
         currentPeriodEnd: end,
-        cancelledAt: undefined,
+        trialEnd: null,
+        cancelledAt: null,
       });
       tenantRepo.update(tenantId, {
-        plan: normalizedPlan,
+        plan: normalizedPlan as any,
         subscriptionStatus: 'active',
         subscriptionPeriodEnd: end,
       });
@@ -273,7 +289,13 @@ export function createOwnerAdminRoutes(
         return res.status(400).json({ error: `Invalid status. Must be one of: ${VALID_STATUSES.join(', ')}` });
       }
 
-      subRepo.update(tenantId, { status });
+      if (!requireTenant(tenantId, res)) return;
+      // Keep cancelledAt in step with status: cancelling stamps it,
+      // returning to active/trialing clears it (null, not undefined).
+      const cancelledAt = status === 'cancelled'
+        ? new Date().toISOString()
+        : (status === 'active' || status === 'trialing') ? null : undefined;
+      subRepo.update(tenantId, { status, ...(cancelledAt !== undefined ? { cancelledAt } : {}) });
       tenantRepo.update(tenantId, { subscriptionStatus: status });
 
       createContextLogger(logger).info({ tenantId, status }, 'Owner updated subscription status');
@@ -294,9 +316,13 @@ export function createOwnerAdminRoutes(
       const { days } = req.body;
       const addDays = Math.max(1, Math.min(365, Number(days) || 30));
 
+      if (!requireTenant(tenantId, res)) return;
       const sub = subRepo.findByTenant(tenantId);
+      // Extending an already-expired period must count from now, or the
+      // extension can land in the past and change nothing.
       const currentEnd = sub?.currentPeriodEnd ? new Date(sub.currentPeriodEnd) : new Date();
-      const newEnd = new Date(currentEnd.getTime() + addDays * 24 * 60 * 60 * 1000).toISOString();
+      const base = Math.max(currentEnd.getTime(), Date.now());
+      const newEnd = new Date(base + addDays * 24 * 60 * 60 * 1000).toISOString();
 
       subRepo.update(tenantId, { currentPeriodEnd: newEnd });
       tenantRepo.update(tenantId, { subscriptionPeriodEnd: newEnd });
@@ -316,6 +342,7 @@ export function createOwnerAdminRoutes(
       if (uuidErr) return res.status(400).json({ error: uuidErr.message, field: uuidErr.field });
 
       const { tenantId } = req.params;
+      if (!requireTenant(tenantId, res)) return;
       const now = new Date().toISOString();
 
       subRepo.update(tenantId, { status: 'cancelled', cancelledAt: now });
@@ -336,14 +363,16 @@ export function createOwnerAdminRoutes(
       if (uuidErr) return res.status(400).json({ error: uuidErr.message, field: uuidErr.field });
 
       const { tenantId } = req.params;
+      if (!requireTenant(tenantId, res)) return;
       const now = new Date().toISOString();
       const end = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 
       const sub = subRepo.findByTenant(tenantId);
-      const plan = sub?.plan && sub.plan !== 'free' ? sub.plan : 'starter';
+      const stored = normalizePlanId(sub?.plan);
+      const plan = stored !== 'free' ? stored : 'starter';
 
-      subRepo.update(tenantId, { plan, status: 'active', currentPeriodStart: now, currentPeriodEnd: end, cancelledAt: undefined });
-      tenantRepo.update(tenantId, { plan, subscriptionStatus: 'active', subscriptionPeriodEnd: end });
+      subRepo.update(tenantId, { plan: plan as any, status: 'active', currentPeriodStart: now, currentPeriodEnd: end, trialEnd: null, cancelledAt: null });
+      tenantRepo.update(tenantId, { plan: plan as any, subscriptionStatus: 'active', subscriptionPeriodEnd: end });
 
       createContextLogger(logger).info({ tenantId, plan }, 'Owner reactivated subscription');
       res.json({ ok: true, plan, status: 'active', periodEnd: end });
@@ -382,6 +411,7 @@ export function createOwnerAdminRoutes(
       if (!name || name.trim().length < 2) {
         return res.status(400).json({ error: 'Name must be at least 2 characters' });
       }
+      if (!tenantRepo.findById(tenantId)) return res.status(404).json({ error: 'Tenant not found' });
       tenantRepo.update(tenantId, { name: name.trim() });
       res.json({ ok: true, name: name.trim() });
     } catch (err: any) {
@@ -412,14 +442,14 @@ export function createOwnerAdminRoutes(
       const user = userRepo.create({ email, password, name: name.trim() });
       const tenant = tenantRepo.create({ name: name.trim(), ownerId: user.id });
 
-      const normalizedPlan = plan && VALID_PLANS.includes(plan) ? (plan === 'professional' ? 'pro' : plan) : 'free';
+      const normalizedPlan = plan && VALID_PLANS.includes(plan) ? normalizePlanId(plan) : 'free';
       const now = new Date().toISOString();
       const periodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 
-      subRepo.init(tenant.id, normalizedPlan);
+      subRepo.init(tenant.id, normalizedPlan as any);
       if (normalizedPlan !== 'free') {
-        subRepo.update(tenant.id, { plan: normalizedPlan, status: 'active', currentPeriodStart: now, currentPeriodEnd: periodEnd });
-        tenantRepo.update(tenant.id, { plan: normalizedPlan, subscriptionStatus: 'active', subscriptionPeriodEnd: periodEnd });
+        subRepo.update(tenant.id, { plan: normalizedPlan as any, status: 'active', currentPeriodStart: now, currentPeriodEnd: periodEnd, trialEnd: null, cancelledAt: null });
+        tenantRepo.update(tenant.id, { plan: normalizedPlan as any, subscriptionStatus: 'active', subscriptionPeriodEnd: periodEnd });
       }
 
       createContextLogger(logger).info({ tenantId: tenant.id, email, plan: normalizedPlan }, 'Owner created tenant');
@@ -502,8 +532,7 @@ export function createOwnerAdminRoutes(
     try {
       const event = JSON.parse(row.payload || '{}');
       parsed = parseWhopEvent(event);
-      const d = event?.data || {};
-      amount = typeof d.total === 'number' ? d.total : (typeof d.amount === 'number' ? d.amount : null);
+      amount = parsed.amount;
     } catch { /* payload unreadable — surface the row anyway */ }
     return {
       id: row.id,
@@ -545,33 +574,49 @@ export function createOwnerAdminRoutes(
     try { event = JSON.parse(row.payload || '{}'); } catch { /* parsed fields empty */ }
     const parsed = parseWhopEvent(event);
     const type = parsed.type || row.event_type;
+    // Same status-based classification as the webhook: a dead-lettered
+    // membership.updated resolves by its payload status, not its name.
+    const action = whopEventAction(parsed);
 
-    if (WHOP_ACTIVATE_EVENTS.has(type)) {
+    if (action === 'activate') {
       const planId = findPlanByWhopPlanId(parsed.variantId);
       if (!planId) {
         return res.status(409).json({ error: 'Variant does not map to a configured tier — fix WHOP_PLAN_*/WHOP_VARIANT_* env first, then resolve' });
       }
       if (!subRepo.findByTenant(tenantId)) subRepo.init(tenantId, 'free');
+      const existingEnd = subRepo.findByTenant(tenantId)?.currentPeriodEnd;
+      const periodEnd = existingEnd && new Date(existingEnd).getTime() > Date.now()
+        ? existingEnd
+        : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
       subRepo.update(tenantId, {
         plan: planId as any, status: 'active',
+        currentPeriodEnd: periodEnd,
         paddleSubscriptionId: parsed.membershipId || undefined,
         paddleCustomerId: parsed.customerId || undefined,
         paddlePriceId: parsed.variantId || undefined,
-        cancelledAt: undefined,
+        trialEnd: null,
+        cancelledAt: null,
       } as any);
       tenantRepo.update(tenantId, {
-        plan: planId as any, subscriptionStatus: 'active',
+        plan: planId as any, subscriptionStatus: 'active', subscriptionPeriodEnd: periodEnd,
         paddleCustomerId: parsed.customerId || undefined,
       } as any);
-    } else if (WHOP_DEACTIVATE_EVENTS.has(type)) {
+    } else if (action === 'deactivate' || action === 'past_due') {
       const sub = subRepo.findByTenant(tenantId);
       const bound = sub?.paddleSubscriptionId || '';
       if (bound && parsed.membershipId && bound !== parsed.membershipId) {
         return res.status(409).json({ error: 'Membership does not match the workspace bound membership — refusing to downgrade' });
       }
       if (!sub) subRepo.init(tenantId, 'free');
-      subRepo.update(tenantId, { status: 'cancelled', plan: 'free', cancelledAt: new Date().toISOString() } as any);
-      tenantRepo.update(tenantId, { plan: 'free', subscriptionStatus: 'cancelled' } as any);
+      if (action === 'past_due') {
+        if (sub && sub.plan !== 'free') {
+          subRepo.update(tenantId, { status: 'past_due' } as any);
+          tenantRepo.update(tenantId, { subscriptionStatus: 'past_due' } as any);
+        }
+      } else {
+        subRepo.update(tenantId, { status: 'cancelled', plan: 'free', cancelledAt: new Date().toISOString() } as any);
+        tenantRepo.update(tenantId, { plan: 'free', subscriptionStatus: 'cancelled' } as any);
+      }
     } else {
       return res.status(409).json({ error: `Event type ${type} cannot be resolved into a plan change` });
     }
@@ -590,7 +635,7 @@ export function createOwnerAdminRoutes(
 }
 
 function getPlanLimits(plan: string) {
-  const normalizedPlan = plan === 'professional' ? 'pro' : plan === 'enterprise' ? 'advanced' : plan;
+  const normalizedPlan = normalizePlanId(plan);
   const limits: Record<string, { conversations: number; documents: number; knowledgeBases: number; teamMembers: number }> = {
     free: { conversations: 100, documents: 5, knowledgeBases: 1, teamMembers: 1 },
     starter: { conversations: 3000, documents: 50, knowledgeBases: 5, teamMembers: 5 },
@@ -601,7 +646,7 @@ function getPlanLimits(plan: string) {
 }
 
 function getPlanPrice(plan: string): number {
-  const normalizedPlan = plan === 'professional' ? 'pro' : plan === 'enterprise' ? 'advanced' : plan;
+  const normalizedPlan = normalizePlanId(plan);
   const prices: Record<string, number> = { free: 0, starter: 29, pro: 49, advanced: 99 };
   return prices[normalizedPlan] || 0;
 }
@@ -626,7 +671,7 @@ function buildOverview(db: any, tenantRepo: any, subRepo: any, conversationRepo:
   const planDistribution: Record<string, number> = {};
   for (const t of tenants) {
     const s: any = subByTenant.get(t.id);
-    const plan = (s?.plan || t.plan || 'free').toLowerCase();
+    const plan = normalizePlanId((s?.plan || t.plan || 'free').toLowerCase());
     const status = (s?.status || t.subscriptionStatus || 'none').toLowerCase();
     planDistribution[plan] = (planDistribution[plan] || 0) + 1;
     // Modelled MRR: list price x active-status rows. Not collected

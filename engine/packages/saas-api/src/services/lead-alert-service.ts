@@ -21,7 +21,7 @@ export interface LeadAlertConfig {
 }
 
 export interface MaybeTriggerOptions {
-  /** Tenant alert configuration. When absent, falls back to LEAD_ALERT_WEBHOOK_URL. */
+  /** Tenant alert configuration. When absent, no alert is sent. */
   config?: LeadAlertConfig | null;
   /** Test seam for the SSRF-guarded webhook poster. */
   webhookOpts?: SafeWebhookOptions;
@@ -102,8 +102,8 @@ async function dispatchToEmails(recipients: string[], payload: LeadAlertPayload)
  * Dispatches a qualified lead alert to every channel the tenant configured —
  * Slack, a custom webhook, and alert emails — with non-blocking fallbacks:
  * a failure on one channel never throws and never blocks the chat pipeline.
- * When no tenant config is supplied, falls back to the legacy
- * LEAD_ALERT_WEBHOOK_URL environment variable.
+ * Without tenant config nothing is sent — there is deliberately no global
+ * fallback endpoint, which would receive every tenant's lead PII.
  */
 export async function maybeTrigger(
   tenantId: string,
@@ -116,17 +116,7 @@ export async function maybeTrigger(
   const payload = buildPayload(tenantId, funnelStage, contact, conversationSummary, topics);
   const config = options?.config ?? null;
 
-  if (!config) {
-    const webhookUrl = process.env.LEAD_ALERT_WEBHOOK_URL;
-    if (!webhookUrl) return;
-    try {
-      await dispatchWebhook(webhookUrl, payload, options?.webhookOpts);
-    } catch (error) {
-      // Non-blocking: never disrupt the visitor's chat experience
-      console.error('Lead alert dispatch failed', error);
-    }
-    return;
-  }
+  if (!config) return;
 
   const dispatches: Promise<void>[] = [];
   if (config.slackWebhookUrl) {

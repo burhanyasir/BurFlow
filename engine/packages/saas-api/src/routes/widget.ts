@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { WidgetConfigRepository, TenantRepository, deriveWidgetDefaults, assertPublicUrl, isPrivateHostname } from '@conversation-engine/saas-core';
+import { WidgetConfigRepository, TenantRepository, deriveWidgetDefaults, assertPublicUrl, fetchPublicUrl, isPrivateHostname, isAllowedUrlPort } from '@conversation-engine/saas-core';
 import type { WidgetDerivedDefaults } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { loadWidgetKnowledgeChunks } from '../utils/knowledge-chunks';
@@ -83,6 +83,9 @@ function webhookUrlError(field: string, clean: string): string | null {
   if (url.username || url.password) return `${field} must not contain embedded credentials`;
   if (process.env.ALLOW_PRIVATE_WEBHOOK_URLS !== 'true' && isPrivateHostname(url.hostname)) {
     return `${field} must point to a public host, not a private or local address`;
+  }
+  if (process.env.WEBHOOK_ALLOW_NONSTANDARD_PORTS !== 'true' && !isAllowedUrlPort(url)) {
+    return `${field} must use the standard port for its scheme (443)`;
   }
   return null;
 }
@@ -1126,35 +1129,38 @@ export function createWidgetRoutes(
       for (let hop = 0; hop <= 3; hop++) {
         await assertPublicUrl(current);
         const controller = new AbortController();
+        // Deadline covers headers AND body (slow-drip), and the
+        // connection is pinned to the validated addresses.
         const timer = setTimeout(() => controller.abort(), 8000);
-        let resp: any;
         try {
-          resp = await fetch(current, { redirect: 'manual', signal: controller.signal, headers: { 'User-Agent': 'BurFlow-Install-Check/1.0', Accept: 'text/html' } });
+          const resp: any = await fetchPublicUrl(current, { redirect: 'manual', signal: controller.signal, headers: { 'User-Agent': 'BurFlow-Install-Check/1.0', Accept: 'text/html' } });
+          status = resp.status;
+          if (status >= 300 && status < 400) {
+            const loc = resp.headers.get('location');
+            if (!loc || hop === 3) break;
+            try { await resp.body?.cancel(); } catch { /* best effort */ }
+            current = new URL(loc, current).toString();
+            continue;
+          }
+          const ctype = resp.headers.get('content-type') || '';
+          if (!ctype.includes('text/html') && !ctype.includes('application/xhtml')) {
+            return res.json({ installed: false, scriptFound: false, tenantFound: false, status });
+          }
+          const reader = resp.body?.getReader();
+          if (!reader) break;
+          const chunks: Uint8Array[] = [];
+          let total = 0;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const room = 2 * 1024 * 1024 - total;
+            chunks.push(value.byteLength > room ? value.subarray(0, room) : value);
+            total += value.byteLength;
+            if (total >= 2 * 1024 * 1024) { await reader.cancel(); break; }
+          }
+          html = Buffer.concat(chunks).toString('utf8');
+          break;
         } finally { clearTimeout(timer); }
-        status = resp.status;
-        if (status >= 300 && status < 400) {
-          const loc = resp.headers.get('location');
-          if (!loc || hop === 3) break;
-          current = new URL(loc, current).toString();
-          continue;
-        }
-        const ctype = resp.headers.get('content-type') || '';
-        if (!ctype.includes('text/html') && !ctype.includes('application/xhtml')) {
-          return res.json({ installed: false, scriptFound: false, tenantFound: false, status });
-        }
-        const reader = resp.body?.getReader();
-        if (!reader) break;
-        const chunks: Uint8Array[] = [];
-        let total = 0;
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          total += value.byteLength;
-          if (total > 2 * 1024 * 1024) { await reader.cancel(); break; }
-          chunks.push(value);
-        }
-        html = Buffer.concat(chunks).toString('utf8');
-        break;
       }
       // Strip HTML comments first: a snippet pasted inside <!-- ... -->
       // (or left in a commented-out theme block) never executes, so it

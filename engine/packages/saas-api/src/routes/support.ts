@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
-import { UserRepository, TenantRepository, ConversationRepository, MessageRepository, SubscriptionRepository, WidgetConfigRepository, TeamMemberRepository, type SqlDatabase, MailerService } from '@conversation-engine/saas-core';
+import { UserRepository, TenantRepository, ConversationRepository, MessageRepository, SubscriptionRepository, WidgetConfigRepository, TeamMemberRepository, normalizePlanId, type SqlDatabase, MailerService } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { randomBytes } from 'crypto';
 import { verifyWidgetToken, checkAllowedOrigin } from '../middleware/auth';
@@ -11,6 +11,20 @@ import { takeoverEvents } from '../services/takeover-events';
 
 const logger = createLogger('saas-api:support');
 function generateId(): string { return randomBytes(16).toString('hex'); }
+
+// Support tickets, payment confirmations, and handoff conversations are
+// minted above as 32-char hex (no dashes), so dashed-UUID validation
+// rejected every real ID: owner ticket/payment actions always 400'd and
+// manual payment approval was dead. Accept the minted format and dashed
+// UUIDs (core conversation rows) alike — same fix subscription-requests
+// already carries.
+const SUPPORT_ID_RE = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+function validateSupportId(value: unknown, field: string): { field: string; message: string } | null {
+  return typeof value === 'string' && SUPPORT_ID_RE.test(value)
+    ? null
+    : { field, message: 'Must be a valid id' };
+}
+const VALID_PAYMENT_PLANS = ['free', 'starter', 'pro', 'professional', 'advanced', 'enterprise'];
 
 export function createSupportRoutes(
   userRepo: UserRepository,
@@ -41,6 +55,13 @@ export function createSupportRoutes(
       billing_period TEXT DEFAULT 'month', amount TEXT NOT NULL, currency TEXT DEFAULT 'PKR',
       wallet_account TEXT NOT NULL, screenshot_url TEXT, status TEXT DEFAULT 'pending',
       owner_notes TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+    // subscription_requests ships via PG migration 003 only; without this
+    // the inbox query and payment approval 500 on SQLite/dev databases.
+    db.exec(`CREATE TABLE IF NOT EXISTS subscription_requests (
+      id TEXT PRIMARY KEY, tenant_id TEXT, user_email TEXT NOT NULL, user_name TEXT,
+      requested_plan TEXT NOT NULL, billing_period TEXT DEFAULT 'monthly',
+      status TEXT DEFAULT 'pending', owner_notes TEXT,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_support_tickets_status ON support_tickets(status)`);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_support_tickets_user ON support_tickets(user_email)`);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_support_tickets_tenant ON support_tickets(tenant_id)`);
@@ -58,6 +79,12 @@ export function createSupportRoutes(
     try {
       const payload = jwt.verify(authHeader.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;
       if (payload.role !== 'owner' || payload.panel !== 'owner') return res.status(403).json({ error: 'Owner access required' });
+      // Approving a payment activates a paid plan: require the configured
+      // platform-owner identity too (mirrors owner-admin); fail closed.
+      const ownerEmail = process.env.OWNER_EMAIL;
+      if (!ownerEmail || typeof payload.email !== 'string' || payload.email.toLowerCase() !== ownerEmail.toLowerCase()) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
       next();
     } catch { return res.status(401).json({ error: 'Invalid token' }); }
   };
@@ -110,6 +137,7 @@ export function createSupportRoutes(
     const err = validateEntityId(req.params.convId, 'convId');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
     try {
+      if (!conversationRepo.findById(req.params.convId)) return res.status(404).json({ error: 'Conversation not found' });
       const { messages } = messageRepo.listByConversation(req.params.convId, 1, 100);
       res.json({ messages });
     } catch (err: any) {
@@ -184,6 +212,9 @@ export function createSupportRoutes(
     try {
       const { content } = req.body;
       if (!content) return res.status(400).json({ error: 'Message required' });
+      if (!db.prepare('SELECT id FROM support_tickets WHERE id = ?').get(req.params.ticketId)) {
+        return res.status(404).json({ error: 'Ticket not found' });
+      }
       const now = new Date().toISOString();
       db.prepare(
         'INSERT INTO support_messages (id, ticket_id, sender_type, sender_email, content, created_at) VALUES (?, ?, ?, ?, ?, ?)'
@@ -198,6 +229,9 @@ export function createSupportRoutes(
     const err = validateEntityId(req.params.ticketId, 'ticketId');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
     try {
+      if (!db.prepare('SELECT id FROM support_tickets WHERE id = ?').get(req.params.ticketId)) {
+        return res.status(404).json({ error: 'Ticket not found' });
+      }
       db.prepare('UPDATE support_tickets SET status = ?, updated_at = ? WHERE id = ?').run('closed', new Date().toISOString(), req.params.ticketId);
       res.json({ ok: true });
     } catch (err: any) { res.status(500).json({ error: 'Failed' }); }
@@ -218,8 +252,12 @@ export function createSupportRoutes(
         return res.status(403).json({ error: 'Insufficient permissions' });
       }
 
-      const { requestedPlan, amount, walletAccount, screenshotUrl } = req.body;
+      const { amount, walletAccount, screenshotUrl } = req.body;
+      const requestedPlan = typeof req.body.requestedPlan === 'string' ? req.body.requestedPlan : '';
       if (!requestedPlan) return res.status(400).json({ error: 'Plan required' });
+      if (!VALID_PAYMENT_PLANS.includes(requestedPlan)) {
+        return res.status(400).json({ error: `Invalid plan. Must be one of: ${VALID_PAYMENT_PLANS.join(', ')}` });
+      }
       const billingPeriod = billingPeriodFromBody(req.body);
       if (!billingPeriod) return res.status(400).json({ error: 'Invalid billingPeriod. Must be month or year' });
 
@@ -227,7 +265,7 @@ export function createSupportRoutes(
       const now = new Date().toISOString();
       db.prepare(
         'INSERT INTO payment_confirmations (id, tenant_id, user_email, requested_plan, billing_period, amount, currency, wallet_account, screenshot_url, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-      ).run(id, tenant?.id || null, user?.email || payload.email, requestedPlan, billingPeriod, amount || '0', 'PKR', walletAccount || process.env.DEFAULT_WALLET_ACCOUNT || '', screenshotUrl || null, 'pending', now, now);
+      ).run(id, tenant?.id || null, user?.email || payload.email, normalizePlanId(requestedPlan), billingPeriod, amount || '0', 'PKR', walletAccount || process.env.DEFAULT_WALLET_ACCOUNT || '', screenshotUrl || null, 'pending', now, now);
 
       createContextLogger(logger).info({ paymentId: id, email: user?.email, plan: requestedPlan }, 'Payment confirmation submitted');
       res.json({ ok: true, paymentId: id, billingPeriod });
@@ -259,24 +297,31 @@ export function createSupportRoutes(
       if (!row) return res.status(404).json({ error: 'Payment not found' });
       if (row.status !== 'pending') return res.status(400).json({ error: 'Already processed' });
 
+      if (!row.tenant_id || !tenantRepo.findById(row.tenant_id)) {
+        return res.status(404).json({ error: 'Tenant not found' });
+      }
+      if (!VALID_PAYMENT_PLANS.includes(row.requested_plan)) {
+        return res.status(400).json({ error: 'Payment requests an unknown plan' });
+      }
+      const plan = normalizePlanId(row.requested_plan);
       const now = new Date().toISOString();
       // Yearly payments activate for a year, not the old fixed 30 days.
       const periodEnd = approvalPeriodEnd(row.billing_period);
 
       // Activate plan on tenant — ensure subscription row exists first
-      subRepo.init(row.tenant_id, row.requested_plan);
+      subRepo.init(row.tenant_id, plan as any);
       subRepo.update(row.tenant_id, {
-        plan: row.requested_plan,
+        plan: plan as any,
         status: 'active',
         currentPeriodStart: now,
         currentPeriodEnd: periodEnd,
-        trialEnd: undefined,
-        cancelledAt: undefined,
+        trialEnd: null,
+        cancelledAt: null,
       });
 
       db.prepare(
         'UPDATE tenants SET plan = ?, subscription_status = ?, subscription_period_end = ?, updated_at = ? WHERE id = ?'
-      ).run(row.requested_plan, 'active', periodEnd, now, row.tenant_id);
+      ).run(plan, 'active', periodEnd, now, row.tenant_id);
 
       // Also approve the subscription request if one exists
       db.prepare(
@@ -287,7 +332,7 @@ export function createSupportRoutes(
         'UPDATE payment_confirmations SET status = ?, owner_notes = ?, updated_at = ? WHERE id = ?'
       ).run('approved', req.body.notes || '', now, id);
 
-      createContextLogger(logger).info({ paymentId: id, plan: row.requested_plan }, 'Payment approved');
+      createContextLogger(logger).info({ paymentId: id, plan }, 'Payment approved');
       res.json({ ok: true });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Approve payment failed');
@@ -300,6 +345,9 @@ export function createSupportRoutes(
     const err = validateEntityId(req.params.id, 'id');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
     try {
+      const row = db.prepare('SELECT status FROM payment_confirmations WHERE id = ?').get(req.params.id) as any;
+      if (!row) return res.status(404).json({ error: 'Payment not found' });
+      if (row.status !== 'pending') return res.status(400).json({ error: 'Already processed' });
       const now = new Date().toISOString();
       db.prepare(
         'UPDATE payment_confirmations SET status = ?, owner_notes = ?, updated_at = ? WHERE id = ?'

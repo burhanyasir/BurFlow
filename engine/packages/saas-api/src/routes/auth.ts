@@ -601,10 +601,21 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       if (user) {
         // Link: same verified email = same person. Mark verified and
         // fill in the avatar if we do not have one yet.
+        // Pre-hijacking guard: if the existing account never verified its
+        // email, its password was never proven to belong to the mailbox
+        // owner — an attacker may have pre-registered the victim's email.
+        // Rotate to an unusable password and revoke refresh sessions so
+        // only the Google-proven owner keeps access; password reset can
+        // set a fresh password later.
+        const wasUnverified = !user.emailVerified;
         user = userRepo.update(user.id, {
           emailVerified: true,
+          ...(wasUnverified ? { passwordHash: hashPassword(randomBytes(32).toString('base64url')) } : {}),
           ...(avatarUrl && !user.avatarUrl ? { avatarUrl } : {}),
         }) || user;
+        if (wasUnverified) {
+          try { refreshTokenRepo.revokeAllForUser(user.id); } catch { /* session issue below still proceeds */ }
+        }
         tenant = tenantRepo.findByOwner(user.id)[0] || tenantRepo.findByMember(user.id)[0];
         if (!tenant) tenant = provisionWorkspace(user);
       } else {

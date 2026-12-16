@@ -64,8 +64,10 @@ export type {
   CrawlPage, ScannerOptions, ScanStartOptions, ScannerDeps,
 } from './services/website-scanner';
 export { BrandExtractor } from './services/brand-extractor';
-export { assertPublicUrl, isPrivateHostname, isPrivateIpAddress, SsrfBlockedError } from './services/ssrf-guard';
-export type { AssertPublicUrlOptions, DnsLookupAll } from './services/ssrf-guard';
+export { assertPublicUrl, resolvePublicUrl, isPrivateHostname, isPrivateIpAddress, isAllowedUrlPort, SsrfBlockedError } from './services/ssrf-guard';
+export type { AssertPublicUrlOptions, DnsLookupAll, ResolvedPublicUrl } from './services/ssrf-guard';
+export { fetchPublicUrl } from './services/safe-fetch';
+export type { FetchPublicUrlOptions } from './services/safe-fetch';
 export type { BrandExtractorOptions } from './services/brand-extractor';
 export type {
   AnalyticsTimeframe, SummaryMetrics, TopicBreakdown, TopicCount,
@@ -132,12 +134,13 @@ export {
 export type {
   WhopTierConfig, WhopPriceConfig, WhopCountryPriceOverride,
 } from './config/whop-plans';
-export { WHOP_PLANS, getPlanLimits } from './config/plan-limits';
+export { WHOP_PLANS, getPlanLimits, effectivePlanId, isSubscriptionEntitled } from './config/plan-limits';
+export type { EntitlementSubscription } from './config/plan-limits';
 export type { WhopPlanConfig, PlanLimits } from './config/plan-limits';
 // Plan/quota catalog only. StripeClient and the Stripe checkout types are
 // quarantined �?" Whop is the sole billing provider and no production code
 // may reach Stripe anymore.
-export { getPlanConfig, isUnlimited, UNLIMITED_THRESHOLD } from './stripe';
+export { getPlanConfig, normalizePlanId, isUnlimited, UNLIMITED_THRESHOLD } from './stripe';
 export type { PlanConfig, StripePlanConfig } from './stripe';
 export { deriveWidgetDefaults } from './widget-defaults/derive';
 export type { WidgetDerivedDefaults, DerivedStarterButton, DerivedBusinessType } from './widget-defaults/derive';

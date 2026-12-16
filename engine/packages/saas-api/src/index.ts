@@ -50,7 +50,7 @@ import { createKnowledgeBaseRoutes } from './routes/knowledge-base';
 import { createKnowledgeRoutes } from './routes/knowledge';
 import { createOnboardingRoutes } from './routes/onboarding';
 import { createChatRoutes } from './routes/chat';
-import { DbKnowledgeBaseProvider } from './orchestrator';
+import { DbKnowledgeBaseProvider, clearTenantKnowledgeCache } from './orchestrator';
 import { createWidgetRoutes } from './routes/widget';
 import { createPublicRoutes } from './routes/public';
 import { createBillingRoutes } from './routes/billing';
@@ -315,6 +315,7 @@ const websiteScanner = new WebsiteScannerService({
   chunkRepo: kbChunkRepo,
   brandExtractor: new BrandExtractor(),
   embedTexts: embeddingProviderFromEnv(),
+  onKnowledgeChanged: (tenantId: string) => clearTenantKnowledgeCache(tenantId),
 });
 
 // ─── Background KB Index Worker ───────────────────────────────────
@@ -463,7 +464,7 @@ const tenantGuard = requireTenant(tenantRepo);
 // Blocks chat traffic once the current-month conversation count hits the plan limit
 const chatQuotaGuard = createQuotaGuard({
   getCurrentMonthConversations: (tenantId) => usageRepo.getCurrentMonthConversations(tenantId),
-  getPlan: (tenantId) => subRepo.findByTenant(tenantId)?.plan || null,
+  getSubscription: (tenantId) => subRepo.findByTenant(tenantId),
 });
 
 // Visitor behavior ingest: same widget-token auth + tenant + origin checks
@@ -496,7 +497,7 @@ app.get('/api/conversations/:id/handoff', auth, tenantGuard, (req: Request, res:
     if (!conv || conv.tenantId !== tenantId) {
       return res.status(404).json({ error: 'Conversation not found' });
     }
-    const handoff = handoffRepo.findBySession(conv.sessionId);
+    const handoff = handoffRepo.findBySession(tenantId, conv.sessionId);
     res.json({ handoff: handoff || null });
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to fetch handoff info' });
@@ -514,9 +515,9 @@ app.patch('/api/conversations/:id/resolve', auth, tenantGuard, staffOrAbove(), (
       return res.status(404).json({ error: 'Conversation not found' });
     }
     conversationRepo.updateStatus(conv.id, 'ended');
-    const handoff = handoffRepo.findBySession(conv.sessionId);
+    const handoff = handoffRepo.findBySession(tenantId, conv.sessionId);
     if (handoff && handoff.status === 'pending') {
-      handoffRepo.resolve(handoff.id, req.user?.sub || 'owner');
+      handoffRepo.resolve(handoff.id, tenantId, req.user?.sub || 'owner');
     }
     res.json({ success: true });
   } catch (err: any) {
@@ -619,7 +620,7 @@ app.use('/api/billing', auth, tenantGuard, createBillingRoutes(subRepo, tenantRe
 // (≈8 req/min per tenant); 300 req/min/IP leaves ample headroom without
 // exposing admin routes to public traffic.
 app.use('/api/admin', createRateLimit({ windowMs: 60_000, max: 300 }));
-app.use('/api/admin', auth, tenantGuard, createAdminRoutes(userRepo, tenantRepo, conversationRepo, usageRepo, kbRepo, docRepo, apiKeyRepo, analyticsRepo, subRepo, messageRepo, leadRepo, handoffRepo, kbJobQueue));
+app.use('/api/admin', auth, tenantGuard, createAdminRoutes(userRepo, tenantRepo, conversationRepo, usageRepo, kbRepo, docRepo, apiKeyRepo, analyticsRepo, subRepo, messageRepo, leadRepo, handoffRepo, kbJobQueue, { primaryDb: db, knowledgeDb }));
 
 // Owner-only admin panel — full control over tenants, plans, subscriptions
 app.use('/api/owner', createRateLimit({ windowMs: 60_000, max: 300 }));

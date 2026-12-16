@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from 'crypto';
 import {
   SubscriptionRepository, TenantRepository, UserRepository,
   InvoiceRepository, PaymentRepository, BillingEventRepository,
-  PaddleCustomerRepository, findPlanByWhopPlanId, SubscriptionPlan,
+  PaddleCustomerRepository, findPlanByWhopPlanId, getTierWhopPlanId, SubscriptionPlan,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 
@@ -14,15 +14,38 @@ const logger = createLogger('saas-api:whop-webhook');
  * headers webhook-id / webhook-timestamp / webhook-signature (v1,<base64>),
  * HMAC-SHA256 over `${id}.${timestamp}.${rawBody}` keyed by the literal
  * ws_... secret bytes (prefix included, not base64-decoded).
- * Events: payment.succeeded, membership.activated / membership.went_valid
- * activate; membership.deactivated / membership.went_invalid downgrade.
+ *
+ * Event names verified against Whop's current docs (2026-12-16,
+ * docs.whop.com/developer/guides/webhooks + membership-updated /
+ * payment-succeeded references): the documented membership events are
+ * membership.activated, membership.trial_ending_soon and
+ * membership.updated. Losing access (immediate cancel, period-end cancel
+ * landing, failed payment, user leaving) arrives as membership.updated
+ * with the new lifecycle state in data.status — there is no documented
+ * deactivation event, so handling only membership.deactivated /
+ * membership.went_invalid (legacy names, still accepted here) meant a
+ * churned workspace kept its paid plan forever. membership.updated also
+ * fires for activations, cancel_at_period_end toggles and metadata edits,
+ * so it is classified by data.status, never by name alone.
+ *
+ * Whop does not guarantee delivery order and retries failed deliveries
+ * for ~3 days with the same webhook-id. Two consequences handled below:
+ *   - Ordering: an event whose Whop-side timestamp (data.updated_at /
+ *     envelope timestamp) is older than the newest already-applied event
+ *     for the tenant is stale and must not resurrect (or kill) a plan.
+ *   - Idempotency: only a successfully processed event blocks a retry.
+ *     Dead-lettered / ignored records are reprocessed on redelivery, so a
+ *     transient attribution or config failure cannot poison the event id
+ *     forever. Processing failures return 500 so Whop retries.
  *
  * Current Whop payloads are flat: `variant_id` (the price id, still
  * plan_-prefixed), `customer_email`, `membership_id`, `user_id` /
  * `member_id`. Older payloads nest `plan.id`, `user.email`,
  * `membership.id`. Both shapes are parsed — reading only the nested
  * shape meant a real purchase returned 200 while the workspace stayed
- * on the free plan.
+ * on the free plan. Amounts likewise arrive as money objects
+ * (`total: { amount: "49.00", currency: "usd" }`) in the current shape
+ * and as plain numbers (`final_amount: 49`) in older ones.
  *
  * Tenant attribution, strongest first:
  *   1. checkout metadata tenant id (metadata.tenant_id / tenantId),
@@ -59,12 +82,59 @@ export function verifyWhopSignature(secret: string, id: string, timestamp: strin
 
 export const WHOP_ACTIVATE_EVENTS = new Set(['payment.succeeded', 'membership.activated', 'membership.went_valid']);
 export const WHOP_DEACTIVATE_EVENTS = new Set(['membership.deactivated', 'membership.went_invalid']);
+/** Status-carrying events: classified by data.status, see whopEventAction. */
+export const WHOP_MEMBERSHIP_UPDATE_EVENTS = new Set(['membership.updated', 'membership.cancel_at_period_end_changed']);
 
 function str(...values: unknown[]): string {
   for (const v of values) {
     if (typeof v === 'string' && v.trim()) return v.trim();
   }
   return '';
+}
+
+function boolOrNull(...values: unknown[]): boolean | null {
+  for (const v of values) {
+    if (typeof v === 'boolean') return v;
+  }
+  return null;
+}
+
+/** Parse an ISO timestamp to epoch ms; null when absent/unparseable. */
+function timeMs(value: unknown): number | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+export interface WhopAmount { amount: number | null; currency: string }
+
+/**
+ * Payment amount across payload generations: money objects
+ * ({ amount: "49.00", currency: "usd" }), numeric strings, and plain
+ * numbers (legacy final_amount / total). Reading only a numeric
+ * data.total recorded every current-shape payment as amount 0.
+ */
+export function parseWhopAmount(event: any): WhopAmount {
+  const data = event?.data && typeof event.data === 'object' ? event.data : {};
+  const candidates = [
+    data.total, data.final_amount, data.amount_charged, data.presentment_total,
+    data.amount, data.subtotal, data.usd_total,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'number' && Number.isFinite(c)) {
+      return { amount: c, currency: str(data.currency).toUpperCase() || 'USD' };
+    }
+    if (typeof c === 'string' && c.trim() && Number.isFinite(Number(c))) {
+      return { amount: Number(c), currency: str(data.currency).toUpperCase() || 'USD' };
+    }
+    if (c && typeof c === 'object' && c.amount !== undefined && c.amount !== null && Number.isFinite(Number(c.amount))) {
+      return {
+        amount: Number(c.amount),
+        currency: (str(c.currency, data.currency).toUpperCase() || 'USD'),
+      };
+    }
+  }
+  return { amount: null, currency: str(data.currency).toUpperCase() || 'USD' };
 }
 
 export interface ParsedWhopEvent {
@@ -74,6 +144,16 @@ export interface ParsedWhopEvent {
   customerId: string;
   customerEmail: string;
   metadataTenantId: string;
+  /** Membership lifecycle status (data.status), lowercased; '' if absent. */
+  status: string;
+  cancelAtPeriodEnd: boolean | null;
+  /** Legacy validity flag (data.valid); null when absent. */
+  valid: boolean | null;
+  /** Whop-side event time (epoch ms) for ordering; null when unknown. */
+  eventTimeMs: number | null;
+  currentPeriodEnd: string;
+  amount: number | null;
+  currency: string;
 }
 
 /** Parse both the current flat Whop payload and the older nested shape. */
@@ -89,6 +169,7 @@ export function parseWhopEvent(event: any): ParsedWhopEvent {
     ...metaOf(event?.metadata),
     ...metaOf(data.metadata),
   };
+  const { amount, currency } = parseWhopAmount(event);
   return {
     type,
     variantId: str(
@@ -112,7 +193,72 @@ export function parseWhopEvent(event: any): ParsedWhopEvent {
       membership.customer_email, membership.member?.email, membership.user?.email,
     ).toLowerCase(),
     metadataTenantId: str(meta.tenant_id, meta.tenantId, meta.workspace_id, meta.workspaceId),
+    status: str(data.status, membership.status).toLowerCase(),
+    cancelAtPeriodEnd: boolOrNull(data.cancel_at_period_end, membership.cancel_at_period_end),
+    valid: boolOrNull(data.valid, membership.valid),
+    eventTimeMs:
+      timeMs(data.updated_at) ?? timeMs(membership.updated_at)
+      ?? timeMs(event?.timestamp) ?? timeMs(data.created_at)
+      ?? timeMs(data.paid_at) ?? timeMs(membership.created_at),
+    currentPeriodEnd: str(
+      data.current_period_end, data.renewal_period_end, data.cancels_at, data.expires_at,
+      membership.current_period_end, membership.renewal_period_end,
+      membership.cancels_at, membership.expires_at,
+    ),
+    amount,
+    currency,
   };
+}
+
+export type WhopAction = 'activate' | 'deactivate' | 'past_due' | 'ignore' | 'unknown';
+
+/**
+ * What a Whop event means for workspace entitlement. Membership events
+ * are classified by the payload status (Whop's documented contract for
+ * membership.updated); legacy deactivation names still downgrade.
+ * cancel_at_period_end with an active status keeps access until the
+ * period ends — the later membership.updated with a terminal status is
+ * what downgrades. past_due keeps the plan (Whop is retrying the
+ * charge) but marks the subscription past_due.
+ */
+export function whopEventAction(parsed: ParsedWhopEvent): WhopAction {
+  const { type, status } = parsed;
+  if (type === 'payment.succeeded') return 'activate';
+  if (WHOP_DEACTIVATE_EVENTS.has(type)) return 'deactivate';
+  if (WHOP_ACTIVATE_EVENTS.has(type) || WHOP_MEMBERSHIP_UPDATE_EVENTS.has(type)) {
+    switch (status) {
+      case 'active':
+      case 'trialing':
+        return 'activate';
+      case 'past_due':
+        return 'past_due';
+      case 'canceled':
+      case 'cancelled':
+      case 'expired':
+      case 'completed':
+      case 'unresolved':
+        return 'deactivate';
+      case 'canceling':
+      case 'cancelling':
+      case 'scheduled':
+      case 'drafted':
+      case 'pending':
+        // Cancellation scheduled / not yet started: access is unchanged
+        // until a terminal status lands.
+        return 'ignore';
+      case '':
+        break;
+      default:
+        return 'unknown';
+    }
+    if (parsed.valid === false) return 'deactivate';
+    if (parsed.valid === true) return 'activate';
+    if (WHOP_ACTIVATE_EVENTS.has(type)) return 'activate';
+    // membership.updated with no status/validity we can read: never guess
+    // an entitlement change — dead-letter it for owner reconciliation.
+    return 'unknown';
+  }
+  return 'ignore';
 }
 
 export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSecret?: string } = {}): Router {
@@ -154,22 +300,76 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
     return { tenantId: null, reason: 'tenant-unresolved' };
   }
 
+  function recordEvent(eventId: string, type: string, status: string, tenantId: string | null, event: any): void {
+    deps.eventRepo.upsert({
+      tenantId: tenantId || undefined,
+      paddleEventId: eventId,
+      eventType: type,
+      status,
+      payload: JSON.stringify(event).slice(0, 8000),
+    } as any);
+  }
+
   function deadLetter(eventId: string, type: string, reason: string, tenantId: string | null, event: any): void {
     createContextLogger(logger).error(
       { type, reason, tenantId, eventId },
       'Whop event dead-lettered — manual recovery required',
     );
-    try {
-      deps.eventRepo.create({
-        tenantId: tenantId || undefined,
-        paddleEventId: eventId,
-        eventType: type,
-        status: `dead_letter:${reason}`,
-        payload: JSON.stringify(event).slice(0, 8000),
-      } as any);
-    } catch (err: any) {
-      createContextLogger(logger).error({ err, eventId }, 'Whop dead-letter write failed');
+    // A failed dead-letter write must fail the delivery (500 -> Whop
+    // retries) instead of returning 200 with the purchase unrecoverable.
+    recordEvent(eventId, type, `dead_letter:${reason}`, tenantId, event);
+  }
+
+  /**
+   * Newest Whop-side event time already applied for this tenant, from the
+   * stored payloads of processed / manually-resolved events. Delivery
+   * order is not guaranteed, so an older event arriving late must not
+   * undo a newer lifecycle change. Payloads are truncated at 8000 chars,
+   * so fall back to scanning the raw text when JSON parsing fails.
+   */
+  function latestAppliedEventTimeMs(tenantId: string): number | null {
+    let latest: number | null = null;
+    const { events } = deps.eventRepo.listByTenant(tenantId, 1, 500);
+    for (const row of events as any[]) {
+      if (row.status !== 'processed' && row.status !== 'resolved:manual') continue;
+      let ms: number | null = null;
+      try {
+        ms = parseWhopEvent(JSON.parse(row.payload || '{}')).eventTimeMs;
+      } catch {
+        const m = /"(?:updated_at|timestamp|created_at|paid_at)"\s*:\s*"([^"]+)"/.exec(String(row.payload || ''));
+        ms = m ? timeMs(m[1]) : null;
+      }
+      if (ms !== null && (latest === null || ms > latest)) latest = ms;
     }
+    return latest;
+  }
+
+  function recordInvoice(tenantId: string, parsed: ParsedWhopEvent, data: any): void {
+    if (parsed.type !== 'payment.succeeded' || !data.id) return;
+    if (!deps.subRepo.findByTenant(tenantId)) deps.subRepo.init(tenantId, 'free');
+    const sub = deps.subRepo.findByTenant(tenantId)!;
+    // A redelivery whose payload carries no amount must not erase the
+    // amount an earlier delivery recorded for the same payment.
+    const existingInvoice = parsed.amount === null
+      ? deps.invoiceRepo.findByPaddleInvoiceId(data.id)
+      : null;
+    if (parsed.amount === null && !existingInvoice) {
+      createContextLogger(logger).error(
+        { tenantId, paymentId: data.id },
+        'Whop payment.succeeded carried no parseable amount — invoice recorded as 0',
+      );
+    }
+    // invoices.subscription_id is an FK to the INTERNAL subscriptions.id.
+    // Passing the Whop membership id (mem_...) failed the FK on every
+    // payment and the error was swallowed, so no invoice ever existed.
+    deps.invoiceRepo.upsert({
+      tenantId, paddleInvoiceId: data.id, subscriptionId: sub.id,
+      status: 'paid', amount: parsed.amount ?? existingInvoice?.amount ?? 0,
+      currency: parsed.amount === null && existingInvoice ? existingInvoice.currency : parsed.currency,
+      paidAt: str(data.paid_at, data.created_at) || new Date().toISOString(),
+      periodStart: str(data.current_period_start) || new Date().toISOString(),
+      periodEnd: parsed.currentPeriodEnd || sub.currentPeriodEnd || new Date().toISOString(),
+    } as any);
   }
 
   router.post('/', (req: Request, res: Response) => {
@@ -187,77 +387,141 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
     const { type } = parsed;
     const data = event.data || {};
     const eventId = id || event.id || `${type}-${data.id || ''}`;
+
     try {
-      if (deps.eventRepo.findByPaddleEventId(eventId)) return res.json({ received: true, duplicate: true });
-    } catch { /* idempotency best-effort */ }
-
-    if (!WHOP_ACTIVATE_EVENTS.has(type) && !WHOP_DEACTIVATE_EVENTS.has(type)) {
-      try { deps.eventRepo.create({ paddleEventId: eventId, eventType: type, status: 'ignored', payload: JSON.stringify(event).slice(0, 8000) } as any); } catch { /* best-effort */ }
-      return res.json({ received: true, ignored: 'unhandled-event' });
-    }
-
-    const resolution = resolveTenantId(parsed);
-    if (resolution.tenantId === null) {
-      deadLetter(eventId, type, resolution.reason, null, event);
-      return res.json({ received: true, ignored: resolution.reason, deadLetter: true });
-    }
-    const tenantId = resolution.tenantId;
-
-    const planId = findPlanByWhopPlanId(parsed.variantId);
-
-    if (WHOP_ACTIVATE_EVENTS.has(type)) {
-      // Never activate (or keep) a paid tier we cannot map to a known
-      // variant: an unmapped variant means env/config drift, and guessing
-      // a tier either gives away the top plan or under-delivers a paying
-      // customer. Dead-letter it for manual recovery instead.
-      if (!planId) {
-        deadLetter(eventId, type, parsed.variantId ? 'unknown-variant' : 'missing-variant', tenantId, event);
-        return res.json({ received: true, ignored: 'unknown-variant', deadLetter: true });
+      // Idempotency: only an event that was actually applied (or manually
+      // resolved by the owner) blocks redelivery. Dead-lettered, ignored
+      // and stale records are reprocessed — attribution/config may have
+      // been fixed since, and Whop retries carry the same webhook-id.
+      const existing = deps.eventRepo.findByPaddleEventId(eventId);
+      if (existing && (existing.status === 'processed' || existing.status === 'resolved:manual')) {
+        return res.json({ received: true, duplicate: true });
       }
-      if (!deps.subRepo.findByTenant(tenantId)) deps.subRepo.init(tenantId, 'free');
-      deps.subRepo.update(tenantId, {
-        plan: planId as SubscriptionPlan,
-        status: 'active',
-        paddleSubscriptionId: parsed.membershipId || undefined,
-        paddleCustomerId: parsed.customerId || undefined,
-        paddlePriceId: parsed.variantId || undefined,
-        cancelledAt: undefined,
-      } as any);
-      deps.tenantRepo.update(tenantId, {
-        plan: planId as SubscriptionPlan,
-        subscriptionStatus: 'active',
-        paddleCustomerId: parsed.customerId || undefined,
-      } as any);
-      if (type === 'payment.succeeded' && data.id) {
-        const amount = typeof data.total === 'number' ? data.total : (typeof data.amount === 'number' ? data.amount : 0);
-        try {
-          deps.invoiceRepo.upsert({
-            tenantId, paddleInvoiceId: data.id, subscriptionId: parsed.membershipId || '',
-            status: 'paid', amount, currency: (data.currency || 'USD').toUpperCase(),
-            paidAt: data.created_at || new Date().toISOString(),
-            periodStart: new Date().toISOString(), periodEnd: new Date().toISOString(),
+
+      const action = whopEventAction(parsed);
+      if (action === 'ignore') {
+        recordEvent(eventId, type, 'ignored', null, event);
+        return res.json({ received: true, ignored: 'unhandled-event' });
+      }
+
+      const resolution = resolveTenantId(parsed);
+      if (resolution.tenantId === null) {
+        deadLetter(eventId, type, resolution.reason, null, event);
+        return res.json({ received: true, ignored: resolution.reason, deadLetter: true });
+      }
+      const tenantId = resolution.tenantId;
+
+      if (action === 'unknown') {
+        deadLetter(eventId, type, 'membership-status-unknown', tenantId, event);
+        return res.json({ received: true, ignored: 'membership-status-unknown', deadLetter: true });
+      }
+
+      // Out-of-order guard: a late-delivered older event must not
+      // resurrect a cancelled plan or kill a reactivated one. The
+      // payment itself still happened, so its invoice is recorded.
+      if (parsed.eventTimeMs !== null) {
+        const latest = latestAppliedEventTimeMs(tenantId);
+        if (latest !== null && parsed.eventTimeMs < latest) {
+          recordInvoice(tenantId, parsed, data);
+          recordEvent(eventId, type, 'ignored:stale-out-of-order', tenantId, event);
+          return res.json({ received: true, ignored: 'stale-out-of-order' });
+        }
+      }
+
+      const planId = findPlanByWhopPlanId(parsed.variantId);
+
+      if (action === 'activate') {
+        const subBefore = deps.subRepo.findByTenant(tenantId);
+        // A membership.updated no-op (metadata edit, cancel toggle) on the
+        // already-bound membership may carry no variant we can map; the
+        // workspace is already on the right plan, so keep it instead of
+        // dead-lettering a non-event. A variant that IS present but
+        // unmapped still dead-letters below (config drift).
+        const boundNoop = !parsed.variantId && !!parsed.membershipId
+          && subBefore?.paddleSubscriptionId === parsed.membershipId
+          && subBefore.plan !== 'free';
+        if (!planId && !boundNoop) {
+          // Never activate (or keep) a paid tier we cannot map to a known
+          // variant: an unmapped variant means env/config drift, and
+          // guessing a tier either gives away the top plan or
+          // under-delivers a paying customer. Dead-letter for recovery.
+          deadLetter(eventId, type, parsed.variantId ? 'unknown-variant' : 'missing-variant', tenantId, event);
+          return res.json({ received: true, ignored: 'unknown-variant', deadLetter: true });
+        }
+        if (!subBefore) deps.subRepo.init(tenantId, 'free');
+        const effectivePlan = (planId || subBefore!.plan) as SubscriptionPlan;
+        deps.subRepo.update(tenantId, {
+          plan: effectivePlan,
+          status: 'active',
+          paddleSubscriptionId: parsed.membershipId || undefined,
+          paddleCustomerId: parsed.customerId || undefined,
+          paddlePriceId: parsed.variantId || undefined,
+          // Payload period end wins; fall back to a computed end (yearly
+          // variant = a year) so entitlement never reads a paying tenant
+          // as expired, and never shorten a period already running further.
+          currentPeriodEnd: parsed.currentPeriodEnd
+            || (() => {
+              const yearly = parsed.variantId !== '' && parsed.variantId === getTierWhopPlanId(effectivePlan, 'year');
+              const freshEnd = new Date(Date.now() + (yearly ? 365 : 30) * 86400000).toISOString();
+              const existingEnd = subBefore?.currentPeriodEnd;
+              return existingEnd && existingEnd > freshEnd ? existingEnd : freshEnd;
+            })(),
+          trialEnd: null,
+          // null (not undefined) clears a stale cancellation timestamp.
+          cancelledAt: null,
+          // cancel_at_period_end keeps access; record the scheduled end
+          // so billing UI can show it, clear it when toggled back off.
+          ...(parsed.cancelAtPeriodEnd === true
+            ? { scheduledChangeAction: 'cancel', scheduledChangeAt: parsed.currentPeriodEnd || null }
+            : parsed.cancelAtPeriodEnd === false
+              ? { scheduledChangeAction: null, scheduledChangeAt: null }
+              : {}),
+        } as any);
+        deps.tenantRepo.update(tenantId, {
+          plan: effectivePlan,
+          subscriptionStatus: 'active',
+          paddleCustomerId: parsed.customerId || undefined,
+        } as any);
+        recordInvoice(tenantId, parsed, data);
+      } else if (action === 'past_due' || action === 'deactivate') {
+        // Only the membership currently bound to the tenant may downgrade
+        // it. A deactivation for an older membership (plan change leaves
+        // two memberships briefly) must not kill the newer paid plan.
+        const sub = deps.subRepo.findByTenant(tenantId);
+        const bound = sub?.paddleSubscriptionId || '';
+        if (bound && parsed.membershipId && bound !== parsed.membershipId) {
+          deadLetter(eventId, type, 'stale-membership', tenantId, event);
+          return res.json({ received: true, ignored: 'stale-membership', deadLetter: true });
+        }
+        if (!sub) deps.subRepo.init(tenantId, 'free');
+        if (action === 'past_due') {
+          // Renewal charge failed, Whop is retrying: keep the plan, mark
+          // past_due. The terminal membership.updated downgrades if the
+          // retries exhaust; payment.succeeded reactivates if one lands.
+          if (sub && sub.plan !== 'free') {
+            deps.subRepo.update(tenantId, { status: 'past_due' } as any);
+            deps.tenantRepo.update(tenantId, { subscriptionStatus: 'past_due' } as any);
+          }
+        } else {
+          deps.subRepo.update(tenantId, {
+            status: 'cancelled', plan: 'free', cancelledAt: new Date().toISOString(),
+            scheduledChangeAction: null, scheduledChangeAt: null,
           } as any);
-        } catch { /* invoice record best-effort */ }
+          deps.tenantRepo.update(tenantId, { plan: 'free', subscriptionStatus: 'cancelled' } as any);
+        }
       }
-    } else if (WHOP_DEACTIVATE_EVENTS.has(type)) {
-      // Only the membership currently bound to the tenant may downgrade
-      // it. A deactivation for an older membership (plan change leaves
-      // two memberships briefly) must not kill the newer paid plan.
-      const sub = deps.subRepo.findByTenant(tenantId);
-      const bound = sub?.paddleSubscriptionId || '';
-      if (bound && parsed.membershipId && bound !== parsed.membershipId) {
-        deadLetter(eventId, type, 'stale-membership', tenantId, event);
-        return res.json({ received: true, ignored: 'stale-membership', deadLetter: true });
+      if (parsed.customerId && parsed.customerEmail) {
+        deps.customerRepo.upsert({ customerId: parsed.customerId, tenantId, email: parsed.customerEmail, name: data.user?.name || data.member?.name || undefined });
       }
-      if (!sub) deps.subRepo.init(tenantId, 'free');
-      deps.subRepo.update(tenantId, { status: 'cancelled', plan: 'free', cancelledAt: new Date().toISOString() } as any);
-      deps.tenantRepo.update(tenantId, { plan: 'free', subscriptionStatus: 'cancelled' } as any);
+      recordEvent(eventId, type, 'processed', tenantId, event);
+      return res.json({ received: true });
+    } catch (err: any) {
+      // Do not mark the event processed and do not return 200: Whop
+      // retries failed deliveries with the same webhook-id, and the
+      // idempotency check above lets that retry actually reprocess.
+      createContextLogger(logger).error({ err, eventId, type }, 'Whop webhook processing failed — asking Whop to retry');
+      return res.status(500).json({ error: 'Webhook processing failed' });
     }
-    if (parsed.customerId && parsed.customerEmail) {
-      try { deps.customerRepo.upsert({ customerId: parsed.customerId, tenantId, email: parsed.customerEmail, name: data.user?.name || data.member?.name || undefined }); } catch { /* best-effort */ }
-    }
-    try { deps.eventRepo.create({ tenantId, paddleEventId: eventId, eventType: type, status: 'processed', payload: JSON.stringify(event).slice(0, 8000) } as any); } catch { /* best-effort */ }
-    return res.json({ received: true });
   });
   return router;
 }

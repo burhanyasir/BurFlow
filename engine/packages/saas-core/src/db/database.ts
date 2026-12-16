@@ -95,7 +95,7 @@ function migrate(db: Database.Database): void {
       slug TEXT UNIQUE NOT NULL,
       owner_id TEXT NOT NULL REFERENCES users(id),
       plan TEXT DEFAULT 'free' CHECK (plan IN ('free','starter','professional','enterprise','pro','advanced')),
-      subscription_status TEXT DEFAULT 'trialing' CHECK (subscription_status IN ('active','trialing','past_due','cancelled','expired')),
+      subscription_status TEXT DEFAULT 'trialing' CHECK (subscription_status IN ('active','trialing','past_due','cancelled','expired','paused')),
       stripe_customer_id TEXT,
       stripe_subscription_id TEXT,
       subscription_period_end TEXT,
@@ -475,13 +475,16 @@ function migrate(db: Database.Database): void {
     `);
   }
 
-  // Same relaxation for tenants.plan: it kept the legacy CHECK, so writing
-  // the modern 'pro'/'advanced' ids to the tenant row (manual plan approval,
-  // owner plan changes) failed with a constraint error after the
-  // subscription row had already updated. Rebuild from the live DDL so any
-  // columns added by later ALTERs are preserved verbatim.
+  // Same relaxation for tenants.plan / tenants.subscription_status: they
+  // kept the legacy CHECKs, so writing the modern 'pro'/'advanced' ids or
+  // the 'paused' status (valid on subscriptions, offered in the owner
+  // panel) to the tenant row failed with a constraint error after the
+  // subscription row had already updated — a 500 with split state.
+  // Rebuild from the live DDL so any columns added by later ALTERs are
+  // preserved verbatim.
   const tenantDdl = db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='tenants'`).get() as { sql: string } | undefined;
-  if (tenantDdl && tenantDdl.sql.includes(`CHECK (plan IN ('free','starter','professional','enterprise'))`)) {
+  if (tenantDdl && (tenantDdl.sql.includes(`CHECK (plan IN ('free','starter','professional','enterprise'))`)
+    || tenantDdl.sql.includes(`CHECK (subscription_status IN ('active','trialing','past_due','cancelled','expired'))`))) {
     const columns = (db.prepare(`PRAGMA table_info(tenants)`).all() as { name: string }[])
       .map(c => `"${c.name}"`).join(', ');
     const indexes = (db.prepare(
@@ -492,6 +495,10 @@ function migrate(db: Database.Database): void {
       .replace(
         `CHECK (plan IN ('free','starter','professional','enterprise'))`,
         `CHECK (plan IN ('free','starter','professional','enterprise','pro','advanced'))`,
+      )
+      .replace(
+        `CHECK (subscription_status IN ('active','trialing','past_due','cancelled','expired'))`,
+        `CHECK (subscription_status IN ('active','trialing','past_due','cancelled','expired','paused'))`,
       );
     db.exec(`
       PRAGMA foreign_keys=OFF;

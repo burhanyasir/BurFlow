@@ -10,12 +10,17 @@ export default function ROICalculator() {
   const [currentConversion, setCurrentConversion] = useState(2);
   const [avgDealValue, setAvgDealValue] = useState(500);
   const [supportHours, setSupportHours] = useState(40);
-  const [supportRate] = useState(50);
+  const [supportRate, setSupportRate] = useState(50);
+  // Assumptions are visitor-editable and shown beside the result: this
+  // calculator must not invent the uplift it claims to measure.
+  const [uplift, setUplift] = useState(1.5);
+  const [closeRate, setCloseRate] = useState(20);
+  const [timeSavingPct, setTimeSavingPct] = useState(20);
 
-  const burflowConversion = Math.min(currentConversion * 2.5, 25);
+  const burflowConversion = Math.min(currentConversion * uplift, 25);
   const additionalConversions = Math.round((monthlyVisitors * (burflowConversion - currentConversion)) / 100);
-  const additionalRevenue = additionalConversions * avgDealValue;
-  const timeSaved = Math.round(supportHours * 0.4);
+  const additionalRevenue = Math.round(additionalConversions * (closeRate / 100) * avgDealValue);
+  const timeSaved = Math.round(supportHours * (timeSavingPct / 100));
   const supportSavings = timeSaved * supportRate * 4;
   const totalMonthlyValue = additionalRevenue + supportSavings;
   const annualValue = totalMonthlyValue * 12;
@@ -116,6 +121,41 @@ export default function ROICalculator() {
                 />
                 <div className="flex justify-between text-xs text-[var(--color-neutral-400)]"><span>0h</span><span>100h</span></div>
               </div>
+
+              <div className="rounded-2xl border border-dashed border-[var(--color-neutral-300)] p-4 space-y-4">
+                <p className="text-sm font-semibold text-[var(--color-neutral-900)]">Your assumptions — the result is only as real as these</p>
+                <div>
+                  <label className="block text-sm font-medium text-[var(--color-neutral-900)]">
+                    Conversion uplift you expect: <span className="text-[var(--color-accent-600)]">{uplift.toFixed(1)}x</span>
+                  </label>
+                  <input type="range" min={1} max={3} step={0.1} value={uplift}
+                    onChange={(e) => setUplift(Number(e.target.value))}
+                    className="mt-2 w-full accent-[var(--color-accent-600)]" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-[var(--color-neutral-900)]">
+                    Demo-to-customer close rate: <span className="text-[var(--color-accent-600)]">{closeRate}%</span>
+                  </label>
+                  <input type="range" min={1} max={100} step={1} value={closeRate}
+                    onChange={(e) => setCloseRate(Number(e.target.value))}
+                    className="mt-2 w-full accent-[var(--color-accent-600)]" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-[var(--color-neutral-900)]">
+                    Support time saved: <span className="text-[var(--color-accent-600)]">{timeSavingPct}%</span> at
+                    <span className="text-[var(--color-accent-600)]"> ${supportRate}/hr</span>
+                  </label>
+                  <input type="range" min={0} max={80} step={5} value={timeSavingPct}
+                    onChange={(e) => setTimeSavingPct(Number(e.target.value))}
+                    className="mt-2 w-full accent-[var(--color-accent-600)]" />
+                  <input type="range" min={10} max={150} step={5} value={supportRate}
+                    onChange={(e) => setSupportRate(Number(e.target.value))}
+                    className="mt-2 w-full accent-[var(--color-accent-600)]" />
+                </div>
+                <p className="text-xs text-[var(--color-neutral-500)]">
+                  Hypothetical estimate from your inputs, not a promised result. BurFlow does not guarantee a conversion uplift.
+                </p>
+              </div>
             </div>
 
             {/* Results */}
@@ -135,9 +175,9 @@ export default function ROICalculator() {
                   <p className="text-xs text-[var(--color-neutral-500)]">from {currentConversion}% to ~{burflowConversion.toFixed(1)}% conversion</p>
                 </div>
                 <div className="rounded-2xl border border-[var(--color-neutral-200)] bg-white p-6">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-neutral-400)]">Extra revenue/month</p>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-neutral-400)]">Hypothetical extra revenue/month</p>
                   <p className="mt-2 text-3xl font-bold text-[var(--color-accent-600)]">{formatCurrency(additionalRevenue)}</p>
-                  <p className="text-xs text-[var(--color-neutral-500)]">at ${avgDealValue.toLocaleString()} avg deal</p>
+                  <p className="text-xs text-[var(--color-neutral-500)]">at ${avgDealValue.toLocaleString()} avg deal and {closeRate}% close rate</p>
                 </div>
                 <div className="rounded-2xl border border-[var(--color-neutral-200)] bg-white p-6">
                   <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-neutral-400)]">Time saved/week</p>
@@ -173,7 +213,7 @@ export default function ROICalculator() {
               {[
                 { q: 'How does BurFlow increase conversion rates?', a: "BurFlow proactively engages visitors, understands your products and pricing, and guides them toward booking a demo. Instead of a static form, visitors get a personalized conversation that addresses their specific needs." },
                 { q: 'Is the ROI estimate accurate?', a: 'This is an illustrative estimate based on the numbers you enter, not a promised result. Actual outcomes depend on traffic volume, product complexity, pricing, and follow-up.' },
-                { q: 'What if I am already using a chatbot?', a: 'BurFlow complements or replaces existing chatbots. Teams using basic chatbots typically see an additional 50-100% improvement in conversion after switching to BurFlow product-aware AI.' },
+                { q: 'What if I already have a basic assistant on my site?', a: 'BurFlow answers from your own products, pricing and policies and captures qualified leads. Run both on the same questions and compare answer accuracy and captured leads before switching.' },
               ].map(faq => (
                 <details key={faq.q} className="group py-4">
                   <summary className="flex cursor-pointer list-none items-center justify-between gap-6 text-base font-semibold text-[var(--color-neutral-900)]">

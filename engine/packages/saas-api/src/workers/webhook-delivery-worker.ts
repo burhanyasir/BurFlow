@@ -1,5 +1,5 @@
 import {
-  WebhookRepository, WebhookDeliveryRepository, assertPublicUrl, SsrfBlockedError,
+  WebhookRepository, WebhookDeliveryRepository, assertPublicUrl, fetchPublicUrl, SsrfBlockedError,
 } from '@conversation-engine/saas-core';
 import type { WebhookDelivery } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
@@ -43,13 +43,43 @@ export interface WebhookDeliverySummary {
 
 const MAX_REDIRECTS = 3;
 const MAX_RESPONSE_BODY_CHARS = 2000;
+const MAX_RESPONSE_BODY_BYTES = 8192;
 
 function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 429 || status >= 500;
 }
 
+async function readBodyExcerpt(res: Response): Promise<string> {
+  // Streamed with a hard cap: res.text() on a hostile/slow endpoint is
+  // an unbounded-memory + hang vector, and the excerpt is diagnostic only.
+  const reader = (res as any).body?.getReader?.();
+  if (!reader) {
+    try { return (await res.text()).slice(0, MAX_RESPONSE_BODY_CHARS); }
+    catch { return ''; }
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      const room = MAX_RESPONSE_BODY_BYTES - total;
+      chunks.push(value.length > room ? value.subarray(0, room) : value);
+      total += value.length;
+      if (total >= MAX_RESPONSE_BODY_BYTES) {
+        try { await reader.cancel(); } catch { /* already closed */ }
+        break;
+      }
+    }
+  } catch { /* partial excerpt is fine */ }
+  return new TextDecoder('utf-8', { fatal: false })
+    .decode(Buffer.concat(chunks))
+    .slice(0, MAX_RESPONSE_BODY_CHARS);
+}
+
 async function sendOnce(
-  deps: Required<Pick<WebhookDeliveryDeps, 'fetchImpl' | 'assertUrlImpl' | 'timeoutMs'>>,
+  deps: { fetchImpl?: typeof fetch; assertUrlImpl: (url: string) => Promise<URL>; timeoutMs: number },
   url: string,
   headers: Record<string, string>,
   body: string,
@@ -59,34 +89,45 @@ async function sendOnce(
     // Re-validate every hop: a public URL may redirect to a private one.
     const validated = await deps.assertUrlImpl(current);
     const controller = new AbortController();
+    // The deadline covers headers AND body: clearing it once headers
+    // arrive let a slow-drip body hang the worker indefinitely.
     const timer = setTimeout(() => controller.abort(), deps.timeoutMs);
-    let res: Response;
     try {
-      res = await deps.fetchImpl(validated.toString(), {
+      const init: RequestInit = {
         method: 'POST',
         headers,
         body,
         redirect: 'manual',
         signal: controller.signal,
-      });
+      };
+      // Default path pins the connection to the guard-validated
+      // addresses (no DNS-rebinding window); an injected fetchImpl is
+      // a test seam only.
+      const res = deps.fetchImpl
+        ? await deps.fetchImpl(validated.toString(), init)
+        : await fetchPublicUrl(validated, init, {
+          allowedPorts: process.env.WEBHOOK_ALLOW_NONSTANDARD_PORTS === 'true' ? 'any' : undefined,
+        });
+      const location = res.headers.get('location');
+      if ((res.status === 307 || res.status === 308) && location) {
+        const next = new URL(location, validated);
+        // The payload is signed and carries lead PII: follow only
+        // same-origin 307/308. Cross-origin bounces and 301/302/303
+        // (which must not re-POST) surface as the delivery result.
+        if (next.origin === validated.origin) {
+          if (hop === MAX_REDIRECTS) {
+            return { status: res.status, bodyText: 'too many redirects' };
+          }
+          try { await res.body?.cancel(); } catch { /* best effort */ }
+          current = next.toString();
+          continue;
+        }
+      }
+      const bodyText = await readBodyExcerpt(res);
+      return { status: res.status, bodyText };
     } finally {
       clearTimeout(timer);
     }
-    const location = res.headers.get('location');
-    if (res.status >= 300 && res.status < 400 && location) {
-      if (hop === MAX_REDIRECTS) {
-        return { status: res.status, bodyText: 'too many redirects' };
-      }
-      // Drain/cancel so the socket is released before the next hop.
-      try { await res.body?.cancel(); } catch { /* best effort */ }
-      current = new URL(location, validated).toString();
-      continue;
-    }
-    let bodyText = '';
-    try {
-      bodyText = (await res.text()).slice(0, MAX_RESPONSE_BODY_CHARS);
-    } catch { /* body is diagnostic only */ }
-    return { status: res.status, bodyText };
   }
   return { status: 0, bodyText: 'too many redirects' };
 }
@@ -97,8 +138,10 @@ export async function processPendingWebhookDeliveries(
   const summary: WebhookDeliverySummary = {
     claimed: 0, delivered: 0, retryScheduled: 0, terminalFailed: 0, skipped: 0,
   };
-  const fetchImpl = deps.fetchImpl || fetch;
-  const assertUrlImpl = deps.assertUrlImpl || ((u: string) => assertPublicUrl(u));
+  const fetchImpl = deps.fetchImpl;
+  const assertUrlImpl = deps.assertUrlImpl || ((u: string) => assertPublicUrl(u, {
+    allowedPorts: process.env.WEBHOOK_ALLOW_NONSTANDARD_PORTS === 'true' ? 'any' : undefined,
+  }));
   const timeoutMs = deps.timeoutMs ?? 10_000;
 
   let due: WebhookDelivery[];

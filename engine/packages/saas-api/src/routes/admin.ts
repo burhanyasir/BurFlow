@@ -4,7 +4,7 @@ import {
   UsageRepository, KnowledgeBaseRepository, KbDocumentRepository,
   ApiKeyRepository, AnalyticsRepository, SubscriptionRepository,
   MessageRepository, LeadRepository, HandoffRequestRepository,
-  SessionNote, INDEXED_KB_DOCUMENT_STATUSES, PROCESSING_KB_DOCUMENT_STATUSES,
+  SessionNote, INDEXED_KB_DOCUMENT_STATUSES, PROCESSING_KB_DOCUMENT_STATUSES, normalizePlanId,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { parsePagination, requireJsonObject, validationError, validateRequiredString, validateRequiredEnum, validateUUID } from '../middleware/validate';
@@ -13,6 +13,8 @@ import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-perio
 import { buildSessionSummary, aggregateAnalytics, computeConversationIntel, buildLeadSummary, buildFollowUpSummary, isFollowUpExcluded } from '../services/conversation-intel';
 import type { KbJobQueue } from '../workers/kb-job-queue';
 import { parseCrmFilter, hasCrmFilter, matchesCrmFilter } from '../services/lead-crm';
+import type { SqlDatabase } from '@conversation-engine/saas-core';
+import { deleteKnowledgeEverywhere } from '../utils/knowledge-indexing';
 
 const logger = createLogger('saas-api:admin');
 
@@ -112,6 +114,7 @@ export function createAdminRoutes(
   leadRepo: LeadRepository,
   handoffReqRepo: HandoffRequestRepository,
   kbJobQueue?: KbJobQueue,
+  knowledgeDeps?: { primaryDb: SqlDatabase; knowledgeDb?: SqlDatabase },
 ): Router {
   const router = Router();
 
@@ -250,16 +253,20 @@ export function createAdminRoutes(
         return res.status(400).json({ error: 'Invalid billingPeriod. Must be month or year' });
       }
       const tid = targetTenantId || req.tenantId!;
+      if (!tenantRepo.findById(tid)) return res.status(404).json({ error: 'Tenant not found' });
       const now = new Date().toISOString();
       const periodEnd = approvalPeriodEnd(billingPeriod);
-      const normalizedPlan = plan === 'professional' ? 'pro' : plan;
+      const normalizedPlan = normalizePlanId(plan);
+      if (!subRepo.findByTenant(tid)) subRepo.init(tid, 'free');
       subRepo.update(tid, {
-        plan: normalizedPlan,
+        plan: normalizedPlan as any,
         status: 'active',
         currentPeriodStart: now,
         currentPeriodEnd: periodEnd,
+        trialEnd: null,
+        cancelledAt: null,
       });
-      tenantRepo.update(tid, { plan: normalizedPlan, subscriptionStatus: 'active', subscriptionPeriodEnd: periodEnd });
+      tenantRepo.update(tid, { plan: normalizedPlan as any, subscriptionStatus: 'active', subscriptionPeriodEnd: periodEnd });
       createContextLogger(logger).info({ tenantId: tid, plan: normalizedPlan }, 'Manual plan activation');
       res.json({ ok: true, plan: normalizedPlan, status: 'active', billingPeriod, periodEnd });
     } catch (err: any) {
@@ -402,8 +409,24 @@ export function createAdminRoutes(
       const { documentId } = req.params;
       const doc = docRepo.findById(documentId);
       if (!doc || doc.tenantId !== req.tenantId) return res.status(404).json({ error: 'Document not found' });
-      docRepo.deleteChunks(documentId);
-      docRepo.updateStatus(documentId, 'deleted' as any);
+      if (knowledgeDeps?.primaryDb) {
+        // Delete from EVERY store: kb_chunks/kb_documents plus the
+        // pipeline snapshots/vectors/queue. Deleting only kb_chunks
+        // let the document resurrect through the snapshot fallback
+        // (and /search vectors) once durable chunks ran empty.
+        deleteKnowledgeEverywhere({
+          primaryDb: knowledgeDeps.primaryDb,
+          knowledgeDb: knowledgeDeps.knowledgeDb || knowledgeDeps.primaryDb,
+          tenantId: req.tenantId!,
+          documentIds: [documentId],
+          sourceUrls: doc.sourceUrl ? [doc.sourceUrl] : [],
+          originalNames: doc.filename ? [doc.filename] : [],
+          purgeCacheIfUnmatched: true,
+        });
+      } else {
+        docRepo.deleteChunks(documentId);
+        docRepo.updateStatus(documentId, 'deleted' as any);
+      }
       import('../orchestrator/knowledge-base-db-provider')
         .then((m) => m.clearTenantKnowledgeCache(req.tenantId!))
         .catch(() => { /* cache TTL will expire */ });
@@ -442,7 +465,7 @@ export function createAdminRoutes(
         websiteUrl: doc.sourceUrl,
         maxDepth: 1,
         maxPages: 5,
-        payload: { retryDocumentId: documentId },
+        payload: { retryDocumentId: documentId, partial: true, sweepStale: false },
       });
       docRepo.updateStatus(documentId, 'queued' as any);
       res.status(202).json({ status: 'queued', documentId, jobId: job.id });
@@ -732,7 +755,7 @@ export function createAdminRoutes(
       const conversation = requireSession(req, res);
       if (!conversation) return;
       const messages = (messageRepo.listByConversation(conversation.id, 1, 500).messages || []);
-      const handoff = handoffReqRepo.findBySession(conversation.sessionId);
+      const handoff = handoffReqRepo.findBySession(conversation.tenantId, conversation.sessionId);
       res.json({ timeline: sessionTimeline(conversation, messages, conversation.notes || [], handoff), sessionId: conversation.id });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Session timeline fetch failed');

@@ -56,6 +56,10 @@ export interface ProductCard {
   url?: string;
   availability?: string;
   variants?: string[];
+  /** Per-variant prices when variants are priced differently; the
+   *  card price then reads as the range, never one variant's price
+   *  presented as every variant's. */
+  variantPrices?: Array<{ variant: string; price: string }>;
 }
 
 const URL_RE = /https?:\/\/[^\s)"'<>]+/gi;
@@ -63,6 +67,110 @@ const IMAGE_RE = /https?:\/\/[^\s)"'<>]+\.(?:png|jpe?g|webp|gif)(?:\?[^\s)"'<>]*
 
 function cleanUrl(raw: string): string {
   return raw.replace(/[.,;:]+$/, '');
+}
+
+/** Exact amount token in text — "59.95" inside "159.95" is not a hit. */
+function amountInText(amount: string, text: string): boolean {
+  if (!amount) return false;
+  return new RegExp(`(?<![\\d.])${amount.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\d])`)
+    .test(text || '');
+}
+
+/**
+ * Light stemmer shared by named-term matching: shipping/ship,
+ * pricing/price and sizes/size must meet, while substring neighbours
+ * (vest in "investment", mat in "material") must not. Keep in sync
+ * with stemToken in saas-api knowledge-indexing.
+ */
+export function stemWord(word: string): string {
+  let w = (word || '').toLowerCase();
+  if (w.length < 4) return w;
+  if (w.endsWith('ies') && w.length > 4) w = w.slice(0, -3) + 'y';
+  else if (/sses$/.test(w)) w = w.slice(0, -2);
+  else if (/(sh|ch|x)es$/.test(w) && w.length > 4) w = w.slice(0, -2);
+  else if (w.endsWith('s') && !w.endsWith('ss')) w = w.slice(0, -1);
+  const undouble = (base: string) =>
+    /(pp|tt|nn|mm|gg|bb|dd|rr)$/.test(base) ? base.slice(0, -1) : base;
+  if (w.endsWith('ing') && w.length > 4) {
+    const base = w.slice(0, -3);
+    const un = undouble(base);
+    // pricing -> price, sizing -> size, charging -> charge, but
+    // cooling -> cool, washing -> wash, shipping -> ship,
+    // passing -> pass (never "passe").
+    w = un !== base ? un
+      : (/[cgzv]$/.test(base) || (/s$/.test(base) && !/ss$/.test(base))
+        || (base.length <= 3 && /[kv]$/.test(base)))
+        ? `${base}e` : base;
+  } else if (w.endsWith('ed') && w.length > 3) {
+    const base = w.slice(0, -2);
+    const un = undouble(base);
+    // priced/included/sized keep their silent e; shipped -> ship.
+    w = un !== base ? un
+      : /[cgzvsd]$/.test(base) && !/ss$/.test(base) ? `${base}e` : base;
+  }
+  return w;
+}
+
+/** Word-boundary term match with stemming — never substring. */
+export function termInText(term: string, text: string): boolean {
+  const stem = stemWord(term.toLowerCase());
+  if (!stem) return false;
+  for (const token of (text || '').toLowerCase().split(/[^a-z0-9]+/)) {
+    if (token && stemWord(token) === stem) return true;
+  }
+  return false;
+}
+
+
+const SYMBOL_FOR: Record<string, string> = {
+  aud: 'A$', 'a$': 'A$', usd: 'US$', 'us$': 'US$', nzd: 'NZ$', 'nz$': 'NZ$',
+  cad: 'CA$', 'ca$': 'CA$', hkd: 'HK$', 'hk$': 'HK$', eur: '€', '€': '€',
+  gbp: '£', '£': '£', inr: '₹', '₹': '₹', pkr: 'Rs ', rs: 'Rs ', '$': '$',
+};
+
+/**
+ * Currency symbol bound to this amount: its own token first, then
+ * the knowledge's sole explicit currency — never the first symbol
+ * anywhere in the corpus (a US$ gift-card line used to
+ * re-denominate a EUR product price as US$).
+ */
+function boundSymbol(token: string | undefined, knowledge: string): string {
+  if (token) return SYMBOL_FOR[token.toLowerCase().replace(/\.$/, '')] || '$';
+  const explicit = new Set<string>();
+  for (const m of (knowledge || '').matchAll(/\b(AUD|USD|EUR|GBP|NZD|CAD|HKD|INR|PKR)\b|A\$|US\$|NZ\$|CA\$|HK\$|€|£|₹/g)) {
+    explicit.add(SYMBOL_FOR[(m[1] || m[0]).toLowerCase()] || m[0]);
+  }
+  return explicit.size === 1 ? [...explicit][0] : '$';
+}
+
+/**
+ * First current-role amount in a prose line, formatted with its own
+ * currency; ranges/from-prices keep their shape. Was/saving/
+ * threshold amounts are skipped — they are not the product price.
+ */
+function firstCurrentAmount(line: string): string | null {
+  const amounts = [...line.matchAll(/(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹)\s?(\d[\d,]*(?:\.\d{1,2})?)/g)];
+  for (let i = 0; i < amounts.length; i++) {
+    const m = amounts[i];
+    const before = line.slice(Math.max(0, (m.index ?? 0) - 64), m.index ?? 0)
+      .toLowerCase().split(/[.!?\n|;]/).pop() || '';
+    const after = line.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + 20).toLowerCase();
+    if (/^\s*(off\b|discount\b|saving\b)/.test(after)) continue;
+    if (/\b(compare[- ]at|was|rrp|original(?:ly)?|previously|down from|reduced from|list price|old price)\b[^,]{0,32}$/.test(before)
+      && !/\b(now|today|price|only)\b[^,]{0,16}$/.test(before)) continue;
+    if (/\bsav(?:e|es|ing|ings)\b[^,]{0,24}$/.test(before)
+      && !/\b(now|today|price|only)\b[^,]{0,16}$/.test(before)) continue;
+    if (/\b(over|above|under|below|at least|more than|less than)\s*$/.test(before)) continue;
+    const formatted = `${m[1]}${parseFloat(m[2].replace(/,/g, '')).toFixed(2)}`;
+    const next = amounts[i + 1];
+    if (next && /^\s*(?:–|—|-|\bto\b)\s*$/.test(
+      line.slice((m.index ?? 0) + m[0].length, next.index ?? 0))) {
+      return `${formatted}–${next[1]}${parseFloat(next[2].replace(/,/g, '')).toFixed(2)}`;
+    }
+    if (/\b(from|starting at|starts at|as low as)\s*$/.test(before)) return `from ${formatted}`;
+    return formatted;
+  }
+  return null;
 }
 
 /**
@@ -78,10 +186,25 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
   const cards: ProductCard[] = [];
   const byTitle = new Map<string, ProductCard>();
   let current: ProductCard | null = null;
-  const currency = (knowledge.match(/A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$/) || ['$'])[0];
+  let pendingVariant = '';
+
+  const applyVariantRange = (card: ProductCard) => {
+    const prices = [...new Set((card.variantPrices || []).map((v) => v.price))];
+    if (prices.length <= 1) return;
+    const valued = prices
+      .map((p) => ({ p, v: parseFloat(p.replace(/[^0-9.]/g, '')) }))
+      .filter((x) => Number.isFinite(x.v))
+      .sort((a, b) => a.v - b.v);
+    if (valued.length > 1) {
+      card.price = `${valued[0].p}–${valued[valued.length - 1].p}`;
+      // A range has no single compare-at pairing.
+      card.compareAtPrice = undefined;
+    }
+  };
 
   const flush = () => {
     if (current && current.title) {
+      applyVariantRange(current);
       const key = current.title.toLowerCase();
       const existing = byTitle.get(key);
       if (existing) {
@@ -92,17 +215,38 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
           && (!existing.price || !current.price || existing.price === current.price)) {
           existing.compareAtPrice = current.compareAtPrice;
         }
+        // Differently-priced variant records merge as variant
+        // prices with a range headline — the first variant's price
+        // must not stand in for every variant.
+        const mergedVariants = [...(existing.variantPrices || [])];
+        for (const vp of current.variantPrices || []) {
+          if (!mergedVariants.some((v) => v.variant === vp.variant && v.price === vp.price)) {
+            mergedVariants.push(vp);
+          }
+        }
+        if (mergedVariants.length === 0 && existing.price && current.price
+          && existing.price !== current.price
+          && !existing.price.includes('–') && !current.price.includes('–')) {
+          mergedVariants.push(
+            { variant: existing.variants?.[0] || 'Variant', price: existing.price },
+            { variant: current.variants?.[0] || 'Variant', price: current.price },
+          );
+        }
+        if (mergedVariants.length > 0) existing.variantPrices = mergedVariants;
         existing.price = existing.price || current.price;
+        applyVariantRange(existing);
         existing.url = existing.url || current.url;
         existing.imageUrl = existing.imageUrl || current.imageUrl;
         existing.availability = existing.availability || current.availability;
-        existing.variants = existing.variants?.length ? existing.variants : current.variants;
+        const variants = [...new Set([...(existing.variants || []), ...(current.variants || [])])];
+        existing.variants = variants.length ? variants.slice(0, 8) : undefined;
       } else {
         byTitle.set(key, current);
         cards.push(current);
       }
     }
     current = null;
+    pendingVariant = '';
   };
 
   for (const rawLine of (knowledge || '').split(/\n+/)) {
@@ -125,13 +269,13 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
     if (!current) {
       // Prose PDP chunk: "[Dog Cooling Vest] ... A$59.95 ... /products/vest"
       // carries no labelled record. Synthesize a card only from facts in
-      // the same line: bracket title + amount + product URL.
-      const amount = line.match(/(A\$|US\$|NZ\$|CA\$|HK\$|€|£|\$)\s?(\d[\d,]*(?:\.\d{1,2})?)/);
+      // the same line: bracket title + current-role amount + product URL.
+      const amount = firstCurrentAmount(line);
       const prodUrl = line.match(/https?:\/\/[^\s)"'<>]*\/products\/[^\s)"'<>]+/i);
       if (chunkLabel && amount && prodUrl && !/^(home|shop|collections?|cart|checkout)$/i.test(chunkLabel)) {
         current = {
           title: chunkLabel.slice(0, 90),
-          price: `${amount[1]}${parseFloat(amount[2].replace(/,/g, '')).toFixed(2)}`,
+          price: amount,
           url: cleanUrl(prodUrl[0]),
         };
         const img = line.match(IMAGE_RE);
@@ -151,19 +295,38 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
       }
       continue;
     }
-    const price = line.match(/^Price:\s*(?:([A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i);
-    if (price && !current.price) {
-      current.price = `${currency}${parseFloat(price[2].replace(/,/g, '')).toFixed(2)}`;
+    const price = line.match(/^Price:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i);
+    if (price) {
+      const formatted = `${boundSymbol(price[1], knowledge)}${parseFloat(price[2].replace(/,/g, '')).toFixed(2)}`;
+      if (!current.price) {
+        current.price = formatted;
+        if (pendingVariant) {
+          current.variantPrices = [{ variant: pendingVariant, price: formatted }];
+        }
+      } else if (current.price !== formatted) {
+        // A second, differently-priced variant in the same record:
+        // keep both, headline the range at flush.
+        const existing = current.variantPrices || [
+          { variant: current.variants?.[0] || 'Variant', price: current.price },
+        ];
+        if (!existing.some((v) => v.price === formatted)) {
+          existing.push({ variant: pendingVariant || 'Variant', price: formatted });
+        }
+        current.variantPrices = existing;
+      }
+      pendingVariant = '';
       continue;
     }
-    const compare = line.match(/^(?:Compare[- ]at(?: price)?|Was|RRP|Original price):\s*(?:[A-Z]{3}\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i);
+    const compare = line.match(/^(?:Compare[- ]at(?: price)?|Was|RRP|Original price):\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i);
     if (compare && !current.compareAtPrice) {
-      current.compareAtPrice = `${currency}${parseFloat(compare[1].replace(/,/g, '')).toFixed(2)}`;
+      current.compareAtPrice = `${boundSymbol(compare[1], knowledge)}${parseFloat(compare[2].replace(/,/g, '')).toFixed(2)}`;
       continue;
     }
     const variant = line.match(/^Variants?:\s*(.+)$/i);
-    if (variant && !current.variants?.length) {
-      current.variants = variant[1].split(/[,/]/).map((v) => v.trim()).filter(Boolean).slice(0, 8);
+    if (variant) {
+      const values = variant[1].split(/[,/]/).map((v) => v.trim()).filter(Boolean);
+      pendingVariant = values[0] || '';
+      current.variants = [...new Set([...(current.variants || []), ...values])].slice(0, 8);
       continue;
     }
     const avail = line.match(/^Availability:\s*(.+)$/i);
@@ -196,11 +359,12 @@ export function relevantProductCards(
   const scored = cards.map((card, index) => {
     const terms = card.title.toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
       .split(/\s+/).filter((w) => w.length > 2);
-    const hits = terms.filter((t) => hay.includes(t)).length;
+    // Word-boundary stem match: "mat" in "material" is not a hit.
+    const hits = terms.filter((t) => termInText(t, hay)).length;
     // The reply quoting this card's exact amount makes it relevant even
     // when the long title only partially overlaps ("Wet, Wring & Wear").
-    const amount = (card.price || '').replace(/[^0-9.]/g, '');
-    const amountHit = !!amount && hay.includes(amount);
+    const amount = (card.price || '').match(/\d[\d,]*(?:\.\d{1,2})?/)?.[0] || '';
+    const amountHit = amountInText(amount, hay);
     let adj = hits + (amountHit ? 2 : 0);
     if (!wantsCombo && isComboBundle(card.title)) adj -= 4;
     if (/\b(2[- ]?pack|two[- ]?pack|pack)\b/i.test(message) && !wantsCombo) {
@@ -454,6 +618,9 @@ export function dynamicChips(input: {
 
 function moneyValue(price?: string): number | null {
   if (!price) return null;
+  // A range/from price has no single value; parsing it as one
+  // fabricates sale/saving arithmetic.
+  if (/–|—|\bfrom\b/i.test(price)) return null;
   const n = parseFloat(price.replace(/[^0-9.]/g, ''));
   return Number.isFinite(n) ? n : null;
 }
@@ -1060,11 +1227,27 @@ export function buildObjectionAnswer(
   // only when the knowledge carries that exact code.
   const asksCode = /\b(code|coupon|promo)\b/i.test(message);
   if (asksCode) {
-    const codeMatch = (knowledge || '').match(/\b(?:use|using|with|enter|apply)?\s*(?:discount\s+|promo\s+|coupon\s+)?code[:\s"']+([A-Z0-9][A-Z0-9_-]{2,24})\b/i);
-    if (codeMatch) {
+    // Every listed code, not just the first — a second code in the
+    // knowledge is as real as the first and must not be hidden.
+    const codes: string[] = [];
+    for (const m of (knowledge || '').matchAll(/\b(?:use|using|with|enter|apply)?\s*(?:discount\s+|promo\s+|coupon\s+)?codes?\b[:\s"']*(?:(?:is|are|listed)\b[:\s"']*){0,2}([A-Za-z0-9][A-Za-z0-9_-]{2,24})\b/g)) {
+      const code = m[1];
+      if (/^(is|are|for|to|at|the|a|an|listed|available|checkout)$/i.test(code)) continue;
+      // A code token carries a digit or is shouted in caps; a plain
+      // word after "code" ("code of conduct") is not a code.
+      if (!/\d/.test(code) && code !== code.toUpperCase()) continue;
+      if (!codes.includes(code)) codes.push(code);
+      if (codes.length >= 4) break;
+    }
+    if (codes.length > 0) {
+      const list = codes.length > 1
+        ? `${codes.slice(0, -1).join(', ')} and ${codes[codes.length - 1]}`
+        : codes[0];
       facts.push(language === 'roman-urdu'
-        ? `Discount code ${codeMatch[1]} listed hai.`
-        : `The discount code listed is ${codeMatch[1]}.`);
+        ? `Discount code${codes.length > 1 ? 's' : ''} ${list} listed hai${codes.length > 1 ? 'n' : ''}.`
+        : codes.length > 1
+          ? `The discount codes listed are ${list}.`
+          : `The discount code listed is ${list}.`);
       savingFact = true;
     } else {
       facts.push(language === 'roman-urdu'
@@ -1099,7 +1282,7 @@ export function buildObjectionAnswer(
         if (!/(?:compare[- ]at(?: price)?|was)[:\s]+(?:AUD\s*)?(?:A\$|\$)?\s?\d/i.test(l)) return false;
         const record = l.match(/Product:\s*([^|]+)/i);
         if (record && baseProductTitle(record[1]) !== baseProductTitle(single.title)) return false;
-        return terms.filter((t) => l.toLowerCase().includes(t)).length >= Math.min(2, terms.length);
+        return terms.filter((t) => termInText(t, l)).length >= Math.min(2, terms.length);
       });
     const was = wasLine?.match(/(?:compare[- ]at(?: price)?|was)[:\s]+(?:AUD\s*)?(A\$|\$)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
     if (was && parseFloat(was[2]) > (moneyValue(single.price) || 0)
@@ -1122,7 +1305,7 @@ export function buildObjectionAnswer(
         const record = l.match(/Product:\s*([^|]+)/i);
         if (record && baseProductTitle(record[1]) !== baseProductTitle(single.title)) return false;
         return /\b(storewide|sitewide|all products|everything)\b/i.test(l)
-          || terms.filter((t) => l.toLowerCase().includes(t)).length >= Math.min(2, terms.length);
+          || terms.filter((t) => termInText(t, l)).length >= Math.min(2, terms.length);
       });
     if (saleLine) {
       facts.push(language === 'roman-urdu'
@@ -1366,7 +1549,7 @@ export function ensureQuantityTotal(
   }
   if (deterministic) {
     const total = totalOf(deterministic);
-    if (total && answer.includes(total)) return answer;
+    if (total && amountInText(total, answer)) return answer;
     // Answer already headlines the pack price as its figure.
     if (total && new RegExp(`\\b${total.replace('.', '\\.')}\\b`).test(answer)
       && !/\bper\b|\beach\b/i.test(answer)) return answer;
@@ -1423,12 +1606,12 @@ export function correctNamedPriceHeadline(
   const namesOtherCard = (sentence: string): boolean => cards.some((c) => {
     if (c.title.toLowerCase() === top.title.toLowerCase() || !c.price) return false;
     const amount = (c.price.match(/\d[\d,]*(?:\.\d{1,2})?/) || [])[0];
-    return !!amount && sentence.includes(amount)
+    return !!amount && amountInText(amount, sentence)
       && (isComboBundle(c.title)
         || sentence.toLowerCase().includes(c.title.toLowerCase().slice(0, 24)));
   });
   const firstIsWrong = sentences.length > 0 && namesOtherCard(sentences[0]);
-  const topQuoted = !!topAmount && answer.includes(topAmount);
+  const topQuoted = !!topAmount && amountInText(topAmount, answer);
   if (topQuoted && !firstIsWrong) return answer;
   if (!topQuoted && !sentences.some(namesOtherCard)) return answer;
   const headline = language === 'roman-urdu'
@@ -1437,7 +1620,7 @@ export function correctNamedPriceHeadline(
   // Drop sentences headlining another (combo/neighbour) product;
   // keep genuine extra facts (shipping, sizing) after the headline.
   const kept = sentences.filter((s) => !namesOtherCard(s)
-    && !(topAmount && s.includes(topAmount) && s.toLowerCase().includes(top.title.toLowerCase().slice(0, 16))));
+    && !(topAmount && amountInText(topAmount, s) && s.toLowerCase().includes(top.title.toLowerCase().slice(0, 16))));
   return [headline, ...kept].join(' ');
 }
 

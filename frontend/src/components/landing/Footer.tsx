@@ -49,8 +49,10 @@ export function Footer() {
         <div className="mt-14 flex flex-col items-start justify-between gap-4 border-t border-hairline pt-6 text-xs text-muted-foreground md:flex-row md:items-center">
           <div>&copy; {new Date().getFullYear()} {BRAND.name}. All rights reserved.</div>
           <div className="flex items-center gap-4">
-            <span>Trust center</span>
-            <span>Privacy</span>
+            <Link to="/trust" className="hover:text-foreground">Trust center</Link>
+            <Link to="/privacy" className="hover:text-foreground">Privacy</Link>
+            <Link to="/terms" className="hover:text-foreground">Terms</Link>
+            <Link to="/cookies" className="hover:text-foreground">Cookies</Link>
             <span>Made with care</span>
           </div>
         </div>

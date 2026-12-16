@@ -125,15 +125,34 @@ const STOPWORDS = new Set([
   'please', 'tell', 'show', 'give', 'get', 'any', 'some', 'much', 'many',
 ]);
 
-/** Light suffix stemmer so "vests"/"cooling" match "vest"/"cool". */
+/**
+ * Light suffix stemmer so "vests"/"cooling" match "vest"/"cool" —
+ * and the audit trio: shipping/ship (undouble), pricing/price and
+ * sizes/size (silent-e restoration). Keep in sync with stemWord in
+ * conversation-orchestrator advanced-sales.
+ */
 export function stemToken(word: string): string {
   let w = word.toLowerCase();
   if (w.length < 4) return w;
-  if (w.endsWith('ies')) w = w.slice(0, -3) + 'y';
-  else if (/(ss|sh|ch|x|z)es$/.test(w) && w.length > 4) w = w.slice(0, -2);
+  if (w.endsWith('ies') && w.length > 4) w = w.slice(0, -3) + 'y';
+  else if (/sses$/.test(w)) w = w.slice(0, -2);
+  else if (/(sh|ch|x)es$/.test(w) && w.length > 4) w = w.slice(0, -2);
   else if (w.endsWith('s') && !w.endsWith('ss')) w = w.slice(0, -1);
-  if (w.endsWith('ing') && w.length > 5) w = w.slice(0, -3);
-  else if (w.endsWith('ed') && w.length > 4) w = w.slice(0, -2);
+  const undouble = (base: string) =>
+    /(pp|tt|nn|mm|gg|bb|dd|rr)$/.test(base) ? base.slice(0, -1) : base;
+  if (w.endsWith('ing') && w.length > 4) {
+    const base = w.slice(0, -3);
+    const un = undouble(base);
+    w = un !== base ? un
+      : (/[cgzv]$/.test(base) || (/s$/.test(base) && !/ss$/.test(base))
+        || (base.length <= 3 && /[kv]$/.test(base)))
+        ? `${base}e` : base;
+  } else if (w.endsWith('ed') && w.length > 3) {
+    const base = w.slice(0, -2);
+    const un = undouble(base);
+    w = un !== base ? un
+      : /[cgzvsd]$/.test(base) && !/ss$/.test(base) ? `${base}e` : base;
+  }
   return w;
 }
 
@@ -224,9 +243,12 @@ export function rankChunks<T extends RankableChunk>(
       // A priced chunk that also names the asked-about product must beat
       // generic pages that merely mention it (nav/collection text): the
       // product record is where the exact price lives.
-      const namedTerms = queryTerms.filter((t) => !/^(price|pricing|cost|fee|rate|charge|discount|sale|offer|deal|much)$/.test(t));
-      const haystack = `${chunk.title || ''} ${chunk.content}`.toLowerCase();
-      const namedHits = namedTerms.filter((t) => haystack.includes(t)).length;
+      // queryTerms are stemmed (pricing -> price); named hits are
+      // exact stemmed-token matches from the tf map — substring
+      // matching let "vest" hit "investment" and "mat" hit
+      // "material", boosting the wrong priced chunk.
+      const namedTerms = queryTerms.filter((t) => !/^(price|cost|fee|rate|charge|discount|sale|offer|deal|much)$/.test(t));
+      const namedHits = namedTerms.filter((t) => tf.has(t)).length;
       if (namedTerms.length > 0 && namedHits === namedTerms.length) keywordScore += 4;
       else if (namedHits > 0) keywordScore += 2;
       if (/^Product:/m.test(chunk.content)) keywordScore += 1.5;
@@ -338,35 +360,321 @@ export function deleteChunksForSourceUrl(db: SqlDatabase, tenantId: string, sour
   }
 }
 
+/** Normalise a page URL for seen/stored comparison (host case, trailing slash). */
+export function normalizePageUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    u.hash = '';
+    const path = u.pathname.length > 1 ? u.pathname.replace(/\/+$/, '') : u.pathname;
+    return `${u.protocol}//${u.host.toLowerCase()}${path}${u.search}`;
+  } catch {
+    return raw;
+  }
+}
+
+export interface SweepGuardInput {
+  /** Job/request payload; retryDocumentId / partial / sweepStale flags live here. */
+  payload?: Record<string, unknown> | null;
+  crawlUrl: string;
+  maxDepth?: number | null;
+  maxPages?: number | null;
+  /** Pages this crawl actually returned. */
+  docsSeen: number;
+  /** Pages that failed processing during this crawl. */
+  pagesFailed?: number;
+}
+
+/**
+ * Absence only proves deletion on a FULL crawl. A single-document retry
+ * (admin retry enqueues maxDepth 1 / maxPages 5 for one page URL), a
+ * page-capped crawl, or a crawl with processing failures must NEVER
+ * sweep: unseen pages are simply unreached, and sweeping them deletes
+ * the tenant's whole site knowledge. Returns the block reason, or null
+ * when sweeping is allowed.
+ */
+export function sweepBlockReason(input: SweepGuardInput): string | null {
+  const payload = input.payload || {};
+  if (payload.retryDocumentId) return 'single-document retry crawl';
+  if (payload.partial === true) return 'partial crawl';
+  if (payload.sweepStale === false) return 'sweep disabled by caller';
+  if (input.docsSeen <= 0) return 'crawl saw no pages';
+  if ((input.pagesFailed || 0) > 0) return 'crawl had page failures';
+  const pageCap = input.maxPages || 0;
+  if (pageCap > 0 && input.docsSeen >= pageCap) return 'crawl hit the page cap';
+  if (payload.fullCrawl === true) return null;
+  // Without an explicit full-crawl declaration, only a root crawl with
+  // real depth counts as full-site coverage. A deep page URL is a
+  // targeted (re)fetch of one page, however it was enqueued.
+  let path = '/';
+  try { path = new URL(input.crawlUrl).pathname; } catch { return 'invalid crawl URL'; }
+  if (path !== '/' && path !== '') return 'crawl did not start at the site root';
+  if ((input.maxDepth ?? 0) < 2) return 'crawl depth too shallow for full-site coverage';
+  return null;
+}
+
 /**
  * Rescan sweep: pages on the crawled host that this crawl no longer
  * sees are deleted (chunks + document), so removed products/policies
  * stop answering. Uploaded documents (no source_url / other host)
  * are never touched. Returns pages swept.
+ *
+ * Mass-delete guard: a crawl that "lost" more than half the known
+ * same-host pages (blocked/robots/challenge partial crawl returning a
+ * page or two) is treated as partial and sweeps nothing, unless the
+ * caller explicitly declared a full crawl.
  */
 export function sweepStaleCrawlPages(
   db: SqlDatabase,
   tenantId: string,
   crawlUrl: string,
   seenSourceUrls: string[],
+  opts?: { explicitFullCrawl?: boolean },
 ): number {
   let host = '';
-  try { host = new URL(crawlUrl).hostname; } catch { return 0; }
+  try { host = new URL(crawlUrl).hostname.toLowerCase(); } catch { return 0; }
   if (!host || seenSourceUrls.length === 0) return 0;
-  const seen = new Set(seenSourceUrls);
+  const seen = new Set(seenSourceUrls.map(normalizePageUrl));
   const rows = db.prepare(
     "SELECT id, source_url FROM kb_documents WHERE tenant_id = ? AND source_type = 'url' AND source_url IS NOT NULL",
   ).all(tenantId) as Array<{ id: string; source_url: string }>;
+  const sameHost = rows.filter((row) => {
+    try { return new URL(row.source_url).hostname.toLowerCase() === host; } catch { return false; }
+  });
+  const stale = sameHost.filter((row) => !seen.has(normalizePageUrl(row.source_url)));
+  if (
+    !opts?.explicitFullCrawl
+    && sameHost.length >= 4
+    && stale.length > sameHost.length / 2
+  ) {
+    return 0;
+  }
   let swept = 0;
-  for (const row of rows) {
-    let rowHost = '';
-    try { rowHost = new URL(row.source_url).hostname; } catch { continue; }
-    if (rowHost !== host || seen.has(row.source_url)) continue;
+  for (const row of stale) {
+    // Chunks may also hang off legacy metadata-only rows for this URL.
+    deleteChunksForSourceUrl(db, tenantId, row.source_url);
     db.prepare('DELETE FROM kb_chunks WHERE tenant_id = ? AND document_id = ?').run(tenantId, row.id);
     db.prepare('DELETE FROM kb_documents WHERE tenant_id = ? AND id = ?').run(tenantId, row.id);
     swept++;
   }
   return swept;
+}
+
+// ─── Delete everywhere ────────────────────────────────────────────
+
+export interface DeleteKnowledgeInput {
+  /** Primary SaaS db holding kb_documents/kb_chunks. */
+  primaryDb: SqlDatabase;
+  /**
+   * SQLite knowledge-pipeline db holding knowledge_snapshots /
+   * knowledge_vectors / knowledge_queue. May be the same handle as
+   * primaryDb locally; omit when unknown (snapshot/vector cleanup is
+   * then skipped, durable chunks are still deleted).
+   */
+  knowledgeDb?: SqlDatabase | null;
+  tenantId: string;
+  /** Every id the document is known by (kb_documents id, pipeline id…). */
+  documentIds: string[];
+  /** Source URLs the document is known by (page URL, upload://<id>…). */
+  sourceUrls?: string[];
+  /** Filenames/titles snapshot chunks may carry as originalName. */
+  originalNames?: string[];
+  /**
+   * Snapshot/vector chunks for crawled pages carry no reliable link
+   * back to the kb_documents row (no sourceUrl in chunk metadata).
+   * When identification fails, purge the tenant's snapshot/vector
+   * cache rather than let deleted content resurrect through the
+   * snapshot fallback. Durable kb_chunks are unaffected.
+   */
+  purgeCacheIfUnmatched?: boolean;
+}
+
+export interface DeleteKnowledgeResult {
+  found: boolean;
+  documentsDeleted: number;
+  chunksDeleted: number;
+  snapshotChunksRemoved: number;
+  snapshotsDeleted: number;
+  vectorsDeleted: number;
+  queueRowsDeleted: number;
+  cachePurged: boolean;
+}
+
+function tableExists(db: SqlDatabase, table: string): boolean {
+  try {
+    const row = db.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+    ).get(table) as { name: string } | undefined;
+    return !!row;
+  } catch {
+    return false; // PostgreSQL primary: pipeline tables never live there.
+  }
+}
+
+function changesOf(result: unknown): number {
+  return (result as { changes?: number })?.changes ?? 0;
+}
+
+/**
+ * Delete a knowledge document from EVERY store it can answer from:
+ * kb_chunks + kb_documents (primary db, matched by document id, by
+ * source_url — uploads persist under upload://<pipelineId> with a
+ * different kb_documents id — and by chunk metadata), plus the
+ * pipeline snapshot/vector/queue stores (all snapshot versions, not
+ * just the latest: the chat fallback reads the newest ten).
+ */
+export function deleteKnowledgeEverywhere(input: DeleteKnowledgeInput): DeleteKnowledgeResult {
+  const { primaryDb, tenantId } = input;
+  const ids = new Set(input.documentIds.filter(Boolean));
+  const sourceUrls = new Set((input.sourceUrls || []).filter(Boolean));
+  for (const id of ids) sourceUrls.add(`upload://${id}`);
+  const originalNames = new Set((input.originalNames || []).filter(Boolean));
+  const result: DeleteKnowledgeResult = {
+    found: false, documentsDeleted: 0, chunksDeleted: 0,
+    snapshotChunksRemoved: 0, snapshotsDeleted: 0, vectorsDeleted: 0,
+    queueRowsDeleted: 0, cachePurged: false,
+  };
+
+  // Resolve every kb_documents row this document owns, learning its
+  // other ids/URLs/filename along the way.
+  try {
+    const rows = primaryDb.prepare(
+      'SELECT id, filename, source_url FROM kb_documents WHERE tenant_id = ?',
+    ).all(tenantId) as Array<{ id: string; filename: string | null; source_url: string | null }>;
+    for (const row of rows) {
+      if (ids.has(row.id) || (row.source_url && sourceUrls.has(row.source_url))) {
+        ids.add(row.id);
+        if (row.source_url) sourceUrls.add(row.source_url);
+        if (row.filename) originalNames.add(row.filename);
+        result.found = true;
+      }
+    }
+  } catch { /* kb_documents absent on a fresh install */ }
+
+  for (const id of ids) {
+    try {
+      result.chunksDeleted += changesOf(primaryDb.prepare(
+        'DELETE FROM kb_chunks WHERE tenant_id = ? AND document_id = ?',
+      ).run(tenantId, id));
+    } catch { /* table absent */ }
+    // Legacy chunks whose document link only lives in metadata.
+    for (const key of ['documentId', 'sourceUrl'] as const) {
+      const value = key === 'documentId' ? id : `upload://${id}`;
+      try {
+        result.chunksDeleted += changesOf(primaryDb.prepare(
+          `DELETE FROM kb_chunks WHERE tenant_id = ? AND metadata LIKE ? ESCAPE '\\'`,
+        ).run(tenantId, `%${escapeLike(`"${key}":${JSON.stringify(value)}`)}%`));
+      } catch { /* best-effort legacy cleanup */ }
+    }
+  }
+  for (const url of sourceUrls) {
+    if (url.startsWith('upload://')) continue; // handled above
+    try {
+      deleteChunksForSourceUrl(primaryDb, tenantId, url);
+    } catch { /* best-effort */ }
+  }
+  for (const id of ids) {
+    try {
+      result.documentsDeleted += changesOf(primaryDb.prepare(
+        'DELETE FROM kb_documents WHERE tenant_id = ? AND id = ?',
+      ).run(tenantId, id));
+    } catch { /* table absent */ }
+  }
+  if (result.documentsDeleted > 0 || result.chunksDeleted > 0) result.found = true;
+
+  // Pipeline stores (SQLite). Skip silently when absent/not SQLite.
+  const kdb = input.knowledgeDb;
+  if (kdb) {
+    const chunkMatches = (chunk: any): boolean => {
+      if (!chunk || typeof chunk !== 'object') return false;
+      if (chunk.documentId && ids.has(String(chunk.documentId))) return true;
+      const meta = chunk.metadata || {};
+      if (meta.documentId && ids.has(String(meta.documentId))) return true;
+      if (meta.sourceUrl && sourceUrls.has(String(meta.sourceUrl))) return true;
+      if (meta.originalName && originalNames.has(String(meta.originalName))) return true;
+      if (meta.originalName && sourceUrls.has(String(meta.originalName))) return true;
+      return false;
+    };
+
+    if (tableExists(kdb, 'knowledge_snapshots')) {
+      const rows = kdb.prepare(
+        'SELECT knowledge_version, chunk_data FROM knowledge_snapshots WHERE tenant_id = ?',
+      ).all(tenantId) as Array<{ knowledge_version: number; chunk_data: string }>;
+      let matchedAny = false;
+      for (const row of rows) {
+        let chunks: any[] = [];
+        try { chunks = JSON.parse(row.chunk_data || '[]'); } catch { chunks = []; }
+        if (!Array.isArray(chunks) || chunks.length === 0) continue;
+        const kept = chunks.filter((c) => !chunkMatches(c));
+        const removed = chunks.length - kept.length;
+        if (removed === 0) continue;
+        matchedAny = true;
+        result.found = true;
+        result.snapshotChunksRemoved += removed;
+        if (kept.length === 0) {
+          result.snapshotsDeleted += changesOf(kdb.prepare(
+            'DELETE FROM knowledge_snapshots WHERE tenant_id = ? AND knowledge_version = ?',
+          ).run(tenantId, row.knowledge_version));
+        } else {
+          kdb.prepare(
+            'UPDATE knowledge_snapshots SET chunk_data = ? WHERE tenant_id = ? AND knowledge_version = ?',
+          ).run(JSON.stringify(kept), tenantId, row.knowledge_version);
+        }
+      }
+      if (!matchedAny && rows.length > 0 && input.purgeCacheIfUnmatched) {
+        result.snapshotsDeleted += changesOf(kdb.prepare(
+          'DELETE FROM knowledge_snapshots WHERE tenant_id = ?',
+        ).run(tenantId));
+        result.cachePurged = true;
+      }
+    }
+
+    if (tableExists(kdb, 'knowledge_vectors')) {
+      let matchedAny = false;
+      for (const id of ids) {
+        const n = changesOf(kdb.prepare(
+          'DELETE FROM knowledge_vectors WHERE tenant_id = ? AND document_id = ?',
+        ).run(tenantId, id));
+        result.vectorsDeleted += n;
+        if (n > 0) matchedAny = true;
+      }
+      for (const name of [...originalNames, ...sourceUrls]) {
+        try {
+          const n = changesOf(kdb.prepare(
+            `DELETE FROM knowledge_vectors WHERE tenant_id = ? AND metadata LIKE ? ESCAPE '\\'`,
+          ).run(tenantId, `%${escapeLike(`"originalName":${JSON.stringify(name)}`)}%`));
+          result.vectorsDeleted += n;
+          if (n > 0) matchedAny = true;
+        } catch { /* best-effort */ }
+      }
+      if (result.vectorsDeleted > 0) result.found = true;
+      if (!matchedAny && input.purgeCacheIfUnmatched) {
+        const n = changesOf(kdb.prepare(
+          'DELETE FROM knowledge_vectors WHERE tenant_id = ?',
+        ).run(tenantId));
+        if (n > 0) {
+          result.vectorsDeleted += n;
+          result.cachePurged = true;
+        }
+      }
+    }
+
+    if (tableExists(kdb, 'knowledge_queue')) {
+      for (const id of ids) {
+        result.queueRowsDeleted += changesOf(kdb.prepare(
+          'DELETE FROM knowledge_queue WHERE tenant_id = ? AND document_id = ?',
+        ).run(tenantId, id));
+      }
+      for (const url of sourceUrls) {
+        if (!/^https?:\/\//i.test(url)) continue;
+        result.queueRowsDeleted += changesOf(kdb.prepare(
+          'DELETE FROM knowledge_queue WHERE tenant_id = ? AND original_name = ?',
+        ).run(tenantId, url));
+      }
+      if (result.queueRowsDeleted > 0) result.found = true;
+    }
+  }
+
+  return result;
 }
 
 function ensureKnowledgeBase(db: SqlDatabase, tenantId: string): string {
