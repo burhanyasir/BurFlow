@@ -13,7 +13,7 @@ import {
   parseCrmFilter, hasCrmFilter, matchesCrmFilter, CRM_STAGES,
 } from '../services/lead-crm';
 import {
-  buildIcsCalendar, buildReminders, isValidTimezone, REMINDER_DELIVERY_NOTE,
+  buildIcsCalendar, buildReminders, isValidTimezone, zonedTimeToUtc, REMINDER_DELIVERY_NOTE,
 } from '../services/booking-calendar';
 import { buildRevenueAttribution, validateRevenueInput } from '../services/revenue-attribution';
 import { bookingCardLabel, bookingCtaLabel } from '../services/booking';
@@ -21,7 +21,7 @@ import { validateDateRange } from '../services/date-range';
 import { explainLeadScore } from '../services/lead-scoring';
 import { BOOKING_STATUSES, notifyVisitor } from '../services/booking-lifecycle';
 import { getEmailService, isEmailConfigured } from '../services/email';
-import { runReminderDispatchForTenant } from '../services/reminder-dispatch';
+import { runReminderDispatchForTenant, searchAllLeads } from '../services/reminder-dispatch';
 
 const logger = createLogger('saas-api:leads');
 
@@ -227,7 +227,7 @@ export function createLeadRoutes(
   }
 
   function collectBookings(tenantId: string) {
-    const { leads } = leadRepo.searchLeads(tenantId, { page: 1, limit: 1000, maxLimit: 1000 });
+    const leads = searchAllLeads(leadRepo, tenantId);
     const bookings: ReturnType<typeof serializeBooking>[] = [];
     for (const lead of leads) {
       for (const booking of bookingCopies(lead)) {
@@ -362,7 +362,7 @@ export function createLeadRoutes(
         return res.status(400).json({ error: `status must be one of: ${BOOKING_STATUSES.join(', ')}` });
       }
       const bookingId = String(req.params.id);
-      const { leads } = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: 1000, maxLimit: 1000 });
+      const leads = searchAllLeads(leadRepo, req.tenantId!);
       // Only a submitted request can be decided. A collecting draft or
       // a cancelled tombstone was confirmable here, resurrecting a
       // booking the visitor never finished / explicitly dropped.
@@ -434,8 +434,43 @@ export function createLeadRoutes(
         ? timezoneInput : (current.timezone || timezoneInput || null);
       const slotChanged = (dateInput !== undefined && dateInput !== current.date)
         || (timeInput !== undefined && timeInput !== current.time);
-      if (current.status === status && (current.timezone || null) === nextTimezone && !slotChanged) {
+      const declineChanged = status === 'declined' && declineReason !== undefined
+        && declineReason !== (current.declineReason || null);
+      if (current.status === status && (current.timezone || null) === nextTimezone && !slotChanged && !declineChanged) {
         return res.json({ booking: serializeBooking(lead, current) });
+      }
+      // Lifecycle guard: terminal bookings cannot be resurrected and
+      // a declined/cancelled booking must reopen before confirming,
+      // so history/notifications never claim an impossible path.
+      const ALLOWED: Record<string, string[]> = {
+        requested: ['requested', 'confirmed', 'declined', 'cancelled'],
+        confirmed: ['requested', 'confirmed', 'declined', 'cancelled', 'completed', 'no_show'],
+        declined: ['requested', 'declined', 'confirmed'],
+        cancelled: ['requested', 'cancelled', 'confirmed'],
+        completed: ['completed'],
+        no_show: ['no_show', 'requested'],
+      };
+      if (!(ALLOWED[current.status] || []).includes(status)) {
+        return res.status(409).json({ error: `Cannot move a ${current.status} booking to ${status}` });
+      }
+      // Confirming/rescheduling into the past emails the visitor a
+      // confirmation for a slot that already happened and queues
+      // reminders that can only expire. Decline/cancel/complete a
+      // past slot stays allowed.
+      if (status === 'confirmed' || (slotChanged && status === 'requested')) {
+        const slotDate = dateInput !== undefined ? dateInput : current.date;
+        const slotTime = timeInput !== undefined ? timeInput : current.time;
+        const slotTz = nextTimezone && isValidTimezone(nextTimezone) ? nextTimezone : null;
+        if (slotDate && slotTime) {
+          const slotUtc = slotTz ? zonedTimeToUtc(slotDate, slotTime, slotTz)
+            : new Date(`${slotDate}T${slotTime}:00Z`);
+          // No timezone known: allow a 48h window so a visitor ahead
+          // of UTC is never rejected on zone grounds (demo-form rule).
+          const floor = Date.now() - (slotTz ? 0 : 48 * 60 * 60 * 1000);
+          if (slotUtc && slotUtc.getTime() < floor) {
+            return res.status(400).json({ error: 'That slot is in the past — pick a future date/time', field: 'date' });
+          }
+        }
       }
       const metadata: any = { ...(lead.metadata || {}) };
       // Decide once and write the same object to every stored copy;
@@ -450,29 +485,37 @@ export function createLeadRoutes(
       }
       if (!updatedBooking) return res.status(404).json({ error: 'Booking request not found' });
 
+      // Persist the decision BEFORE notifying: emailing a
+      // confirmation that then failed to save told the visitor the
+      // opposite of what the dashboard showed.
+      const persisted = leadRepo.updateLead(lead.id, req.tenantId!, { metadata });
+      if (!persisted) return res.status(404).json({ error: 'Booking request not found' });
+
       // Visitor notification: confirm/decline/cancel/reschedule must
       // reach the visitor, not only the dashboard. Outcome recorded
-      // honestly (sent/failed/no_email) on the booking itself.
-      if (['confirmed', 'declined', 'cancelled'].includes(status) || slotChanged) {
+      // honestly (sent/failed/no_email/not_configured) on the booking.
+      if (['confirmed', 'declined', 'cancelled'].includes(status) || slotChanged || declineChanged) {
+        let businessName: string | null = null;
+        try { businessName = tenantRepo?.findById(req.tenantId!)?.name || null; } catch { /* generic */ }
         updatedBooking.visitorNotification = await notifyVisitor(
           {
             ...updatedBooking,
             email: updatedBooking.email || lead.email || null,
-            // Name the old slot so a reschedule email cannot be
-            // mistaken for a fresh confirmation.
             rescheduledFrom: slotChanged ? { date: current.date, time: current.time } : null,
           },
           (payload) => getEmailService().send(payload),
+          businessName,
+          new Date(),
+          isEmailConfigured(),
         );
         if (Array.isArray(metadata.bookingRequests)) {
           metadata.bookingRequests = metadata.bookingRequests.map((b: any) =>
             b && (b.id || lead.id) === bookingId ? updatedBooking : b);
         }
         if (metadata.booking && (metadata.booking.id || lead.id) === bookingId) metadata.booking = updatedBooking;
+        leadRepo.updateLead(lead.id, req.tenantId!, { metadata });
       }
-      const updated = leadRepo.updateLead(lead.id, req.tenantId!, { metadata });
-      if (!updated) return res.status(404).json({ error: 'Booking request not found' });
-      res.json({ booking: serializeBooking(updated, updatedBooking) });
+      res.json({ booking: serializeBooking(persisted, updatedBooking) });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Update booking request failed');
       res.status(500).json({ error: 'Failed to update booking request' });

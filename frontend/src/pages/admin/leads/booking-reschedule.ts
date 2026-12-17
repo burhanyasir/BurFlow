@@ -38,6 +38,7 @@ export function validateReschedule(
   date: string,
   time: string,
   todayLocal: string,
+  nowLocalTime?: string,
 ): string | null {
   if (!date) return 'Pick a new date.';
   if (!DATE_RE.test(date)) return 'Date must be yyyy-mm-dd.';
@@ -49,6 +50,9 @@ export function validateReschedule(
   if (!time) return 'Pick a new time.';
   if (!TIME_RE.test(time)) return 'Time must be HH:MM (24h).';
   if (date < todayLocal) return 'That date is in the past — pick a future slot.';
+  if (date === todayLocal && nowLocalTime && time <= nowLocalTime) {
+    return 'That time today has already passed — pick a later time.';
+  }
   if (date === booking.date && time === booking.time) {
     return 'That is the current slot — pick a different date or time.';
   }
@@ -77,6 +81,9 @@ export function rescheduleOutcomeMessage(
   }
   if (notification?.status === 'no_email') {
     return `Rescheduled to ${slot}. The visitor has no email on file, so no notification was sent — contact them yourself.`;
+  }
+  if (notification?.status === 'not_configured') {
+    return `Rescheduled to ${slot}. Email sending is not configured, so no notification was sent — contact the visitor yourself.`;
   }
   if (notification?.status === 'failed') {
     return `Rescheduled to ${slot}, but the visitor notification email failed — contact the visitor yourself.`;

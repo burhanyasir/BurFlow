@@ -263,7 +263,8 @@ export function sanitizeOrderContext(raw: any): Record<string, unknown> | undefi
     price: str(raw.price, 40),
     url: url && /^https?:\/\//i.test(url) ? url : undefined,
     variants: Array.isArray(raw.variants)
-      ? raw.variants.filter((v: any) => typeof v === 'string').slice(0, 8) : undefined,
+      ? [...new Set(raw.variants.filter((v: any) => typeof v === 'string')
+          .map((v: string) => v.trim().slice(0, 60)).filter(Boolean))].slice(0, 8) : undefined,
     nextStep: nextSteps.includes(raw.nextStep) ? raw.nextStep : undefined,
   };
 }
@@ -538,10 +539,21 @@ export function createChatRoutes(
       if (isStopMessage(normalizedText)) {
         try {
           const prior: any = leadOptions?.leadRepo?.findBySession(tenantId!, convSessionId);
-          if (prior) leadOptions!.leadRepo!.upsertBySession({
-            tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
-            metadata: { ...((prior.metadata as any) || {}), optOut: true, consent: false, optOutAt: new Date().toISOString() },
-          } as any);
+          const optOutMeta = { ...((prior?.metadata as any) || {}), optOut: true, consent: false, optOutAt: new Date().toISOString() };
+          if (prior) {
+            // updateLead, not a partial upsertBySession: the partial
+            // upsert wrote leadScore=NaN over the existing lead.
+            leadOptions!.leadRepo!.updateLead(prior.id, tenantId!, { metadata: optOutMeta } as any);
+          } else if (leadOptions?.leadRepo) {
+            // No lead yet: still record the opt-out so a later lead
+            // captured on this session inherits it instead of being
+            // reminded/followed up after a STOP.
+            leadOptions.leadRepo.upsertBySession({
+              tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
+              qualificationStatus: 'unqualified', leadScore: 0, buyingIntent: 'low',
+              source: 'chat', metadata: optOutMeta,
+            } as any);
+          }
         } catch { /* reply still sent */ }
         const stopPayload = {
           response: STOP_REPLY, sessionId: convSessionId, conversationId: conversation.id,

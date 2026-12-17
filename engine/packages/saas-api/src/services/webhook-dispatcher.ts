@@ -19,7 +19,8 @@ const logger = createLogger('saas-api:webhook-dispatcher');
 const CONSENT_INTERNAL_KEYS = new Set([
   'consent', 'consentsource', 'consentat', 'consentscope', 'consentrecord',
   'marketingconsent', 'optout', 'optoutat', 'optedout', 'optedoutat',
-  'unsubscribed', 'unsubscribedat', 'stopat', 'stoprequested',
+  'unsubscribed', 'unsubscribedat', 'stopat', 'stoprequested', 'stop',
+  'donotcontact', 'donotemail', 'suppressed', 'suppression', 'optoutreason',
 ]);
 export function stripConsentInternals<T>(value: T): T {
   if (Array.isArray(value)) return value.map(v => stripConsentInternals(v)) as T;

@@ -84,6 +84,7 @@ export default function DemoPage() {
         teamSize: form.teamSize,
         preferredDate: form.date,
         preferredTime: timeSlot,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         focus: form.message,
       });
       addToast('Demo requested! Our team will confirm your slot by email.', 'success');
