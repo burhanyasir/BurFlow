@@ -3,7 +3,7 @@ import jwt from 'jsonwebtoken';
 import { UserRepository, TenantRepository, ConversationRepository, MessageRepository, SubscriptionRepository, WidgetConfigRepository, TeamMemberRepository, HandoffRequestRepository, LeadRepository, normalizePlanId, type SqlDatabase, MailerService } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { randomBytes } from 'crypto';
-import { verifyWidgetToken, checkAllowedOrigin, isServableTenant, isDemoTenantId, isDemoSeedAllowed } from '../middleware/auth';
+import { verifyWidgetToken, checkAllowedOrigin, isServableTenant, isDemoTenantId, isDemoSeedAllowed, checkTokenVersion } from '../middleware/auth';
 import { validateEntityId, isValidSessionId } from '../middleware/validate';
 import { createRateLimit } from '../middleware/rate-limit';
 import { normalizeBillingPeriod, billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
@@ -86,6 +86,12 @@ export function createSupportRoutes(
       if (!ownerEmail || typeof payload.email !== 'string' || payload.email.toLowerCase() !== ownerEmail.toLowerCase()) {
         return res.status(403).json({ error: 'Forbidden' });
       }
+      // Revocation applies here too (mirrors owner-admin): a password
+      // change/logout bumps token_version and must kill this token's
+      // payment-approval and inbox access, not just dashboard access.
+      const version = checkTokenVersion(payload, userRepo);
+      if (version === 'unavailable') return res.status(503).json({ error: 'Session check unavailable' });
+      if (version === 'revoked') return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
       next();
     } catch { return res.status(401).json({ error: 'Invalid token' }); }
   };
@@ -94,7 +100,10 @@ export function createSupportRoutes(
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith('Bearer ')) return res.status(401).json({ error: 'Auth required' });
     try {
-      jwt.verify(authHeader.slice(7), jwtSecret, { algorithms: ['HS256'] });
+      const payload = jwt.verify(authHeader.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;
+      const version = checkTokenVersion(payload, userRepo);
+      if (version === 'unavailable') return res.status(503).json({ error: 'Session check unavailable' });
+      if (version === 'revoked') return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
       next();
     } catch { return res.status(401).json({ error: 'Invalid token' }); }
   };
@@ -185,7 +194,12 @@ export function createSupportRoutes(
   router.get('/tickets', userAuth, (req: Request, res: Response) => {
     try {
       const payload = jwt.verify(req.headers.authorization!.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;
-      const isPlatformOwner = payload.role === 'owner' && payload.panel === 'owner';
+      // Same identity bar as ownerOnly: panel claims alone are not the
+      // platform owner (OWNER_EMAIL may have rotated since minting).
+      const ownerEmail = process.env.OWNER_EMAIL;
+      const isPlatformOwner = payload.role === 'owner' && payload.panel === 'owner'
+        && !!ownerEmail && typeof payload.email === 'string'
+        && payload.email.toLowerCase() === ownerEmail.toLowerCase();
       const status = (req.query.status as string) || 'all';
       const clauses: string[] = [];
       const args: any[] = [];

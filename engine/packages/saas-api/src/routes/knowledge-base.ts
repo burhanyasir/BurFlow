@@ -1,12 +1,13 @@
 import { Router, Request, Response } from 'express';
-import { KnowledgeBaseRepository, KbDocumentRepository } from '@conversation-engine/saas-core';
+import { KnowledgeBaseRepository, KbDocumentRepository, SubscriptionRepository } from '@conversation-engine/saas-core';
+import { refuseIfOverPlanLimit } from '../utils/plan-enforcement';
 import {
   requireJsonObject, validateUUID, validateRequiredString, validateOptionalString,
   validateRequiredEnum, validationError, NAME_MAX, DESCRIPTION_MAX, LABEL_MAX, VALID_DOC_SOURCE_TYPES,
 } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
 
-export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRepo: KbDocumentRepository): Router {
+export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRepo: KbDocumentRepository, subRepo?: SubscriptionRepository): Router {
   const router = Router();
 
   router.get('/', (req: Request, res: Response) => {
@@ -25,6 +26,9 @@ export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRe
     ].filter(Boolean);
 
     if (errors.length > 0) return validationError(res, errors as any);
+
+    const kbTenantId = req.user.tenantId;
+    if (refuseIfOverPlanLimit(res, subRepo, kbTenantId, 'knowledgeBases', () => kbRepo.listByTenant(kbTenantId).length)) return;
 
     const kb = kbRepo.create(req.user.tenantId, name, description);
     res.status(201).json({ knowledgeBase: kb });
@@ -81,7 +85,20 @@ export function createKnowledgeBaseRoutes(kbRepo: KnowledgeBaseRepository, docRe
       validateOptionalString(sourceUrl, 'sourceUrl', { maxLength: 500 }),
     ].filter(Boolean);
 
+    // sourceUrl is rendered as a link in the dashboard: http(s) only,
+    // never javascript:/data: stored for a later click.
+    if (typeof sourceUrl === 'string' && sourceUrl.trim()) {
+      let parsed: URL | null = null;
+      try { parsed = new URL(sourceUrl.trim()); } catch { /* handled below */ }
+      if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) {
+        errors.push({ field: 'sourceUrl', message: 'sourceUrl must be an http(s) URL' } as any);
+      }
+    }
+
     if (errors.length > 0) return validationError(res, errors as any);
+
+    const docTenantId = req.user.tenantId;
+    if (refuseIfOverPlanLimit(res, subRepo, docTenantId, 'documents', () => docRepo.countByStatus(docTenantId).total)) return;
 
     const doc = docRepo.create({ knowledgeBaseId: kb.id, tenantId: req.user.tenantId, filename, sourceType, sourceUrl });
     res.status(201).json({ document: doc });

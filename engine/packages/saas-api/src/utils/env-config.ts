@@ -81,3 +81,75 @@ export function parseTrustProxy(raw: string | undefined, nodeEnv: string): boole
   if (Number.isInteger(n) && n >= 0 && n <= 10) return n;
   throw new Error('TRUST_PROXY must be "true", "false", or an integer hop count (0-10)');
 }
+
+/**
+ * Parses CORS_ORIGIN for the credentialed global CORS layer.
+ *
+ * - unset/empty or the literal "false" → false (block all cross-origin;
+ *   .env.example documents "false" but the old inline parse turned it into
+ *   an origin list containing the string "false")
+ * - "*" → true (reflect any origin) — refused in production, where it was
+ *   combined with `credentials: true`, reflecting every site with
+ *   credentials. The public widget/chat surface has its own non-credentialed
+ *   reflection and does not need this.
+ * - otherwise a comma-separated list of exact origins; entries that are not
+ *   http(s) origins (or carry a path) are a startup error, not a silently
+ *   never-matching allowlist entry.
+ */
+export function parseCorsOrigin(raw: string | undefined, nodeEnv: string): string[] | false | true {
+  const value = (raw || '').trim();
+  if (!value || value.toLowerCase() === 'false') return false;
+  if (value === '*') {
+    if (nodeEnv === 'production') {
+      throw new Error(
+        'CORS_ORIGIN="*" is not allowed in production (it reflects any origin with credentials). ' +
+        'Set CORS_ORIGIN to a comma-separated list of exact origins, or "false" to block cross-origin.',
+      );
+    }
+    return true;
+  }
+  const origins = value.split(',').map((s) => s.trim()).filter(Boolean);
+  for (const origin of origins) {
+    let url: URL;
+    try {
+      url = new URL(origin);
+    } catch {
+      throw new Error(`CORS_ORIGIN entry "${origin}" is not a valid origin (expected scheme://host[:port])`);
+    }
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.pathname !== '/' || url.search || url.hash) {
+      throw new Error(`CORS_ORIGIN entry "${origin}" is not a valid origin (expected scheme://host[:port], no path)`);
+    }
+  }
+  return origins;
+}
+
+/**
+ * Local-dev escape hatches that must never be honoured in production.
+ * Each one disables an SSRF/private-host guard;
+ * previously they were checked with a bare `=== 'true'` at each call site,
+ * so a value copied from a dev .env into production silently opened the
+ * guard. Fail startup instead, naming the offending variable.
+ */
+export const DANGEROUS_PRODUCTION_FLAGS = [
+  'ALLOW_LOCALHOST_CRAWL',
+  'ALLOW_PRIVATE_WEBHOOK_URLS',
+  'ALLOW_PRIVATE_DB_HOSTS',
+  'WEBHOOK_ALLOW_NONSTANDARD_PORTS',
+  // ALLOW_DEMO_SEED is deliberately NOT here: it is a documented operator
+  // opt-in (default off, render.yaml pins "false"), unlike the SSRF guards.
+] as const;
+
+export function assertNoDangerousProductionFlags(
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  if (env.NODE_ENV !== 'production') return;
+  const enabled = DANGEROUS_PRODUCTION_FLAGS.filter(
+    (key) => (env[key] || '').trim().toLowerCase() === 'true',
+  );
+  if (enabled.length > 0) {
+    throw new Error(
+      `${enabled.join(', ')} must not be "true" in production ` +
+      '(local-dev escape hatch: disables a private-host/SSRF guard). Refusing to start.',
+    );
+  }
+}

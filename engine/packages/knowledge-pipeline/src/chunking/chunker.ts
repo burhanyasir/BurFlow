@@ -177,6 +177,10 @@ export class ContentChunker implements Chunker {
       position,
       metadata: {
         sourceType: doc.sourceType,
+        // Without this, snapshot/vector chunks had no source link:
+        // rescan replacement and delete-everywhere could not tell
+        // which page a chunk came from.
+        sourceUrl: (doc.metadata?.sourceUrl as string) || '',
         originalName: doc.originalName,
         title: doc.title,
         chunkingVersion: config.chunkingVersion,

@@ -7,6 +7,12 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
     message: message || '',
   };
   if (sessionId) body.sessionId = sessionId;
+  // Visitor timezone so booking "tomorrow"/slot times resolve in the
+  // visitor's local day, not server UTC. Best-effort only.
+  try {
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (timezone) body.timezone = timezone;
+  } catch { /* timezone stays unknown; server never guesses */ }
 
   let completeCalled = false;
 

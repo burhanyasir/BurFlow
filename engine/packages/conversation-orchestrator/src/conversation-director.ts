@@ -346,6 +346,13 @@ export function processConversationDirector(
     } else if (unhandled.length > 0) {
       topicToAnswer = unhandled[0];
       reasoning.push(`Answering new topic: ${topicToAnswer}`);
+    } else if (message.includes('?')) {
+      // A direct question about an already-explained topic is still
+      // the visitor's question — re-answer that topic instead of
+      // drifting to the next agenda item (e.g. "Does it work with
+      // Slack?" after integrations were covered must not become soc2).
+      topicToAnswer = newTopics[0];
+      reasoning.push(`Re-answering asked topic: ${topicToAnswer}`);
     } else {
       const nextPlanned = plan.topicsToDiscuss.find(t => !isTopicExplained(memory, t));
       if (nextPlanned) {

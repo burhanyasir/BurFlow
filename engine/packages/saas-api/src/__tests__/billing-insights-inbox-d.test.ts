@@ -120,8 +120,11 @@ beforeAll(async () => {
     tenantRepo, usageRepo, subRepo, conversationRepo, messageRepo,
   ));
 
+  // Owner-panel tokens are minted for a real user row and revocation
+  // (token_version) is checked against it — mirror that here.
+  const ownerUser = userRepo.create({ email: OWNER_EMAIL, password: 'password123', name: 'Owner' });
   ownerToken = jwt.sign(
-    { sub: 'owner-user', email: OWNER_EMAIL, name: 'Owner', role: 'owner', panel: 'owner' },
+    { sub: ownerUser.id, email: OWNER_EMAIL, name: 'Owner', role: 'owner', panel: 'owner', tv: 0 },
     JWT_SECRET, { algorithm: 'HS256' },
   );
 });

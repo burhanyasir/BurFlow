@@ -134,9 +134,10 @@ describe('GroundingVerifier', () => {
       expect(result.passed).toBe(true);
     });
 
-    it('handles missing tenant config gracefully', () => {
+    it('fails closed with missing tenant config', () => {
       const result = verifier.verify('Some response', undefined, new AbortController().signal);
-      expect(result.passed).toBe(true);
+      expect(result.passed).toBe(false);
+      expect(result.fallbackUsed).toBe(true);
     });
 
     it('reports multiple failure types', () => {
@@ -158,7 +159,7 @@ describe('GroundingVerifier', () => {
       const controller = new AbortController();
       controller.abort();
       const result = verifier.verify('Some response', BASE_CONFIG, controller.signal);
-      expect(result.passed).toBe(true);
+      expect(result.passed).toBe(false);
       expect(result.fallbackUsed).toBe(true);
     });
   });

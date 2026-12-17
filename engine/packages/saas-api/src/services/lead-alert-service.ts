@@ -2,6 +2,13 @@ import { getEmailService } from './email';
 import { postWebhookJson } from './safe-webhook';
 import type { SafeWebhookOptions } from './safe-webhook';
 
+/** Error text with URLs stripped: a Slack/custom webhook URL is a
+ * bearer secret and fetch errors can embed the full URL. */
+function safeErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/https?:\/\/\S+/gi, '[url redacted]').slice(0, 300);
+}
+
 export interface LeadAlertPayload {
   tenantId: string;
   funnelStage?: string | null;
@@ -122,18 +129,18 @@ export async function maybeTrigger(
   const dispatches: Promise<void>[] = [];
   if (config.slackWebhookUrl) {
     dispatches.push(dispatchToSlack(config.slackWebhookUrl, payload, options?.webhookOpts).catch((error: unknown) => {
-      console.error('Slack lead alert dispatch failed', error);
+      console.error('Slack lead alert dispatch failed:', safeErrorMessage(error));
     }));
   }
   if (config.customWebhookUrl) {
     dispatches.push(dispatchWebhook(config.customWebhookUrl, payload, options?.webhookOpts).catch((error: unknown) => {
-      console.error('Custom webhook lead alert dispatch failed', error);
+      console.error('Custom webhook lead alert dispatch failed:', safeErrorMessage(error));
     }));
   }
   const recipients = alertEmailRecipients(config);
   if (recipients.length > 0) {
     dispatches.push(dispatchToEmails(recipients, payload).catch((error: unknown) => {
-      console.error('Lead alert email dispatch failed', error);
+      console.error('Lead alert email dispatch failed:', safeErrorMessage(error));
     }));
   }
   if (dispatches.length > 0) {

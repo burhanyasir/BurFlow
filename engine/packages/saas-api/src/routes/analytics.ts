@@ -3,6 +3,7 @@ import { AnalyticsService } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { createTtlCache } from '../utils/ttl-cache';
 import { visitorFunnelHandler } from './visitor-behavior';
+import { validateDateRange } from '../services/date-range';
 
 const logger = createLogger('saas-api:analytics');
 
@@ -11,8 +12,10 @@ const ANALYTICS_CACHE_TTL_MS = 15_000;
 const summaryCache = createTtlCache<unknown>(ANALYTICS_CACHE_TTL_MS);
 
 function timeframeFromQuery(req: Request): { startDate?: string; endDate?: string } {
-  const startDate = (req.query.startDate as string) || (req.query.from as string);
-  const endDate = (req.query.endDate as string) || (req.query.to as string);
+  const startDate = typeof req.query.startDate === 'string' ? req.query.startDate
+    : typeof req.query.from === 'string' ? req.query.from : undefined;
+  const endDate = typeof req.query.endDate === 'string' ? req.query.endDate
+    : typeof req.query.to === 'string' ? req.query.to : undefined;
   const timeframe: { startDate?: string; endDate?: string } = {};
   if (startDate) timeframe.startDate = startDate;
   if (endDate) timeframe.endDate = endDate;
@@ -30,6 +33,8 @@ export function createAnalyticsRoutes(analyticsService: AnalyticsService, db?: a
     try {
       const tenantId = req.tenantId!;
       const timeframe = timeframeFromQuery(req);
+      const invalid = validateDateRange(timeframe.startDate, timeframe.endDate);
+      if (invalid) return res.status(400).json(invalid);
       const cacheKey = cacheKeyFor(tenantId, timeframe);
       const cached = summaryCache.get(cacheKey);
       if (cached !== undefined) {
@@ -50,7 +55,10 @@ export function createAnalyticsRoutes(analyticsService: AnalyticsService, db?: a
   router.get('/topics', (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;
-      const breakdown = analyticsService.getTopicBreakdown(tenantId, timeframeFromQuery(req));
+      const timeframe = timeframeFromQuery(req);
+      const invalid = validateDateRange(timeframe.startDate, timeframe.endDate);
+      if (invalid) return res.status(400).json(invalid);
+      const breakdown = analyticsService.getTopicBreakdown(tenantId, timeframe);
       res.json(breakdown);
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Analytics topics failed');

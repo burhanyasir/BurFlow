@@ -14,7 +14,7 @@ export function createHardeningRoutes(getDependencies: () => HealthCheckDependen
 
   const startTime = Date.now();
   const serviceName = 'saas-api';
-  const appVersion = process.env.APP_VERSION || '0.0.0';
+  const appVersion = process.env.APP_VERSION || '1.0.0';
 
   function getUptime(): number {
     return Math.floor((Date.now() - startTime) / 1000);
@@ -33,22 +33,27 @@ export function createHardeningRoutes(getDependencies: () => HealthCheckDependen
           checks[dep.name] = {
             status: result.status,
             latencyMs: result.latencyMs,
-            ...(result.error ? { error: result.error } : {}),
           };
-          if (result.status !== 'ok') {
+          // Dependencies report 'healthy'/'unavailable' (index.ts);
+          // comparing only against 'ok' made this endpoint report
+          // 'degraded' permanently, even with every check green.
+          if (result.status !== 'ok' && result.status !== 'healthy') {
             overallStatus = 'degraded';
+            if (result.error) logger.error({ dependency: dep.name, error: result.error }, 'Health dependency unhealthy');
           }
         } catch (err: any) {
+          logger.error({ dependency: dep.name, err }, 'Health dependency check threw');
           checks[dep.name] = {
             status: 'error',
             latencyMs: 0,
-            error: err.message || 'Unknown error',
           };
           overallStatus = 'degraded';
         }
       }
 
-      res.json({
+      // 503 when degraded, matching /health/detailed in health.ts;
+      // a 200 here told probe tooling the service was fine.
+      res.status(overallStatus === 'ok' ? 200 : 503).json({
         status: overallStatus,
         service: serviceName,
         version: appVersion,
@@ -57,13 +62,13 @@ export function createHardeningRoutes(getDependencies: () => HealthCheckDependen
         timestamp: new Date().toISOString(),
       });
     } catch (err: any) {
-      logger.error('Health check failed', err);
-      res.status(500).json({
+      logger.error({ err }, 'Health check failed');
+      res.status(503).json({
         status: 'error',
         service: serviceName,
         version: appVersion,
         uptime: getUptime(),
-        error: err.message || 'Health check error',
+        error: 'health_check_failed',
         timestamp: new Date().toISOString(),
       });
     }
@@ -78,23 +83,24 @@ export function createHardeningRoutes(getDependencies: () => HealthCheckDependen
 
       if (dbDep) {
         const result = dbDep.check();
-        ready = result.status === 'ok';
+        ready = result.status === 'ok' || result.status === 'healthy';
+        if (!ready && result.error) logger.error({ error: result.error }, 'Readiness dependency unhealthy');
       } else {
         // No database dependency registered — assume ready
         ready = true;
       }
 
-      res.json({
-        status: ready ? 'ready' : 'not ready',
+      res.status(ready ? 200 : 503).json({
+        status: ready ? 'ready' : 'not_ready',
         service: serviceName,
         timestamp: new Date().toISOString(),
       });
     } catch (err: any) {
-      logger.error('Readiness check failed', err);
+      logger.error({ err }, 'Readiness check failed');
       res.status(503).json({
-        status: 'not ready',
+        status: 'not_ready',
         service: serviceName,
-        error: err.message || 'Readiness check error',
+        error: 'health_check_failed',
         timestamp: new Date().toISOString(),
       });
     }

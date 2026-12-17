@@ -7,6 +7,39 @@ export interface WidgetKnowledgeChunk {
 }
 
 /**
+ * Snapshots are per-document versions, newest first. Flattening the
+ * last 10 mixed old and new versions of the same page (stale price
+ * beside the current one, both answering). Keep only the newest
+ * snapshot's chunks per source identity; unkeyed chunks dedupe on
+ * exact content.
+ */
+export function dedupeSnapshotChunks<T extends Record<string, any>>(snapshots: T[][]): T[] {
+  const seenSources = new Set<string>();
+  const seenContent = new Set<string>();
+  const out: T[] = [];
+  for (const chunks of snapshots) {
+    const freshSources = new Set<string>();
+    for (const chunk of chunks) {
+      if (!chunk || typeof chunk.content !== 'string' || !chunk.content.trim()) continue;
+      const source = String(
+        chunk.metadata?.sourceUrl || chunk.sourceUrl
+        || chunk.metadata?.originalName || chunk.documentId || '',
+      ).trim().toLowerCase();
+      if (source) {
+        if (seenSources.has(source)) continue;
+        freshSources.add(source);
+      }
+      const contentKey = chunk.content.trim();
+      if (seenContent.has(contentKey)) continue;
+      seenContent.add(contentKey);
+      out.push(chunk);
+    }
+    for (const source of freshSources) seenSources.add(source);
+  }
+  return out;
+}
+
+/**
  * Knowledge chunk loading for widget starter-option / business-profile
  * derivation.
  *
@@ -33,9 +66,13 @@ export function loadWidgetKnowledgeChunks(
   if (primaryDb) {
     try {
       const rows = primaryDb.prepare(
-        `SELECT content, metadata FROM kb_chunks
-         WHERE tenant_id = ? AND content IS NOT NULL AND LENGTH(content) > 0
-         ORDER BY created_at DESC LIMIT 50`,
+        `SELECT kb_chunks.content, kb_chunks.metadata FROM kb_chunks
+         LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
+           AND kb_documents.tenant_id = kb_chunks.tenant_id
+         WHERE kb_chunks.tenant_id = ? AND kb_chunks.content IS NOT NULL AND LENGTH(kb_chunks.content) > 0
+           AND (kb_documents.id IS NULL OR kb_documents.status NOT IN
+             ('deleted', 'failed', 'error', 'queued', 'pending', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding'))
+         ORDER BY kb_chunks.created_at DESC LIMIT 50`,
       ).all(tenantId) as Array<{ content: string; metadata: string | null }>;
       const chunks = rows
         .filter((r) => typeof r.content === 'string' && r.content.length > 0)
@@ -59,10 +96,11 @@ export function loadWidgetKnowledgeChunks(
       const rows = snapshotDb.prepare(
         `SELECT chunk_data FROM knowledge_snapshots WHERE tenant_id = ? ORDER BY published_at DESC LIMIT 10`,
       ).all(tenantId) as Array<{ chunk_data: string }>;
-      const chunks = rows.flatMap((row) => {
-        try { return JSON.parse(row.chunk_data || '[]'); } catch { return []; }
+      const snapshots = rows.map((row) => {
+        try { const parsed = JSON.parse(row.chunk_data || '[]'); return Array.isArray(parsed) ? parsed : []; }
+        catch { return []; }
       });
-      return chunks.filter((c: any) => c && typeof c.content === 'string');
+      return dedupeSnapshotChunks(snapshots);
     } catch {
       return [];
     }

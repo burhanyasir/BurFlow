@@ -109,6 +109,19 @@ describe('Team invitation', () => {
     expect(res.status).toBe(400);
   });
 
+  it('re-invites after the pending invitation expired (no permanent 409)', async () => {
+    const first = await request('POST', '/api/team/invite', { email: 'expired@example.com', role: 'viewer' }, ownerToken);
+    expect(first.status).toBe(201);
+    db.prepare('UPDATE invitations SET expires_at = ? WHERE id = ?')
+      .run(new Date(Date.now() - 86400000).toISOString(), first.body.id);
+    const second = await request('POST', '/api/team/invite', { email: 'expired@example.com', role: 'admin' }, ownerToken);
+    expect(second.status).toBe(201);
+    expect(second.body.role).toBe('admin');
+    // The expired corpse is cancelled, not left showing as pending.
+    const old = invitationRepo.findById(first.body.id);
+    expect(old?.status).toBe('cancelled');
+  });
+
   it('requires authentication', async () => {
     const res = await request('POST', '/api/team/invite', { email: 'anon@example.com', role: 'admin' });
     expect(res.status).toBe(401);

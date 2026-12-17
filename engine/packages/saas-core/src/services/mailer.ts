@@ -52,6 +52,14 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+/** Subjects are single-line headers built from visitor/tenant input;
+ *  CR/LF must never reach a transport (header injection / provider 422). */
+export function sanitizeSubject(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+}
+
+const EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+
 function displayName(data: LeadAlertData): string {
   return data.name || data.email || data.company || 'New visitor';
 }
@@ -308,7 +316,7 @@ export class MailerService {
   }
 
   async send(message: MailMessage): Promise<void> {
-    await this.options.transport.sendEmail(message);
+    await this.options.transport.sendEmail({ ...message, subject: sanitizeSubject(message.subject) });
   }
 
   async sendLeadAlert(
@@ -320,10 +328,15 @@ export class MailerService {
       subject?: string;
     },
   ): Promise<void> {
+    // Resend/SMTP reject the whole batch on one malformed address.
+    const clean = (Array.isArray(recipients) ? recipients : [recipients])
+      .map((r) => (r || '').trim())
+      .filter((r) => EMAIL_RE.test(r));
+    if (clean.length === 0) return;
     const subject = opts.subject || leadAlertSubject(opts.lead);
     const html = renderLeadAlertEmail(opts.tenantName, opts.lead, opts.conversationSummary);
     await this.send({
-      to: recipients,
+      to: Array.isArray(recipients) ? clean : clean[0],
       subject,
       html,
       text: [

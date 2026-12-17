@@ -144,13 +144,23 @@ Respond with ONLY a JSON object — no markdown, no explanation, using exactly t
 
 export function sanitizeSuggestedOptions(options: Array<string | null | undefined>): string[] {
   const cleaned: string[] = [];
+  const seenKeys = new Set<string>();
   for (const opt of options) {
     if (typeof opt !== 'string') continue;
     const label = opt.trim();
     if (!label || label.length > 40) continue;
     if (PLATFORM_OPTION_RE.test(label)) continue;
     if (HUMAN_CONTACT_RE.test(label)) continue;
-    if (cleaned.some((existing) => existing.toLowerCase() === label.toLowerCase())) continue;
+    // Near-duplicates are duplicates: "Check a price", "check a
+    // price!", "Check Price", "Pricing" and "Check pricing" filled
+    // all five slots with one topic. Key on stemmed content words,
+    // dropping articles and a leading browse verb.
+    const words = label.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+      .filter((w) => !/^(a|an|the)$/.test(w));
+    if (words.length > 1 && /^(check|view|see|get|show)$/.test(words[0])) words.shift();
+    const key = words.map((w) => stemWord(w)).join(' ');
+    if (!key || seenKeys.has(key)) continue;
+    seenKeys.add(key);
     cleaned.push(label);
     if (cleaned.length >= 5) break;
   }
@@ -209,12 +219,53 @@ function normalizeAmount(raw: string): string {
   return Number.isFinite(value) ? value.toFixed(2) : raw;
 }
 
+const NUM_WORD_VALUES: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
+  nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14,
+  fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+  twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70,
+  eighty: 80, ninety: 90,
+};
+const NUM_ONES = '(?:one|two|three|four|five|six|seven|eight|nine)';
+const NUM_SMALL = `(?:${NUM_ONES}|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)`;
+const NUM_UNDER_100 = `(?:(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[- ]${NUM_ONES})?|${NUM_SMALL})`;
+const NUM_UNDER_1000 = `(?:${NUM_ONES}\\s+hundred(?:\\s+(?:and\\s+)?${NUM_UNDER_100})?|${NUM_UNDER_100})`;
+const NUM_WORD_RE = new RegExp(
+  `\\b(?:${NUM_UNDER_1000}\\s+thousand(?:\\s+(?:and\\s+)?${NUM_UNDER_1000})?|${NUM_UNDER_1000})`
+  + `(?=[- ]?(?:dollars?|bucks?|rupees?|euros?|pounds?|percent|%|(?:business\\s+)?days?|weeks?|months?|years?|hours?|stars?|customers?|users?|clients?|reviews?|orders?|members?|left|in stock|warranty|guarantee|off|discount|instalments?|installments?|payments?)\\b)`,
+  'gi',
+);
+
+/**
+ * Spelled-out numbers before a claim unit become digits, so every
+ * verifier sees the same claim: "fifty-nine dollars", "thirty-five
+ * percent off" (previously parsed as the trailing "five percent",
+ * so a listed 5% grounded an invented 35%), "two-year warranty"
+ * and "sixty days" all slipped past digit-only checks. Number
+ * words with no claim unit after them ("the one you like") are
+ * left alone.
+ */
+export function normalizeSpelledNumbers(text: string): string {
+  return (text || '').replace(NUM_WORD_RE, (whole) => {
+    let total = 0;
+    let current = 0;
+    for (const word of whole.toLowerCase().split(/[- ]+/)) {
+      if (word === 'and') continue;
+      if (word === 'hundred') current = (current || 1) * 100;
+      else if (word === 'thousand') { total += (current || 1) * 1000; current = 0; }
+      else current += NUM_WORD_VALUES[word] || 0;
+    }
+    return String(total + current);
+  });
+}
+
 /** All numeric price amounts mentioned in a text, normalised to 2dp. */
 export function extractPriceAmounts(text: string): string[] {
   const amounts: string[] = [];
   PRICE_CLAIM_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = PRICE_CLAIM_RE.exec(text || '')) !== null) {
+  const src = normalizeSpelledNumbers(text || '');
+  while ((match = PRICE_CLAIM_RE.exec(src)) !== null) {
     const raw = match[1] || match[2];
     if (raw) amounts.push(normalizeAmount(raw));
   }
@@ -238,6 +289,7 @@ const CURRENCY_ISO: Record<string, string> = {
   dollars: 'DOLLAR', '$': 'DOLLAR', 'nz$': 'NZD', nzd: 'NZD',
   'ca$': 'CAD', cad: 'CAD', 'hk$': 'HKD', hkd: 'HKD', '€': 'EUR',
   eur: 'EUR', euro: 'EUR', euros: 'EUR', '£': 'GBP', gbp: 'GBP',
+  buck: 'DOLLAR', bucks: 'DOLLAR', quid: 'GBP', '¥': 'JPY', yen: 'JPY',
   pound: 'GBP', pounds: 'GBP', '₹': 'INR', inr: 'INR', rs: 'INR',
   rupee: 'INR', rupees: 'INR', pkr: 'PKR',
 };
@@ -297,7 +349,10 @@ function priceRoleAt(text: string, index: number, end: number): PriceRole {
  * mention — it used to ground an invented A$500.00 claim.
  */
 export function priceMentions(text: string): PriceMention[] {
-  const src = text || '';
+  // Spelled prices are prices: "sixty dollars" must ground (or
+  // decline) exactly like "$60". Indices refer to the normalised
+  // text; callers slicing clauses normalise the same way.
+  const src = normalizeSpelledNumbers(text || '');
   const mentions: PriceMention[] = [];
   const seenDigitAt = new Set<number>();
   const push = (raw: string, currency: string | null, digitAt: number, end: number) => {
@@ -309,7 +364,7 @@ export function priceMentions(text: string): PriceMention[] {
       index: digitAt, end, role: priceRoleAt(src, digitAt, end),
     });
   };
-  const currencyRe = /(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|AUD|USD|EUR|GBP|PKR|INR|NZD|CAD|HKD)\s?(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s?(dollars?|aud|usd|eur|gbp|pkr|inr|nzd|cad|hkd|rupees?|euros?|pounds?)\b/gi;
+  const currencyRe = /(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|¥|Rs\.?|AUD|USD|EUR|GBP|PKR|INR|NZD|CAD|HKD)\s?(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s?(dollars?|bucks?|quid|yen|aud|usd|eur|gbp|pkr|inr|nzd|cad|hkd|rupees?|euros?|pounds?)\b/gi;
   for (const m of src.matchAll(currencyRe)) {
     const raw = m[2] || m[3];
     const token = (m[1] || m[4] || '').toLowerCase().replace(/\.$/, '');
@@ -640,16 +695,22 @@ export function listedContactChannels(kb: string): { handle?: string; email?: st
 const LEGAL_BOILERPLATE_RE =
   /\b(privacy policy|terms of service|applicable law|last updated|personal information|effective date of this|we may update this|actual knowledge that we (?:share|sell))\b/i;
 const STOCK_ASSERTION_RE =
-  /\b(?:only\s+)?\d+\s+(?:left|in stock|available|remaining)\b|\b(in stock|out of stock|sold out|available now|ready to ship|low stock|almost gone|selling fast)\b/i;
+  /\b(?:only\s+)?\d+\s+(?:units?\s+)?(?:left|in stock|available|remaining)\b|\b(in stock|out of stock|sold out|available now|available to order|ready to ship|low stock|almost gone|selling fast|plenty available|lots available|plenty in stock|limited stock|limited availability|limited quantity|while stocks last|while stock lasts|few left|only a few left|last few|selling out|almost sold out|stock is running low|running low on stock|running low)\b/i;
 
 /** A stock assertion that is not a negated/referral decline
- *  ("can't confirm live stock — check the product page" is kept). */
+ *  ("can't confirm live stock — check the product page" is kept).
+ *  The referral exemption is narrow: "Check this out: only 3 left
+ *  in stock" and "I cannot confirm stock, but only 3 left" are
+ *  assertions wearing a referral prefix. */
 function isStockAssertion(sentence: string): boolean {
   const claim = sentence.match(STOCK_ASSERTION_RE);
   if (!claim) return false;
-  if (/\b(cannot|can't|can not|do not|don't|unable|check|see|shows?|listed on)\b[^.]{0,60}\b(stock|availability|product page)\b/i.test(sentence)) return false;
-  const before = sentence.slice(0, claim.index ?? 0);
-  return !/\b(no|not|never|none|without|cannot|can't|can not|don't|do not|doesn't|does not|isn't|is not|aren't|won't|will not|unable to)\b/i.test(before);
+  const plainAvailability = /^(in stock|available now)$/i.test(claim[0].trim());
+  if (plainAvailability
+    && /\b(check|see|view)\s+(the\s+|our\s+)?(product page|website|listing|stock|availability)\b/i.test(sentence.slice(0, claim.index ?? 0))) {
+    return false;
+  }
+  return !isNegatedClaim(sentence, claim.index ?? 0);
 }
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -660,8 +721,12 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * number pass inside a longer digit run (order reference).
  */
 function exactTokenInKb(token: string, kb: string): boolean {
+  // A trailing sentence period is not part of the token: "code
+  // SAVE5." in the knowledge never grounded SAVE5, while a dot
+  // followed by more token characters ("@wagbreeze.australia",
+  // "a@b.com.au") still must not match the shorter token.
   return new RegExp(
-    `(?<![A-Za-z0-9._%+@-])${escapeRegExp(token)}(?![A-Za-z0-9._%+-])`, 'i',
+    `(?<![A-Za-z0-9_%+@-]|[A-Za-z0-9]\\.)${escapeRegExp(token)}(?![A-Za-z0-9_%+-]|\\.[A-Za-z0-9])`, 'i',
   ).test(kb);
 }
 
@@ -754,10 +819,26 @@ export function sanitizeComposedAnswer(reply: string, knowledge: string): string
 }
 
 /** A negated claim ("I do not have a discount code listed") is a
- *  decline, not a claim — it must survive verification. */
+ *  decline, not a claim — it must survive verification. The
+ *  negation must govern the claim: any earlier negation in the
+ *  sentence used to exempt everything after it, so "No worries —
+ *  it is 20% off today" and "Don't worry, free returns and a
+ *  lifetime warranty are included" disabled the whole verifier.
+ *  Clause-scope it: only the clause containing the claim counts,
+ *  and the negation must sit within a few words before it. */
 function isNegatedClaim(sentence: string, claimIndex: number): boolean {
   const before = sentence.slice(0, claimIndex);
-  return /\b(no|not|never|none|without|cannot|can't|can not|don't|do not|doesn't|does not|isn't|is not|aren't|won't|will not|unable to)\b/i.test(before);
+  const clause = before.split(/[,;:—–]|\bbut\b|\bhowever\b/i).pop() || '';
+  const tail = clause.trim().split(/\s+/).filter(Boolean).slice(-7).join(' ')
+    .replace(/\bnot only\b/i, '');
+  return /\b(no|not|never|none|without|cannot|can't|can not|don't|do not|doesn't|does not|isn't|is not|aren't|won't|will not|unable to)\b/i.test(tail);
+}
+
+/** Markdown emphasis/code markers and newlines are formatting, not
+ *  meaning: "**20%** off", "`SAVE20`" and "Free\nreturns" defeated
+ *  every claim regex. Verify against a normalised copy. */
+function normalizeForVerification(text: string): string {
+  return (text || '').replace(/(\*\*|__|~~|`)/g, '').replace(/\s*\n\s*/g, ' ');
 }
 
 /**
@@ -769,23 +850,52 @@ function isNegatedClaim(sentence: string, claimIndex: number): boolean {
  */
 function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
   const kbLower = kb.toLowerCase();
-  for (const sentence of replySentences(reply)) {
-    const s = sentence.toLowerCase();
+  // A negated KB statement must not ground the positive claim:
+  // "No free returns" / "We do not offer a warranty" / "Not made
+  // in Australia" in the knowledge grounded exactly those claims.
+  const kbLines = kb.split(/\n+/).flatMap((l) => l.split(/(?<=[.!])\s+/));
+  const kbHasNonNegated = (re: RegExp): boolean => kbLines.some((line) => {
+    const m = line.match(re);
+    return !!m && !isNegatedClaim(line, m.index ?? 0);
+  });
+  const PERCENT_WORDS: Record<string, string> = {
+    five: '5', ten: '10', fifteen: '15', twenty: '20', 'twenty-five': '25',
+    thirty: '30', forty: '40', fifty: '50', sixty: '60', seventy: '70',
+    eighty: '80', ninety: '90', hundred: '100',
+  };
+  for (const rawSentence of replySentences(normalizeForVerification(reply))) {
+    // Spelled numbers are the same claims as digits ("two-year
+    // warranty", "sixty days", "thirty-five percent off").
+    const sentence = normalizeSpelledNumbers(rawSentence);
+    // Spelled-out percents are the same claim as "20%": "twenty
+    // percent off" and "20 percent off" passed verification while
+    // "20% off" declined.
+    const s = sentence.toLowerCase()
+      .replace(/\b(\d+(?:\.\d+)?)\s*per\s+cent\b/g, '$1%')
+      .replace(/\b(\d+(?:\.\d+)?)\s*percent\b/g, '$1%')
+      .replace(/\b(five|ten|fifteen|twenty-five|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\s+percent\b/g,
+        (_w, word: string) => `${PERCENT_WORDS[word]}%`);
 
     // Discount percent: "20% off" needs that percent as a discount
     // in the knowledge, or a compare-at/price pair that yields it.
     for (const m of s.matchAll(/(\d+(?:\.\d+)?)\s*%\s*(off|discount|cheaper|less)\b|\b(save|saving of)\s+(\d+(?:\.\d+)?)\s*%/g)) {
       if (isNegatedClaim(sentence, m.index ?? 0)) continue;
       const pct = parseFloat(m[1] || m[4]);
-      const inKb = new RegExp(`(?<![\\d.])${pct}(?:\\.0+)?\\s*%\\s*(off|discount|cheaper|less)?`).test(kbLower)
-        && new RegExp(`(?<![\\d.])${pct}(?:\\.0+)?\\s*%[^.]{0,30}\\b(off|discount|sale|save|saving)\\b|\\b(off|discount|sale|save|saving)\\b[^.]{0,30}(?<![\\d.])${pct}(?:\\.0+)?\\s*%`).test(kbLower);
+      const inKb = kbHasNonNegated(new RegExp(
+        `(?<![\\d.])${pct}(?:\\.0+)?\\s*%[^.]{0,30}\\b(off|discount|sale|save|saving)\\b`
+        + `|\\b(off|discount|sale|save|saving)\\b[^.]{0,30}(?<![\\d.])${pct}(?:\\.0+)?\\s*%`, 'i'));
       let derivedPct = false;
       if (!inKb) {
-        const prices = [...new Set(extractPriceAmounts(kb).map(Number))];
-        const compares = [...kb.matchAll(/(?:compare[- ]at(?: price)?|was|rrp|original price)[:\s]+(?:[A-Z]{3}\s*)?(?:A\$|US\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)/gi)]
-          .map((c) => parseFloat(c[1].replace(/,/g, '')));
-        for (const was of compares) for (const now of prices) {
-          if (was > now && Math.abs(((was - now) / was) * 100 - pct) <= 1) derivedPct = true;
+        // Same product unit only: a vest compare-at paired with a
+        // mat price derived a discount neither product had.
+        for (const unit of knowledgeUnits(kb)) {
+          const mentions = priceMentions(unit.text);
+          const currents = mentions.filter((x) => x.role === 'current' || x.role === 'from');
+          const wases = mentions.filter((x) => x.role === 'was');
+          for (const was of wases) for (const now of currents) {
+            if (was.value > now.value
+              && Math.abs(((was.value - now.value) / was.value) * 100 - pct) <= 1) derivedPct = true;
+          }
         }
       }
       if (!inKb && !derivedPct) return true;
@@ -814,8 +924,8 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
     // on REAL10's grounding. Claiming a code exists at all needs a
     // code in the knowledge.
     const claimedCodes: Array<{ code: string; index: number }> = [];
-    for (const m of sentence.matchAll(/\b(?:use|using|enter|apply|with)?\s*(?:discount\s+|promo\s+|coupon\s+)?codes?\b[:\s"']*(?:(?:is|are|listed)\b[:\s"']*){0,2}([A-Za-z0-9][A-Za-z0-9_-]{2,24})\b/g)) {
-      if (/^(is|are|for|to|at|the|a|an|listed|available|at|checkout)$/i.test(m[1])) continue;
+    for (const m of sentence.matchAll(/\b(?:use|using|enter|apply|with)?\s*(?:discount\s+|promo\s+|coupon\s+|voucher\s+)?(?:codes?|coupon|voucher|promo)\b[:\s"']*(?:(?:is|are|listed|works?)\b[:\s"']*){0,2}([A-Za-z0-9][A-Za-z0-9_-]{2,24})\b/gi)) {
+      if (/^(is|are|for|to|at|the|a|an|listed|available|checkout|works|today|now)$/i.test(m[1])) continue;
       claimedCodes.push({ code: m[1], index: m.index ?? 0 });
     }
     // Conjoined codes after the first: "code REAL10 or FAKE90",
@@ -844,18 +954,16 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
     // from crawl time, not live inventory. No reply may assert
     // current stock, a count, or scarcity — the product page is the
     // live source. (Negated/referral wording is fine.)
-    const stockClaim = sentence.match(
-      /\b(?:only\s+)?\d+\s+(?:left|in stock|available|remaining)\b|\b(in stock|available now|ready to ship|sold out|out of stock|low stock|almost gone|selling fast)\b/i);
-    if (stockClaim && !isNegatedClaim(sentence, stockClaim.index ?? 0)
-      && !/\b(cannot|can't|can not|do not|don't|unable|check|see|shows?|listed on)\b[^.]{0,50}\b(stock|availability|product page)\b/i.test(sentence)) {
+    const stockClaim = sentence.match(STOCK_ASSERTION_RE);
+    if (stockClaim && isStockAssertion(sentence)) {
       return true;
     }
 
     // Warranty / guarantee: mention needs warranty wording in the
     // knowledge; a duration needs that exact duration.
-    const warranty = sentence.match(/\b(\d+)[- ]?(year|month)s?\s+(?:warranty|guarantee)\b|\b(lifetime)\s+(?:warranty|guarantee)\b|\bwarranty\s+(?:is\s+)?(?:included|covered|provided)\b|\bcovered\s+(?:by|under)\s+(?:a\s+)?warranty\b/i);
+    const warranty = sentence.match(/\b(\d+)[- ]?(year|month)s?\s+(?:warranty|guarantee|cover)\b|\b(lifetime)\s+(?:warranty|guarantee)\b|\bwarranty\s+(?:is\s+)?(?:included|covered|provided)\b|\bcovered\s+(?:by|under)\s+(?:a\s+)?warranty\b|\b(?:comes with|includes?|including)\s+(?:a\s+)?(?:\d+[- ]?(?:year|month)\s+)?warranty\b/i);
     if (warranty && !isNegatedClaim(sentence, warranty.index ?? 0)) {
-      if (!/\b(warranty|guarantee)\b/i.test(kb)) return true;
+      if (!kbHasNonNegated(/\b(warranty|guarantee)\b/i)) return true;
       if (warranty[1] && !new RegExp(`(?<![\\d.,])${warranty[1]}[- ]?${warranty[2]}s?(?![a-z])`).test(kbLower)) return true;
       if (warranty[3] && !/lifetime/i.test(kb)) return true;
     }
@@ -910,27 +1018,48 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
     // Origin: made/ships/based/owned claims need that origin stated
     // as origin in the knowledge — "Australian pet store" does not
     // ground "made in Australia".
-    const origin = sentence.match(/\b(made|manufactured|produced|ships?|shipped|dispatched|based|located|owned|designed)\s+(?:in|from)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/)
-      || sentence.match(/\b(Australian|New Zealand|American|British|Canadian)\s+(made|owned|designed|manufactured)\b/i);
+    const origin = sentence.match(/\b(made|manufactured|produced|ships?|shipped|dispatched|based|located|owned|designed)\s+(?:in|from)\s+([A-Za-z]+(?:\s+[A-Z][a-z]+)?)/i)
+      || sentence.match(/\b(Australian|New Zealand|American|British|Canadian)[-\s]+(made|owned|designed|manufactured)\b/i);
     if (origin && !isNegatedClaim(sentence, origin.index ?? 0)) {
-      const place = (origin[2] || origin[1]).toLowerCase();
+      // Second branch groups are (place, verb): "Australian made"
+      // put "made" in origin[2], so place read as "made" and even a
+      // listed origin declined.
+      const place = (/^(made|owned|designed|manufactured)$/i.test(origin[2] || '')
+        ? origin[1] : (origin[2] || origin[1])).toLowerCase();
+      // "Australian-made" and "made in Australia" ground each other.
+      const PLACE_ALIASES: Record<string, string> = {
+        australian: 'australian|australia', australia: 'australian|australia',
+        american: 'american|america|usa|united states', america: 'american|america|usa|united states',
+        british: 'british|britain|uk|united kingdom', britain: 'british|britain|uk|united kingdom',
+        canadian: 'canadian|canada', canada: 'canadian|canada',
+        'new zealand': 'new zealand|nz',
+      };
+      const placeRe = PLACE_ALIASES[place] || place.replace(/\s+/g, '\\s+');
       const kbOrigin = new RegExp(
-        `\\b(made|manufactured|produced|ships?|shipped|dispatched|based|located|owned|designed)\\s+(?:in|from)\\s+${place.replace(/\s+/g, '\\s+')}\\b`
-        + `|\\b${place.replace(/\s+/g, '\\s+')}\\s+(made|owned|designed|manufactured)\\b`, 'i');
-      if (!kbOrigin.test(kb)) return true;
+        `\\b(made|manufactured|produced|ships?|shipped|dispatched|based|located|owned|designed)\\s+(?:in|from)\\s+(?:${placeRe})\\b`
+        + `|\\b(?:${placeRe})[-\\s]+(made|owned|designed|manufactured)\\b`, 'i');
+      if (!kbHasNonNegated(kbOrigin)) return true;
     }
     if (/\blocally made\b/i.test(sentence) && !/locally made/i.test(kb)) return true;
+    const warehouse = sentence.match(/\bwarehouse\s+(?:is\s+)?(?:in|at)\s+([A-Z][a-z]+)/);
+    if (warehouse && !new RegExp(`warehouse[^.]{0,30}\\b${warehouse[1]}\\b`, 'i').test(kb)) return true;
+    if (/\b(locally|family)[- ]owned\b/i.test(sentence)
+      && !/\b(locally|family)[- ]owned\b/i.test(kb)) return true;
 
     // Free shipping: needs non-negated free shipping in the
     // knowledge, and a conditional offer cannot be quoted as
-    // unconditional.
-    const freeShipClaim = /\bfree (shipping|delivery|postage)\b|\bshipping is free\b|\b(shipping|delivery) free\b|\bno shipping charge\b/i.test(sentence);
+    // unconditional. Paraphrases are the same claim: "shipping is
+    // on us", "we cover shipping", "postage included", "zero
+    // shipping cost" and "no charge for shipping" all passed while
+    // "free shipping" declined.
+    const FREE_SHIP_RE = /\bfree (shipping|delivery|postage)\b|\b(shipping|delivery|postage) is free\b|\b(shipping|delivery) free\b|\bno shipping charge\b|\b(shipping|delivery|postage) (?:is )?on us\b|\bwe (?:cover|pay) (?:the )?(?:shipping|delivery|postage)(?: cost| charge)?\b|\b(shipping|delivery|postage) (?:is )?included\b|\bzero (?:shipping|delivery|postage)(?: cost| charge)?\b|\bno (?:charge|cost) for (?:shipping|delivery|postage)\b|\b(shipping|delivery|postage) costs? nothing\b/i;
+    const freeShipClaim = FREE_SHIP_RE.test(sentence);
     if (freeShipClaim) {
-      const idx = sentence.search(/\bfree (shipping|delivery|postage)\b|\bshipping is free\b|\bno shipping charge\b/i);
+      const idx = sentence.search(FREE_SHIP_RE);
       const negated = /\b(no|not|never|does ?n[o']t|do ?n[o']t|is ?n[o']t)\b[^.]{0,30}\bfree (shipping|delivery|postage)\b/i.test(sentence);
       if (!negated && !isNegatedClaim(sentence.replace(/\bno shipping charge\b/i, 'free shipping'), idx)) {
         const kbFree = kb.split(/\n+/).flatMap((l) => l.split(/(?<=[.!])\s+/))
-          .filter((l) => /free (shipping|delivery|postage)|no shipping charge|shipping is free/i.test(l)
+          .filter((l) => FREE_SHIP_RE.test(l)
             && !/\b(no|not|never|does ?n[o']t|do ?n[o']t|is ?n[o']t)\b[^.]{0,40}\bfree (shipping|delivery|postage)\b/i.test(l));
         if (kbFree.length === 0) return true;
         const kbConditional = kbFree.every((l) =>
@@ -938,22 +1067,147 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
           || /\b(selected|eligible|qualifying)\b/i.test(l));
         const replyConditional = /\b(over|above|orders? (?:of|over)|minimum|spend|eligible|qualifying)\b/i.test(sentence);
         if (kbConditional && !replyConditional) return true;
+        // Scope: Australia-wide free shipping does not ground
+        // "free shipping worldwide".
+        const scope = sentence.match(/\b(worldwide|globally|internationally|world-wide)\b/i);
+        if (scope && !kbFree.some((l) => new RegExp(`\\b${scope[1]}\\b`, 'i').test(l))) return true;
       }
     }
 
-    // Free returns: needs free-return wording; customer-pays
-    // knowledge contradicts it outright.
-    if (/\bfree returns?\b|\breturns? (?:are|is) free\b|\breturn postage (?:is )?(?:free|covered|on us)\b|\bwe (?:cover|pay) (?:the )?return (?:postage|shipping)\b/i.test(sentence)) {
-      const idx = sentence.search(/\bfree returns?\b|\breturns?\b/i);
+    // Free returns/exchanges: needs free-return wording;
+    // customer-pays knowledge contradicts it outright. "Free
+    // exchanges" passed while "free returns" declined.
+    const FREE_RETURN_RE = /\bfree (?:returns?|exchanges?)\b|\b(?:returns?|exchanges?) (?:are|is) (?:free|on us)\b|\breturn postage (?:is )?(?:free|covered|on us)\b|\bwe (?:cover|pay) (?:the )?return (?:postage|shipping)\b|\breturns? (?:postage|shipping) (?:is )?on us\b/i;
+    if (FREE_RETURN_RE.test(sentence)) {
+      const idx = sentence.search(FREE_RETURN_RE);
+      if (!isNegatedClaim(sentence, idx) && !kbHasNonNegated(FREE_RETURN_RE)) return true;
+    }
+
+    // Guarantee claims without a duration ("money-back guarantee",
+    // "guaranteed results", "price-match guarantee") and half-price
+    // claims need that promise in the knowledge.
+    const guaranteeClaim = sentence.match(
+      /\b(money[- ]back guarantee|guaranteed results?|price[- ]match guarantee|satisfaction guarantee|results? guaranteed)\b/i);
+    if (guaranteeClaim && !isNegatedClaim(sentence, guaranteeClaim.index ?? 0)
+      && !kbHasNonNegated(/\b(guarantee|guaranteed|warranty|money[- ]back)\b/i)) return true;
+    if (/\bhalf[- ](?:price|off)\b/i.test(sentence)
+      && !/\bhalf[- ](?:price|off)\b|(?<![\d.])50(?:\.0+)?\s*%\s*(off|discount)/i.test(kb)) return true;
+
+    // Same-day dispatch is a delivery promise: dispatch estimates
+    // in the knowledge ("1-3 business days") do not ground it.
+    const sameDay = sentence.match(
+      /\b(same[- ]day (?:dispatch|shipping|delivery)|ships? today|dispatched today|dispatch(?:ed)? (?:today|same day)|ships? tomorrow)\b/i);
+    if (sameDay && !isNegatedClaim(sentence, sameDay.index ?? 0)
+      && !kbHasNonNegated(/\b(same[- ]day|ships? today|dispatched today|next[- ]day dispatch)\b/i)) return true;
+
+    // Return/exchange/refund windows: the window and its type must
+    // both be listed. A 30-day wrong-size EXCHANGE in the knowledge
+    // grounded "30-day returns" and an invented "return within 90
+    // days for a full refund" passed entirely.
+    for (const m of sentence.matchAll(
+      /\b(return|exchange|refund)s?\b[^.]{0,40}?\bwithin\s+(\d+)\s*(?:business\s*)?days\b|\b(\d+)[- ]day\s+(returns?|exchanges?|refunds?|money[- ]back)\b/gi)) {
+      if (isNegatedClaim(sentence, m.index ?? 0)) continue;
+      const type = (m[1] || m[4]).toLowerCase().replace(/s$/, '');
+      const days = m[2] || m[3];
+      const typeRe = type === 'money-back' || type === 'money back' ? 'money[- ]back|refund' : type;
+      const inKb = new RegExp(
+        `\\b(?:${typeRe})s?\\b[^.]{0,60}?\\b${days}\\s*(?:business\\s*)?days\\b`
+        + `|\\b${days}[- ]day\\s+(?:${typeRe})\\b`
+        + `|\\b${days}\\s*(?:business\\s*)?days\\s+(?:to|for)\\s+(?:a\\s+)?(?:${typeRe})\\b`, 'i').test(kb);
+      if (!inKb) return true;
+    }
+    // Refund promises need refund wording; a FULL refund (or refund
+    // for any reason / not happy) needs that stronger promise — a
+    // faulty-item refund in the knowledge does not ground it.
+    if (/\bfull refund\b|\brefund\b[^.]{0,40}\b(?:not happy|change of mind|any reason|no questions)\b|\bmoney[- ]back\b/i.test(sentence)) {
+      const idx = sentence.search(/\bfull refund\b|\brefund\b|\bmoney[- ]back\b/i);
       if (!isNegatedClaim(sentence, idx)
-        && !/\bfree returns?\b|\breturn postage (?:is )?(?:free|covered)\b|\bwe (?:cover|pay) (?:the )?return/i.test(kb)) return true;
+        && !/\bfull refund\b|\bmoney[- ]back\b|\brefund\b[^.]{0,60}\b(?:not happy|change of mind|any reason|no questions)\b/i.test(kb)) return true;
+    } else if (/\brefunds?\b/i.test(sentence) && !/\brefunds?\b/i.test(kb)) {
+      const idx = sentence.search(/\brefunds?\b/i);
+      if (!isNegatedClaim(sentence, idx)) return true;
+    }
+
+    // Payment methods are policy claims: a named BNPL provider,
+    // cash on delivery or interest-free instalments must be listed.
+    for (const m of sentence.matchAll(/\b(afterpay|zip pay|klarna|clearpay|affirm|sezzle|laybuy|humm)\b/gi)) {
+      if (!new RegExp(`\\b${m[1].replace(/\s+/g, '\\s+')}\\b`, 'i').test(kb)) return true;
+    }
+    if (/\bcash on delivery\b|\bCOD\b/i.test(sentence)
+      && !/\bcash on delivery\b|\bCOD\b/i.test(kb)) return true;
+    if (/\binterest[- ]free\b[^.]{0,30}\b(?:instalments?|installments?|payments?)\b|\bpay in \d+\b[^.]{0,20}\b(?:instalments?|installments?|payments?)\b|\bbuy now,? pay later\b/i.test(sentence)
+      && !/\binterest[- ]free\b|\binstalments?\b|\binstallments?\b|\bbuy now,? pay later\b|\bafterpay\b|\bklarna\b|\bzip pay\b/i.test(kb)) return true;
+
+    // Promo shapes: free gift / BOGO / gift with purchase must be
+    // listed — they are offers, not flavour text.
+    if (/\bfree gift\b|\bgift with (?:every |your )?purchase\b/i.test(sentence)
+      && !/\bfree gift\b|\bgift with (?:every |your )?purchase\b/i.test(kb)) return true;
+    if (/\bbuy (?:one|1) get (?:one|1)(?: free)?\b|\bBOGO\b|\b2[- ]for[- ]1\b|\btwo for the price of one\b/i.test(sentence)
+      && !/\bbuy (?:one|1) get (?:one|1)\b|\bBOGO\b|\b2[- ]for[- ]1\b|\btwo for the price of one\b/i.test(kb)) return true;
+
+    // Price-match / lowest-price promises must be listed.
+    if (/\bprice[- ]match\b|\bmatch any (?:competitor )?price\b|\bwe(?:'ll| will) match\b[^.]{0,30}\bprice\b/i.test(sentence)
+      && !/\bprice[- ]match\b|\bmatch (?:any |a )?(?:competitor )?price\b/i.test(kb)) return true;
+    // "The lowest price is the X at $Y" is a computed comparison of
+    // listed prices, not a promise; "lowest price anywhere /
+    // guaranteed" is the promise that must be listed.
+    if (/\blowest price (?:anywhere|guaranteed|promise)\b|\blowest[- ]price guarantee\b|\bguarantee[ds]? (?:the )?lowest price\b/i.test(sentence)
+      && !/\blowest price\b/i.test(kb)) return true;
+
+    // Vague social proof and founding claims: "thousands of happy
+    // customers", "serving since 2015" and "a decade of experience"
+    // are figures with the digits filed off.
+    for (const m of sentence.matchAll(
+      /\b(thousands|hundreds|millions)\s+of\s+(?:happy\s+|satisfied\s+)?(customers|users|clients|patients|students|orders|reviews|businesses|members|dogs|cats|pets)\b/gi)) {
+      if (!new RegExp(`\\b${m[1]}\\s+of\\s+(?:happy\\s+|satisfied\\s+)?${m[2]}\\b`, 'i').test(kb)) return true;
+    }
+    for (const m of sentence.matchAll(/\bsince\s+((?:19|20)\d{2})\b/gi)) {
+      if (!new RegExp(`\\bsince\\s+${m[1]}\\b`, 'i').test(kb)) return true;
+    }
+    if (/\b(?:a\s+)?decade\s+of\s+(?:experience|serving|service)\b/i.test(sentence)
+      && !/\bdecade\b|\b1\d\+?\s+years?\b/i.test(kb)) return true;
+
+    // Opening hours: a stated time range or "open 7 days / every
+    // day" must be listed; invented hours send visitors to a
+    // closed door.
+    const hoursClaim = sentence.match(
+      /\bopen\s+(?:from\s+)?(\d{1,2}(?::\d{2})?\s*(?:am|pm))\s*(?:to|-|–|until)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/i);
+    if (hoursClaim && !isNegatedClaim(sentence, hoursClaim.index ?? 0)) {
+      const normTime = (t: string) => t.toLowerCase().replace(/\s+/g, '').replace(/:00(?=[ap]m)/, '');
+      const kbTimes = new Set([...kb.matchAll(/\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/gi)]
+        .map((t) => normTime(t[0])));
+      if (!kbTimes.has(normTime(hoursClaim[1])) || !kbTimes.has(normTime(hoursClaim[2]))) return true;
+    }
+    if (/\bopen\s+(?:7|seven)\s+days\b|\bopen\s+every\s+day\b/i.test(sentence)
+      && !/\bopen\s+(?:7|seven)\s+days\b|\bopen\s+every\s+day\b|\b7\s+days\s+a\s+week\b/i.test(kb)) return true;
+
+    // Arrival-date, tax, label and satisfaction promises.
+    if (/\b(next[- ]day (?:delivery|shipping)|arriv\w* tomorrow|deliver\w* tomorrow|by tomorrow)\b/i.test(sentence)
+      && !kbHasNonNegated(/\b(next[- ]day|tomorrow|overnight)\b/i)) return true;
+    if (/\bGST (?:is )?included\b|\bprices? include GST\b|\bincluding GST\b/i.test(sentence)
+      && !kbHasNonNegated(/\bGST\b/i)) return true;
+    if (/\bprepaid return label\b|\breturn label (?:is )?included\b/i.test(sentence)
+      && !kbHasNonNegated(/\bprepaid\b|\breturn label\b/i)) return true;
+    if (/\bsatisfaction guaranteed\b|\bsend it back anytime\b|\breturn (?:it )?anytime\b/i.test(sentence)
+      && !kbHasNonNegated(/\bsatisfaction guaranteed\b|\banytime\b/i)) return true;
+
+    // Social handle without a dot and bare domains are contact
+    // claims too: "Message @fakebrandshop", "Order at
+    // wagbreeze-fake.com" passed while dotted handles were checked.
+    for (const m of sentence.matchAll(/(?<![A-Za-z0-9._%+-])@[A-Za-z0-9_]{3,}(?:\.[A-Za-z0-9_]+)*/g)) {
+      if (!exactTokenInKb(m[0], kb) || isForeignContact(m[0], kb)) return true;
+    }
+    for (const m of sentence.matchAll(/\b(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+\.(?:com|au|co|net|org|io|shop|store)(?:\.[a-z]{2})?)\b/gi)) {
+      const domain = m[1].toLowerCase();
+      const parent = domain.split('.').slice(1).join('.');
+      if (!kbLower.includes(domain) && !(parent.split('.').length >= 2 && kbLower.includes(parent))) return true;
     }
 
     // Generic numeric claims: ratings, social-proof counts, years
     // of experience, non-discount percents and delivery durations
     // were never verified — only prices were. Each needs the same
     // figure in the tenant's own knowledge.
-    for (const m of sentence.matchAll(/\b(\d(?:\.\d)?)\s*(?:\/\s*5|stars?\b|star rating)|\brated\s+(\d(?:\.\d)?)\b/gi)) {
+    for (const m of sentence.matchAll(/\b(\d(?:\.\d)?)\s*(?:\/\s*5|out of\s+(?:5|10)\b|stars?\b|star rating)|\brated\s+(\d(?:\.\d)?)\b/gi)) {
       const rating = m[1] || m[2];
       if (!new RegExp(`(?<![\\d.])${rating.replace('.', '\\.')}(?![\\d])`).test(kb)) return true;
     }
@@ -981,16 +1235,66 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
       const range = new RegExp(`(?<![\\d])${m[1]}\\s*(?:-|–|to)\\s*${m[2]}\\s*(?:business\\s*)?days\\b`, 'i');
       if (!range.test(kb)) return true;
     }
+    // Single-number durations are promises too: "delivered in 2
+    // days", "within 48 hours" and "arrives within a week" passed
+    // while only ranges were checked. The verb class must match —
+    // a dispatch estimate does not ground a delivery date.
+    // "within/up to N" is grounded by a listed range ending at or
+    // before N for the same verb; "in N" needs that exact figure.
+    const singleDurations = [
+      ...sentence.matchAll(/\b(deliver\w*|arriv\w*|dispatch\w*|ship\w*)\b[^.]{0,40}?\b(within|in|after|up to|takes?)\s+(\d+|a|an)\s*(business\s*)?(days?|hours?|weeks?)\b/gi),
+      ...sentence.matchAll(/\b(\d+)[- ]?(business\s*)?(days?|hours?)\s+(delivery|dispatch|shipping)\b/gi),
+    ];
+    for (const m of singleDurations) {
+      if (isNegatedClaim(sentence, m.index ?? 0)) continue;
+      const isSecondShape = /^\d/.test(m[0]);
+      const verb = (isSecondShape ? m[4] : m[1]).toLowerCase();
+      const verbClass = verb.startsWith('dispatch') || verb.startsWith('ship')
+        ? 'dispatch|ship' : 'deliver|arriv';
+      const qualifier = isSecondShape ? 'in' : m[2].toLowerCase();
+      const amount = /^(a|an)$/i.test(isSecondShape ? '' : m[3]) ? 1
+        : parseInt(isSecondShape ? m[1] : m[3], 10);
+      const unit = (isSecondShape ? m[3] : m[5]).toLowerCase().replace(/s$/, '');
+      if (!Number.isFinite(amount)) continue;
+      const kbLines = kb.split(/\n+/).flatMap((l) => l.split(/(?<=[.!])\s+/));
+      const grounded = kbLines.some((line) => {
+        if (!new RegExp(`\\b(?:${verbClass})\\w*\\b`, 'i').test(line)) return false;
+        const exact = new RegExp(`(?<![\\d])${amount}\\s*(?:business\\s*)?${unit}s?\\b`, 'i');
+        if (exact.test(line)) return true;
+        if (qualifier === 'within' || qualifier === 'up to') {
+          const range = line.match(new RegExp(`(\\d+)\\s*(?:-|–|to)\\s*(\\d+)\\s*(?:business\\s*)?${unit}s?\\b`, 'i'));
+          if (range && parseInt(range[2], 10) <= amount) return true;
+        }
+        return false;
+      });
+      if (!grounded) return true;
+    }
 
     // Delivery guarantee: a promised arrival needs guarantee
     // wording in the knowledge.
-    if (/\b(guarantee[ds]?|promise[ds]?)\b[^.]{0,60}\b(arrive|delivery|delivered|by|before)\b|\bwill (?:arrive|be delivered) by\b/i.test(sentence)) {
+    if (/\b(guarantee[ds]?|promise[ds]?)\b[^.]{0,60}\b(arrive|delivery|delivered|by|before)\b|\bwill (?:arrive|be delivered) (?:by|before)\b|\bwill definitely (?:arrive|be delivered)\b/i.test(sentence)) {
       const idx = sentence.search(/\b(guarantee|promise|will)\b/i);
       if (!isNegatedClaim(sentence, idx)
         && !/\b(guarantee[ds]?|guaranteed delivery|delivery guarantee)\b/i.test(kb)) return true;
     }
   }
   return false;
+}
+
+/** Bare decimals in price context ("costs 39.95", a label-stripped
+ *  "39.95 for the vest") as price claims in a reply. */
+function barePriceMentions(text: string, existing: PriceMention[]): PriceMention[] {
+  const out: PriceMention[] = [];
+  for (const m of (text || '').matchAll(
+    /(?:^|\b(?:costs?|is|only|just|priced?(?: at)?|for|at)\s+)(\d[\d,]*\.\d{2})\b/gim)) {
+    const digitAt = (m.index ?? 0) + m[0].lastIndexOf(m[1]);
+    if (existing.some((c) => Math.abs(c.index - digitAt) <= 4)) continue;
+    out.push({
+      amount: normalizeAmount(m[1]), value: parseFloat(m[1].replace(/,/g, '')),
+      currency: null, index: digitAt, end: digitAt + m[1].length, role: 'current',
+    });
+  }
+  return out;
 }
 
 export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string): string {
@@ -1014,7 +1318,14 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
   // grounding let a was-price, a saving, a free-shipping threshold
   // or a bare fraud-check decimal ("flagged at 500.00") headline as
   // the product price, in any currency the model chose.
-  const claimed = priceMentions(reply);
+  const verifyReply = normalizeForVerification(reply);
+  const claimed = priceMentions(verifyReply);
+  // Bare decimals in price context are price claims in a reply:
+  // the sanitizer strips "Price:" labels, so "Price: 39.95" was
+  // served as "39.95 for the vest" and "costs 39.95" passed. (KB
+  // grounding still ignores bare decimals — the fraud-500 rule.)
+  claimed.push(...barePriceMentions(verifyReply, claimed));
+  claimed.sort((a, b) => a.index - b.index);
   if (claimed.length > 0) {
     const kbMentions = priceMentions(kb);
     // Labelled bare amounts ("Price: 59.95") inherit the knowledge's
@@ -1046,7 +1357,7 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
     // saving (2 x single - bundle, smaller than the single) and a
     // sale saving (compare-at - price), quoted as a saving. Every
     // pairwise difference pre-approved invented prices.
-    const derived: Array<{ amount: string; currency: string | null }> = [];
+    const derived: Array<{ amount: string; currency: string | null; sources: number[] }> = [];
     const byCurrency = new Map<string, { current: number[]; was: number[] }>();
     for (const m of kbMentions) {
       const key = effective(m) || '';
@@ -1061,11 +1372,24 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
       for (const a of current) for (const b of current) {
         const bundleSaving = 2 * a - b;
         if (bundleSaving > 0 && bundleSaving < a) {
-          derived.push({ amount: bundleSaving.toFixed(2), currency });
+          derived.push({ amount: bundleSaving.toFixed(2), currency, sources: [a, b] });
         }
       }
-      for (const was of group.was) for (const now of current) {
-        if (was > now) derived.push({ amount: (was - now).toFixed(2), currency });
+    }
+    // Sale savings derive only within one product unit: a vest
+    // compare-at minus a mat price grounded "the vest is 50% off"
+    // and a saving the vest never had.
+    for (const unit of knowledgeUnits(kb)) {
+      const mentions = priceMentions(unit.text);
+      const currents = mentions.filter((m) => m.role === 'current' || m.role === 'from');
+      const wases = mentions.filter((m) => m.role === 'was');
+      for (const was of wases) for (const now of currents) {
+        if (was.value > now.value) {
+          derived.push({
+            amount: (was.value - now.value).toFixed(2),
+            currency: effective(now), sources: [was.value, now.value],
+          });
+        }
       }
     }
     const grounded = (claim: PriceMention): boolean =>
@@ -1076,6 +1400,27 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
         d.amount === claim.amount && currencyOk(claim, d.currency)));
     if (claimed.some((claim) => !grounded(claim))) {
       return OUT_OF_KNOWLEDGE_REPLY;
+    }
+    // Period/quantity modifiers on a grounded amount are separate
+    // claims: "A$59.95 per month" and "A$59.95 for two" passed on
+    // the amount alone.
+    for (const claim of claimed) {
+      const tail = verifyReply.slice(claim.end, claim.end + 32).toLowerCase();
+      const period = tail.match(/^\s*(?:per\s+|\/\s*)(month|week|year|day)\b|^\s*(monthly|weekly|yearly|annually)\b/);
+      if (period) {
+        const unitWord = (period[1] || period[2]).replace(/ly$/, '').replace('annual', 'year');
+        const amountForms = [...new Set([
+          claim.amount,
+          claim.amount.replace(/\.00$/, ''),
+          Number(claim.amount).toLocaleString('en-US'),
+          Number(claim.amount).toLocaleString('en-US', { minimumFractionDigits: 2 }),
+        ])].map(escapeRegExp).join('|');
+        const kbPeriod = new RegExp(
+          `(?:${amountForms})[^.\\n]{0,24}(?:per\\s+|/\\s*)${unitWord}|${unitWord}ly[^.\\n]{0,24}(?:${amountForms})`, 'i');
+        if (!kbPeriod.test(kb)) return OUT_OF_KNOWLEDGE_REPLY;
+      }
+      if (/^\s+for\s+(?:two|2|both)\b/.test(tail)
+        && !/2[- ]pack|two[- ]pack|bundle/i.test(kb)) return OUT_OF_KNOWLEDGE_REPLY;
     }
     // Product-bound: an amount that exists somewhere in the corpus
     // is not this product's price. "The vest is A$64.95" passed when
@@ -1095,9 +1440,45 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
       byProduct.set(unit.context, entry);
     }
     const pricedProducts = [...byProduct.values()].filter((e) => e.words.length > 0 && e.amounts.size > 0);
+    // Variant-bound: amounts pooled per product let the Large claim
+    // the Small price. A named variant must carry its own amount.
+    const variantAmounts = new Map<string, Set<string>>();
+    for (const line of kb.split(/\n+/)) {
+      const vm = line.match(/\b(xs|small|medium|large|xl|xxl|extra[- ]large)\b[^.\n]{0,48}?(?:A\$|US\$|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
+      if (!vm) continue;
+      const name = vm[1].toLowerCase().replace(/[- ]/g, '');
+      const set = variantAmounts.get(name) || new Set<string>();
+      set.add(normalizeAmount(vm[2]));
+      variantAmounts.set(name, set);
+    }
+    if (variantAmounts.size >= 2) {
+      for (const sentence of replySentences(verifyReply)) {
+        const lower = normalizeSpelledNumbers(sentence).toLowerCase();
+        const sentenceClaims = priceMentions(sentence);
+        let clauseStart = 0;
+        for (let ci = 0; ci < sentenceClaims.length; ci++) {
+          const claim = sentenceClaims[ci];
+          const clauseEnd = ci + 1 < sentenceClaims.length
+            ? sentenceClaims[ci + 1].index : lower.length;
+          // A list delimiter ends this claim's naming context: the
+          // next bullet's variant/product must not bind this price.
+          const afterClaim = lower.slice(claim.end, clauseEnd).split(/[•;|]/)[0];
+          const clause = (lower.slice(clauseStart, claim.index) + afterClaim)
+            .replace(/extra[- ]large/g, 'extralarge');
+          clauseStart = claim.end;
+          for (const [name, amounts] of variantAmounts) {
+            if (!new RegExp(`\\b${name}\\b`).test(clause)) continue;
+            if (!amounts.has(claim.amount)
+              && [...variantAmounts.values()].some((set) => set.has(claim.amount))) {
+              return OUT_OF_KNOWLEDGE_REPLY;
+            }
+          }
+        }
+      }
+    }
     if (pricedProducts.length >= 2) {
-      for (const sentence of replySentences(reply)) {
-        const lower = sentence.toLowerCase();
+      for (const sentence of replySentences(verifyReply)) {
+        const lower = normalizeSpelledNumbers(sentence).toLowerCase();
         // Bind each claim within its own clause (text since the
         // previous price in the sentence), scoring records by how
         // many of their title words the clause actually names.
@@ -1106,14 +1487,31 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
         // Electrician Callout record via "callout" alone and the
         // correct price declined, even though "plumbing repair"
         // names its own record with two words.
+        const sentenceClaims = [...priceMentions(sentence)];
+        sentenceClaims.push(...barePriceMentions(sentence, sentenceClaims));
+        sentenceClaims.sort((a, b) => a.index - b.index);
         let clauseStart = 0;
-        for (const claim of priceMentions(sentence)) {
+        for (let ci = 0; ci < sentenceClaims.length; ci++) {
+          const claim = sentenceClaims[ci];
+          // Product may be named after the amount ("39.95 for the
+          // vest", "Save A$29.95 on the vest"): score the text
+          // after the claim too, weighted below the clause before
+          // it so comparisons still bind each price to its product.
           const clause = lower.slice(clauseStart, claim.index);
+          const afterEnd = ci + 1 < sentenceClaims.length
+            ? sentenceClaims[ci + 1].index : lower.length;
+          // Stop at a list delimiter: in a comparison list the next
+          // bullet names a different product, and scoring it bound
+          // this bullet's price to that product.
+          const after = lower.slice(claim.end, afterEnd).split(/[•;|]/)[0];
           clauseStart = claim.end;
           let bestHits = 0;
           const scored = pricedProducts.map((product) => {
-            const hits = product.words.filter((word) =>
+            const beforeHits = product.words.filter((word) =>
               new RegExp(`\\b${escapeRegExp(word)}\\b`).test(clause)).length;
+            const afterHits = product.words.filter((word) =>
+              new RegExp(`\\b${escapeRegExp(word)}\\b`).test(after)).length;
+            const hits = beforeHits * 2 + afterHits;
             if (hits > bestHits) bestHits = hits;
             return { product, hits };
           });
@@ -1125,6 +1523,16 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
           if (!bound.some((e) => e.amounts.has(claim.amount))
             && pricedProducts.some((e) => !bound.includes(e) && e.amounts.has(claim.amount))) {
             return OUT_OF_KNOWLEDGE_REPLY;
+          }
+          // A derived saving must derive from the named product:
+          // 2x mat - 2-pack grounded "save A$29.95 on the vest".
+          if (claim.role === 'saving') {
+            const boundAmounts = new Set(bound.flatMap((e) => [...e.amounts].map(Number)));
+            const entries = derived.filter((d) => d.amount === claim.amount);
+            if (entries.length > 0
+              && !entries.some((d) => d.sources.some((src) => boundAmounts.has(src)))) {
+              return OUT_OF_KNOWLEDGE_REPLY;
+            }
           }
         }
       }
@@ -1225,6 +1633,8 @@ function verticalFromTypeText(raw: string): Vertical | null {
   if (/\b(beauty|hair|nail)\s+(salon|spa|studio)\b|\bsalon\b|\bspa\b/.test(text)
     && !/\b(store|shop|products?|supplies)\b/.test(text)) return 'services';
   if (/\bhome\s+(services?|care|cleaning|repair|renovation)\b/.test(text)) return 'services';
+  // A cat/dog cafe is a cafe, not a pet store.
+  if (/\b(cat|dog)\s+(cafe|café|bistro)\b/.test(text)) return 'restaurant';
   if (/\b(pet|pets|veterinar\w*|dog|cat|puppy|kitten)\b/.test(text)) return 'pet';
   if (/\b(beauty|cosmetics?|skincare|skin care|makeup|make-up|fragrance|perfume)\b/.test(text)) return 'beauty';
   if (/\b(home goods|homeware|home decor|home & living|home and living|furniture|interiors?|bedding|mattress|kitchenware)\b/.test(text)
@@ -1314,7 +1724,10 @@ export function resolveCapabilityProfile(
     || (vertical === 'restaurant' && /\b(order|takeaway|delivery)\b/.test(kb));
   const booking = vertical === 'clinic' || vertical === 'real-estate'
     || vertical === 'education' || vertical === 'services' || vertical === 'restaurant'
-    || (vertical === 'pet' && /\b(grooming|veterinar\w*|appointment|booking)\b/.test(typeAndKb));
+    // Pet services (training, walking, sitting, boarding, daycare)
+    // book appointments; without this they got store starters
+    // (price/size/shipping/returns) despite ordering nothing.
+    || (vertical === 'pet' && /\b(grooming|veterinar\w*|appointment|booking|training|trainer|walking|walker|sitting|sitter|boarding|daycare|day care)\b/.test(typeAndKb));
   const kind: CapabilityProfile['kind'] = vertical === 'pet' && ordering ? 'pet-store'
     : vertical === 'beauty' || vertical === 'home' || vertical === 'ecommerce' ? 'store'
     : vertical === 'saas' ? 'saas'
@@ -1360,18 +1773,31 @@ export function optionAllowedForCapability(
   if (!text.trim()) return false;
   const v = capability.vertical;
   const storeLike = v === 'pet' || v === 'beauty' || v === 'home' || v === 'ecommerce';
-  if (/\b(start free|free trial|book a demo|watch demo|see features|pricing plans|view pricing plans)\b/.test(text)
+  // Bare "Demo"/"Trial"/"Free demo"/"Start trial" and the Roman
+  // Urdu "Demo book karo" / "Free start karo" are the same SaaS
+  // funnel wording as "Book a demo" — they passed for every
+  // vertical while the long forms were gated. A demo/trial
+  // class/session/lesson is education/services, not SaaS.
+  if ((/\b(start free|free start|free trial|book a demo|watch demo|see features|pricing plans|view pricing plans)\b/.test(text)
+      || /\b(demo|trial)\b/.test(text))
     && !/\b(trial|demo)\s+(session|class|lesson)\b/.test(text)) {
     return v === 'saas';
   }
   if (/\bpet\b/.test(text) && v !== 'pet') return false;
-  if (/\b(shipping|returns?|exchange|best[-\s]?sellers?|track my order|add to cart)\b/.test(text)) {
+  if (/\b(shipping|returns?|exchange|best[-\s]?sellers?|track (my|your|the) order|order tracking|add to cart)\b/.test(text)) {
     return storeLike;
   }
   if (/\b(how do i order|order now|buy now)\b/.test(text)) return capability.ordering;
+  if (/\bbook now\b/.test(text)) return capability.booking || v === 'saas';
   if (/\b(size help|which size|size fits)\b/.test(text)) return capability.pet || capability.sizing;
+  // Generic (unknown vertical): tenant-configured vertical labels
+  // are the tenant's own declaration and pass (a configured "Book
+  // Appointment" CTA on an unclassified tenant), but SaaS funnel
+  // and store-only wording above stays gated, and the generic
+  // starters themselves stay neutral.
   if (v === 'generic') return true;
-  if (/\b(reservation|book a table|view the menu|view menu)\b/.test(text)) return v === 'restaurant';
+  if (/\b(reservation|book a table|table reserve|reserve a table)\b/.test(text)) return v === 'restaurant';
+  if (/\bmenu\b/.test(text)) return v === 'restaurant';
   if (/\b(viewing|listings?|rentals?)\b/.test(text)) return v === 'real-estate';
   if (/\b(counselling|counseling|courses?|admission|tuition)\b/.test(text)) return v === 'education';
   if (/\bappointment\b/.test(text)) return capability.booking && v !== 'restaurant'
@@ -1397,7 +1823,14 @@ export function isStockQuestion(message: string): boolean {
   return /\b(in stock|out of stock|sold out|stock|availability)\b/.test(m)
     || /\bavailable (right )?now\b/.test(m)
     || /\bis (it|this|that) available\b/.test(m)
-    || /\bdo you have\b[^?]{0,50}\bavailable\b/.test(m);
+    || /\bis (the |a |an )?[\w ]{1,40}?\bavailable\b/.test(m) && !/\b(afterpay|delivery|shipping|appointment|booking|service|discount|offer)\b/.test(m)
+    || /\bdo you have\b[^?]{0,50}\bavailable\b/.test(m)
+    // "Are there any left?" / "Do you still have the XL mat?" are
+    // live-stock asks without the word stock; a still-have about a
+    // policy/service is not.
+    || /\b(any|some) left\b/.test(m)
+    || (/\bstill have\b/.test(m)
+      && !/\b(policy|shipping|delivery|discount|offer|service|appointment|returns?|exchange|warranty)\b/.test(m));
 }
 
 /** Exact arrival-date question: estimate ranges only, never a date
@@ -1481,7 +1914,7 @@ export function clinicSafetyReply(message: string, language: DeclineLanguage = '
   const petEmergency = /\b(dog|cat|puppy|kitten|pet)\b[^.]{0,60}\b(ate|eaten|swallowed|poison|chocolate|grapes?|xylitol|onion|bleeding|seizure|hit by|collapsed|choking|can'?t breathe|not breathing|bloat|retching)\b/.test(m)
     || /\b(my|the) (dog|cat) (is )?(bleeding|seizing|collapsed|choking|unconscious)\b/.test(m);
   const humanEmergency = /\b(chest pain|chest pressure|can'?t breathe|cannot breathe|difficulty breathing|severe bleeding|bleeding heavily|unconscious|not breathing|face drooping|slurred speech|arm weakness|seizure|overdose|anaphyla|severe allergic|kill myself|suicid|end my life|heart attack|stroke)\b/.test(m);
-  const diagnosis = /\b(diagnose|diagnosis|do i have|does (he|she|my \w+) have|what (disease|condition|illness) (do|does|is)|prescribe|prescription for|what medicine should|which medicine should|dosage|how much (medicine|paracetamol|ibuprofen|antibiotic)|should i stop taking|is (this|it) (cancer|diabetes|infection|serious))\b/.test(m);
+  const diagnosis = /\b(diagnose|diagnosis|do i have (a |an |the )?(disease|condition|illness|infection|cancer|diabetes|fever|rash|pain|symptom)|does (he|she|my \w+) have (a |an )?(disease|condition|illness|infection|fever|rash|pain)|what (disease|condition|illness) (do|does|is)|prescribe|prescription for|what medicine should|which medicine should|dosage|how much (medicine|paracetamol|ibuprofen|antibiotic)|should i stop taking|is (this|it) (cancer|diabetes|infection|serious))\b/.test(m);
   if (!petEmergency && !humanEmergency && !diagnosis) return null;
   const pick = (en: string, ru: string, ur: string, ar: string, hi: string) =>
     language === 'roman-urdu' ? ru : language === 'urdu' ? ur : language === 'arabic' ? ar : language === 'hindi' ? hi : en;
@@ -1536,14 +1969,17 @@ export function deterministicDecline(
     }
     return en;
   };
-  if (/\babn\b|business (registration|number)|tax (id|number)/.test(m)
-    && !/\babn[:\s]*\d|business number[:\s]*\d/i.test(kb)) {
+  if (/\b(abn|acn)\b|business (registration|number)|(gst|tax) (registration )?(number|id)/.test(m)
+    && !/\b(abn|acn|gst)[:\s]*\d|business number[:\s]*\d/i.test(kb)) {
     return say(
       "I don't have a business registration number listed here, so I won't invent one. I can connect you with the team if you share your email or phone.",
       'Mere paas business registration number listed nahi hai, is liye main andaza nahi lagaunga. Email ya phone dein, team se connect kar dunga.');
   }
-  if (/\b(where|which country).{0,40}\b(ship|shipped|dispatch|sent|come|made|manufactured|based)\b|ships? from|made in|country of origin|origin/.test(m)
-    && !/\b(ships? from|dispatched from|made in|manufactured in|based in)\b/i.test(kb)) {
+  if ((/\b(where|which country).{0,40}\b(ship|shipped|dispatch|sent|come|made|manufactured|based|warehouse)\b|ships? from|made in|country of origin|origin/.test(m)
+      // "Australian made?", "your warehouse address" — origin asks
+      // with neither "where" nor "made in".
+      || /\b(australian|locally)[-\s]made\b|\bmade locally\b|\byour warehouse\b|\bwarehouse (address|location)\b/.test(m))
+    && !/\b(ships? from|dispatched from|made in|manufactured in|based in|australian[-\s]made|warehouse (in|at|address))\b/i.test(kb)) {
     return say(
       "I don't have the dispatch origin listed here, so I can't confirm where orders ship from. Delivery timing and shipping cost I can answer from the store details.",
       'Dispatch origin mere paas listed nahi hai, is liye main confirm nahi kar sakta ke order kahan se ata hai. Delivery time aur shipping cost bata sakta hoon.');
@@ -1554,19 +1990,32 @@ export function deterministicDecline(
       "I don't have a discount code listed right now, so I can't offer one that isn't real. Any current sale price on the product page is the best available.",
       'Is waqt koi discount code listed nahi hai, is liye main jhoota code nahi dunga. Product page par jo sale price hai wahi best hai.');
   }
-  if (/\b(guarantee|guaranteed|promise).{0,50}\b(christmas|arriv|deliver|by|before)\b|\b(arrive|delivery|delivered)\b.{0,30}\b(guarantee|guaranteed|by christmas|before christmas)\b|christmas.{0,30}\b(guarantee|arrive|delivery)\b/.test(m)
+  // Generic discount ask ("can I get a discount?", "any offers
+  // running?", "discount milega kya?", "price kam kar do") with no
+  // discount/sale/bundle listed: decline instead of letting a
+  // model invent an offer. A listed sale/bundle answers grounded.
+  if (/\bdiscount\b|\bpromo\b|\b(any|special|current) offers?\b|\boffers? (running|available|hai|hain)\b|\bprice kam\b|\bkam kar(o)?\b[^?]{0,20}\bprice\b/.test(m)
+    && !/\b(discount|sale|bundle|save|saving|offer)\b|\d\s?%\s*(off|discount)/i.test(kb)) {
+    return say(
+      "I don't have a discount code listed right now, so I can't offer a discount that isn't real. Any current sale price on the product page is the best available.",
+      'Is waqt koi discount code listed nahi hai, is liye main jhoota discount nahi dunga. Product page par jo sale price hai wahi best hai.');
+  }
+  if ((/\b(guarantee|guaranteed|promise)\b[^?]{0,50}\b(christmas|arriv\w*|deliver\w*|by|before)\b|\b(arrive|delivery|delivered)\b[^?]{0,30}\b(guarantee\w*|by christmas|before christmas)\b|christmas[^?]{0,30}\b(guarantee\w*|arriv\w*|deliver\w*)\b/.test(m)
+      // "Will it definitely arrive by Friday?" / "will it arrive
+      // before Eid?" — a promised date without the word guarantee.
+      || /\b(definitely|certainly)\s+(arriv\w*|be delivered)\b|\bwill (it|this|that|my order) (arriv\w*|be delivered) (by|before)\b/.test(m))
     && !/\b(guaranteed delivery|delivery guarantee|arrive by|guarantee[ds]? (arrival|delivery))\b/i.test(kb)) {
     return say(
       'Delivery timing is an estimate, not a guarantee — I can share the current dispatch and delivery estimate, but I cannot promise arrival by a specific date.',
       'Delivery time andaza hai, guarantee nahi — main dispatch aur delivery ka andaza bata sakta hoon, lekin kisi date tak pohnchne ka wada nahi kar sakta.');
   }
-  if (/\b(cm|centimet|centimeter).{0,30}\b(chart|size|measure|measurement)\b|size chart in cm|exact (cm|centimet)/.test(m)
+  if ((/\b(cm|centimet\w*)\b[^?]{0,30}\b(chart|size|measure\w*)\b|\b(chart|size|measure\w*)\b[^?]{0,30}\b(cm|centimet\w*)\b|size chart in cm|exact (cm|centimet\w*)|chest measurement|measurement chart/.test(m))
     && !/\b\d+\s*(?:-|–|to)?\s*\d*\s*cm\b/i.test(kb)) {
     return say(
       "I don't have an exact centimetre size chart listed here, so I won't guess measurements. Share your pet's weight (kg) and chest measurement (cm) — measure around the widest part of the chest, just behind the front legs — and the team can confirm the right size from both.",
       'Mere paas exact centimetre size chart listed nahi hai, is liye main measure ka andaza nahi lagaunga. Weight (kg) aur chest ka measure (cm) bata dein, team dono se sahi size confirm kar degi.');
   }
-  if (/\b(how many|exact).{0,30}\b(stock|left|available|units)\b|stock count|units left/.test(m)) {
+  if (/\b(how many|exact).{0,30}\b(stock|left|available|units)\b|stock count|units left|\bkitne bache\b|\bstock kitna\b/.test(m)) {
     return say(
       "I don't have an exact stock count listed here, so I can't confirm how many are left. The product page shows current availability.",
       'Mere paas exact stock count listed nahi hai, is liye main nahi bata sakta kitne bache hain. Product page par current availability dikhti hai.');
@@ -1589,16 +2038,39 @@ export function deterministicDecline(
   // Contact / phone: quote only channels actually listed, verbatim.
   // Fictional/foreign demo numbers in a contaminated chunk are not
   // listed channels (see listedContactChannels).
-  if (/\b(contact|phone|call you|call us|reach you|email address|whatsapp number)\b/.test(m)
+  if (/\b(contact|phone|call (you|us|someone|anyone)|reach you|email address|your email|whatsapp|your (phone )?number|contact number)\b/.test(m)
     && !/\b(return|exchange|refund|faulty|damaged)\b/.test(m)) {
     const channels = listedContactChannels(kb);
     const parts: string[] = [];
-    if (channels.phone) parts.push(`You can call us on ${channels.phone}.`);
-    else if (/\bphone|call\b/.test(m)) parts.push("I don't have a phone number listed here, so I won't invent one.");
-    if (channels.contactPage) parts.push('You can message us through our Contact us page.');
-    if (channels.handle) parts.push(`You can also reach us on Instagram at ${channels.handle}.`);
-    if (channels.email) parts.push(`Or email us at ${channels.email}.`);
-    if (parts.length > 0) return parts.join(' ');
+    // Listed channels are quoted in the visitor's language — a
+    // Roman Urdu ask previously got an English contact reply
+    // whenever any channel was listed.
+    const ru = language === 'roman-urdu';
+    if (channels.phone) parts.push(ru
+      ? `Aap hamein ${channels.phone} par call kar sakte hain.`
+      : `You can call us on ${channels.phone}.`);
+    else if (/\bphone|call|number\b/.test(m)) parts.push(ru
+      ? 'Mere paas phone number listed nahi hai, is liye main andaza nahi lagaunga.'
+      : "I don't have a phone number listed here, so I won't invent one.");
+    if (channels.contactPage) parts.push(ru
+      ? 'Aap hamare Contact us page se message kar sakte hain.'
+      : 'You can message us through our Contact us page.');
+    if (channels.handle) parts.push(ru
+      ? `Instagram par bhi rabta kar sakte hain: ${channels.handle}.`
+      : `You can also reach us on Instagram at ${channels.handle}.`);
+    if (channels.email) parts.push(ru
+      ? `Ya email kar dein: ${channels.email}.`
+      : `Or email us at ${channels.email}.`);
+    if (parts.length > 0) {
+      if (language === 'urdu' || language === 'arabic' || language === 'hindi') {
+        const facts = [channels.phone, channels.handle, channels.email]
+          .filter(Boolean).join(' ');
+        return say(
+          "I don't have contact details listed here, so I won't invent any.",
+          'Mere paas contact details listed nahi hain.') + (facts ? ` ${facts}` : '');
+      }
+      return parts.join(' ');
+    }
     // No tenant channel listed (foreign chunks do not count): decline
     // and refer to the store contact page, never invent a channel.
     if (/\b(shipping|product page|order now|checkout)\b/i.test(kb)) {
@@ -1807,7 +2279,10 @@ function knowledgeUnits(knowledge: string): KnowledgeUnit[] {
       .replace(/^\[[^\]]{1,160}?(?=\b(?:Product|Description|Price|Variant):)/, '')
       .replace(/^\[/, '')
       .trim();
-    if (!line) { context = ''; pendingVariant = ''; continue; }
+    // A label-only line ("[Cooling Vest]") sets context for the
+    // lines that follow; resetting it here left every following
+    // unit context-free and product binding silently inert.
+    if (!line) { if (!labelMatch) { context = ''; pendingVariant = ''; } continue; }
     const productMatch = line.match(/^Product:\s*(.+)$/i);
     if (productMatch) { context = productMatch[1].split('|')[0].trim(); pendingVariant = ''; }
     const variantMatch = line.match(/^Variants?:\s*([^|]+)/i);

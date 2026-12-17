@@ -9,6 +9,7 @@ import {
   SubscriptionRepository,
   Lead,
 } from '@conversation-engine/saas-core';
+import { effectivePlanId } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { requireJsonObject, MESSAGE_MAX, isValidSessionId } from '../middleware/validate';
 import { createRateLimit } from '../middleware/rate-limit';
@@ -25,6 +26,7 @@ import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
 import { advanceBooking, bookingSummary, BookingDraft, detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY } from '../services/booking';
+import { isValidTimezone } from '../services/booking-calendar';
 import { randomUUID } from 'crypto';
 import { detectDbQuestion, answerFromSyncedRecords } from '../services/db-connector';
 import type { DataSourceStore } from '../services/db-connector';
@@ -263,7 +265,24 @@ export function createChatRoutes(
     if (!leadOptions?.leadService) return;
     try {
       const regexExtracted = extractContactDetails(input.message);
-      const llmCapture = input.leadCapture || {};
+      // The LLM capture is untrusted: an invented or mangled email /
+      // phone was stored and notified as a real lead contact. Keep
+      // only values that validate; regex extraction still wins.
+      const rawLlm = input.leadCapture || {};
+      const llmEmail = typeof rawLlm.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawLlm.email.trim())
+        ? rawLlm.email.trim().toLowerCase() : undefined;
+      const llmPhoneDigits = typeof rawLlm.phone === 'string' ? rawLlm.phone.replace(/\D/g, '') : '';
+      const llmPhone = typeof rawLlm.phone === 'string' && /^[+\d][\d\s().-]*$/.test(rawLlm.phone.trim())
+        && llmPhoneDigits.length >= 7 && llmPhoneDigits.length <= 15
+        ? rawLlm.phone.trim() : undefined;
+      const llmCapture = {
+        email: llmEmail,
+        phone: llmPhone,
+        name: typeof rawLlm.name === 'string' && rawLlm.name.trim() && rawLlm.name.trim().length <= 120
+          ? rawLlm.name.trim() : undefined,
+        company: typeof rawLlm.company === 'string' && rawLlm.company.trim() && rawLlm.company.trim().length <= 200
+          ? rawLlm.company.trim() : undefined,
+      };
       const extracted = {
         // S8: Regex exact-match takes priority for email/phone — LLM can normalize incorrectly
         email: regexExtracted.email || llmCapture.email,
@@ -334,7 +353,10 @@ export function createChatRoutes(
     const wantsSseEarly = stream && !String(req.headers.accept || '').includes('application/json');
     try {
       const body: unknown = req.body;
-      const { message, sessionId, idempotencyKey } = (typeof body === 'object' && body !== null ? body : {}) as { message: unknown; sessionId?: string; idempotencyKey?: string };
+      const { message, sessionId, idempotencyKey, timezone } = (typeof body === 'object' && body !== null ? body : {}) as { message: unknown; sessionId?: string; idempotencyKey?: string; timezone?: unknown };
+      // Visitor IANA timezone (widget sends Intl resolvedOptions).
+      // Invalid/absent is ignored, never guessed.
+      const visitorTimezone = isValidTimezone(timezone) ? timezone : undefined;
       const tenantId = req.tenantId;
 
       console.log(`[TRACE:${traceId}] === CHAT REQUEST ===`);
@@ -424,7 +446,10 @@ export function createChatRoutes(
       } else {
         try {
           const sub = subRepo?.findByTenant(tenantId!) || null;
-          planId = sub?.plan || 'free';
+          // Entitled plan: stored-plan reading kept a cancelled
+          // Advanced workspace on the $500 spend cap (and legacy
+          // 'enterprise' fell through to the $50 default).
+          planId = effectivePlanId(sub);
           currentCost = usageRepo.getOrCreate(tenantId!, period).costUsd || 0;
           planCostCache.set(tenantId!, { planId, cost: currentCost, ts: Date.now() });
         } catch { persistenceDegraded = true; }
@@ -642,7 +667,7 @@ export function createChatRoutes(
             }
           } catch { /* draft restore is best-effort */ }
         }
-        const turn = advanceBooking(existingDraft, normalizedText, { businessType });
+        const turn = advanceBooking(existingDraft, normalizedText, { businessType, timezone: visitorTimezone });
         if (turn?.escaped) {
           // Topic switch: drop + tombstone the draft, then fall through
           // to the normal pipeline for the new intent.
@@ -659,6 +684,7 @@ export function createChatRoutes(
         } else if (turn) {
           let reply = turn.reply;
           let savedLead: Lead | null = null;
+          let duplicateRequest = false;
           const draft = turn.draft;
           // Persist once we hold a name/contact; a completed request
           // must be stored before we tell the visitor it was sent.
@@ -667,9 +693,21 @@ export function createChatRoutes(
               const prior = leadOptions?.leadRepo?.findBySession(tenantId!, convSessionId);
               const priorRequests: any[] = Array.isArray((prior?.metadata as any)?.bookingRequests)
                 ? (prior!.metadata as any).bookingRequests : [];
-              const bookingRequests = turn.complete && !priorRequests.some((r: any) => r?.id === draft.id)
+              // Double-submit / re-booking the identical slot minutes
+              // later appended a second request and re-notified the
+              // team. Same kind+slot+contact+service still open and
+              // requested within 15 minutes is the same request.
+              const duplicateOf = turn.complete ? priorRequests.find((r: any) =>
+                r && r.id !== draft.id && r.kind === draft.kind && r.date === draft.date
+                && r.time === draft.time && r.contact === draft.contact
+                && (r.service || '') === (draft.service || '')
+                && (r.status === 'requested' || r.status === 'confirmed')
+                && Date.now() - new Date(r.requestedAt || 0).getTime() < 15 * 60 * 1000) : undefined;
+              duplicateRequest = Boolean(duplicateOf);
+              const bookingRequests = turn.complete && !duplicateRequest
+                && !priorRequests.some((r: any) => r?.id === draft.id)
                 ? [...priorRequests, draft] : priorRequests;
-              const metadata = { booking: draft, bookingRequests, message: bookingSummary(draft) };
+              const metadata = { booking: duplicateOf || draft, bookingRequests, message: bookingSummary(draft) };
               if (leadOptions?.leadService) {
                 const result = leadOptions.leadService.upsertLead({
                   tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
@@ -712,7 +750,11 @@ export function createChatRoutes(
           }
           setBookingDraft(tenantId!, convSessionId, turn.cancelled || (turn.complete && savedLead) ? null : draft);
 
-          if (turn.complete && savedLead) {
+          if (turn.complete && savedLead && duplicateRequest) {
+            reply = `That ${draft.kind || 'booking'} request for ${draft.date} at ${draft.time} is already with the team — no need to send it again. ` +
+              `It is still a request, not a confirmed booking yet; the team will contact you at ${draft.contact} to confirm or suggest another time.`;
+          }
+          if (turn.complete && savedLead && !duplicateRequest) {
             try {
               const payload = { ...savedLead, booking: draft };
               if (leadOptions?.webhookRepo && leadOptions?.webhookDeliveryRepo) {
@@ -764,6 +806,7 @@ export function createChatRoutes(
               name: draft.name || null, contact: draft.contact || null,
               date: draft.date || null, time: draft.time || null,
               service: draft.service || null, partySize: draft.partySize || null,
+              timezone: draft.timezone || null,
               qualification: draft.qualification || null,
             },
           };

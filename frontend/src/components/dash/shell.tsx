@@ -111,7 +111,15 @@ function ActionInboxBell() {
           <div className="flex items-center justify-between border-b border-hairline px-4 py-3">
             <p className="text-sm font-semibold">Action inbox</p>
             <span className="text-xs text-muted-foreground">
-              {total > 0 ? `${total} need${total === 1 ? 's' : ''} attention` : 'All caught up'}
+              {error && !inbox
+                ? 'Could not load'
+                : error
+                  ? 'Showing last loaded — refresh failed'
+                  : !inbox
+                    ? 'Loading…'
+                    : total > 0
+                      ? `${total} need${total === 1 ? 's' : ''} attention`
+                      : 'All caught up'}
             </span>
           </div>
           {error && !inbox ? (
@@ -236,7 +244,10 @@ export function DashShell({
     return () => {
       active = false;
     };
-  }, []);
+    // Refetch on navigation: the shell persists across routes, so a
+    // mount-only fetch kept showing the old plan/usage after an
+    // upgrade completed on the billing page.
+  }, [pathname]);
 
   const visibleNav = [...NAV, ...NAV_MORE].filter((n) => !n.admin || isAdmin(user));
   const mainNav = visibleNav.filter((n) => !n.admin);
@@ -245,7 +256,13 @@ export function DashShell({
   const isTopPlan = billing?.planId === 'advanced';
   const usageThisMonth = billing?.conversationsUsed ?? 0;
   const usageLimit = billing?.conversationsLimit ?? 0;
-  const usagePercent = usageLimit > 0 ? Math.min(Math.round((usageThisMonth / usageLimit) * 100), 100) : 0;
+  // 999999 is the backend UNLIMITED sentinel; 0/absent means unknown.
+  // Neither is a real denominator — never render "x / 999999" or "0 / 0".
+  const usageUnlimited = usageLimit >= 999999;
+  const usageKnown = usageLimit > 0;
+  const usagePercent = usageKnown && !usageUnlimited
+    ? Math.min(Math.round((usageThisMonth / usageLimit) * 100), 100)
+    : 0;
   const email = user?.email || '';
   const displayName = user?.name || email.split('@')[0] || 'User';
 
@@ -327,7 +344,11 @@ export function DashShell({
                     />
                   </div>
                   <p className="mt-1.5 text-xs text-muted-foreground">
-                    {usageThisMonth} / {usageLimit} conversations this month
+                    {usageUnlimited
+                      ? `${usageThisMonth} conversations this month · unlimited plan`
+                      : usageKnown
+                        ? `${usageThisMonth} / ${usageLimit} conversations this month`
+                        : `${usageThisMonth} conversations this month`}
                   </p>
                 </>
               ) : billingLoaded ? (

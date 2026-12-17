@@ -1,6 +1,7 @@
 import { Lead, MailerService } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
-import { getEmailService } from './email';
+import { getEmailService, sanitizeEmailSubject } from './email';
+import { frontendBaseUrl } from './frontend-url';
 import { postWebhookJson } from './safe-webhook';
 import type { SafeWebhookOptions } from './safe-webhook';
 
@@ -32,19 +33,29 @@ function escapeHtml(value: string): string {
 }
 
 function sessionUrl(lead: Lead): string {
-  const base = (process.env.APP_URL || 'http://localhost:3457').replace(/\/+$/, '');
+  // Human-opened link: same base as reset/invite mail. Raw APP_URL is
+  // often the API host (no frontend routes) and unset meant a localhost
+  // link in a customer's inbox.
+  const base = frontendBaseUrl();
   return lead.conversationId
-    ? `${base}/admin/conversations/${lead.conversationId}`
+    ? `${base}/admin/conversations/${encodeURIComponent(lead.conversationId)}`
     : `${base}/admin/dashboard`;
 }
+
+/** Visitor-supplied lead fields must not break out of Slack mrkdwn
+ *  (<url|label> links, <!channel> broadcasts) or email headers. */
+export function escapeSlackMrkdwn(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 
 export function buildSlackBlocks(lead: Lead): Record<string, unknown> {
   const qualified = lead.qualificationStatus === 'sales_qualified';
   const fields: { type: string; text: string }[] = [];
-  if (lead.name) fields.push({ type: 'mrkdwn', text: `*Name:* ${lead.name}` });
-  if (lead.email) fields.push({ type: 'mrkdwn', text: `*Email:* ${lead.email}` });
-  if (lead.phone) fields.push({ type: 'mrkdwn', text: `*Phone:* ${lead.phone}` });
-  if (lead.company) fields.push({ type: 'mrkdwn', text: `*Company:* ${lead.company}` });
+  if (lead.name) fields.push({ type: 'mrkdwn', text: `*Name:* ${escapeSlackMrkdwn(lead.name)}` });
+  if (lead.email) fields.push({ type: 'mrkdwn', text: `*Email:* ${escapeSlackMrkdwn(lead.email)}` });
+  if (lead.phone) fields.push({ type: 'mrkdwn', text: `*Phone:* ${escapeSlackMrkdwn(lead.phone)}` });
+  if (lead.company) fields.push({ type: 'mrkdwn', text: `*Company:* ${escapeSlackMrkdwn(lead.company)}` });
   fields.push({ type: 'mrkdwn', text: `*Score:* ${lead.leadScore}/100` });
   fields.push({ type: 'mrkdwn', text: `*Status:* ${lead.qualificationStatus.replace('_', ' ')}` });
 
@@ -127,9 +138,9 @@ export async function sendSlackNotification(webhookUrl: string, lead: Lead, opts
 }
 
 export async function sendEmailNotification(recipientEmail: string, lead: Lead): Promise<void> {
-  const subject = lead.qualificationStatus === 'sales_qualified'
+  const subject = sanitizeEmailSubject(lead.qualificationStatus === 'sales_qualified'
     ? `🔥 Sales-Qualified Lead: ${lead.name || lead.email || 'New visitor'}`
-    : `🎯 New Lead: ${lead.name || lead.email || 'New visitor'}`;
+    : `🎯 New Lead: ${lead.name || lead.email || 'New visitor'}`);
   const text = [
     'A visitor just shared their contact information:',
     '',
@@ -172,16 +183,28 @@ export async function sendCustomWebhookNotification(webhookUrl: string, lead: Le
   }
 }
 
+const EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+
+/** One malformed address must not make the provider reject the whole
+ *  alert batch; case variants of one mailbox are one recipient. */
+export function cleanRecipients(candidates: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of candidates) {
+    const email = (raw || '').trim();
+    if (!EMAIL_RE.test(email)) continue;
+    const key = email.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(email);
+  }
+  return out;
+}
+
 function alertEmailRecipients(config: LeadNotificationConfig): string[] {
-  const explicit = (config.notificationEmail || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const extra = (config.alertEmails || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return [...new Set([...explicit, ...extra])];
+  const explicit = (config.notificationEmail || '').split(',');
+  const extra = (config.alertEmails || '').split(',');
+  return cleanRecipients([...explicit, ...extra]);
 }
 
 export function dispatchLeadNotifications(config: LeadNotificationConfig | null | undefined, lead: Lead, opts?: SafeWebhookOptions): number {
@@ -199,7 +222,10 @@ export function dispatchLeadNotifications(config: LeadNotificationConfig | null 
       createContextLogger(logger).error({ err }, 'Custom webhook lead notification failed');
     });
   }
-  const recipients = alertEmailRecipients(config!);
+  // Settings > Notifications toggle: explicit false suppresses lead
+  // alert emails on EVERY dispatch path (dispatchLeadAlerts already
+  // honoured it; this fallback path silently ignored it).
+  const recipients = config!.emailLeadAlerts === false ? [] : alertEmailRecipients(config!);
   for (const recipient of recipients) {
     dispatched += 1;
     void sendEmailNotification(recipient, lead).catch((err: unknown) => {
@@ -230,7 +256,7 @@ export function resolveLeadNotificationRecipients(opts: { notificationEmail?: st
     .map(s => s.trim())
     .filter(Boolean);
   const candidates = explicit.length > 0 ? [...explicit, ...extra] : [...extra, ...(opts.teamEmails || [])];
-  return [...new Set(candidates.filter(Boolean))];
+  return cleanRecipients(candidates);
 }
 
 export function toLeadAlertData(lead: Lead): Record<string, string | number | undefined> {
@@ -262,7 +288,7 @@ export async function sendLeadAlertEmails(
   });
 }
 
-/** Fire-and-forget dispatch for chat pipeline: email (MailerService) + Slack. */
+/** Fire-and-forget dispatch for chat pipeline: email (MailerService) + Slack + custom webhook. */
 export function dispatchLeadAlerts(
   mailer: MailerService,
   opts: {
@@ -297,6 +323,15 @@ export function dispatchLeadAlerts(
     dispatched += 1;
     void sendSlackNotification(opts.config.slackWebhookUrl, opts.lead, opts.webhookOpts).catch((err: unknown) => {
       createContextLogger(logger).error({ err }, 'Slack lead notification failed');
+    });
+  }
+  // The custom webhook was silently dropped on this (preferred) path:
+  // chat/handoff callers pass customWebhookUrl in the config and the
+  // dashboard reports the channel live, but nothing was ever POSTed.
+  if (opts.config.customWebhookUrl) {
+    dispatched += 1;
+    void sendCustomWebhookNotification(opts.config.customWebhookUrl, opts.lead, opts.webhookOpts).catch((err: unknown) => {
+      createContextLogger(logger).error({ err }, 'Custom webhook lead notification failed');
     });
   }
   return dispatched;

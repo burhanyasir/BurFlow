@@ -37,6 +37,10 @@ async function main() {
     }
     const applied = result.rows.filter((r) => r.appliedAt).length;
     console.error(`${applied}/${result.rows.length} migrations applied`);
+    if (result.drift && result.drift.length > 0) {
+      console.error('WARNING — schema drift detected (not modified):');
+      for (const d of result.drift) console.error(`  - ${d}`);
+    }
     process.exit(0);
   } catch (err) {
     console.error(`db:migrate:status: FAILED — ${err && err.message ? err.message : String(err)}`);

@@ -86,6 +86,14 @@ async function sendOnce(
 ): Promise<{ status: number; bodyText: string }> {
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    // https only (payload carries lead PII + signature), unless the
+    // operator allows private self-hosted receivers. Legacy stored
+    // http webhooks fail terminally instead of leaking in plaintext.
+    let parsed: URL;
+    try { parsed = new URL(current); } catch { throw new SsrfBlockedError('Webhook URL must be a valid https URL'); }
+    if (parsed.protocol !== 'https:' && process.env.ALLOW_PRIVATE_WEBHOOK_URLS !== 'true') {
+      throw new SsrfBlockedError('Webhook URL must use https');
+    }
     // Re-validate every hop: a public URL may redirect to a private one.
     const validated = await deps.assertUrlImpl(current);
     const controller = new AbortController();
@@ -110,7 +118,12 @@ async function sendOnce(
         });
       const location = res.headers.get('location');
       if ((res.status === 307 || res.status === 308) && location) {
-        const next = new URL(location, validated);
+        let next: URL;
+        try { next = new URL(location, validated); } catch {
+          // A malformed Location will never become valid on retry;
+          // terminal, not a retry-burning network error.
+          throw new SsrfBlockedError('Webhook redirect Location is not a valid URL');
+        }
         // The payload is signed and carries lead PII: follow only
         // same-origin 307/308. Cross-origin bounces and 301/302/303
         // (which must not re-POST) surface as the delivery result.
@@ -203,7 +216,10 @@ export async function processPendingWebhookDeliveries(
       } else if (isRetryableStatus(status)) {
         deps.deliveryRepo.markFailed(delivery.id, status, bodyText);
         try { deps.webhookRepo.recordFailure(webhook.id); } catch { /* bookkeeping only */ }
-        summary.retryScheduled++;
+        // markFailed exhausts the row on the final attempt (no next
+        // retry); reporting that as retryScheduled was fake progress.
+        if (delivery.attempt >= delivery.maxAttempts) summary.terminalFailed++;
+        else summary.retryScheduled++;
       } else {
         deps.deliveryRepo.markTerminalFailed(delivery.id, status, bodyText);
         try { deps.webhookRepo.recordFailure(webhook.id); } catch { /* bookkeeping only */ }
@@ -221,7 +237,8 @@ export async function processPendingWebhookDeliveries(
         try {
           deps.deliveryRepo.markFailed(delivery.id, undefined, String(err?.message || err).slice(0, MAX_RESPONSE_BODY_CHARS));
         } catch { /* lease expiry will requeue */ }
-        summary.retryScheduled++;
+        if (delivery.attempt >= delivery.maxAttempts) summary.terminalFailed++;
+        else summary.retryScheduled++;
         logger.warn({ err, deliveryId: delivery.id }, 'Webhook delivery failed; retry scheduled');
       }
     }

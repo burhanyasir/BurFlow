@@ -186,6 +186,13 @@ export class SqliteVectorStore implements VectorStore {
     this.db.prepare('DELETE FROM knowledge_vectors WHERE document_id = ?').run(documentId);
   }
 
+  async deleteBySourceUrl(tenantId: string, sourceUrl: string): Promise<void> {
+    if (!tenantId || !sourceUrl) return;
+    this.db.prepare(
+      "DELETE FROM knowledge_vectors WHERE tenant_id = ? AND json_extract(metadata, '$.sourceUrl') = ?",
+    ).run(tenantId, sourceUrl);
+  }
+
   async deleteByTenant(tenantId: string): Promise<void> {
     this.db.prepare('DELETE FROM knowledge_vectors WHERE tenant_id = ?').run(tenantId);
   }

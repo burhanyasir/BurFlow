@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { createPrimaryDatabase, assertSaaSMigrationsApplied, PgDatabase, isPostgresDatabase } from '../index';
+import { createPrimaryDatabase, assertSaaSMigrationsApplied, LATEST_REQUIRED_MIGRATION, PgDatabase, isPostgresDatabase } from '../index';
 import type { SqlDatabase } from '../db/types';
 
 const SQLITE_PATH = (dir: string) => join(dir, 'primary.db');
@@ -105,6 +105,36 @@ describe('assertSaaSMigrationsApplied', () => {
       close: () => undefined,
     };
     expect(() => assertSaaSMigrationsApplied(unmigrated)).toThrowError(/db:migrate/);
+  });
+
+  it('fails clearly when the database is behind this build (001 applied, latest missing)', () => {
+    const behind: SqlDatabase = {
+      dialect: 'postgres',
+      prepare: () => ({
+        get: () => ({ version: '001' }),
+        all: () => [{ version: '001' }],
+        run: () => ({ changes: 0 }),
+      }),
+      exec: () => undefined,
+      transaction: (fn: any) => fn,
+      close: () => undefined,
+    };
+    expect(() => assertSaaSMigrationsApplied(behind)).toThrowError(/behind this build.*db:migrate/);
+  });
+
+  it('passes when 001 and the latest required migration are applied', () => {
+    const current: SqlDatabase = {
+      dialect: 'postgres',
+      prepare: () => ({
+        get: () => ({ version: '001' }),
+        all: () => [{ version: '001' }, { version: LATEST_REQUIRED_MIGRATION }],
+        run: () => ({ changes: 0 }),
+      }),
+      exec: () => undefined,
+      transaction: (fn: any) => fn,
+      close: () => undefined,
+    };
+    expect(() => assertSaaSMigrationsApplied(current)).not.toThrow();
   });
 
   it('fails clearly when migration 001 is missing but the table exists', () => {

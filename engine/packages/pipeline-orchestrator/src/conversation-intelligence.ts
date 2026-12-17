@@ -75,13 +75,28 @@ export async function enrichWithConversationIntelligence(
   const session = await sessionStore.loadSession(tenantId, sessionId);
   const legacyMemory = parseIntelState(session);
 
+  // No knowledge provider/profile is available on this enrichment path,
+  // so the brain runs ungrounded: its answer text is discarded (the
+  // pipeline response is returned verbatim) and its CTA/quick replies
+  // must not be surfaced either — they come from the default SaaS
+  // catalog (demo/trial/pricing/SOC2 chips) and would misrepresent
+  // tenants that have none of those. Only CI scores are used here.
   const brainResult = await processConversationBrain({
     message,
     responseText: pipelineResponse.response,
     legacyMemory,
+    tenantId,
   });
 
-  const intelState = serializeIntelState(brainResult.legacyMemory);
+  // Persisted memory must record the answer actually sent, not the
+  // brain's ungrounded decline/canned text, or later turns build on
+  // text the visitor never saw.
+  const persistedMemory = { ...brainResult.legacyMemory, turns: [...(brainResult.legacyMemory.turns || [])] };
+  if (persistedMemory.turns.length > 0) {
+    const last = persistedMemory.turns[persistedMemory.turns.length - 1];
+    persistedMemory.turns[persistedMemory.turns.length - 1] = { ...last, response: pipelineResponse.response };
+  }
+  const intelState = serializeIntelState(persistedMemory);
   if (session) {
     await sessionStore.commitSession(tenantId, sessionId, session.version, { state: intelState });
   }
@@ -137,18 +152,8 @@ export async function enrichWithConversationIntelligence(
         ? { shouldInject: true, type: ciResult.trustSignal.signalType, reason: ciResult.trustSignal.reason }
         : undefined,
     },
-    cta: {
-      primaryCTA: brainResult.cta.primaryCTA,
-      label: brainResult.cta.label,
-      link: brainResult.cta.link,
-    },
-    quickReplies: brainResult.quickReplies.map(qr => ({
-      id: qr.id,
-      label: qr.label,
-      action: qr.action,
-      payload: qr.payload,
-      variant: qr.variant,
-    })),
+    cta: { primaryCTA: 'none', label: '', link: '' },
+    quickReplies: [],
     conversationBrain: brainResult.plan ? {
       goal: brainResult.plan.goal,
       customerIntent: brainResult.plan.customerIntent,

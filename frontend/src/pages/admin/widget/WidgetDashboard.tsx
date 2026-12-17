@@ -9,6 +9,7 @@ import { cn } from '../../../utils/cn';
 import { PageHead, DashButton, Panel, EmptyState } from '../../../components/dash/ui';
 import { Palette, Code, Copy, Check, Send, Trash2 } from 'lucide-react';
 import { buildWidgetSnippet } from '../../../lib/widget-snippet';
+import { safeHexColor } from '../../../lib/branding-safe';
 
 const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', href: '/dashboard' },
@@ -80,7 +81,8 @@ export default function WidgetDashboard() {
         const tokenRes = await apiClient.post<{ token: string }>('/widget/token');
         if (!tokenRes.token) throw new Error('Widget token unavailable');
         const widgetRes = await apiClient.get<{ theme?: any; position?: string; primaryColor?: string; greeting?: string; launcherText?: string; starterOptions?: string[]; autoOpen?: boolean; autoOpenDelay?: number; businessProfile?: Record<string, unknown>; customPrimaryColor?: string; customHeaderBg?: string; detectedPrimaryColor?: string; detectedHeaderBg?: string; autoDetectTheme?: boolean }>(`/widget/config?token=${tokenRes.token}`);
-        if (widgetRes.primaryColor) setPrimaryColor(widgetRes.primaryColor);
+        const storedPrimary = safeHexColor(widgetRes.primaryColor);
+        if (storedPrimary) setPrimaryColor(storedPrimary);
         if (widgetRes.position) {
           const normalized = widgetRes.position === 'bottom-right' ? 'right' : widgetRes.position === 'bottom-left' ? 'left' : widgetRes.position;
           setPosition(normalized as 'right' | 'left');
@@ -91,11 +93,11 @@ export default function WidgetDashboard() {
         if (typeof widgetRes.autoOpen === 'boolean') setAutoOpen(widgetRes.autoOpen);
         if (typeof widgetRes.autoOpenDelay === 'number') setAutoOpenDelay(widgetRes.autoOpenDelay);
         if (widgetRes.businessProfile) setBusinessProfile(widgetRes.businessProfile);
-        setCustomPrimaryColor(widgetRes.customPrimaryColor || widgetRes.primaryColor || '#006248');
-        setCustomHeaderBg(widgetRes.customHeaderBg || widgetRes.detectedHeaderBg || widgetRes.primaryColor || '#006248');
+        setCustomPrimaryColor(safeHexColor(widgetRes.customPrimaryColor) || storedPrimary || '#006248');
+        setCustomHeaderBg(safeHexColor(widgetRes.customHeaderBg) || safeHexColor(widgetRes.detectedHeaderBg) || storedPrimary || '#006248');
         setAutoDetectTheme(widgetRes.autoDetectTheme !== false);
-        setDetectedPrimaryColor(widgetRes.detectedPrimaryColor || null);
-        setDetectedHeaderBg(widgetRes.detectedHeaderBg || null);
+        setDetectedPrimaryColor(safeHexColor(widgetRes.detectedPrimaryColor) || null);
+        setDetectedHeaderBg(safeHexColor(widgetRes.detectedHeaderBg) || null);
       }
     } catch {
       setLoadFailed(true);

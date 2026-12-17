@@ -11,6 +11,8 @@ export const ADMIN_ONLY_PATHS = [
   '/dashboard/unanswered',
   '/dashboard/citations',
   '/dashboard/settings',
+  '/dashboard/followups',
+  '/dashboard/autopilot',
 ];
 
 export function isAdminPath(path: string): boolean {

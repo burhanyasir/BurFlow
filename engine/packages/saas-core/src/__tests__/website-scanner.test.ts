@@ -82,7 +82,7 @@ function makeFetchMock(): typeof fetch {
     return {
       ok: true,
       status: 200,
-      headers: new Headers({ 'content-type': 'text/html' }),
+      headers: new Headers({ 'content-type': (entry as any).contentType || 'text/html' }),
       text: async () => entry.html,
     } as any;
   }) as any;
@@ -358,5 +358,24 @@ describe('processDueScans', () => {
     expect(results.some(r => r.id === daily.id && r.status === 'completed')).toBe(true);
     expect(results.some(r => r.id === manual.id)).toBe(false);
     expect(scanRepo.findById(manual.id)!.nextScanAt).toBeUndefined();
+  });
+});
+
+describe('product feed truncation warning', () => {
+  it('surfaces dropped product count on the completed scan instead of dropping silently', async () => {
+    const products = Array.from({ length: 130 }, (_, i) => ({
+      title: `Product ${i}`, handle: `product-${i}`,
+      variants: [{ title: 'Default', price: '10.00', available: true }],
+    }));
+    site.set('https://acme.test/products.json?limit=250', {
+      html: JSON.stringify({ products }),
+      contentType: 'application/json',
+    } as any);
+    const scan = scanner.startScan(TENANT, 'https://acme.test/', { maxDepth: 1 });
+    const done = await waitForScan(scan.id);
+    expect(done.status).toBe('completed');
+    expect(done.lastError).toContain('Warning: Product feed truncated');
+    expect(done.lastError).toContain('first 100 of 130');
+    expect(done.lastError).toContain('30 product(s) were not indexed');
   });
 });

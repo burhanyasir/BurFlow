@@ -121,6 +121,12 @@ export class KnowledgePipeline {
       if (!parser) throw new Error(`No parser registered for type: ${queueItem.sourceType}`);
 
       const parsed = await parser.parse(content, queueItem.originalName, queueItem.tenantId);
+      // Parsers mint their own random documentId; chunks/vectors
+      // carried that id while deleteByDocument used the queue id, so
+      // reprocessing never replaced the old vectors. The queue row
+      // is the identity.
+      parsed.documentId = documentId;
+      parsed.tenantId = queueItem.tenantId;
       this.updateStatus(documentId, 'normalizing');
 
       const normalized = await this.normalizer.normalize(parsed);
@@ -133,6 +139,13 @@ export class KnowledgePipeline {
       this.updateStatus(documentId, 'indexed');
 
       await this.vectorStore.deleteByDocument(documentId, queueItem.tenantId);
+      // A rescan is a NEW queue document for the same page: replace
+      // the page's old vectors by source, or old+new prices both
+      // answer from vector search.
+      const sourceUrl = (parsed.metadata?.sourceUrl as string) || '';
+      if (sourceUrl && this.vectorStore.deleteBySourceUrl) {
+        await this.vectorStore.deleteBySourceUrl(queueItem.tenantId, sourceUrl);
+      }
 
       const records: VectorRecord[] = embedded.map(e => ({
         chunkId: e.chunk.chunkId,
@@ -183,6 +196,13 @@ export class KnowledgePipeline {
     }
 
     try {
+      // Identity comes from the queue row, never the caller's parsed
+      // document: a mismatched tenantId/documentId published chunks
+      // into another tenant and made deleteByDocument miss.
+      const row = this.db.prepare('SELECT tenant_id FROM knowledge_queue WHERE document_id = ?').get(documentId) as any;
+      if (!row) throw new Error(`Document ${documentId} not found in queue`);
+      parsed.documentId = documentId;
+      parsed.tenantId = row.tenant_id;
       this.updateStatus(documentId, 'normalizing');
       const normalized = await this.normalizer.normalize(parsed);
       this.updateStatus(documentId, 'chunking');
@@ -192,6 +212,13 @@ export class KnowledgePipeline {
       this.updateStatus(documentId, 'indexed');
 
       await this.vectorStore.deleteByDocument(documentId, parsed.tenantId);
+      // A rescan is a NEW queue document for the same page: replace
+      // the page's old vectors by source, or old+new prices both
+      // answer from vector search.
+      const sourceUrl = (parsed.metadata?.sourceUrl as string) || '';
+      if (sourceUrl && this.vectorStore.deleteBySourceUrl) {
+        await this.vectorStore.deleteBySourceUrl(parsed.tenantId, sourceUrl);
+      }
 
       const records: VectorRecord[] = embedded.map(e => ({
         chunkId: e.chunk.chunkId,

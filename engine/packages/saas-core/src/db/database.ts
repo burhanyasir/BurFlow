@@ -1028,4 +1028,43 @@ function migrate(db: Database.Database): void {
   }
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_signup_events_email ON signup_events(email);`); } catch {}
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_signup_events_created ON signup_events(created_at);`); } catch {}
+
+  // Widget locale (migration 014 on PG; was missing here, so saving a
+  // widget locale failed on the SQLite backend only).
+  try { db.exec(`ALTER TABLE widget_configs ADD COLUMN locale TEXT;`); } catch {}
+  try { db.exec(`ALTER TABLE widget_configs ADD COLUMN accent_color TEXT;`); } catch {}
+
+  // KB indexing job queue (migration 011 on PG). There was no SQLite
+  // ensure for this table at all, so KbJobQueue enqueue/poll and the
+  // kb-status route failed on every local/SQLite deployment.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS kb_jobs (
+        id              TEXT PRIMARY KEY,
+        tenant_id       TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        job_type        TEXT NOT NULL DEFAULT 'crawl',
+        status          TEXT NOT NULL DEFAULT 'pending',
+        website_url     TEXT,
+        max_depth       INTEGER NOT NULL DEFAULT 2,
+        max_pages       INTEGER NOT NULL DEFAULT 20,
+        payload         TEXT DEFAULT '{}',
+        result          TEXT,
+        error_message   TEXT,
+        retry_count     INTEGER NOT NULL DEFAULT 0,
+        max_retries     INTEGER NOT NULL DEFAULT 3,
+        next_retry_at   TEXT,
+        started_at      TEXT,
+        completed_at    TEXT,
+        created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_kb_jobs_status ON kb_jobs(status);
+      CREATE INDEX IF NOT EXISTS idx_kb_jobs_tenant ON kb_jobs(tenant_id);
+      CREATE INDEX IF NOT EXISTS idx_kb_jobs_pending ON kb_jobs(status, next_retry_at);
+      CREATE INDEX IF NOT EXISTS idx_kb_jobs_tenant_status_created ON kb_jobs(tenant_id, status, created_at);
+      CREATE INDEX IF NOT EXISTS idx_kb_jobs_tenant_url_status ON kb_jobs(tenant_id, website_url, status);
+    `);
+  } catch (err: any) {
+    console.warn(`[db] kb_jobs table creation skipped: ${err?.message || err}`);
+  }
 }

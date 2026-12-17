@@ -94,6 +94,13 @@ export async function postWebhookJson(
 
   let currentUrl = rawUrl;
   for (let hop = 0; hop <= maxRedirects; hop++) {
+    // https only unless the operator explicitly allows private
+    // self-hosted receivers: the payload carries lead PII.
+    let parsed: URL;
+    try { parsed = new URL(currentUrl); } catch { throw new Error('Webhook URL must be a valid https URL'); }
+    if (parsed.protocol !== 'https:' && !allowPrivateHosts) {
+      throw new Error('Webhook URL must use https');
+    }
     // Throws SsrfBlockedError for private/internal targets, including
     // public names that resolve to private addresses.
     const allowedPorts = process.env.WEBHOOK_ALLOW_NONSTANDARD_PORTS === 'true'

@@ -445,3 +445,33 @@ describe('widget config for tenant without a config row', () => {
     expect(res.status).toBe(404);
   });
 });
+
+describe('widget default config isolation for a cancelled tenant', () => {
+  it('does not serve the default config by slug through the public guard', async () => {
+    // Production wiring (src/index.ts): guardPublicWidgetRoutes runs in
+    // front of the widget router, so validatePublicWidgetTenant must stop
+    // a cancelled tenant before configForTenant can synthesise a default.
+    invalidateWidgetAuthCache();
+    const tenant = { id: 'tenant-uuid-cancelled', slug: 'cancelled-store', name: 'Cancelled Store', subscriptionStatus: 'cancelled' };
+    const tenants = tenantRepoWith([tenant]);
+    const configRepo = { get: () => null } as any;
+    const app = express(); app.use(express.json());
+    app.use('/api/widget', guardPublicWidgetRoutes(tenants, configRepo), createWidgetRoutes(configRepo, 's', tenants));
+    const server = app.listen(0);
+    const port = (server.address() as any).port;
+    try {
+      const res = await new Promise<{ status: number; body: any }>((resolve, reject) => {
+        http.get({ hostname: '127.0.0.1', port, path: '/api/widget/config/cancelled-store' }, (r) => {
+          let raw = ''; r.on('data', (c) => { raw += c; });
+          r.on('end', () => resolve({ status: r.statusCode || 0, body: raw ? JSON.parse(raw) : null }));
+        }).on('error', reject);
+      });
+      expect(res.status).toBe(403);
+      expect(res.body.companyName).toBeUndefined();
+      expect(res.body.greeting).toBeUndefined();
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      invalidateWidgetAuthCache();
+    }
+  });
+});

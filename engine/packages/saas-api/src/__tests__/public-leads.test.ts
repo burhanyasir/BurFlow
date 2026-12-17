@@ -70,15 +70,16 @@ describe('Public lead capture', () => {
   });
 
   it('captures a demo booking lead with slot details', async () => {
+    const preferredDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const res = await request('POST', '/api/public/leads', {
-      source: 'demo', name: 'Ali Khan', email: 'ali@example.com', company: 'Example', teamSize: '11-50', preferredDate: '2026-08-20', preferredTime: '10:00', focus: 'Pricing tiers',
+      source: 'demo', name: 'Ali Khan', email: 'ali@example.com', company: 'Example', teamSize: '11-50', preferredDate, preferredTime: '10:00', focus: 'Pricing tiers',
     });
     expect(res.status).toBe(201);
     const leads = leadRepo.searchLeads('burflow-saas', {});
     const lead = leads.leads.find((l: any) => l.email === 'ali@example.com');
     expect(lead?.metadata?.source).toBe('demo');
     expect(lead?.metadata?.teamSize).toBe('11-50');
-    expect(lead?.metadata?.preferredDate).toBe('2026-08-20');
+    expect(lead?.metadata?.preferredDate).toBe(preferredDate);
   });
 
   it('captures a scan lead from just a website URL (no email required)', async () => {

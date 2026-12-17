@@ -14,7 +14,7 @@ import { validateId, validationError, validateRequiredString, LABEL_MAX } from '
 import { UnansweredQuestionRepository, BrandExtractor, WidgetConfigRepository, assertPublicUrl, SsrfBlockedError } from '@conversation-engine/saas-core';
 import Groq from 'groq-sdk';
 import { applyBrandAdaptation, explicitBusinessType } from '../services/scan-brand-adapter';
-import { persistCrawledPages, embeddingProviderFromEnv, rankChunks, deserializeEmbedding, deleteKnowledgeEverywhere, sweepStaleCrawlPagesDetailed, sweepBlockReason } from '../utils/knowledge-indexing';
+import { persistCrawledPages, embeddingProviderFromEnv, rankChunks, deserializeEmbedding, deleteKnowledgeEverywhere, sweepStaleCrawlPagesDetailed, sweepBlockReason, sweepBlockedWarning, sweepMassDeleteWarning, SWEEP_FAILED_WARNING } from '../utils/knowledge-indexing';
 import { adminOrOwner } from '../middleware/roles';
 import {
   parseTesterRequest, evaluateTesterCase, summarizeTesterResults,
@@ -80,6 +80,14 @@ function setCrawlProgress(tenantId: string, update: Partial<ReturnType<typeof ge
 function clearCrawlProgress(tenantId: string) {
   crawlProgressMap.delete(tenantId);
 }
+
+// Tenants with a background crawl currently running. Without this,
+// every POST /crawl spawned another parallel crawl+embed (paid
+// embeddings, up to MAX_CRAWL_PAGES pages) and overwrote the progress
+// entry; the only bound was a per-IP limiter an authenticated tenant
+// could rotate around. One crawl per tenant at a time matches the UI,
+// which polls a single progress entry.
+const crawlsInFlight = new Set<string>();
 
 let singletonVectorStore: SqliteVectorStore | null = null;
 let singletonKnowledgeStore: SqliteKnowledgeStore | null = null;
@@ -542,6 +550,9 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
       return res.status(413).json({ error: `Content size ${contentBytes} bytes exceeds maximum ${MAX_INLINE_CONTENT_BYTES} bytes` });
     }
 
+    if (filename !== undefined && filename !== null && typeof filename !== 'string') {
+      return res.status(400).json({ error: 'filename must be a string' });
+    }
     const safeFilename = sanitizeFilename(filename || 'faq.txt');
 
     try {
@@ -606,6 +617,14 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
       throw err;
     }
 
+    if (crawlsInFlight.has(tenantId)) {
+      return res.status(409).json({
+        error: 'A crawl is already running for this workspace. Wait for it to finish before starting another.',
+        code: 'CRAWL_ALREADY_RUNNING',
+      });
+    }
+    crawlsInFlight.add(tenantId);
+
     const crawlDepth = clampInt(maxDepth, 0, MAX_CRAWL_DEPTH, 2);
     const crawlPages = clampInt(maxPages, 1, MAX_CRAWL_PAGES, 10);
     const crawlLocale = typeof req.body.locale === 'string' ? req.body.locale : process.env.CRAWL_LOCALE;
@@ -631,8 +650,10 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
 
       // Background crawl + embed
       (async () => {
+        const crawlWarnings: string[] = [];
         try {
           const docs = await crawlerRef.crawl(url, tenantId, {
+            onWarning: (warning: string) => { crawlWarnings.push(warning); },
             respectRobotsTxt: true,
             maxDepth: crawlDepth,
             maxPages: crawlPages,
@@ -676,6 +697,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
           // replacing each page's previous chunks by sourceUrl.
           let chunksStored = 0;
           let sweepWarning: string | undefined;
+          let persistWarning: string | undefined;
           try {
             const persisted = await persistCrawledPages({
               db: deps.db,
@@ -705,30 +727,39 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
                 const sweep = sweepStaleCrawlPagesDetailed(deps.db, tenantId, url,
                   docs.map((doc) => (doc.metadata?.sourceUrl as string) || url));
                 if (sweep.blockedByMassDeleteGuard && sweep.staleFound > 0) {
-                  sweepWarning = `${sweep.staleFound} previously scanned page(s) were not seen and were kept, because this crawl looked partial. They may be stale; run a full rescan to purge removed pages.`;
+                  sweepWarning = sweepMassDeleteWarning(sweep.staleFound);
                 }
               } catch (err) {
                 createContextLogger(logger).warn({ err, tenantId }, 'Stale crawl sweep failed');
+                sweepWarning = SWEEP_FAILED_WARNING;
               }
             } else if (chunksStored > 0 && sweepBlocked) {
               // Partial crawl: removed pages may still answer. Say so
               // instead of reporting a clean complete crawl.
-              sweepWarning = `Removed pages were not purged (${sweepBlocked}); previously scanned pages may be stale until a full root rescan.`;
+              sweepWarning = sweepBlockedWarning(sweepBlocked);
             }
             await invalidateKnowledgeCache(tenantId);
           } catch (err) {
             createContextLogger(logger).warn({ err, tenantId }, 'Failed to persist crawl results to kb_chunks');
+            persistWarning = `Crawl failed: pages were read from ${url} but could not be indexed (storage error), so the assistant has no new knowledge from this crawl. Removed pages were not purged either.`;
           }
 
+          // Compose every warning — the old ternary let one warning
+          // (e.g. page failures) silently mask the sweep warning.
+          const warningParts: string[] = [];
+          if (persistWarning) warningParts.push(persistWarning);
+          else if (chunksStored === 0) {
+            warningParts.push(`Crawl failed: 0 chunks indexed from ${docs.length} page(s) at ${url} — pages had no indexable text.`);
+          }
+          if (failed > 0) warningParts.push(`${failed} of ${docs.length} pages failed to index.`);
+          if (sweepWarning) warningParts.push(sweepWarning);
+          warningParts.push(...crawlWarnings);
           setCrawlProgress(tenantId, {
             done: true,
             pagesCrawled: processed,
             queueRemaining: 0,
             chunksStored,
-            warning: chunksStored === 0
-              ? `Crawl failed: 0 chunks indexed from ${docs.length} page(s) at ${url} — pages had no indexable text.`
-              : failed > 0 ? `${failed} of ${docs.length} pages failed to index`
-              : sweepWarning,
+            warning: warningParts.length > 0 ? warningParts.join(' ') : undefined,
           });
 
           const starterOptions = await generateStarterOptionsWithLLM(docs, tenantId);
@@ -807,9 +838,12 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
           setCrawlProgress(tenantId, { done: true, warning: err.message || 'Crawl failed' });
           setTimeout(() => clearCrawlProgress(tenantId), 30000);
           createContextLogger(logger).warn({ err, tenantId, url }, 'Knowledge crawl failed during onboarding flow');
+        } finally {
+          crawlsInFlight.delete(tenantId);
         }
       })();
     } catch (err: any) {
+      crawlsInFlight.delete(tenantId);
       createContextLogger(logger).warn({ err, tenantId, url }, 'Knowledge crawl failed during onboarding flow; continuing with basic widget setup');
       if (!res.headersSent) {
         if (err.message?.includes('exceeds maximum')) {

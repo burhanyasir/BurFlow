@@ -564,6 +564,15 @@ export function adaptResponseToContext(response: string, memory: ConversationMem
   const responses = INDUSTRY_SPECIFIC_RESPONSES[industry];
   if (!responses) return response;
 
+  // Industry context is a once-per-conversation framing line. Without
+  // this guard the same boilerplate sentence was prepended to EVERY
+  // reply, making the agent sound like a broken record and polluting
+  // topic/CTA detection with its keywords each turn.
+  const alreadyShown = (memory.turns || []).some((t) =>
+    responses.some((r) => (t.response || '').toLowerCase().includes(r.response.slice(0, 20).toLowerCase())),
+  );
+  if (alreadyShown) return response;
+
   for (const entry of responses) {
     if (entry.pattern.test(response)) {
       const lowerResponse = response.toLowerCase();

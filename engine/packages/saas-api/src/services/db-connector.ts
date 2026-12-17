@@ -172,10 +172,28 @@ const defaultLookup: DbDnsLookup = (hostname) =>
  * targets, including public names that resolve to private addresses.
  * Errors never echo the connection string.
  */
-export async function assertPublicDbHost(
+export interface ResolvedPublicDbHost {
+  url: URL;
+  /** Validated public addresses; pin the connection to these. */
+  addresses: Array<{ address: string; family: number }>;
+}
+
+/**
+ * Query parameters that override the connection target in libpq/pg
+ * (host/hostaddr/port/service/options) or identity: the URL hostname
+ * is what gets SSRF-checked, so a tenant string like
+ * postgres://u:p@public.example/db?host=169.254.169.254 must never
+ * reach the driver. Rejected outright, in every mode.
+ */
+const FORBIDDEN_CONNECTION_PARAMS = new Set([
+  'host', 'hostaddr', 'port', 'service', 'options', 'user', 'password',
+  'dbname', 'passfile', 'sslcert', 'sslkey', 'sslrootcert',
+]);
+
+export async function resolvePublicDbHost(
   connectionString: string,
   opts: AssertPublicDbHostOptions = {},
-): Promise<URL> {
+): Promise<ResolvedPublicDbHost> {
   let url: URL;
   try {
     url = new URL(connectionString);
@@ -186,15 +204,29 @@ export async function assertPublicDbHost(
     throw new Error('Database connection string must use postgres://, postgresql:// or mysql://');
   }
   if (!url.hostname) throw new Error('Database connection string must include a host');
-
-  const allowPrivate = opts.allowPrivateHosts ?? process.env.ALLOW_PRIVATE_DB_HOSTS === 'true';
-  if (allowPrivate) return url;
+  for (const key of url.searchParams.keys()) {
+    if (FORBIDDEN_CONNECTION_PARAMS.has(key.toLowerCase())) {
+      throw new Error(`Database connection string parameter "${key.toLowerCase()}" is not allowed`);
+    }
+  }
 
   const bare = url.hostname.replace(/^\[|\]$/g, '');
+  const allowPrivate = opts.allowPrivateHosts ?? process.env.ALLOW_PRIVATE_DB_HOSTS === 'true';
+  if (allowPrivate) {
+    if (isIP(bare)) return { url, addresses: [{ address: bare, family: isIP(bare) }] };
+    try {
+      const answers = await (opts.lookupImpl || defaultLookup)(bare);
+      const normalized = answers.map((a) => typeof a === 'string'
+        ? { address: a, family: isIP(a) || 4 } : a);
+      if (normalized.length) return { url, addresses: normalized };
+    } catch { /* fall through: unpinned dev-only path */ }
+    return { url, addresses: [] };
+  }
+
   if (isPrivateHostname(url.hostname)) {
     throw new Error('Database host is a private, loopback or local address, which is not allowed');
   }
-  if (isIP(bare)) return url; // literal already judged above
+  if (isIP(bare)) return { url, addresses: [{ address: bare, family: isIP(bare) }] };
 
   let answers: Array<{ address: string; family: number } | string>;
   try {
@@ -203,13 +235,56 @@ export async function assertPublicDbHost(
     throw new Error('Could not resolve database host');
   }
   if (!answers.length) throw new Error('Could not resolve database host');
-  for (const answer of answers) {
-    const address = typeof answer === 'string' ? answer : answer.address;
+  const addresses = answers.map((a) => typeof a === 'string'
+    ? { address: a, family: isIP(a) || 4 } : a);
+  for (const { address } of addresses) {
     if (isPrivateIpAddress(address)) {
       throw new Error('Database host resolves to a private network address, which is not allowed');
     }
   }
-  return url;
+  return { url, addresses };
+}
+
+export async function assertPublicDbHost(
+  connectionString: string,
+  opts: AssertPublicDbHostOptions = {},
+): Promise<URL> {
+  return (await resolvePublicDbHost(connectionString, opts)).url;
+}
+
+/**
+ * Explicit pg Pool config pinned to a guard-validated address, so DNS
+ * rebinding between assert and connect cannot swap in a private IP
+ * (the driver otherwise re-resolves the hostname). TLS keeps the
+ * original hostname as servername for certificate validation.
+ */
+export function pinnedPostgresPoolConfig(
+  connectionString: string,
+  addresses: Array<{ address: string; family: number }>,
+): Record<string, unknown> {
+  const url = new URL(connectionString);
+  const hostname = url.hostname.replace(/^\[|\]$/g, '');
+  const pinned = addresses[0]?.address || hostname;
+  const sslmode = (url.searchParams.get('sslmode') || '').toLowerCase();
+  const sslParam = (url.searchParams.get('ssl') || '').toLowerCase();
+  const wantsSsl = ['require', 'verify-ca', 'verify-full', 'prefer'].includes(sslmode)
+    || sslParam === 'true' || sslParam === '1';
+  const config: Record<string, unknown> = {
+    host: pinned,
+    port: url.port ? Number(url.port) : 5432,
+    user: decodeURIComponent(url.username || ''),
+    password: decodeURIComponent(url.password || ''),
+    database: decodeURIComponent(url.pathname.replace(/^\//, '')) || undefined,
+  };
+  if (wantsSsl) {
+    config.ssl = {
+      rejectUnauthorized: sslmode === 'verify-ca' || sslmode === 'verify-full',
+      ...(isIP(hostname) ? {} : { servername: hostname }),
+    };
+  }
+  const appName = url.searchParams.get('application_name');
+  if (appName) config.application_name = appName.slice(0, 64);
+  return config;
 }
 
 // ---------------------------------------------------------------------------
@@ -826,6 +901,7 @@ async function defaultPostgresQuery(
   connectionString: string,
   sql: string,
   context: DbQueryContext,
+  addresses: Array<{ address: string; family: number }> = [],
 ): Promise<Array<Record<string, unknown>>> {
   // Dynamic import via a non-literal specifier: `pg` is provided (hoisted)
   // by @conversation-engine/saas-core, not declared by saas-api, so its
@@ -835,7 +911,7 @@ async function defaultPostgresQuery(
   const Pool = mod.Pool || mod.default?.Pool;
   if (!Pool) throw new Error('Postgres driver (pg) is not available');
   const pool = new Pool({
-    connectionString,
+    ...pinnedPostgresPoolConfig(connectionString, addresses),
     max: 1,
     connectionTimeoutMillis: 10_000,
     idleTimeoutMillis: 5_000,
@@ -886,7 +962,7 @@ export async function syncDataSource(
   try {
     const allowlist = validateAllowlist(source.allowlist);
     plainConnectionString = decryptConnectionString(source.encryptedConnectionString, opts.keyEnv);
-    const url = await assertPublicDbHost(plainConnectionString, {
+    const { url, addresses } = await resolvePublicDbHost(plainConnectionString, {
       allowPrivateHosts: opts.allowPrivateHosts,
       lookupImpl: opts.lookupImpl,
     });
@@ -905,7 +981,7 @@ export async function syncDataSource(
       throw new Error('mysql driver not bundled yet — use postgres or inject queryImpl');
     }
     const queryImpl: DbQueryImpl = opts.queryImpl
-      || ((cs, sql, context) => defaultPostgresQuery(cs, sql, context));
+      || ((cs, sql, context) => defaultPostgresQuery(cs, sql, context, addresses));
 
     const tables: Array<{ table: string; rowCount: number }> = [];
     let totalRecords = 0;

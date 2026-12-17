@@ -3689,6 +3689,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
       turnCards = [];
     }
   }
+  // Validate BEFORE updateMemoryFromBrain overwrites
+  // memory.lastResponseText with this response — otherwise the
+  // repetition check compares the response to itself and every
+  // main-path reply is flagged "identical to previous response".
+  const validation = validateResponse(enrichedResponse || responseText, message, memory, ciResult);
   updateMemoryFromBrain(memory, message, enrichedResponse, ciResult, plan, { plannerActionScores: (plan as any).actionScores || [], directorChosenAction: strategy.chosenAction?.action, brainExecutedAction: strategy.chosenAction?.action, ctaDecision: { ctaId: cta.primaryCTA, timing: strategy.cta } });
   checkQualificationCompletion(memory);
 
@@ -3727,8 +3732,6 @@ funnelStage: ciResult.funnelStage,
     decisionTimeline: memory.decisionTimeline || legacyMemory.decisionTimeline,
   };
 
-  const validation = validateResponse(enrichedResponse || responseText, message, memory, ciResult);
-
   if (process.env.DEBUG_CONVERSATION) {
     const missingQ = plan.missingQualification.join(', ') || 'none';
     const answeredQ = memory.questionsAnswered.join(', ') || 'none';
@@ -3765,26 +3768,46 @@ funnelStage: ciResult.funnelStage,
       && !enrichedResponse.includes(qualify.slice(0, 24))) {
     enrichedResponse = `${enrichedResponse} ${qualify}`;
   }
-  const citations = declineReply || enrichedResponse === OUT_OF_KNOWLEDGE_REPLY
-    ? [] : extractCitations(groundingKnowledge, turnCards, message);
-  (uiState as any).productCards = turnCards;
-  (uiState as any).citations = citations;
-  const groundedSuggestedOptions = tenantOwnBusiness
-    ? sanitizeSuggestedOptions([
-        ...dynChips.map((c) => c.label),
-        ...llmSuggestedOptions.filter((o) => optionAllowedForCapability(capability, o)),
-        ...(dynChips.length ? [] : capability.starters),
-      ]).slice(0, 5)
-    : sanitizeSuggestedOptions([
-        ...llmSuggestedOptions,
-        ...fallbackSuggestedOptions(businessProfile),
-      ]).slice(0, 5);
-
   const finalGuard = guardModelOutput(enrichedResponse);
   if (finalGuard.blocked) {
     console.warn(`[brain] Output guard blocked final reply — tenant=${tenantId || 'unknown'} reason=${finalGuard.reason}`);
     enrichedResponse = finalGuard.text;
   }
+  // Settle cards/citations/chips only after the final response is
+  // known: a decline, safety reply, out-of-knowledge replacement
+  // or guard-blocked turn kept sales chips and LLM options derived
+  // from the discarded answer.
+  const finalDecline = !!declineReply
+    || enrichedResponse === OUT_OF_KNOWLEDGE_REPLY || finalGuard.blocked;
+  const citations = finalDecline
+    ? [] : extractCitations(groundingKnowledge, turnCards, effectiveQuery || message);
+  if (finalDecline) {
+    turnCards = [];
+    quickReplies = starterReplies();
+    uiState.suggestedActions = quickReplies.map((qr: any) => ({
+      id: qr.id, label: qr.label, action: qr.action,
+      payload: qr.payload, variant: qr.variant,
+    }));
+  }
+  (uiState as any).productCards = turnCards;
+  (uiState as any).citations = citations;
+  // Option chips are claims too: "Claim 20% off" / "Use code
+  // SAVE20" shipped unchecked while the reply text was verified.
+  const optionClaimOk = (option: string): boolean =>
+    !/(%|\$|€|£|\bfree\b|\boff\b|\bcode\b|\bsave\b|\bdiscount\b)/i.test(option)
+    || replaceUngroundedPlatformSpeech(option, groundingKnowledge) !== OUT_OF_KNOWLEDGE_REPLY;
+  const groundedSuggestedOptions = finalDecline
+    ? sanitizeSuggestedOptions(capability.starters).slice(0, 5)
+    : tenantOwnBusiness
+      ? sanitizeSuggestedOptions([
+          ...dynChips.map((c) => c.label),
+          ...llmSuggestedOptions.filter((o) => optionAllowedForCapability(capability, o)),
+          ...(dynChips.length ? [] : capability.starters),
+        ].filter(optionClaimOk)).slice(0, 5)
+      : sanitizeSuggestedOptions([
+          ...llmSuggestedOptions,
+          ...fallbackSuggestedOptions(businessProfile),
+        ].filter(optionClaimOk)).slice(0, 5);
 
   return {
     responseText: enrichedResponse,

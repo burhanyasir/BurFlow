@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useOnboardingState, STEPS } from './onboarding-context';
+import { onboardingContinueGate } from './onboarding-gates';
 import { useAuth } from '../../../lib/auth-context';
 import { useToast } from '../../../components/ui/Toast';
 import { Step1Welcome } from './steps/Step1Welcome';
@@ -128,17 +129,13 @@ export function OnboardingPage() {
         }
       }
       state.markStepComplete(1);
-    } else if (state.data.currentStep === 2) {
-      if (state.data.knowledge.files.length > 0 || state.data.knowledge.faqs.trim() || state.data.knowledge.websites.length > 0) {
-        state.markStepComplete(2);
-      } else {
-        console.warn('[Onboarding] Step 2 blocked — no knowledge added');
-      }
     } else if (state.data.currentStep === 4) {
       try {
         await state.updateWidgetConfig();
-      } catch {
-        addToast('Failed to save widget config', 'error');
+      } catch (err: any) {
+        // Do not mark complete or advance on a failed save.
+        addToast(err?.message || 'Failed to save widget config — your changes were not saved. Try again.', 'error');
+        return;
       }
       state.markStepComplete(4);
     } else if (state.data.currentStep === 6) {
@@ -150,6 +147,14 @@ export function OnboardingPage() {
       }
       state.markStepComplete(6);
     } else {
+      // Knowledge / Processing / Embed / First-chat: advance only when
+      // the step's real precondition holds; otherwise say why and stay.
+      const gate = onboardingContinueGate(state.data.currentStep, state.data);
+      if (gate.blocker) {
+        addToast(gate.blocker, 'error');
+        return;
+      }
+      if (gate.warning) addToast(gate.warning, 'info');
       state.markStepComplete(state.data.currentStep);
     }
   };

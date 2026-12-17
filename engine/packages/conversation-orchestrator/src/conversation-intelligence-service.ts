@@ -65,7 +65,11 @@ function detectSentiment(message: string, history: ConversationIntelligenceMemor
   let urgency = 0;
 
   for (const phrase of POSITIVE_PHRASES) {
-    if (lowerMsg.includes(phrase)) polarity += 0.15;
+    // Negated positives ("never works", "not good") must not count as
+    // positive sentiment — substring matching alone flipped polarity
+    // enough to suppress high-frustration escalation.
+    const negated = new RegExp(`(?:\\bnever|\\bnot|\\bno|n't)\\s+(?:\\w+\\s+)?${phrase}\\b`).test(lowerMsg);
+    if (lowerMsg.includes(phrase) && !negated) polarity += 0.15;
   }
   for (const phrase of NEGATIVE_PHRASES) {
     if (lowerMsg.includes(phrase)) polarity -= 0.15;
@@ -140,7 +144,7 @@ function detectRepetition(message: string, history: ConversationIntelligenceMemo
 function computeLeadScore(memory: ConversationIntelligenceMemory, result: { polarity: number; frustration: number; urgency: number }): number {
   let score = 20;
 
-  if (memory.buyingIntentDetected) score += 25;
+  if (memory.buyingIntentDetected) score += 30;
   if (memory.qualificationState.completed) score += 15;
   if (memory.turns.length >= 3) score += 8;
   if (memory.turns.length >= 6) score += 5;
@@ -195,7 +199,9 @@ function computeEscalation(sentiment: { frustration: number; polarity: number },
 
 function computeQualificationProgress(state: QualificationState): number {
   if (state.completed) return 100;
-  const progress = state.questionsAskedCount * 25;
+  // Qualification completes at 3 high-confidence fields, so progress
+  // is thirds — the old x25 implied a 4-step flow that does not exist.
+  const progress = Math.round(state.questionsAskedCount * 100 / 3);
   return Math.min(progress, 90);
 }
 

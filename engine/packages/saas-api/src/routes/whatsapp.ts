@@ -60,6 +60,11 @@ export interface WhatsAppRouteOptions {
   appSecret?: string;
   /** Tenant that owns the configured WhatsApp phone number. Defaults to WHATSAPP_TENANT_ID env. */
   tenantId?: string;
+  /** Meta phone_number_id bound to that tenant. Defaults to WHATSAPP_PHONE_NUMBER_ID env. */
+  phoneNumberId?: string;
+  /** Plan conversation-quota check (same rule as widget chat). When it
+   * returns false the brain does not run; safety replies still send. */
+  checkConversationQuota?: (tenantId: string) => boolean;
 }
 
 const HUB_SIGNATURE_HEADER = 'x-hub-signature-256';
@@ -106,6 +111,17 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
   const resolveTenantId = (): string | null => {
     const tenantId = options.tenantId || process.env.WHATSAPP_TENANT_ID || '';
     return tenantId || null;
+  };
+
+  // One Meta app (one app secret) can serve several phone numbers, so a
+  // valid signature alone does not prove the message was sent to THIS
+  // tenant's number. When a phone_number_id is configured, payloads for
+  // any other number (or with none) are acknowledged and ignored instead
+  // of being routed into the configured tenant and answered from its
+  // number. Unconfigured keeps the legacy single-number behaviour —
+  // outbound sends already require WHATSAPP_PHONE_NUMBER_ID.
+  const resolvePhoneNumberId = (): string => {
+    return (options.phoneNumberId || process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
   };
 
   const captureLeadFromTurn = (input: {
@@ -178,6 +194,32 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
     }
   };
 
+  // Meta retries deliveries (and a captured signed payload can be
+  // replayed): without dedup on the message id every retry re-ran the
+  // pipeline, re-sent the reply, and re-counted usage. Bounded
+  // in-process set; ids expire after 24h (Meta retry window).
+  const seenMessageIds = new Map<string, number>();
+  const MAX_SEEN_MESSAGE_IDS = 10_000;
+  const MAX_MESSAGES_PER_PAYLOAD = 20;
+  function claimMessageId(id: unknown): boolean {
+    if (typeof id !== 'string' || !id) return true; // no id: cannot dedup
+    const now = Date.now();
+    const seenAt = seenMessageIds.get(id);
+    if (seenAt && now - seenAt < 24 * 60 * 60 * 1000) return false;
+    if (seenMessageIds.size >= MAX_SEEN_MESSAGE_IDS) {
+      for (const [key, ts] of seenMessageIds) {
+        if (now - ts >= 24 * 60 * 60 * 1000) seenMessageIds.delete(key);
+      }
+      // Still full of live ids: evict oldest-inserted.
+      for (const key of seenMessageIds.keys()) {
+        if (seenMessageIds.size < MAX_SEEN_MESSAGE_IDS) break;
+        seenMessageIds.delete(key);
+      }
+    }
+    seenMessageIds.set(id, now);
+    return true;
+  }
+
   const processInboundMessage = async (message: WhatsAppTextMessage, value: WhatsAppWebhookValue): Promise<{ status: number; error?: string }> => {
     const tenantId = resolveTenantId();
     if (!tenantId) {
@@ -246,6 +288,25 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
       return { status: 200 };
     }
 
+    if (options.checkConversationQuota && !options.checkConversationQuota(tenantId)) {
+      const limitReply = 'We have reached the conversation limit for this workspace this month. Please try again after the reset, or ask the account owner to upgrade the plan.';
+      messageRepo.create({
+        conversationId,
+        tenantId,
+        role: 'assistant',
+        content: limitReply,
+        sequenceNumber: conversation.messageCount + 2,
+      });
+      conversationRepo.incrementMessageCount(conversation.id);
+      conversationRepo.incrementMessageCount(conversation.id);
+      const sendResult = await client.sendWhatsAppMessage(message.from, limitReply);
+      if (!sendResult.ok) {
+        logger.error({ err: sendResult.error, status: sendResult.status, to: message.from }, 'WhatsApp quota reply send failed');
+        return { status: 502, error: 'Failed to deliver WhatsApp message' };
+      }
+      return { status: 200 };
+    }
+
     const brainFn = async (input: any) => processConversationBrain(input);
     const pipelineResult = await executePipeline({
       message: normalizedText,
@@ -303,7 +364,11 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
       const mode = req.query['hub.mode'];
       const token = req.query['hub.verify_token'];
       const challenge = req.query['hub.challenge'];
-      if (mode === 'subscribe' && typeof token === 'string' && token === verifyToken() && typeof challenge === 'string') {
+      const expectedToken = verifyToken();
+      const tokenOk = typeof token === 'string'
+        && Buffer.byteLength(token) === Buffer.byteLength(expectedToken)
+        && timingSafeEqual(Buffer.from(token), Buffer.from(expectedToken));
+      if (mode === 'subscribe' && tokenOk && typeof challenge === 'string') {
         return res.status(200).send(challenge);
       }
       return res.status(403).json({ error: 'Verification failed: invalid hub.mode, hub.verify_token, or hub.challenge' });
@@ -343,21 +408,38 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
     }
 
     let processingError: { status: number; error: string } | null = null;
+    // Global cap across every entry/change: the per-value slice alone
+    // let one signed payload fan out 20 x entries x changes LLM calls.
+    let processedCount = 0;
 
     for (const entry of payload.entry) {
       for (const change of entry.changes || []) {
         const value = change.value;
         if (!value || !Array.isArray(value.messages)) continue;
+        const expectedPhoneNumberId = resolvePhoneNumberId();
+        if (expectedPhoneNumberId && String(value.metadata?.phone_number_id ?? '') !== expectedPhoneNumberId) {
+          logger.warn('WhatsApp webhook for unbound phone_number_id ignored');
+          continue;
+        }
 
+        // One signed payload must not fan out into unbounded LLM calls
+        // and outbound sends.
         for (const rawMessage of value.messages) {
+          if (processedCount >= MAX_MESSAGES_PER_PAYLOAD) break;
+          processedCount++;
           if (!isTextMessage(rawMessage)) continue; // ignore non-text (image, audio, etc.)
+          if (!claimMessageId(rawMessage.id)) continue; // Meta retry / replay
           try {
             const result = await processInboundMessage(rawMessage, value);
             if (result.status >= 400) {
+              // Release the claim so Meta's retry can reprocess a
+              // genuinely failed message instead of being deduped away.
+              if (typeof rawMessage.id === 'string') seenMessageIds.delete(rawMessage.id);
               processingError = { status: result.status, error: result.error || 'WhatsApp inbound processing failed' };
               createContextLogger(logger).warn({ status: result.status, error: result.error }, 'WhatsApp inbound processing failed');
             }
           } catch (err: any) {
+            if (typeof rawMessage.id === 'string') seenMessageIds.delete(rawMessage.id);
             processingError = { status: 500, error: err?.message || String(err) };
             createContextLogger(logger).error({ err }, 'WhatsApp inbound processing error');
           }

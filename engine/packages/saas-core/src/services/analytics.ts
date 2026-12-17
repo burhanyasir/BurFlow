@@ -128,9 +128,13 @@ export class AnalyticsService {
     // Bounded scan: classify at most the 5,000 most recent user messages
     // instead of loading every message the tenant has ever received.
     const TOPIC_SCAN_LIMIT = 5000;
-    const rows = this.db.prepare(
-      `SELECT content FROM messages WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ${TOPIC_SCAN_LIMIT}`,
+    // Fetch one extra row so `sampled` is only true when messages were
+    // actually left out — exactly 5,000 messages is a complete scan.
+    const fetched = this.db.prepare(
+      `SELECT content FROM messages WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ${TOPIC_SCAN_LIMIT + 1}`,
     ).all(...params) as any[];
+    const sampled = fetched.length > TOPIC_SCAN_LIMIT;
+    const rows = sampled ? fetched.slice(0, TOPIC_SCAN_LIMIT) : fetched;
     const counts = new Map<VisitorIntentCategory, number>();
     for (const row of rows) {
       const intent = classifyMessageIntent(row.content);
@@ -145,7 +149,7 @@ export class AnalyticsService {
       }))
       .sort((a, b) => b.count - a.count || VISITOR_INTENT_CATEGORIES.indexOf(a.topic as VisitorIntentCategory) - VISITOR_INTENT_CATEGORIES.indexOf(b.topic as VisitorIntentCategory))
       .slice(0, 10);
-    return { total, topics, sampled: rows.length >= 5000 };
+    return { total, topics, sampled };
   }
 
   getStarterOptionStats(tenantId: string): StarterOptionStats {
@@ -161,12 +165,12 @@ export class AnalyticsService {
       GROUP BY option
       ORDER BY clicks DESC, option ASC
     `).all(tenantId) as any[];
-    const totalClicks = rows.reduce((acc, r) => acc + r.clicks, 0);
+    const totalClicks = rows.reduce((acc, r) => acc + Number(r.clicks || 0), 0);
     return {
       totalClicks,
       options: rows.map(r => ({
         option: r.option || '(unknown)',
-        clicks: r.clicks,
+        clicks: Number(r.clicks || 0),
         percentage: totalClicks > 0 ? Math.round((r.clicks / totalClicks) * 1000) / 10 : 0,
       })),
     };

@@ -60,10 +60,25 @@ export function extractContactDetails(message: string): ContactDetails {
   const emailMatch = message.match(EMAIL_REGEX);
   if (emailMatch) details.email = emailMatch[0].toLowerCase();
 
-  const phoneMatch = message.match(PHONE_REGEX);
-  if (phoneMatch) {
+  // A bare 7-9 digit run is usually an order/price/reference number,
+  // not a phone ("order 1234567" became a lead phone and notified the
+  // team). Accept a candidate only with a +/separator, 10+ digits, or
+  // phone context nearby; never a fragment of a longer ID sequence
+  // (CNIC 35202-1234567-1 matched its first two groups).
+  for (const phoneMatch of message.matchAll(new RegExp(PHONE_REGEX, 'g'))) {
     const phone = phoneMatch[0].trim();
-    if (phone.replace(/[^\d]/g, '').length >= 7) details.phone = phone;
+    const digits = phone.replace(/[^\d]/g, '');
+    if (digits.length < 7 || digits.length > 15) continue;
+    const start = phoneMatch.index ?? 0;
+    const before = message.slice(Math.max(0, start - 24), start);
+    const after = message.slice(start + phoneMatch[0].length, start + phoneMatch[0].length + 2);
+    if (/[\d-]$/.test(before) || /^[-\d]/.test(after)) continue;
+    if (/\b(cnic|nic|passport|id card|order|invoice|reference|ref|tracking)\b[^.]{0,16}$/i.test(before)) continue;
+    const hasSeparator = phone.startsWith('+') || /[\s().-]/.test(phone);
+    const hasContext = /\b(phone|call|number|whatsapp|mobile|contact|reach me|tel)\b[^.]{0,20}$/i.test(before);
+    if (!hasSeparator && digits.length < 10 && !hasContext) continue;
+    details.phone = phone;
+    break;
   }
 
   for (const pattern of NAME_PATTERNS) {

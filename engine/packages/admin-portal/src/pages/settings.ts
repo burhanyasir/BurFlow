@@ -26,8 +26,10 @@ export class SettingsPage extends Component {
     this.render();
   }
 
-  private esc(s: string): string {
-    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  private esc(s: unknown): string {
+    // Stored branding may be a non-string from a legacy/other writer;
+    // coerce instead of crashing the settings page.
+    return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
   render(): void {

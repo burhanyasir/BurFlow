@@ -112,7 +112,7 @@ export function Step9Success({ data, onComplete, onReset }: Props) {
             <p className="text-sm text-[var(--color-neutral-600)] mt-1">{businessProfile.industry} • {businessProfile.productsAndServices.join(' • ')}</p>
           </div>
           <div className="rounded-full bg-white/80 px-3 py-1 text-sm font-semibold text-[var(--color-accent-700)] border border-[var(--color-accent-200)]">
-            {businessProfile.intelligenceScore}% readiness
+            {businessProfile.evidenceCount} of {businessProfile.evidenceTotal} setup signals present
           </div>
         </div>
         <div className="grid gap-3 md:grid-cols-2">

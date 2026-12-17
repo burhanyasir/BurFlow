@@ -242,6 +242,8 @@ export function mergeDuplicatePages(pages: CrawlPage[]): CrawlPage[] {
 
 export interface CrawlDetailedResult {
   pages: CrawlPage[];
+  /** Non-fatal warnings to surface to the user (e.g. product-feed truncation). */
+  warnings: string[];
   /** URLs encountered (queued), including failed and over-limit ones. */
   discovered: number;
   /** Fetches that failed without proving the page is gone. */
@@ -365,6 +367,9 @@ export class WebsiteScannerService {
 
       this.deps.scanRepo.markCompleted(scanId, {
         counts,
+        // Surface non-fatal warnings on the completed scan (shown in
+        // the dashboard) instead of dropping them after the crawl.
+        warning: detailed.warnings.length > 0 ? `Warning: ${detailed.warnings.join(' ')}` : undefined,
         brandTone,
         primaryCtas,
         confidenceScore,
@@ -558,14 +563,24 @@ export class WebsiteScannerService {
 
     // Shopify-style product feed: labelled product records with exact
     // prices/variants/availability, in addition to crawled pages.
+    const warnings: string[] = [];
     try {
       const feedText = await this.fetchHtml(
         fetchImpl, `${root.origin}/products.json?limit=250`, timeoutMs, true,
       );
       if (feedText && feedText.trim().startsWith('{')) {
         const currency = this.options.currency || process.env.CRAWL_CURRENCY;
-        const records = formatShopifyProducts(JSON.parse(feedText), root.origin, currency)
-          .slice(0, 100);
+        const allRecords = formatShopifyProducts(JSON.parse(feedText), root.origin, currency);
+        const records = allRecords.slice(0, 100);
+        if (allRecords.length > records.length) {
+          warnings.push(
+            `Product feed truncated: indexed the first ${records.length} of ${allRecords.length} products ` +
+            `from /products.json; ${allRecords.length - records.length} product(s) were not indexed.` +
+            (allRecords.length >= 250
+              ? ' The feed page was full (250), so more products may exist beyond it.'
+              : ''),
+          );
+        }
         for (const record of records) {
           pages.push({ url: record.url, title: record.title, text: record.content, depth: 1 });
         }
@@ -578,12 +593,13 @@ export class WebsiteScannerService {
       // Product records always refresh (prices change); pages only when
       // already known, matching update-mode semantics.
       const kept = pages.filter(p => existingUrls.has(p.url) || /^Product:/m.test(p.text));
-      return { pages: kept, discovered: seen.size, failures: failures.size, gone: goneCount };
+      return { pages: kept, warnings, discovered: seen.size, failures: failures.size, gone: goneCount };
     }
 
     const productUrls = new Set(pages.map((p) => p.url));
     return {
       pages,
+      warnings,
       discovered: Math.max(seen.size, productUrls.size),
       failures: failures.size,
       gone: goneCount,

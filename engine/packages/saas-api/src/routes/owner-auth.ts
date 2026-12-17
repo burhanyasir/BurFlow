@@ -94,15 +94,16 @@ export function createOwnerAuthRoutes(
       if (payload.role !== 'owner' || payload.panel !== 'owner') {
         return res.status(403).json({ error: 'Owner access required' });
       }
+      if (typeof payload.email !== 'string' || payload.email.toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
       const user = userRepo.findById(payload.sub);
-      if (user && (payload.tv ?? 0) !== Number(user.tokenVersion ?? 0)) {
+      // A deleted owner account must not keep reporting a live identity
+      // from stale claims (owner-admin already 401s this token).
+      if (!user || (payload.tv ?? 0) !== Number(user.tokenVersion ?? 0)) {
         return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
       }
-      if (user) {
-        res.json({ id: user.id, email: user.email, name: user.name });
-      } else {
-        res.json({ id: payload.sub, email: payload.email, name: payload.name });
-      }
+      res.json({ id: user.id, email: user.email, name: user.name });
     } catch {
       res.status(401).json({ error: 'Invalid token' });
     }

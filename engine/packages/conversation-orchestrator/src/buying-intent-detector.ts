@@ -32,6 +32,8 @@ const STRONG_BUYING_PHRASES = [
 ];
 
 const PRICING_INQUIRY_PHRASES = [
+  'pricing tiers',
+  'pricing plans',
   'how much does it cost',
   'subscription cost',
   'price list',

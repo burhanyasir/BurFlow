@@ -25,7 +25,23 @@ const ROMAN_URDU_WORDS = new Set([
   'mehenga', 'mehngi', 'bohat', 'bahut',
   'kab', 'tak', 'pohnchega', 'karna', 'chahta', 'chahti',
   'kutta', 'billi', 'ke', 'ka', 'ki', 'ko', 'se', 'par', 'bhi',
+  'sakta', 'sakti', 'hoon', 'konsa', 'konsi', 'rahega', 'rahegi',
+  // Everyday visitor phrasing that read as English: "kitna time
+  // lagega delivery mein", "size ghalat ho gaya to exchange ho
+  // jayega?", "discount milegi kya", "order karun kaise".
+  'lagega', 'lagegi', 'ghalat', 'gaya', 'gayi', 'gaye', 'jayega',
+  'jayegi', 'hogi', 'milegi', 'dein', 'karun', 'karoon', 'agar',
+  'lekin', 'phir', 'abhi', 'walay', 'wale', 'toh', 'chahye',
+  'batain', 'batayein', 'pohnchegi', 'aayega', 'ayega', 'hota',
+  'hoti', 'raha', 'rahi', 'sakte', 'mangwana', 'bhijwa', 'mein',
+  'kitnay', 'hogaya', 'hogayi', 'chahiyay', 'zaroor', 'bilkul',
+  'assalam', 'alaikum', 'walaikum', 'chaiye', 'chaiey',
 ]);
+
+/** Markers that also occur in ordinary English ("do it", "can do",
+ *  a name "Kar") — they only count beside a real Roman Urdu word,
+ *  never alone in a short message. */
+const ROMAN_URDU_AMBIGUOUS = new Set(['do', 'le', 'kar', 'se', 'par', 'ke', 'ka', 'ki', 'ko', 'bhi', 'tak', 'yr', 'mein']);
 
 const ROMAN_HINDI_STRONG = new Set([
   'namaste', 'dhanyavaad', 'dhanyavad', 'kripya', 'rupaye', 'rupay',
@@ -36,7 +52,16 @@ export function detectVisitorLanguage(message: string, history: string[] = []): 
   const text = (message || '').trim();
   if (!text) return 'en';
   // Devanagari script is Hindi — it previously fell through to English.
-  if (/[\u0900-\u097F]/.test(text)) return 'hindi';
+  // One Devanagari word inside a Roman Urdu sentence does not flip
+  // the script of the whole reply.
+  if (/[\u0900-\u097F]/.test(text)) {
+    const devWords = text.split(/\s+/).filter((w) => /[\u0900-\u097F]/.test(w)).length;
+    const romanWords = text.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
+    const ruHits = romanWords.filter((w) => ROMAN_URDU_WORDS.has(w)
+      && !ROMAN_URDU_AMBIGUOUS.has(w)).length;
+    if (devWords <= 1 && ruHits >= 2) return 'roman-urdu';
+    return 'hindi';
+  }
   // Urdu-specific letters (ٹ ڈ ڑ ے ھ ہ ں) separate Urdu script from Arabic.
   if (/[\u0679\u0688\u0691\u06D2\u06BE\u06C1\u06BA]/.test(text)) return 'urdu';
   if (/[\u0600-\u06FF]/.test(text)) {
@@ -51,10 +76,29 @@ export function detectVisitorLanguage(message: string, history: string[] = []): 
     return 'hindi';
   }
   const hits = words.filter((w) => ROMAN_URDU_WORDS.has(w)).length;
-  // Two or more Roman Urdu markers, or a short message that is mostly
-  // markers, counts — a single shared word ("size", "price") does not.
-  if (hits >= 2 || (words.length <= 4 && hits >= 1 && hits / words.length >= 0.5)) {
+  const strongHits = words.filter(
+    (w) => ROMAN_URDU_WORDS.has(w) && !ROMAN_URDU_AMBIGUOUS.has(w)).length;
+  // Two or more markers with at least one unambiguous Roman Urdu
+  // word, or one unambiguous marker in a short message ("phone
+  // number batao", "stock hai?") counts. Ambiguous-only short
+  // English ("do it", "can do") does not.
+  if ((hits >= 2 && strongHits >= 1) || (strongHits >= 1 && words.length <= 4)) {
     return 'roman-urdu';
+  }
+  // Chip payloads are English by design (intent routing keys off
+  // them) while their labels are in the visitor's language: clicking
+  // a Roman Urdu chip sent a full English sentence and flipped the
+  // reply to English. A known chip payload keeps the language the
+  // visitor was already speaking.
+  if (CHIP_PAYLOADS.has(text)) {
+    for (let i = history.length - 1; i >= 0; i--) {
+      const prior = detectVisitorLanguage(history[i]);
+      if (prior !== 'en') return prior;
+      // A full English turn since the Roman Urdu one is a switch;
+      // scanning past it kept replying in Roman Urdu forever.
+      if ((history[i] || '').trim().split(/\s+/).filter(Boolean).length >= 5) break;
+    }
+    return 'en';
   }
   // Language stickiness: a short follow-up ("price?", "ok") carries
   // no language signal of its own — keep the language the visitor
@@ -66,6 +110,9 @@ export function detectVisitorLanguage(message: string, history: string[] = []): 
     for (let i = history.length - 1; i >= 0; i--) {
       const prior = detectVisitorLanguage(history[i]);
       if (prior !== 'en') return prior;
+      // A full English turn since the Roman Urdu one is a switch;
+      // scanning past it kept replying in Roman Urdu forever.
+      if ((history[i] || '').trim().split(/\s+/).filter(Boolean).length >= 5) break;
     }
   }
   return 'en';
@@ -250,6 +297,10 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
   const byTitle = new Map<string, ProductCard>();
   let current: ProductCard | null = null;
   let pendingVariant = '';
+  let currentChunkLabel = '';
+  const hostOf = (url?: string): string => {
+    try { return url ? new URL(url).hostname.toLowerCase() : ''; } catch { return ''; }
+  };
 
   const applyVariantRange = (card: ProductCard) => {
     const prices = [...new Set((card.variantPrices || []).map((v) => v.price))];
@@ -270,7 +321,19 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
       applyVariantRange(current);
       const key = current.title.toLowerCase();
       const existing = byTitle.get(key);
-      if (existing) {
+      if (existing && hostOf(existing.url) && hostOf(current.url)
+        && hostOf(existing.url) !== hostOf(current.url)) {
+        // Same title, different hosts (tenant record + marketplace
+        // prose): merging fabricated a price range and kept the
+        // off-tenant URL. Keep the record from the knowledge's
+        // dominant host, discard the other whole.
+        const hostCount = (host: string) => (knowledge.toLowerCase().split(host).length - 1);
+        if (hostCount(hostOf(current.url)) > hostCount(hostOf(existing.url))) {
+          const at = cards.indexOf(existing);
+          if (at >= 0) cards[at] = current;
+          byTitle.set(key, current);
+        }
+      } else if (existing) {
         // Merge richer record into the first card for this product.
         // A compare-at from a differently-priced variant record must
         // not merge onto this card: that pairing fabricates a sale.
@@ -319,6 +382,14 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
     // so no card ever rendered for those tenants.
     const labelMatch = rawLine.match(/^\[([^\]]{1,120})\]\s*/);
     const chunkLabel = labelMatch ? labelMatch[1].trim() : '';
+    // A new chunk label ends the previous record: fields from the
+    // next chunk (its URL, image, price) must not attach to the
+    // card still open from the last one.
+    if (chunkLabel && current
+      && chunkLabel.toLowerCase() !== currentChunkLabel.toLowerCase()) {
+      flush();
+    }
+    if (chunkLabel) currentChunkLabel = chunkLabel;
     const segments = rawLine.replace(/^\[[^\]]{1,120}\]\s*/, '').split(/\s*\|\s*/);
     for (const segment of segments) {
     const line = segment.trim();
@@ -517,17 +588,17 @@ export function isPlatformBoilerplateUrl(url: string): boolean {
   return false;
 }
 
-const CITATION_TOPICS: Array<{ re: RegExp; terms: string[] }> = [
-  { re: /\b(return|exchange|refund|swap|faulty|damaged)\b/i, terms: ['return', 'exchange', 'refund', 'faulty', 'damaged'] },
-  { re: /\b(ship|shipping|deliver|delivery|postage|dispatch|arrive)\b/i, terms: ['shipping', 'delivery', 'postage', 'dispatch'] },
-  { re: /\b(size|sizing|measure|fit|chest|weight)\b/i, terms: ['size', 'sizing', 'measure', 'fit'] },
-  { re: /\b(warranty|guarantee)\b/i, terms: ['warranty', 'guarantee'] },
-  { re: /\b(contact|phone|email|address|located|location)\b/i, terms: ['contact', 'phone', 'email', 'address', 'location'] },
-  { re: /\b(hours|open|opening|closed)\b/i, terms: ['hours', 'opening', 'open'] },
-  { re: /\b(price|pricing|cost|how much|plan|plans)\b/i, terms: ['pricing', 'price', 'plans', 'plan'] },
-  { re: /\b(wash|washing|clean|care|ingredients?|material)\b/i, terms: ['wash', 'care', 'ingredients', 'material'] },
-  { re: /\b(book|booking|appointment|demo|schedule)\b/i, terms: ['booking', 'appointment', 'demo', 'schedule'] },
-  { re: /\b(privacy|terms|policy|policies)\b/i, terms: ['privacy', 'terms', 'policy', 'policies'] },
+const CITATION_TOPICS: Array<{ re: RegExp; terms: string[]; price?: boolean }> = [
+  { re: /\b(returns?|exchanges?|refunds?|swap|faulty|damaged|wapsi|wapas|tabdeel)\b/gi, terms: ['return', 'exchange', 'refund', 'faulty', 'damaged'] },
+  { re: /\b(ship|shipping|deliver|delivery|postage|dispatch|arrive|pohnch\w*)\b/gi, terms: ['shipping', 'delivery', 'postage', 'dispatch'] },
+  { re: /\b(sizes?|sizing|measure|fit|chest|weight|naap)\b/gi, terms: ['size', 'sizing', 'measure', 'fit'] },
+  { re: /\b(warranty|guarantee)\b/gi, terms: ['warranty', 'guarantee'] },
+  { re: /\b(contact|phone|email|address|located|location|rabta)\b/gi, terms: ['contact', 'phone', 'email', 'address', 'location'] },
+  { re: /\b(hours|open|opening|closed|timings?)\b/gi, terms: ['hours', 'opening', 'open'] },
+  { re: /\b(prices?|pricing|cost|how much|plans?|qeemat|keemat|kitna|kitne|kitni)\b/gi, terms: ['pricing', 'price', 'plans', 'plan'], price: true },
+  { re: /\b(wash|washing|clean|care|ingredients?|material|dhona)\b/gi, terms: ['wash', 'care', 'ingredients', 'material'] },
+  { re: /\b(book|booking|appointment|demo|schedule)\b/gi, terms: ['booking', 'appointment', 'demo', 'schedule'] },
+  { re: /\b(privacy|terms|policy|policies)\b/gi, terms: ['privacy', 'terms', 'policy', 'policies'] },
 ];
 
 function citationLabel(url: string): string {
@@ -547,8 +618,20 @@ function citationLabel(url: string): string {
 export function extractCitations(knowledge: string, cards: ProductCard[], message = ''): Citation[] {
   const seen = new Set<string>();
   const citations: Citation[] = [];
-  const topic = CITATION_TOPICS.find((t) => t.re.test(message || ''));
-  const policyTopic = topic && !/price|pricing|plan/.test(topic.terms.join(' '));
+  // All non-negated topics, not just the first: "returns and
+  // shipping" cites both pages, plurals and Roman Urdu topic words
+  // count, and "do not tell me shipping, what is the price" does
+  // not cite the shipping page.
+  const topics = CITATION_TOPICS.filter((t) => {
+    t.re.lastIndex = 0;
+    for (const m of (message || '').matchAll(t.re)) {
+      const before = (message || '').slice(Math.max(0, (m.index ?? 0) - 32), m.index ?? 0);
+      if (!/\b(do not|don't|not|no|never|nahi|mat)\b[^?.]*$/i.test(before)) return true;
+    }
+    return false;
+  });
+  const topic = topics[0];
+  const policyTopic = topics.some((t) => !t.price);
   // A product card is a citation for a product/price answer, not for a
   // shipping/returns/size answer that merely had a card on screen.
   // It still counts when the visitor named that product.
@@ -567,7 +650,13 @@ export function extractCitations(knowledge: string, cards: ProductCard[], messag
   const stop = new Set(['what', 'how', 'much', 'does', 'your', 'yours', 'the', 'and', 'for', 'with', 'about', 'tell', 'please', 'this', 'that', 'have', 'will', 'when', 'where']);
   const messageTerms = [...new Set((message || '').toLowerCase().split(/[^a-z0-9]+/)
     .filter((w) => w.length > 2 && !stop.has(w)))];
-  const wanted = topic ? topic.terms : messageTerms;
+  // "How much is shipping" is a shipping question, not a pricing
+  // page citation: price terms only drive citation search when
+  // price is the sole topic.
+  const citationTopics = topics.some((t) => !t.price)
+    ? topics.filter((t) => !t.price) : topics;
+  const wanted = citationTopics.length
+    ? [...new Set(citationTopics.flatMap((t) => t.terms))] : messageTerms;
   if (wanted.length === 0) return citations.slice(0, 3);
   const scored: Array<{ url: string; score: number; index: number }> = [];
   const lines = (knowledge || '').split(/\n+/);
@@ -594,7 +683,7 @@ export function extractCitations(knowledge: string, cards: ProductCard[], messag
     }
   }
   scored.sort((a, b) => b.score - a.score || a.index - b.index);
-  for (const entry of scored.slice(0, 2)) {
+  for (const entry of scored.slice(0, Math.max(0, 3 - citations.length))) {
     if (seen.has(entry.url)) continue;
     seen.add(entry.url);
     citations.push({ label: citationLabel(entry.url), url: entry.url });
@@ -639,10 +728,10 @@ export function detectSalesIntent(message: string): SalesIntent {
 }
 
 const TOPIC_PATTERNS: Array<{ topic: SalesIntent; re: RegExp }> = [
-  { topic: 'price', re: /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat)\b/i },
-  { topic: 'size', re: /\b(size|sizing|fit|measure)\b/i },
-  { topic: 'shipping', re: /\b(ship|shipping|deliver|delivery|postage)\b/i },
-  { topic: 'returns', re: /\b(return|exchange|refund)\b/i },
+  { topic: 'price', re: /\b(prices?|pricing|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat)\b/i },
+  { topic: 'size', re: /\b(sizes?|sizing|fit|measure|naap)\b/i },
+  { topic: 'shipping', re: /\b(ship|shipping|deliver|delivery|postage|pohnch\w*|kitne din)\b/i },
+  { topic: 'returns', re: /\b(returns?|exchanges?|refunds?|wapsi|wapas|tabdeel)\b/i },
   { topic: 'stock', re: /\b(stock|available)\b/i },
   { topic: 'comparison', re: /\b(compare|difference|vs|better)\b/i },
 ];
@@ -777,6 +866,12 @@ const VERTICAL_CHIP_FLOW: Record<string, ChipDef[]> = {
 
 export interface DynamicChip { id: string; label: string; payload: string; topic: string }
 
+/** Every chip payload text, for language stickiness on chip clicks. */
+const CHIP_PAYLOADS = new Set(
+  [...Object.values(CHIP_FLOW), ...Object.values(VERTICAL_CHIP_FLOW)]
+    .flat().map((chip) => chip.payload),
+);
+
 /**
  * Chips for the NEXT step of this conversation: driven by the
  * tenant's vertical first and the current intent second, filtered
@@ -858,9 +953,13 @@ export function dynamicChips(input: {
   };
   const labelOf = (def: ChipDef) => def.label[language] || def.label.en;
 
-  // Product-aware chip first when a specific product is in play.
+  // Product-aware chip first when a specific product is in play —
+  // unless the visitor just asked about that very product.
   const card = (input.cards || [])[0];
-  if (card && intent !== 'buy') {
+  const askingAboutCard = card
+    && /\b(tell me more|about|details?)\b/i.test(input.message)
+    && titleTerms(card.title).some((t) => termInText(t, input.message));
+  if (card && intent !== 'buy' && !askingAboutCard) {
     const short = card.title.replace(/\s*[—–-].*$/, '').trim().slice(0, 34);
     push({
       id: 'dyn_product',
@@ -870,11 +969,28 @@ export function dynamicChips(input: {
     });
   }
 
+  // A chip that re-asks the sub-question just answered ("Delivery
+  // time?" after the delivery-time question, "Check pricing"
+  // after the price question, vertical flows looping every turn)
+  // is stale even when its topic is the current intent. A genuine
+  // next step in the same topic (bundle after price) has label
+  // words the visitor has not used yet and stays.
+  const coveredWords = new Set(
+    [...(input.history || []), input.message].join(' ').toLowerCase()
+      .split(/[^a-z0-9]+/).filter(Boolean).map((w) => stemWord(w)),
+  );
+  const repeatsAnswered = (def: ChipDef): boolean => {
+    if (!covered.has(def.topic as SalesIntent)) return false;
+    const labelWords = def.label.en.toLowerCase().split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 4);
+    return labelWords.some((w) => coveredWords.has(stemWord(w)));
+  };
   for (const def of flow) {
     if (!chipAllowed(def)) continue;
     // Skip topics already answered, except the buy step which is the
     // natural close and the current intent's own next step.
     if (def.topic !== 'buy' && def.topic !== intent && covered.has(def.topic as SalesIntent)) continue;
+    if (def.topic !== 'buy' && repeatsAnswered(def)) continue;
     push({ id: def.id, topic: def.topic, label: labelOf(def), payload: def.payload });
   }
   // Backfill from the same vertical so the row is never empty, still

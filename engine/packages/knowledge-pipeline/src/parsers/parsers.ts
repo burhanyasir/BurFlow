@@ -468,15 +468,25 @@ function offerLines(offers: unknown): string[] {
   for (const raw of list) {
     const offer = asRecord(raw);
     if (!offer) continue;
-    const price = textOf(offer.price ?? offer.lowPrice ?? '');
+    const spec = asRecord(offer.priceSpecification);
+    const price = textOf(offer.price ?? offer.lowPrice ?? spec?.price ?? '');
     const high = textOf(offer.highPrice ?? '');
-    const currency = textOf(offer.priceCurrency ?? '');
-    if (price) {
-      lines.push(`Price: ${currency ? currency + ' ' : ''}${price}${high && high !== price ? ` - ${high}` : ''}`);
-    }
+    const currency = textOf(offer.priceCurrency ?? spec?.priceCurrency ?? '');
     const availability = textOf(offer.availability ?? '');
-    if (availability) {
-      lines.push(`Availability: ${availability.split('/').pop()}`);
+    const availLabel = availability ? availability.split('/').pop() : '';
+    const label = textOf(offer.name ?? offer.sku ?? '');
+    const prefix = label ? `${label} ` : '';
+    // Out-of-stock first so a chunk split cannot separate the price
+    // from the fact it cannot be bought; never emit a bare price whose
+    // currency is unknown (agent would assume the tenant currency).
+    if (availLabel && /outofstock|soldout/i.test(availLabel)) lines.push(`${prefix}Availability: ${availLabel}`);
+    if (price) {
+      lines.push(currency
+        ? `${prefix}Price: ${currency} ${price}${high && high !== price ? ` - ${high}` : ''}`
+        : `${prefix}Price: ${price}${high && high !== price ? ` - ${high}` : ''} (currency unconfirmed)`);
+    }
+    if (availLabel && !/outofstock|soldout/i.test(availLabel)) {
+      lines.push(`${prefix}Availability: ${availLabel}`);
     }
     const url = textOf(offer.url ?? '');
     if (url) lines.push(`URL: ${url}`);
@@ -503,7 +513,7 @@ export function extractJsonLdText(html: string): string {
     if (Array.isArray(node)) { node.forEach(walk); return; }
     const obj = asRecord(node);
     if (!obj) return;
-    const type = textOf(obj['@type']).toLowerCase();
+    const type = (Array.isArray(obj['@type']) ? obj['@type'].map(textOf).join(' ') : textOf(obj['@type'])).toLowerCase();
     const name = textOf(obj.name);
 
     if (/(^|\b)(product|service|course|menuitem|event|softwareapplication)(\b|$)/.test(type) && name) {
@@ -598,14 +608,19 @@ export function formatShopifyProducts(payload: unknown, origin: string, currency
 
     const variants = (Array.isArray(product.variants) ? product.variants : [])
       .map(asRecord).filter((v): v is Record<string, unknown> => !!v);
-    const prices = variants.map((v) => parseFloat(textOf(v.price))).filter((n) => Number.isFinite(n));
+    const allOutOfStock = variants.length > 0 && variants.every((v) => v.available === false);
+    if (allOutOfStock) lines.push('Availability: Out of stock');
+    const purchasable = variants.filter((v) => v.available !== false);
+    const priceSource = purchasable.length > 0 ? purchasable : variants;
+    const prices = priceSource.map((v) => parseFloat(textOf(v.price))).filter((n) => Number.isFinite(n));
     if (prices.length > 0) {
       const min = Math.min(...prices);
       const max = Math.max(...prices);
       const prefix = currency ? `${currency} ` : '';
+      const suffix = currency ? '' : ' (currency unconfirmed)';
       lines.push(max > min
-        ? `Price: ${prefix}${min.toFixed(2)} - ${prefix}${max.toFixed(2)}`
-        : `Price: ${prefix}${min.toFixed(2)}`);
+        ? `Price: ${prefix}${min.toFixed(2)} - ${prefix}${max.toFixed(2)}${suffix}`
+        : `Price: ${prefix}${min.toFixed(2)}${suffix}`);
     }
     for (const variant of variants.slice(0, 20)) {
       const vTitle = textOf(variant.title);
@@ -614,15 +629,13 @@ export function formatShopifyProducts(payload: unknown, origin: string, currency
       const available = variant.available;
       const parts = [
         vTitle && vTitle !== 'Default Title' ? `Variant: ${vTitle}` : 'Variant: Default',
-        vPrice ? `Price: ${currency ? currency + ' ' : ''}${vPrice}` : '',
+        vPrice ? `Price: ${currency ? currency + ' ' : ''}${vPrice}${currency ? '' : ' (currency unconfirmed)'}` : '',
         compare && compare !== vPrice ? `Compare-at price: ${currency ? currency + ' ' : ''}${compare}` : '',
         typeof available === 'boolean' ? `Availability: ${available ? 'In stock' : 'Out of stock'}` : '',
       ].filter(Boolean);
       lines.push(parts.join(' | '));
     }
-    if (variants.length > 0 && variants.every((v) => v.available === false)) {
-      lines.push('Availability: Out of stock');
-    } else if (variants.some((v) => v.available === true)) {
+    if (!allOutOfStock && variants.some((v) => v.available === true)) {
       lines.push('Availability: In stock');
     }
     records.push({ title, url, content: lines.join('\n') });
@@ -753,12 +766,17 @@ export async function parseSitemapUrl(
   return [...new Set(urls)];
 }
 
+/** Max /products.json records indexed per crawl; overflow is warned, never silent. */
+export const PRODUCT_FEED_CAP = 100;
+
 export interface CrawlOptions {
   respectRobotsTxt?: boolean;
   maxDepth?: number;
   maxPages?: number;
   useSitemap?: boolean;
   onProgress?: (pagesCrawled: number, queueRemaining: number) => void;
+  /** Non-fatal crawl warnings the caller must surface (e.g. feed truncation). */
+  onWarning?: (warning: string) => void;
   /** Parallel page fetches (default 4, capped at 8). */
   concurrency?: number;
   /** Tenant locale for Accept-Language, e.g. 'en-AU'. */
@@ -1313,7 +1331,7 @@ export class WebsiteCrawler implements WebCrawler {
         enqueue(su, 1, this.scoreUrl(su, true, false));
       }
 
-      const processItem = async (item: { url: string; depth: number; score: number }): Promise<void> => {
+      const processItem = async (item: { url: string; depth: number; score: number }): Promise<ParsedDocument | undefined> => {
         if (!options?.allowPrivateHosts && WebsiteCrawler.isPrivateUrl(item.url)) return;
         try {
           const parsedUrl = new URL(item.url);
@@ -1350,9 +1368,6 @@ export class WebsiteCrawler implements WebCrawler {
           doc.metadata = { ...doc.metadata, brandSignals: this._brandSignals };
         }
 
-        results.push(doc);
-        if (onProgress) onProgress(results.length, queue.size());
-
         if (item.depth < maxDepth) {
           const links = this.extractLinks(result.body, item.url);
           const navLinks = this.extractNavLinks(result.body);
@@ -1367,6 +1382,7 @@ export class WebsiteCrawler implements WebCrawler {
             enqueue(link, item.depth + 1, score);
           }
         }
+        return doc;
       };
 
       // Parallel fetch with bounded concurrency; each page fetch has its
@@ -1381,7 +1397,18 @@ export class WebsiteCrawler implements WebCrawler {
           batch.push(item);
         }
         if (batch.length === 0) break;
-        await Promise.all(batch.map((item) => processItem(item).catch(() => {})));
+        // Append in batch (priority/pop) order, not fetch-completion
+        // order, so the homepage (score 1000) stays results[0] and
+        // slice(0, maxPages) drops the lowest-priority pages instead
+        // of whichever page happened to finish last.
+        const batchDocs = await Promise.all(
+          batch.map((item) => processItem(item).catch(() => undefined)),
+        );
+        for (const doc of batchDocs) {
+          if (!doc) continue;
+          results.push(doc);
+          if (onProgress) onProgress(results.length, queue.size());
+        }
       }
       const pages = results.slice(0, maxPages);
 
@@ -1392,9 +1419,19 @@ export class WebsiteCrawler implements WebCrawler {
         try {
           const feed = await this.fetchWithLimits(`${origin}/products.json?limit=250`, { acceptJson: true });
           if (feed?.ok && feed.body.trim().startsWith('{')) {
-            const records = formatShopifyProducts(
+            const allRecords = formatShopifyProducts(
               JSON.parse(feed.body), origin, options?.currency,
-            ).slice(0, 100);
+            );
+            const records = allRecords.slice(0, PRODUCT_FEED_CAP);
+            if (allRecords.length > records.length) {
+              options?.onWarning?.(
+                `Product feed truncated: indexed the first ${records.length} of ${allRecords.length} products ` +
+                `from /products.json; ${allRecords.length - records.length} product(s) were not indexed.` +
+                (allRecords.length >= 250
+                  ? ' The feed page was full (250), so more products may exist beyond it.'
+                  : ''),
+              );
+            }
             for (const record of records) {
               pages.push({
                 documentId: `${tenantId}_product_${createHash('sha256').update(record.url).digest('hex').slice(0, 12)}`,

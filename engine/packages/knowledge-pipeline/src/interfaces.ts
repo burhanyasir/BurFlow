@@ -31,6 +31,8 @@ export interface VectorStore {
   softDelete(chunkIds: string[]): Promise<void>;
   hardDelete(chunkIds: string[]): Promise<void>;
   deleteByDocument(documentId: string, tenantId?: string): Promise<void>;
+  /** Remove a tenant's vectors for one source page (rescan replacement). */
+  deleteBySourceUrl?(tenantId: string, sourceUrl: string): Promise<void>;
   deleteByTenant(tenantId: string): Promise<void>;
   getStats(tenantId: string): Promise<{ totalChunks: number; deletedChunks: number; activeChunks: number }>;
   reindex(records: VectorRecord[]): Promise<void>;

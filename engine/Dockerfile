@@ -63,7 +63,7 @@ USER app
 EXPOSE 3000
 
 HEALTHCHECK --interval=15s --timeout=5s --retries=3 --start-period=15s \
-  CMD curl -fsS http://127.0.0.1:3000/health || exit 1
+  CMD curl -fsS http://127.0.0.1:3000/ready || exit 1
 
 ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["node", "packages/saas-api/dist/index.js"]

@@ -1,5 +1,11 @@
 ﻿import { describe, it, expect, beforeAll } from "vitest";
 import { processConversationBrain, BrainOutput } from "../conversation-brain";
+import { DefaultKnowledgeBaseProvider } from "../knowledge-base-provider";
+
+// Simulated customers talk to a tenant WITH knowledge; without a
+// provider the zero-knowledge short-circuit declines every turn and
+// every conversation "loops" on the same honest decline.
+const KB = new DefaultKnowledgeBaseProvider();
 import { ConversationIntelligenceMemory } from "../conversation-intelligence-types";
 import { CustomerSimulator, PERSONAS } from "./conversation-simulator";
 import { discernTopics } from "../conversation-memory";
@@ -40,7 +46,7 @@ async function runSim(sim, index, fails) {
     if (!msg) { sil++; if (sil > 3) break; continue; }
     sil = 0;
     let bo;
-    try { bo = await processConversationBrain({ message: msg, responseText: "", legacyMemory: curM }); }
+    try { bo = await processConversationBrain({ message: msg, responseText: "", legacyMemory: curM, knowledgeBaseProvider: KB, tenantId: "stress-tenant" }); }
     catch(e) { fails.push({conversationIndex:index,personaName:config.name,turnNumber:i+1,failureType:"Brain Error",details:e.message}); break; }
     const s = bo.strategy;
     turns = i + 1;

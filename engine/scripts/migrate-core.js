@@ -172,9 +172,14 @@ function detectDrift(migrations, applied) {
   const appliedVersions = new Set(applied.map((a) => a.version));
   const fileVersions = new Set(migrations.map((m) => m.versionText));
   const maxApplied = applied.reduce((max, a) => (a.version > max ? a.version : max), '0');
+  const fileByVersion = new Map(migrations.map((m) => [m.versionText, m]));
   for (const a of applied) {
     if (!fileVersions.has(a.version)) {
       drift.push(`applied migration ${a.version} (${a.name}) has no matching file`);
+    } else if (fileByVersion.get(a.version).name !== a.name) {
+      // Same version, different name: the file was renamed/replaced after
+      // being applied, so what ran is not what is in the repo now.
+      drift.push(`applied migration ${a.version} was recorded as "${a.name}" but the file is now "${fileByVersion.get(a.version).name}"`);
     }
   }
   for (const m of migrations) {
@@ -183,6 +188,28 @@ function detectDrift(migrations, applied) {
     }
   }
   return drift;
+}
+
+// Session-level advisory lock serializing concurrent migration runs.
+// Two deploy instances starting together (e.g. Render scaling / overlapping
+// deploys, each running start-prod) previously both saw the same pending
+// set and raced: duplicate DDL / schema_migrations inserts failed one
+// instance's startup. The lock is held for the whole run and released in
+// a finally; a crashed holder releases it with its connection.
+// Key is an arbitrary fixed bigint ('BURF' in hex-ish form).
+const MIGRATION_LOCK_KEY = 0x42555246;
+async function withMigrationLock(adapter, fn) {
+  if (adapter.kind !== 'pg' && adapter.kind !== 'pglite') return fn();
+  await adapter.query(`SELECT pg_advisory_lock(${MIGRATION_LOCK_KEY})`);
+  try {
+    return await fn();
+  } finally {
+    try {
+      await adapter.query(`SELECT pg_advisory_unlock(${MIGRATION_LOCK_KEY})`);
+    } catch {
+      // connection may be gone — the lock dies with the session anyway
+    }
+  }
 }
 
 /**
@@ -194,6 +221,10 @@ async function migrate(adapter, dir = DEFAULT_MIGRATION_DIR) {
   if (listed.error) {
     return { error: listed.error, executed: [], applied: [], pending: [], drift: [] };
   }
+  return withMigrationLock(adapter, () => migrateLocked(adapter, listed));
+}
+
+async function migrateLocked(adapter, listed) {
   await ensureMigrationTable(adapter);
   const applied = await getAppliedVersions(adapter);
   const appliedSet = new Set(applied.map((a) => a.version));
@@ -228,7 +259,7 @@ async function migrationStatus(adapter, dir = DEFAULT_MIGRATION_DIR) {
     file: m.file,
     appliedAt: appliedByVersion.has(m.versionText) ? appliedByVersion.get(m.versionText).appliedAt : null,
   }));
-  return { error: null, rows };
+  return { error: null, rows, drift: detectDrift(listed.migrations, applied) };
 }
 
 module.exports = {
@@ -243,6 +274,8 @@ module.exports = {
   getAppliedVersions,
   runMigration,
   detectDrift,
+  withMigrationLock,
+  MIGRATION_LOCK_KEY,
   migrate,
   migrationStatus,
 };

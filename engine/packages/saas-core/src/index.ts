@@ -14,7 +14,7 @@ export type { PgPoolOptions, PgPoolLike, PgPoolClientLike } from './db/pg/pg-poo
 export { AsyncSqliteDatabase } from './db/async-sqlite';
 export type { AsyncSqliteOptions } from './db/async-sqlite';
 export {
-  createPrimaryDatabase, assertSaaSMigrationsApplied,
+  createPrimaryDatabase, assertSaaSMigrationsApplied, LATEST_REQUIRED_MIGRATION,
   createAsyncDatabase, isAsyncDbPoolEnabled, asyncDbPoolMax,
 } from './db/select';
 export type { CreatePrimaryDatabaseOptions, CreateAsyncDatabaseOptions } from './db/select';
@@ -51,7 +51,7 @@ export {
 } from './auth';
 export { LeadService } from './services/lead-service';
 export type { LeadServiceHooks, LeadUpsertResult, UpsertLeadInput } from './services/lead-service';
-export { WhatsAppClient, WhatsAppNotConfiguredError } from './services/whatsapp-client';
+export { WhatsAppClient, WhatsAppNotConfiguredError, chunkWhatsAppText, WHATSAPP_TEXT_MAX } from './services/whatsapp-client';
 export type { WhatsAppClientConfig, WhatsAppSendResult } from './services/whatsapp-client';
 export { SessionHandoffService, TAKEOVER_ACKNOWLEDGEMENT } from './services/session-handoff';
 export { AnalyticsService } from './services/analytics';

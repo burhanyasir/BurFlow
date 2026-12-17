@@ -117,6 +117,11 @@ export function createBillingRoutes(
         currentPeriodEnd: sub?.currentPeriodEnd || null,
         trialEnd: sub?.trialEnd || null,
         cancelledAt: sub?.cancelledAt || null,
+        // Webhook records cancel_at_period_end here; without exposing it
+        // the dashboard showed a plain active plan until access ended.
+        scheduledChangeAction: sub?.scheduledChangeAction || null,
+        scheduledChangeAt: sub?.scheduledChangeAt || null,
+        cancelAtPeriodEnd: sub?.scheduledChangeAction === 'cancel',
         onTrial: sub?.status === 'trialing' || false,
         daysLeftInTrial,
         conversationsLimit: planConfig.conversationLimit,
@@ -238,6 +243,12 @@ export function createBillingRoutes(
     if (error) return validationError(res, [error]);
     if (!interval) return validationError(res, [{ field: 'billingPeriod', message: 'Must be month or year' }]);
     const plan = normalizePlanId(rawPlan);
+    if (plan === 'free') {
+      // No Whop product sells the free plan; answering
+      // checkout_not_configured sent downgrading customers to the
+      // plan-request flow instead of cancelling in Whop.
+      return res.status(409).json({ error: 'The Free plan needs no checkout. To downgrade, cancel your membership in Whop — access continues until the period ends.', provider: 'whop', code: 'free_plan_no_checkout', portalUrl: process.env.WHOP_PORTAL_URL || 'https://whop.com/hub' });
+    }
     let boundUrl = '';
     try {
       boundUrl = await tenantBoundCheckoutUrl(plan, interval, req.tenantId || '');
@@ -263,6 +274,9 @@ export function createBillingRoutes(
       }
 
       const newPlan = normalizePlanId(plan) as SubscriptionPlan;
+      if (newPlan === 'free') {
+        return res.status(409).json({ error: 'To downgrade to Free, cancel your membership in Whop — access continues until the period ends.', provider: 'whop', code: 'free_plan_no_checkout', portalUrl: process.env.WHOP_PORTAL_URL || 'https://whop.com/hub' });
+      }
       const interval = billingPeriodFromBody(req.body);
       if (!interval) return validationError(res, [{ field: 'billingPeriod', message: 'Must be month or year' }]);
       // Tenant-bound checkout configuration only (metadata tenant_id), so a

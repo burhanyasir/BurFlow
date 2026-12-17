@@ -57,10 +57,10 @@ describe('enrichWithConversationIntelligence', () => {
     expect(enriched.conversationIntelligence!.buyingIntent.hasBuyingIntent).toBe(true);
     expect(enriched.conversationIntelligence!.qualification.progress).toBeGreaterThanOrEqual(0);
 
-    expect(enriched.cta.primaryCTA).toBeDefined();
-    expect(enriched.cta.label).toBeDefined();
-    expect(enriched.cta.link).toBeDefined();
-    expect(enriched.quickReplies.length).toBeGreaterThan(0);
+    // Ungrounded enrichment (no knowledge provider) must not surface
+    // default-SaaS CTA/chips for an arbitrary tenant.
+    expect(enriched.cta.primaryCTA).toBe('none');
+    expect(enriched.quickReplies).toEqual([]);
   });
 
   it('detects buying intent across multiple turns', async () => {
@@ -133,7 +133,20 @@ describe('enrichWithConversationIntelligence', () => {
     expect(enriched.conversationIntelligence!.sentiment.polarity).toBeGreaterThan(-0.2);
   });
 
-  it('includes quick replies for each response', async () => {
+  it('ungrounded enrich emits no SaaS chips and persists the real answer', async () => {
+    const s2 = await sessionStore.createSession('pet-store-tenant', 1);
+    const enriched = await enrichWithConversationIntelligence(
+      { response: 'The cooling vest is A$59.95.', turnId: s2.sessionId, latencyMs: 10 },
+      'How much is the vest?', 'pet-store-tenant', sessionStore, s2.sessionId);
+    expect(enriched.response).toBe('The cooling vest is A$59.95.');
+    expect(enriched.cta.primaryCTA).toBe('none');
+    expect(enriched.quickReplies).toEqual([]);
+    const saved = JSON.parse((await sessionStore.loadSession('pet-store-tenant', s2.sessionId))!.state);
+    const turns = saved.conversationIntel.turns;
+    expect(turns[turns.length - 1].response).toBe('The cooling vest is A$59.95.');
+  });
+
+  it('includes no quick replies without a knowledge provider', async () => {
     const pipelineResponse = {
       response: 'Here is the information you requested.',
       turnId: sessionId,
@@ -148,12 +161,6 @@ describe('enrichWithConversationIntelligence', () => {
       sessionId,
     );
 
-    expect(enriched.quickReplies.length).toBeGreaterThanOrEqual(1);
-    for (const qr of enriched.quickReplies) {
-      expect(qr.id).toBeDefined();
-      expect(qr.label).toBeDefined();
-      expect(qr.action).toBeDefined();
-      expect(qr.payload).toBeDefined();
-    }
+    expect(enriched.quickReplies).toEqual([]);
   });
 });

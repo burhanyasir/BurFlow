@@ -645,8 +645,11 @@ export function useOnboardingState() {
 
   const completeOnboarding = useCallback(async (): Promise<void> => {
     await apiClient.put('/onboarding/progress', {
-      completedSteps: data.completedSteps,
-      currentStep: 9,
+      // Canonical step ids for steps actually completed, plus the
+      // success step this finish action represents. Server derives
+      // percentage/status; skipped steps stay incomplete.
+      completedSteps: [...new Set([...data.completedSteps.map((n) => STEPS[n]?.id).filter(Boolean), 'success'])],
+      currentStep: 'success',
       businessType: data.workspace.industry,
       primaryWebsite: data.workspace.website,
       businessProfile: getBusinessProfile(),
@@ -656,7 +659,7 @@ export function useOnboardingState() {
       completedAt: new Date().toISOString(),
     });
     setData(prev => {
-      const next = { ...prev, currentStep: STEPS.length - 1, completedSteps: [0, 1, 2, 3, 4, 5, 6, 7, 8], onboardingComplete: true };
+      const next = { ...prev, currentStep: STEPS.length - 1, completedSteps: [...new Set([...prev.completedSteps, STEPS.length - 1])], onboardingComplete: true };
       persist(next);
       return next;
     });

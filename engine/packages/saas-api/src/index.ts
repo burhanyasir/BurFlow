@@ -31,9 +31,9 @@ import {
   WebsiteScanRepository, ScannedPageRepository, KbChunkRepository,
   WebsiteScannerService, BrandExtractor,
   MailerService, Lead,
-  SignupEventRepository,
+  SignupEventRepository, effectivePlanId, getPlanConfig, isUnlimited,
 } from '@conversation-engine/saas-core';
-import { createLogger, generateRequestId, runWithContext, RequestContext, createContextLogger, metrics } from '@conversation-engine/logger';
+import { createLogger, createContextLogger, metrics } from '@conversation-engine/logger';
 import { authMiddleware, publicChatAuth, requireAllowedOrigin, guardPublicWidgetRoutes, isDemoSeedAllowed } from './middleware/auth';
 import { createRateLimit } from './middleware/rate-limit';
 import { requireTenant, enforceTenantAccess } from './middleware/tenant';
@@ -75,7 +75,7 @@ import { DataSourceStore } from './services/db-connector';
 import { createWidgetHandoffHandler, widgetHandoffIpLimiter, widgetHandoffTenantLimiter } from './routes/widget-handoff';
 import { createHardeningRoutes } from './routes/hardening';
 import { validateUUID } from './middleware/validate';
-import { errorHandler } from './middleware/structured-error';
+import { errorHandler, requestContextMiddleware, createNotFoundHandler } from './middleware/structured-error';
 import { createQuotaGuard } from './middleware/quota-guard';
 import { setEmailProvider } from './services/email';
 import { ResendEmailProvider } from './services/resend-email';
@@ -89,7 +89,7 @@ import { createAgentChatRoutes } from './routes/agent-chat';
 import { createWebsiteScannerRoutes } from './routes/website-scanner';
 import { createAgencyRoutes } from './routes/agency';
 import { dispatchLeadAlerts, LeadNotificationConfig } from './services/lead-notifier';
-import { assertStrongProductionSecret, parseTrustProxy } from './utils/env-config';
+import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags } from './utils/env-config';
 import { countTenantKnowledgeChunks, enqueueReindexIfKnowledgeEmpty } from './utils/knowledge-chunks';
 import { embeddingProviderFromEnv } from './utils/knowledge-indexing';
 import { KbJobQueue, KbIndexWorker, WebhookDeliveryWorker } from './workers';
@@ -147,6 +147,10 @@ for (const { key, purpose } of REQUIRED_ENV_VARS) {
 // Refuse to run production with weak or known placeholder/development
 // secrets — tokens signed with a published or guessable secret must never
 // be accepted in production. Applies to every signing/shared secret.
+// Local-dev SSRF/private-host escape hatches must never ride a copied
+// dev .env into production.
+assertNoDangerousProductionFlags();
+
 if (NODE_ENV === 'production') {
   assertStrongProductionSecret('JWT_SECRET', process.env.JWT_SECRET);
   assertStrongProductionSecret('WIDGET_SECRET', process.env.WIDGET_SECRET);
@@ -186,15 +190,8 @@ if (RESEND_API_KEY) {
   logger.warn('RESEND_API_KEY not set — using ConsoleEmailProvider. Auth emails will be logged to console only.');
 }
 
-const rawCorsOrigin = process.env.CORS_ORIGIN || '';
-const CORS_ORIGIN: string[] | false | true = rawCorsOrigin === '*'
-  ? true
-  : rawCorsOrigin
-    ? rawCorsOrigin.split(',').map(s => s.trim()).filter(Boolean)
-    : false;
-if (CORS_ORIGIN && !Array.isArray(CORS_ORIGIN) && CORS_ORIGIN !== true) {
-  throw new Error('CORS_ORIGIN must be a comma-separated list of origins, "*", or false');
-} else if (!CORS_ORIGIN && process.env.NODE_ENV === 'production') {
+const CORS_ORIGIN: string[] | false | true = parseCorsOrigin(process.env.CORS_ORIGIN, NODE_ENV);
+if (!CORS_ORIGIN && process.env.NODE_ENV === 'production') {
   logger.warn('CORS_ORIGIN not set — API will reject all cross-origin requests. Set CORS_ORIGIN to a comma-separated list of allowed origins.');
 }
 const DB_PATH = process.env.DATABASE_PATH || process.env.DB_PATH || join(__dirname, '..', '..', '..', 'data', 'saas.db');
@@ -369,6 +366,35 @@ const app = express();
 // beyond the proxy hop. TRUST_PROXY overrides; default 1 hop in production.
 app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY, NODE_ENV));
 
+// Request ID + error-shape normalization first: body-parser, CORS and
+// rate-limit failures all happen before routing and must still carry
+// a correlable X-Request-Id (previously JSON parse errors reported
+// requestId "unknown" because this ran after the parsers).
+app.use(requestContextMiddleware);
+
+// Response timing/logging also runs from the start so early failures
+// (parse errors, 429s, 404s) are logged and counted, not just routed
+// requests.
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const start = performance.now();
+  res.on('finish', () => {
+    const durationMs = Math.round(performance.now() - start);
+    const level = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info';
+    logger[level]({
+      method: req.method,
+      path: req.path,
+      statusCode: res.statusCode,
+      durationMs,
+      requestId: (req as any).requestId,
+    }, `${req.method} ${req.path} ${res.statusCode} ${durationMs}ms`);
+    metrics.increment('http.responses');
+    metrics.increment(`http.status.${res.statusCode}`);
+    metrics.record('http.duration', durationMs);
+    if (res.statusCode >= 500) metrics.increment('http.errors');
+  });
+  next();
+});
+
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
@@ -391,7 +417,7 @@ app.use(helmet({
 // the request origin and must run BEFORE the CORS_ORIGIN-gated global cors —
 // otherwise a missing CORS_ORIGIN would emit no Access-Control-Allow-Origin
 // header and every embedded widget would be blocked by the browser.
-const publicCors = cors({ origin: true, credentials: false });
+const publicCors = cors({ origin: true, credentials: false, exposedHeaders: ['X-Request-Id'] });
 app.use('/api/widget', publicCors);
 app.use('/api/chat', publicCors);
 // Support has both public (user ticket submit) and owner-only (ticket/payment mgmt)
@@ -403,10 +429,12 @@ app.use('/api/public', publicCors);
 // Serve widget dist files at /widget/* (snippet points to /widget/widget.js)
 const widgetDistPath = join(__dirname, '..', '..', 'widget', 'dist');
 app.use('/widget', express.static(widgetDistPath, { maxAge: '1h', index: false }));
-app.use(cors({ origin: CORS_ORIGIN === false ? false : (CORS_ORIGIN || false), credentials: true }));
+app.use(cors({ origin: CORS_ORIGIN === false ? false : (CORS_ORIGIN || false), credentials: true, exposedHeaders: ['X-Request-Id'] }));
 app.use(compression() as any);
-// Raw body parser for webhook signature verification (must come before json parser)
-app.use('/api/webhooks/whop', express.raw({ type: 'application/json' }));
+// Raw body parser for webhook signature verification (must come before json parser).
+// Explicit cap: signature verification happens after buffering, so an
+// unauthenticated caller must not force unbounded (default-limit) reads.
+app.use('/api/webhooks/whop', express.raw({ type: 'application/json', limit: '256kb' }));
 // Public widget surface gets a tight body cap: config saves, token
 // verify, handoff forms and behavior batches are all small JSON (the
 // largest legitimate field is 5KB of customCss). Previously these
@@ -417,6 +445,19 @@ app.use('/api/webhooks/whop', express.raw({ type: 'application/json' }));
 // global limit for documented inline base64 image payloads, bounded
 // instead by block/image caps in normalizeMessageContent.
 app.use('/api/widget', express.json({ limit: '256kb' }));
+// Same tight cap for the other unauthenticated/visitor surfaces whose
+// legitimate payloads are small forms/tokens: public lead + preview
+// scan, support tickets, auth credentials, and the WhatsApp webhook
+// (signature is checked after parsing; rawBody must still be captured
+// for it). Previously all of these accepted the global 10MB limit, so
+// one request could force 10MB of buffering + JSON parsing before any
+// auth, signature, or validation check ran.
+const smallJson = express.json({ limit: '256kb', verify: (req, _res, buf) => { (req as any).rawBody = buf; } });
+app.use('/api/public', smallJson);
+app.use('/api/support', smallJson);
+app.use('/api/auth', smallJson);
+app.use('/api/owner/auth', smallJson);
+app.use('/api/webhooks/whatsapp', smallJson);
 app.use(express.json({ limit: MAX_BODY_SIZE, verify: (req, _res, buf) => { (req as any).rawBody = buf; } }));
 
 // ─── Global Rate Limiting ──────────────────────────────────────
@@ -430,41 +471,6 @@ const globalRateLimit = createRateLimit({
   skip: (req) => req.path.startsWith('/api/admin'),
 });
 app.use(globalRateLimit);
-
-// ─── Request ID + Context Middleware ──────────────────────────
-app.use((req: Request, _res: Response, next: NextFunction) => {
-  const requestId = (req.headers['x-request-id'] as string) || generateRequestId();
-  const ctx: RequestContext = {
-    requestId,
-    ip: req.ip || req.socket?.remoteAddress || 'unknown',
-  };
-  runWithContext(ctx, () => {
-    (req as any).requestId = requestId;
-    metrics.increment('http.requests');
-    next();
-  });
-});
-
-// ─── Response Timing + Logging Middleware ──────────────────────
-app.use((req: Request, res: Response, next: NextFunction) => {
-  const start = performance.now();
-  res.on('finish', () => {
-    const durationMs = Math.round(performance.now() - start);
-    const level = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info';
-    logger[level]({
-      method: req.method,
-      path: req.path,
-      statusCode: res.statusCode,
-      durationMs,
-      requestId: (req as any).requestId,
-    }, `${req.method} ${req.path} ${res.statusCode} ${durationMs}ms`);
-    metrics.increment('http.responses');
-    metrics.increment(`http.status.${res.statusCode}`);
-    metrics.record('http.duration', durationMs);
-    if (res.statusCode >= 500) metrics.increment('http.errors');
-  });
-  next();
-});
 
 // Stricter rate limiting for auth endpoints. Login is throttled per
 // IP+account so credential stuffing against one account is capped even
@@ -482,6 +488,12 @@ app.use('/api/auth/forgot-password', createRateLimit({ windowMs: 900000, max: 5 
 app.use('/api/auth/resend-verification', createRateLimit({ windowMs: 900000, max: 5 }));
 app.use('/api/auth/resend-verification-by-email', createRateLimit({ windowMs: 900000, max: 5 }));
 app.use('/api/auth/google', createRateLimit({ windowMs: 900000, max: 30 }));
+// Token-presentation endpoints previously had only the global
+// 100/min/IP budget: reset/verify/refresh tokens are high-entropy, but
+// unbounded guessing attempts also burn DB lookups + password hashing.
+app.use('/api/auth/reset-password', createRateLimit({ windowMs: 900000, max: 20 }));
+app.use('/api/auth/verify-email', createRateLimit({ windowMs: 900000, max: 20 }));
+app.use('/api/auth/refresh', createRateLimit({ windowMs: 900000, max: 60 }));
 
 // Public routes
 app.use('/api/auth', createAuthRoutes(userRepo, tenantRepo, refreshTokenRepo, JWT_SECRET, widgetConfigRepo, kbJobQueue, signupEventRepo));
@@ -576,7 +588,7 @@ app.use('/api/data-sources', auth, tenantGuard, enforceTenantAccess(), createDat
 app.use('/api/api-keys', auth, tenantGuard, createApiKeyRoutes(enhancedApiKeyRepo, tenantRepo, auditLogRepo));
 app.use('/api/conversations', auth, tenantGuard, createConversationRoutes(conversationRepo, messageRepo));
 app.use('/api/usage', auth, tenantGuard, createUsageRoutes(usageRepo));
-app.use('/api/knowledge-bases', auth, tenantGuard, createKnowledgeBaseRoutes(kbRepo, docRepo));
+app.use('/api/knowledge-bases', auth, tenantGuard, createKnowledgeBaseRoutes(kbRepo, docRepo, subRepo));
 // kb_chunks lives on the primary db in both deployments (PostgreSQL in
 // production, SQLite locally) — always pass it, or local tenants' chunks
 // are invisible to retrieval.
@@ -720,7 +732,7 @@ app.use('/api/knowledge', auth, tenantGuard, createKnowledgeRoutes(knowledgeDeps
 // Lightweight endpoint for the frontend to poll crawl job progress after
 // signup.  Returns the same shape whether the job is pending, running,
 // completed, or failed.
-app.get('/api/knowledge/crawl-jobs/:jobId', auth, (req: Request, res: Response) => {
+app.get('/api/knowledge/crawl-jobs/:jobId', auth, tenantGuard, (req: Request, res: Response) => {
   const err = validateUUID(req.params.jobId, 'jobId');
   if (err) return res.status(400).json({ error: err.message, field: err.field });
   const job = kbJobQueue.getById(req.params.jobId);
@@ -739,7 +751,7 @@ app.get('/api/knowledge/crawl-jobs/:jobId', auth, (req: Request, res: Response) 
   });
 });
 
-app.get('/api/knowledge/crawl-jobs', auth, (req: Request, res: Response) => {
+app.get('/api/knowledge/crawl-jobs', auth, tenantGuard, (req: Request, res: Response) => {
   if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
   const jobs = kbJobQueue.listByTenant(req.user.tenantId, 20);
   res.json({ jobs });
@@ -754,8 +766,8 @@ app.use('/api/onboarding', auth, tenantGuard, createOnboardingRoutes(onboardingR
 // Team Management. Invitation accept is mounted first with auth only:
 // a team-only invitee has no tenant claim for the guard to verify yet
 // (the handler still requires the signed-in account to be the invitee).
-app.use('/api/team', auth, createInvitationAcceptRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo));
-app.use('/api/team', auth, tenantGuard, createTeamRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo));
+app.use('/api/team', auth, createInvitationAcceptRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo));
+app.use('/api/team', auth, tenantGuard, createTeamRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo));
 
 // Audit Log
 app.use('/api/audit', auth, tenantGuard, createAuditRoutes(auditLogRepo));
@@ -776,6 +788,14 @@ app.use('/api/webhooks/whatsapp', createWhatsAppRoutes({
     ? new WhatsAppClient({ phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID, token: process.env.WHATSAPP_TOKEN })
     : new WhatsAppClient(),
   tenantId: whatsappTenantId,
+  phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID,
+  // Same conversation quota as the widget chat guard; WhatsApp turns
+  // previously bypassed the plan limit entirely.
+  checkConversationQuota: (tenantId: string) => {
+    const plan = effectivePlanId(subRepo.findByTenant(tenantId));
+    const limit = getPlanConfig(plan).conversationLimit;
+    return isUnlimited(limit) || usageRepo.getCurrentMonthConversations(tenantId) < limit;
+  },
 }));
 
 // Webhooks
@@ -823,11 +843,56 @@ app.use('/api', createHealthRoutes(db, { asyncDb }));
 // Public marketing sitemap (base URL from SITE_URL env, default https://burflow.vercel.app)
 app.use(createSitemapRoutes());
 
+// ─── 404 / 405 (JSON, with Allow) ─────────────────────────────
+// Unmatched routes previously fell through to Express' HTML error
+// page; wrong-method requests on known paths now get 405 + Allow.
+app.use(createNotFoundHandler(app));
+
 // ─── Global Error Handler ─────────────────────────────────────
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   metrics.increment('http.errors');
   errorHandler(err, req, res, next);
 });
+
+// ─── Graceful Shutdown ────────────────────────────────────────
+let server: ReturnType<typeof app.listen> | null = null;
+let shuttingDown = false;
+let shutdownExitCode = 0;
+function shutdown(signal: string) {
+  // A second signal (or an uncaught exception during shutdown) must
+  // not re-enter: db.close()/server.close() twice can throw inside
+  // the shutdown path and mask the original exit. An uncaught
+  // exception still upgrades the exit code to failure.
+  if (signal === 'UNCAUGHT_EXCEPTION') shutdownExitCode = 1;
+  if (shuttingDown) return;
+  shuttingDown = true;
+  if (signal === 'SIGINT') shutdownExitCode = 0;
+  else if (signal !== 'UNCAUGHT_EXCEPTION') shutdownExitCode = 1;
+  logger.info({ signal }, 'Shutting down gracefully');
+  kbIndexWorker.stop(); // Stop accepting new crawl jobs
+  webhookDeliveryWorker.stop();
+  const forceExit = setTimeout(() => {
+    logger.info('Forcing shutdown');
+    process.exit(shutdownExitCode);
+  }, 10000).unref();
+  if (server) {
+    server.close(() => {
+      void asyncDb?.close().catch(() => undefined);
+      try { db.close(); } catch { /* already closed */ }
+      logger.info('Database connections closed');
+      clearTimeout(forceExit);
+      process.exit(shutdownExitCode);
+    });
+  } else {
+    void asyncDb?.close().catch(() => undefined);
+    try { db.close(); } catch { /* already closed */ }
+    logger.info('Database connections closed');
+    process.exit(shutdownExitCode);
+  }
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 
 // ─── Unhandled Rejection & Uncaught Exception ────────────────────
 process.on('unhandledRejection', (reason: any) => {
@@ -842,35 +907,6 @@ process.on('uncaughtException', (err: Error) => {
   logger.error({ err }, 'Uncaught exception — shutting down');
   shutdown('UNCAUGHT_EXCEPTION');
 });
-
-// ─── Graceful Shutdown ────────────────────────────────────────
-let server: ReturnType<typeof app.listen> | null = null;
-function shutdown(signal: string) {
-  logger.info({ signal }, 'Shutting down gracefully');
-  kbIndexWorker.stop(); // Stop accepting new crawl jobs
-  webhookDeliveryWorker.stop();
-  const forceExit = setTimeout(() => {
-    logger.info('Forcing shutdown');
-    process.exit(signal === 'SIGINT' ? 0 : 1);
-  }, 10000).unref();
-  if (server) {
-    server.close(() => {
-      void asyncDb?.close().catch(() => undefined);
-      db.close();
-      logger.info('Database connections closed');
-      clearTimeout(forceExit);
-      process.exit(signal === 'SIGINT' ? 0 : 1);
-    });
-  } else {
-    void asyncDb?.close().catch(() => undefined);
-    db.close();
-    logger.info('Database connections closed');
-    process.exit(signal === 'SIGINT' ? 0 : 1);
-  }
-}
-
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
 
 export { app, db, logger };
 
