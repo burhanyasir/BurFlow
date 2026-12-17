@@ -8,6 +8,7 @@ export interface SEOProps {
   ogImage?: string;
   schema?: string | string[];
   path?: string;
+  noIndex?: boolean;
 }
 
 const DEFAULT_OG_IMAGE = `${SITE_URL}/og-image.png`;
@@ -22,7 +23,7 @@ function toCanonicalUrl(canonicalPath: string): string {
   return `${SITE_URL}${path === '/' ? '/' : path.replace(/\/+$/, '')}`;
 }
 
-export function SEO({ title, description, canonicalPath, ogImage = DEFAULT_OG_IMAGE, schema }: SEOProps) {
+export function SEO({ title, description, canonicalPath, ogImage = DEFAULT_OG_IMAGE, schema, noIndex }: SEOProps) {
   const canonicalUrl = toCanonicalUrl(canonicalPath);
   const imageUrl = toAbsoluteUrl(ogImage);
 
@@ -37,6 +38,7 @@ export function SEO({ title, description, canonicalPath, ogImage = DEFAULT_OG_IM
       <title>{title}</title>
       <meta name="description" content={description} />
       <link rel="canonical" href={canonicalUrl} />
+      {noIndex && <meta name="robots" content="noindex,nofollow" />}
 
       <meta property="og:type" content="website" />
       <meta property="og:title" content={title} />

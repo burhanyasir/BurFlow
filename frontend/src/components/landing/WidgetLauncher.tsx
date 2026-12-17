@@ -25,8 +25,8 @@ export function WidgetLauncher() {
     //   VITE_WIDGET_TENANT_ID=<tenant id or slug>
     const apiUrl = (import.meta.env.VITE_WIDGET_API_URL as string | undefined) || '';
     let cancelled = false;
-    // Defer to idle time (capped) so the agent bundle never competes with
-    // first paint / LCP on the marketing pages.
+    // Start almost immediately: idle deferral (up to 1.5s) plus the
+    // tenant resolve made the bubble visibly late on the homepage.
     let idleId: number | undefined;
     let timerId: ReturnType<typeof setTimeout> | undefined;
     const start = () => {
@@ -43,8 +43,10 @@ export function WidgetLauncher() {
 
     const script = document.createElement('script');
     script.id = SCRIPT_ID;
-    // Cache-bust so users always get the latest widget bundle after deploys
-    script.src = WIDGET_CDN + '/widget/widget.js?v=' + Date.now();
+    // Stable URL so the bundle is cacheable between visits; deploys
+    // roll out via normal cache revalidation, not a per-load bust
+    // that forced a full re-download before the bubble could appear.
+    script.src = WIDGET_CDN + '/widget/widget.js';
     script.async = true;
     // The widget's autoInit reads these attributes and bootstraps itself.
     script.setAttribute('data-tenant-id', tenantId);
@@ -56,9 +58,9 @@ export function WidgetLauncher() {
     });
     };
     if (typeof window.requestIdleCallback === 'function') {
-      idleId = window.requestIdleCallback(start, { timeout: 1500 });
+      idleId = window.requestIdleCallback(start, { timeout: 300 });
     } else {
-      timerId = setTimeout(start, 300);
+      timerId = setTimeout(start, 50);
     }
 
     // Clean up when this component unmounts so the widget doesn't linger

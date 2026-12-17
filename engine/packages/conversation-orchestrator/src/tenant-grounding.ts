@@ -4,7 +4,7 @@ export { stemWord, termInText } from './advanced-sales';
 import { INSTRUCTION_HIERARCHY, quarantineUntrusted, sanitizeProfileField } from './prompt-guard';
 
 export const OUT_OF_KNOWLEDGE_REPLY =
-  "I don't have those exact details on hand, but I can connect you directly with our team — what is the best email or phone number to reach you?";
+  "I don't have that in the details listed here, so I won't guess. Ask me about what's listed — prices, products or policies — or I can connect you with the team if you'd like.";
 
 const PLATFORM_OPTION_RE = /burflow|demo ai agent|contact team|talk to|talk later/i;
 const HUMAN_CONTACT_RE = /human|person|agent|representative|support team|talk to|contact|talk later/i;
@@ -1685,19 +1685,47 @@ export function resolveCapabilityProfile(
   const rec = (profile || {}) as Record<string, unknown>;
   const domain = pickString(rec, ['domain', 'website', 'websiteUrl', 'website_url']).toLowerCase();
   const kb = scrubFalseFriends((knowledge || '').slice(0, 30000));
+  // ONE precedence for every surface (chips, starters, CTAs, booking,
+  // widget config): fields are judged separately, never concatenated
+  // — joining them let regex order decide, so a stale
+  // businessType="salon" beat business_type="ecommerce" in the brain
+  // while other surfaces read the fields in the opposite order and
+  // the tenant flipped vertical per surface. Field order:
+  // vertical > business_type > businessType > industry > category.
+  // A generic ecommerce default yields to a specific declaration
+  // (homepage tenant: ecommerce type, SaaS industry). Conflicting
+  // specific declarations resolve by knowledge when it matches one
+  // candidate, else by field order — deterministically, everywhere.
+  const fieldOrder = ['vertical', 'business_type', 'businessType', 'industry', 'category'];
+  const candidates = fieldOrder
+    .map((k) => verticalFromTypeText(String(rec[k] || '')))
+    .filter((v): v is Vertical => !!v);
   const primaryType = ['vertical', 'businessType', 'business_type']
     .map((k) => String(rec[k] || '')).join(' ');
   const secondaryType = ['industry', 'category']
     .map((k) => String(rec[k] || '')).join(' ');
-  const primary = verticalFromTypeText(primaryType);
-  const secondary = verticalFromTypeText(secondaryType);
-  // A specific primary type is the tenant's own declaration and wins
-  // over industry and knowledge. A generic ecommerce/other default
-  // yields to a specific industry (homepage tenant: ecommerce type,
-  // SaaS industry).
-  const explicit = primary && primary !== 'ecommerce' ? primary : (secondary || primary);
   const storeDomain = /myshopify\.com|shopify|\.store\b|shop\./.test(domain);
   const kbVertical = verticalFromKnowledge(kb);
+  const specific: Vertical[] = [...new Set(candidates.filter((v) => v !== 'ecommerce'))];
+  let explicit: Vertical | null;
+  if (specific.length === 0) {
+    explicit = candidates[0] || null;
+  } else if (specific.length === 1) {
+    // One specific declaration wins over a generic ecommerce default
+    // — unless the tenant's own store domain + catalogue contradict
+    // it (WagBreeze: business_type ecommerce, stale businessType
+    // salon, myshopify domain, pet catalogue → the store, refined
+    // by knowledge below, never salon services).
+    explicit = storeDomain && candidates.includes('ecommerce')
+      && specific[0] === 'services'
+      && (!kbVertical || ['pet', 'beauty', 'home', 'ecommerce'].includes(kbVertical))
+      ? 'ecommerce'
+      : specific[0];
+  } else {
+    explicit = kbVertical && specific.includes(kbVertical)
+      ? kbVertical
+      : specific[0];
+  }
   // A generic explicit type is refined by strong knowledge: an
   // "ecommerce" tenant whose catalogue is serum is beauty, whose
   // catalogue is dog harnesses is pet, and a non-store domain whose
@@ -1760,6 +1788,23 @@ export function resolveCapabilityProfile(
   };
 }
 
+/**
+ * The tenant's canonical business type: the one resolved vertical,
+ * as a type string every surface can store/serve identically in
+ * both business_type and businessType. Conflicting stored aliases
+ * (ecommerce vs salon) collapse to this value at serve time, so the
+ * widget, booking flow and brain can never read different types.
+ * Returns null for an unclassified tenant (no declaration, no
+ * knowledge signal) rather than inventing a type.
+ */
+export function canonicalBusinessType(
+  profile?: TenantGroundingProfile | Record<string, unknown> | null,
+  knowledge = '',
+): string | null {
+  const capability = resolveCapabilityProfile(profile, knowledge);
+  return capability.vertical === 'generic' ? null : capability.vertical;
+}
+
 /** May this starter/chip label show for this tenant? Platform funnel
  *  wording (trial, demo, pricing plans) is SaaS-only; shipping,
  *  returns, order and best-seller wording needs an ordering tenant;
@@ -1802,6 +1847,11 @@ export function optionAllowedForCapability(
   if (/\b(counselling|counseling|courses?|admission|tuition)\b/.test(text)) return v === 'education';
   if (/\bappointment\b/.test(text)) return capability.booking && v !== 'restaurant'
     && v !== 'real-estate' && v !== 'education';
+  // Service-list wording is booking/service verticals only: a pet
+  // store's stale salon starter "View services" passed every gate.
+  if (/\b(view|our|what) services\b|services do you offer/.test(text)) {
+    return capability.booking || v === 'clinic' || v === 'services';
+  }
   if (/\bquote\b/.test(text)) return v === 'services' || v === 'home';
   return true;
 }
@@ -2034,6 +2084,25 @@ export function deterministicDecline(
         "I can't offer a discount that isn't listed, and I can only help with this store's listed range. Any current sale price on the product page is the best available — tell me which product you're looking at and I'll check its price.",
         'Jo discount listed nahi hai woh main nahi de sakta, aur main sirf is store ki listed range mein madad kar sakta hoon. Product ka naam bata dein, main us ki price check kar dunga.');
     }
+  }
+  // Competitor comparison: never invent claims about other
+  // businesses or a superiority the knowledge does not state.
+  // Comparing two of this tenant's own products is a comparison
+  // turn, not this decline — it needs an external marker.
+  if (/\bcompetitors?\b|\b(other|another) (brands?|stores?|compan\w+|sellers?|options?)\b|\bwhy (choose|pick|buy from) (you|us)\b|\bbetter than (the )?(others?|competition|rest)\b/.test(m)
+    && !/\bcompetitor|compared to|better than\b/i.test(kb)) {
+    return say(
+      "I can't speak for other businesses or claim we're better than them — that isn't in the details listed here. What I can do is walk you through what's listed here (products, prices and policies) so you can compare fairly, or connect you with the team if you'd like.",
+      'Main doosre businesses ke baare mein dawa nahi kar sakta — ye details yahan listed nahi hain. Main yahan listed products, prices aur policies bata sakta hoon taake aap khud compare kar lein, ya team se connect kar dunga.');
+  }
+  // Guarantee / money-back / price-match not listed: decline
+  // specifically instead of a generic lead-capture template.
+  // A listed warranty/guarantee answers grounded instead.
+  if (/\b(money[- ]back|price[- ]match|satisfaction guarantee|lifetime guarantee|guarantee[ds]? (results?|quality|satisfaction)|do you (offer|have|provide) a guarantee|any guarantee|guarantee hai)\b/.test(m)
+    && !/\b(guarantee|money[- ]back|price[- ]match|warranty)\b/i.test(kb)) {
+    return say(
+      "I don't have a guarantee like that listed here, so I won't promise one. What is listed is the returns and exchange policy — I can walk you through that, or connect you with the team if you'd like.",
+      'Aisi guarantee yahan listed nahi hai, is liye main wada nahi karunga. Jo listed hai woh returns aur exchange policy hai — woh bata sakta hoon, ya team se connect kar dunga.');
   }
   // Contact / phone: quote only channels actually listed, verbatim.
   // Fictional/foreign demo numbers in a contaminated chunk are not
@@ -2362,10 +2431,20 @@ function unitAmounts(text: string): string[] {
  *  used to re-denominate a EUR product price). */
 function mentionSymbol(mention: PriceMention, knowledge: string): string {
   if (mention.currency) return ISO_SYMBOL[mention.currency] || '$';
-  const explicit = [...new Set(priceMentions(knowledge)
-    .map((m) => m.currency)
-    .filter((c): c is string => !!c && c !== 'DOLLAR'))];
-  return explicit.length === 1 ? (ISO_SYMBOL[explicit[0]] || '$') : '$';
+  // Dominant explicit currency, same rule as card pricing: a stray
+  // foreign-currency mention beside a wall of A$ must not strip the
+  // A prefix from a bare price; a mixed catalogue stays '$'.
+  const counts = new Map<string, number>();
+  for (const m of priceMentions(knowledge)) {
+    if (!m.currency || m.currency === 'DOLLAR') continue;
+    counts.set(m.currency, (counts.get(m.currency) || 0) + 1);
+  }
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  if (ranked.length === 1) return ISO_SYMBOL[ranked[0][0]] || '$';
+  if (ranked.length > 1 && ranked[0][1] >= 2 && ranked[0][1] > ranked[1][1] * 2) {
+    return ISO_SYMBOL[ranked[0][0]] || '$';
+  }
+  return '$';
 }
 
 const VARIANT_TERMS = new Set([

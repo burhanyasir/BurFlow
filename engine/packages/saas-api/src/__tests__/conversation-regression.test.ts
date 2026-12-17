@@ -539,7 +539,8 @@ describe('Knowledge base provider', () => {
     };
     const output = await processConversationBrain(brainInput as any);
     // Short-circuit: no LLM call, deterministic lead-capture response
-    expect(output.responseText).toContain('connect you directly with our team');
+    expect(output.responseText).toContain('connect you with the team');
+    expect(output.responseText).not.toMatch(/email or phone/i);
     expect(output.cta?.primaryCTA).toBe('contact_sales');
     expect(output.ciResult.isFallback).toBe(true);
   });
@@ -559,7 +560,8 @@ describe('Knowledge base provider', () => {
     const output = await processConversationBrain(brainInput as any);
     expect(output.responseText).toBeTruthy();
     // Short-circuit: no LLM call, deterministic lead-capture response
-    expect(output.responseText).toContain('connect you directly with our team');
+    expect(output.responseText).toContain('connect you with the team');
+    expect(output.responseText).not.toMatch(/email or phone/i);
     expect(output.cta?.primaryCTA).toBe('contact_sales');
   });
 });

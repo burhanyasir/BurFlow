@@ -111,16 +111,21 @@ function deduplicateSentences(text: string): string {
 function normalizeTone(text: string, state: OrchestratorState): string {
   let result = text;
 
-  // Remove unsupported claims
+  // Remove unsupported superlative claims — grammatically. Bare
+  // deletion of the first "best" turned the discount decline's
+  // "is the best available" into "is the available" on both live
+  // tenants. "Best" in a factual idiom (best available/price/deal,
+  // best seller, best fit/way/option) is not a marketing claim and
+  // stays; a claim-shaped "the best <noun>" loses only the
+  // superlative, keeping the article+noun sentence intact.
+  result = result
+    .replace(/\b(the|a|an)\s+(#1|number one)\s+/gi, '$1 ')
+    .replace(/\b(best|leading|top[- ]rated|industry[- ]leading)\s+(?!(available|price|prices|deal|deals|seller|sellers|selling|fit|way|option|options|choice|time|practice|practices|to|the|a|an|in|on|for|with|of)\b)/gi, '');
   const unsupportedPatterns = [
-    /\b(best|#1|number one|leading|top[- ]rated|industry[- ]leading)\b/i,
     /\b(guaranteed|100%|never|always|every|all)\b.*?(?:problem|issue|ticket)/i,
   ];
   for (const p of unsupportedPatterns) {
-    result = result.replace(p, (match) => {
-      if (['best', '#1', 'number one'].some(w => match.toLowerCase().includes(w))) return '';
-      return match;
-    });
+    result = result.replace(p, (match) => match);
   }
 
   // Remove robotic transitions

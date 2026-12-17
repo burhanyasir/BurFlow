@@ -5,7 +5,7 @@ import { processPolicyEngine, PolicyDecision } from './policy-engine';
 import { composeResponse, CompositionResult } from './response-composer';
 import { TenantPolicy } from './types';
 import { TAKEOVER_ACKNOWLEDGEMENT } from '@conversation-engine/saas-core';
-import { KnowledgeBaseProvider, PayloadValidationError, UpstreamLLMError } from '@conversation-engine/conversation-orchestrator';
+import { KnowledgeBaseProvider, PayloadValidationError, UpstreamLLMError, resolveCapabilityProfile } from '@conversation-engine/conversation-orchestrator';
 
 export interface PipelineInput {
   message: string;
@@ -455,9 +455,16 @@ function sanitizeQuickReplies(replies: any[]): any[] {
 
 function isStoreBusinessProfile(profile?: Record<string, unknown>): boolean {
   if (!profile) return false;
-  const text = [profile.businessType, profile.business_type, profile.industry, profile.domain, profile.website]
-    .filter(Boolean).join(' ').toLowerCase().replace(/[^a-z]/g, '');
-  return /ecommerce|retail|store|shop|myshopify|petsupplies/.test(text);
+  // Same canonical resolution as the brain/widget: joining the
+  // conflicting aliases made the homepage SaaS tenant (ecommerce
+  // type, SaaS industry) read as a store here while the brain read
+  // SaaS, so funnel CTAs were stripped on one surface only.
+  const capability = resolveCapabilityProfile(profile);
+  if (capability.vertical !== 'generic') {
+    return capability.ordering && capability.vertical !== 'restaurant';
+  }
+  const domain = String(profile.domain || profile.website || '').toLowerCase();
+  return /myshopify\.com|shopify|\.store\b|shop\./.test(domain);
 }
 
 function generateStageFallbackQuickReplies(strategy: string, state: any): any[] {

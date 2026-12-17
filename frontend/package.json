@@ -8,10 +8,10 @@
   "scripts": {
     "predev": "node scripts/sync-widget.js",
     "dev": "vite",
-    "prebuild": "node scripts/sync-widget.js",
+    "prebuild": "node scripts/sync-widget.js && node scripts/generate-sitemap.mjs",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
-    "sitemap": "bun scripts/generate-sitemap.ts",
+    "sitemap": "node scripts/generate-sitemap.mjs",
     "lint": "oxlint",
     "prepreview": "node scripts/sync-widget.js",
     "preview": "vite preview",

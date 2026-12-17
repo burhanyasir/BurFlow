@@ -93,7 +93,11 @@ export function buildBusinessProfileFromWidgetConfig(config: Partial<WidgetConfi
   const base: BusinessContextLike = {
     companyName: (pick('companyName', 'company_name') as string | undefined) || config.companyName || 'this business',
     industry: (pick('industry', 'industry') as string | undefined) || (hasSalesLanguage ? 'SaaS' : undefined),
-    businessType: (pick('businessType', 'business_type') as string | undefined) || (hasSalesLanguage ? 'saas' : undefined),
+    // One precedence everywhere (server canonicalizes both aliases;
+    // business_type first for older payloads): a stale businessType
+    // "salon" must not outrank business_type "ecommerce" here while
+    // the brain resolves the pet store.
+    businessType: (pick('business_type', 'businessType') as string | undefined) || (hasSalesLanguage ? 'saas' : undefined),
     products: ((pick('products', 'products') as string[] | undefined) || ['product guidance', hasDemoAction ? 'demo qualification' : 'core offering'].filter(Boolean)) as string[],
     services: ((pick('services', 'services') as string[] | undefined) || ['guided recommendations', hasDemoAction ? 'demo booking support' : 'support'].filter(Boolean)) as string[],
     pricingModel: (pick('pricingModel', 'pricing_model') as string | undefined) || (hasPricingAction ? 'guided plans' : 'flexible options'),
@@ -107,6 +111,20 @@ export function buildBusinessProfileFromWidgetConfig(config: Partial<WidgetConfi
   };
 
   return base;
+}
+
+/**
+ * Canonical type text for placeholders/starters/CTA gating: a
+ * specific businessType wins; a generic ecommerce default yields
+ * to a specific industry (homepage SaaS tenant). Joining both
+ * fields let whichever regex ran first decide per surface.
+ */
+export function canonicalWidgetTypeText(profile: BusinessContextLike = {}): string {
+  const bt = (profile.businessType || '').toLowerCase().replace(/[^a-z]/g, '');
+  const ind = (profile.industry || '').toLowerCase().replace(/[^a-z]/g, '');
+  if (bt && bt !== 'ecommerce' && bt !== 'general' && bt !== 'generic' && bt !== 'other') return bt;
+  if (ind && ind !== 'general' && ind !== 'generic' && ind !== 'other') return ind;
+  return bt || ind;
 }
 
 export function buildSourceAttribution(topic: string, profile: BusinessContextLike = {}): { label: string; url?: string; kind: string } | null {
@@ -464,8 +482,7 @@ export class ChatWidget {
   private humanTakeoverRequested = false;
   private lastAgentSeq = 0;
   private get placeholders(): string[] {
-    const type = ((this.businessProfile.businessType || '') + ' ' + (this.businessProfile.industry || ''))
-      .toLowerCase().replace(/[^a-z]/g, '');
+    const type = canonicalWidgetTypeText(this.businessProfile);
     const locale = this.config.locale;
     // Store signals beyond businessType: many tenants only have industry
     // or store-flavoured greeting/starters (WagBreeze showed SaaS
@@ -477,11 +494,18 @@ export class ChatWidget {
       typeof location !== 'undefined' ? location.hostname : '',
     ].join(' ').toLowerCase();
     const looksLikeStore = /shipping|delivery|returns?|exchange|size|cart|checkout|order|myshopify/.test(storeText);
-    if (/ecommerce|retail|store|shop|medical|pharma|petsupplies/.test(type) || looksLikeStore) {
-      return [t('placeholder.ecommerce_0', locale), t('placeholder.ecommerce_1', locale), t('placeholder.ecommerce_2', locale), t('placeholder.ecommerce_3', locale)];
+    // A specific non-store vertical (homepage SaaS tenant: type
+    // ecommerce, industry SaaS) must win over store-flavoured words in
+    // greeting/starters — otherwise SaaS visitors rotate through
+    // "How fast is delivery?" / return-policy placeholders.
+    if (/saas|software|platform|tech|agency|consulting/.test(type)) {
+      return [t('placeholder.saas_0', locale), t('placeholder.saas_1', locale), t('placeholder.saas_2', locale), t('placeholder.saas_3', locale)];
     }
     if (/clinic|dental|healthcare|hospital/.test(type)) {
       return [t('placeholder.clinic_0', locale), t('placeholder.clinic_1', locale), t('placeholder.clinic_2', locale), t('placeholder.clinic_3', locale)];
+    }
+    if (/ecommerce|retail|store|shop|medical|pharma|petsupplies|^pet$|^beauty$|^home$/.test(type) || looksLikeStore) {
+      return [t('placeholder.ecommerce_0', locale), t('placeholder.ecommerce_1', locale), t('placeholder.ecommerce_2', locale), t('placeholder.ecommerce_3', locale)];
     }
     return [t('placeholder.default_0', locale), t('placeholder.default_1', locale), t('placeholder.default_2', locale), t('placeholder.default_3', locale)];
   }
@@ -558,7 +582,7 @@ export class ChatWidget {
       .cw-input-area { flex-shrink:0 !important; }
       .cw-action-panel { flex-shrink:0 !important; }
       .cw-takeover { flex-shrink:0 !important; }
-      .cw-handoff { flex-shrink:0 !important; }
+      .cw-handoff { flex-shrink:1 !important; min-height:0 !important; max-height:45% !important; overflow-y:auto !important; }
       .cw-input:focus { border-color:var(--cw-primary-color,#006248) !important; box-shadow:0 0 0 3px color-mix(in srgb, var(--cw-primary-color,#006248) 12%, transparent) !important; background:#fff !important; }
       .cw-preopen-panel { border:1.5px solid #E8F5E9 !important; box-shadow:0 20px 60px rgba(0,98,72,0.12),0 4px 20px rgba(0,0,0,0.06) !important; }
       .cw-preopen-pill { background:color-mix(in srgb, var(--cw-primary-color,#006248) 10%, white) !important; color:var(--cw-primary-color,#006248) !important; border:1px solid color-mix(in srgb, var(--cw-primary-color,#006248) 20%, white) !important; }
@@ -620,10 +644,10 @@ export class ChatWidget {
       html[data-cw-theme='dark'] .cw-chip { background: #2a2a2a; color: #d1d5db; border-color: #4b5563; }
       html[data-cw-theme='dark'] .cw-chip:hover { background: #3b3b3b; }
       html[data-cw-theme='dark'] .cw-message-bubble { color: #e5e7eb; }
-      html[data-cw-theme='dark'] .cw-message-content a { color: #60a5fa; }
+      html[data-cw-theme='dark'] .cw-message-content a { color: #93c5fd !important; }
       html[data-cw-theme='dark'] .cw-msg-time { color: #6b7280; }
       @media (max-width:640px) {
-        .cw-container { left:10px !important; right:10px !important; bottom:10px !important; width:auto !important; height:min(70dvh, 600px) !important; border-radius:20px !important; }
+        .cw-container { left:10px !important; right:10px !important; bottom:10px !important; width:auto !important; height:min(70dvh, 600px) !important; max-height:calc(100dvh - 20px) !important; border-radius:20px !important; }
         .cw-container .cw-header { border-radius:20px 20px 0 0 !important; }
         .cw-bubble { bottom:calc(16px + env(safe-area-inset-bottom,0px)) !important; max-width:min(200px,calc(100vw - 32px)) !important; padding:0 14px !important; height:46px !important; }
         .cw-preopen-panel { bottom:72px !important; left:auto !important; right:16px !important; max-width:264px !important; border-radius:14px !important; }
@@ -640,7 +664,29 @@ export class ChatWidget {
         .cw-welcome-card-body b { font-size:12.5px !important; }
         .cw-welcome-card-body small { font-size:11px !important; }
       }
-      @media (hover: none) { .cw-msg-time { opacity: 0.6 !important; } }
+      @media (hover: none) { .cw-msg-time { opacity: 0.9 !important; } }
+      /* Keyboard focus must be visible on every widget control — inline
+         styles set outline:none / border:none on several of them. */
+      .cw-bubble:focus-visible, .cw-container button:focus-visible, .cw-container a:focus-visible,
+      .cw-container input:focus-visible, .cw-container textarea:focus-visible,
+      .cw-preopen-panel button:focus-visible, .cw-product-cards:focus-visible {
+        outline:3px solid var(--cw-primary-color,#006248) !important; outline-offset:2px !important; }
+      .cw-handoff-input:focus { border-color:var(--cw-primary-color,#006248) !important; box-shadow:0 0 0 3px color-mix(in srgb, var(--cw-primary-color,#006248) 12%, transparent) !important; background:#fff !important; }
+      .cw-chip { min-height:36px; }
+      html[data-cw-theme='dark'] .cw-message-content a { color:#93c5fd !important; }
+      @media (max-width:640px) {
+        .cw-send { width:44px !important; height:44px !important; }
+        /* <16px inputs make iOS Safari zoom the host page on focus. */
+        .cw-handoff-input { font-size:16px !important; min-height:44px !important; }
+        .cw-preopen-panel { max-width:calc(100vw - 32px) !important; }
+        .cw-preopen-panel.cw-preopen-left { left:16px !important; right:auto !important; }
+        .cw-preopen-panel.cw-preopen-right { right:16px !important; left:auto !important; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .cw-bubble, .cw-container, .cw-container *, .cw-preopen-panel, .cw-preopen-panel * {
+          animation:none !important; transition:none !important; }
+        .cw-bubble:hover, .cw-send:hover, .cw-welcome-card:hover, .cw-action-button:active { transform:none !important; }
+      }
     `;
     document.head.appendChild(style);
   }
@@ -744,6 +790,7 @@ export class ChatWidget {
     if (this.bubbleLabelEl) this.bubbleLabelEl.textContent = this.launcherLabelText();
     if (this.bubbleEl) {
       this.bubbleEl.setAttribute('aria-label', this.launcherLabelText());
+      this.updateBadge(); // re-apply unread suffix if any
       this.bubbleEl.title = this.launcherLabelText();
     }
   }
@@ -1023,11 +1070,15 @@ export class ChatWidget {
     bubble.className = 'cw-bubble';
     bubble.setAttribute('role', 'button');
     bubble.setAttribute('aria-label', this.launcherLabelText());
+    bubble.setAttribute('aria-haspopup', 'dialog');
+    bubble.setAttribute('aria-expanded', 'false');
+    if (this.config.locale) bubble.setAttribute('lang', this.config.locale);
     bubble.setAttribute('tabindex', '0');
     bubble.style.cssText = this.getBubbleStyles();
 
     const icon = document.createElement('div');
     icon.className = 'cw-bubble-icon';
+    icon.setAttribute('aria-hidden', 'true');
     icon.innerHTML = this.getChatIconSvg();
     bubble.appendChild(icon);
 
@@ -1039,7 +1090,8 @@ export class ChatWidget {
 
     const badge = document.createElement('span');
     badge.className = 'cw-bubble-badge';
-    badge.style.cssText = 'display:none;position:absolute;top:-4px;right:-4px;background:#EF4444;color:#fff;border-radius:50%;min-width:20px;height:20px;padding:0 4px;font-size:11px;display:flex;align-items:center;justify-content:center;font-weight:600;';
+    badge.setAttribute('aria-hidden', 'true');
+    badge.style.cssText = 'display:none;position:absolute;top:-4px;right:-4px;background:#EF4444;color:#fff;border-radius:50%;min-width:20px;height:20px;padding:0 4px;font-size:11px;align-items:center;justify-content:center;font-weight:600;';
     bubble.appendChild(badge);
     this.unreadBadge = badge;
 
@@ -1055,7 +1107,9 @@ export class ChatWidget {
 
   private createPreOpenPanel(): void {
     const panel = document.createElement('div');
-    panel.className = 'cw-preopen-panel';
+    panel.className = `cw-preopen-panel ${this.config.position === 'bottom-left' ? 'cw-preopen-left' : 'cw-preopen-right'}`;
+    if (this.config.locale) panel.setAttribute('lang', this.config.locale);
+    panel.addEventListener('keydown', (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); this.dismissPreOpenPanel(true); this.bubbleEl?.focus(); } });
     const pos = this.config.position === 'bottom-left' ? 'left:80px;' : 'right:80px;';
     panel.style.cssText = `position:fixed;bottom:76px;${pos}z-index:999990;display:none;max-width:264px;animation:cw-slide-in 0.3s cubic-bezier(0.16,1,0.3,1);background:#fff;border:1px solid #E5E7EB;border-radius:14px;overflow:hidden;box-shadow:0 20px 60px rgba(15,23,42,0.12),0 8px 32px rgba(0,0,0,0.06);`;
 
@@ -1079,9 +1133,9 @@ export class ChatWidget {
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'cw-preopen-close';
-    closeBtn.setAttribute('aria-label', 'Dismiss');
+    closeBtn.setAttribute('aria-label', t('preopen.dismiss', this.config.locale));
     closeBtn.textContent = '\u00d7';
-    closeBtn.style.cssText = 'border:none;background:transparent;color:#9CA3AF;font-size:16px;line-height:1;cursor:pointer;padding:2px 4px;';
+    closeBtn.style.cssText = 'border:none;background:transparent;color:#6B7280;font-size:16px;line-height:1;cursor:pointer;padding:0;width:40px;height:40px;display:grid;place-items:center;border-radius:8px;flex-shrink:0;';
     closeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (this.proactivePrompt) {
@@ -1089,7 +1143,8 @@ export class ChatWidget {
         this.proactivePrompt = null;
       }
       this.markPreOpenDismissed();
-      this.dismissPreOpenPanel();
+      this.dismissPreOpenPanel(true);
+      this.bubbleEl?.focus();
     });
     header.appendChild(closeBtn);
     panel.appendChild(header);
@@ -1104,13 +1159,15 @@ export class ChatWidget {
     optionsWrap.className = 'cw-preopen-options';
     panel.appendChild(optionsWrap);
 
-    const escapeLink = document.createElement('div');
+    const escapeLink = document.createElement('button');
+    escapeLink.type = 'button';
+    escapeLink.className = 'cw-preopen-escape';
     const ec = this.config.primaryColor || '#006248';
-    escapeLink.style.cssText = `padding:6px 14px 12px;text-align:center;font-size:11.5px;color:${ec};font-weight:600;cursor:pointer;transition:background 0.15s ease;border-radius:0 0 14px 14px;`;
+    escapeLink.style.cssText = `display:block;width:100%;min-height:44px;padding:10px 14px;text-align:center;font-size:11.5px;color:${ec};font-weight:600;cursor:pointer;transition:background 0.15s ease;border-radius:0 0 14px 14px;border:0;background:transparent;font-family:inherit;`;
     escapeLink.textContent = t('preopen.escape', this.config.locale);
     escapeLink.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.dismissPreOpenPanel();
+      this.dismissPreOpenPanel(true);
       if (!this.isOpen) this.toggle();
     });
     panel.appendChild(escapeLink);
@@ -1142,18 +1199,21 @@ export class ChatWidget {
         : this.defaultStarterOptions();
 
     options.forEach((text, i) => {
-      const row = document.createElement('div');
-      row.style.cssText = `padding:8px 14px;display:flex;align-items:center;gap:8px;${i < options.length - 1 ? 'border-bottom:1px solid #F3F4F6;' : ''}transition:all 0.18s ease;cursor:pointer;`;
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'cw-preopen-option';
+      row.style.cssText = `width:100%;min-height:44px;padding:8px 14px;display:flex;align-items:center;gap:8px;text-align:left;font-family:inherit;background:transparent;border:0;${i < options.length - 1 ? 'border-bottom:1px solid #F3F4F6;' : ''}transition:all 0.18s ease;cursor:pointer;`;
 
       const pill = document.createElement('span');
       pill.className = 'cw-preopen-pill';
       const pc = this.config.primaryColor || '#006248';
-      pill.style.cssText = `display:inline-flex;align-items:center;padding:6px 12px;border-radius:9px;background:${this.hexToRgba(pc, 0.1)};color:${pc};font-size:12.5px;font-weight:500;white-space:nowrap;border:1px solid ${this.hexToRgba(pc, 0.2)};transition:all 0.18s ease;line-height:1.3;flex:1;`;
+      pill.style.cssText = `display:inline-flex;align-items:center;padding:6px 12px;border-radius:9px;background:${this.hexToRgba(pc, 0.1)};color:${pc};font-size:12.5px;font-weight:500;white-space:normal;overflow-wrap:anywhere;min-width:0;border:1px solid ${this.hexToRgba(pc, 0.2)};transition:all 0.18s ease;line-height:1.3;flex:1;`;
       pill.textContent = text;
       row.appendChild(pill);
 
       const chevron = document.createElement('span');
       chevron.style.cssText = 'color:#9CA3AF;font-size:11px;flex-shrink:0;transition:transform 0.15s ease;';
+      chevron.setAttribute('aria-hidden', 'true');
       chevron.textContent = '›';
       row.appendChild(chevron);
 
@@ -1165,7 +1225,7 @@ export class ChatWidget {
           this.behaviorTracker?.recordProactiveOutcome('clicked', this.proactivePrompt.trigger);
           this.proactivePrompt = null;
         }
-        this.dismissPreOpenPanel();
+        this.dismissPreOpenPanel(true);
         if (!this.isOpen) this.toggle();
         setTimeout(() => {
           if (this.inputEl) { this.inputEl.value = text; this.send(); }
@@ -1184,7 +1244,10 @@ export class ChatWidget {
     setTimeout(() => this.dismissPreOpenPanel(), 12000);
   }
 
-  private dismissPreOpenPanel(): void {
+  private dismissPreOpenPanel(force = false): void {
+    // Auto-dismiss timers must not remove the panel while a keyboard/SR
+    // user is tabbing through it — that drops focus to <body>.
+    if (!force && this.preOpenPanelEl?.contains(document.activeElement)) return;
     if (this.preOpenPanelEl) {
       this.preOpenPanelEl.style.setProperty('display', 'none', 'important');
       this.preOpenPanelEl.style.setProperty('visibility', 'hidden', 'important');
@@ -1193,9 +1256,9 @@ export class ChatWidget {
   }
 
   private defaultStarterOptions(): string[] {
-    const type = ((this.businessProfile.businessType || '') + ' ' + (this.businessProfile.industry || '')).toLowerCase().replace(/[^a-z]/g, '');
+    const type = canonicalWidgetTypeText(this.businessProfile);
     const locale = this.config.locale;
-    if (/ecommerce|retail|store|shop|petsupplies/.test(type)) {
+    if (/ecommerce|retail|store|shop|petsupplies|^pet$|^beauty$|^home$/.test(type)) {
       return [t('starter.ecommerce_0', locale), t('starter.ecommerce_1', locale), t('starter.ecommerce_2', locale)];
     }
     if (/clinic|dental|healthcare|hospital|medical|pharma/.test(type)) {
@@ -1211,8 +1274,15 @@ export class ChatWidget {
     const container = document.createElement('div');
     container.className = 'cw-container';
     container.setAttribute('role', 'dialog');
-    container.setAttribute('aria-label', 'Chat');
-    container.setAttribute('aria-modal', 'true');
+    // Non-modal by design: no backdrop, host page (e.g. checkout) stays
+    // usable. Claiming aria-modal without a focus trap lied to AT and
+    // stranded keyboard users tabbing into the page behind a "modal".
+    container.setAttribute('aria-modal', 'false');
+    container.setAttribute('aria-label', this.headerTitleText());
+    if (this.config.locale) container.setAttribute('lang', this.config.locale);
+    container.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && this.isOpen) { e.stopPropagation(); this.toggle(); }
+    });
     container.style.cssText = this.getContainerStyles();
     container.style.setProperty('display', 'none', 'important');
 
@@ -1234,7 +1304,7 @@ export class ChatWidget {
       const delayMs = Math.max(0, Math.min((this.config.autoOpenDelay ?? 3), 60)) * 1000;
       this.autoOpenTimer = setTimeout(() => {
         this.autoOpenTimer = null;
-        if (!this.isOpen) this.toggle();
+        if (!this.isOpen) this.toggle({ focusInput: false });
       }, delayMs);
     }
   }
@@ -1254,13 +1324,14 @@ export class ChatWidget {
     if (logoUrl) {
       const logo = document.createElement('img');
       logo.className = 'cw-logo';
-      logo.alt = this.config.companyName || 'Logo';
+      logo.alt = '';
       logo.style.cssText = 'width:30px;height:30px;border-radius:50%;object-fit:cover;flex-shrink:0;background:#fff;border:1px solid rgba(255,255,255,0.25);';
       logo.src = logoUrl;
       info.appendChild(logo);
       this.headerLogoEl = logo;
     }
     const dot = document.createElement('span');
+    dot.setAttribute('aria-hidden', 'true');
     dot.style.cssText = 'width:7px;height:7px;border-radius:50%;background:#34D399;flex-shrink:0;box-shadow:0 0 8px rgba(52,211,153,0.5);';
     info.appendChild(dot);
     const textWrap = document.createElement('div');
@@ -1270,7 +1341,7 @@ export class ChatWidget {
     this.headerTitleEl = title;
     textWrap.appendChild(title);
     const subtitle = document.createElement('div');
-    subtitle.style.cssText = 'font-size:10.5px;opacity:0.75;margin-top:1px;';
+    subtitle.style.cssText = 'font-size:10.5px;opacity:0.92;margin-top:1px;';
     subtitle.textContent = this.config.subtitle || t('header.subtitle', this.config.locale);
     this.headerSubtitleEl = subtitle;
     textWrap.appendChild(subtitle);
@@ -1281,17 +1352,19 @@ export class ChatWidget {
     btnGroup.style.cssText = 'display:flex;align-items:center;gap:2px;flex-shrink:0;';
 
     const restartBtn = document.createElement('button');
+    restartBtn.type = 'button';
     restartBtn.className = 'cw-restart';
-    restartBtn.setAttribute('aria-label', 'Restart conversation');
-    restartBtn.style.cssText = 'background:none;border:none;color:#fff;cursor:pointer;padding:4px;border-radius:4px;font-size:16px;line-height:1;';
+    restartBtn.setAttribute('aria-label', t('header.restart', this.config.locale));
+    restartBtn.style.cssText = 'background:none;border:none;color:#fff;cursor:pointer;padding:0;width:40px;height:40px;display:grid;place-items:center;border-radius:8px;font-size:16px;line-height:1;';
     restartBtn.innerHTML = '&#x21BB;';
     restartBtn.addEventListener('click', () => this.resetConversation());
     btnGroup.appendChild(restartBtn);
 
     const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
     closeBtn.className = 'cw-close';
     closeBtn.setAttribute('aria-label', t('header.close', this.config.locale));
-    closeBtn.style.cssText = 'background:none;border:none;color:#fff;cursor:pointer;padding:4px;border-radius:4px;font-size:18px;line-height:1;';
+    closeBtn.style.cssText = 'background:none;border:none;color:#fff;cursor:pointer;padding:0;width:40px;height:40px;display:grid;place-items:center;border-radius:8px;font-size:18px;line-height:1;';
     closeBtn.innerHTML = '&times;';
     closeBtn.addEventListener('click', () => this.toggle());
     btnGroup.appendChild(closeBtn);
@@ -1305,7 +1378,7 @@ export class ChatWidget {
     const el = document.createElement('div');
     el.className = 'cw-messages';
     el.setAttribute('role', 'log');
-    el.setAttribute('aria-label', 'Chat messages');
+    el.setAttribute('aria-label', t('chat.messages', this.config.locale));
     el.setAttribute('aria-live', 'polite');
     el.setAttribute('aria-relevant', 'additions');
     el.style.cssText = 'flex:1 1 0;min-height:0;overflow-y:auto;padding:18px 16px;display:flex;flex-direction:column;gap:12px;background:#F8F9FB;overscroll-behavior:contain;';
@@ -1329,12 +1402,14 @@ export class ChatWidget {
 
     const textarea = document.createElement('textarea');
     textarea.className = 'cw-input';
+    textarea.setAttribute('aria-label', t('input.label', this.config.locale));
     textarea.placeholder = this.placeholders[0];
     textarea.rows = 1;
     textarea.style.cssText = 'flex:1;resize:none;border:1.5px solid #E0E4EB;border-radius:12px;padding:10px 12px;font-size:13.5px;font-family:inherit;outline:none;max-height:120px;min-height:40px;line-height:1.4;transition:border-color 0.15s ease,box-shadow 0.15s ease;background:#F8F9FB;';
 
     let phIdx = 0;
     this.placeholderInterval = setInterval(() => {
+      if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
       if (document.activeElement !== textarea && !textarea.value) {
         phIdx = (phIdx + 1) % this.placeholders.length;
         textarea.placeholder = this.placeholders[phIdx];
@@ -1355,10 +1430,11 @@ export class ChatWidget {
 
     const charCounter = document.createElement('div');
     charCounter.className = 'cw-char-counter';
-    charCounter.style.cssText = 'font-size:10px;color:#9CA3AF;text-align:right;padding:2px 0 0;display:none;line-height:1.3;';
+    charCounter.style.cssText = 'font-size:10px;color:#6B7280;text-align:right;padding:2px 0 0;display:none;line-height:1.3;';
     this.charCounterEl = charCounter;
 
     const sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
     sendBtn.className = 'cw-send';
     sendBtn.setAttribute('aria-label', t('input.send', this.config.locale));
     const sc = this.config.primaryColor || '#006248';
@@ -1374,7 +1450,7 @@ export class ChatWidget {
 
     const footer = document.createElement('div');
     footer.style.cssText = 'padding:5px 0 8px;text-align:center;';
-    footer.innerHTML = `<span style="font-size:10px;color:#9CA3AF;letter-spacing:0.02em;">${t('input.footer', this.config.locale).replace(/<b>/g, `<b style="color:${this.sanitizeColor(this.config.primaryColor)};">`)}</span>`;
+    footer.innerHTML = `<span style="font-size:10px;color:#6B7280;letter-spacing:0.02em;">${t('input.footer', this.config.locale).replace(/<b>/g, `<b style="color:${this.sanitizeColor(this.config.primaryColor)};">`)}</span>`;
     wrapper.appendChild(footer);
 
     return wrapper;
@@ -1393,7 +1469,7 @@ export class ChatWidget {
     this.takeoverEl.style.display = 'block';
     this.takeoverEl.innerHTML = `
       <div style="display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border-radius:12px;background:#fff;border:1px solid #E0E7FF;">
-        <span style="font-size:14px;flex-shrink:0;">👤</span>
+        <span aria-hidden="true" style="font-size:14px;flex-shrink:0;">👤</span>
         <div>
           <p style="margin:0;font-size:12px;font-weight:600;color:${this.sanitizeColor(this.config.primaryColor)};">${t('takeover.banner_title', this.config.locale)}</p>
           <p style="margin:2px 0 0;font-size:12px;color:#6B7280;line-height:1.5;">${t('takeover.banner_desc', this.config.locale)}</p>
@@ -1435,22 +1511,25 @@ export class ChatWidget {
     if (!this.handoffEl) return;
     this.handoffShown = true;
     this.handoffEl.style.display = 'block';
-    const inputStyle = 'border:1.5px solid #E0E4EB;border-radius:10px;padding:8px 12px;font-size:13px;font-family:inherit;outline:none;background:#F8F9FB;width:100%;box-sizing:border-box;';
-    const labelStyle = 'font-size:11px;color:#6B7280;margin:0 0 4px;font-weight:500;';
+    const inputStyle = 'border:1.5px solid #E0E4EB;border-radius:10px;padding:8px 12px;font-size:13px;font-family:inherit;background:#F8F9FB;width:100%;box-sizing:border-box;min-height:40px;';
+    const labelStyle = 'display:block;font-size:11px;color:#4B5563;margin:0 0 4px;font-weight:500;';
+    const uid = `cw-handoff-${++messageIdCounter}`;
     this.handoffEl.innerHTML = `
       <div style="padding:8px 0;">
-        <p style="font-size:12px;color:#6B7280;margin:0 0 8px;">${t('handoff.instruction', this.config.locale)}</p>
+        <p style="font-size:12px;color:#4B5563;margin:0 0 8px;">${t('handoff.instruction', this.config.locale)}</p>
+        <label for="${uid}-email" style="${labelStyle}">${t('handoff.email_label', this.config.locale)}</label>
         <div style="display:flex;gap:8px;margin-bottom:8px;">
-          <input type="email" class="cw-handoff-email" placeholder="${t('handoff.email_placeholder', this.config.locale)}" style="flex:1;${inputStyle}" />
-          <button class="cw-handoff-submit" style="background:linear-gradient(135deg,${this.sanitizeColor(this.config.primaryColor)} 0%,${this.darkenHex(this.sanitizeColor(this.config.primaryColor), 0.2)} 100%);color:#fff;border:none;border-radius:10px;padding:8px 16px;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;">${t('handoff.submit', this.config.locale)}</button>
+          <input type="email" id="${uid}-email" name="email" autocomplete="email" inputmode="email" class="cw-handoff-email cw-handoff-input" placeholder="${t('handoff.email_placeholder', this.config.locale)}" aria-describedby="${uid}-error" style="flex:1;min-width:0;${inputStyle}" />
+          <button type="button" class="cw-handoff-submit" style="background:linear-gradient(135deg,${this.sanitizeColor(this.config.primaryColor)} 0%,${this.darkenHex(this.sanitizeColor(this.config.primaryColor), 0.2)} 100%);color:#fff;border:none;border-radius:10px;padding:8px 16px;min-height:40px;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;">${t('handoff.submit', this.config.locale)}</button>
         </div>
+        <p id="${uid}-error" class="cw-handoff-error" role="alert" style="display:none;font-size:12px;color:#B91C1C;margin:0 0 8px;"></p>
         <div style="margin-bottom:8px;">
-          <p style="${labelStyle}">Phone (optional)</p>
-          <input type="tel" class="cw-handoff-phone" placeholder="${t('handoff.phone_placeholder', this.config.locale) || 'Phone number'}" style="${inputStyle}" />
+          <label for="${uid}-phone" style="${labelStyle}">${t('handoff.phone_label', this.config.locale)}</label>
+          <input type="tel" id="${uid}-phone" name="phone" autocomplete="tel" inputmode="tel" class="cw-handoff-phone cw-handoff-input" placeholder="${t('handoff.phone_placeholder', this.config.locale) || 'Phone number'}" style="${inputStyle}" />
         </div>
         <div>
-          <p style="${labelStyle}">Message (optional)</p>
-          <textarea class="cw-handoff-message" placeholder="${t('handoff.message_placeholder', this.config.locale) || 'Additional notes'}" rows="2" style="${inputStyle}resize:vertical;min-height:48px;"></textarea>
+          <label for="${uid}-message" style="${labelStyle}">${t('handoff.message_label', this.config.locale)}</label>
+          <textarea id="${uid}-message" name="message" class="cw-handoff-message cw-handoff-input" placeholder="${t('handoff.message_placeholder', this.config.locale) || 'Additional notes'}" rows="2" style="${inputStyle}resize:vertical;min-height:48px;"></textarea>
         </div>
       </div>`;
     this.handoffEl.querySelector('.cw-handoff-submit')?.addEventListener('click', () => this.submitHandoff());
@@ -1473,9 +1552,18 @@ export class ChatWidget {
     const messageInput = this.handoffEl.querySelector('.cw-handoff-message') as HTMLTextAreaElement | null;
     const email = emailInput?.value.trim();
     if (!email || !email.includes('@')) {
-      if (emailInput) emailInput.style.borderColor = '#EF4444';
+      // Colour alone is not an error message: announce it, mark the field
+      // invalid and put focus back on it.
+      if (emailInput) {
+        emailInput.style.borderColor = '#EF4444';
+        emailInput.setAttribute('aria-invalid', 'true');
+        emailInput.focus();
+      }
+      const errEl = this.handoffEl.querySelector('.cw-handoff-error') as HTMLElement | null;
+      if (errEl) { errEl.textContent = t('handoff.email_error', this.config.locale); errEl.style.display = 'block'; }
       return;
     }
+    emailInput?.removeAttribute('aria-invalid');
     const phone = phoneInput?.value.trim() || undefined;
     const message = messageInput?.value.trim() || undefined;
     try {
@@ -1485,13 +1573,15 @@ export class ChatWidget {
         body: JSON.stringify({ sessionId: this.config.sessionId, visitorEmail: email, phone, message }),
       });
       if (res.ok) {
-        this.handoffEl.innerHTML = `<p style="font-size:12px;color:#059669;padding:8px 0;">${t('handoff.success', this.config.locale)}</p>`;
+        this.handoffEl.innerHTML = `<p role="status" tabindex="-1" style="font-size:12px;color:#047857;padding:8px 0;">${t('handoff.success', this.config.locale)}</p>`;
       } else {
-        this.handoffEl.innerHTML = `<p style="font-size:12px;color:#DC2626;padding:8px 0;">${t('handoff.error', this.config.locale)}</p>`;
+        this.handoffEl.innerHTML = `<p role="alert" tabindex="-1" style="font-size:12px;color:#B91C1C;padding:8px 0;">${t('handoff.error', this.config.locale)}</p>`;
       }
     } catch {
-      this.handoffEl.innerHTML = `<p style="font-size:12px;color:#DC2626;padding:8px 0;">${t('handoff.network_error', this.config.locale)}</p>`;
+      this.handoffEl.innerHTML = `<p role="alert" tabindex="-1" style="font-size:12px;color:#B91C1C;padding:8px 0;">${t('handoff.network_error', this.config.locale)}</p>`;
     }
+    // Replacing the form would otherwise drop focus to <body>.
+    (this.handoffEl.querySelector('p[tabindex]') as HTMLElement | null)?.focus();
   }
 
   /**
@@ -1520,6 +1610,7 @@ export class ChatWidget {
   private applyWidgetState(state: 'closed' | 'open'): void {
     this.widgetState = state;
     this.isOpen = state === 'open';
+    this.bubbleEl?.setAttribute('aria-expanded', String(this.isOpen));
     document.documentElement.classList.toggle('cw-widget-open', this.isOpen);
 
     // --- bubble ---
@@ -1539,10 +1630,15 @@ export class ChatWidget {
       if (state === 'open') {
         if (!this.container.parentNode) document.body.appendChild(this.container);
         this.container.style.setProperty('display', 'flex', 'important');
-        this.container.style.animation = 'cw-slide-up 0.35s cubic-bezier(0.16,1,0.3,1)';
+        const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        this.container.style.animation = reduced ? 'none' : 'cw-slide-up 0.35s cubic-bezier(0.16,1,0.3,1)';
       } else {
+        const focusInside = this.container.contains(document.activeElement);
         this.container.style.setProperty('display', 'none', 'important');
         if (this.container.parentNode) this.container.parentNode.removeChild(this.container);
+        // Closing removes the focused control from the DOM; return focus
+        // to the launcher instead of dumping keyboard users at <body>.
+        if (focusInside) this.bubbleEl?.focus();
       }
     }
   }
@@ -1552,7 +1648,7 @@ export class ChatWidget {
     this.applyWidgetState('closed');
   }
 
-  toggle(): void {
+  toggle(opts?: { focusInput?: boolean }): void {
     if (this.isOpen) {
       this.applyWidgetState('closed');
       return;
@@ -1563,10 +1659,16 @@ export class ChatWidget {
     if (!this.container) return;
     this.unreadCount = 0;
     this.updateBadge();
-    this.inputEl?.focus();
+    // Auto-open must not steal focus from whatever the visitor is doing.
+    if (opts?.focusInput !== false) this.inputEl?.focus();
     const isFirstOpen = this.messages.length === 0;
     if (isFirstOpen) {
       this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }).id;
+      this.renderInitialActions();
+    } else if (!this.messages.some((m) => m.role === 'user')) {
+      // Returning visitor with only the restored welcome bubble:
+      // starter chips were never re-rendered, so the widget opened
+      // with no suggested questions at all.
       this.renderInitialActions();
     }
     this.renderUiState();
@@ -1579,6 +1681,8 @@ export class ChatWidget {
 
     this.inputEl!.value = '';
     this.inputEl!.style.height = 'auto';
+    if (this.isOpen && !this.container?.contains(document.activeElement)) this.inputEl?.focus();
+    else if (this.isOpen && document.activeElement !== this.inputEl && (document.activeElement as HTMLElement)?.closest?.('.cw-message-chips,.cw-action-panel')) this.inputEl?.focus();
     this.clearUiState();
     this.fadeOutStarterChips();
     this.behaviorTracker?.recordMessageSent();
@@ -1795,9 +1899,10 @@ export class ChatWidget {
           const msgEl = this.messagesEl?.querySelector(`[data-message-id="${assistantMsg.id}"]`) as HTMLDivElement;
           if (msgEl) {
             const tryAgainBtn = document.createElement('button');
+            tryAgainBtn.type = 'button';
             tryAgainBtn.className = 'cw-try-again';
-            tryAgainBtn.textContent = 'Try again';
-            tryAgainBtn.style.cssText = 'margin-top:8px;padding:4px 10px;border:1px solid #D1D5DB;border-radius:8px;background:#fff;color:#374151;font-size:12px;font-weight:500;cursor:pointer;font-family:inherit;transition:all 0.15s ease;';
+            tryAgainBtn.textContent = t('chat.try_again', this.config.locale);
+            tryAgainBtn.style.cssText = 'margin-top:8px;padding:8px 12px;min-height:36px;border:1px solid #D1D5DB;border-radius:8px;background:#fff;color:#374151;font-size:12px;font-weight:500;cursor:pointer;font-family:inherit;transition:all 0.15s ease;';
             tryAgainBtn.addEventListener('mouseenter', () => { tryAgainBtn.style.background = '#F3F4F6'; });
             tryAgainBtn.addEventListener('mouseleave', () => { tryAgainBtn.style.background = '#fff'; });
             tryAgainBtn.addEventListener('click', () => {
@@ -1816,12 +1921,25 @@ export class ChatWidget {
     } catch {
       // streamChat routes failures to onError; this only guards against an
       // unexpected throw leaving the UI stuck in its streaming state (and
-      // an unhandled rejection from send()).
+      // an unhandled rejection from send()). Fill the bubble too — an
+      // aborted/silent stream must never leave an empty reply behind
+      // (booking-intent turns showed exactly that blank bubble).
       assistantMsg.streaming = false;
+      if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
+        assistantMsg.content = t('error.unavailable', this.config.locale);
+      }
+      this.updateMessageContent(assistantMsg);
       this.hideTypingIndicator();
     }
 
     clearTimeout(watchdog);
+    // Safety net: a stream that settled without onComplete/onError
+    // (silent abort) still owes the visitor a visible reply.
+    if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
+      assistantMsg.streaming = false;
+      assistantMsg.content = t('error.unavailable', this.config.locale);
+      this.updateMessageContent(assistantMsg);
+    }
     // Safety net: always reset streaming state even if callbacks are missed
     if (this.isStreaming) {
       this.isStreaming = false;
@@ -1898,7 +2016,7 @@ export class ChatWidget {
     el.className = `cw-message cw-message-${msg.role}`;
     el.setAttribute('data-message-id', msg.id);
     el.style.cssText = msg.role === 'user'
-      ? 'display:flex;justify-content:flex-end;position:relative;'
+      ? 'display:flex;flex-direction:column;align-items:flex-end;width:100%;position:relative;'
       : 'display:flex;flex-direction:column;align-items:flex-start;width:100%;position:relative;';
 
     const bubble = document.createElement('div');
@@ -1916,6 +2034,7 @@ export class ChatWidget {
     if (!isUser) {
       const icon = document.createElement('span');
       icon.style.cssText = 'margin-right:6px;opacity:0.6;font-size:12px;';
+      icon.setAttribute('aria-hidden', 'true');
       icon.textContent = isAgent ? '👤' : '✨';
       bubble.appendChild(icon);
     }
@@ -1940,6 +2059,7 @@ export class ChatWidget {
     if (msg.streaming) {
       const cursor = document.createElement('span');
       cursor.className = 'cw-cursor';
+      cursor.setAttribute('aria-hidden', 'true');
       cursor.style.cssText = 'display:inline-block;width:2px;height:14px;background:' + (isUser ? '#fff' : (this.config.primaryColor || '#006248')) + ';margin-left:2px;animation:cw-blink 1s step-end infinite;vertical-align:text-bottom;';
       bubble.appendChild(cursor);
     }
@@ -1951,10 +2071,10 @@ export class ChatWidget {
     const time = new Date(msg.timestamp).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
     ts.textContent = time;
     ts.className = 'cw-msg-time';
-    ts.style.cssText = `font-size:10px;color:#9CA3AF;margin-top:4px;opacity:0.5;transition:opacity 0.15s ease;${isUser ? 'text-align:right;padding-right:4px;' : 'text-align:left;padding-left:0;'}`;
+    ts.style.cssText = `font-size:10px;color:#6B7280;margin-top:4px;opacity:0.9;transition:opacity 0.15s ease;${isUser ? 'text-align:right;padding-right:4px;' : 'text-align:left;padding-left:0;'}`;
     el.appendChild(ts);
     el.addEventListener('mouseenter', () => { ts.style.opacity = '1'; });
-    el.addEventListener('mouseleave', () => { ts.style.opacity = '0.5'; });
+    el.addEventListener('mouseleave', () => { ts.style.opacity = '0.9'; });
 
     this.messagesEl.appendChild(el);
   }
@@ -1971,6 +2091,9 @@ export class ChatWidget {
     if (cards.length > 0) {
       const wrap = document.createElement('div');
       wrap.className = 'cw-product-cards';
+      wrap.setAttribute('role', 'group');
+      wrap.setAttribute('aria-label', t('chat.products', this.config.locale));
+      wrap.tabIndex = 0;
       wrap.style.cssText = 'display:flex;gap:8px;margin-top:8px;overflow-x:auto;width:100%;padding-bottom:2px;';
       for (const card of cards.slice(0, 3)) {
         const el = document.createElement(card.url ? 'a' : 'div') as HTMLElement;
@@ -1982,7 +2105,7 @@ export class ChatWidget {
         el.style.cssText = 'flex:0 0 148px;border:1px solid #E5E7EB;border-radius:12px;overflow:hidden;background:#fff;text-decoration:none;color:#111827;display:flex;flex-direction:column;';
         if (card.imageUrl) {
           const img = document.createElement('img');
-          img.src = card.imageUrl; img.alt = card.title || '';
+          img.src = card.imageUrl; img.alt = ''; // title text next to it names the card/link
           img.loading = 'lazy';
           img.style.cssText = 'width:100%;height:92px;object-fit:cover;display:block;';
           el.appendChild(img);
@@ -2041,13 +2164,13 @@ export class ChatWidget {
     const container = document.createElement('div');
     container.className = 'cw-message-chips';
     container.setAttribute('role', 'group');
-    container.setAttribute('aria-label', 'Suggested actions');
+    container.setAttribute('aria-label', t('chat.suggested', this.config.locale));
     container.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;width:100%;justify-content:flex-start;';
 
     const uc = this.config.primaryColor || '#006248';
 
     const getChipStyle = (category: string, variant: string): string => {
-      const base = 'border-radius:16px;padding:6px 14px;font-size:12px;cursor:pointer;white-space:normal;text-align:left;max-width:100%;overflow-wrap:anywhere;line-height:1.35;transition:all .15s;font-weight:500;border:1px solid;display:inline-flex;align-items:center;gap:4px;';
+      const base = 'border-radius:16px;padding:8px 14px;min-height:36px;font-size:12px;cursor:pointer;white-space:normal;text-align:left;max-width:100%;overflow-wrap:anywhere;line-height:1.35;transition:all .15s;font-weight:500;border:1px solid;display:inline-flex;align-items:center;gap:4px;';
       const catStyles: Record<string, string> = {
         demo: `background:${uc};color:#fff;border-color:${uc};`,
         pricing: 'background:#f0fdf4;color:#166534;border-color:#bbf7d0;',
@@ -2070,6 +2193,7 @@ export class ChatWidget {
 
     const renderBtn = (label: string, category: string, variant: string, payload: string, action: string) => {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = `cw-chip cw-chip-${category || 'default'}`;
       btn.textContent = label;
       btn.style.cssText = getChipStyle(category, variant);
@@ -2124,6 +2248,10 @@ export class ChatWidget {
     if (cursor && !msg.streaming) {
       cursor.remove();
     }
+    // Persist the finished reply: addMessage saved the empty streaming
+    // placeholder, and without this re-save history restored a blank
+    // bubble for every assistant turn.
+    if (!msg.streaming && msg.content.trim()) this.saveMessages();
   }
 
   private scrollToBottom(): void {
@@ -2311,7 +2439,7 @@ export class ChatWidget {
     btn.type = 'button';
     btn.className = 'cw-action-button';
     btn.textContent = button.label;
-    btn.style.cssText = `padding:8px 12px;border-radius:999px;border:none;cursor:pointer;font-size:12.5px;transition:transform 0.15s ease, box-shadow 0.15s ease;${button.variant === 'primary' ? `background:${this.config.primaryColor || '#006248'};color:#fff;box-shadow:0 10px 20px rgba(0,98,72,0.16);` : 'background:#fff;color:#1F2937;border:1px solid #D1D5DB;'}`;
+    btn.style.cssText = `padding:8px 12px;min-height:40px;border-radius:999px;border:none;cursor:pointer;font-size:12.5px;transition:transform 0.15s ease, box-shadow 0.15s ease;${button.variant === 'primary' ? `background:${this.config.primaryColor || '#006248'};color:#fff;box-shadow:0 10px 20px rgba(0,98,72,0.16);` : 'background:#fff;color:#1F2937;border:1px solid #D1D5DB;'}`;
     if (button.category) {
       const iconMap: Record<string, string> = { demo: '🎯', plans: '💰', guidance: '🧠', sales: '🤝', faq: '❓', products: '📦' };
       btn.textContent = `${iconMap[button.category] || '•'} ${button.label}`;
@@ -2360,12 +2488,16 @@ export class ChatWidget {
     this.actionPanel.innerHTML = '';
     this.actionPanel.style.display = 'flex';
     const indicator = document.createElement('div');
+    indicator.setAttribute('role', 'status');
+    indicator.setAttribute('aria-label', t('typing.thinking', this.config.locale));
+    this.messagesEl?.setAttribute('aria-busy', 'true');
     indicator.style.cssText = 'display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:999px;background:#F3F4F6;color:#4B5563;font-size:13px;';
-    indicator.innerHTML = `<span style="display:inline-flex;gap:4px"><span style="width:6px;height:6px;border-radius:50%;background:#6B7280;animation: cw-pulse 1s ease-in-out infinite"></span><span style="width:6px;height:6px;border-radius:50%;background:#6B7280;animation: cw-pulse 1s ease-in-out infinite 0.15s"></span><span style="width:6px;height:6px;border-radius:50%;background:#6B7280;animation: cw-pulse 1s ease-in-out infinite 0.3s"></span></span> ${t('typing.thinking', this.config.locale)}`;
+    indicator.innerHTML = `<span aria-hidden="true" style="display:inline-flex;gap:4px"><span style="width:6px;height:6px;border-radius:50%;background:#6B7280;animation: cw-pulse 1s ease-in-out infinite"></span><span style="width:6px;height:6px;border-radius:50%;background:#6B7280;animation: cw-pulse 1s ease-in-out infinite 0.15s"></span><span style="width:6px;height:6px;border-radius:50%;background:#6B7280;animation: cw-pulse 1s ease-in-out infinite 0.3s"></span></span> ${t('typing.thinking', this.config.locale)}`;
     this.actionPanel.appendChild(indicator);
   }
 
   private hideTypingIndicator(): void {
+    this.messagesEl?.setAttribute('aria-busy', 'false');
     // Unconditional: onComplete/onError call this BEFORE clearing
     // isStreaming, so gating on !isStreaming left "Thinking…" on screen
     // forever next to the finished/fallback answer.
@@ -2378,10 +2510,9 @@ export class ChatWidget {
     if (!label || !link) return null;
     // Store widgets never render platform funnel CTAs, even if a stale
     // backend response sends one.
-    const storeType = ((this.businessProfile.businessType || '') + ' ' + (this.businessProfile.industry || ''))
-      .toLowerCase().replace(/[^a-z]/g, '');
+    const storeType = canonicalWidgetTypeText(this.businessProfile);
     const storeHost = typeof location !== 'undefined' && /myshopify/.test(location.hostname);
-    if ((/ecommerce|retail|store|shop|petsupplies/.test(storeType) || storeHost)
+    if ((/ecommerce|retail|store|shop|petsupplies|^pet$|^beauty$|^home$/.test(storeType) || storeHost)
       && /trial|demo|pricing plan|sign ?up/i.test(`${label} ${link}`)) return null;
 
     const wrapper = document.createElement('div');
@@ -2389,8 +2520,9 @@ export class ChatWidget {
 
     const btn = document.createElement('button');
     btn.type = 'button';
+    btn.className = 'cw-cta';
     btn.textContent = label;
-    btn.style.cssText = `width:100%;padding:10px 14px;border:none;border-radius:10px;background:${this.config.primaryColor || '#006248'};color:#fff;font-weight:700;cursor:pointer;font-size:13px;`;
+    btn.style.cssText = `width:100%;padding:10px 14px;min-height:44px;border:none;border-radius:10px;background:${this.config.primaryColor || '#006248'};color:#fff;font-weight:700;cursor:pointer;font-size:13px;`;
     btn.addEventListener('click', () => { if (isHighIntentLeadMessage(label)) this.maybeShowHandoffForm(); if (this.isSafeUrl(link)) window.open(link, '_blank'); });
     wrapper.appendChild(btn);
     return wrapper;
@@ -2400,7 +2532,7 @@ export class ChatWidget {
     if (!this.sendBtnEl) return;
     if (this.isStreaming) {
       this.sendBtnEl.innerHTML = `<span style="font-size:14px;line-height:1;">&#9632;</span>`;
-      this.sendBtnEl.setAttribute('aria-label', 'Stop');
+      this.sendBtnEl.setAttribute('aria-label', t('input.stop', this.config.locale));
       this.sendBtnEl.disabled = false;
       this.sendBtnEl.style.opacity = '1';
       this.sendBtnEl.style.cursor = 'pointer';
@@ -2439,8 +2571,10 @@ export class ChatWidget {
     if (this.unreadCount > 0) {
       this.unreadBadge.textContent = this.unreadCount > 9 ? '9+' : String(this.unreadCount);
       this.unreadBadge.style.display = 'flex';
+      this.bubbleEl?.setAttribute('aria-label', `${this.launcherLabelText()}, ${this.unreadCount} unread message${this.unreadCount === 1 ? '' : 's'}`);
     } else {
       this.unreadBadge.style.display = 'none';
+      this.bubbleEl?.setAttribute('aria-label', this.launcherLabelText());
     }
   }
 
@@ -2466,11 +2600,11 @@ export class ChatWidget {
       const url = rawUrl.trim();
       if (!/^(?:https?:\/\/|mailto:)[^\s"'<>]+$/i.test(url)) return label;
       const href = url.replace(/"/g, '&quot;');
-      return `<a href="${href}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;text-decoration:underline;">${label}</a>`;
+      return `<a href="${href}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">${label}</a>`;
     });
     // Bare URLs — only match http(s) URLs already present after HTML escaping
     html = html.replace(/(?<!["'=])(https?:\/\/[^\s<>&"']+)/g, (match) => {
-      return `<a href="${match}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;text-decoration:underline;">${match}</a>`;
+      return `<a href="${match}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">${match}</a>`;
     });
 
     // Convert lines starting with - or * to list items
@@ -2507,7 +2641,7 @@ export class ChatWidget {
     const key = this.getMessageStorageKey();
     if (!key) return;
     try {
-      const toSave = this.messages.slice(-50).map((m) => ({
+      const toSave = this.messages.filter((m) => m.content && m.content.trim()).slice(-50).map((m) => ({
         id: m.id,
         role: m.role,
         content: m.content,
@@ -2527,7 +2661,7 @@ export class ChatWidget {
       const parsed = JSON.parse(stored);
       if (!Array.isArray(parsed) || parsed.length === 0) return;
       for (const m of parsed) {
-        if (m && typeof m.content === 'string' && m.role) {
+        if (m && typeof m.content === 'string' && m.content.trim() && m.role) {
           const msg: ChatMessage = {
             id: m.id || nextId(),
             role: m.role,
@@ -2596,7 +2730,7 @@ export class ChatWidget {
     const c = this.config.primaryColor || '#006248';
     const dark = this.darkenHex(c, 0.2);
     const vis = this.isOpen ? 'none' : 'flex';
-    return `position:fixed;bottom:20px;${pos}height:48px;padding:0 18px;border-radius:24px;background:linear-gradient(135deg,${c} 0%,${dark} 100%);color:#fff;cursor:pointer;display:${vis};align-items:center;gap:9px;box-shadow:0 8px 32px ${this.hexToRgba(c, 0.45)},0 2px 8px rgba(0,0,0,0.1);z-index:999999;transition:transform 0.2s cubic-bezier(0.34,1.56,0.64,1), box-shadow 0.2s ease;border:2px solid rgba(255,255,255,0.2);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13.5px;font-weight:600;letter-spacing:0.01em;white-space:nowrap;animation:cw-bubble-pulse 3s ease-in-out infinite;padding-bottom:env(safe-area-inset-bottom,0px);`;
+    return `position:fixed;bottom:calc(20px + env(safe-area-inset-bottom,0px));${pos}height:48px;padding:0 18px;border-radius:24px;background:linear-gradient(135deg,${c} 0%,${dark} 100%);color:#fff;cursor:pointer;display:${vis};align-items:center;gap:9px;box-shadow:0 8px 32px ${this.hexToRgba(c, 0.45)},0 2px 8px rgba(0,0,0,0.1);z-index:999999;transition:transform 0.2s cubic-bezier(0.34,1.56,0.64,1), box-shadow 0.2s ease;border:2px solid rgba(255,255,255,0.2);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13.5px;font-weight:600;letter-spacing:0.01em;white-space:nowrap;animation:cw-bubble-pulse 3s ease-in-out infinite;`;
   }
 
   private getContainerStyles(): string {
@@ -2604,15 +2738,15 @@ export class ChatWidget {
     if (typeof window !== 'undefined' && window.innerWidth < 640) {
       return `position:fixed;left:10px;right:10px;bottom:10px;width:auto;height:min(70dvh, 600px);background:var(--cw-bg-color,#FAFBFC);z-index:999998;flex-direction:column;overflow:hidden;border-radius:20px;box-shadow:0 24px 80px rgba(15, 23, 42, 0.25),0 0 0 1px rgba(0,0,0,0.04);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding-bottom:env(safe-area-inset-bottom,0px);`;
     }
-    return `position:fixed;bottom:20px;${pos}width:380px;max-width:min(calc(100vw - 24px), 380px);height:min(640px, calc(100vh - 80px));background:var(--cw-bg-color,#FAFBFC);border-radius:18px;box-shadow:0 24px 80px rgba(15, 23, 42, 0.22),0 0 0 1px rgba(0,0,0,0.04);z-index:999998;flex-direction:column;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding-bottom:env(safe-area-inset-bottom,0px);`;
+    return `position:fixed;bottom:20px;${pos}width:380px;max-width:min(calc(100vw - 24px), 380px);height:min(640px, calc(100dvh - 80px));background:var(--cw-bg-color,#FAFBFC);border-radius:18px;box-shadow:0 24px 80px rgba(15, 23, 42, 0.22),0 0 0 1px rgba(0,0,0,0.04);z-index:999998;flex-direction:column;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding-bottom:env(safe-area-inset-bottom,0px);`;
   }
 
   private getChatIconSvg(): string {
-    return `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
+    return `<svg aria-hidden="true" focusable="false" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
   }
 
   private getSendIconSvg(): string {
-    return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>`;
+    return `<svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>`;
   }
 
   private getSessionStorageKey(): string | null {
@@ -2691,6 +2825,7 @@ export class ChatWidget {
     if (this.headerTitleEl) {
       this.headerTitleEl.textContent = this.headerTitleText();
     }
+    this.container?.setAttribute('aria-label', this.headerTitleText());
     if (this.headerSubtitleEl) {
       this.headerSubtitleEl.textContent = this.config.subtitle || t('header.subtitle', this.config.locale);
     }
@@ -2783,7 +2918,7 @@ export class ChatWidget {
       el.className = 'cw-connection-error';
       el.setAttribute('role', 'alert');
       const side = this.config.position === 'bottom-left' ? 'left:20px;' : 'right:20px;';
-      el.style.cssText = `position:fixed;bottom:80px;${side}max-width:280px;padding:10px 14px;border-radius:12px;background:#7f1d1d;color:#fff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13px;line-height:1.4;box-shadow:0 8px 32px rgba(0,0,0,0.25);z-index:999999;`;
+      el.style.cssText = `position:fixed;bottom:80px;${side}max-width:min(280px,calc(100vw - 40px));padding:10px 14px;border-radius:12px;background:#7f1d1d;color:#fff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:13px;line-height:1.4;box-shadow:0 8px 32px rgba(0,0,0,0.25);z-index:999999;`;
       this.connectionErrorEl = el;
       document.body.appendChild(el);
     }
@@ -2897,7 +3032,7 @@ export class ChatWidget {
       const delayMs = Math.max(0, Math.min((this.config.autoOpenDelay ?? 3), 60)) * 1000;
       this.autoOpenTimer = setTimeout(() => {
         this.autoOpenTimer = null;
-        if (!this.isOpen) this.toggle();
+        if (!this.isOpen) this.toggle({ focusInput: false });
       }, delayMs);
     }
   }

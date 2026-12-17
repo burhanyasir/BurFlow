@@ -206,11 +206,24 @@ const SYMBOL_FOR: Record<string, string> = {
  */
 function boundSymbol(token: string | undefined, knowledge: string): string {
   if (token) return SYMBOL_FOR[token.toLowerCase().replace(/\.$/, '')] || '$';
-  const explicit = new Set<string>();
+  // Bare "Price: 59.95" lines carry no currency: the catalogue's
+  // dominant explicit currency denominates them. Sole-explicit was
+  // too strict live — one stray US$/€ mention beside a wall of A$
+  // dropped the card to a bare "$59.95". A clear majority (>=2
+  // mentions and >2x the runner-up) is the tenant's currency; a
+  // genuinely mixed catalogue still falls back to '$' rather than
+  // re-denominating a neighbour's price.
+  const counts = new Map<string, number>();
   for (const m of (knowledge || '').matchAll(/\b(AUD|USD|EUR|GBP|NZD|CAD|HKD|INR|PKR)\b|A\$|US\$|NZ\$|CA\$|HK\$|€|£|₹/g)) {
-    explicit.add(SYMBOL_FOR[(m[1] || m[0]).toLowerCase()] || m[0]);
+    const symbol = SYMBOL_FOR[(m[1] || m[0]).toLowerCase()] || m[0];
+    counts.set(symbol, (counts.get(symbol) || 0) + 1);
   }
-  return explicit.size === 1 ? [...explicit][0] : '$';
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  if (ranked.length === 1) return ranked[0][0];
+  if (ranked.length > 1 && ranked[0][1] >= 2 && ranked[0][1] > ranked[1][1] * 2) {
+    return ranked[0][0];
+  }
+  return '$';
 }
 
 export type MoneyPeriod = 'week' | 'month' | 'year';
@@ -792,6 +805,8 @@ const CHIP_FLOW: Record<string, ChipDef[]> = {
     { id: 'dyn_demo', topic: 'qualify', label: { en: 'Book a demo', 'roman-urdu': 'Demo book karo', urdu: 'ڈیمو بک کریں', arabic: 'احجز عرضًا' }, payload: 'I want to book a demo' },
     { id: 'dyn_features', topic: 'product', label: { en: 'What does it do?', 'roman-urdu': 'Yeh kya karta hai?', urdu: 'یہ کیا کرتا ہے؟', arabic: 'ماذا يفعل؟' }, payload: 'What does it do and what features are included?' },
     { id: 'dyn_start', topic: 'buy', label: { en: 'Start free', 'roman-urdu': 'Free start karo', urdu: 'مفت شروع کریں', arabic: 'ابدأ مجانًا' }, payload: 'How do I start free?' },
+    { id: 'dyn_how', topic: 'product', label: { en: 'How does it work?', 'roman-urdu': 'Yeh kaise kaam karta hai?' }, payload: 'How does it work?' },
+    { id: 'dyn_integrations', topic: 'product', label: { en: 'Integrations?', 'roman-urdu': 'Integrations kya hain?' }, payload: 'What integrations do you support?' },
   ],
   general: [
     { id: 'dyn_best2', topic: 'product', label: { en: 'Best sellers?', 'roman-urdu': 'Sab se best kya hai?', urdu: 'سب سے بہترین کیا ہے؟', arabic: 'الأكثر مبيعاً؟' }, payload: 'What are your best-selling products?' },
@@ -993,15 +1008,63 @@ export function dynamicChips(input: {
     if (def.topic !== 'buy' && repeatsAnswered(def)) continue;
     push({ id: def.id, topic: def.topic, label: labelOf(def), payload: def.payload });
   }
-  // Backfill from the same vertical so the row is never empty, still
-  // skipping covered topics.
-  for (const def of (verticalFlow || CHIP_FLOW.general)) {
-    if (!chipAllowed(def)) continue;
+  // Backfill from the same vertical so the row is never thin: first
+  // skipping covered topics, then — a 2-chip row reads broken (live
+  // homepage) — allowing covered topics as a last resort.
+  for (const allowCovered of [false, true]) {
+    for (const def of (verticalFlow || CHIP_FLOW.general)) {
+      if (!chipAllowed(def)) continue;
+      if (chips.length >= 3) break;
+      if (!allowCovered && covered.has(def.topic as SalesIntent)) continue;
+      push({ id: def.id, topic: def.topic, label: labelOf(def), payload: def.payload });
+    }
     if (chips.length >= 3) break;
-    if (covered.has(def.topic as SalesIntent)) continue;
-    push({ id: def.id, topic: def.topic, label: labelOf(def), payload: def.payload });
   }
   return chips.slice(0, 4);
+}
+
+/**
+ * Vague "best product" ask: no named item, no criteria. Retrieval on
+ * the bare words matches whatever chunk mentions "product" (live:
+ * an FAQ-generation/PDF chunk on the SaaS homepage) and the visitor
+ * gets irrelevant text. Answer deterministically per vertical from
+ * grounded facts only, or ask the one clarifying question.
+ */
+export function vagueBestProductReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean; pet?: boolean },
+  knowledge: string,
+): string | null {
+  const m = (message || '').trim().toLowerCase();
+  const vague = /^(the )?(best|top|most popular|popular|recommended|best[- ]selling)( product| plan| option| service| item| one| seller)?[?.!]*$/.test(m)
+    || /\b(what|which) (is|are) (the |your )?(best|top|most popular|popular|recommended|best[- ]selling)\b[^?]*\b(product|plan|option|service|item|one|seller)s?\b/.test(m)
+    || /\b(best|top|popular|recommended) (product|plan|option|service|item)s?\s*(please)?[?.!]*$/.test(m);
+  if (!vague) return null;
+  const kb = knowledge || '';
+  if (capability.trialDemo || capability.vertical === 'saas') {
+    if (/\$\s?29\b/.test(kb) && /\$\s?49\b/.test(kb) && /\$\s?99\b/.test(kb)) {
+      return 'For most teams the Pro plan ($49/month) is the best fit; Starter is $29/month and Advanced $99/month, with a Free $0 plan to start. Tell me your website type and visitor volume and I will point you to the right plan — or I can book a demo.';
+    }
+    return 'The best fit depends on your website and volume. Tell me what your site sells and roughly how many visitors you get, and I will recommend the right plan — or I can book a demo.';
+  }
+  if (capability.ordering) {
+    return capability.pet
+      ? 'Happy to point you to the best fit — is it for a dog or a cat, and what do you need it for (cooling, travel, feeding)? Tell me that and I will recommend the right product with its price.'
+      : 'Happy to point you to the best fit — what are you shopping for, and any size, budget or use in mind? Tell me that and I will recommend the right product with its price.';
+  }
+  if (capability.vertical === 'clinic' || capability.vertical === 'services') {
+    return 'The best option depends on what you need help with. Tell me the service or concern and I will point you to the right option — or I can help you book an appointment.';
+  }
+  if (capability.vertical === 'restaurant') {
+    return 'Tell me what you are in the mood for — or any dietary needs — and I will suggest the best dish from the menu.';
+  }
+  if (capability.vertical === 'education') {
+    return 'The best course depends on your goal and level. Tell me what you want to learn and I will point you to the right course.';
+  }
+  if (capability.vertical === 'real-estate') {
+    return 'The best listing depends on your budget and area. Tell me both and I will point you to the right properties.';
+  }
+  return 'Tell me a little more about what you need it for, and I will point you to the best option.';
 }
 
 /**
@@ -1884,13 +1947,39 @@ export function buildQuantityAnswer(
   if (/\b(compare|difference|vs\.?|versus|cheaper|cheapest|too expensive|expensive|discount)\b/i.test(message)) return null;
   const priced = dedupeCards(cards.filter((c) => c.price));
   let bound = bindForQuantity(priced, message);
-  if (bound.length === 0) {
+  // History may only supply the product for a bare quantity follow-up
+  // ("How much for two?", "the 2-pack?"). A message that names its
+  // own product ("How much is the vest 2-pack?") must never inherit
+  // the previous turn's product when its own card is missing from
+  // the retrieved pool — live that quoted the bandana 2-pack
+  // (A$24.95) for the vest 2-pack (A$99.95). No bound card for a
+  // named product returns null so the caller retrieves/declines.
+  const namingStop = new Set([
+    'how', 'much', 'what', 'price', 'cost', 'pack', 'bundle', 'kit',
+    'set', 'combo', 'two', 'three', 'four', 'five', 'six', 'buy',
+    'get', 'order', 'take', 'for', 'the', 'and', 'please', 'total',
+    'qeemat', 'keemat', 'qimat', 'kitna', 'kitne', 'kitni', 'hai',
+    'hain', 'chahiye', 'mujhe', 'liye', 'iska', 'uska',
+  ]);
+  const namedTerms = Array.from(new Set(
+    message.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+      .filter((w) => w.length > 2 && !namingStop.has(w)
+        && !/^\d+$/.test(w)),
+  ));
+  if (bound.length === 0 && namedTerms.length === 0) {
     for (const h of [...(history || [])].reverse()) {
       bound = bindForQuantity(priced, h);
       if (bound.length) break;
     }
   }
   if (bound.length === 0) return null;
+  // Defence in depth: the anchor must actually carry a term the
+  // visitor named. A bound card sharing no named term is another
+  // product's pack, whatever path bound it.
+  if (namedTerms.length > 0
+    && !bound.some((c) => namedTerms.some((t) => termInText(t, c.title)))) {
+    return null;
+  }
   // The product in play: a bound pack/combo resolves to its base
   // product; combos are not a quantity form of the named item.
   const anchor = bound.find((c) => !isComboBundle(c.title)) || bound[0];

@@ -5,7 +5,799 @@
       "destination": "https://burflow.onrender.com/api/:match*"
     },
     {
-      "source": "/((?!api/).*)",
+      "source": "/about",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/about/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/agent",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/agent/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/alternatives",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/alternatives/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/auth/google/callback",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/auth/google/callback/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/blog",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/blog/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/blog/:slug",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/case-studies",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/case-studies/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/changelog",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/changelog/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/compare",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/compare/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/compare/:slug",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/contact",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/contact/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/cookies",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/cookies/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/dashboard",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/dashboard/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/demo",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/demo/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/design-system",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/design-system/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/docs",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/docs/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/docs/api",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/docs/api/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/docs/integrations",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/docs/integrations/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/docs/knowledge",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/docs/knowledge/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/docs/quick-start",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/docs/quick-start/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/docs/widget",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/docs/widget/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/faq",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/faq/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/features",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/features/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/forgot-password",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/forgot-password/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/free-tools",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/free-tools/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/guides/ai-sales-agents",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/guides/ai-sales-agents/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/integrations",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/integrations/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/integrations/:slug",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/invite/:token",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/login",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/login/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/methodology",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/methodology/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/owner",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/owner/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/owner/signups",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/owner/signups/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/pricing",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/pricing/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/privacy",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/privacy/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/reset-password",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/reset-password/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/signup",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/signup/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/status",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/status/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/terms",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/terms/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/ai-chat-with-website",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/ai-chat-with-website/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/ai-prompt-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/ai-prompt-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/answer-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/answer-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/blog-title-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/blog-title-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/chat-document-data",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/chat-document-data/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/chat-pdf-data",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/chat-pdf-data/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/chat-text-data",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/chat-text-data/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/chat-word-data",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/chat-word-data/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/chatbot-name-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/chatbot-name-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/chatbot-roi-calculator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/chatbot-roi-calculator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/conversation-analysis",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/conversation-analysis/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/csv-to-markdown",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/csv-to-markdown/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/customer-service-script-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/customer-service-script-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/document-to-markdown",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/document-to-markdown/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/docx-to-faq-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/docx-to-faq-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/docx-to-markdown",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/docx-to-markdown/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/email-response-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/email-response-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/email-signature-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/email-signature-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/faq-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/faq-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/google-docs-to-faq-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/google-docs-to-faq-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/google-docs-to-markdown",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/google-docs-to-markdown/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/html-to-faq-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/html-to-faq-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/html-to-markdown",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/html-to-markdown/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/json-to-markdown",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/json-to-markdown/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/lead-leak-calculator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/lead-leak-calculator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/letter-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/letter-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/notion-to-faq-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/notion-to-faq-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/notion-to-markdown",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/notion-to-markdown/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/paste-to-markdown",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/paste-to-markdown/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/pdf-to-faq-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/pdf-to-faq-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/pdf-to-markdown",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/pdf-to-markdown/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/prompt-optimizer",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/prompt-optimizer/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/reply-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/reply-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/roi-calculator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/roi-calculator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/rtf-to-markdown",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/rtf-to-markdown/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/saas-brand-name-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/saas-brand-name-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-analytics",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-analytics/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-finder",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-finder/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-frequency-analyzer",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-frequency-analyzer/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-index-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-index-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-robots-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-robots-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-split-merger",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-split-merger/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-url-comparison",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-url-comparison/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-url-extractor",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-url-extractor/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-validator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/sitemap-validator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/webpage-to-faq-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/webpage-to-faq-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/webpage-to-markdown",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/webpage-to-markdown/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/website-faq-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/website-faq-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/website-url-extractor",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/website-url-extractor/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/xml-sitemap-generator",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/xml-sitemap-generator/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/xml-to-markdown",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/tools/xml-to-markdown/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/compliance",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/compliance/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/dpa",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/dpa/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/grounded-answers",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/grounded-answers/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/privacy",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/privacy/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/responsible-ai",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/responsible-ai/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/security",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/security/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/subprocessors",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/subprocessors/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/uptime",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/trust/uptime/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/verify-email",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/verify-email/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/dashboard/:path*",
       "destination": "/index.html"
     }
   ]

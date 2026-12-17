@@ -12,6 +12,18 @@ export type TranslationKey =
   | 'header.subtitle'
   | 'header.close'
   | 'input.send'
+  | 'input.label'
+  | 'input.stop'
+  | 'header.restart'
+  | 'chat.messages'
+  | 'chat.suggested'
+  | 'chat.products'
+  | 'chat.try_again'
+  | 'preopen.dismiss'
+  | 'handoff.email_label'
+  | 'handoff.phone_label'
+  | 'handoff.message_label'
+  | 'handoff.email_error'
   | 'input.footer'
   | 'preopen.status'
   | 'preopen.prompt'
@@ -87,6 +99,10 @@ export type TranslationKey =
   | 'placeholder.ecommerce_1'
   | 'placeholder.ecommerce_2'
   | 'placeholder.ecommerce_3'
+  | 'placeholder.saas_0'
+  | 'placeholder.saas_1'
+  | 'placeholder.saas_2'
+  | 'placeholder.saas_3'
   | 'placeholder.clinic_0'
   | 'placeholder.clinic_1'
   | 'placeholder.clinic_2'
@@ -138,6 +154,18 @@ const en: Record<string, string> = {
   'header.subtitle': 'AI sales agent · Online',
   'header.close': 'Close chat',
   'input.send': 'Send message',
+  'input.label': 'Type your message',
+  'input.stop': 'Stop',
+  'header.restart': 'Restart conversation',
+  'chat.messages': 'Chat messages',
+  'chat.suggested': 'Suggested actions',
+  'chat.products': 'Products',
+  'chat.try_again': 'Try again',
+  'preopen.dismiss': 'Dismiss',
+  'handoff.email_label': 'Email',
+  'handoff.phone_label': 'Phone (optional)',
+  'handoff.message_label': 'Message (optional)',
+  'handoff.email_error': 'Please enter a valid email address.',
   'input.footer': 'Your digital sales employee · Powered by <b>BurFlow</b>',
   'preopen.status': 'Online now',
   'preopen.prompt': 'Not sure where to start? Pick a quick path below.',
@@ -213,6 +241,10 @@ const en: Record<string, string> = {
   'placeholder.ecommerce_1': 'How fast is delivery?',
   'placeholder.ecommerce_2': 'What is your return policy?',
   'placeholder.ecommerce_3': 'Do you have this in stock?',
+  'placeholder.saas_0': 'Ask about pricing or plans...',
+  'placeholder.saas_1': 'How does it work?',
+  'placeholder.saas_2': 'Can I book a demo?',
+  'placeholder.saas_3': 'What integrations do you support?',
   'placeholder.clinic_0': 'What services do you offer?',
   'placeholder.clinic_1': 'How do I book an appointment?',
   'placeholder.clinic_2': 'What are your hours?',

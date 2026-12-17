@@ -30,6 +30,7 @@ export {
   deterministicDecline,
   clinicSafetyReply,
   resolveCapabilityProfile,
+  canonicalBusinessType,
   optionAllowedForCapability,
   cleanChunkText,
   listedContactChannels,

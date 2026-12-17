@@ -111,7 +111,7 @@ function kindFromBusinessType(businessType?: string): BookingKind | undefined {
   if (/real[ _-]?estate|property|realtor|estate agent|letting/.test(type)) return 'viewing';
   if (/education|school|university|college|academy|institute|course|training|tutor|admission/.test(type)) return 'counselling';
   if (/restaurant|cafe|café|dining|bistro|eatery|food/.test(type)) return 'table';
-  if (/clinic|dental|health|medical|hospital|salon|spa|vet|physio|therapy|doctor/.test(type)) return 'appointment';
+  if (/clinic|dental|health|medical|hospital|salon|spa|vet|physio|therapy|doctor|^services$/.test(type)) return 'appointment';
   if (/saas|software|platform|app\b|tech/.test(type)) return 'demo';
   return undefined;
 }

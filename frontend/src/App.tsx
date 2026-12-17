@@ -8,6 +8,7 @@ import { AuthProvider } from './lib/auth-context';
 import { PublicLayout } from './layouts/PublicLayout';
 import { ProtectedRoute, PublicOnlyRoute, AdminRoute, OwnerRoute } from './lib/protected-route';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { SEO } from './components/SEO';
 // The landing page is eager — it's the first paint. Everything else loads on
 // demand so the marketing site ships a fraction of the JavaScript.
 import LandingPage from './pages/landing/LandingPageV3';
@@ -174,11 +175,11 @@ function RoutesWithAnimation() {
         <Routes location={location} key={location.pathname}>
         {/* Public Routes */}
         <Route path="/" element={<AnimatedPage><LandingPage /></AnimatedPage>} />
-        <Route path="/features" element={<PublicRoute><FeaturesPage /></PublicRoute>} />
+        <Route path="/features" element={<PublicRoute><SEO title="Features | BurFlow" description="What BurFlow's AI sales agent does on your website: grounded answers from your own content, visitor qualification, lead capture, and demo requests your team confirms." canonicalPath="/features" /><FeaturesPage /></PublicRoute>} />
         <Route path="/pricing" element={<PublicRoute><PricingPage /></PublicRoute>} />
-        <Route path="/about" element={<PublicRoute><AboutPage /></PublicRoute>} />
-        <Route path="/contact" element={<PublicRoute><ContactPage /></PublicRoute>} />
-        <Route path="/faq" element={<PublicRoute><FAQPage /></PublicRoute>} />
+        <Route path="/about" element={<PublicRoute><SEO title="About | BurFlow" description="About BurFlow, the AI website sales agent that learns your offer from your website and helps visitors compare options, qualify themselves, and request a demo." canonicalPath="/about" /><AboutPage /></PublicRoute>} />
+        <Route path="/contact" element={<PublicRoute><SEO title="Contact | BurFlow" description="Contact the BurFlow team with questions about the AI sales agent, pricing, or setting it up on your website." canonicalPath="/contact" /><ContactPage /></PublicRoute>} />
+        <Route path="/faq" element={<PublicRoute><SEO title="FAQ | BurFlow" description="Frequently asked questions about BurFlow: how the AI sales agent learns your website, what it can answer, pricing, and setup." canonicalPath="/faq" /><FAQPage /></PublicRoute>} />
         <Route path="/blog" element={<PublicRoute><BlogPage /></PublicRoute>} />
         <Route path="/blog/:slug" element={<PublicRoute><BlogArticlePage /></PublicRoute>} />
         <Route path="/compare" element={<PublicRoute><ComparisonPage /></PublicRoute>} />
@@ -195,21 +196,21 @@ function RoutesWithAnimation() {
         <Route path="/docs/quick-start" element={<PublicRoute><QuickStartPage /></PublicRoute>} />
         <Route path="/docs/knowledge" element={<PublicRoute><KnowledgePage /></PublicRoute>} />
         <Route path="/docs/integrations" element={<PublicRoute><IntegrationsPage /></PublicRoute>} />
-        <Route path="/trust" element={<PublicRoute><TrustCenterPage /></PublicRoute>} />
-        <Route path="/trust/security" element={<PublicRoute><SecurityPage /></PublicRoute>} />
-        <Route path="/trust/compliance" element={<PublicRoute><CompliancePage /></PublicRoute>} />
-        <Route path="/trust/privacy" element={<PublicRoute><PrivacyPage /></PublicRoute>} />
-        <Route path="/trust/uptime" element={<PublicRoute><UptimePage /></PublicRoute>} />
-        <Route path="/trust/subprocessors" element={<PublicRoute><SubprocessorsPage /></PublicRoute>} />
-        <Route path="/trust/dpa" element={<PublicRoute><DpaPage /></PublicRoute>} />
-        <Route path="/trust/responsible-ai" element={<PublicRoute><ResponsibleAIPage /></PublicRoute>} />
-        <Route path="/trust/grounded-answers" element={<PublicRoute><GroundedAnswersPage /></PublicRoute>} />
-        <Route path="/privacy" element={<PublicRoute><PrivacyPage /></PublicRoute>} />
-        <Route path="/changelog" element={<PublicRoute><ChangelogPage /></PublicRoute>} />
-        <Route path="/status" element={<PublicRoute><StatusPage /></PublicRoute>} />
-        <Route path="/methodology" element={<PublicRoute><MethodologyPage /></PublicRoute>} />
-        <Route path="/terms" element={<PublicRoute><TermsPage /></PublicRoute>} />
-        <Route path="/cookies" element={<PublicRoute><CookiesPage /></PublicRoute>} />
+        <Route path="/trust" element={<PublicRoute><SEO title="Trust Center | BurFlow" description="BurFlow trust center: security, privacy, compliance, uptime, subprocessors, and how grounded answers work." canonicalPath="/trust" /><TrustCenterPage /></PublicRoute>} />
+        <Route path="/trust/security" element={<PublicRoute><SEO title="Security | BurFlow" description="How BurFlow protects workspace data, conversations, and knowledge-base content." canonicalPath="/trust/security" /><SecurityPage /></PublicRoute>} />
+        <Route path="/trust/compliance" element={<PublicRoute><SEO title="Compliance | BurFlow" description="How BurFlow handles workspace conversation and knowledge-base data, and how customers can request export or deletion." canonicalPath="/trust/compliance" /><CompliancePage /></PublicRoute>} />
+        <Route path="/trust/privacy" element={<PublicRoute><SEO title="Privacy | BurFlow" description="BurFlow privacy information: what data the AI sales agent processes and how it is handled." canonicalPath="/privacy" /><PrivacyPage /></PublicRoute>} />
+        <Route path="/trust/uptime" element={<PublicRoute><SEO title="Uptime | BurFlow" description="BurFlow service uptime and availability information." canonicalPath="/trust/uptime" /><UptimePage /></PublicRoute>} />
+        <Route path="/trust/subprocessors" element={<PublicRoute><SEO title="Subprocessors | BurFlow" description="The subprocessors BurFlow uses to provide the AI sales agent service." canonicalPath="/trust/subprocessors" /><SubprocessorsPage /></PublicRoute>} />
+        <Route path="/trust/dpa" element={<PublicRoute><SEO title="Data Processing Addendum | BurFlow" description="BurFlow's data processing addendum for customers." canonicalPath="/trust/dpa" /><DpaPage /></PublicRoute>} />
+        <Route path="/trust/responsible-ai" element={<PublicRoute><SEO title="Responsible AI | BurFlow" description="How BurFlow approaches responsible AI: grounded answers, honest declines when information is missing, and human handover." canonicalPath="/trust/responsible-ai" /><ResponsibleAIPage /></PublicRoute>} />
+        <Route path="/trust/grounded-answers" element={<PublicRoute><SEO title="Grounded Answers | BurFlow" description="How BurFlow grounds AI answers in your own website content, with citations to the source passage used." canonicalPath="/trust/grounded-answers" /><GroundedAnswersPage /></PublicRoute>} />
+        <Route path="/privacy" element={<PublicRoute><SEO title="Privacy | BurFlow" description="BurFlow privacy information: what data the AI sales agent processes and how it is handled." canonicalPath="/privacy" /><PrivacyPage /></PublicRoute>} />
+        <Route path="/changelog" element={<PublicRoute><SEO title="Changelog | BurFlow" description="BurFlow product updates and release notes." canonicalPath="/changelog" /><ChangelogPage /></PublicRoute>} />
+        <Route path="/status" element={<PublicRoute><SEO title="System Status | BurFlow" description="Current BurFlow system status." canonicalPath="/status" /><StatusPage /></PublicRoute>} />
+        <Route path="/methodology" element={<PublicRoute><SEO title="How Grounding Works | BurFlow" description="How BurFlow grounding works: answers are retrieved from your own content and verified before they are shown to visitors." canonicalPath="/methodology" /><MethodologyPage /></PublicRoute>} />
+        <Route path="/terms" element={<PublicRoute><SEO title="Terms of Service | BurFlow" description="The terms that govern use of the BurFlow AI sales agent service." canonicalPath="/terms" /><TermsPage /></PublicRoute>} />
+        <Route path="/cookies" element={<PublicRoute><SEO title="Cookie Policy | BurFlow" description="How BurFlow uses cookies on its website and widget." canonicalPath="/cookies" /><CookiesPage /></PublicRoute>} />
         <Route path="/demo" element={<PublicRoute><DemoPage /></PublicRoute>} />
         <Route path="/free-tools" element={<PublicRoute><ToolsPage /></PublicRoute>} />
         <Route path="/tools" element={<Navigate to="/free-tools" replace />} />
@@ -263,7 +264,7 @@ function RoutesWithAnimation() {
         <Route path="/tools/sitemap-robots-generator" element={<PublicRoute><SitemapRobotsGeneratorPage /></PublicRoute>} />
         <Route path="/tools/sitemap-frequency-analyzer" element={<PublicRoute><SitemapFrequencyAnalyzerPage /></PublicRoute>} />
         <Route path="/tools/website-url-extractor" element={<PublicRoute><WebsiteUrlExtractorPage /></PublicRoute>} />
-        <Route path="/design-system" element={<PublicRoute><DesignSystemPage /></PublicRoute>} />
+        <Route path="/design-system" element={<PublicRoute><SEO title="Design System | BurFlow" description="Internal BurFlow design system reference." canonicalPath="/design-system" noIndex /><DesignSystemPage /></PublicRoute>} />
 
         {/* Auth Routes */}
         <Route path="/login" element={<PublicOnlyRoute><LoginPage /></PublicOnlyRoute>} />
@@ -300,6 +301,7 @@ function RoutesWithAnimation() {
 
         {/* 404 catch-all */}
         <Route path="*" element={<PublicRoute>
+          <SEO title="Page not found | BurFlow" description="This page does not exist." canonicalPath="/404" noIndex />
           <div className="mx-auto max-w-xl px-4 py-32 text-center">
             <h1 className="text-4xl font-bold text-[var(--color-neutral-900)]">404</h1>
             <p className="mt-4 text-[var(--color-neutral-500)]">This page doesn't exist yet.</p>
