@@ -12,6 +12,7 @@ import {
   KnowledgeBaseProvider,
   normalizeMessageContent,
   PayloadValidationError,
+  detectCrisis,
 } from '@conversation-engine/conversation-orchestrator';
 import { executePipeline } from '../orchestrator';
 import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
@@ -266,9 +267,18 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
     usageRepo.incrementMessages(tenantId, period);
 
     // Safety intercepts run on WhatsApp exactly as on the widget:
-    // an emergency or diagnosis request never reaches the sales
-    // pipeline or lead capture on any channel.
-    const safetyReply = detectEmergency(normalizedText) ? EMERGENCY_REPLY
+    // a crisis, emergency or diagnosis request never reaches the
+    // sales pipeline or lead capture on any channel. Crisis first —
+    // it gets the empathetic reply, not the generic medical one.
+    const crisis = detectCrisis(normalizedText);
+    if (crisis) {
+      (logger as any).warn(
+        { event: 'crisis_detected', tenantId, conversationId, sessionId, category: crisis.category, language: crisis.language, ownerHandoff: true },
+        'Crisis/self-harm message intercepted on WhatsApp — owner handoff flagged',
+      );
+    }
+    const safetyReply = crisis ? crisis.reply
+      : detectEmergency(normalizedText) ? EMERGENCY_REPLY
       : detectDiagnosisRequest(normalizedText) ? DIAGNOSIS_REPLY : null;
     if (safetyReply) {
       messageRepo.create({

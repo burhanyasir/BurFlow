@@ -4,13 +4,13 @@ import { DashboardChartCard } from '../DashboardChartCard';
 
 export interface AiHealthMetric {
   label: string;
-  value: number;
+  value: number | null;
   max?: number;
   variant: 'success' | 'warning' | 'error' | 'default';
 }
 
 export interface DashboardAiHealthSectionProps extends HTMLAttributes<HTMLDivElement> {
-  score: number;
+  score: number | null;
   metrics?: AiHealthMetric[];
   loading?: boolean;
   empty?: boolean;
@@ -29,7 +29,8 @@ const scoreMeta = (s: number) =>
     : { label: 'Critical', variant: 'error' as const };
 
 export function DashboardAiHealthSection({ score, metrics, loading, empty, className, ...props }: DashboardAiHealthSectionProps) {
-  const meta = scoreMeta(score);
+  // null = nothing measured yet. Render "—", never a fake 0/"Critical".
+  const meta = score === null ? { label: 'Not measured yet', variant: 'default' as const } : scoreMeta(score);
   const c = variantColors[meta.variant];
 
   return (
@@ -44,11 +45,11 @@ export function DashboardAiHealthSection({ score, metrics, loading, empty, class
               stroke={c.bar.includes('success') ? 'oklch(0.72 0.1 165)' : c.bar.includes('warning') ? 'oklch(0.78 0.1 80)' : 'oklch(0.58 0.16 25)'}
               strokeWidth="8"
               strokeLinecap="round"
-              strokeDasharray={`${(score / 100) * 326.7} 326.7`}
+              strokeDasharray={`${((score ?? 0) / 100) * 326.7} 326.7`}
               className="transition-all duration-1000 ease-out"
             />
           </svg>
-          <span className={cn('text-3xl font-bold tabular-nums', c.text)}>{score}</span>
+          <span className={cn('text-3xl font-bold tabular-nums', c.text)}>{score ?? '\u2014'}</span>
         </div>
 
         {/* Sub-metrics */}
@@ -56,7 +57,7 @@ export function DashboardAiHealthSection({ score, metrics, loading, empty, class
           <div className="w-full space-y-2.5">
             {metrics.map((m) => {
               const mc = variantColors[m.variant];
-              const pct = m.max ? Math.round((m.value / m.max) * 100) : 0;
+              const pct = m.value === null ? 0 : m.max ? Math.round((m.value / m.max) * 100) : m.value;
               return (
                 <div key={m.label} className="flex items-center gap-3">
                   <span className="w-24 text-xs text-muted-foreground">{m.label}</span>
@@ -66,7 +67,7 @@ export function DashboardAiHealthSection({ score, metrics, loading, empty, class
                       style={{ width: `${Math.min(pct, 100)}%` }}
                     />
                   </div>
-                  <span className={cn('w-8 text-right text-xs tabular-nums font-medium', mc.text)}>{m.value}{m.max ? `/${m.max}` : '%'}</span>
+                  <span className={cn('w-8 text-right text-xs tabular-nums font-medium', mc.text)}>{m.value === null ? '\u2014' : `${m.value}${m.max ? `/${m.max}` : '%'}`}</span>
                 </div>
               );
             })}

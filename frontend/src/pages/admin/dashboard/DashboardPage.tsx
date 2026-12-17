@@ -21,6 +21,7 @@ import { useSessions, useAnalytics } from '../../../hooks/useConversationIntelli
 import { useOnboarding } from '../../../hooks/useOnboarding';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { cn } from '../../../utils/cn';
+import { rateOrNull, coverageOrNull, healthScoreOrNull, countOrNull } from './dashboardMetrics';
 
 function formatDate(value?: string) {
   if (!value) return 'Not set yet';
@@ -205,27 +206,24 @@ export default function DashboardPage() {
 
   // qualificationCompletionRate is already a 0-100 percentage (matches the
   // AnalyticsResponse contract); multiplying by 100 inflated it 100x.
-  const resolutionRate = analyticsData?.qualificationCompletionRate != null
-    ? Math.round(analyticsData.qualificationCompletionRate)
-    : null; // not loaded — render —, never a fabricated 0%
+  // Null (render —) when analytics is absent or the rate was computed
+  // over zero sessions; a measured 0% stays 0%.
+  const resolutionRate = rateOrNull(analyticsData?.qualificationCompletionRate, analyticsData?.totalSessions);
 
-  const indexedDocs = monitoring?.indexedDocuments || 0;
-  const totalDocs = monitoring?.totalDocuments || 0;
-  const knowledgeCoverage = totalDocs > 0 ? Math.round((indexedDocs / totalDocs) * 100) : indexedDocs > 0 ? 100 : 0;
+  // null = monitoring unavailable, distinct from a real 0 documents.
+  const indexedDocs = countOrNull(monitoring?.indexedDocuments);
+  const totalDocs = countOrNull(monitoring?.totalDocuments);
+  const knowledgeCoverage = coverageOrNull(indexedDocs, totalDocs);
 
   // Composite of MEASURED components only, renormalised to 100. The old
   // formula granted a free 20 points with no documents and always scored
   // confidence as 0, so the ring was neither earned nor comparable.
-  const healthScore = useMemo(() => {
-    const parts: Array<{ value: number; weight: number }> = [];
-    if (totalDocs > 0) parts.push({ value: knowledgeCoverage, weight: 40 });
-    if (avgConfidence !== null) parts.push({ value: avgConfidence, weight: 30 });
-    if (totalSessions > 0 && resolutionRate !== null) parts.push({ value: resolutionRate, weight: 20 });
-    if (totalSessions > 0) parts.push({ value: Math.min(totalSessions / 100, 1) * 100, weight: 10 });
-    const totalWeight = parts.reduce((s, p) => s + p.weight, 0);
-    if (totalWeight === 0) return null; // nothing measured yet
-    return Math.round(parts.reduce((s, p) => s + p.value * p.weight, 0) / totalWeight);
-  }, [totalDocs, knowledgeCoverage, avgConfidence, resolutionRate, totalSessions]);
+  const healthScore = useMemo(() => healthScoreOrNull([
+    { value: knowledgeCoverage, weight: 40 },
+    { value: avgConfidence, weight: 30 },
+    { value: resolutionRate, weight: 20 },
+    { value: totalSessions > 0 ? Math.min(totalSessions / 100, 1) * 100 : null, weight: 10 },
+  ]), [knowledgeCoverage, avgConfidence, resolutionRate, totalSessions]);
 
   const usageThisMonth = subscription?.conversationsUsed ?? null;
   const usageLimit = subscription?.conversationsLimit ?? null;
@@ -247,7 +245,7 @@ export default function DashboardPage() {
       }));
     }
     const sources: KnowledgeSource[] = [];
-    if (indexedDocs > 0) {
+    if (indexedDocs !== null && indexedDocs > 0) {
       sources.push({ name: `${indexedDocs} indexed documents`, status: 'indexed' });
     }
     if (monitoring?.failedDocuments > 0) {
@@ -269,7 +267,7 @@ export default function DashboardPage() {
 
   const recommendations: Recommendation[] = useMemo(() => {
     const items: Recommendation[] = [];
-    if (totalDocs < 3) {
+    if (totalDocs !== null && totalDocs < 3) {
       items.push({
         id: 'upload-docs',
         message: `Upload ${3 - totalDocs} more document${3 - totalDocs > 1 ? 's' : ''} to improve knowledge base`,
@@ -277,10 +275,10 @@ export default function DashboardPage() {
         severity: 'info',
       });
     }
-    if (totalDocs > 0 && knowledgeCoverage < 50) {
+    if (knowledgeCoverage !== null && knowledgeCoverage < 50) {
       items.push({
-        id: 'coverage-drop',
-        message: 'Knowledge coverage dropped — review failed or missing documents',
+        id: 'coverage-low',
+        message: 'Knowledge coverage is below 50% — review failed or missing documents',
         href: '/dashboard/knowledge',
         severity: 'warning',
       });
@@ -312,15 +310,17 @@ export default function DashboardPage() {
     return items;
   }, [totalDocs, knowledgeCoverage, avgConfidence, dashboard, totalSessions, analyticsError, sessionsError, onboardingError, externalError]);
 
-  const hasData = totalSessions > 0 || totalDocs > 0;
+  const hasData = totalSessions > 0 || (totalDocs !== null && totalDocs > 0);
 
   const businessProfile = progress?.businessProfile as Record<string, any> | undefined;
   const businessProfileSummary = useMemo(() => {
     const industry = (businessProfile?.industry as string) || progress?.businessType || 'your market';
     const companyName = (businessProfile?.businessName as string) || workspaceName;
-    const knowledgeLabel = totalDocs > 0
-      ? `${indexedDocs} of ${totalDocs} source${totalDocs === 1 ? '' : 's'} indexed`
-      : 'no knowledge sources uploaded yet';
+    const knowledgeLabel = totalDocs === null
+      ? 'knowledge source counts unavailable right now'
+      : totalDocs > 0
+        ? `${indexedDocs ?? '—'} of ${totalDocs} source${totalDocs === 1 ? '' : 's'} indexed`
+        : 'no knowledge sources uploaded yet';
     const widgetLabel = dashboard?.widgetInstalled ? 'installed and ready to engage visitors' : 'pending installation';
     const conversationLabel = totalSessions > 0
       ? `${totalSessions} conversations captured`
@@ -457,8 +457,8 @@ export default function DashboardPage() {
             <StatCard
               icon={<BookOpen className="size-4" />}
               label="Knowledge coverage"
-              value={totalDocs > 0 ? `${knowledgeCoverage}%` : '—'}
-              hint={`${indexedDocs} of ${totalDocs} documents indexed`}
+              value={knowledgeCoverage === null ? '—' : `${knowledgeCoverage}%`}
+              hint={totalDocs === null ? 'Document counts unavailable' : `${indexedDocs ?? '—'} of ${totalDocs} documents indexed`}
             />
           </div>
 
@@ -479,11 +479,11 @@ export default function DashboardPage() {
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold tracking-tight">Finish setup</h2>
               <span className="inline-flex items-center gap-1.5 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold text-foreground">
-                <Rocket className="size-3.5" /> {isOnboardingComplete ? 'Complete' : `${Math.min(3, (totalDocs > 0 ? 1 : 0) + (dashboard?.widgetInstalled ? 1 : 0) + (totalSessions > 0 ? 1 : 0))} of 3 done`}
+                <Rocket className="size-3.5" /> {isOnboardingComplete ? 'Complete' : `${Math.min(3, ((totalDocs ?? 0) > 0 ? 1 : 0) + (dashboard?.widgetInstalled ? 1 : 0) + (totalSessions > 0 ? 1 : 0))} of 3 done`}
               </span>
             </div>
             <div className="mt-4 grid gap-3 sm:grid-cols-3">
-              <SetupStep done={totalDocs > 0} label="Upload knowledge sources" to="/dashboard/knowledge" onNavigate={navigate} index={0} />
+              <SetupStep done={(totalDocs ?? 0) > 0} label="Upload knowledge sources" to="/dashboard/knowledge" onNavigate={navigate} index={0} />
               <SetupStep done={!!dashboard?.widgetInstalled} label="Install the widget" to="/dashboard/widget" onNavigate={navigate} index={1} />
               <SetupStep done={totalSessions > 0} label="First visitor conversation" to="/dashboard/conversations" onNavigate={navigate} index={2} />
             </div>
@@ -507,6 +507,9 @@ export default function DashboardPage() {
           <div className="grid gap-4 xl:grid-cols-3">
             <Panel>
               <h2 className="text-lg font-bold tracking-tight">Conversations — last 7 days</h2>
+              {totalSessions > sessions.length && (
+                <p className="mt-1 text-xs text-muted-foreground">Based on the latest {sessions.length} of {totalSessions} conversations.</p>
+              )}
               <div className="mt-6">
                 <BarChart data={dailyCounts} label="Conversations per day" max={maxDailyCount} height={160} />
                 <div className="mt-2 flex justify-between">
@@ -549,7 +552,7 @@ export default function DashboardPage() {
                 <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{knowledgeSources.length} sources</span>
               </div>
               {knowledgeSources.length === 0 ? (
-                <p className="mt-6 text-sm text-muted-foreground">No knowledge sources indexed yet</p>
+                <p className="mt-6 text-sm text-muted-foreground">{totalDocs === null ? 'Knowledge sources unavailable right now' : 'No knowledge sources indexed yet'}</p>
               ) : (
                 <div className="mt-4 space-y-2">
                   {knowledgeSources.map((source, i) => (
@@ -575,10 +578,10 @@ export default function DashboardPage() {
                   ))}
                 </div>
               )}
-              {totalDocs > 0 && (
+              {totalDocs !== null && totalDocs > 0 && (
                 <div className="mt-4 flex items-center justify-between border-t border-hairline pt-4 text-xs text-muted-foreground">
-                  <span>{indexedDocs} of {totalDocs} documents indexed</span>
-                  <span>{knowledgeCoverage}% coverage</span>
+                  <span>{indexedDocs ?? '—'} of {totalDocs} documents indexed</span>
+                  <span>{knowledgeCoverage === null ? 'Coverage unavailable' : `${knowledgeCoverage}% coverage`}</span>
                 </div>
               )}
             </Panel>

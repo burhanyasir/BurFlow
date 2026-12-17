@@ -6,16 +6,18 @@ import { Book, CheckCircle, XCircle, Clock } from 'lucide-react';
 
 export interface KnowledgeSource {
   name: string;
-  citationCount: number;
+  // Absent when the API does not report citations — never invent 0.
+  citationCount?: number;
   status: 'indexed' | 'failed' | 'processing';
 }
 
 export interface DashboardKnowledgeHealthSectionProps extends HTMLAttributes<HTMLDivElement> {
   sources: KnowledgeSource[];
-  totalDocs: number;
-  indexedDocs: number;
-  failedDocs?: number;
-  coverage: number;
+  // null = monitoring data unavailable (distinct from a real 0 docs).
+  totalDocs: number | null;
+  indexedDocs: number | null;
+  failedDocs?: number | null;
+  coverage: number | null;
   loading?: boolean;
   empty?: boolean;
   onSourceClick?: (source: KnowledgeSource) => void;
@@ -28,11 +30,17 @@ const statusMeta = {
 };
 
 export function DashboardKnowledgeHealthSection({
-  sources, totalDocs, indexedDocs, failedDocs = 0, coverage, loading, empty, onSourceClick, className, ...props
+  sources, totalDocs, indexedDocs, failedDocs, coverage, loading, empty, onSourceClick, className, ...props
 }: DashboardKnowledgeHealthSectionProps) {
   return (
-    <DashboardChartCard title="Knowledge Health" subtitle={`${coverage}% coverage`} loading={loading} empty={empty} className={cn('h-full', className)} {...props}>
-      {totalDocs === 0 ? (
+    <DashboardChartCard title="Knowledge Health" subtitle={coverage === null ? 'Coverage unavailable' : `${coverage}% coverage`} loading={loading} empty={empty} className={cn('h-full', className)} {...props}>
+      {totalDocs === null ? (
+        <DashboardEmptyState
+          title="Knowledge data unavailable"
+          description="Document counts could not be loaded, so coverage is not shown rather than guessed."
+          icon={<Book className="h-6 w-6 text-muted-foreground" />}
+        />
+      ) : totalDocs === 0 ? (
         <DashboardEmptyState
           title="No documents yet"
           description="Upload documents to start building your knowledge base."
@@ -44,17 +52,17 @@ export function DashboardKnowledgeHealthSection({
           <div>
             <div className="mb-1.5 flex items-center justify-between text-xs">
               <span className="text-muted-foreground">Indexing progress</span>
-              <span className={cn('font-medium tabular-nums', coverage >= 80 ? 'text-success' : coverage >= 50 ? 'text-warning' : 'text-destructive')}>
-                {indexedDocs}/{totalDocs} docs
+              <span className={cn('font-medium tabular-nums', coverage !== null && coverage >= 80 ? 'text-success' : coverage !== null && coverage >= 50 ? 'text-warning' : 'text-destructive')}>
+                {indexedDocs ?? '\u2014'}/{totalDocs} docs
               </span>
             </div>
             <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]">
               <div
                 className={cn(
                   'h-full rounded-full transition-all duration-500',
-                  coverage >= 80 ? 'bg-success' : coverage >= 50 ? 'bg-warning' : 'bg-destructive',
+                  coverage !== null && coverage >= 80 ? 'bg-success' : coverage !== null && coverage >= 50 ? 'bg-warning' : 'bg-destructive',
                 )}
-                style={{ width: `${Math.min(coverage, 100)}%` }}
+                style={{ width: `${Math.min(coverage ?? 0, 100)}%` }}
               />
             </div>
           </div>
@@ -77,13 +85,13 @@ export function DashboardKnowledgeHealthSection({
                     <Icon className={cn('h-3.5 w-3.5 shrink-0', meta.color)} />
                     <span className="text-sm text-foreground/80 truncate">{s.name}</span>
                   </div>
-                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{s.citationCount} citations</span>
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{s.citationCount === undefined ? meta.label : `${s.citationCount} citation${s.citationCount !== 1 ? 's' : ''}`}</span>
                 </div>
               );
             })}
           </div>
 
-          {failedDocs > 0 && (
+          {failedDocs != null && failedDocs > 0 && (
             <p className="text-xs text-destructive/80">{failedDocs} document{failedDocs !== 1 ? 's' : ''} failed to index</p>
           )}
         </div>

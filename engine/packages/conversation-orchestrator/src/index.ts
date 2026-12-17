@@ -16,6 +16,8 @@ export * from './conversation-memory';
 export * from './conversation-planner';
 export * from './conversation-validator';
 export { processConversationBrain } from './conversation-brain';
+export { detectCrisis, CRISIS_REPLY_EN, CRISIS_REPLY_ROMAN_URDU, CRISIS_REPLY_URDU } from './crisis-intercept';
+export type { CrisisDetection, CrisisCategory, CrisisLanguage } from './crisis-intercept';
 export type { BrainInput, BrainOutput } from './conversation-brain';
 export {
   OUT_OF_KNOWLEDGE_REPLY,
