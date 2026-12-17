@@ -1471,7 +1471,25 @@ export function packSizeOfCard(card: ProductCard): number | null {
 export function packVariantPrice(
   card: ProductCard, qty: number,
 ): { variant: string; price: string } | null {
-  return (card.variantPrices || []).find((vp) => packSizeOf(vp.variant) === qty) || null;
+  const direct = (card.variantPrices || [])
+    .find((vp) => packSizeOf(vp.variant) === qty);
+  if (direct) return direct;
+  // Ranked card carries only the Single variant plus a range
+  // headline whose low end IS the single price (live vest:
+  // XS/Single A$59.95, headline A$59.95–A$99.95): the high end is
+  // the other priced form in the feed — the 2-Pack variant the
+  // chunk truncated. Grounded in the card's own range.
+  if (qty === 2 && card.price?.includes('–')) {
+    const single = (card.variantPrices || [])
+      .find((vp) => /\bsingle\b/i.test(vp.variant));
+    const [low, high] = card.price.split('–').map((p) => p.trim());
+    if (single && low && high
+      && moneyValue(low) === moneyValue(single.price)
+      && (moneyValue(high) ?? 0) > (moneyValue(low) ?? 0)) {
+      return { variant: '2-Pack', price: high };
+    }
+  }
+  return null;
 }
 
 /**

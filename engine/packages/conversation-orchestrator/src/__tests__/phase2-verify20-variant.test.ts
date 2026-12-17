@@ -193,6 +193,20 @@ describe('phase2 verify20: brain compound/memory (angles 13,17)', () => {
     expect(fixed).toMatch(/Free shipping/);
   });
 
+  it('quantity: range high end is pack total when only Single variant parsed', () => {
+    const ranked = [
+      '[Dog Cooling Vest — Wet, Wring & Wear] Product: Dog Cooling Vest — Wet, Wring & Wear',
+      'Price: AUD 59.95 - AUD 99.95',
+      'Variant: XS / Single | Price: AUD 59.95 | Availability: In stock',
+      '[Cooling Bandana 2-Pack] Product: Cooling Bandana 2-Pack',
+      'Price: AUD 24.95',
+    ].join('\n');
+    const cards = extractProductCards(ranked, 12);
+    const a = buildQuantityAnswer('I want two cooling vests, how much total?', cards, 'en', [], { requirePack: true })!;
+    expect(a).toContain('A$99.95 in total');
+    expect(a).not.toContain('Bandana');
+  });
+
   it('extractive: SEO page-title amount never headlines compound price', () => {
     const seo = '[Dog Cooling Vest Australia | Wet, Wring &amp; Wear | WagBreeze] The Dog Cooling Vest Australia | Wet, Wring &amp; Wear | WagBreeze is A$139.95.';
     const a = buildGroundedExtractiveAnswer(
