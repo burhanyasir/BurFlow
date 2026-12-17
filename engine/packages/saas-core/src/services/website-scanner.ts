@@ -659,6 +659,9 @@ export class WebsiteScannerService {
             await (res as any).body?.cancel?.();
           } catch { /* best effort */ }
           try {
+            await (res as any).body?.cancel?.();
+          } catch { /* best effort */ }
+          try {
             currentUrl = new URL(location, currentUrl).toString();
           } catch {
             return { text: null };
