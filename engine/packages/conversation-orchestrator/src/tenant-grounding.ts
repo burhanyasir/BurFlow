@@ -3173,6 +3173,18 @@ export function buildGroundedExtractiveAnswer(
       if (/\b(2[- ]?pack|two[- ]?pack)\b/i.test(haystack)) score += 10;
     }
     if (priceQuestion && asksBundle && /\b(bundle|kit|combo)\b/i.test(haystack)) score += 6;
+    // Sibling product form in the title that was not asked for
+    // (harness answering a plain vest compound live at its
+    // compare-at amount): a different product, demote hard.
+    if (priceQuestion) {
+      const siblingForms = ['harness', 'bandana', 'hammock', 'fountain',
+        'bottle', 'cleaner', 'mat', 'toy', 'vest', 'collar', 'leash'];
+      for (const form of siblingForms) {
+        if (termInText(form, unit.context) && !termInText(form, message)) {
+          score -= 12;
+        }
+      }
+    }
     // Shorter product context = closer exact match, not a variant line
     // of a longer bundle title.
     if (priceQuestion && unit.context && /^price:/i.test(unit.text.trim())) score += Math.max(0, 3 - Math.floor(unit.context.length / 40));

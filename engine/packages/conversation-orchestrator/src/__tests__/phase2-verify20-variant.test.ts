@@ -202,6 +202,15 @@ describe('phase2 verify20: brain compound/memory (angles 13,17)', () => {
     expect(a).toMatch(/free/i);
   });
 
+  it('extractive: harness sibling never headlines plain vest compound', () => {
+    const harness = '[Dog Cooling Vest Harness — Reflective Quick-Release] Product: Dog Cooling Vest Harness — Reflective Quick-Release\nPrice: AUD 84.95';
+    const a = buildGroundedExtractiveAnswer(
+      'How much is the cooling vest and is shipping free?', `${harness}\n${KB}`, 'en')!;
+    expect(a).toContain('59.95');
+    expect(a).not.toContain('84.95');
+    expect(a).not.toMatch(/Harness/);
+  });
+
   it('brain: ranked pool single-only + dump pack variant merges for quantity', async () => {
     const ranked = [
       '[Dog Cooling Vest — Wet, Wring & Wear] Product: Dog Cooling Vest — Wet, Wring & Wear',
