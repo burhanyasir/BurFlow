@@ -416,3 +416,32 @@ describe('multimodal payload caps', () => {
     expect(normalizeMessageContent([{ type: 'text', text: 'what is this' }, img()])).toBe('what is this');
   });
 });
+
+describe('widget config for tenant without a config row', () => {
+  let server: http.Server; let port: number;
+  beforeEach(async () => {
+    const tenant = { id: 'tenant-uuid-1', slug: 'gg-371d34', name: 'gg', subscriptionStatus: 'active' };
+    const app = express(); app.use(express.json());
+    app.use('/api/widget', createWidgetRoutes({ get: () => null } as any, 's', tenantRepoWith([tenant])));
+    server = app.listen(0); port = (server.address() as any).port;
+  });
+  afterEach(async () => { await new Promise<void>((r) => server.close(() => r())); });
+  function get(path: string) {
+    return new Promise<{ status: number; body: any }>((resolve, reject) => {
+      http.get({ hostname: '127.0.0.1', port, path }, (res) => {
+        let raw = ''; res.on('data', (c) => { raw += c; });
+        res.on('end', () => resolve({ status: res.statusCode || 0, body: raw ? JSON.parse(raw) : null }));
+      }).on('error', reject);
+    });
+  }
+  it('returns a default config by slug instead of Widget not configured', async () => {
+    const res = await get('/api/widget/config/gg-371d34');
+    expect(res.status).toBe(200);
+    expect(res.body.companyName).toBe('gg');
+    expect(res.body.greeting).toContain('gg');
+  });
+  it('still 404s for an unknown tenant', async () => {
+    const res = await get('/api/widget/config/nope-unknown');
+    expect(res.status).toBe(404);
+  });
+});

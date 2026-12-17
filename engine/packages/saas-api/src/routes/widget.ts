@@ -913,6 +913,36 @@ export function createWidgetRoutes(
     }
   });
 
+
+  // A tenant created before widget settings were ever saved has no
+  // widget_configs row. That must not brick the widget bootstrap with
+  // "Widget not configured": resolve slug -> tenant id first (config rows
+  // are keyed by tenant id, embeds carry the slug), then fall back to a
+  // default config named after the tenant.
+  function resolveTenantRecord(idOrSlug: string): any {
+    try { return tenantRepo?.findById(idOrSlug) || tenantRepo?.findBySlug(idOrSlug) || null; }
+    catch { return null; }
+  }
+  async function configForTenant(idOrSlug: string): Promise<{ tenantId: string; config: any }> {
+    let config = await getConfigCachedAsync(idOrSlug);
+    if (config) return { tenantId: idOrSlug, config };
+    const tenant = resolveTenantRecord(idOrSlug);
+    if (!tenant) return { tenantId: idOrSlug, config: null };
+    if (tenant.id !== idOrSlug) {
+      config = await getConfigCachedAsync(tenant.id);
+      if (config) return { tenantId: tenant.id, config };
+    }
+    const name = typeof tenant.name === 'string' && tenant.name.trim() ? tenant.name.trim() : 'My Company';
+    return { tenantId: tenant.id, config: {
+      theme: 'light', position: 'bottom-right', primaryColor: '#006248',
+      logoUrl: undefined, avatarUrl: undefined, companyName: name,
+      greeting: `Hi! Welcome to ${name}. How can I help you today?`,
+      launcherText: 'Chat with us', allowedDomains: [], businessProfile: {},
+      starterOptions: [], suggestedActions: [], customCss: undefined,
+      autoOpen: false, autoOpenDelay: 3, locale: undefined,
+    } };
+  }
+
   router.get('/config', async (req: Request, res: Response) => {
     try {
       let tenantId: string | null = tryJwtAuth(req);
@@ -928,7 +958,9 @@ export function createWidgetRoutes(
         }
         tenantId = payload.tenantId;
       }
-      const config = await getConfigCachedAsync(tenantId);
+      const resolved = await configForTenant(tenantId);
+      tenantId = resolved.tenantId;
+      const config = resolved.config;
       if (!config) {
         if (DEMO_TENANT_IDS.has(tenantId) && isDemoSeedAllowed()) {
           const demoConfig = getDemoWidgetConfig(tenantId);
@@ -999,8 +1031,9 @@ export function createWidgetRoutes(
   // Safely returns non-sensitive widget UI settings based on Origin checking.
   router.get('/config/:tenantId', async (req: Request, res: Response) => {
     try {
-      const { tenantId } = req.params;
-      const config = await getConfigCachedAsync(tenantId);
+      const resolved = await configForTenant(req.params.tenantId);
+      const tenantId = resolved.tenantId;
+      const config = resolved.config;
       if (!config) {
         if (DEMO_TENANT_IDS.has(tenantId) && isDemoSeedAllowed()) {
           return res.json(getDemoWidgetConfig(tenantId));
