@@ -3151,7 +3151,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump && dump !== groundingKnowledge) {
-        for (const card of extractProductCards(dump, quantityAsk ? 48 : 24)) {
+        for (const card of extractProductCards(dump, 96)) {
           const existing = allCards.find(
             (c) => c.title.toLowerCase() === card.title.toLowerCase());
           if (existing) mergeProductCard(existing, card);
@@ -3165,6 +3165,15 @@ buyingIntentDetected: memory.buyingIntentDetected,
         }
       }
     } catch {}
+  }
+  // Price answer was extracted from ranked chunks before the dump
+  // merge; when the dump was needed, re-extract over the merged
+  // corpus so the named product's own record can headline instead
+  // of a sibling unit that was the only priced ranked chunk.
+  if (priceNeedsDump && fastFactualAnswer) {
+    const retry = buildGroundedExtractiveAnswer(
+      effectiveQuery, groundingKnowledge, visitorLanguage);
+    if (retry && /\d+\.\d{2}/.test(retry)) fastFactualAnswer = retry;
   }
   // Comparison/objection need a priced card pool. Ranked chunks for
   // "cheapest product" live returned a competitor blog page and the
