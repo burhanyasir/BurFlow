@@ -89,6 +89,7 @@ import {
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard,
 } from './advanced-sales';
+import { filterToolPageKnowledge } from './tool-chunks';
 
 function detectSentimentPolarity(message: string): number {
   const lower = message.toLowerCase();
@@ -2989,7 +2990,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
       console.error(`[Brain] getRelevantKnowledge failed for tenant ${tenantId}:`, err);
     }
     if (!groundingKnowledge && kbProvider?.getBusinessKnowledge) {
-      try { groundingKnowledge = kbProvider.getBusinessKnowledge(tenantId || 'default') || ''; } catch {}
+      try {
+        groundingKnowledge = filterToolPageKnowledge(
+          kbProvider.getBusinessKnowledge(tenantId || 'default') || '', effectiveQuery);
+      } catch {}
     }
   }
 
@@ -3053,7 +3057,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
 
   // SaaS pricing-plans ask: compose from plan amounts actually in the
   // tenant knowledge, never a stray free-tool chunk (faq.txt $0.00 live).
-  if (!declineReply && capability.trialDemo
+  // A specific plan-attribute ask (seats, team members, conversations,
+  // documents, knowledge bases, websites…) is NOT a pricing ask even
+  // though it names a plan — the template answered "How many seats in
+  // Pro?" with the price list live. Those turns go to the grounded
+  // attribute/extractive/LLM paths instead.
+  const planAttributeAsk = /\b(seats?|team members?|users?|conversations?|documents?|knowledge bases?|websites?|brands?|workspaces?|limits?|included|include|extra|additional|per seat|how many)\b/i.test(message);
+  if (!declineReply && capability.trialDemo && !planAttributeAsk
     && /\b(pricing|plans?|price|cost)\b/i.test(message)) {
     // Composed from plan pairs listed in this tenant's knowledge —
     // no platform prices baked into the generic brain.
@@ -3672,9 +3682,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
           console.error(`[Brain] getRelevantKnowledge failed for tenant ${tenantIdForLLM}:`, err);
         }
       }
-      // Fallback to dump-all if vector search returned empty
+      // Fallback to dump-all if vector search returned empty.
+      // Free-tool chunks are stripped unless the visitor asked
+      // about a tool — the LLM quoted them verbatim live.
       if (!crawledKnowledge && kbProvider?.getBusinessKnowledge) {
-        crawledKnowledge = kbProvider.getBusinessKnowledge(tenantIdForLLM) || '';
+        crawledKnowledge = filterToolPageKnowledge(
+          kbProvider.getBusinessKnowledge(tenantIdForLLM) || '', message);
       }
 
       let businessContext = '';

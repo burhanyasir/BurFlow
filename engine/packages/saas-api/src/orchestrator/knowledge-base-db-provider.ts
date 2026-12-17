@@ -4,6 +4,8 @@ import {
   DefaultKnowledgeBaseProvider,
   DiscernedTopic,
   fuzzyResolveTopic,
+  isToolPageChunk,
+  queryAsksAboutTool,
 } from '@conversation-engine/conversation-orchestrator';
 import { TopicResponseTemplateRepository, sanitizeCrawledContent } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
@@ -581,6 +583,10 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     // Prioritise policy/product chunks: newest-first dump filled the
     // 10k budget with nav/home chunks and buried shipping/returns.
     const priority = (c: TenantChunk) => {
+      // Free-tool pages (FAQ generator / ROI calculator) rank last:
+      // they are marketing utilities, not product knowledge, and
+      // crowded real chunks out of the dump budget live.
+      if (isToolPageChunk(`${c.title} ${c.sourceUrl}`, c.content)) return 4;
       const t = `${c.title} ${c.sourceUrl}`.toLowerCase();
       if (/ship|deliver|return|exchange|refund|policy|faq/.test(t)) return 0;
       // Pack/variant product records first: quantity and variant
@@ -719,9 +725,17 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     // all load via asyncDb.query — never the sync bridge — and the
     // load warms chunkCache/dumpCache for the sync calls that follow
     // in the turn. Absent/null: the original sync path, unchanged.
-    const chunks = this.asyncDb
+    const loaded = this.asyncDb
       ? await this.loadRelevantChunksAsync(tenantId, query)
       : this.loadRelevantChunks(tenantId, query);
+    // Free-tool page chunks (FAQ generators, ROI calculators) are
+    // excluded from retrieval unless the visitor asked about that
+    // tool — shared generic words (automatically, conversion,
+    // website, support) made them outrank real product chunks and
+    // answer unrelated questions live.
+    const chunks = queryAsksAboutTool(query)
+      ? loaded
+      : loaded.filter((c) => !isToolPageChunk(`${c.title} ${c.sourceUrl}`, c.content));
     if (chunks.length === 0) return '';
 
     if (this.asyncDb) await this.attachEmbeddingsAsync(tenantId, chunks);
