@@ -401,8 +401,13 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     const priority = (c: TenantChunk) => {
       const t = `${c.title} ${c.sourceUrl}`.toLowerCase();
       if (/ship|deliver|return|exchange|refund|policy|faq/.test(t)) return 0;
-      if (/product|item|service|menu|pricing|plan/.test(t)) return 1;
-      return 2;
+      // Pack/variant product records first: quantity and variant
+      // answers read them from the dump, and the budget crowded
+      // the vest 2-Pack variant out behind plain product pages.
+      if (/product|item|service|menu|pricing|plan/.test(t)
+        && /\b(2[- ]?pack|variant:)/i.test(c.content)) return 1;
+      if (/product|item|service|menu|pricing|plan/.test(t)) return 2;
+      return 3;
     };
     const ordered = [...chunks].sort((a, b) => priority(a) - priority(b));
     const parts = ordered.map((c) =>
@@ -412,7 +417,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     );
     // Factual extractive matching runs over this dump; a 10k budget
     // crowded priced product chunks out behind policy pages.
-    return this.assemble(parts, 24_000);
+    return this.assemble(parts, 36_000);
   }
 
   private async embedQuery(query: string): Promise<number[] | null> {
