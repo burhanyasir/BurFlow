@@ -14,6 +14,8 @@
  *  - source citations from chunk URLs
  */
 
+import { filterToolPageKnowledge } from './tool-chunks';
+
 export type VisitorLanguage = 'en' | 'roman-urdu' | 'urdu' | 'arabic' | 'hindi';
 
 const ROMAN_URDU_WORDS = new Set([
@@ -1117,7 +1119,7 @@ export interface PlanPrice { name: string; amount: number }
  * no listed plans gets no invented pricing.
  */
 export function parsePlanPricing(knowledge: string): PlanPrice[] {
-  const kb = knowledge || '';
+  const kb = filterToolPageKnowledge(knowledge || '', 'pricing plans');
   const names = 'Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise';
   const found = new Map<string, number>();
   const add = (name: string, amount: string) => {
@@ -1137,7 +1139,9 @@ const fmtPlanAmount = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixe
 /** "Here are the plans: Free $0/month, Starter $29/month, ..." composed
  *  only from listed plan pairs; null when fewer than two are listed. */
 export function composePlanPricingReply(knowledge: string): string | null {
-  const plans = parsePlanPricing(knowledge);
+  // A free-tool chunk mentioning a plan name beside $0 must not
+  // poison the tenant's real plan prices (first-found wins).
+  const plans = parsePlanPricing(filterToolPageKnowledge(knowledge || '', 'pricing plans'));
   if (plans.length < 2 || !plans.some((pl) => pl.amount > 0)) return null;
   const list = plans.map((pl) => `${pl.name} $${fmtPlanAmount(pl.amount)}/month`).join(', ');
   return `Here are the plans: ${list}. Want help choosing, or shall I book a demo?`;
@@ -1328,7 +1332,7 @@ export function featuresReply(
     || /^(what do you offer|view services|our services|see services)[?.!]*$/.test(m);
   if (!asksFeatures) return null;
   const vertical = capability.trialDemo ? 'saas' : (capability.vertical || 'generic');
-  const kb = knowledge || '';
+  const kb = filterToolPageKnowledge(knowledge || '', message);
   const lexicon = FEATURE_LEXICON[vertical] || [];
   const evidenced = lexicon.filter(([, re]) => re.test(kb)).map(([label]) => label);
   // Lexicon labels are generic (Appointments/Quotes); the tenant's

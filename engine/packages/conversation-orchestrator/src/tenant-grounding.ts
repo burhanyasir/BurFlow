@@ -2,6 +2,7 @@ import { analyzeFreeShipping, freeShippingSentence, stemWord, termInText } from 
 
 export { stemWord, termInText } from './advanced-sales';
 import { INSTRUCTION_HIERARCHY, quarantineUntrusted, sanitizeProfileField, hasInstructionInjection } from './prompt-guard';
+import { filterToolPageKnowledge } from './tool-chunks';
 
 export const OUT_OF_KNOWLEDGE_REPLY =
   "I don't have that in the details listed here, so I won't guess. Ask me about what's listed — prices, products or policies — or I can connect you with the team if you'd like.";
@@ -2034,7 +2035,9 @@ export function deterministicDecline(
   const safety = clinicSafetyReply(message, language);
   if (safety) return safety;
   const m = (message || '').toLowerCase();
-  const kb = knowledge || '';
+  // Free-tool page chunks (FAQ generator / ROI calculator) are not
+  // evidence for product capability, seat counts or support hours.
+  const kb = filterToolPageKnowledge(knowledge || '', message);
   const say = (en: string, ru: string) => {
     if (language === 'roman-urdu') return ru;
     if (language === 'urdu' || language === 'arabic' || language === 'hindi') {
@@ -2053,6 +2056,109 @@ export function deterministicDecline(
     }
     return en;
   };
+  // Plan seats / team members: a specific plan-attribute ask must
+  // never be answered with the generic plan-pricing template (live:
+  // "How many seats in Pro, extra seat price?" got the price list).
+  // Quote the count actually listed for the named plan; an unlisted
+  // count or extra-seat price is an honest decline, never invented.
+  if (/\b(seats?|team members?|users?)\b/.test(m)
+    && (/\b(plan|subscription|extra seat|per seat|additional seat|included|include)\b/.test(m)
+      || /\$\s?\d+\s*\/\s*(mo|month)\b/i.test(kb))) {
+    const planNames = ['Free', 'Starter', 'Basic', 'Essential', 'Pro', 'Professional',
+      'Advanced', 'Growth', 'Team', 'Business', 'Plus', 'Premium', 'Scale', 'Enterprise'];
+    const askedPlan = planNames.find((p) =>
+      new RegExp(`\\b${p}\\b`, 'i').test(message)
+      && !/^(team|business|plus)$/i.test(p));
+    // Count mentions bound to the nearest preceding plan name in the
+    // pricing text ("Pro $49/month … 20 team members"), or a plan
+    // name immediately after the count.
+    const bound = new Map<string, string>();
+    for (const hit of kb.matchAll(/(\d[\d,]*)\s*(team members?|seats?|users?)\b/gi)) {
+      const at = hit.index ?? 0;
+      const before = kb.slice(Math.max(0, at - 220), at);
+      const after = kb.slice(at, at + 80);
+      let plan: string | undefined;
+      let bestAt = -1;
+      for (const p of planNames) {
+        const re = new RegExp(`\\b${p}\\b`, 'gi');
+        let mm: RegExpExecArray | null;
+        while ((mm = re.exec(before)) !== null) {
+          if (mm.index > bestAt) { bestAt = mm.index; plan = p; }
+        }
+      }
+      if (!plan) {
+        plan = planNames.find((p) => new RegExp(`\\b${p}\\b`, 'i').test(after));
+      }
+      const key = plan ? (plan.toLowerCase() === 'professional' ? 'Pro' : plan) : '';
+      if (key && !bound.has(key)) bound.set(key, hit[1]);
+    }
+    const extraSeat = kb.match(/\b(?:extra|additional)\s+(?:seat|user|team member)\b[^.\n]{0,40}?\$\s?(\d+(?:\.\d{1,2})?)/i)
+      || kb.match(/\$\s?(\d+(?:\.\d{1,2})?)\s*(?:per|\/)\s*(?:extra\s+)?(?:seat|user|team member)\b/i);
+    const asksExtra = /\b(extra|additional|add|more)\b[^?]{0,30}\b(seats?|users?|team members?)\b|\bper seat\b/.test(m);
+    const extraLine = asksExtra
+      ? (extraSeat
+        ? ` An extra seat is $${extraSeat[1]}.`
+        : " I don't have extra-seat pricing listed here, so I won't invent a per-seat price.")
+      : '';
+    if (askedPlan) {
+      const count = bound.get(askedPlan);
+      if (count) {
+        return say(
+          `The ${askedPlan} plan includes ${count} team members.${extraLine}`,
+          `${askedPlan} plan mein ${count} team members included hain.${extraLine}`);
+      }
+      return say(
+        `I don't have the seat or team-member count for the ${askedPlan} plan listed here, so I won't invent one.${extraLine} I can connect you with the team if you'd like the exact limit.`,
+        `Mere paas ${askedPlan} plan ke seats ya team members ki tadaad listed nahi hai, is liye main andaza nahi lagaunga.${extraLine}`);
+    }
+    if (bound.size > 0) {
+      const list = [...bound.entries()].map(([p, c]) => `${p}: ${c} team members`).join(', ');
+      return say(
+        `Listed team-member counts are ${list}.${extraLine}`,
+        `Listed team-member counts ye hain: ${list}.${extraLine}`);
+    }
+    return say(
+      `I don't have seat or team-member counts listed here, so I won't invent one.${extraLine} I can connect you with the team if you'd like the exact limit.`,
+      `Mere paas seats ya team members ki tadaad listed nahi hai, is liye main andaza nahi lagaunga.${extraLine}`);
+  }
+  // Specific capability attributes (human takeover, support hours,
+  // multi-website/brand use, catalog sync): when the tenant's own
+  // knowledge never states the attribute, decline specifically —
+  // the alternative live was a free-tool chunk dump that merely
+  // shared a word (support / website / automatically). When the
+  // knowledge does state it, the normal grounded path answers.
+  const attributeDeclines: Array<{ ask: RegExp; evidence: RegExp; en: string; ru: string }> = [
+    {
+      ask: /\b(human takeover|take over (the )?(chat|conversation)|human (agent|takeover|handoff)|live agent|hand ?off to (a )?human|talk to a human)\b/,
+      evidence: /\b(human takeover|take over (the )?(chat|conversation)|live agent|handoff to (a )?human|human agent)\b/i,
+      en: "I don't have human takeover listed in the details here, so I won't promise it. I can connect you with the team if you'd like to confirm how handoffs work.",
+      ru: 'Mere paas human takeover ki tafseel listed nahi hai, is liye main wada nahi karunga. Team se connect kar dunga agar aap confirm karna chahein.',
+    },
+    {
+      ask: /\bsupport hours?\b|\bwhen is support (available|open)\b|\bsupport (available|open) (when|hours)\b/,
+      evidence: /\b(support hours|support[^.\n]{0,50}(24\/7|24x7|monday|mon\b|9\s?am|business hours|weekdays?))\b/i,
+      en: "I don't have support hours listed here, so I won't invent a schedule. Share your email or phone and I can connect you with the team.",
+      ru: 'Mere paas support hours listed nahi hain, is liye main schedule ka andaza nahi lagaunga. Email ya phone dein, team se connect kar dunga.',
+    },
+    {
+      ask: /\b(two|multiple|more than one|several)\b[^?]{0,40}\b(websites?|brands?|workspaces?|stores?|domains?)\b|\bmulti[- ]?(site|brand|workspace|store)\b|\bone account\b[^?]{0,40}\b(websites?|brands?)\b/,
+      evidence: /\b(multiple (websites|brands|workspaces|stores|domains)|multi[- ]?(site|brand|workspace|store)|two websites|more than one (website|brand|workspace))\b/i,
+      en: "I don't have multi-website or multi-brand use on one account listed here, so I won't promise it. I can connect you with the team to confirm how accounts and workspaces are set up.",
+      ru: 'Mere paas ek account par multiple websites ya brands ki tafseel listed nahi hai, is liye main wada nahi karunga. Team se confirm karwa dunga.',
+    },
+    {
+      ask: /\b(shopify|woocommerce|magento|bigcommerce)\b[^?]{0,60}\b(sync|synced|catalog|refresh|update[sd]? automatically)\b|\bcatalog(ue)? (sync|refresh)\b|\bauto[- ]?sync\b|\bsync\b[^?]{0,40}\b(catalog|products?|inventory)\b/,
+      evidence: /\b(catalog(ue)? sync|auto[- ]?sync|syncs? (your )?(catalog|products|inventory)|automatically (syncs?|updates?|refreshes?) (your )?(catalog|products|inventory)|products\.json)\b/i,
+      en: "I don't have automatic catalog sync or a refresh schedule listed here, so I won't promise how often products update. I can connect you with the team to confirm how catalog changes are picked up.",
+      ru: 'Mere paas automatic catalog sync ya refresh schedule listed nahi hai, is liye main wada nahi karunga. Team se confirm karwa dunga.',
+    },
+  ];
+  // A combined ask ("human takeover, and support hours?") gets both
+  // halves answered, not just the first pattern that matched.
+  const attrHits = attributeDeclines.filter((a) => a.ask.test(m) && !a.evidence.test(kb));
+  if (attrHits.length > 0) {
+    return attrHits.map((a) => say(a.en, a.ru)).join(' ');
+  }
   if (/\b(abn|acn)\b|business (registration|number)|(gst|tax) (registration )?(number|id)/.test(m)
     && !/\b(abn|acn|gst)[:\s]*\d|business number[:\s]*\d/i.test(kb)) {
     return say(
@@ -2638,10 +2744,13 @@ export type ExtractiveLanguage = DeclineLanguage;
 
 export function buildGroundedExtractiveAnswer(
   message: string,
-  knowledge: string,
+  knowledgeRaw: string,
   language: ExtractiveLanguage = 'en',
   internal = false,
 ): string | null {
+  // Free-tool page chunks never answer an unrelated question
+  // extractively (FAQ-generator / ROI-calculator dumps live).
+  const knowledge = filterToolPageKnowledge(knowledgeRaw || '', message);
   // Multi-intent: "vest price and shipping?" / "price, returns and
   // size?" previously answered only the first regex that matched.
   // Compose one grounded sub-answer per intent topic and join them;
@@ -3133,6 +3242,32 @@ export function buildGroundedExtractiveAnswer(
   ]);
   const namedTerms = queryTerms.filter((t) =>
     !intentVocab.has(t) && !intentStems.has(stemWord(t)));
+
+  // Answerable-but-unlisted gate: when a distinctive thing the
+  // visitor named (catalog, sync, journeys, brands, takeover…)
+  // appears nowhere in this tenant's knowledge, no chunk here
+  // answers the question — quoting the chunk that merely shares a
+  // generic word is a dump, not an answer. Return null so the
+  // caller declines honestly (or the LLM answers from retrieved
+  // chunks with the same grounding). Price asks keep their own
+  // named-product guards below; filler verbs/adverbs are not
+  // distinctive things.
+  if (!priceQuestion && namedTerms.length >= 2) {
+    const filler = new Set(['automatically', 'often', 'full', 'show', 'shows',
+      'shown', 'use', 'using', 'used', 'one', 'two', 'three', 'get', 'getting',
+      'work', 'works', 'working', 'include', 'includes', 'included', 'offer',
+      'offers', 'provide', 'provides', 'hours', 'hour', 'really', 'just',
+      'also', 'well', 'good', 'best', 'many', 'much', 'long', 'take', 'takes',
+      'cheaper', 'cheapest', 'compare', 'compared', 'comparison', 'difference',
+      'better', 'versus', 'expensive', 'affordable']);
+    const distinctive = namedTerms.filter((t) => !filler.has(t));
+    if (distinctive.length >= 2) {
+      const corpus = usableUnits.map((u) => `${u.context} ${u.text}`);
+      const unseen = distinctive.filter((t) =>
+        !corpus.some((text) => termInText(t, text)));
+      if (unseen.length > 0) return null;
+    }
+  }
 
   const scored = usableUnits.map((unit, index) => {
     const haystack = `${unit.context} ${unit.variant || ''} ${unit.text}`.toLowerCase();

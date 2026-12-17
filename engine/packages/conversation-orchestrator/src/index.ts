@@ -38,6 +38,7 @@ export {
   listedContactChannels,
 } from './tenant-grounding';
 export type { CapabilityProfile, Vertical } from './tenant-grounding';
+export { isToolPageChunk, queryAsksAboutTool, filterToolPageKnowledge } from './tool-chunks';
 export {
   normalizeMessageContent,
   normalizeToNormalizedContent,
