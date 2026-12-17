@@ -53,6 +53,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   private queryEmbeddingCache = new Map<string, { vector: number[] | null; ts: number }>();
   /** Query-specific relevance-prefiltered corpora, keyed tenant+terms. */
   private relevantChunkCache = new Map<string, { chunks: TenantChunk[]; ts: number }>();
+  private dumpCache = new Map<string, { text: string; ts: number }>();
   private CACHE_TTL = 600_000;
   /** Hard cap on knowledge text injected into the LLM prompt (~2-3k tokens). */
   private static KNOWLEDGE_CHAR_BUDGET = 10_000;
@@ -61,7 +62,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   /** Corpus cap loaded per tenant for ranking. */
   private static MAX_CORPUS_CHUNKS = 400;
   /** Cap on chunks whose stored vectors are loaded per question. */
-  private static MAX_VECTOR_CHUNKS = 600;
+  private static MAX_VECTOR_CHUNKS = 60;
   /** Cache bounds: chunk entries hold up to MAX_CORPUS_CHUNKS texts each,
    *  and query-embedding keys are visitor-supplied question text, so none
    *  of these maps may grow without limit over a long-lived process. */
@@ -93,6 +94,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   clearTenant(tenantId: string): void {
     this.chunkCache.delete(tenantId);
     this.topicCache.delete(tenantId);
+    this.dumpCache.delete(tenantId);
     for (const key of this.relevantChunkCache.keys()) {
       if (key.startsWith(`${tenantId}\n`)) this.relevantChunkCache.delete(key);
     }
@@ -393,6 +395,8 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
    * whole budget and crowd out every other page.
    */
   getBusinessKnowledge(tenantId: string): string {
+    const cachedDump = this.dumpCache.get(tenantId);
+    if (cachedDump && Date.now() - cachedDump.ts < this.CACHE_TTL) return cachedDump.text;
     const chunks = this.loadTenantChunks(tenantId);
     if (chunks.length === 0) return '';
     const perChunkCap = 2000;
@@ -417,7 +421,9 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     );
     // Factual extractive matching runs over this dump; a 10k budget
     // crowded priced product chunks out behind policy pages.
-    return this.assemble(parts, 36_000);
+    const text = this.assemble(parts, 36_000);
+    this.setCapped(this.dumpCache, tenantId, { text, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_CACHED_TENANTS);
+    return text;
   }
 
   private async embedQuery(query: string): Promise<number[] | null> {
@@ -434,14 +440,14 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
         // the session lock and queued the visitor's next message behind it.
         const [v] = await Promise.race([
           embed([query.slice(0, 8000)]),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('query embedding timeout')), 2500)),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('query embedding timeout')), 800)),
         ]);
         vector = Array.isArray(v) && v.length > 0 ? v : null;
       } catch (err) {
         console.error('[KnowledgeLookup] Query embedding failed; keyword ranking only:', err);
       }
     }
-    this.setCapped(this.queryEmbeddingCache, cacheKey, { vector, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_QUERY_EMBEDDINGS);
+    if (vector) this.setCapped(this.queryEmbeddingCache, cacheKey, { vector, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_QUERY_EMBEDDINGS);
     return vector;
   }
 
