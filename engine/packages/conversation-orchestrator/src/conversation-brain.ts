@@ -2957,7 +2957,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       groundingKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge(effectiveQuery, tenantId || 'default'),
-        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+        // Price/quantity asks answer deterministically from the
+        // ranked pool; a 3.5s race routinely lost to retrieval
+        // latency live and fell back to a dump missing the product.
+        new Promise<string>((resolve) => setTimeout(() => resolve(''),
+          parseRequestedQuantity(message) || salesIntent === 'price' ? 8_000 : 3_500)),
       ]);
     } catch (err) {
       console.error(`[Brain] getRelevantKnowledge failed for tenant ${tenantId}:`, err);
