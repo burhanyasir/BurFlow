@@ -31,16 +31,12 @@ const legacyArticles: BlogArticle[] = [
     slug: 'confidence-guarded-ai-responses',
     title: 'Introducing Confidence-Guarded AI Responses',
     category: 'Product',
-    excerpt: 'How we built token-by-token confidence scoring that prevents low-quality answers from reaching your customers — and what it means for your support team.',
+    excerpt: 'How retrieval strength, verification, and honest declines reduce unsupported answers — and what they cannot guarantee.',
     content: `Every AI support platform claims to deliver accurate answers. But accuracy isn't binary — it's a spectrum. A response can start strong and veer into uncertainty mid-sentence. Traditional systems evaluate confidence at the response level, if at all. That leaves a dangerous blind spot.
 
-We built Confidence-Guarded AI Responses to solve this at the token level. Every token the model generates passes through a real-time confidence scorer that evaluates semantic alignment against grounded sources. If confidence drops below configurable thresholds, the system intervenes — surfacing a citation, requesting clarification, or escalating to a human.
+BurFlow retrieves relevant excerpts from your own content with hybrid keyword and vector search, passes them to a language model as context, and checks generated claims against those sources where verification applies. When support is weak, it is designed to ask a clarifying question or decline honestly and capture the visitor details for your own team, instead of filling the gap from general knowledge.
 
-The architecture is straightforward: a lightweight scorer runs alongside the generation loop, consuming hidden-state embeddings and cross-attention weights. Within 8–12ms of overhead per response, we gain per-token confidence signals that drive guardrails without degrading latency.
-
-For support teams, this means no more "hallucinated" policy quotes, no more confident-sounding but wrong answers. Your customers get responses that are either correct or explicitly flagged as uncertain — with a clear path to resolution.
-
-The approach is to score confidence against retrieved sources and route low-confidence answers to a human instead of guessing.`,
+That reduces invented policy quotes and confident-sounding wrong answers; it does not eliminate them. Answer quality still depends on the accuracy of your source content, so reviewing conversations and fixing the underlying pages matters.`,
     author: 'Product Team',
     authorTitle: 'Product Team, BurFlow',
     date: 'July 15, 2026',
@@ -48,14 +44,12 @@ The approach is to score confidence against retrieved sources and route low-conf
   },
   {
     slug: 'grounding-eliminates-hallucinations',
-    title: 'How Grounding Eliminates Hallucinations in AI Support',
+    title: 'How Grounding Reduces Hallucinations in AI Support',
     category: 'Engineering',
-    excerpt: 'A deep dive into the grounding architecture that ties every response to verifiable sources — eliminating hallucinations at the protocol level.',
+    excerpt: 'How retrieval, verification, and honest declines tie responses to your sources and reduce invented answers — without claiming the risk is zero.',
     content: `Hallucinations are the #1 barrier to production AI support. Models generate fluent text that sounds correct but isn't. Traditional retrieval-augmented generation (RAG) helps, but it doesn't guarantee fidelity — the model can still ignore retrieved context.
 
-Our grounding architecture takes a different approach. Instead of treating retrieved documents as hints, we encode them as hard constraints. The generation process is guided by a grounding verifier that cross-references each claim against source material in real time.
-
-The pipeline has three stages: retrieval, constraint encoding, and verified generation. Retrieval identifies the top-k relevant chunks from the knowledge base. Constraint encoding converts these into structured fact triples that the verifier understands. Verified generation runs the model with active constraint enforcement — if a generated token would produce a claim unsupported by the triples, the verifier suppresses it and the model must either cite a source or rephrase.
+BurFlow retrieves the relevant passages from your knowledge base, gives them to the model as the context for its reply, and verifies generated claims against those passages where that check applies. When the sources do not support an answer, BurFlow is designed to clarify or decline honestly rather than invent one. Grounding makes unsupported answers much less likely, not impossible.
 
 We do not publish benchmark figures for this yet. The practical test is your own content: run a scan, ask the questions your visitors ask, and check the answers against your site.
 
@@ -70,7 +64,7 @@ The full grounding specification is available in our documentation. Implementati
     title: 'Our Current Compliance Status',
     category: 'Security',
     excerpt: 'An honest summary: BurFlow does not currently hold SOC 2 or similar certifications, and we do not claim them.',
-    body: 'A Data Processing Agreement (DPA) is a legally binding contract that defines how a data processor handles personal data on behalf of a data controller. Under GDPR Article 28, a DPA is required whenever a processor handles personal data of EU residents. Our DPA ensures that both parties understand their obligations regarding data protection, security, and confidentiality.',
+    body: 'A Data Processing Agreement (DPA) is a contract that defines how a data processor handles personal data on behalf of a data controller. BurFlow does not currently publish a standard DPA or claim one is in force merely because you use the service; contact us to discuss DPA requirements and we will confirm what we can provide before you rely on it. See /trust/dpa.',
     author: 'Security Team',
     authorTitle: 'Security Team, BurFlow',
     date: 'July 5, 2026',
@@ -91,7 +85,7 @@ Second, the human-AI hybrid model is winning. Pure automation (no human in the l
 
 Third, compliance questions come up early in procurement. Vendors should state plainly which certifications they hold — BurFlow does not currently hold SOC 2 or HIPAA certification, and says so in its trust center.
 
-At BurFlow, we built for this reality from day one. Every feature — from token-level confidence scoring to tenant-isolated encryption — is designed to make compliance a side effect of good engineering.`,
+At BurFlow, we built for this reality from day one. Features such as grounded retrieval, verification, honest declines, and per-workspace partitioning are designed to reduce unsupported answers and keep workspace data separate.`,
     author: 'CEO',
     authorTitle: 'CEO, BurFlow',
     date: 'June 28, 2026',

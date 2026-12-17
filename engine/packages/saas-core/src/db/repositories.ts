@@ -1,6 +1,6 @@
 import type { AsyncSqlDatabase, SqlDatabase } from './types';
 import { User, Tenant, TenantApiKey, Conversation, Message, UsageRecord, TenantSettings, KnowledgeBase, KbDocument, OnboardingProgress, OnboardingStatus, WidgetConfig, RefreshToken, AnalyticsEvent, Subscription, SubscriptionPlan, Invoice, Payment, BillingEvent, PaddleCustomer, UnansweredQuestion, UnansweredQuestionCluster, KnowledgeSuggestion, CitationAnalytics, ConversationInsights, UnansweredQuestionStats, UsageAlert, TeamMember, Invitation, ActivityEvent, AuditLogEntry, EnhancedApiKey, ApiKeyPermission, ApiKeyUsageStats, Webhook, WebhookDelivery, UptimeHistory, SecurityStatus, Incident, ComplianceDocument, DpaDocument, Subprocessor, TopicResponseTemplate, TeamRole, WebhookEvent, SecurityStatusType, IncidentSeverity, IncidentStatus, Lead, QualificationStatus, BuyingIntentLevel, LeadSource, SessionState, SessionNote, WebsiteScan, ScannedPage, ScanStatus, ScanCrawlMode, ScanSchedule, ScannedPageStatus } from '../types';
-import { generateId, hashPassword, generateApiKey, slugify, hashToken } from '../auth';
+import { generateId, hashPassword, generateApiKey, slugify, hashToken, isApiKeyExpired, normalizeApiKeyExpiry } from '../auth';
 import { randomBytes } from 'crypto';
 
 const DEFAULT_SETTINGS: TenantSettings = {
@@ -459,13 +459,21 @@ export class TenantRepository {
 export class ApiKeyRepository {
   constructor(private db: SqlDatabase) {}
 
-  create(tenantId: string, label: string, role: TenantApiKey['role'] = 'end-user'): { key: string; record: TenantApiKey } {
+  // Positional signature matches EnhancedApiKeyRepository.create
+  // (tenantId, label, role, createdBy, expiresAt, permissions): routes
+  // wired with either repository must not have createdBy mistaken for an
+  // expiry. createdBy/permissions are accepted for that compatibility;
+  // the enhanced repository is the one that persists them.
+  create(tenantId: string, label: string, role: TenantApiKey['role'] = 'end-user', _createdBy?: string, expiresAt?: string): { key: string; record: TenantApiKey } {
     const id = generateId();
     const now = new Date().toISOString();
+    // Throws on an unparseable expiry: never mint a never-expiring key
+    // when the caller asked for an expiring one.
+    const normalizedExpiry = normalizeApiKeyExpiry(expiresAt);
     const { raw, prefix, hash, salt } = generateApiKey();
     this.db.prepare(
-      'INSERT INTO tenant_api_keys (id, tenant_id, label, key_prefix, key_hash, salt, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(id, tenantId, label, prefix, hash, salt, role, now);
+      'INSERT INTO tenant_api_keys (id, tenant_id, label, key_prefix, key_hash, salt, role, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(id, tenantId, label, prefix, hash, salt, role, normalizedExpiry, now);
     return { key: raw, record: this.findById(id)! };
   }
 
@@ -479,9 +487,17 @@ export class ApiKeyRepository {
     return rows.map(r => this.mapRow(r));
   }
 
+  /**
+   * The API-key AUTH lookup (publicChatAuth). Revoked and expired keys are
+   * indistinguishable from unknown keys here, so no caller can accidentally
+   * authenticate with a dead key by forgetting its own expiry check.
+   * Expiry is judged by parsed instant (fail-closed on unparseable values),
+   * not lexical string order, so legacy/offset-format rows cannot slip past.
+   */
   findByPrefix(prefix: string): TenantApiKey | null {
     const row = this.db.prepare('SELECT * FROM tenant_api_keys WHERE key_prefix = ? AND revoked_at IS NULL').get(prefix) as any;
-    return row ? this.mapRow(row) : null;
+    if (!row || isApiKeyExpired(row.expires_at)) return null;
+    return this.mapRow(row);
   }
 
   updateLastUsed(id: string): void {
@@ -1347,8 +1363,50 @@ export class RefreshTokenRepository {
     return rows.map(r => this.mapRow(r));
   }
 
-  revoke(id: string): void {
-    this.db.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE id = ?').run(new Date().toISOString(), id);
+  /**
+   * Atomically exchange a refresh token for its replacement (single-use).
+   *
+   * The old handler did SELECT (findByTokenHash) -> revoke(id) -> create()
+   * as three separate statements and ignored whether the revoke actually
+   * claimed the row, so two concurrent exchanges of the same token (e.g.
+   * two API instances sharing PostgreSQL, or a stolen token raced against
+   * the real client) both passed the SELECT and both minted fresh
+   * sessions. Here the claim is a conditional UPDATE
+   * (`revoked_at IS NULL AND expires_at > now`): exactly one racer gets
+   * changes=1, every other gets 0 and null. Claim + replacement INSERT run
+   * in ONE transaction, so a failed insert rolls the claim back instead of
+   * burning the user's only session, and no observer can see the old token
+   * revoked without its replacement existing.
+   *
+   * Returns the claimed row's userId and the new token record, or null when
+   * the token is unknown, revoked, expired, malformed, or already claimed.
+   * Callers that must reject WITHOUT consuming the token (e.g. email
+   * verification enforcement) peek with findByTokenHash first, then call
+   * this as the authoritative claim.
+   */
+  rotate(tokenHash: string, newRawToken: string, newExpiresAt: string): { userId: string; record: RefreshToken } | null {
+    return this.db.transaction(() => {
+      const row = this.db.prepare('SELECT * FROM refresh_tokens WHERE token_hash = ?').get(tokenHash) as any;
+      if (!row || row.revoked_at) return null;
+      const expiryMs = new Date(row.expires_at).getTime();
+      if (!Number.isFinite(expiryMs) || expiryMs <= Date.now()) return null;
+      const now = new Date().toISOString();
+      const claim = this.db.prepare(
+        'UPDATE refresh_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND expires_at > ?'
+      ).run(now, row.id, now);
+      if (claim.changes !== 1) return null;
+      const id = generateId();
+      this.db.prepare('INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(id, row.user_id, hashToken(newRawToken), newExpiresAt, now);
+      return { userId: row.user_id as string, record: this.findById(id)! };
+    })();
+  }
+
+  /** Conditional revoke: returns true only for the caller that claimed it. */
+  revoke(id: string): boolean {
+    const result = this.db.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL')
+      .run(new Date().toISOString(), id);
+    return result.changes > 0;
   }
 
   revokeAllForUser(userId: string): void {
@@ -2269,10 +2327,15 @@ export class EnhancedApiKeyRepository {
   create(tenantId: string, label: string, role: string, createdBy: string, expiresAt?: string, permissions?: ApiKeyPermission[]): { key: string; record: EnhancedApiKey } {
     const id = generateId();
     const now = new Date().toISOString();
+    // Phase 1C root cause: expiresAt was accepted here and silently dropped
+    // (INSERT had no expires_at), so every "expiring" key lived forever.
+    // Normalize/validate first — an unparseable expiry throws instead of
+    // minting a never-expiring key.
+    const normalizedExpiry = normalizeApiKeyExpiry(expiresAt);
     const { raw, prefix, hash, salt } = generateApiKey();
     this.db.prepare(
-      'INSERT INTO tenant_api_keys (id, tenant_id, label, key_prefix, key_hash, salt, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(id, tenantId, label, prefix, hash, salt, role, now);
+      'INSERT INTO tenant_api_keys (id, tenant_id, label, key_prefix, key_hash, salt, role, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(id, tenantId, label, prefix, hash, salt, role, normalizedExpiry, now);
     // Add created_by and permissions via additive columns (try-catch safe)
     try { this.db.prepare('ALTER TABLE tenant_api_keys ADD COLUMN created_by TEXT;').run(); } catch {}
     try { this.db.prepare('ALTER TABLE tenant_api_keys ADD COLUMN permissions TEXT DEFAULT \'[]\';').run(); } catch {}
@@ -2300,11 +2363,17 @@ export class EnhancedApiKeyRepository {
 
   rotate(id: string, tenantId: string): { key: string; record: EnhancedApiKey } | null {
     const existing = this.findById(id);
-    if (!existing || existing.tenantId !== tenantId) return null;
+    // A revoked or expired key stays dead: rotation must not resurrect it
+    // (the old UPDATE left revoked_at/expires_at untouched yet returned a
+    // fresh secret, handing the caller a key that could never — or, before
+    // expiry enforcement, always — authenticate). Issue a new key instead.
+    if (!existing || existing.tenantId !== tenantId || existing.revokedAt || isApiKeyExpired(existing.expiresAt)) return null;
     const { raw, prefix, hash, salt } = generateApiKey();
     const now = new Date().toISOString();
-    this.db.prepare('UPDATE tenant_api_keys SET key_prefix = ?, key_hash = ?, salt = ?, updated_at = ? WHERE id = ?')
-      .run(prefix, hash, salt, now, id);
+    const result = this.db.prepare(
+      'UPDATE tenant_api_keys SET key_prefix = ?, key_hash = ?, salt = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND revoked_at IS NULL'
+    ).run(prefix, hash, salt, now, id, tenantId);
+    if (result.changes !== 1) return null;
     return { key: raw, record: this.findById(id)! };
   }
 
@@ -2321,7 +2390,7 @@ export class EnhancedApiKeyRepository {
 
   getUsageStats(tenantId: string): ApiKeyUsageStats {
     const allKeys = this.db.prepare('SELECT * FROM tenant_api_keys WHERE tenant_id = ?').all(tenantId) as any[];
-    const activeKeys = allKeys.filter(k => !k.revoked_at);
+    const activeKeys = allKeys.filter(k => !k.revoked_at && !isApiKeyExpired(k.expires_at));
     const revokedKeys = allKeys.filter(k => k.revoked_at);
     const totalRequests = allKeys.reduce((sum, k) => sum + (k.total_requests || 0), 0);
     const now = Date.now();

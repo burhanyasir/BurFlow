@@ -19,7 +19,7 @@ ${dim}  API key sync traffic will be transmitted in plaintext.
   Set PIPELINE_URL to an HTTPS endpoint in production, or use localhost for development.${reset}`);
 }
 
-async function syncKeyToPipeline(tenantId: string, apiKey: string, label: string, role: string): Promise<void> {
+async function syncKeyToPipeline(tenantId: string, apiKey: string, label: string, role: string, expiresAt?: string | null): Promise<void> {
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (PIPELINE_SYNC_KEY) {
@@ -30,7 +30,9 @@ async function syncKeyToPipeline(tenantId: string, apiKey: string, label: string
     await fetch(`${PIPELINE_URL}/api/internal/sync-key`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ tenantId, apiKey, label, role }),
+      // Expiry travels with the synced copy: a pipeline-side key without it
+      // would outlive the SaaS-side expiry it was issued with.
+      body: JSON.stringify({ tenantId, apiKey, label, role, expiresAt: expiresAt ?? null }),
       signal: AbortSignal.timeout(5000),
     });
   } catch { /* pipeline may not be available */ }
@@ -93,6 +95,12 @@ export function createApiKeyRoutes(
       const errors = [
         validateRequiredString(label, 'label', { maxLength: LABEL_MAX }),
         validateRequiredEnum(role || 'end-user', 'role', VALID_ROLES),
+        // An unparseable expiry must be a 400, never silently stored as
+        // "no expiry" (a never-expiring key the caller believes expires).
+        ...(expiresAt !== undefined && expiresAt !== null
+          && (typeof expiresAt !== 'string' || !Number.isFinite(new Date(expiresAt).getTime()))
+          ? [{ field: 'expiresAt', message: 'expiresAt must be a valid date/time' }]
+          : []),
       ].filter(Boolean);
 
       if (errors.length > 0) return validationError(res, errors as any);
@@ -105,7 +113,7 @@ export function createApiKeyRoutes(
         expiresAt || undefined, permissions || undefined,
       );
 
-      syncKeyToPipeline(req.user.tenantId, key, label, role || 'end-user');
+      syncKeyToPipeline(req.user.tenantId, key, label, role || 'end-user', record.expiresAt);
 
       safeAuditRepo.record(req.user.tenantId, {
         userId: req.user.sub,
@@ -170,6 +178,10 @@ export function createApiKeyRoutes(
 
       const result = apiKeyRepo.rotate(req.params.id, req.user.tenantId);
       if (!result) return res.status(404).json({ error: 'API key not found' });
+      // The rotated secret (with its original expiry) must reach the
+      // pipeline registry too, or the pipeline keeps honouring only the
+      // pre-rotation secret.
+      syncKeyToPipeline(req.user.tenantId, result.key, result.record.label, result.record.role, result.record.expiresAt);
 
       safeAuditRepo.record(req.user.tenantId, {
         userId: req.user.sub,

@@ -45,7 +45,7 @@ export const PRICING_TIERS: PricingTier[] = [
       '5 team members',
       'Email support',
     ],
-    ctaText: 'Start Free',
+    ctaText: 'Request Starter',
     ctaHref: '/signup?plan=starter',
     isPopular: false,
   },
@@ -65,7 +65,7 @@ export const PRICING_TIERS: PricingTier[] = [
       'Advanced analytics',
       'Priority support',
     ],
-    ctaText: 'Start Free',
+    ctaText: 'Request Pro',
     ctaHref: '/signup?plan=pro',
     isPopular: true,
   },
@@ -76,7 +76,7 @@ export const PRICING_TIERS: PricingTier[] = [
     priceMonthly: 99,
     priceAnnually: 79,
     unit: '/ month',
-    description: 'For regulated industries and enterprise deployments.',
+    description: 'For larger sites with higher conversation volume.',
     features: [
       '25,000 conversations / mo',
       '1,000 documents',
@@ -99,11 +99,11 @@ export const PRICING_FAQS = [
   },
   {
     question: 'What happens when confidence is low?',
-    answer: 'The system evaluates confidence token-by-token. If confidence falls below your set threshold, the assistant asks a clarifying question or seamlessly hands off the conversation to human support staff.',
+    answer: 'When retrieval and verification do not support an answer, BurFlow is designed to ask a clarifying question or decline honestly, and can capture the visitor details for your own team to follow up.',
   },
   {
     question: 'Can I change or upgrade my plan later?',
-    answer: 'Yes. You can upgrade, downgrade, or cancel your subscription at any time directly from your account billing dashboard.',
+    answer: 'Paid plans currently start with an activation request while online checkout is not configured. Cancellation terms are in the Refund & Cancellation Policy at /refund; Whop-billed memberships are cancelled in Whop.',
   },
   {
     question: 'Does BurFlow work with our existing helpdesk?',

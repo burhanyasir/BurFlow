@@ -33,7 +33,7 @@ interface Plan {
   whopCheckoutUrls?: { monthly: string; yearly: string };
   features: string[]; limits: PlanLimits;
 }
-interface CurrentSubscription { planId: string; storedPlan?: string; entitled?: boolean; whopMembershipId?: string | null; planName: string; status: string; currentPeriodStart: string; currentPeriodEnd: string; trialEnd: string | null; cancelledAt: string | null; onTrial: boolean; daysLeftInTrial: number | null; conversationsLimit: number; conversationsUsed: number; documentsLimit: number; documentsUsed: number; teamMembers: number; features: string[]; }
+interface CurrentSubscription { planId: string; storedPlan?: string; entitled?: boolean; whopMembershipId?: string | null; planName: string; status: string; currentPeriodStart: string; currentPeriodEnd: string; trialEnd: string | null; cancelledAt: string | null; pastDueGraceEndsAt?: string | null; onTrial: boolean; daysLeftInTrial: number | null; conversationsLimit: number; conversationsUsed: number; documentsLimit: number; documentsUsed: number; teamMembers: number; features: string[]; }
 interface UsageRecord { date: string; conversations: number; messages: number; documentsUploaded: number; }
 interface PendingRequest { id: string; plan: string; billingPeriod: string; status: string; createdAt: string; }
 
@@ -157,6 +157,17 @@ export default function BillingDashboard() {
   const handleUpgrade = async (plan: Plan) => {
     setCheckoutPlan(plan.id);
     try {
+      // A live Whop membership must switch variant on the SAME
+      // membership — a fresh checkout would create a second renewing
+      // membership and double-bill (server enforces this too).
+      if (currentSub?.whopMembershipId && currentSub.planId !== 'free'
+        && ['active', 'trialing'].includes(currentSub.status)) {
+        const res = await apiClient.post<{ message?: string }>('/billing/change-plan', { plan: plan.id, interval: billingPeriod });
+        setCheckoutPlan(null);
+        addToast(res?.message || `Your plan is now ${plan.name}.`, 'success');
+        await loadData();
+        return;
+      }
       const res = await apiClient.post<{ url?: string }>('/billing/checkout', { plan: plan.id, interval: billingPeriod });
       // Server URL is authoritative — no static fallback on a bad reply.
       if (!openWhopCheckout(plan.id, billingPeriod, res?.url, { allowEnvFallback: false })) {
@@ -348,6 +359,9 @@ export default function BillingDashboard() {
                 )}
                 {fmtDate(currentSub.cancelledAt) && (
                   <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Cancelled on:</dt><dd>{fmtDate(currentSub.cancelledAt)}</dd></div>
+                )}
+                {currentSub.status === 'past_due' && fmtDate(currentSub.pastDueGraceEndsAt) && (
+                  <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Payment grace ends:</dt><dd>{fmtDate(currentSub.pastDueGraceEndsAt)} — update your payment method in Whop before then to keep your plan.</dd></div>
                 )}
                 <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Billed via:</dt><dd>{currentSub.whopMembershipId ? 'Whop (card and cancellation are managed in Whop)' : currentSub.planId === 'free' ? 'Free plan — no payment method' : 'No Whop membership on file'}</dd></div>
               </dl>

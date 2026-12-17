@@ -74,12 +74,12 @@ export const CAPABILITIES = [
   'Human Handoff',
   'Multi-language',
   'Conversation Memory',
-  'Enterprise Security',
+  'Workspace Roles',
 ];
 
 export const FEATURES: LandingFeature[] = [
-  { icon: BookOpen, title: 'Grounded AI', body: 'Every answer cites its source, so your team and your customers can verify — not hope.' },
-  { icon: Gauge, title: 'Confidence Guardrails', body: 'Low-confidence answers escalate automatically, before a bad response reaches a customer.' },
+  { icon: BookOpen, title: 'Grounded AI', body: 'Answers are grounded in your content, and citations can be shown where enabled so sources can be checked.' },
+  { icon: Gauge, title: 'Confidence Guardrails', body: 'When sources do not support an answer, BurFlow is designed to clarify or decline and capture the lead for your team.' },
   { icon: Brain, title: 'Conversation Memory', body: 'Never asks customers the same question twice. Context follows the entire relationship.' },
   { icon: RefreshCw, title: 'Knowledge Sync', body: 'Update your documentation and the AI updates instantly. No retraining, no fine-tuning.' },
   { icon: BarChart3, title: 'Analytics', body: 'Understand what customers ask most, where you\'re losing trust, and where to invest.' },
@@ -105,26 +105,26 @@ export const PLANS: LandingPlan[] = [
     id: 'starter', name: 'Starter', price: '$29', period: '/ month',
     description: 'For small teams launching AI-assisted support.',
     features: ['3,000 conversations / mo', '50 documents', '5 knowledge bases', '5 team members', 'Email support'],
-    cta: 'Choose Starter',
+    cta: 'Request Starter',
   },
   {
     id: 'pro', name: 'Pro', price: '$49', period: '/ month',
     description: 'For growing companies with real support volume.',
     features: ['10,000 conversations / mo', '200 documents', '20 knowledge bases', '20 team members', 'Advanced analytics', 'Priority support'],
-    cta: 'Choose Pro',
+    cta: 'Request Pro',
     featured: true,
   },
   {
     id: 'advanced', name: 'Advanced', price: '$99', period: '/ month',
     description: 'For larger sites with higher conversation volume.',
     features: ['25,000 conversations / mo', '1,000 documents', '50 knowledge bases', '50 team members', 'Advanced controls', 'Dedicated support'],
-    cta: 'Choose Advanced',
+    cta: 'Request Advanced',
   },
 ];
 
 export const FAQS: LandingFAQ[] = [
   { question: 'How does BurFlow actually work?', answer: 'BurFlow scans your website and learns from your pages, documents, and offers so it can answer product questions, qualify interest, and guide visitors toward the best next step.' },
-  { question: 'What happens when the AI isn\'t confident?', answer: 'Low-confidence answers never reach your customer. BurFlow routes the conversation to a human agent with full context, transcript, and suggested reply, so handoffs feel seamless.' },
+  { question: 'What happens when the AI isn\'t confident?', answer: 'When the available sources do not support an answer, BurFlow is designed to clarify or decline honestly and can capture the visitor details as a lead or demo request for your own team to follow up. Grounding reduces invented answers; it cannot guarantee none ever occur.' },
   { question: 'Which knowledge sources can we connect?', answer: 'Your public website pages, documents you upload, and FAQs you add. There are no native Notion, Confluence, Google Drive, SharePoint, or Zendesk connectors — add that content as a public URL or an uploaded document.' },
   { question: 'How is workspace data handled?', answer: 'Each workspace has its own knowledge base, conversations, and team roles. See the trust center for current data-handling details, and contact us about requirements for regulated industries before relying on BurFlow for them.' },
   { question: 'How long does it take to go live?', answer: 'Start with a website scan, review what BurFlow learned, then add the widget snippet to your site.' },

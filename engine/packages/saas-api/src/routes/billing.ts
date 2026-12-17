@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { SubscriptionRepository, TenantRepository, InvoiceRepository, PaymentRepository, BillingEventRepository, getPlanConfig, getTierById, WHOP_TIERS, WHOP_TRIAL_DAYS, getTierWhopPlanId, isWhopConfigured, whopCheckoutConfigState, whopVariantId, effectivePlanId, normalizePlanId, ConversationRepository, UsageRepository, KbDocumentRepository } from '@conversation-engine/saas-core';
+import { SubscriptionRepository, TenantRepository, InvoiceRepository, PaymentRepository, BillingEventRepository, getPlanConfig, getTierById, WHOP_TIERS, WHOP_TRIAL_DAYS, getTierWhopPlanId, isWhopConfigured, whopCheckoutConfigState, whopVariantId, effectivePlanId, normalizePlanId, pastDueGraceEndsAt, ConversationRepository, UsageRepository, KbDocumentRepository } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validationError, validateRequiredEnum, VALID_SUBSCRIPTION_PLANS } from '../middleware/validate';
 import { adminOrOwner, ownerOnly, effectiveRole } from '../middleware/roles';
@@ -122,6 +122,9 @@ export function createBillingRoutes(
         scheduledChangeAction: sub?.scheduledChangeAction || null,
         scheduledChangeAt: sub?.scheduledChangeAt || null,
         cancelAtPeriodEnd: sub?.scheduledChangeAction === 'cancel',
+        // Bounded past_due grace deadline (Phase 1C): after this the
+        // paid plan meters as free until a recovery payment lands.
+        pastDueGraceEndsAt: pastDueGraceEndsAt(sub),
         onTrial: sub?.status === 'trialing' || false,
         daysLeftInTrial,
         conversationsLimit: planConfig.conversationLimit,
@@ -236,6 +239,32 @@ export function createBillingRoutes(
     return res.status(502).json({ error: 'Checkout is temporarily unavailable. Please try again shortly.', provider: 'whop', checkoutConfigured: true, code: 'checkout_provider_error' });
   }
 
+  /**
+   * A workspace with a live Whop membership must never be sent to a
+   * fresh checkout: checkout creates a SECOND membership and both
+   * renew — the plan-change double charge (Phase 1C). Plan changes go
+   * through Whop's change_variant on the existing membership instead.
+   * past_due counts as live (Whop is still retrying that membership);
+   * cancelled/expired memberships may check out again.
+   */
+  function liveWhopMembership(tenantId: string) {
+    const sub = subRepo.findByTenant(tenantId);
+    if (!sub?.paddleSubscriptionId) return null;
+    if (!['active', 'trialing', 'past_due'].includes(sub.status)) return null;
+    if (normalizePlanId(sub.plan) === 'free') return null;
+    return sub;
+  }
+
+  /** Billing interval of the bound variant, from its recorded price id. */
+  function currentInterval(sub: { plan: string; paddlePriceId?: string }): 'month' | 'year' | null {
+    if (!sub.paddlePriceId) return null;
+    if (sub.paddlePriceId === getTierWhopPlanId(sub.plan, 'year')
+      || sub.paddlePriceId === whopVariantId(sub.plan, 'year')) return 'year';
+    if (sub.paddlePriceId === getTierWhopPlanId(sub.plan, 'month')
+      || sub.paddlePriceId === whopVariantId(sub.plan, 'month')) return 'month';
+    return null;
+  }
+
   router.post('/checkout', billingAdmin, requireJsonObject, async (req: Request, res: Response) => {
     const rawPlan = String(req.body?.plan || '');
     const interval = billingPeriodFromBody(req.body);
@@ -248,6 +277,19 @@ export function createBillingRoutes(
       // checkout_not_configured sent downgrading customers to the
       // plan-request flow instead of cancelling in Whop.
       return res.status(409).json({ error: 'The Free plan needs no checkout. To downgrade, cancel your membership in Whop — access continues until the period ends.', provider: 'whop', code: 'free_plan_no_checkout', portalUrl: process.env.WHOP_PORTAL_URL || 'https://whop.com/hub' });
+    }
+    // Double-charge guard: a live Whop membership already bills this
+    // workspace; a new checkout would create a second one. Route the
+    // customer to change-plan (change_variant) instead.
+    const live = liveWhopMembership(req.tenantId || '');
+    if (live) {
+      return res.status(409).json({
+        error: live.status === 'past_due'
+          ? 'Your Whop membership is past due and Whop is retrying the payment. Update your payment method in Whop — a new checkout would bill you twice.'
+          : 'You already have an active Whop membership. Use Change plan instead of a new checkout so you are not billed twice.',
+        provider: 'whop', code: 'existing_membership_use_change_plan',
+        currentPlan: normalizePlanId(live.plan), portalUrl: process.env.WHOP_PORTAL_URL || 'https://whop.com/hub',
+      });
     }
     let boundUrl = '';
     try {
@@ -279,21 +321,78 @@ export function createBillingRoutes(
       }
       const interval = billingPeriodFromBody(req.body);
       if (!interval) return validationError(res, [{ field: 'billingPeriod', message: 'Must be month or year' }]);
-      // Tenant-bound checkout configuration only (metadata tenant_id), so a
-      // plan-change purchase paid with a different email still credits this
-      // workspace; never a static unbound link.
-      let boundUrl = '';
+
+      // No live Whop membership (free / owner-activated): a tenant-bound
+      // checkout is the first membership, not a second one.
+      if (!sub.paddleSubscriptionId || normalizePlanId(sub.plan) === 'free') {
+        let boundUrl = '';
+        try {
+          boundUrl = await tenantBoundCheckoutUrl(newPlan, interval, req.tenantId || '');
+        } catch (err: any) {
+          return checkoutErrorResponse(err, res);
+        }
+        if (!boundUrl) {
+          return res.status(503).json({ error: `Plan "${newPlan}" checkout is not configured yet on Whop`, checkoutConfigured: false, code: 'checkout_not_configured' });
+        }
+        return res.status(409).json({ error: 'Change plan through Whop checkout', checkoutUrl: boundUrl, plan: newPlan, tenantBound: true });
+      }
+
+      // Live membership: NEVER a fresh checkout (that created a second
+      // renewing membership — the double charge). Switch the existing
+      // membership's variant in Whop (POST /memberships/{id}/
+      // change_variant, proration_behavior 'none': no charge now, the
+      // new price applies at the next renewal, same renewal date).
+      // Whop only allows same-currency, same-billing-period changes,
+      // so a month<->year switch cannot be done this way and must not
+      // fall back to checkout either — the customer cancels at period
+      // end in Whop and checks out after it ends (or contacts support).
+      const fromInterval = currentInterval(sub as any);
+      if (normalizePlanId(sub.plan) === newPlan && (fromInterval === null || fromInterval === interval)) {
+        return res.status(409).json({ error: `You are already on the ${newPlan} plan.`, provider: 'whop', code: 'already_on_plan', plan: newPlan });
+      }
+      if (fromInterval !== null && fromInterval !== interval) {
+        return res.status(409).json({
+          error: 'Switching between monthly and yearly billing cannot be done on your current Whop membership without double-billing. Cancel at period end in Whop, then choose the new billing period after it ends — or contact support and we will move you.',
+          provider: 'whop', code: 'plan_change_interval_unsupported',
+          portalUrl: process.env.WHOP_PORTAL_URL || 'https://whop.com/hub',
+        });
+      }
+      const variantId = whopVariantId(newPlan, interval) || getTierWhopPlanId(newPlan, interval);
+      const apiKey = process.env.WHOP_API_KEY;
+      if (!apiKey || !variantId) {
+        return res.status(503).json({ error: 'Plan changes are not configured yet on Whop. Contact support to change your plan — do not buy a second membership.', checkoutConfigured: false, code: 'checkout_not_configured' });
+      }
+      let resp: any;
       try {
-        boundUrl = await tenantBoundCheckoutUrl(newPlan, interval, req.tenantId || '');
+        resp = await fetch(`https://api.whop.com/api/v1/memberships/${encodeURIComponent(sub.paddleSubscriptionId)}/change_variant`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+            'api-version-date': process.env.WHOP_API_VERSION_DATE || '2026-10-27-2',
+          },
+          body: JSON.stringify({ variant_id: variantId, proration_behavior: 'none' }),
+          signal: AbortSignal.timeout(15000),
+        });
       } catch (err: any) {
-        return checkoutErrorResponse(err, res);
+        createContextLogger(logger).warn({ err, plan: newPlan }, 'Whop change_variant request failed');
+        return res.status(502).json({ error: 'Plan change is temporarily unavailable. Please try again shortly — your current plan is unchanged.', provider: 'whop', code: 'plan_change_provider_error' });
       }
-      if (!boundUrl) {
-        return res.status(503).json({ error: `Plan "${newPlan}" checkout is not configured yet on Whop`, checkoutConfigured: false, code: 'checkout_not_configured' });
+      if (!resp.ok) {
+        createContextLogger(logger).warn({ status: resp.status, plan: newPlan }, 'Whop change_variant rejected');
+        return res.status(502).json({ error: 'Whop could not change your plan. Your current plan is unchanged — please contact support.', provider: 'whop', code: 'plan_change_provider_error' });
       }
-      // Plan changes happen by purchasing the new tier on Whop; the webhook
-      // activates it. Never flip the plan locally without payment.
-      return res.status(409).json({ error: 'Change plan through Whop checkout', checkoutUrl: boundUrl, plan: newPlan, tenantBound: true });
+      // Whop accepted the switch on the SAME membership. Reflect it
+      // locally now (the membership.updated webhook will confirm with
+      // the same values); period dates and membership id are unchanged,
+      // so there is exactly one renewing membership throughout.
+      subRepo.update(req.tenantId!, { plan: newPlan, paddlePriceId: variantId } as any);
+      tenantRepo.update(req.tenantId!, { plan: newPlan } as any);
+      return res.json({
+        changed: true, plan: newPlan, interval, provider: 'whop',
+        message: `Your plan is now ${newPlan}. No charge today — the new price applies at your next renewal${sub.currentPeriodEnd ? ` on ${sub.currentPeriodEnd.slice(0, 10)}` : ''}.`,
+        currentPeriodEnd: sub.currentPeriodEnd || null,
+      });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Plan change failed');
       res.status(500).json({ error: 'Failed to change plan' });

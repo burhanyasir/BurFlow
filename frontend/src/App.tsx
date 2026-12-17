@@ -100,6 +100,7 @@ const DpaPage = lazy(() => import('./pages/trust/DpaPage'));
 const ResponsibleAIPage = lazy(() => import('./pages/trust/ResponsibleAIPage'));
 const GroundedAnswersPage = lazy(() => import('./pages/trust/GroundedAnswersPage'));
 const TermsPage = lazy(() => import('./pages/legal/TermsPage'));
+const RefundPage = lazy(() => import('./pages/legal/RefundPage'));
 const CookiesPage = lazy(() => import('./pages/legal/CookiesPage'));
 
 const DashboardPage = lazy(() => import('./pages/admin/dashboard/DashboardPage'));
@@ -211,6 +212,8 @@ function RoutesWithAnimation() {
         <Route path="/methodology" element={<PublicRoute><SEO title="How Grounding Works | BurFlow" description="How BurFlow grounding works: answers are retrieved from your own content and verified before they are shown to visitors." canonicalPath="/methodology" /><MethodologyPage /></PublicRoute>} />
         <Route path="/terms" element={<PublicRoute><SEO title="Terms of Service | BurFlow" description="The terms that govern use of the BurFlow AI sales agent service." canonicalPath="/terms" /><TermsPage /></PublicRoute>} />
         <Route path="/cookies" element={<PublicRoute><SEO title="Cookie Policy | BurFlow" description="How BurFlow uses cookies on its website and widget." canonicalPath="/cookies" /><CookiesPage /></PublicRoute>} />
+        <Route path="/refund" element={<PublicRoute><SEO title="Refund & Cancellation Policy | BurFlow" description="How cancelling a BurFlow subscription works, when paid access ends, and when a refund is available." canonicalPath="/refund" /><RefundPage /></PublicRoute>} />
+        <Route path="/refunds" element={<Navigate to="/refund" replace />} />
         <Route path="/demo" element={<PublicRoute><DemoPage /></PublicRoute>} />
         <Route path="/free-tools" element={<PublicRoute><ToolsPage /></PublicRoute>} />
         <Route path="/tools" element={<Navigate to="/free-tools" replace />} />

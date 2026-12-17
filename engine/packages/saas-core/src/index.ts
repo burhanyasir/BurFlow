@@ -47,6 +47,7 @@ export {
   hashPassword, comparePassword, generateToken, verifyToken,
   generateApiKey, verifyApiKey, generateId, slugify,
   generateVerificationToken, generateResetToken, isExpired,
+  isApiKeyExpired, normalizeApiKeyExpiry,
   hashToken,
 } from './auth';
 export { LeadService } from './services/lead-service';
@@ -135,7 +136,7 @@ export {
 export type {
   WhopTierConfig, WhopPriceConfig, WhopCountryPriceOverride, WhopCheckoutConfigState,
 } from './config/whop-plans';
-export { WHOP_PLANS, getPlanLimits, effectivePlanId, isSubscriptionEntitled } from './config/plan-limits';
+export { WHOP_PLANS, getPlanLimits, effectivePlanId, isSubscriptionEntitled, PAST_DUE_GRACE_DAYS, PAST_DUE_GRACE_ACTION, pastDueGraceEndsAt } from './config/plan-limits';
 export type { EntitlementSubscription } from './config/plan-limits';
 export type { WhopPlanConfig, PlanLimits } from './config/plan-limits';
 // Plan/quota catalog only. StripeClient and the Stripe checkout types are

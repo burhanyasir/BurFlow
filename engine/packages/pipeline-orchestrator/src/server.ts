@@ -689,12 +689,18 @@ app.post('/api/internal/sync-key', express.json(), async (req, res) => {
       return res.status(401).json({ error: auth.reason });
     }
 
-    const { tenantId, apiKey, label, role } = req.body;
+    const { tenantId, apiKey, label, role, expiresAt } = req.body;
     if (!tenantId || !apiKey) {
       return res.status(400).json({ error: 'tenantId and apiKey are required' });
     }
+    // Fail-closed: a malformed expiry must not seed a never-expiring
+    // pipeline copy of a key the SaaS side issued as expiring.
+    if (expiresAt !== undefined && expiresAt !== null
+      && (typeof expiresAt !== 'string' || !Number.isFinite(new Date(expiresAt).getTime()))) {
+      return res.status(400).json({ error: 'expiresAt must be a valid date/time' });
+    }
     tenantRegistry.seedTenant(tenantId, 'active');
-    tenantRegistry.seedApiKey(tenantId, apiKey, label || 'synced', role || 'end-user');
+    tenantRegistry.seedApiKey(tenantId, apiKey, label || 'synced', role || 'end-user', expiresAt ?? null);
     res.json({ success: true });
   } catch (err: any) {
     logger.error({ err }, 'Failed to sync API key');

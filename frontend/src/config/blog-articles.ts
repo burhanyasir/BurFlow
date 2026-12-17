@@ -150,7 +150,7 @@ export const blogArticles: BlogArticle[] = [
   },
   {
     slug: 'grounding-eliminates-hallucinations',
-    title: 'How Grounding Eliminates Hallucinations',
+    title: 'How Grounding Reduces Hallucinations',
     excerpt:
       'A deep dive into the grounding architecture that ties every response to verifiable sources.',
     category: 'Engineering',

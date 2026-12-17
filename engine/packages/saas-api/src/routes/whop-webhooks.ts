@@ -4,6 +4,7 @@ import {
   SubscriptionRepository, TenantRepository, UserRepository,
   InvoiceRepository, PaymentRepository, BillingEventRepository,
   PaddleCustomerRepository, findPlanByWhopPlanId, getTierWhopPlanId, SubscriptionPlan,
+  PAST_DUE_GRACE_DAYS, PAST_DUE_GRACE_ACTION,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 
@@ -82,6 +83,18 @@ export function verifyWhopSignature(secret: string, id: string, timestamp: strin
 
 export const WHOP_ACTIVATE_EVENTS = new Set(['payment.succeeded', 'membership.activated', 'membership.went_valid']);
 export const WHOP_DEACTIVATE_EVENTS = new Set(['membership.deactivated', 'membership.went_invalid']);
+/**
+ * Refund / dispute events (Phase 1C; Whop docs 2026-12-17,
+ * developer/guides/refunds-and-disputes): refund.created /
+ * refund.updated and dispute.created / dispute.updated /
+ * dispute_alert.created. These used to fall through to 'ignore', so a
+ * fully refunded (or chargeback-lost) workspace kept its paid plan and
+ * its invoice still read 'paid'. payment.refunded is accepted as a
+ * legacy alias. NOTE: the Whop webhook subscription must include
+ * these event types or they never arrive.
+ */
+export const WHOP_REFUND_EVENTS = new Set(['refund.created', 'refund.updated', 'payment.refunded']);
+export const WHOP_DISPUTE_EVENTS = new Set(['dispute.created', 'dispute.updated', 'dispute_alert.created']);
 /** Status-carrying events: classified by data.status, see whopEventAction. */
 export const WHOP_MEMBERSHIP_UPDATE_EVENTS = new Set(['membership.updated', 'membership.cancel_at_period_end_changed']);
 
@@ -154,6 +167,10 @@ export interface ParsedWhopEvent {
   currentPeriodEnd: string;
   amount: number | null;
   currency: string;
+  /** Payment the event is about (refund/dispute target); '' if absent. */
+  paymentId: string;
+  /** Cumulative refunded amount when the payload carries one. */
+  refundedAmount: number | null;
 }
 
 /** Parse both the current flat Whop payload and the older nested shape. */
@@ -207,10 +224,21 @@ export function parseWhopEvent(event: any): ParsedWhopEvent {
     ),
     amount,
     currency,
+    paymentId: str(
+      data.payment_id, data.payment?.id,
+      type.startsWith('payment.') ? data.id : '',
+    ),
+    refundedAmount: (() => {
+      const c = data.refunded_amount ?? data.payment?.refunded_amount;
+      if (typeof c === 'number' && Number.isFinite(c)) return c;
+      if (c && typeof c === 'object' && Number.isFinite(Number(c.amount))) return Number(c.amount);
+      if (typeof c === 'string' && c.trim() && Number.isFinite(Number(c))) return Number(c);
+      return null;
+    })(),
   };
 }
 
-export type WhopAction = 'activate' | 'deactivate' | 'past_due' | 'ignore' | 'unknown';
+export type WhopAction = 'activate' | 'deactivate' | 'past_due' | 'refund' | 'dispute' | 'ignore' | 'unknown';
 
 /**
  * What a Whop event means for workspace entitlement. Membership events
@@ -223,6 +251,8 @@ export type WhopAction = 'activate' | 'deactivate' | 'past_due' | 'ignore' | 'un
  */
 export function whopEventAction(parsed: ParsedWhopEvent): WhopAction {
   const { type, status } = parsed;
+  if (WHOP_REFUND_EVENTS.has(type)) return 'refund';
+  if (WHOP_DISPUTE_EVENTS.has(type)) return 'dispute';
   if (type === 'payment.succeeded') return 'activate';
   if (WHOP_DEACTIVATE_EVENTS.has(type)) return 'deactivate';
   if (WHOP_ACTIVATE_EVENTS.has(type) || WHOP_MEMBERSHIP_UPDATE_EVENTS.has(type)) {
@@ -372,6 +402,110 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
     } as any);
   }
 
+  /**
+   * Refund / dispute reconciliation (Phase 1C).
+   * - The invoice for the refunded/disputed payment is marked
+   *   refunded / partially_refunded / refund_pending / disputed —
+   *   payment history must not keep reading 'paid' for returned money.
+   * - Entitlement is revoked only for a FULL refund (or a lost /
+   *   prevented dispute) on the membership currently bound to the
+   *   tenant, and only when the refunded payment belongs to the
+   *   current period: refunding an old period's payment after a
+   *   renewal already paid must not kill the renewed plan. A partial
+   *   refund keeps the plan (Whop keeps the membership valid too).
+   * - Pending/processing refunds and open disputes record state but
+   *   do not revoke yet; the terminal refund.updated / dispute.updated
+   *   does. Failed/cancelled refunds change nothing.
+   * `revoke=false` is the stale/out-of-order path: invoice truth is
+   * still recorded, entitlement is left to the newer event.
+   */
+  function applyRefundOrDispute(tenantId: string, parsed: ParsedWhopEvent, data: any, revoke: boolean): void {
+    const isDispute = WHOP_DISPUTE_EVENTS.has(parsed.type);
+    const status = parsed.status;
+    if (!deps.subRepo.findByTenant(tenantId)) deps.subRepo.init(tenantId, 'free');
+    const sub = deps.subRepo.findByTenant(tenantId)!;
+    const invoice = parsed.paymentId ? deps.invoiceRepo.findByPaddleInvoiceId(parsed.paymentId) : null;
+    // An invoice belonging to another tenant must never be mutated by
+    // this tenant's event (attribution said this tenant; the payment
+    // record disagrees — trust neither for the invoice row).
+    const ownInvoice = invoice && invoice.tenantId === tenantId ? invoice : null;
+
+    const refundedTotal = parsed.refundedAmount ?? parsed.amount;
+    const invoiceAmount = ownInvoice?.amount ?? null;
+    const isFull = isDispute
+      ? status === 'lost' || status === 'prevented'
+      : refundedTotal !== null && invoiceAmount !== null && invoiceAmount > 0
+        ? refundedTotal >= invoiceAmount - 0.005
+        // No invoice/amount to compare: a terminal refund status with
+        // no partial amount stated is treated as full (Whop's
+        // membership auto-update does the same); an explicit amount
+        // with no invoice cannot be proven partial, so it also
+        // revokes — the owner can re-activate from the dead-letter /
+        // billing-event record if it was in fact partial.
+        : true;
+    const isPending = !isDispute && ['pending', 'processing', 'refund_processing'].includes(status);
+    const isFailed = !isDispute && ['failed', 'refund_failed', 'canceled', 'cancelled'].includes(status);
+    const disputeOpen = isDispute && !['lost', 'prevented', 'won', 'warning_closed'].includes(status);
+
+    if (ownInvoice && !isFailed) {
+      const nextStatus = isDispute
+        ? status === 'won' || status === 'warning_closed'
+          ? (ownInvoice.status === 'disputed' ? 'paid' : ownInvoice.status)
+          : isFull ? 'refunded' : 'disputed'
+        : isPending ? 'refund_pending' : isFull ? 'refunded' : 'partially_refunded';
+      if (nextStatus !== ownInvoice.status) {
+        deps.invoiceRepo.upsert({
+          tenantId, paddleInvoiceId: ownInvoice.paddleInvoiceId, subscriptionId: sub.id,
+          status: nextStatus, amount: ownInvoice.amount, currency: ownInvoice.currency,
+          paidAt: ownInvoice.paidAt || undefined,
+          periodStart: ownInvoice.periodStart, periodEnd: ownInvoice.periodEnd,
+        } as any);
+      }
+    } else if (!ownInvoice && parsed.paymentId && !isFailed && !disputeOpen) {
+      // No invoice was ever recorded for this payment (webhook gap):
+      // record the refund itself so payment history shows the reversal
+      // instead of nothing. Amount is the refunded total when known.
+      deps.invoiceRepo.upsert({
+        tenantId, paddleInvoiceId: parsed.paymentId, subscriptionId: sub.id,
+        status: isPending ? 'refund_pending' : 'refunded',
+        amount: refundedTotal ?? 0, currency: parsed.currency,
+        paidAt: str(data.created_at) || new Date().toISOString(),
+        periodStart: sub.currentPeriodStart || new Date().toISOString(),
+        periodEnd: sub.currentPeriodEnd || new Date().toISOString(),
+      } as any);
+    }
+
+    if (!revoke || isFailed || isPending || disputeOpen || !isFull) return;
+    if (sub.plan === 'free') return;
+    // Only the bound membership's refund revokes (plan change leaves
+    // two memberships briefly; refunding the old one must not kill
+    // the new paid plan).
+    const bound = sub.paddleSubscriptionId || '';
+    if (bound && parsed.membershipId && bound !== parsed.membershipId) return;
+    // Old-period payment refunded after renewal: keep the renewed plan.
+    // (currentPeriodStart is stamped at delivery time, so also check
+    // for a later paid invoice covering a newer period.)
+    if (ownInvoice?.periodEnd && sub.currentPeriodStart
+      && ownInvoice.periodEnd <= sub.currentPeriodStart) return;
+    if (ownInvoice?.periodEnd) {
+      const { invoices } = deps.invoiceRepo.findByTenant(tenantId, 1, 100);
+      const renewed = invoices.some((inv: any) =>
+        inv.paddleInvoiceId !== ownInvoice.paddleInvoiceId
+        && ['paid', 'partially_refunded', 'disputed'].includes(inv.status)
+        && inv.periodEnd && inv.periodEnd > ownInvoice.periodEnd);
+      if (renewed) return;
+    }
+    deps.subRepo.update(tenantId, {
+      status: 'cancelled', plan: 'free', cancelledAt: new Date().toISOString(),
+      scheduledChangeAction: null, scheduledChangeAt: null,
+    } as any);
+    deps.tenantRepo.update(tenantId, { plan: 'free', subscriptionStatus: 'cancelled' } as any);
+    createContextLogger(logger).warn(
+      { tenantId, type: parsed.type, paymentId: parsed.paymentId },
+      'Whop full refund / lost dispute — paid plan revoked',
+    );
+  }
+
   router.post('/', (req: Request, res: Response) => {
     if (!secret) return res.status(503).json({ error: 'Whop webhooks not configured' });
     const raw: Buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body || {}));
@@ -423,6 +557,9 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
         const latest = latestAppliedEventTimeMs(tenantId);
         if (latest !== null && parsed.eventTimeMs < latest) {
           recordInvoice(tenantId, parsed, data);
+          // A stale refund still tells the truth about its invoice;
+          // it just must not revoke a plan a newer event reactivated.
+          if (action === 'refund' || action === 'dispute') applyRefundOrDispute(tenantId, parsed, data, false);
           recordEvent(eventId, type, 'ignored:stale-out-of-order', tenantId, event);
           return res.json({ received: true, ignored: 'stale-out-of-order' });
         }
@@ -482,6 +619,7 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
           ...(parsed.cancelAtPeriodEnd === true
             ? { scheduledChangeAction: 'cancel', scheduledChangeAt: parsed.currentPeriodEnd || null }
             : parsed.cancelAtPeriodEnd === false
+              || subBefore?.scheduledChangeAction === PAST_DUE_GRACE_ACTION
               ? { scheduledChangeAction: null, scheduledChangeAt: null }
               : {}),
         } as any);
@@ -492,6 +630,8 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
           paddleCustomerId: parsed.customerId || undefined,
         } as any);
         recordInvoice(tenantId, parsed, data);
+      } else if (action === 'refund' || action === 'dispute') {
+        applyRefundOrDispute(tenantId, parsed, data, true);
       } else if (action === 'past_due' || action === 'deactivate') {
         // Only the membership currently bound to the tenant may downgrade
         // it. A deactivation for an older membership (plan change leaves
@@ -505,10 +645,30 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
         if (!sub) deps.subRepo.init(tenantId, 'free');
         if (action === 'past_due') {
           // Renewal charge failed, Whop is retrying: keep the plan, mark
-          // past_due. The terminal membership.updated downgrades if the
-          // retries exhaust; payment.succeeded reactivates if one lands.
+          // past_due — but grace is BOUNDED (Phase 1C). Stamp the
+          // deadline (period end / event time + PAST_DUE_GRACE_DAYS)
+          // into scheduled_change_*; entitlement and widget serving
+          // stop there even if the terminal membership.updated never
+          // arrives. Repeat past_due events (each retry) must NOT
+          // extend the deadline, or grace is unlimited again — keep
+          // the earliest stamped deadline.
           if (sub && sub.plan !== 'free') {
-            deps.subRepo.update(tenantId, { status: 'past_due' } as any);
+            const alreadyStamped = sub.status === 'past_due'
+              && sub.scheduledChangeAction === PAST_DUE_GRACE_ACTION
+              && !!sub.scheduledChangeAt;
+            // Anchor on the failed period end (event time only when
+            // no period is recorded), not delivery time: a
+            // late-delivered webhook must not extend grace, and the
+            // deadline must match the auth bound (tenant period end
+            // + grace) so widget serving and quota stop together.
+            const anchorMs = timeMs(sub.currentPeriodEnd) ?? parsed.eventTimeMs ?? Date.now();
+            deps.subRepo.update(tenantId, {
+              status: 'past_due',
+              ...(alreadyStamped ? {} : {
+                scheduledChangeAction: PAST_DUE_GRACE_ACTION,
+                scheduledChangeAt: new Date(anchorMs + PAST_DUE_GRACE_DAYS * 86400000).toISOString(),
+              }),
+            } as any);
             deps.tenantRepo.update(tenantId, { subscriptionStatus: 'past_due' } as any);
           }
         } else {

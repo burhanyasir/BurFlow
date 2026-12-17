@@ -46,6 +46,7 @@ const footerColumns = [
       { label: 'Trust center', to: '/trust' },
       { label: 'Privacy policy', to: '/privacy' },
       { label: 'Terms of service', to: '/terms' },
+      { label: 'Refund & cancellation', to: '/refund' },
       { label: 'Cookie policy', to: '/cookies' },
     ],
   },

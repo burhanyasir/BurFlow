@@ -20,7 +20,7 @@ const sections = [
   },
   {
     title: 'Where Data Is Processed',
-    body: 'Our website is hosted on Vercel, our API on Render, and our database on Neon (PostgreSQL). Email is sent through Resend and payments through Whop. AI providers process conversation text as described above. These providers may process data in the United States and other countries, so data may be transferred outside your country. The full list is on our subprocessors page.',
+    body: 'Our website is hosted on Vercel, our API on Render, and our database on Neon (PostgreSQL). Email is sent through Resend and payments through Whop. AI providers process conversation text as described above. These providers may process data in the United States and other countries, so data may be transferred outside your country. We do not offer selectable data-residency regions, so contact us before relying on BurFlow if data location is a requirement. The full list is on our subprocessors page.',
   },
   {
     title: 'Data Retention and Deletion',

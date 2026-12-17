@@ -79,6 +79,32 @@ export function isExpired(expiry: string): boolean {
   return new Date(expiry).getTime() < Date.now();
 }
 
+/**
+ * API-key expiry, fail-closed. `null`/`undefined` means the key was issued
+ * with no expiry and stays valid until revoked. Any other value must parse
+ * to a future instant: an expired OR unparseable expiry is dead, never
+ * silently treated as "no expiry" (that silent drop was the Phase 1C bug:
+ * expiresAt was accepted at creation, never stored, never checked).
+ */
+export function isApiKeyExpired(expiresAt: string | null | undefined, now: number = Date.now()): boolean {
+  if (expiresAt === null || expiresAt === undefined) return false;
+  const t = new Date(expiresAt).getTime();
+  return !Number.isFinite(t) || t <= now;
+}
+
+/**
+ * Validate + normalize a caller-supplied expiry to ISO-8601 UTC for storage
+ * (lexical comparison then stays exact on SQLite and PostgreSQL). Throws on
+ * anything unparseable instead of storing a key that would never expire.
+ * Returns null for "no expiry".
+ */
+export function normalizeApiKeyExpiry(expiresAt: string | null | undefined): string | null {
+  if (expiresAt === null || expiresAt === undefined) return null;
+  const t = typeof expiresAt === 'string' ? new Date(expiresAt).getTime() : NaN;
+  if (!Number.isFinite(t)) throw new Error('Invalid expiresAt: must be a valid date/time');
+  return new Date(t).toISOString();
+}
+
 export function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
