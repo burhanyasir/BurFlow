@@ -640,6 +640,8 @@ export class ChatWidget {
       .cw-preopen-pill:hover { background:var(--cw-primary-color,#006248) !important; color:#fff !important; }
       /* Assistant message row — stacked column so chips render below the bubble */
       .cw-message-assistant { display:flex !important; flex-direction:column !important; align-items:flex-start !important; width:100% !important; margin-bottom:12px; }
+      .cw-message-user { display:flex !important; flex-direction:column !important; align-items:flex-end !important; width:100% !important; margin-bottom:12px; }
+      .cw-message-user .cw-message-bubble { align-self:flex-end !important; margin-left:auto !important; }
       .cw-message-assistant .cw-message-bubble { max-width:85%; align-self:flex-start; background-color:#f3f4f6; border-radius:12px; padding:10px 14px; }
       /* Quick Reply Container attached UNDER the message */
       .cw-message-chips { display:flex !important; flex-wrap:wrap !important; gap:6px !important; margin-top:8px !important; width:100% !important; justify-content:flex-start !important; }
@@ -1851,7 +1853,11 @@ export class ChatWidget {
 
     // Independent UI watchdog: even if the fetch/stream layer hangs
     // without settling (proxy buffering, throttled timers), the visitor
-    // must never stare at an empty bubble past 25s.
+    // must never stare at an empty bubble forever. It must outlast the
+    // stream attempt (25s) plus the non-stream fallback retry (25s) in
+    // stream-client, or it would abort a slow-but-valid free-text answer
+    // and show 'temporarily unavailable' while chips (fast deterministic
+    // answers) kept working — the exact failure seen live 2026-12-18.
     const watchdog = setTimeout(() => {
       if (assistantMsg.streaming && !assistantMsg.content.replace(/[✨\s]/g, '')) {
         assistantMsg.streaming = false;
@@ -1862,7 +1868,7 @@ export class ChatWidget {
         this.updateSendButton();
         this.abortController?.abort();
       }
-    }, 15_000);
+    }, 55_000);
 
     try {
       await streamChat({

@@ -136,8 +136,10 @@ describe('streamChat', () => {
         'x-widget-token': 'widget-token-xyz',
         'x-session-id': 's-456',
       }),
-      body: JSON.stringify({ message: '', sessionId: 's-456', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
     }));
+    const sentBody = JSON.parse((fetchFn as any).mock.calls[0][1].body);
+    expect(sentBody).toMatchObject({ message: '', sessionId: 's-456', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    expect(sentBody.idempotencyKey).toBeTruthy();
   });
 
   it('sends message text in request body', async () => {
@@ -154,9 +156,10 @@ describe('streamChat', () => {
       onError: vi.fn(),
     });
 
-    expect(fetchFn).toHaveBeenCalledWith('http://test/api/chat/stream', expect.objectContaining({
-      body: JSON.stringify({ message: 'Hello widget', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
-    }));
+    expect(fetchFn).toHaveBeenCalledWith('http://test/api/chat/stream', expect.objectContaining({ method: 'POST' }));
+    const sentBody = JSON.parse((fetchFn as any).mock.calls[0][1].body);
+    expect(sentBody).toMatchObject({ message: 'Hello widget', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    expect(sentBody.idempotencyKey).toBeTruthy();
   });
 
   it('ignores AbortError silently', async () => {

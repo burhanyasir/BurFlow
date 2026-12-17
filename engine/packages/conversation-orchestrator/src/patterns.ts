@@ -1,7 +1,7 @@
 // Canonical pattern definitions — single source of truth
 // All modules MUST import from here; no inline regex duplicates allowed.
 
-export const GREETING_PATTERNS = /^(?:hi|hello|hey|howdy|greetings|good morning|good afternoon|good evening|good day|yo|sup|heya|nice to meet you)\b/i;
+export const GREETING_PATTERNS = /^(?:hi|hello|hey|howdy|greetings|welcome|salam|assalamu alaikum|aoa|good morning|good afternoon|good evening|good day|yo|sup|heya|nice to meet you)\b/i;
 
 // Extended greeting patterns used by rapport-repair's isPureGreeting
 // to also classify "how are you" variants as greetings (for pass-through routing).
