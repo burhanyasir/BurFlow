@@ -77,7 +77,8 @@ import { createHardeningRoutes } from './routes/hardening';
 import { validateUUID } from './middleware/validate';
 import { errorHandler, requestContextMiddleware, createNotFoundHandler } from './middleware/structured-error';
 import { createQuotaGuard } from './middleware/quota-guard';
-import { setEmailProvider } from './services/email';
+import { setEmailProvider, getEmailService, isEmailConfigured } from './services/email';
+import { startReminderScheduler } from './services/reminder-dispatch';
 import { ResendEmailProvider } from './services/resend-email';
 import { createAnalyticsRoutes } from './routes/analytics';
 import { createActionInboxRoutes } from './routes/action-inbox';
@@ -775,9 +776,10 @@ app.use('/api/audit', auth, tenantGuard, createAuditRoutes(auditLogRepo));
 // ─── Omnichannel: WhatsApp Business API ──────────────────────────
 // Mounted BEFORE the protected /api/webhooks routes below — Meta's
 // webhook verification + event delivery must NOT pass auth middleware.
-const whatsappTenantId = process.env.WHATSAPP_TENANT_ID
-  || tenantRepo.findBySlug('demo-tenant')?.id
-  || 'demo-tenant';
+// Fail closed: no demo/default tenant fallback. Without an explicit
+// WHATSAPP_TENANT_ID + WHATSAPP_PHONE_NUMBER_ID mapping, inbound
+// WhatsApp webhooks are dropped by the route, never routed to demo.
+const whatsappTenantId = process.env.WHATSAPP_TENANT_ID || undefined;
 app.use('/api/webhooks/whatsapp', createWhatsAppRoutes({
   conversationRepo,
   messageRepo,
@@ -856,6 +858,7 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
 
 // ─── Graceful Shutdown ────────────────────────────────────────
 let server: ReturnType<typeof app.listen> | null = null;
+let reminderSchedulerTimer: NodeJS.Timeout | null = null;
 let shuttingDown = false;
 let shutdownExitCode = 0;
 function shutdown(signal: string) {
@@ -871,6 +874,7 @@ function shutdown(signal: string) {
   logger.info({ signal }, 'Shutting down gracefully');
   kbIndexWorker.stop(); // Stop accepting new crawl jobs
   webhookDeliveryWorker.stop();
+  if (reminderSchedulerTimer) clearInterval(reminderSchedulerTimer);
   const forceExit = setTimeout(() => {
     logger.info('Forcing shutdown');
     process.exit(shutdownExitCode);
@@ -979,6 +983,28 @@ if (require.main === module) {
       logger.info('Autopilot scheduler started');
     } catch (err) {
       logger.error({ err }, 'Autopilot scheduler failed to start (non-fatal)');
+    }
+
+    // Booking reminder scheduler: every 5 minutes, send due email
+    // reminders (24h/1h before confirmed slots, booking timezone) for
+    // visitors with recorded booking consent. Skips honestly when
+    // email is not configured; REMINDER_SCHEDULER=off disables.
+    try {
+      reminderSchedulerTimer = startReminderScheduler({
+        leadRepo,
+        send: (payload) => getEmailService().send(payload),
+        emailConfigured: isEmailConfigured,
+        listTenantIds: () => (db.prepare('SELECT id FROM tenants').all() as Array<{ id: string }>).map((r) => r.id),
+      });
+      if (reminderSchedulerTimer) {
+        logger.info(
+          { emailConfigured: isEmailConfigured() },
+          isEmailConfigured()
+            ? 'Booking reminder scheduler started'
+            : 'Booking reminder scheduler started but email is not configured — due reminders will be skipped and left queued');
+      }
+    } catch (err) {
+      logger.error({ err }, 'Booking reminder scheduler failed to start (non-fatal)');
     }
 
     // Start the background KB index worker (polls kb_jobs table)

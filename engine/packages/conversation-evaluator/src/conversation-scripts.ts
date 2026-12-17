@@ -3,7 +3,7 @@ import { PersonaType, ScenarioType } from './types';
 // QUARANTINE (claims honesty): baseResponses are an evaluator baseline, not
 // marketing copy and not a source of product claims. They must describe
 // built reality only: widget snippet, scanned site/documents, lead capture,
-// booking *requests* the team confirms (reminders queued, never sent),
+// booking *requests* the team confirms (email reminders for confirmed bookings with consent; no SMS),
 // signed lead webhooks (lead.captured/lead.qualified), Slack/email lead
 // alerts, REST API. No native Shopify/HubSpot/Salesforce/Zapier/Intercom/
 // Calendly/EHR/POS integration, no order-status/checkout/add-to-cart in
@@ -382,7 +382,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'Yes, we are fully HIPAA compliant. We sign BAAs with all healthcare customers, encrypt all PHI at rest and in transit, and our infrastructure is audited annually by a third party.',
       'It takes appointment requests in chat for your team to confirm. It does not integrate with Epic, Athenahealth, or other EHRs, cannot check a live calendar, and cannot reschedule or cancel in a scheduling system.',
       'The bot can check a patient\'s insurance against your accepted plans list. For complex cases, it collects the details and passes them to your billing team with full context.',
-      'No reminder messages are sent. Reminder entries are queued in BurFlow only; a confirmed booking can export as an .ics file so a calendar app fires its own alarms, or your team contacts the patient.',
+      'Email reminders are sent automatically 24h and 1h before a confirmed booking when the patient gave booking contact consent and email sending is configured. There are no SMS reminders, and a confirmed booking can also export as an .ics file so a calendar app fires its own alarms.',
       'Yes, the bot supports English and Spanish natively, and can switch between them mid-conversation if the patient switches. More languages can be added based on your patient demographics.',
     ],
   },
@@ -424,10 +424,10 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
     ],
     baseResponses: [
       'Our HIPAA-compliant plan starts at $149/month for clinics. This includes the BAA, encrypted data storage, and all compliance features. For a clinic your size, that\'s the standard plan.',
-      'Plans cover the website agent, knowledge, leads, and booking requests. Appointment scheduling against a live calendar and sent reminders are not features at any price.',
+      'Plans cover the website agent, knowledge, leads, and booking requests with email reminders for confirmed bookings. Appointment scheduling against a live calendar is not a feature at any price.',
       'The BAA is included at no extra cost. We sign it as part of onboarding — no upcharge for compliance. It\'s standard for all our healthcare customers.',
-      'You can trial the website agent and booking-request inbox. There is no calendar connection or reminder sending to set up.',
-      'No standalone reminders module exists, because no reminder messages are sent. Booking requests and the reminder queue are part of the lead inbox.',
+      'You can trial the website agent and booking-request inbox. There is no calendar connection to set up; email reminders for confirmed bookings run automatically when email sending is configured.',
+      'No standalone reminders module exists. Booking requests and their email reminders are part of the lead inbox, and reminders only go to confirmed bookings whose visitor gave booking contact consent.',
     ],
   },
 
@@ -469,9 +469,9 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
     baseResponses: [
       'I\'ll create your trial account now. You\'ll need your clinic name, address, and a basic idea of which features you want to start with. The BAA will be ready for signature within the hour.',
       'There is no calendar connection or OAuth authorization. The bot collects a preferred date/time as a request; your team checks availability and confirms.',
-      'SMS reminders cannot go live — no reminder messages are sent at all. Reminders stay queued in BurFlow; use the .ics export or contact patients yourselves.',
-      'There are no reminder templates, because no reminders are sent. The booking-request confirmation wording tells the visitor the team will confirm.',
-      'The dashboard shows booking requests and a queued-reminder list marked not sent. It does not show sent/delivered/confirmed reminder status.',
+      'SMS reminders cannot go live — there is no SMS sending. Email reminders are sent for confirmed bookings with recorded consent; for phone-only patients, use the .ics export or contact them yourselves.',
+      'Reminder emails use a fixed wording with the slot and timezone; there is no template editor. The booking-request confirmation wording tells the visitor the team will confirm.',
+      'The dashboard shows booking requests and each reminder\'s real status — queued, sent, failed, expired or cancelled. It does not show whether the visitor read or confirmed the reminder.',
     ],
   },
 

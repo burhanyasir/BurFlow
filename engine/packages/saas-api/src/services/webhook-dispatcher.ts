@@ -6,6 +6,34 @@ import { createHmac, timingSafeEqual } from 'crypto';
 
 const logger = createLogger('saas-api:webhook-dispatcher');
 
+/**
+ * Consent-internal fields are our compliance record (consent grant/STOP
+ * opt-out state and raw metadata), not integration data. They must never
+ * leave in an outbound webhook — a receiver must not be able to replay,
+ * forge or infer opt-out internals — while legitimate lead/booking
+ * fields (name, email, phone, booking slot/service/status) pass through.
+ * Applied centrally at enqueue so EVERY caller (chat booking spread,
+ * leads serializeLead metadata, WhatsApp) is covered class-wide.
+ * Internal STOP/opt-out state stays in the DB and still gates sends.
+ */
+const CONSENT_INTERNAL_KEYS = new Set([
+  'consent', 'consentsource', 'consentat', 'consentscope', 'consentrecord',
+  'marketingconsent', 'optout', 'optoutat', 'optedout', 'optedoutat',
+  'unsubscribed', 'unsubscribedat', 'stopat', 'stoprequested',
+]);
+export function stripConsentInternals<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(v => stripConsentInternals(v)) as T;
+  if (value && typeof value === 'object' && !(value instanceof Date)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (CONSENT_INTERNAL_KEYS.has(k.toLowerCase().replace(/[_-]/g, ''))) continue;
+      out[k] = stripConsentInternals(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
 /** Sign a webhook payload with HMAC-SHA256. Returns the hex signature. */
 export function signWebhookPayload(body: string, secret: string): string {
   return createHmac('sha256', secret).update(body).digest('hex');
@@ -41,7 +69,7 @@ export function enqueueWebhookEvent(
   payload: Record<string, unknown>,
 ): number {
   const webhooks = findMatchingWebhooks(webhookRepo, tenantId, eventType);
-  const body = JSON.stringify(payload);
+  const body = JSON.stringify(stripConsentInternals(payload));
 
   // Signing happens in the delivery worker, fresh at send time (the
   // enqueue-time headers were computed here and never persisted).

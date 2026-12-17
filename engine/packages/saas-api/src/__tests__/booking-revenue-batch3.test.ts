@@ -212,7 +212,7 @@ describe('booking calendar + revenue API', () => {
 
     const queue = await request('GET', '/api/leads/bookings/reminders', undefined, tokenA);
     expect(queue.body.total).toBe(2);
-    expect(queue.body.deliveryNote).toContain('no reminder message has been sent');
+    expect(queue.body.deliveryNote).toContain('Email reminders for confirmed bookings are sent automatically');
 
     const ics = await request('GET', '/api/leads/bookings/booking_1/calendar.ics', undefined, tokenA);
     expect(ics.status).toBe(200);

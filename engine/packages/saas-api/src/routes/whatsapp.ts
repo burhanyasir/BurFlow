@@ -19,8 +19,9 @@ import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
 import { requireJsonObject, MESSAGE_MAX } from '../middleware/validate';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
-import { detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY } from '../services/booking';
-import type { LeadCaptureOptions } from './chat';
+import { detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, advanceBooking, bookingSummary, type BookingDraft } from '../services/booking';
+import { consentRecord, isStopMessage, STOP_REPLY } from '../services/booking-lifecycle';
+import { sanitizeOrderContext, type LeadCaptureOptions } from './chat';
 
 const logger = createLogger('saas-api:whatsapp');
 
@@ -116,11 +117,11 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
 
   // One Meta app (one app secret) can serve several phone numbers, so a
   // valid signature alone does not prove the message was sent to THIS
-  // tenant's number. When a phone_number_id is configured, payloads for
-  // any other number (or with none) are acknowledged and ignored instead
-  // of being routed into the configured tenant and answered from its
-  // number. Unconfigured keeps the legacy single-number behaviour —
-  // outbound sends already require WHATSAPP_PHONE_NUMBER_ID.
+  // tenant's number. FAIL CLOSED: inbound is processed only when BOTH a
+  // tenant and its phone_number_id are configured AND the payload's
+  // phone_number_id matches exactly. Unconfigured/unmapped/mismatched
+  // payloads are acknowledged and dropped — never routed into a demo or
+  // default tenant, never answered, never creating a lead/booking.
   const resolvePhoneNumberId = (): string => {
     return (options.phoneNumberId || process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
   };
@@ -132,6 +133,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
     message: string;
     leadCapture?: { email?: string; phone?: string; name?: string; company?: string } | null;
     buyingIntentScore: number;
+    orderContext?: Record<string, unknown> | null;
   }) => {
     if (!leadOptions?.leadService) return;
     try {
@@ -144,7 +146,14 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
         name: llmCapture.name ?? regexExtracted.name,
         company: llmCapture.company ?? regexExtracted.company,
       };
-      if (!hasContactInfo(extracted) && input.buyingIntentScore < 60) return;
+      const orderContext = sanitizeOrderContext(input.orderContext);
+      // Explicit order intent is a high-intent lead even before a
+      // contact exists: capture it with the product context so the
+      // CRM row is created now and the contact turn merges onto it
+      // (metadata merge preserves orderContext).
+      const effectiveScore = orderContext?.intent === 'order'
+        ? Math.max(input.buyingIntentScore, 60) : input.buyingIntentScore;
+      if (!hasContactInfo(extracted) && effectiveScore < 60) return;
 
       const result = leadOptions.leadService.upsertLead({
         tenantId: input.tenantId,
@@ -154,10 +163,10 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
         phone: extracted?.phone,
         name: extracted?.name,
         company: extracted?.company,
-        leadScore: input.buyingIntentScore,
-        buyingIntent: mapScoreToBuyingIntent(input.buyingIntentScore),
+        leadScore: effectiveScore,
+        buyingIntent: mapScoreToBuyingIntent(effectiveScore),
         source: 'whatsapp',
-        metadata: { message: input.message.slice(0, 500), channel: 'whatsapp' },
+        metadata: { message: input.message.slice(0, 500), channel: 'whatsapp', ...(orderContext ? { orderContext } : {}) },
       });
       if (!result) return;
 
@@ -224,8 +233,10 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
   const processInboundMessage = async (message: WhatsAppTextMessage, value: WhatsAppWebhookValue): Promise<{ status: number; error?: string }> => {
     const tenantId = resolveTenantId();
     if (!tenantId) {
-      logger.error('WHATSAPP_TENANT_ID not configured');
-      return { status: 500, error: 'WhatsApp tenant not configured' };
+      // Fail closed, ack-drop: a 5xx only makes Meta retry a message we
+      // will never route; processing it would land it on a wrong tenant.
+      logger.warn('WhatsApp webhook dropped: no tenant mapped (fail closed)');
+      return { status: 200 };
     }
 
     // Self-sent messages from the business phone are echoed back by Meta — ignore.
@@ -298,6 +309,78 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
       return { status: 200 };
     }
 
+    // STOP/opt-out parity: record opt-out on the lead, confirm, stop.
+    if (isStopMessage(normalizedText)) {
+      try {
+        const prior: any = leadOptions?.leadRepo?.findBySession(tenantId, sessionId);
+        if (prior) leadOptions!.leadRepo!.upsertBySession({
+          tenantId, sessionId, conversationId,
+          metadata: { ...((prior.metadata as any) || {}), optOut: true, consent: false, optOutAt: new Date().toISOString() },
+        } as any);
+      } catch { /* reply still sent */ }
+      messageRepo.create({ conversationId, tenantId, role: 'assistant', content: STOP_REPLY, sequenceNumber: conversation.messageCount + 2 });
+      conversationRepo.incrementMessageCount(conversation.id);
+      conversationRepo.incrementMessageCount(conversation.id);
+      const r = await client.sendWhatsAppMessage(message.from, STOP_REPLY);
+      return r.ok ? { status: 200 } : { status: 502, error: 'Failed to deliver WhatsApp message' };
+    }
+
+    // Booking parity: WhatsApp runs the same deterministic booking flow
+    // as the widget and stores the same bookingRequests record, so a
+    // WhatsApp booking is visible/decidable in the dashboard.
+    {
+      let existingDraft: BookingDraft | null = null;
+      try {
+        const lead: any = leadOptions?.leadRepo?.findBySession(tenantId, sessionId);
+        const stored = lead?.metadata?.booking as BookingDraft | undefined;
+        if (stored && stored.status === 'collecting') existingDraft = stored;
+      } catch { /* best-effort */ }
+      const turn = advanceBooking(existingDraft, normalizedText, {});
+      if (turn && !turn.escaped) {
+        let saved = false;
+        if (!turn.cancelled && (turn.draft.name || turn.draft.contact || turn.complete)) {
+          try {
+            const prior: any = leadOptions?.leadRepo?.findBySession(tenantId, sessionId);
+            const priorRequests: any[] = Array.isArray(prior?.metadata?.bookingRequests) ? prior.metadata.bookingRequests : [];
+            const bookingRequests = turn.complete && !priorRequests.some((r: any) => r?.id === turn.draft.id)
+              ? [...priorRequests, { ...turn.draft, source: 'whatsapp' }] : priorRequests;
+            const metadata = {
+              ...((prior?.metadata as any) || {}),
+              booking: { ...turn.draft, source: 'whatsapp' }, bookingRequests,
+              message: bookingSummary(turn.draft),
+              ...(turn.complete ? consentRecord('whatsapp_booking_request') : {}),
+            };
+            if (leadOptions?.leadService) {
+              leadOptions.leadService.upsertLead({
+                tenantId, sessionId, conversationId,
+                email: turn.draft.email, phone: turn.draft.phone || message.from, name: turn.draft.name,
+                leadScore: turn.complete ? 90 : 75, buyingIntent: 'high', source: 'whatsapp', metadata,
+              });
+              saved = true;
+            } else if (leadOptions?.leadRepo) {
+              leadOptions.leadRepo.upsertBySession({
+                tenantId, sessionId, conversationId,
+                email: turn.draft.email, phone: turn.draft.phone || message.from, name: turn.draft.name,
+                qualificationStatus: 'sales_qualified', leadScore: turn.complete ? 90 : 75,
+                buyingIntent: 'high', source: 'whatsapp', metadata,
+              } as any);
+              saved = true;
+            }
+          } catch (err: any) {
+            logger.error({ err }, 'WhatsApp booking persistence failed');
+          }
+        }
+        const reply = turn.complete && !saved
+          ? "I have all the details, but I could not save the request just now, so nothing has been sent yet. Please send 'retry' in a moment."
+          : turn.reply;
+        messageRepo.create({ conversationId, tenantId, role: 'assistant', content: reply, sequenceNumber: conversation.messageCount + 2 });
+        conversationRepo.incrementMessageCount(conversation.id);
+        conversationRepo.incrementMessageCount(conversation.id);
+        const r = await client.sendWhatsAppMessage(message.from, reply);
+        return r.ok ? { status: 200 } : { status: 502, error: 'Failed to deliver WhatsApp message' };
+      }
+    }
+
     if (options.checkConversationQuota && !options.checkConversationQuota(tenantId)) {
       const limitReply = 'We have reached the conversation limit for this workspace this month. Please try again after the reset, or ask the account owner to upgrade the plan.';
       messageRepo.create({
@@ -336,7 +419,8 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
       response: finalResponse,
       buyingIntentScore,
       leadCapture,
-    } = pipelineResult;
+      orderContext,
+    } = pipelineResult as any;
 
     captureLeadFromTurn({
       tenantId,
@@ -345,6 +429,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
       message: normalizedText,
       leadCapture,
       buyingIntentScore,
+      orderContext,
     });
 
     messageRepo.create({
@@ -427,8 +512,9 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
         const value = change.value;
         if (!value || !Array.isArray(value.messages)) continue;
         const expectedPhoneNumberId = resolvePhoneNumberId();
-        if (expectedPhoneNumberId && String(value.metadata?.phone_number_id ?? '') !== expectedPhoneNumberId) {
-          logger.warn('WhatsApp webhook for unbound phone_number_id ignored');
+        if (!resolveTenantId() || !expectedPhoneNumberId
+          || String(value.metadata?.phone_number_id ?? '') !== expectedPhoneNumberId) {
+          logger.warn('WhatsApp webhook dropped: unmapped tenant/phone_number_id (fail closed)');
           continue;
         }
 

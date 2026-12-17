@@ -2184,6 +2184,22 @@ export class ChatWidget {
           view.textContent = 'View product →';
           view.style.cssText = 'font-size:11.5px;font-weight:600;color:#0f766e;margin-top:2px;';
           body.appendChild(view);
+        } else if (card.title) {
+          // A card without a product URL was a dead end. Give it a
+          // real next step: ask in chat, where the deterministic
+          // order path replies with the store link or lead capture
+          // for exactly this product.
+          const ask = document.createElement('button');
+          ask.type = 'button';
+          ask.className = 'cw-card-order';
+          ask.textContent = 'Ask to order →';
+          ask.style.cssText = 'font-size:11.5px;font-weight:600;color:#0f766e;margin-top:2px;padding:4px 0;min-height:28px;background:none;border:none;cursor:pointer;text-align:left;font-family:inherit;';
+          ask.addEventListener('click', () => {
+            if (this.isStreaming) return;
+            if (this.inputEl) this.inputEl.value = `I want to order the ${card.title}`;
+            this.send();
+          });
+          body.appendChild(ask);
         }
         el.appendChild(body);
         wrap.appendChild(el);

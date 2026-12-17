@@ -731,7 +731,7 @@ export function detectSalesIntent(message: string): SalesIntent {
     // "Cheapest" is a comparison over the catalogue, not an objection.
     || /\b(cheapest|lowest[- ]priced|lowest price|least expensive|most affordable)\b/.test(m)) return 'comparison';
   if (/\b(too expensive|expensive|pricey|overpriced|cheaper|discount|promo|coupon|any offers?|special offer|best deal|on sale|mehnga|mehenga|mehngi)\b/.test(m)) return 'objection';
-  if (/\b(buy|order|checkout|purchase|add to cart|i want|i'll take|lena hai|order karna)\b/.test(m)) return 'buy';
+  if (isOrderIntent(m)) return 'buy';
   if (/\b(ship|shipping|deliver|delivery|postage|dispatch|arrive)\b/.test(m)) return 'shipping';
   if (/\b(sizes?|sizing|fit|measure|weight|kg|chest|breed)\b/.test(m)) return 'size';
   if (/\b(stock|available|availability|in stock)\b/.test(m)) return 'stock';
@@ -2362,6 +2362,266 @@ export function buildWrongSizeExchangeAnswer(
     return language === 'roman-urdu'
       ? `Size ghalat ho jaye to ${days} din ke andar exchange ho jata hai.`
       : `If the size is wrong, you can exchange within ${days} days of delivery.`;
+  }
+  return null;
+}
+
+
+// ─── Deterministic product / order path ─────────────────────────────
+// Product and order intent previously had no deterministic branch:
+// "order karna hai" / "buy this" fell through to the LLM or the
+// out-of-knowledge reply, vague "best product" suppressed cards
+// entirely, and a card without a URL rendered as a dead end. This
+// builder is the class-level fix for store verticals: a named or
+// best/show ask returns grounded catalogue cards (real URL only
+// when the tenant knowledge carries one), an order ask returns the
+// product/order link or an honest lead-capture next step, and the
+// product context rides along for the CRM. Prices, URLs and stock
+// are never invented; non-store verticals get null (no shopping
+// leak into SaaS/clinic/etc.).
+
+export interface OrderContext {
+  intent: 'order' | 'product';
+  productTitle?: string;
+  price?: string;
+  url?: string;
+  variants?: string[];
+  nextStep: 'product-link' | 'store-link' | 'ask-variant' | 'lead-capture' | 'ask-product';
+}
+
+export interface ProductOrderFlow {
+  reply: string;
+  cards: ProductCard[];
+  orderContext: OrderContext;
+}
+
+const STORE_VERTICALS = new Set(['pet', 'beauty', 'home', 'ecommerce']);
+
+/** Explicit order/buy intent, English + Roman Urdu. Order-support
+ *  asks (status, tracking, cancel, already ordered) and payment-
+ *  method questions are NOT buy intent; negations are not either. */
+export function isOrderIntent(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  if (/\b(order status|track(ing)? (my |the )?order|where is my order|cancel (my |the )?order|change (my |the )?order|already ordered|my order (is|was|has)|order number)\b/.test(m)) return false;
+  if (/\b(not buying|don'?t want to buy|do not want to buy|just browsing|just looking|nahi lena|nahi chahiye)\b/.test(m)) return false;
+  if (/\b(how (do|can) i pay|payment methods?|pay (by|with) (card|visa|mastercard|paypal))\b/.test(m)
+    && !/\b(order|buy|purchase)\b/.test(m)) return false;
+  return /\b(how (do|can|to) i? ?(order|buy|purchase)|order (karna|karun|karoon|kaise|kar dein|kar do|karna hai|this|it|the|a|an|one|now)|place (an? )?order|i want to (order|buy|purchase)|want to buy|buy (this|it|the|a|an|one|now)|purchase (this|it|the)|add to cart|checkout (this|it|now)|i'?ll take (this|it|the|one)|lena hai|le loon|mangwana hai|order karna|i want (this|it|the|one)|buy|purchase)\b/.test(m);
+}
+
+/** Vague best / show-me-the-range product ask (no named item). */
+export function isCatalogueAsk(message: string): boolean {
+  const m = (message || '').trim().toLowerCase();
+  return /^(the )?(best|top|most popular|popular|recommended|best[- ]selling)( product| plan| option| service| item| one| seller)?[?.!]*$/.test(m)
+    || /\b(what|which) (is|are) (the |your )?(best|top|most popular|popular|recommended|best[- ]selling)\b[^?]*\b(product|plan|option|service|item|one|seller)s?\b/.test(m)
+    || /\b(best|top|popular|recommended) (product|plan|option|service|item)s?\s*(please)?[?.!]*$/.test(m)
+    || /\b(show|list|see) (me )?(your |the )?(products?|range|catalogue|catalog|best sellers?|collection)\b/.test(m)
+    || /\bwhat (products?|items?) do you (sell|have|offer)\b/.test(m)
+    || /\bwhat do you sell\b/.test(m)
+    || /\bbest[- ]sellers?\b/.test(m);
+}
+
+/** True when this turn should take the deterministic product/order
+ *  path (used by the brain to merge the full catalogue pool). */
+export function isProductOrderIntent(message: string): boolean {
+  return isOrderIntent(message) || isCatalogueAsk(message)
+    || /\b(tell me (more )?about|show me|details? (of|about)|more info)\b/i.test(message || '');
+}
+
+function validHttpUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.toString() : undefined;
+  } catch { return undefined; }
+}
+
+/** Store link only when actually known: tenant profile link, a
+ *  catalogue card's own host, or the dominant storefront host in
+ *  the knowledge. Never a guessed domain. */
+function knownStoreUrl(
+  cards: ProductCard[], knowledge: string, profileUrl?: string,
+): string | undefined {
+  const fromProfile = validHttpUrl(profileUrl);
+  if (fromProfile) return fromProfile;
+  for (const card of cards) {
+    const url = validHttpUrl(card.url);
+    if (url) return new URL(url).origin;
+  }
+  const hosts = new Map<string, number>();
+  for (const match of (knowledge || '').matchAll(/https?:\/\/[^\s)"'<>]+/gi)) {
+    const url = validHttpUrl(cleanUrl(match[0]));
+    if (!url || IMAGE_RE.test(url) || isPlatformBoilerplateUrl(url)) continue;
+    const host = new URL(url).hostname.toLowerCase();
+    if (/^(cdn|images?|static|assets?)\./.test(host)) continue;
+    hosts.set(host, (hosts.get(host) || 0) + 1);
+  }
+  const ranked = [...hosts.entries()].sort((a, b) => b[1] - a[1]);
+  return ranked.length ? `https://${ranked[0][0]}` : undefined;
+}
+
+export function buildProductOrderFlow(input: {
+  message: string;
+  history?: string[];
+  cards: ProductCard[];
+  knowledge?: string;
+  language?: VisitorLanguage;
+  capability: ChipCapability;
+  storeUrl?: string;
+}): ProductOrderFlow | null {
+  const cap = input.capability || {};
+  // Store verticals only: a SaaS/clinic/restaurant/education tenant
+  // must never get shopping cards or an order path from this builder.
+  if (!cap.ordering || !cap.vertical || !STORE_VERTICALS.has(cap.vertical)) return null;
+  const message = input.message || '';
+  const ru = input.language === 'roman-urdu';
+  const order = isOrderIntent(message);
+  const catalogueAsk = isCatalogueAsk(message);
+  const salesIntent = detectSalesIntent(message);
+  // Other deterministic flows own these turns (comparison, size,
+  // objection, shipping/returns/stock/price-only questions).
+  if (!order && !catalogueAsk
+    && ['comparison', 'size', 'objection', 'shipping', 'returns', 'stock', 'price'].includes(salesIntent)) {
+    return null;
+  }
+  if (!order && /\b(wash|care|clean|ingredients?|material|colou?rs?|warranty|guarantee)\b/i.test(message)) return null;
+
+  const cards = dedupeCards((input.cards || []).filter((c) => c.title && (c.price || c.url)));
+  // Named product: this message first, then the conversation (a
+  // bare "buy this" / "order karna hai" inherits the product the
+  // visitor was just looking at).
+  const named = bindNamedCards(cards, message)[0]
+    || (order ? bindNamedCards(cards, (input.history || []).join(' '))[0] : undefined);
+  const detailAsk = /\b(tell me (more )?about|show me|details?|more info|about the)\b/i.test(message);
+  const bareNamed = !!named && message.trim().split(/\s+/).length <= 6
+    && salesIntent !== 'price';
+  if (!order && !catalogueAsk && !(named && (detailAsk || bareNamed))) return null;
+
+  const priceBit = (c: ProductCard) => (c.price ? ` — ${c.price}` : '');
+  const shippingBit = () => {
+    if (!/\b(ship|shipping|deliver|delivery|postage)\b/i.test(message)) return '';
+    const sentence = freeShippingSentence(
+      analyzeFreeShipping(input.knowledge || ''), ru ? 'roman-urdu' : 'en');
+    return sentence ? ` ${sentence}` : '';
+  };
+  const leadAsk = (title?: string) => ru
+    ? `Apna email ya phone number bhej dein${title ? ` aur bata dein ke aap ko ${title} chahiye` : ''} — team order mein madad kar degi.`
+    : `Share your email or phone${title ? ` and mention the ${title}` : ''} and the team will help you complete the order.`;
+
+  // ── Named product (product detail or order for a known item) ──
+  if (named) {
+    const url = validHttpUrl(named.url);
+    const variants = named.variants?.length ? named.variants : undefined;
+    if (url) {
+      const reply = (order
+        ? (ru
+          ? `${named.title}${priceBit(named)} yahan se order kar sakte hain: ${url}`
+          : `You can order the ${named.title}${priceBit(named)} here: ${url}`)
+        : (ru
+          ? `${named.title}${priceBit(named)} hai. Yahan dekh aur order kar sakte hain: ${url}`
+          : `The ${named.title}${priceBit(named)}. You can view and order it here: ${url}`))
+        + (variants
+          ? (ru ? ` Options: ${variants.join(', ')} — product page par apna size/option choose kar lein.`
+            : ` Options: ${variants.join(', ')} — choose yours on the product page.`)
+          : '')
+        + shippingBit();
+      return {
+        reply, cards: [named],
+        orderContext: {
+          intent: order ? 'order' : 'product', productTitle: named.title,
+          price: named.price, url, variants, nextStep: 'product-link',
+        },
+      };
+    }
+    // No direct link in the knowledge: never a dead-end card. Ask
+    // the variant when there is one, give the store link when it is
+    // known, and always offer lead capture with product context.
+    const store = knownStoreUrl(cards, input.knowledge || '', input.storeUrl);
+    const parts: string[] = [ru
+      ? `${named.title}${priceBit(named)} hai. Mere paas is ka direct order link listed nahi hai, is liye main andaza nahi lagaunga.`
+      : `The ${named.title}${priceBit(named)}. I don't have a direct order link listed for it here, so I won't invent one.`];
+    if (variants) {
+      parts.push(ru
+        ? `Options ye hain: ${variants.join(', ')}. Konsa chahiye?`
+        : `The options are: ${variants.join(', ')}. Which one would you like?`);
+    }
+    if (store) {
+      parts.push(ru
+        ? `Store website ye hai: ${store} — wahan ${named.title} search kar ke order kar sakte hain.`
+        : `The store website is ${store} — you can search for the ${named.title} there to order.`);
+    }
+    parts.push(leadAsk(named.title));
+    return {
+      reply: parts.join(' ') + shippingBit(), cards: [named],
+      orderContext: {
+        intent: order ? 'order' : 'product', productTitle: named.title,
+        price: named.price, variants,
+        nextStep: variants ? 'ask-variant' : 'lead-capture',
+      },
+    };
+  }
+
+  // ── Best / show-the-range: grounded catalogue cards, no ranking
+  // claim the knowledge does not make, plus the one clarifying
+  // question that narrows the choice. ──
+  if (catalogueAsk && cards.length > 0) {
+    const ranked = [...cards].sort((a, b) =>
+      Number(!!validHttpUrl(b.url)) - Number(!!validHttpUrl(a.url))
+      || Number(isComboBundle(a.title)) - Number(isComboBundle(b.title)));
+    const shown = ranked.slice(0, 3);
+    const lines = shown.map((c) => `• ${c.title}${priceBit(c)}`).join('\n');
+    const firstUrl = validHttpUrl(shown[0].url);
+    const clarify = cap.pet
+      ? (ru ? 'Ye kis ke liye hai — dog ya cat, aur kis kaam ke liye (cooling, travel, feeding)? Bata dein, main sahi product ki taraf guide kar dunga.'
+        : 'Is it for a dog or a cat, and what do you need it for (cooling, travel, feeding)? Tell me and I will point you to the right one.')
+      : (ru ? 'Aap kis cheez ke liye dekh rahe hain — koi size, budget ya use zehen mein hai? Bata dein, main sahi product ki taraf guide kar dunga.'
+        : 'What are you shopping for — any size, budget or use in mind? Tell me and I will point you to the right one.');
+    const reply = (ru
+      ? `Catalogue mein se ye options hain:\n${lines}\n`
+      : `From the catalogue, start with these:\n${lines}\n`)
+      + (firstUrl
+        ? (ru ? `${shown[0].title} yahan dekh sakte hain: ${firstUrl}. ` : `You can view the ${shown[0].title} here: ${firstUrl}. `)
+        : `${leadAsk(shown[0].title)} `)
+      + clarify + shippingBit();
+    return {
+      reply, cards: shown,
+      orderContext: {
+        intent: 'product', productTitle: shown[0].title, price: shown[0].price,
+        url: firstUrl, nextStep: firstUrl ? 'product-link' : 'lead-capture',
+      },
+    };
+  }
+
+  // ── Order intent with no product bound yet ──
+  if (order && cards.length > 0) {
+    const shown = cards.slice(0, 3);
+    const lines = shown.map((c) => `• ${c.title}${priceBit(c)}`).join('\n');
+    return {
+      reply: (ru
+        ? `Zaroor — konsa product order karna hai?\n${lines}\nNaam bata dein, main us ka order link ya agla step de dunga.`
+        : `Of course — which product would you like to order?\n${lines}\nTell me the name and I will give you its order link or the next step.`)
+        + shippingBit(),
+      cards: shown,
+      orderContext: { intent: 'order', nextStep: 'ask-product' },
+    };
+  }
+
+  // ── No catalogue facts at all: honest, still a next step ──
+  if (order || catalogueAsk) {
+    const store = knownStoreUrl(cards, input.knowledge || '', input.storeUrl);
+    const parts: string[] = [ru
+      ? 'Mere paas yahan product list ya order link listed nahi hai, is liye main andaza nahi lagaunga.'
+      : "I don't have a product list or order link listed here, so I won't invent one."];
+    if (store) {
+      parts.push(ru ? `Store website ye hai: ${store}.` : `The store website is ${store}.`);
+    }
+    parts.push(ru
+      ? 'Jo item chahiye us ka naam aur apna email ya phone bhej dein — team order mein madad kar degi.'
+      : 'Tell me the item you want plus your email or phone, and the team will help you order.');
+    return {
+      reply: parts.join(' '), cards: [],
+      orderContext: { intent: order ? 'order' : 'product', nextStep: 'lead-capture' },
+    };
   }
   return null;
 }

@@ -5,6 +5,8 @@ import { requireJsonObject, validateEmail, validateRequiredString, validateRequi
 import { isDemoSeedAllowed } from '../middleware/auth';
 import { createRateLimit } from '../middleware/rate-limit';
 import { getEmailService } from '../services/email';
+import { consentRecord, notifyVisitor } from '../services/booking-lifecycle';
+import { randomUUID } from 'crypto';
 
 const logger = createLogger('saas-api:public');
 
@@ -318,6 +320,18 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
         source: 'form',
         metadata: {
           source,
+          // Demo-form bookings must be visible/decidable in the same
+          // bookings pipeline as widget bookings, not buried as
+          // preferredDate metadata nobody can confirm.
+          ...(source === 'demo' ? (() => {
+            const booking = {
+              id: randomUUID(), kind: 'demo', status: 'requested', source: 'demo_form',
+              name: name || null, email: normalizedEmail || null, contact: normalizedEmail || null,
+              date: preferredDate || null, time: preferredTime || null,
+              service: focus || null, requestedAt: new Date().toISOString(),
+            };
+            return { booking, bookingRequests: [booking], ...consentRecord('demo_form') };
+          })() : {}),
           message: message || undefined,
           websiteUrl: websiteUrl || undefined,
           teamSize: teamSize || undefined,
@@ -332,6 +346,13 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
         },
       });
 
+      if (source === 'demo' && normalizedEmail) {
+        const booking: any = (lead.metadata as any)?.booking;
+        if (booking) {
+          notifyVisitor(booking, (payload) => getEmailService().send(payload), 'BurFlow')
+            .catch(() => undefined);
+        }
+      }
       const notifyTo = process.env.SALES_NOTIFY_EMAIL;
       if (notifyTo) {
         const summary = [

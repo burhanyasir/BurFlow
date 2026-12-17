@@ -94,7 +94,7 @@ beforeAll(async () => {
   a.use('/api/public', createPublicRoutes(leadRepo, tenantRepo));
   a.use('/api/webhooks/whatsapp', createWhatsAppRoutes({
     conversationRepo, messageRepo, usageRepo: new UsageRepository(db),
-    tenantId, appSecret: WA_SECRET, verifyToken: 'vt',
+    tenantId, appSecret: WA_SECRET, verifyToken: 'vt', phoneNumberId: '1',
     whatsappClient: { sendWhatsAppMessage: async () => { waSends++; return { ok: true }; } } as any,
   }));
   app = a;

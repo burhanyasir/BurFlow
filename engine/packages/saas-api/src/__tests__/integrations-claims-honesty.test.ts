@@ -6,7 +6,8 @@ import { join } from 'path';
  * Claims honesty (P0 #21/#22): BurFlow has no native HubSpot/Salesforce/
  * Zapier/Intercom/Calendly/Shopify integration, no in-chat add-to-cart /
  * checkout / order-status, booking is a request the team confirms with
- * reminders queued (never sent), and WhatsApp is operator-configured for a
+ * email reminders only for confirmed bookings with consent (no SMS),
+ * and WhatsApp is operator-configured for a
  * single tenant. Public copy and evaluator baseResponses must not claim
  * otherwise. Honest negations ("no native X") are fine; the banned strings
  * below are the exact false claims that used to ship.
@@ -72,6 +73,7 @@ describe('integrations/booking/commerce claims honesty', () => {
     expect(hub).toContain('no native HubSpot');
     const article = read('frontend/src/pages/integrations/IntegrationArticle.tsx');
     expect(article).toContain('lead.captured');
-    expect(article).toContain('no reminder message is sent');
+    expect(article).toContain('Email reminders are sent automatically');
+    expect(article).toContain('no SMS reminders');
   });
 });

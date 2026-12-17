@@ -1,0 +1,265 @@
+/**
+ * Booking reminder dispatch + scheduler (Phase 1B batch C).
+ *
+ * One shared dispatch path for the staff-triggered route
+ * (POST /api/leads/bookings/reminders/run) and the in-process interval
+ * scheduler wired at server startup, so both obey exactly the same
+ * rules:
+ *
+ * - Only confirmed bookings, only queued entries whose UTC due time
+ *   (derived from the booking's own timezone at confirm/reschedule
+ *   time) has arrived and is still inside the grace window. Entries
+ *   without a timezone have no UTC due time and are never sent on a
+ *   guessed zone; past-grace entries expire unsent instead of
+ *   arriving late.
+ * - Consent/STOP: a lead who opted out (STOP) has due reminders stood
+ *   down (cancelled, never sent). A lead with no recorded booking
+ *   contact consent is skipped — the entry stays queued until it
+ *   expires, it is not sent on assumed consent.
+ * - Email not configured: everything is skipped and left queued (so
+ *   configuring email inside the grace window still sends), and the
+ *   skip is logged/counted honestly. The console email provider
+ *   resolves true without delivering, so it must never be the sender
+ *   here — callers pass emailConfigured from isEmailConfigured().
+ * - No double-send: runs are serialised in-process (scheduler tick vs
+ *   manual run vs overlapping ticks), and each entry is claimed
+ *   (status "sending", persisted) BEFORE the provider call, so a
+ *   crash or a second run can never re-send it. A claim whose outcome
+ *   was never recorded is marked failed/outcome-unknown after the
+ *   claim TTL rather than resent. (Cross-process: lead metadata is a
+ *   JSON blob with no compare-and-swap, so two API instances racing
+ *   the same tick could still both claim — the deployment runs one
+ *   instance; a DB-level claim would be needed to scale that out.)
+ * - Honest outcomes: "sent" only when the provider accepted it.
+ */
+import type { Lead } from '@conversation-engine/saas-core';
+import { createLogger, createContextLogger } from '@conversation-engine/logger';
+import type { EmailPayload } from './email';
+import { dueReminders, buildReminderEmail, isOptedOut, REMINDER_GRACE_MS } from './booking-lifecycle';
+import { consentOf } from './copilot-autopilot';
+
+const logger = createLogger('saas-api:reminder-dispatch');
+
+/** A claimed ("sending") entry with no recorded outcome after this
+ *  long is treated as outcome-unknown and never resent. */
+export const REMINDER_CLAIM_TTL_MS = 30 * 60 * 1000;
+
+export interface ReminderDispatchDeps {
+  leadRepo: {
+    searchLeads: (tenantId: string, params: Record<string, unknown>) => { leads: Lead[]; total: number };
+    updateLead: (id: string, tenantId: string, updates: Partial<Lead>) => Lead | null;
+  };
+  send: (payload: EmailPayload) => Promise<boolean>;
+  /** False when no real email provider is configured (console only). */
+  emailConfigured: boolean | (() => boolean);
+  now?: () => Date;
+}
+
+export interface ReminderDispatchResult {
+  sent: number;
+  failed: number;
+  expired: number;
+  skippedOptOut: number;
+  skippedNoConsent: number;
+  skippedNoEmail: number;
+  skippedEmailNotConfigured: number;
+}
+
+const emptyResult = (): ReminderDispatchResult => ({
+  sent: 0, failed: 0, expired: 0,
+  skippedOptOut: 0, skippedNoConsent: 0, skippedNoEmail: 0,
+  skippedEmailNotConfigured: 0,
+});
+
+function bookingCopies(lead: Lead): any[] {
+  const metadata: any = lead.metadata || {};
+  if (Array.isArray(metadata.bookingRequests) && metadata.bookingRequests.length) {
+    return metadata.bookingRequests;
+  }
+  return metadata.booking ? [metadata.booking] : [];
+}
+
+function persist(lead: Lead, tenantId: string, copies: any[], deps: ReminderDispatchDeps): void {
+  const metadata: any = { ...(lead.metadata || {}), bookingRequests: copies };
+  if (metadata.booking) {
+    metadata.booking = copies.find((b: any) => b && (b.id || lead.id) === metadata.booking.id)
+      || metadata.booking;
+  }
+  deps.leadRepo.updateLead(lead.id, tenantId, { metadata });
+}
+
+// Serialise every dispatch run in this process: a scheduler tick, a
+// manual staff run and an overlapping tick must never interleave
+// claim/send on the same entries.
+let runChain: Promise<unknown> = Promise.resolve();
+function serialised<T>(fn: () => Promise<T>): Promise<T> {
+  const run = runChain.then(fn, fn);
+  runChain = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+async function dispatchForTenant(
+  deps: ReminderDispatchDeps,
+  tenantId: string,
+): Promise<ReminderDispatchResult> {
+  const result = emptyResult();
+  const now = deps.now ? deps.now() : new Date();
+  const emailConfigured = typeof deps.emailConfigured === 'function'
+    ? deps.emailConfigured() : deps.emailConfigured;
+  const { leads } = deps.leadRepo.searchLeads(tenantId, { page: 1, limit: 1000, maxLimit: 1000 });
+
+  for (const lead of leads) {
+    const copies = bookingCopies(lead);
+    if (!copies.length) continue;
+    const consent = isOptedOut(lead.metadata) ? 'opted_out' : consentOf(lead);
+    let changed = false;
+
+    for (const booking of copies) {
+      if (!booking || !Array.isArray(booking.reminders)) continue;
+
+      // Stand down / expire entries that must not be sent (any status
+      // of booking: a cancelled booking's queue is cancelled too).
+      for (const r of booking.reminders) {
+        if (!r) continue;
+        if (r.status === 'sending' && r.claimedAt
+          && now.getTime() - new Date(r.claimedAt).getTime() > REMINDER_CLAIM_TTL_MS) {
+          // Claimed but outcome never recorded (crash mid-send). The
+          // email may or may not have gone out; never resend it.
+          r.status = 'failed';
+          r.delivery = 'failed';
+          r.skipReason = 'send_outcome_unknown';
+          result.failed += 1;
+          changed = true;
+        } else if (r.status === 'queued' && r.dueAtUtc
+          && now.getTime() - new Date(r.dueAtUtc).getTime() > REMINDER_GRACE_MS) {
+          r.status = 'expired';
+          result.expired += 1;
+          changed = true;
+        }
+      }
+
+      const due = dueReminders(
+        { ...booking, email: booking.email || lead.email || null }, now);
+      for (const reminder of due) {
+        if (consent === 'opted_out') {
+          reminder.status = 'cancelled';
+          reminder.delivery = 'not_sent';
+          reminder.skipReason = 'opted_out';
+          result.skippedOptOut += 1;
+          changed = true;
+          continue;
+        }
+        if (consent !== 'granted') {
+          // No recorded booking contact consent: do not send on an
+          // assumption. Left queued; it expires after the grace window.
+          result.skippedNoConsent += 1;
+          continue;
+        }
+        const payload = buildReminderEmail(
+          { ...booking, email: booking.email || lead.email || null });
+        if (!payload) {
+          // Phone-only visitor: no email reminder exists to send.
+          reminder.status = 'cancelled';
+          reminder.delivery = 'not_sent';
+          reminder.skipReason = 'no_email';
+          result.skippedNoEmail += 1;
+          changed = true;
+          continue;
+        }
+        if (!emailConfigured) {
+          // Left queued on purpose: configuring email inside the
+          // grace window still sends it. Never claim a console
+          // "send" as delivered.
+          result.skippedEmailNotConfigured += 1;
+          continue;
+        }
+        // Claim before sending, persisted, so no other run (or a
+        // restart) can send this entry again.
+        reminder.status = 'sending';
+        reminder.claimedAt = now.toISOString();
+        persist(lead, tenantId, copies, deps);
+        changed = false; // claim already persisted; outcome persist below
+        let ok = false;
+        try {
+          ok = await deps.send(payload);
+        } catch {
+          ok = false;
+        }
+        reminder.status = ok ? 'sent' : 'failed';
+        reminder.delivery = ok ? 'sent' : 'failed';
+        reminder.sentAt = (deps.now ? deps.now() : new Date()).toISOString();
+        delete reminder.claimedAt;
+        if (ok) result.sent += 1; else result.failed += 1;
+        changed = true;
+      }
+    }
+    if (changed) persist(lead, tenantId, copies, deps);
+  }
+
+  if (result.skippedEmailNotConfigured > 0) {
+    createContextLogger(logger).warn(
+      { tenantId, skipped: result.skippedEmailNotConfigured },
+      'Booking reminders due but email is not configured — skipped, left queued');
+  }
+  return result;
+}
+
+/** Dispatch due reminders for one tenant (staff route + scheduler). */
+export function runReminderDispatchForTenant(
+  deps: ReminderDispatchDeps,
+  tenantId: string,
+): Promise<ReminderDispatchResult> {
+  return serialised(() => dispatchForTenant(deps, tenantId));
+}
+
+/** Dispatch due reminders for every tenant; one tenant failing never
+ *  blocks the rest. */
+export async function runReminderDispatchAllTenants(
+  deps: ReminderDispatchDeps & { listTenantIds: () => string[] },
+): Promise<ReminderDispatchResult> {
+  const total = emptyResult();
+  for (const tenantId of deps.listTenantIds()) {
+    try {
+      const r = await runReminderDispatchForTenant(deps, tenantId);
+      for (const key of Object.keys(total) as Array<keyof ReminderDispatchResult>) {
+        total[key] += r[key];
+      }
+    } catch (err) {
+      createContextLogger(logger).error({ err, tenantId }, 'Reminder dispatch tick failed for tenant');
+    }
+  }
+  return total;
+}
+
+/**
+ * Interval scheduler wired at server startup. Ticks every 5 minutes
+ * (reminders are due 24h/1h before a slot, grace is 2h, so 5 minutes
+ * is plenty) plus one tick shortly after boot so a restart does not
+ * strand due reminders until the first interval. Disable with
+ * REMINDER_SCHEDULER=off.
+ */
+export function startReminderScheduler(
+  deps: ReminderDispatchDeps & { listTenantIds: () => string[] },
+  intervalMs = 5 * 60 * 1000,
+): NodeJS.Timeout | null {
+  if (process.env.REMINDER_SCHEDULER === 'off') {
+    logger.info('Reminder scheduler disabled via REMINDER_SCHEDULER=off');
+    return null;
+  }
+  const tick = async () => {
+    try {
+      const r = await runReminderDispatchAllTenants(deps);
+      if (r.sent || r.failed || r.expired || r.skippedOptOut
+        || r.skippedNoConsent || r.skippedNoEmail || r.skippedEmailNotConfigured) {
+        logger.info({ ...r }, 'Reminder dispatch tick');
+      }
+    } catch (err) {
+      createContextLogger(logger).error({ err }, 'Reminder scheduler tick failed');
+    }
+  };
+  const boot = setTimeout(() => { void tick(); }, 30_000);
+  if (boot.unref) boot.unref();
+  const timer = setInterval(() => { void tick(); }, intervalMs);
+  if (timer.unref) timer.unref();
+  return timer;
+}
