@@ -87,7 +87,7 @@ import {
   ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, vagueBestProductReply, featuresReply, composePlanPricingReply,
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
-  singleVariantPrice,
+  singleVariantPrice, mergeProductCard, packSizeOfCard,
 } from './advanced-sales';
 
 function detectSentimentPolarity(message: string): number {
@@ -3120,9 +3120,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
       .filter((w) => w.length > 2
         && !/^(how|much|what|price|cost|pack|bundle|the|for|please|total)$/.test(w)).length === 0
     && historyTexts.length === 0;
+  // Quantity ask needs the dump when the BOUND product's pack form
+  // is missing from the ranked pool — another product's pack title
+  // (bandana) in the pool does not satisfy a vest quantity ask,
+  // and the vest pack variant lives in the dump record.
+  const boundPackMissing = !!quantityAsk && boundPre.length > 0
+    && !allCards.some((c) => packSizeOfCard(c) === quantityAsk
+      && c.title.toLowerCase().split('—')[0].trim()
+        === boundPre[0].title.toLowerCase().split('—')[0].trim());
   const quantityNeedsDump = !!quantityAsk
-    && (barePackAsk
-      || !allCards.some((c) => /\b(2|two|3|three|4|four)[- ]?pack\b/i.test(c.title)));
+    && (barePackAsk || boundPackMissing
+      || !allCards.some((c) => packSizeOfCard(c) === quantityAsk));
   // Bundle ask: the bundle card must render even when ranked chunks
   // carried only its prose record (eval Q6, no card live).
   const bundleNeedsDump = /\b(bundle|combo)\b/i.test(message)
@@ -3135,9 +3143,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump && dump !== groundingKnowledge) {
-        const seen = new Set(allCards.map((c) => c.title.toLowerCase()));
-        for (const card of extractProductCards(dump, 24)) {
-          if (!seen.has(card.title.toLowerCase())) { allCards.push(card); seen.add(card.title.toLowerCase()); }
+        for (const card of extractProductCards(dump, quantityAsk ? 48 : 24)) {
+          const existing = allCards.find(
+            (c) => c.title.toLowerCase() === card.title.toLowerCase());
+          if (existing) mergeProductCard(existing, card);
+          else allCards.push(card);
         }
         if (!groundingKnowledge) groundingKnowledge = dump;
         // Headline/total may quote a dump-only price; the verifier
@@ -3369,9 +3379,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
         new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
       ]);
       if (packKnowledge) {
-        const seen = new Set(allCards.map((c) => c.title.toLowerCase()));
         for (const card of extractProductCards(packKnowledge, 24)) {
-          if (!seen.has(card.title.toLowerCase())) { allCards.push(card); seen.add(card.title.toLowerCase()); }
+          const existing = allCards.find(
+            (c) => c.title.toLowerCase() === card.title.toLowerCase());
+          if (existing) mergeProductCard(existing, card);
+          else allCards.push(card);
         }
         advancedAnswer = buildQuantityAnswer(message, allCards, visitorLanguage, historyTexts, { requirePack: true });
         if (advancedAnswer) groundingKnowledge = `${groundingKnowledge}\n${packKnowledge}`;

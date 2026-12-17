@@ -183,6 +183,45 @@ describe('phase2 verify20: brain compound/memory (angles 13,17)', () => {
     expect(a).not.toContain('$1');
   });
 
+  it('headline guard replaces SEO-chunk amount, keeps shipping fact', () => {
+    const cards = extractProductCards(KB, 12);
+    const fixed = correctNamedPriceHeadline(
+      'The Dog Cooling Vest Australia | Wet, Wring & Wear | WagBreeze is A$139.95. Free shipping — no shipping charge at checkout.',
+      cards, 'How much is the cooling vest and is shipping free?');
+    expect(fixed).toContain('A$59.95');
+    expect(fixed).not.toContain('139.95');
+    expect(fixed).toMatch(/Free shipping/);
+  });
+
+  it('brain: ranked pool single-only + dump pack variant merges for quantity', async () => {
+    const ranked = [
+      '[Dog Cooling Vest — Wet, Wring & Wear] Product: Dog Cooling Vest — Wet, Wring & Wear',
+      'Variant: XS / Single | Price: AUD 59.95 | Availability: In stock',
+      '[Cooling Bandana 2-Pack] Product: Cooling Bandana 2-Pack',
+      'Price: AUD 24.95',
+    ].join('\n');
+    const p: any = {
+      hasOwnKnowledge: () => true,
+      getRelevantKnowledge: async () => ranked,
+      getBusinessKnowledge: () => KB,
+      getAvailableTopics: () => [], getTopicResponse: () => null, resolveTopic: () => null,
+    };
+    const memory: any = {
+      turns: [], persona: 'unknown', funnelStage: 'greeting',
+      buyingIntentDetected: false, objections: [],
+      qualificationState: { questionsAskedCount: 0, completed: false },
+      repeatedPhraseCount: 0, topics: [],
+    };
+    const out: any = await processConversationBrain({
+      message: 'I want two cooling vests, how much total?', responseText: '',
+      legacyMemory: memory, tenantId: 'wagbreeze-tenant',
+      knowledgeBaseProvider: p,
+      businessProfile: { companyName: 'WagBreeze', businessType: 'E-commerce', domain: 'wagbreeze-au.myshopify.com' },
+    } as any);
+    expect(out.responseText).toContain('A$99.95 in total');
+    expect(out.responseText).not.toContain('Bandana');
+  });
+
   it('brain: stating pet + need is acknowledged with the vest price, not a decline', async () => {
     const out: any = await ask('My dog is a Border Collie named Milo and I need a cooling vest, size medium');
     expect(out.responseText).toContain('Milo');
