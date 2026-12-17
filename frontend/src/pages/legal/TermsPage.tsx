@@ -1,9 +1,10 @@
 import { motion } from 'framer-motion';
+import { Link } from 'react-router-dom';
 
 const sections = [
   {
     title: '1. Introduction and Acceptance',
-    body: 'These Terms of Service ("Terms") govern your use of the BurFlow platform and services operated by BurFlow Inc. ("Company," "we," "us," or "our"). By accessing or using the service, you agree to be bound by these Terms. If you do not agree, do not access or use the service. These Terms apply to all visitors, users, and customers.',
+    body: 'These Terms of Service ("Terms") govern your use of the BurFlow platform and services ("BurFlow," "we," "us," or "our"). By accessing or using the service, you agree to be bound by these Terms. If you do not agree, do not access or use the service. These Terms apply to all visitors, users, and customers. We have not published a separate legal-entity name or postal address for BurFlow; questions about the operator of the service can be sent through the contact page, and the contracting operator will be identified before any paid checkout is enabled.',
   },
   {
     title: '2. Account Registration and Responsibilities',
@@ -11,7 +12,7 @@ const sections = [
   },
   {
     title: '3. Subscription and Billing',
-    body: 'Paid plans are billed in advance on a monthly or annual basis as selected during checkout. All fees are non-refundable except as explicitly stated in our refund policy. We may change pricing with 30 days\' notice. Enterprise customers are bound by the pricing terms in their signed order form. Late payments may result in service suspension.',
+    body: 'The Free plan requires no payment. Online checkout for paid plans is not configured yet: choosing a paid plan today sends an activation request for review, no payment details are collected, and a request is not a purchase or a subscription. When paid checkout is enabled, the price and billing period will be shown before you pay, subscriptions will be billed in advance through Whop on the monthly or annual period you select, and they will renew automatically unless cancelled. Cancellation and refunds are governed by our Refund & Cancellation Policy at /refund. We may change pricing with 30 days\' notice before the change applies to a renewal. If a renewal payment fails, the subscription may be marked past due while Whop retries the charge, and paid access may end if payment cannot be collected.',
   },
   {
     title: '4. Service Description and Limitations',
@@ -19,23 +20,23 @@ const sections = [
   },
   {
     title: '5. Intellectual Property Rights',
-    body: 'The BurFlow platform, including its software, templates, algorithms, and branding, is owned by the Company and protected by intellectual property laws. Customers retain all rights to their uploaded knowledge base content and conversation data. We do not claim ownership of customer data. These Terms do not grant any license to use our trademarks or branding without prior written consent.',
+    body: 'The BurFlow platform, including its software, templates, algorithms, and branding, is owned by BurFlow and protected by intellectual property laws. Customers retain all rights to their uploaded knowledge base content and conversation data. We do not claim ownership of customer data. These Terms do not grant any license to use our trademarks or branding without prior written consent.',
   },
   {
     title: '6. Data Privacy and Security',
-    body: 'We process personal data in accordance with our Privacy Policy and Data Processing Agreement (DPA). We implement industry-standard security measures including encryption, access controls, and regular audits. We do not train AI models on customer data. Data handling practices are detailed at /trust/privacy.',
+    body: 'We process personal data as described in our Privacy Policy at /privacy. No standard Data Processing Agreement (DPA) is published or in force merely because you use BurFlow; contact us through the contact page to discuss DPA requirements and we will confirm what we can provide before you rely on it (see /trust/dpa). Current security measures include HTTPS transport, authenticated API access, workspace role controls, and per-workspace data partitioning. We do not currently hold SOC 2, HIPAA, or similar certifications, and we have not commissioned external audits or penetration tests. We do not offer selectable data-residency regions; our providers may process data in the United States and other countries, as described in the Privacy Policy and subprocessor list. Replies may be generated with third-party AI providers as disclosed in the Privacy Policy; we do not train models on customer data.',
   },
   {
     title: '7. Limitation of Liability',
-    body: 'To the maximum extent permitted by law, the Company shall not be liable for any indirect, incidental, special, consequential, or punitive damages arising from your use of the service. Our total liability for any claim arising under these Terms shall not exceed the amount paid by you in the twelve months preceding the claim. The service is provided "as is" without warranty of uninterrupted or error-free operation.',
+    body: 'To the maximum extent permitted by law, BurFlow shall not be liable for any indirect, incidental, special, consequential, or punitive damages arising from your use of the service. Our total liability for any claim arising under these Terms shall not exceed the amount paid by you in the twelve months preceding the claim. The service is provided "as is" without warranty of uninterrupted or error-free operation.',
   },
   {
     title: '8. Termination',
-    body: 'You may terminate your account at any time through the dashboard settings. We may suspend or terminate your access for violation of these Terms, with or without notice. Upon termination, your data will be retained for 90 days before permanent deletion, unless you request earlier deletion. Sections 5, 6, 7, and 9 survive termination.',
+    body: 'You may cancel a paid subscription as described in the Refund & Cancellation Policy at /refund, and you may delete your workspace or account through dashboard settings. We may suspend or terminate your access for violation of these Terms, with or without notice. Data retention and deletion follow the Privacy Policy: workspace data is kept while the workspace is active, deletion removes it from our primary systems, and it then cycles out of provider backups on their normal schedule; we do not promise a fixed deletion timeline. Sections 5, 6, 7, and 9 survive termination.',
   },
   {
     title: '9. Governing Law',
-    body: 'These Terms are governed by the laws of the State of Delaware, United States, without regard to conflict of law principles. Any disputes arising from these Terms shall be resolved exclusively in the state or federal courts located in Delaware. The United Nations Convention on Contracts for the International Sale of Goods does not apply.',
+    body: 'These Terms do not specify a governing law or an exclusive court or forum, and nothing in them limits any mandatory rights you have under the law that applies to you. If a dispute arises, please contact us through the contact page first so we can try to resolve it. If a future paid agreement specifies a governing law or forum, it will state that before you pay.',
   },
   {
     title: '10. Contact Information',
@@ -83,7 +84,7 @@ export default function TermsPage() {
           <p className="mt-4 text-base sm:text-lg text-white/70 max-w-2xl leading-relaxed">
             The terms governing your use of the BurFlow platform.
           </p>
-          <p className="mt-2 text-sm text-white/50">Last updated: July 28, 2026</p>
+          <p className="mt-2 text-sm text-white/50">Last updated: December 17, 2026</p>
         </motion.div>
 
         <div className="space-y-5">
@@ -91,6 +92,16 @@ export default function TermsPage() {
             <Section key={s.title} title={s.title} body={s.body} index={i} />
           ))}
         </div>
+        <p className="mt-8 text-sm text-white/60">
+          Related pages:{' '}
+          <Link to="/privacy" className="underline underline-offset-2 hover:text-white">Privacy Policy</Link>
+          {' · '}
+          <Link to="/refund" className="underline underline-offset-2 hover:text-white">Refund &amp; Cancellation Policy</Link>
+          {' · '}
+          <Link to="/trust/dpa" className="underline underline-offset-2 hover:text-white">DPA status</Link>
+          {' · '}
+          <Link to="/contact" className="underline underline-offset-2 hover:text-white">Contact</Link>
+        </p>
       </div>
     </div>
   );

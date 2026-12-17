@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { SEO } from '../../components/SEO';
 import { PageSection } from '../../components/ui/PageSection';
@@ -18,7 +19,7 @@ const TIER_VARIANTS: Record<string, PricingTier['variant']> = {
   advanced: 'enterprise',
 };
 
-function toTier(plan: (typeof BURFLOW_PLANS)[number], annual: boolean): PricingTier {
+function toTier(plan: (typeof BURFLOW_PLANS)[number], annual: boolean, checkoutConfigured: boolean): PricingTier {
   return {
     name: plan.name,
     price: `$${annual ? plan.yearlyPrice : plan.monthlyPrice}`,
@@ -26,13 +27,11 @@ function toTier(plan: (typeof BURFLOW_PLANS)[number], annual: boolean): PricingT
     variant: TIER_VARIANTS[plan.id],
     popular: plan.popular,
     features: plan.features,
-    cta: plan.id === 'free' ? 'Get Started' : `Choose ${plan.name}`,
+    cta: plan.id === 'free' ? 'Get Started' : checkoutConfigured ? `Choose ${plan.name}` : `Request ${plan.name}`,
     ctaVariant: plan.id === 'free' ? 'ghost' : plan.id === 'starter' ? 'secondary' : 'primary',
   };
 }
 
-const monthlyTiers: PricingTier[] = BURFLOW_PLANS.map(p => toTier(p, false));
-const annualTiers: PricingTier[] = BURFLOW_PLANS.map(p => toTier(p, true));
 
 export default function PricingPage() {
   const [annual, setAnnual] = useState(false);
@@ -56,7 +55,12 @@ export default function PricingPage() {
       .catch(() => { /* unknown — do not claim checkout is unavailable */ });
     return () => { cancelled = true; };
   }, []);
-  const checkoutConfigured = serverCheckoutConfigured !== false;
+  // Only a server-confirmed configured checkout may present paid
+  // plans as purchasable. While it is false (or unknown), paid CTAs
+  // are activation requests, not purchases or free trials.
+  const checkoutConfigured = serverCheckoutConfigured === true;
+  const monthlyTiers: PricingTier[] = BURFLOW_PLANS.map(p => toTier(p, false, checkoutConfigured));
+  const annualTiers: PricingTier[] = BURFLOW_PLANS.map(p => toTier(p, true, checkoutConfigured));
 
   // Whop checkout is hosted; the webhook activates the plan after payment.
 
@@ -146,13 +150,13 @@ export default function PricingPage() {
     <>
       <SEO
         title="Pricing | BurFlow"
-        description="A digital sales employee that qualifies visitors and captures meeting and demo requests your team confirms, around the clock — priced by conversation volume. Start free, no credit card required."
+        description="A digital sales employee that qualifies visitors and captures meeting and demo requests your team confirms, around the clock — priced by conversation volume. Start on the Free plan, no credit card required; paid plans begin with an activation request while online checkout is not configured."
         canonicalPath="/pricing"
         schema={`{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"${SITE_URL}"},{"@type":"ListItem","position":2,"name":"Pricing","item":"${SITE_URL}/pricing"}]}`}
       />
       <PageSection
         title="Hire Your Autonomous AI Sales Agent."
-        description="Sales intelligence that works every visitor, day and night — scaling as your conversation volume grows. Start free, upgrade when your pipeline outgrows the plan."
+        description="Sales intelligence that works every visitor, day and night — scaling as your conversation volume grows. Start on the Free plan; paid plans begin with an activation request while online checkout is not configured."
         size="lg"
         titleAs="h1"
         className="pt-20 md:pt-28 relative z-10"
@@ -178,8 +182,9 @@ export default function PricingPage() {
 
         {!checkoutConfigured && (
           <p className="mx-auto max-w-xl mb-8 text-center text-sm text-[var(--color-neutral-500)]">
-            Online checkout is not configured yet — choosing a paid plan sends an activation
-            request for owner review. No payment details are collected here.
+            {serverCheckoutConfigured === false
+              ? 'Online checkout is not configured yet — requesting a paid plan sends an activation request for owner review. No payment details are collected here, and a request is not a purchase.'
+              : 'Paid plans begin with an activation request for owner review. No payment details are collected here.'}
           </p>
         )}
 
@@ -232,6 +237,13 @@ export default function PricingPage() {
             </motion.div>
           ))}
         </div>
+        <p className="mt-10 text-center text-sm text-[var(--color-neutral-500)]">
+          Cancellation and refunds are described in our{' '}
+          <Link to="/refund" className="underline underline-offset-2 hover:text-[var(--color-neutral-900)]">
+            Refund &amp; Cancellation Policy
+          </Link>
+          .
+        </p>
       </PageSection>
     </>
   );

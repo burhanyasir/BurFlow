@@ -4,27 +4,27 @@ import { Link } from 'react-router-dom';
 const sections = [
   {
     title: 'What Are Grounded Answers?',
-    body: 'A grounded answer is a response that is directly traceable to a verified source document. Unlike traditional chatbots that generate answers from a neural network\'s internal knowledge, grounded answers are constructed exclusively from content the customer has uploaded — PDFs, help articles, FAQs, product documentation, or structured data. Every claim in a grounded answer can be verified against its source.',
+    body: 'A grounded answer is generated from excerpts retrieved from the customer\'s own content — crawled website pages, uploaded documents, FAQs, product documentation, or structured data — rather than from the model\'s general knowledge alone. Hybrid keyword and vector retrieval finds the relevant passages, a language model drafts the reply from them, and verification checks claims against the retrieved sources where that check applies. This reduces invented answers; it does not make error impossible.',
   },
   {
     title: 'How Citations Work',
-    body: 'When the widget delivers an answer, it can optionally display inline citations linking to the specific source document and section used. Citations include the document title and a direct excerpt of the relevant passage. This allows both end users and human operators to independently verify the accuracy of every response.',
+    body: 'Where citations are enabled, the widget can display the source document or passage used for an answer. Citation display is optional, and replies such as clarifying questions or honest declines may have no source passage to cite.',
   },
   {
     title: 'Confidence Scoring',
-    body: 'Each answer is assigned a confidence score from 0 to 100, reflecting the strength of the match between the user\'s query and the knowledge base. The score considers semantic similarity, source relevance, and fragment completeness. Workspace owners set a confidence threshold — typically 70% — and any response below that threshold is treated as low confidence.',
+    body: 'BurFlow uses retrieval strength and verification results to judge whether the available sources support an answer. Weak or missing support is treated as low confidence rather than filled in from the model\'s general knowledge.',
   },
   {
     title: 'What Happens When Confidence Is Low',
-    body: 'When confidence falls below the configured threshold, the system does not guess or generate speculative content. Instead, it responds with a clarifying question to help the user refine their query. If the user\'s need remains unmet after clarification, the conversation is escalated to a human operator with full context.',
+    body: 'When support is weak, BurFlow is designed to ask a clarifying question or decline honestly instead of inventing an answer, and it can capture the visitor\'s details as a lead or demo request for the workspace owner\'s team. These safeguards reduce risk but cannot guarantee that no unsupported answer ever reaches a visitor.',
   },
   {
-    title: 'Human Handoff Process',
-    body: 'Escalated conversations are routed to the human support queue with complete context: the conversation history, the user\'s original query, the sources that were retrieved (and their confidence scores), and the clarifying questions already attempted. This ensures operators can pick up the conversation without asking the user to repeat themselves.',
+    title: 'Follow-Up by Your Team',
+    body: 'Leads and demo requests BurFlow captures go to the workspace owner\'s inbox and analytics, where their own team can follow up with the conversation context. BurFlow does not run a staffed operator queue that takes over visitor chats.',
   },
   {
     title: 'Benefits Over Traditional Chatbots',
-    body: 'Traditional chatbots often produce plausible-sounding but incorrect answers. Grounded answers eliminate this risk by anchoring every response in verified sources. Benefits include: zero hallucination risk, full auditability of every answer, consistent brand-aligned responses, simplified compliance (every answer is a known document), and faster resolution through accurate, targeted responses.',
+    body: 'Ungrounded chatbots can produce plausible-sounding but incorrect answers. Grounding replies in your own content, verifying claims against retrieved passages, and declining when support is missing makes invented pricing, policies, and product details much less likely — but the risk is reduced, not zero, and answer quality still depends on the accuracy of your source content.',
   },
 ];
 
@@ -79,7 +79,7 @@ export default function GroundedAnswersPage() {
             Grounded Answers
           </h1>
           <p className="mt-4 text-base sm:text-lg text-white/70 max-w-2xl leading-relaxed">
-            How we ensure every answer is accurate, auditable, and anchored to verified knowledge.
+            How retrieval, verification, and honest declines keep answers tied to your content — and what they cannot guarantee.
           </p>
         </motion.div>
 

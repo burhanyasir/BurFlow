@@ -21,6 +21,26 @@ export interface ApiKeyRecord {
   label?: string;
   createdAt: string;
   revokedAt?: string;
+  /** ISO-8601 expiry; absent/null = no expiry (operator-seeded keys). */
+  expiresAt?: string | null;
+}
+
+/**
+ * Fail-closed API-key expiry for the pipeline registry (mirrors
+ * saas-core isApiKeyExpired; this package cannot import saas-core).
+ * Null/absent = no expiry. Expired or unparseable = dead.
+ */
+export function isRegistryApiKeyExpired(expiresAt: string | null | undefined, now: number = Date.now()): boolean {
+  if (expiresAt === null || expiresAt === undefined) return false;
+  const t = new Date(expiresAt).getTime();
+  return !Number.isFinite(t) || t <= now;
+}
+
+function normalizeRegistryExpiry(expiresAt: string | null | undefined): string | null {
+  if (expiresAt === null || expiresAt === undefined) return null;
+  const t = typeof expiresAt === 'string' ? new Date(expiresAt).getTime() : NaN;
+  if (!Number.isFinite(t)) throw new Error('Invalid expiresAt: must be a valid date/time');
+  return new Date(t).toISOString();
 }
 
 export interface TenantRegistry {
@@ -57,7 +77,8 @@ export class SqliteTenantRegistry implements TenantRegistry {
         role TEXT NOT NULL DEFAULT 'end-user' CHECK (role IN ('admin', 'operator', 'service', 'end-user')),
         label TEXT,
         created_at TEXT NOT NULL,
-        revoked_at TEXT
+        revoked_at TEXT,
+        expires_at TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_api_keys_tenant ON api_keys(tenant_id);
     `);
@@ -65,6 +86,9 @@ export class SqliteTenantRegistry implements TenantRegistry {
     try { this.db.exec('ALTER TABLE api_keys ADD COLUMN role TEXT NOT NULL DEFAULT \'end-user\''); } catch {}
     try { this.db.exec('ALTER TABLE api_keys ADD COLUMN label TEXT'); } catch {}
     try { this.db.exec('ALTER TABLE api_keys ADD COLUMN revoked_at TEXT'); } catch {}
+    // Phase 1C: synced SaaS keys carry an expiry; without this column the
+    // pipeline copy of an expiring key authenticated forever.
+    try { this.db.exec('ALTER TABLE api_keys ADD COLUMN expires_at TEXT'); } catch {}
   }
 
   async lookupTenant(tenantId: string): Promise<TenantRegistryEntry | null> {
@@ -83,25 +107,29 @@ export class SqliteTenantRegistry implements TenantRegistry {
 
   async resolveApiKey(keyHash: string): Promise<string | null> {
     const row = this.db.prepare(
-      `SELECT r.tenant_id FROM api_keys k
+      `SELECT r.tenant_id, k.expires_at FROM api_keys k
        JOIN tenant_registry r ON k.tenant_id = r.tenant_id
        WHERE k.key_hash = ? AND k.revoked_at IS NULL AND r.status = 'active'`
     ).get(keyHash) as any;
-    return row?.tenant_id ?? null;
+    if (!row || isRegistryApiKeyExpired(row.expires_at)) return null;
+    return row.tenant_id ?? null;
   }
 
   async validateApiKey(rawKey: string): Promise<{ tenantId: string; role: TenantRegistryRole } | null> {
     if (!rawKey || rawKey.length < 8) return null;
     const prefix = rawKey.substring(0, 8);
     const candidates = this.db.prepare(
-      'SELECT key_hash, salt, tenant_id, role FROM api_keys WHERE key_prefix = ? AND revoked_at IS NULL'
-    ).all(prefix) as Array<{ key_hash: string; salt: string; tenant_id: string; role: string }>;
+      'SELECT key_hash, salt, tenant_id, role, expires_at FROM api_keys WHERE key_prefix = ? AND revoked_at IS NULL'
+    ).all(prefix) as Array<{ key_hash: string; salt: string; tenant_id: string; role: string; expires_at: string | null }>;
 
     for (const candidate of candidates) {
       const computedHash = createHash('sha256').update(candidate.salt + rawKey).digest('hex');
       const hashBuf = Buffer.from(computedHash, 'hex');
       const candidateBuf = Buffer.from(candidate.key_hash, 'hex');
       if (hashBuf.length === candidateBuf.length && timingSafeEqual(hashBuf, candidateBuf)) {
+        // Correct secret, dead key: expired/malformed expiry never
+        // authenticates on the pipeline path either.
+        if (isRegistryApiKeyExpired(candidate.expires_at)) return null;
         const tenant = this.db.prepare(
           'SELECT status FROM tenant_registry WHERE tenant_id = ?'
         ).get(candidate.tenant_id) as any;
@@ -136,14 +164,33 @@ export class SqliteTenantRegistry implements TenantRegistry {
     `).run(tenantId, status);
   }
 
-  seedApiKey(tenantId: string, rawKey: string, label?: string, role: TenantRegistryRole = 'end-user'): { keyHash: string; salt: string } {
+  seedApiKey(tenantId: string, rawKey: string, label?: string, role: TenantRegistryRole = 'end-user', expiresAt?: string | null): { keyHash: string; salt: string } {
+    // Throws on an unparseable expiry instead of seeding a key that
+    // would never expire. Re-seeding the same key (sync/rotation) also
+    // refreshes its expiry via INSERT OR REPLACE.
+    const normalizedExpiry = normalizeRegistryExpiry(expiresAt);
+    // Re-seeding the same secret (sync retry, expiry update) must replace
+    // its previous row, not add a second one: each seed uses a fresh salt,
+    // so INSERT OR REPLACE on key_hash never collided and a stale
+    // no-expiry copy kept authenticating beside the expiring one. Match
+    // prior rows by verifying the secret against each candidate salt —
+    // never delete by prefix alone (a different key may share it).
+    const prior = this.db.prepare(
+      'SELECT key_hash, salt FROM api_keys WHERE tenant_id = ? AND key_prefix = ?'
+    ).all(tenantId, rawKey.substring(0, 8)) as Array<{ key_hash: string; salt: string }>;
+    for (const row of prior) {
+      const priorHash = createHash('sha256').update(row.salt + rawKey).digest('hex');
+      if (priorHash === row.key_hash) {
+        this.db.prepare('DELETE FROM api_keys WHERE key_hash = ?').run(row.key_hash);
+      }
+    }
     const salt = randomBytes(16).toString('hex');
     const hash = createHash('sha256').update(salt + rawKey).digest('hex');
     const prefix = rawKey.substring(0, 8);
     this.db.prepare(`
-      INSERT OR REPLACE INTO api_keys (key_hash, key_prefix, salt, tenant_id, role, label, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
-    `).run(hash, prefix, salt, tenantId, role, label ?? null);
+      INSERT OR REPLACE INTO api_keys (key_hash, key_prefix, salt, tenant_id, role, label, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)
+    `).run(hash, prefix, salt, tenantId, role, label ?? null, normalizedExpiry);
     return { keyHash: hash, salt };
   }
 }

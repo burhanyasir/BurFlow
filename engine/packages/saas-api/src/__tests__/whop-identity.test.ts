@@ -324,15 +324,17 @@ describe('owner reconciliation', () => {
   });
 });
 
-describe('change-plan checkout is tenant-bound', () => {
-  it('returns the metadata-carrying checkout configuration URL', async () => {
-    process.env.WHOP_API_KEY = 'test-key';
+describe('change-plan switches the existing membership (no double charge)', () => {
+  it('calls Whop change_variant on the bound membership instead of a fresh checkout', async () => {
+    process.env.WHOP_API_KEY = 'sk_test_change';
     process.env.WHOP_ACCOUNT_ID = 'biz_test';
     const originalFetch = global.fetch;
+    let sentUrl = '';
     let sentBody: any = null;
-    global.fetch = (async (_url: any, init: any) => {
+    global.fetch = (async (url: any, init: any) => {
+      sentUrl = String(url);
       sentBody = JSON.parse(init.body);
-      return { ok: true, json: async () => ({ purchase_url: 'https://whop.com/checkout/ch_change/' }) };
+      return { ok: true, json: async () => ({ id: 'mem_a1', variant_id: 'plan_pro_identity_test' }) };
     }) as any;
     try {
       const token = jwt.sign(
@@ -340,11 +342,14 @@ describe('change-plan checkout is tenant-bound', () => {
         JWT_SECRET, { algorithm: 'HS256' },
       );
       const res = await request('POST', '/api/billing/change-plan', { plan: 'pro' }, token);
-      expect(res.status).toBe(409);
-      expect(res.body.checkoutUrl).toBe('https://whop.com/checkout/ch_change/');
-      expect(res.body.tenantBound).toBe(true);
-      expect(sentBody.metadata.tenant_id).toBe(tenantA);
+      expect(res.status).toBe(200);
+      expect(res.body.changed).toBe(true);
+      expect(res.body.plan).toBe('pro');
+      expect(sentUrl).toContain('/memberships/mem_a1/change_variant');
       expect(sentBody.variant_id).toBe('plan_pro_identity_test');
+      expect(sentBody.proration_behavior).toBe('none');
+      expect(subRepo.findByTenant(tenantA)!.paddleSubscriptionId).toBe('mem_a1');
+      expect(subRepo.findByTenant(tenantA)!.plan).toBe('pro');
     } finally {
       global.fetch = originalFetch;
       delete process.env.WHOP_API_KEY;

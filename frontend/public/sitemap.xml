@@ -35,6 +35,7 @@
   <url><loc>https://bur-flow.vercel.app/methodology</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>
   <url><loc>https://bur-flow.vercel.app/privacy</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
   <url><loc>https://bur-flow.vercel.app/terms</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
+  <url><loc>https://bur-flow.vercel.app/refund</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
   <url><loc>https://bur-flow.vercel.app/cookies</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
   <!-- Blog -->
   <url><loc>https://bur-flow.vercel.app/blog/best-ai-sales-agent-for-saas-2026</loc><changefreq>monthly</changefreq><priority>0.6</priority></url>

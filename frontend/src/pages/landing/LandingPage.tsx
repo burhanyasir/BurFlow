@@ -20,9 +20,9 @@ function SectionDivider() {
 
 const previewTiers: PricingTier[] = [
   { name: 'Free', price: '$0', period: '/ mo', variant: 'free', features: ['100 conversations / mo', '5 documents', '1 knowledge base', '1 team member'], cta: 'Get Started', ctaVariant: 'ghost' },
-  { name: 'Starter', price: '$29', period: '/ mo', variant: 'starter', features: ['3,000 conversations / mo', '50 documents', '5 knowledge bases', '5 team members'], cta: 'Start free', ctaVariant: 'secondary' },
-  { name: 'Pro', price: '$49', period: '/ mo', variant: 'professional', popular: true, features: ['10,000 conversations / mo', '200 documents', '20 knowledge bases', '20 team members'], cta: 'Start free', ctaVariant: 'primary' },
-  { name: 'Advanced', price: '$99', period: '/ mo', variant: 'enterprise', features: ['25,000 conversations / mo', '1,000 documents', '50 knowledge bases', '50 team members'], cta: 'Start free', ctaVariant: 'primary' }
+  { name: 'Starter', price: '$29', period: '/ mo', variant: 'starter', features: ['3,000 conversations / mo', '50 documents', '5 knowledge bases', '5 team members'], cta: 'Request Starter', ctaVariant: 'secondary' },
+  { name: 'Pro', price: '$49', period: '/ mo', variant: 'professional', popular: true, features: ['10,000 conversations / mo', '200 documents', '20 knowledge bases', '20 team members'], cta: 'Request plan', ctaVariant: 'primary' },
+  { name: 'Advanced', price: '$99', period: '/ mo', variant: 'enterprise', features: ['25,000 conversations / mo', '1,000 documents', '50 knowledge bases', '50 team members'], cta: 'Request plan', ctaVariant: 'primary' }
 ];
 
 const howItWorksSteps = [
@@ -398,7 +398,7 @@ export default function LandingPage() {
               How Conversation Engine works.
             </h2>
             <p className="mt-3 text-base text-[var(--color-neutral-500)] max-w-lg mx-auto">
-              Four stages. Zero hallucination. Every answer traced to its source.
+              Four stages. Grounded answers, verified against your sources where that check applies.
             </p>
           </motion.div>
           <motion.div {...fadeUp} transition={{ duration: 0.6, delay: 0.1 }} className="max-w-3xl mx-auto">
@@ -580,7 +580,7 @@ export default function LandingPage() {
               className="rounded-2xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] overflow-hidden"
             >
               <div className="px-5 pt-5 pb-4">
-                <h3 className="text-base font-semibold text-[var(--color-neutral-900)] mb-1">Zero hallucination by design</h3>
+                <h3 className="text-base font-semibold text-[var(--color-neutral-900)] mb-1">Grounded by design, honest about limits</h3>
                 <p className="text-sm text-[var(--color-neutral-500)] leading-relaxed">Falls back honestly when your docs don&apos;t cover the question.</p>
               </div>
               <div className="mx-5 mb-5 rounded-xl border border-[var(--color-neutral-200)] bg-white overflow-hidden">

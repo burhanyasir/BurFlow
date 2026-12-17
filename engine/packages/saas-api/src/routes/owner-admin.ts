@@ -6,6 +6,7 @@ import {
   ApiKeyRepository, AnalyticsRepository, SubscriptionRepository,
   MessageRepository, LeadRepository, HandoffRequestRepository,
   TeamMemberRepository, findPlanByWhopPlanId, normalizePlanId, effectivePlanId,
+  PAST_DUE_GRACE_DAYS, PAST_DUE_GRACE_ACTION,
 } from '@conversation-engine/saas-core';
 import { parseWhopEvent, whopEventAction } from './whop-webhooks';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
@@ -609,7 +610,7 @@ export function createOwnerAdminRoutes(
         plan: planId as any, subscriptionStatus: 'active', subscriptionPeriodEnd: periodEnd,
         paddleCustomerId: parsed.customerId || undefined,
       } as any);
-    } else if (action === 'deactivate' || action === 'past_due') {
+    } else if (action === 'deactivate' || action === 'past_due' || action === 'refund' || action === 'dispute') {
       const sub = subRepo.findByTenant(tenantId);
       const bound = sub?.paddleSubscriptionId || '';
       if (bound && parsed.membershipId && bound !== parsed.membershipId) {
@@ -618,8 +619,36 @@ export function createOwnerAdminRoutes(
       if (!sub) subRepo.init(tenantId, 'free');
       if (action === 'past_due') {
         if (sub && sub.plan !== 'free') {
-          subRepo.update(tenantId, { status: 'past_due' } as any);
+          // Same bounded grace as the webhook (Phase 1C): stamp the
+          // deadline, never extend an existing one.
+          const alreadyStamped = sub.status === 'past_due'
+            && sub.scheduledChangeAction === PAST_DUE_GRACE_ACTION && !!sub.scheduledChangeAt;
+          const anchorMs = (sub.currentPeriodEnd && Number.isFinite(Date.parse(sub.currentPeriodEnd))
+            ? Date.parse(sub.currentPeriodEnd) : parsed.eventTimeMs ?? Date.now());
+          subRepo.update(tenantId, {
+            status: 'past_due',
+            ...(alreadyStamped ? {} : {
+              scheduledChangeAction: PAST_DUE_GRACE_ACTION,
+              scheduledChangeAt: new Date(anchorMs + PAST_DUE_GRACE_DAYS * 86400000).toISOString(),
+            }),
+          } as any);
           tenantRepo.update(tenantId, { subscriptionStatus: 'past_due' } as any);
+        }
+      } else if (action === 'refund' || action === 'dispute') {
+        // Owner manually attributing a dead-lettered refund/dispute:
+        // only a terminal full refund / lost dispute revokes; partial,
+        // pending and open-dispute records resolve without downgrading
+        // (invoice marking happens on the webhook path; here the
+        // owner is confirming attribution, not re-deciding the money).
+        const terminal = action === 'dispute'
+          ? parsed.status === 'lost' || parsed.status === 'prevented'
+          : !['pending', 'processing', 'refund_processing', 'failed', 'refund_failed', 'canceled', 'cancelled'].includes(parsed.status);
+        if (terminal && sub && sub.plan !== 'free') {
+          subRepo.update(tenantId, {
+            status: 'cancelled', plan: 'free', cancelledAt: new Date().toISOString(),
+            scheduledChangeAction: null, scheduledChangeAt: null,
+          } as any);
+          tenantRepo.update(tenantId, { plan: 'free', subscriptionStatus: 'cancelled' } as any);
         }
       } else {
         subRepo.update(tenantId, { status: 'cancelled', plan: 'free', cancelledAt: new Date().toISOString() } as any);

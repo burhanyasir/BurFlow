@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { JwtPayload, verifyApiKey, TenantRepository, WidgetConfigRepository } from '@conversation-engine/saas-core';
+import { JwtPayload, verifyApiKey, isApiKeyExpired, TenantRepository, WidgetConfigRepository, PAST_DUE_GRACE_DAYS } from '@conversation-engine/saas-core';
 import type { ApiKeyRepository } from '@conversation-engine/saas-core';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { DEMO_TENANT_IDS } from './tenant';
@@ -75,16 +75,28 @@ type TenantLike = {
   id: string;
   slug?: string;
   subscriptionStatus?: string;
+  subscriptionPeriodEnd?: string;
 };
 
 /** Statuses that may still serve public widget traffic. */
 const SERVABLE_SUBSCRIPTION_STATUSES = new Set(['active', 'trialing', 'past_due']);
 
-export function isServableTenant(tenant: TenantLike): boolean {
+export function isServableTenant(tenant: TenantLike, now: Date = new Date()): boolean {
   // Rows from the real repository always carry a status; a missing status
   // (partial stub) is not treated as a suspension signal.
   if (!tenant.subscriptionStatus) return true;
-  return SERVABLE_SUBSCRIPTION_STATUSES.has(tenant.subscriptionStatus);
+  if (!SERVABLE_SUBSCRIPTION_STATUSES.has(tenant.subscriptionStatus)) return false;
+  // past_due grace is bounded (Phase 1C, same bound as entitlement):
+  // once the period end + grace has passed, the widget stops serving
+  // even if Whop's terminal membership.updated never arrived. A
+  // missing/unparseable period end is a data gap, not proof of
+  // non-payment — quota/billing still bound entitlement from the
+  // subscription row in that case.
+  if (tenant.subscriptionStatus === 'past_due' && tenant.subscriptionPeriodEnd) {
+    const end = new Date(tenant.subscriptionPeriodEnd).getTime();
+    if (Number.isFinite(end) && now.getTime() >= end + PAST_DUE_GRACE_DAYS * 86400000) return false;
+  }
+  return true;
 }
 
 function isDemoTenant(tenant: TenantLike, requestedId?: string): boolean {
@@ -399,7 +411,10 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
       const prefix = apiKey.slice(0, 11);
       try {
         const record = apiKeyRepo.findByPrefix(prefix);
-        if (record && verifyApiKey(apiKey, record.keyHash)) {
+        // findByPrefix already excludes revoked/expired keys; the explicit
+        // fail-closed expiry check keeps this path correct even if a
+        // different repository implementation returns a dead record.
+        if (record && !isApiKeyExpired(record.expiresAt) && verifyApiKey(apiKey, record.keyHash)) {
           if (tenantRepo) {
             const tenant = resolveTenant(tenantRepo, record.tenantId);
             if (!tenant || !isServableTenant(tenant)) {

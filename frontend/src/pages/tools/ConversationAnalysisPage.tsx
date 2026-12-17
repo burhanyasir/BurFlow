@@ -14,7 +14,7 @@ Visitor: Can I try it before paying?
 Agent: Yes — start on the Free plan, no credit card required, and upgrade when you need more.
 Visitor: And what happens after the trial ends?
 Visitor: Can I cancel anytime?
-Agent: After the trial you pick a plan — you can cancel anytime from the dashboard.
+Agent: There is no paid trial; start on the Free plan. Paid plans currently begin with an activation request, and cancellation terms are in the Refund & Cancellation Policy.
 Visitor: Great, thanks!`;
 
 export default function ConversationAnalysisPage() {

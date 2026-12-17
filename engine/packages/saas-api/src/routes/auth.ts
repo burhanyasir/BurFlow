@@ -453,10 +453,13 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       const tokenHash = hashToken(refreshToken);
       const found = refreshTokenRepo.findByTokenHash(tokenHash);
 
-      // findByTokenHash already filters revoked/expired rows; the explicit
-      // expiry check is defense-in-depth so this handler stays correct even
-      // if the repository query changes.
-      if (!found || new Date(found.expiresAt).getTime() <= Date.now()) {
+      // Peek only: user/verification checks below must reject WITHOUT
+      // consuming the token. findByTokenHash already filters revoked/
+      // expired rows; the explicit check is defense-in-depth and is
+      // fail-closed on a malformed expiry (NaN comparisons are false, so
+      // a bare `<= Date.now()` would have waved a corrupt row through).
+      const foundExpiryMs = found ? new Date(found.expiresAt).getTime() : NaN;
+      if (!found || !Number.isFinite(foundExpiryMs) || foundExpiryMs <= Date.now()) {
         return res.status(401).json({ error: 'Invalid or expired refresh token' });
       }
 
@@ -468,25 +471,33 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         return res.status(403).json({ error: 'Email not verified', code: 'EMAIL_NOT_VERIFIED' });
       }
 
-      refreshTokenRepo.revoke(found.id);
-
+      // Resolve everything that can fail BEFORE claiming the token, so a
+      // lookup error cannot burn the user's only session.
       const tenants = tenantRepo.findByOwner(user.id);
       // Team-only members own no tenant; fall back to a tenant they belong
       // to so their JWT carries a claim (the tenant guard no longer accepts
       // client-selected tenants for regular tokens).
       const primaryTenant = tenants[0] || tenantRepo.findByMember(user.id)[0];
+      const role = roleForTenant(user.id, primaryTenant?.id);
+
+      // Atomic single-use claim + replacement insert. The old
+      // revoke()-then-create() pair let two concurrent exchanges of the
+      // same token both mint sessions; rotate() lets exactly one win and
+      // the loser gets the same 401 as a replayed token.
+      const newRefresh = generateRefreshToken();
+      const rotated = refreshTokenRepo.rotate(tokenHash, newRefresh.token, newRefresh.expiresAt);
+      if (!rotated || rotated.userId !== user.id) {
+        return res.status(401).json({ error: 'Invalid or expired refresh token' });
+      }
 
       const accessToken = generateToken({
         sub: user.id,
         email: user.email,
         name: user.name,
         tenantId: primaryTenant?.id,
-        role: roleForTenant(user.id, primaryTenant?.id),
+        role,
         tv: user.tokenVersion ?? 0,
       }, jwtSecret);
-
-      const newRefresh = generateRefreshToken();
-      refreshTokenRepo.create(user.id, newRefresh.token, newRefresh.expiresAt);
 
       res.json({
         token: accessToken,

@@ -3,36 +3,36 @@ import { Link } from 'react-router-dom';
 
 const sections = [
   {
-    title: 'Deterministic, Template-Based Engine',
-    body: 'BurFlow does not rely on free-form large language model generation. Our core engine uses deterministic conversation flows built from expert-authored templates. Every response is constructed from predefined, reviewed, and tested templates — eliminating the risk of hallucination or fabricated information.',
+    title: 'How Replies Are Actually Generated',
+    body: 'Most BurFlow replies are generated with the help of third-party large language model providers (listed on our subprocessors page), using the visitor message, recent conversation history, and relevant excerpts retrieved from the customer knowledge base. Some replies are produced by deterministic rules or quoted directly from the knowledge base without a model call. Grounding, verification, and honest declines reduce the risk of invented answers; they do not eliminate it, and a generated reply can still be wrong.',
   },
   {
     title: 'Grounding in Verified Knowledge',
-    body: 'All answers are grounded exclusively in the customer\'s uploaded knowledge sources — PDFs, FAQs, help articles, and structured data. The retrieval system searches only within these approved documents. No external web content or unverified data is used to generate responses.',
+    body: 'BurFlow retrieves from the customer\'s own sources — website content it crawled, uploaded documents, FAQs, and structured data — using hybrid keyword and vector search, and passes the relevant excerpts to the model as context. Answers are designed to stay within that material, and a verifier checks generated claims against the retrieved sources where that check applies. If the sources are incomplete, outdated, or wrong, answers can be too; keeping the knowledge base accurate is essential.',
   },
   {
     title: 'Confidence Scoring and Guardrails',
-    body: 'Every generated response includes a confidence score based on the relevance of the source material and the match strength. Workspace owners configure a confidence threshold. Responses below this threshold are blocked and replaced with a clarifying question or a human handoff — never a guess.',
+    body: 'Retrieval strength and verification results are used to decide whether BurFlow should answer, ask a clarifying question, or decline honestly instead of inventing an answer. These checks lower the chance of an unsupported reply but cannot guarantee that every answer is correct, so workspace owners should review conversations and correct their source content when they spot errors.',
   },
   {
     title: 'Human Oversight and Escalation',
-    body: 'When confidence is low or the conversation reaches a defined boundary, the system seamlessly escalates to a human operator. Operators receive full context, including the conversation history and the specific sources the engine considered, enabling informed and timely responses.',
+    body: 'When BurFlow cannot answer from the available sources, it can ask a clarifying question, decline, or capture the visitor\'s details as a lead or demo request for the workspace owner\'s own team to follow up. BurFlow does not operate a staffed human-operator queue that takes over visitor conversations.',
   },
   {
     title: 'No Training on Customer Data',
-    body: 'Customer data — conversations, knowledge bases, and account information — is never used to train public AI models or improve models outside the customer\'s workspace. Each workspace operates as an isolated environment with its own knowledge base and configuration.',
+    body: 'We do not train models on customer data. To generate a reply, the visitor message, recent history, and knowledge-base excerpts are sent to whichever listed AI provider answers that request, as disclosed in our Privacy Policy. Each workspace has its own knowledge base and configuration, partitioned from other workspaces at the application layer.',
   },
   {
     title: 'Transparency in AI Responses',
-    body: 'When the widget delivers an answer, it can optionally display citations showing the specific source document and section used. This gives end users and operators the ability to verify every response against its original source material.',
+    body: 'Where citations are enabled, the widget can display the source used for an answer so visitors and workspace owners can check it. Citation display is optional, and not every reply — for example a clarifying question or an honest decline — has a source passage to cite.',
   },
   {
-    title: 'Bias Mitigation',
-    body: 'Our template-based approach inherently avoids the biases that can emerge in large language models. Templates are reviewed by human experts and tested against diverse inputs. We continuously monitor for edge cases and refine templates to ensure fair, consistent treatment across all user interactions.',
+    title: 'Bias and Other Limits',
+    body: 'Language models and source content can both carry bias, and grounding does not remove that risk. We do not claim expert template review or bias testing that we have not done. Workspace owners should review how BurFlow answers sensitive topics for their business and fix the underlying source content where needed.',
   },
   {
-    title: 'Continuous Monitoring',
-    body: 'We monitor response quality, confidence distributions, escalation rates, and user satisfaction metrics. Our team reviews flagged conversations and uses insights to improve templates and knowledge retrieval. This ensures ongoing alignment with safety and quality standards.',
+    title: 'Reviewing Quality',
+    body: 'Workspace owners can review conversations, leads, and analytics in their dashboard and improve their knowledge base based on what visitors actually ask. We evaluate answer quality against test questions and fix grounding or decline failures we find, but no evaluation can prove that every future answer will be correct.',
   },
 ];
 
@@ -87,7 +87,7 @@ export default function ResponsibleAIPage() {
             Responsible AI
           </h1>
           <p className="mt-4 text-base sm:text-lg text-white/70 max-w-2xl leading-relaxed">
-            Safe, transparent, and trustworthy AI — built on principles of accountability and human oversight.
+            How BurFlow replies are generated, what grounding does and does not guarantee, and where the limits are.
           </p>
         </motion.div>
 

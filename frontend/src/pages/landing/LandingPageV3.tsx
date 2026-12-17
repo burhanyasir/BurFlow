@@ -18,6 +18,7 @@ import { getActiveTools } from '../../data/toolsData';
 import { ToolIcon } from '../tools/toolIcons';
 import { SITE_URL } from '../../lib/site';
 import { BURFLOW_PLANS, ANNUAL_SAVINGS_PERCENT } from '../../lib/plans';
+import { parsePlanIntent, signupPathForPlan } from '../../lib/plan-intent';
 
 const toolHighlights = getActiveTools().filter((tool) =>
   ['lead-leak-calculator', 'chatbot-roi-calculator', 'ai-prompt-generator', 'document-to-markdown'].includes(tool.slug)
@@ -196,6 +197,7 @@ export default function LandingPageV3() {
   const [scanReadiness, setScanReadiness] = useState<number | undefined>(undefined);
   const [scanError, setScanError] = useState<string | null>(null);
   const [annualBilling, setAnnualBilling] = useState(false);
+  const [checkoutConfigured, setCheckoutConfigured] = useState(false);
 
   const startScan = useCallback(async (raw: string) => {
     const trimmed = (raw || '').trim();
@@ -339,6 +341,12 @@ export default function LandingPageV3() {
   }, []);
 
   useEffect(() => {
+    // Paid CTAs may only read as purchasable when the server confirms
+    // checkout is configured; otherwise they are activation requests.
+    fetch(`${API_BASE}/public/billing-config`)
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => { if (data && data.checkoutConfigured === true) setCheckoutConfigured(true); })
+      .catch(() => { /* unknown — keep request wording */ });
     initAnalytics();
 
     const nodes = document.querySelectorAll<HTMLElement>('[data-section]');
@@ -643,16 +651,16 @@ export default function LandingPageV3() {
           <div className="max-w-2xl">
             <Eyebrow>Simple pricing</Eyebrow>
             <h2 className="mt-5 text-4xl font-bold leading-tight md:text-5xl">
-              Start free. Upgrade when you need more volume.
+              Start on Free. Request a paid plan when you need more volume.
             </h2>
             <p className="mt-4 text-lg text-muted-foreground">
-              Start with a scan and one snippet, then scale when your pipeline grows. Cancel anytime.
+              Start with a scan and one snippet, then scale when your pipeline grows.
             </p>
             <p className="mt-5 inline-flex items-center gap-2 rounded-full border border-hairline bg-surface px-4 py-2 text-sm shadow-soft">
               <Check className="text-success" />
               <span>
                 <span className="font-semibold">Start on the free plan.</span>{' '}
-                <span className="text-muted-foreground">Upgrade only when you need more volume.</span>
+                <span className="text-muted-foreground">Request a paid plan only when you need more volume.</span>
               </span>
             </p>
           </div>
@@ -706,7 +714,7 @@ export default function LandingPageV3() {
                   ))}
                 </ul>
                 <Link
-                  to="/signup"
+                  to={(() => { const intent = parsePlanIntent(p.id, annualBilling ? 'year' : 'month'); return intent ? signupPathForPlan(intent) : '/signup'; })()}
                   onClick={() => track('pricing_cta_click', { plan: p.name, price: annualBilling ? p.yearlyPrice : p.monthlyPrice, billing: annualBilling ? 'annual' : 'monthly' })}
                   className={`mt-7 inline-flex h-11 items-center justify-center rounded-full text-sm font-semibold transition-all hover:-translate-y-0.5 ${
                     p.popular
@@ -714,7 +722,7 @@ export default function LandingPageV3() {
                       : 'border border-hairline bg-surface text-foreground'
                   }`}
                 >
-                  {p.cta}
+                  {p.id === 'free' || !checkoutConfigured ? p.cta : `Choose ${p.name}`}
                 </Link>
                 {p.popular && (
                   <p className="mt-3 text-center text-xs text-muted-foreground">
@@ -724,10 +732,16 @@ export default function LandingPageV3() {
               </div>
             ))}
           </div>
-          <p className="mt-8 text-center text-sm text-muted-foreground">
-            Every day without a guided site experience is another day of visitors leaving without a
-            next step.
-          </p>
+          {!checkoutConfigured && (
+            <p className="mt-8 text-center text-sm text-muted-foreground">
+              Online checkout is not configured yet — paid plans begin with an activation request
+              for owner review and no payment details are collected. Cancellation and refunds:{' '}
+              <Link to="/refund" className="underline underline-offset-2 hover:text-foreground">
+                Refund &amp; Cancellation Policy
+              </Link>
+              .
+            </p>
+          )}
         </div>
       </section>
 
@@ -789,7 +803,7 @@ export default function LandingPageV3() {
                 </CTA>
               </div>
               <p className="mt-5 text-sm text-primary-foreground/50">
-                No credit card · No training on your data · Cancel anytime
+                No credit card for the Free plan · No training on your data
               </p>
             </div>
           </div>

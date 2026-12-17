@@ -44,7 +44,7 @@ export const BURFLOW_PLANS: BurFlowPlan[] = [
       '5 team members',
       'Email support',
     ],
-    cta: 'Start free',
+    cta: 'Request Starter',
   },
   {
     id: 'pro',
@@ -61,7 +61,7 @@ export const BURFLOW_PLANS: BurFlowPlan[] = [
       'Custom branding',
       'Priority support',
     ],
-    cta: 'Start free',
+    cta: 'Request Pro',
     popular: true,
   },
   {
@@ -79,6 +79,6 @@ export const BURFLOW_PLANS: BurFlowPlan[] = [
       'Dedicated support',
       'Advanced controls',
     ],
-    cta: 'Start free',
+    cta: 'Request Advanced',
   },
 ];

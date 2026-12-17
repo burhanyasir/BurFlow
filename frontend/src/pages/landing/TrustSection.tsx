@@ -11,7 +11,7 @@ const trustSignals = [
       </svg>
     ),
     title: 'Grounded responses',
-    description: 'Every answer is sourced from your website content. No hallucination, no guessing.'
+    description: 'Answers are grounded in your website content, with verification and honest declines reducing invented replies.'
   },
   {
     category: 'Security',

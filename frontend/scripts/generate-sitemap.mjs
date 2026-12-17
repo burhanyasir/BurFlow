@@ -68,6 +68,7 @@ const core = [
   ['/methodology', '0.5', 'monthly'],
   ['/privacy', '0.4', 'monthly'],
   ['/terms', '0.4', 'monthly'],
+  ['/refund', '0.4', 'monthly'],
   ['/cookies', '0.4', 'monthly'],
 ];
 

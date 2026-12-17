@@ -36,25 +36,25 @@ const CARDS: TrustCard[] = [
   },
   {
     title: 'Subprocessors',
-    description: 'Third-party vendors we engage, their purpose, location, and our vetting process.',
+    description: 'Third-party vendors we engage, their purpose, and where they may process data.',
     href: '/trust/subprocessors',
     icon: 'M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01',
   },
   {
     title: 'DPA',
-    description: 'Data Processing Agreement terms, how to request a signed copy, and scope of coverage.',
+    description: 'Current DPA status: what exists today and how to discuss requirements before relying on one.',
     href: '/trust/dpa',
     icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z',
   },
   {
     title: 'Responsible AI',
-    description: 'Our commitment to safe, transparent, and ethical AI — no hallucinations, full traceability.',
+    description: 'How replies are generated, how grounding and honest declines reduce invented answers, and their limits.',
     href: '/trust/responsible-ai',
     icon: 'M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z',
   },
   {
     title: 'Grounded Answers',
-    description: 'How our platform delivers answers verified against your knowledge sources with citations.',
+    description: 'How retrieval and verification tie answers to your knowledge sources, with optional citations.',
     href: '/trust/grounded-answers',
     icon: 'M9 12l2 2 4-5m6 3a9 9 0 11-18 0 9 9 0 0118 0z',
   },
@@ -121,7 +121,7 @@ export default function TrustCenterPage() {
             <span>TRUST CENTER</span>
           </div>
           <h1 className="text-4xl sm:text-6xl font-bold tracking-tight text-white leading-tight">
-            Enterprise security and compliance.
+            Security, privacy, and honest limits.
           </h1>
           <p className="mt-6 text-lg sm:text-xl text-white/70 max-w-2xl mx-auto leading-relaxed">
             Your data's privacy and integrity are the foundation of our platform.

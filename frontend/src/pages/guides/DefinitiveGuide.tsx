@@ -17,7 +17,7 @@ Unlike traditional chatbots that rely on pre-programmed scripts, AI sales agents
 - Recommend the right plan or product based on visitor needs
 - Book demos and capture lead information automatically
 
-The key difference from standard chatbots: AI sales agents are grounded in your actual website content. They don't hallucinate answers — they pull from your product pages, pricing, FAQs, and documentation to give accurate, site-specific responses.`,
+The key difference from standard chatbots: AI sales agents are grounded in your actual website content. They are designed to answer from your product pages, pricing, FAQs, and documentation, with verification and honest declines reducing invented answers — not eliminating the risk.`,
   },
   {
     id: 'how-they-work',
@@ -103,7 +103,7 @@ Total time: Under 10 minutes. No engineering required.`,
 The best agents scan your website automatically. Avoid tools that require you to manually build and maintain a knowledge base.
 
 **2. Grounded responses**
-Responses should cite sources from your website. This prevents hallucinations and builds visitor trust.
+Where citations are enabled, responses can show the source used. Grounding and citations reduce unsupported answers and help visitors check them.
 
 **3. Buying intent detection**
 The agent should detect high-intent signals (pricing questions, competitor comparisons) and adjust its approach accordingly.
