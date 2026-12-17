@@ -1697,9 +1697,10 @@ export function resolveCapabilityProfile(
   // specific declarations resolve by knowledge when it matches one
   // candidate, else by field order — deterministically, everywhere.
   const fieldOrder = ['vertical', 'business_type', 'businessType', 'industry', 'category'];
-  const candidates = fieldOrder
-    .map((k) => verticalFromTypeText(String(rec[k] || '')))
-    .filter((v): v is Vertical => !!v);
+  const candidateFields = fieldOrder
+    .map((field) => ({ field, vertical: verticalFromTypeText(String(rec[field] || '')) }))
+    .filter((c): c is { field: string; vertical: Vertical } => !!c.vertical);
+  const candidates = candidateFields.map((c) => c.vertical);
   const primaryType = ['vertical', 'businessType', 'business_type']
     .map((k) => String(rec[k] || '')).join(' ');
   const secondaryType = ['industry', 'category']
@@ -1715,10 +1716,24 @@ export function resolveCapabilityProfile(
     // — unless the tenant's own store domain + catalogue contradict
     // it (WagBreeze: business_type ecommerce, stale businessType
     // salon, myshopify domain, pet catalogue → the store, refined
-    // by knowledge below, never salon services).
-    explicit = storeDomain && candidates.includes('ecommerce')
+    // by knowledge below, never salon services). The same stale-alias
+    // shape without a stored domain or knowledge in hand (the chat
+    // booking intercept read the raw profile alone) must not flip a
+    // store to services either: a primary vertical/business_type
+    // ecommerce declaration beats a lower-priority salon/services
+    // alias unless the tenant's own knowledge is a services
+    // catalogue. A salon declared in the primary fields, or backed
+    // by services knowledge, still wins.
+    const ecommercePrimary = candidateFields.findIndex(
+      (c) => c.vertical === 'ecommerce' && (c.field === 'vertical' || c.field === 'business_type'));
+    const servicesAlias = candidateFields.findIndex((c) => c.vertical === 'services');
+    const staleServicesAlias = specific[0] === 'services'
+      && ecommercePrimary >= 0 && servicesAlias > ecommercePrimary
+      && kbVertical !== 'services';
+    explicit = (storeDomain && candidates.includes('ecommerce')
       && specific[0] === 'services'
-      && (!kbVertical || ['pet', 'beauty', 'home', 'ecommerce'].includes(kbVertical))
+      && (!kbVertical || ['pet', 'beauty', 'home', 'ecommerce'].includes(kbVertical)))
+      || staleServicesAlias
       ? 'ecommerce'
       : specific[0];
   } else {
@@ -1750,12 +1765,22 @@ export function resolveCapabilityProfile(
   const ordering = vertical === 'beauty' || vertical === 'home' || vertical === 'ecommerce'
     || (vertical === 'pet' && storeSignals)
     || (vertical === 'restaurant' && /\b(order|takeaway|delivery)\b/.test(kb));
+  // Pet services (training, walking, sitting, boarding, daycare)
+  // book appointments; without this they got store starters
+  // (price/size/shipping/returns) despite ordering nothing. The
+  // service signal must come from the tenant's declared type, or
+  // from strong service phrases in knowledge with no store signals
+  // — a pet store whose catalogue mentions grooming products or the
+  // word "booking" is still a store and takes no appointments.
+  const typeText = `${scrubFalseFriends(primaryType)} ${scrubFalseFriends(secondaryType)}`;
+  const petServiceType = /\b(pet|dog|cat)\s+(services?|grooming|training|walking|sitting|boarding|day ?care)\b/.test(typeText)
+    || /\b(dog|pet)\s+(trainer|walker|sitter)\b/.test(typeText)
+    || /\bveterinar\w*\b/.test(typeText);
+  const petServiceKnowledge = !storeSignals
+    && /\b(book an appointment|grooming services?|dog training|pet sitting|dog walking|boarding services?)\b/.test(kb);
   const booking = vertical === 'clinic' || vertical === 'real-estate'
     || vertical === 'education' || vertical === 'services' || vertical === 'restaurant'
-    // Pet services (training, walking, sitting, boarding, daycare)
-    // book appointments; without this they got store starters
-    // (price/size/shipping/returns) despite ordering nothing.
-    || (vertical === 'pet' && /\b(grooming|veterinar\w*|appointment|booking|training|trainer|walking|walker|sitting|sitter|boarding|daycare|day care)\b/.test(typeAndKb));
+    || (vertical === 'pet' && (petServiceType || petServiceKnowledge));
   const kind: CapabilityProfile['kind'] = vertical === 'pet' && ordering ? 'pet-store'
     : vertical === 'beauty' || vertical === 'home' || vertical === 'ecommerce' ? 'store'
     : vertical === 'saas' ? 'saas'
