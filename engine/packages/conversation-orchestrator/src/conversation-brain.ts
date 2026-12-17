@@ -2953,7 +2953,23 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // retrieval (embedding wait + sync DB load) held a size turn past
   // every deadline live, queueing the next turn behind it. On timeout
   // fall back to the cached dump; size qualifying needs no retrieval.
-  if (tenantOwnKnowledge && kbProvider?.getRelevantKnowledge) {
+  // Deterministic quantity/price turns answer from the cached dump
+  // cards; ranked retrieval first made them 15s+ and, on race loss,
+  // decline a priced ask live ("two cooling vests").
+  let earlyDeterministic = false;
+  if (tenantOwnKnowledge && kbProvider?.getBusinessKnowledge
+    && (parseRequestedQuantity(message) || salesIntent === 'price')) {
+    try {
+      const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+      if (dump) {
+        const cards = extractProductCards(dump, 96);
+        earlyDeterministic = !!buildQuantityAnswer(message, cards, visitorLanguage, historyTexts)
+          || !!buildGroundedExtractiveAnswer(effectiveQuery, dump, visitorLanguage);
+        if (earlyDeterministic) groundingKnowledge = dump;
+      }
+    } catch {}
+  }
+  if (!earlyDeterministic && tenantOwnKnowledge && kbProvider?.getRelevantKnowledge) {
     try {
       groundingKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge(effectiveQuery, tenantId || 'default'),
