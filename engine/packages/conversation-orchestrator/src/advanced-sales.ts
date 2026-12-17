@@ -551,6 +551,33 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
   return cards.filter((c) => c.price || c.url).slice(0, limit);
 }
 
+/**
+ * Merge a richer record of the same product into an existing card:
+ * variant prices/variants union, range headline wins over a
+ * flattened low end. Ranked chunks often carry only the Single
+ * variant while the dump carries the 2-Pack variant — dropping the
+ * dump record because the title was already seen lost the pack.
+ */
+export function mergeProductCard(existing: ProductCard, incoming: ProductCard): ProductCard {
+  const variantPrices = [...(existing.variantPrices || [])];
+  for (const vp of incoming.variantPrices || []) {
+    if (!variantPrices.some((v) => v.variant === vp.variant && v.price === vp.price)) {
+      variantPrices.push(vp);
+    }
+  }
+  if (variantPrices.length > 0) existing.variantPrices = variantPrices;
+  const variants = [...new Set([...(existing.variants || []), ...(incoming.variants || [])])];
+  if (variants.length > 0) existing.variants = variants.slice(0, 8);
+  if (!existing.price || (incoming.price?.includes('–') && !existing.price.includes('–'))) {
+    existing.price = incoming.price || existing.price;
+  }
+  existing.compareAtPrice = existing.compareAtPrice || incoming.compareAtPrice;
+  existing.url = existing.url || incoming.url;
+  existing.imageUrl = existing.imageUrl || incoming.imageUrl;
+  existing.availability = existing.availability || incoming.availability;
+  return existing;
+}
+
 /** Cards relevant to this turn: named in the message or the reply.
  *  The product the visitor named leads — a combo bundle that merely
  *  contains it (and whose price the reply happened to quote) must
@@ -2644,17 +2671,29 @@ export function correctNamedPriceHeadline(
     return (mentionsTitle && /\d+\.\d{2}/.test(sentence))
       || (!!amount && amountInText(amount, sentence) && isComboBundle(c.title));
   });
-  const firstIsWrong = sentences.length > 0 && namesOtherCard(sentences[0]);
+  // First sentence quotes an amount that is not the bound
+  // product's price (SEO-page chunk amount A$139.95 headlining a
+  // vest price+shipping answer live): wrong headline even when no
+  // other card is named.
+  const firstSentenceWrongAmount = sentences.length > 0
+    && /\d+\.\d{2}/.test(sentences[0])
+    && !(topAmount && amountInText(topAmount, sentences[0]))
+    && titleTerms(top.title).filter((t) => termInText(t, sentences[0])).length
+      >= Math.min(2, titleTerms(top.title).length);
+  const firstIsWrong = sentences.length > 0
+    && (namesOtherCard(sentences[0]) || firstSentenceWrongAmount);
   const topQuoted = !!topAmount && amountInText(topAmount, answer)
     && !firstIsWrong;
   if (topQuoted && !firstIsWrong) return answer;
-  if (!topQuoted && !sentences.some(namesOtherCard)) return answer;
+  if (!topQuoted && !sentences.some(namesOtherCard)
+    && !firstSentenceWrongAmount) return answer;
   const headline = language === 'roman-urdu'
     ? `${top.title} ki price ${topPrice} hai.`
     : `The ${top.title} is ${topPrice}.`;
   // Drop sentences headlining another (combo/neighbour) product;
   // keep genuine extra facts (shipping, sizing) after the headline.
-  const kept = sentences.filter((s) => !namesOtherCard(s)
+  const kept = sentences.filter((s, i) => !(i === 0 && firstIsWrong)
+    && !namesOtherCard(s)
     && !(topAmount && amountInText(topAmount, s) && s.toLowerCase().includes(top.title.toLowerCase().slice(0, 16))));
   return [headline, ...kept].join(' ');
 }
