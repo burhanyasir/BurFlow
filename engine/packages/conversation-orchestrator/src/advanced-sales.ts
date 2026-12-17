@@ -2359,11 +2359,13 @@ export function buildQuantityAnswer(
     'get', 'order', 'take', 'for', 'the', 'and', 'please', 'total',
     'qeemat', 'keemat', 'qimat', 'kitna', 'kitne', 'kitni', 'hai',
     'hain', 'chahiye', 'mujhe', 'liye', 'iska', 'uska',
+    'want', 'need', 'would', 'like', 'looking',
   ]);
   const namedTerms = Array.from(new Set(
     message.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
       .filter((w) => w.length > 2 && !namingStop.has(w)
-        && !/^\d+$/.test(w)),
+        && !/^\d+$/.test(w))
+      .map((w) => w.replace(/s$/, '')),
   ));
   if (bound.length === 0 && namedTerms.length === 0) {
     for (const h of [...(history || [])].reverse()) {
