@@ -191,7 +191,7 @@ export default function LeadInboxPage() {
   };
 
   const handleReschedule = async (booking: BookingRequest) => {
-    const invalid = validateReschedule(booking, rescheduleDate, rescheduleTime, todayLocalIso());
+    const invalid = validateReschedule(booking, rescheduleDate, rescheduleTime, todayLocalIso(), new Date().toTimeString().slice(0, 5));
     if (invalid) { setRescheduleError(invalid); return; }
     setBookingActionId(booking.id);
     setRescheduleError(null);

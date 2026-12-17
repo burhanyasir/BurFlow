@@ -71,6 +71,22 @@ const emptyResult = (): ReminderDispatchResult => ({
   skippedEmailNotConfigured: 0,
 });
 
+/** Every lead for a tenant, paged. A single page-1/limit-1000 read
+ *  silently hid bookings (and their reminders) once a tenant passed
+ *  1000 leads — newest-first ordering meant the oldest confirmed
+ *  bookings were exactly the ones dropped. Capped at 50 pages. */
+export function searchAllLeads(
+  leadRepo: ReminderDispatchDeps['leadRepo'], tenantId: string,
+): Lead[] {
+  const all: Lead[] = [];
+  for (let page = 1; page <= 50; page++) {
+    const { leads, total } = leadRepo.searchLeads(tenantId, { page, limit: 1000, maxLimit: 1000 });
+    all.push(...leads);
+    if (!leads.length || all.length >= total) break;
+  }
+  return all;
+}
+
 function bookingCopies(lead: Lead): any[] {
   const metadata: any = lead.metadata || {};
   if (Array.isArray(metadata.bookingRequests) && metadata.bookingRequests.length) {
@@ -106,7 +122,7 @@ async function dispatchForTenant(
   const now = deps.now ? deps.now() : new Date();
   const emailConfigured = typeof deps.emailConfigured === 'function'
     ? deps.emailConfigured() : deps.emailConfigured;
-  const { leads } = deps.leadRepo.searchLeads(tenantId, { page: 1, limit: 1000, maxLimit: 1000 });
+  const leads = searchAllLeads(deps.leadRepo, tenantId);
 
   for (const lead of leads) {
     const copies = bookingCopies(lead);
@@ -131,7 +147,11 @@ async function dispatchForTenant(
           result.failed += 1;
           changed = true;
         } else if (r.status === 'queued' && r.dueAtUtc
-          && now.getTime() - new Date(r.dueAtUtc).getTime() > REMINDER_GRACE_MS) {
+          && (now.getTime() - new Date(r.dueAtUtc).getTime() > REMINDER_GRACE_MS
+            // Slot already started/passed: expire, never remind late.
+            || (typeof r.offsetMinutes === 'number'
+              && new Date(r.dueAtUtc).getTime() + r.offsetMinutes * 60_000 <= now.getTime()
+              && new Date(r.dueAtUtc).getTime() <= now.getTime()))) {
           r.status = 'expired';
           result.expired += 1;
           changed = true;

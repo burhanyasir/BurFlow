@@ -101,20 +101,25 @@ export function buildVisitorNotification(
 
 export interface NotificationOutcome {
   channel: 'email' | 'none';
-  status: 'sent' | 'failed' | 'no_email';
+  status: 'sent' | 'failed' | 'no_email' | 'not_configured';
   at: string;
   forStatus: string;
 }
 
-/** Send the visitor notification and return the honest outcome to store. */
+/** Send the visitor notification and return the honest outcome to store.
+ *  emailConfigured=false (console provider only, which resolves true
+ *  without delivering) must never record "sent" — same gate the
+ *  reminder scheduler already applies. */
 export async function notifyVisitor(
   booking: LifecycleBooking,
   send: (payload: EmailPayload) => Promise<boolean>,
   businessName?: string | null,
   now: Date = new Date(),
+  emailConfigured: boolean = true,
 ): Promise<NotificationOutcome> {
   const payload = buildVisitorNotification(booking, businessName);
   if (!payload) return { channel: 'none', status: 'no_email', at: now.toISOString(), forStatus: booking.status };
+  if (!emailConfigured) return { channel: 'email', status: 'not_configured', at: now.toISOString(), forStatus: booking.status };
   try {
     const ok = await send(payload);
     return { channel: 'email', status: ok ? 'sent' : 'failed', at: now.toISOString(), forStatus: booking.status };
@@ -133,7 +138,12 @@ export function dueReminders(booking: LifecycleBooking, now: Date = new Date()):
   return booking.reminders.filter((r: any) => {
     if (!r || r.status !== 'queued' || r.delivery === 'sent' || !r.dueAtUtc) return false;
     const due = new Date(r.dueAtUtc).getTime();
-    return !Number.isNaN(due) && due <= now.getTime() && now.getTime() - due <= REMINDER_GRACE_MS;
+    if (Number.isNaN(due) || due > now.getTime() || now.getTime() - due > REMINDER_GRACE_MS) return false;
+    // Never remind after the slot itself: the 1h reminder inside the
+    // 2h grace could otherwise land up to an hour after the start.
+    const offsetMs = typeof r.offsetMinutes === 'number' ? r.offsetMinutes * 60_000 : null;
+    if (offsetMs !== null && due + offsetMs <= now.getTime()) return false;
+    return true;
   });
 }
 
@@ -155,13 +165,17 @@ export function buildReminderEmail(booking: LifecycleBooking, businessName?: str
 export function consentRecord(source: string, now: Date = new Date()) {
   return {
     consent: true,
+    // A fresh explicit booking/demo request supersedes an earlier
+    // STOP for booking contact; without this the stale optOut flag
+    // silently cancelled the new booking's reminders.
+    optOut: false,
     consentSource: source,
     consentAt: now.toISOString(),
     consentScope: 'booking_and_followup',
   };
 }
 
-const STOP_RE = /^\s*(stop|unsubscribe|opt[\s-]?out|cancel all|band karo|rok do)\s*[.!]?\s*$/i;
+const STOP_RE = /^\s*(please\s+)?(stop|unsubscribe|opt[\s-]?out|cancel all|band kar(?:o| do)?|rok do)(\s+(please|me|messaging me|messages?|all messages?))?\s*[.!]?\s*$|^\s*(messages?\s+band karo|message band kar do)\s*[.!]?\s*$/i;
 export function isStopMessage(text: string): boolean {
   return STOP_RE.test(String(text || ''));
 }

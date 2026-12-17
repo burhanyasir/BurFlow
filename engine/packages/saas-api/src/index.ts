@@ -785,7 +785,10 @@ app.use('/api/webhooks/whatsapp', createWhatsAppRoutes({
   messageRepo,
   usageRepo,
   kbProvider: chatKbProvider,
-  leadOptions: { leadService, webhookRepo, webhookDeliveryRepo, getNotificationConfig: (tenantId) => widgetConfigRepo.get(tenantId) },
+  // leadRepo is required for WhatsApp STOP recording and multi-turn
+  // booking draft restore; without it both silently no-oped in prod.
+  leadOptions: { leadService, leadRepo, webhookRepo, webhookDeliveryRepo, getNotificationConfig: (tenantId) => widgetConfigRepo.get(tenantId) },
+  widgetConfigRepo,
   whatsappClient: process.env.WHATSAPP_PHONE_NUMBER_ID && process.env.WHATSAPP_TOKEN
     ? new WhatsAppClient({ phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID, token: process.env.WHATSAPP_TOKEN })
     : new WhatsAppClient(),

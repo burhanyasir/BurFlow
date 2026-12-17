@@ -2406,7 +2406,9 @@ export function isOrderIntent(message: string): boolean {
   if (/\b(not buying|don'?t want to buy|do not want to buy|just browsing|just looking|nahi lena|nahi chahiye)\b/.test(m)) return false;
   if (/\b(how (do|can) i pay|payment methods?|pay (by|with) (card|visa|mastercard|paypal))\b/.test(m)
     && !/\b(order|buy|purchase)\b/.test(m)) return false;
-  return /\b(how (do|can|to) i? ?(order|buy|purchase)|order (karna|karun|karoon|kaise|kar dein|kar do|karna hai|this|it|the|a|an|one|now)|place (an? )?order|i want to (order|buy|purchase)|want to buy|buy (this|it|the|a|an|one|now)|purchase (this|it|the)|add to cart|checkout (this|it|now)|i'?ll take (this|it|the|one)|lena hai|le loon|mangwana hai|order karna|i want (this|it|the|one)|buy|purchase)\b/.test(m);
+  if (/\b(do you|does|can you|will you) (buy|purchase)\b|\b(purchase|order) history\b|\bbuying guide\b/.test(m)) return false;
+  if (/^\s*(buy|purchase|order|checkout)\s*[.!]?\s*$/.test(m)) return true;
+  return /\b(how (do|can|to) i? ?(order|buy|purchase)|order (karna|krna|karun|karoon|kaise|kar dein|kar do|karna hai|krna hai|this|it|the|a|an|one|now)|place (an? )?order|i want to (order|buy|purchase)|want to buy|buy (this|it|the|a|an|one|now)|purchase (this|it|the|now)|add to cart|cart (mein|me) (dal|daal) (do|dein)|checkout (this|it|now)|i'?ll take (this|it|the|one)|lena hai|lena chahta|lena chahti|le loon|mangwana hai|order karna|order krna|kharidna hai|kharidna chahta|kharidna chahti|i want (this|it|the|one))\b/.test(m);
 }
 
 /** Vague best / show-me-the-range product ask (no named item). */
@@ -2418,6 +2420,9 @@ export function isCatalogueAsk(message: string): boolean {
     || /\b(show|list|see) (me )?(your |the )?(products?|range|catalogue|catalog|best sellers?|collection)\b/.test(m)
     || /\bwhat (products?|items?) do you (sell|have|offer)\b/.test(m)
     || /\bwhat do you sell\b/.test(m)
+    || /\b(best|top|popular|recommended) (product|item|option)s? (for|to)\b/.test(m)
+    || /\bsab se (best|acha|achha) (product|item)?\b/.test(m)
+    || /\b(top|best) (products?|items?) (dikhao|dikha dein|batao|bata dein)\b/.test(m)
     || /\bbest[- ]sellers?\b/.test(m);
 }
 
@@ -2446,7 +2451,11 @@ function knownStoreUrl(
   if (fromProfile) return fromProfile;
   for (const card of cards) {
     const url = validHttpUrl(card.url);
-    if (url) return new URL(url).origin;
+    // Checkout/marketplace hosts are not the store website: telling a
+    // visitor to "search whop.com" for the product is a dead end.
+    if (url && !/(^|\.)(whop\.com|gumroad\.com|stripe\.com|paypal\.com)$/i.test(new URL(url).hostname)) {
+      return new URL(url).origin;
+    }
   }
   const hosts = new Map<string, number>();
   for (const match of (knowledge || '').matchAll(/https?:\/\/[^\s)"'<>]+/gi)) {
@@ -2454,6 +2463,7 @@ function knownStoreUrl(
     if (!url || IMAGE_RE.test(url) || isPlatformBoilerplateUrl(url)) continue;
     const host = new URL(url).hostname.toLowerCase();
     if (/^(cdn|images?|static|assets?)\./.test(host)) continue;
+    if (/(^|\.)(whop\.com|gumroad\.com|stripe\.com|paypal\.com)$/.test(host)) continue;
     hosts.set(host, (hosts.get(host) || 0) + 1);
   }
   const ranked = [...hosts.entries()].sort((a, b) => b[1] - a[1]);
@@ -2490,8 +2500,13 @@ export function buildProductOrderFlow(input: {
   // Named product: this message first, then the conversation (a
   // bare "buy this" / "order karna hai" inherits the product the
   // visitor was just looking at).
+  // History binds most-recent-first: "buy this" means the product
+  // just discussed, not the first one mentioned in the conversation.
   const named = bindNamedCards(cards, message)[0]
-    || (order ? bindNamedCards(cards, (input.history || []).join(' '))[0] : undefined);
+    || (order
+      ? [...(input.history || [])].reverse()
+          .map((h) => bindNamedCards(cards, h)[0]).find(Boolean)
+      : undefined);
   const detailAsk = /\b(tell me (more )?about|show me|details?|more info|about the)\b/i.test(message);
   const bareNamed = !!named && message.trim().split(/\s+/).length <= 6
     && salesIntent !== 'price';

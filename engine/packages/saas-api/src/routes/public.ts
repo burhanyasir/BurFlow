@@ -4,7 +4,8 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validateRequiredEnum, validationError } from '../middleware/validate';
 import { isDemoSeedAllowed } from '../middleware/auth';
 import { createRateLimit } from '../middleware/rate-limit';
-import { getEmailService } from '../services/email';
+import { getEmailService, isEmailConfigured } from '../services/email';
+import { isValidTimezone } from '../services/booking-calendar';
 import { consentRecord, notifyVisitor } from '../services/booking-lifecycle';
 import { randomUUID } from 'crypto';
 
@@ -183,7 +184,7 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
 
   router.post('/leads', leadLimiter, requireJsonObject, (req: Request, res: Response) => {
     try {
-      const { source, name, email, company, message, websiteUrl, teamSize, preferredDate, preferredTime, focus, volume, tool, toolName, resultType, resultSummary } = req.body;
+      const { source, name, email, company, message, websiteUrl, teamSize, preferredDate, preferredTime, timezone, focus, volume, tool, toolName, resultType, resultSummary } = req.body;
 
       const errors = [
         validateRequiredEnum(source, 'source', SOURCES as unknown as string[]),
@@ -328,6 +329,9 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
               id: randomUUID(), kind: 'demo', status: 'requested', source: 'demo_form',
               name: name || null, email: normalizedEmail || null, contact: normalizedEmail || null,
               date: preferredDate || null, time: preferredTime || null,
+              // Visitor's own timezone (validated, never guessed) so
+              // reminders/ICS use their zone, not the staff browser's.
+              timezone: isValidTimezone(timezone) ? timezone : null,
               service: focus || null, requestedAt: new Date().toISOString(),
             };
             return { booking, bookingRequests: [booking], ...consentRecord('demo_form') };
@@ -349,7 +353,19 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
       if (source === 'demo' && normalizedEmail) {
         const booking: any = (lead.metadata as any)?.booking;
         if (booking) {
-          notifyVisitor(booking, (payload) => getEmailService().send(payload), 'BurFlow')
+          // Record the honest outcome on the booking (not_configured
+          // when only the console provider exists), same as staff
+          // confirm/decline notifications.
+          notifyVisitor(booking, (payload) => getEmailService().send(payload), 'BurFlow', new Date(), isEmailConfigured())
+            .then((outcome) => {
+              try {
+                const meta: any = { ...((lead.metadata as any) || {}) };
+                const withOutcome = { ...booking, visitorNotification: outcome };
+                meta.booking = withOutcome;
+                meta.bookingRequests = [withOutcome];
+                leadRepo.updateLead(lead.id, salesTenantId, { metadata: meta } as any);
+              } catch { /* outcome recording is best-effort */ }
+            })
             .catch(() => undefined);
         }
       }

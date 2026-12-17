@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from 'crypto';
 import {
   ConversationRepository, MessageRepository, UsageRepository,
   LeadService, WhatsAppClient, WhatsAppNotConfiguredError,
-  extractContactDetails, mapScoreToBuyingIntent, hasContactInfo,
+  extractContactDetails, mapScoreToBuyingIntent, hasContactInfo, WidgetConfigRepository,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import {
@@ -12,14 +12,14 @@ import {
   KnowledgeBaseProvider,
   normalizeMessageContent,
   PayloadValidationError,
-  detectCrisis,
+  detectCrisis, canonicalBusinessType, resolveCapabilityProfile,
 } from '@conversation-engine/conversation-orchestrator';
 import { executePipeline } from '../orchestrator';
 import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
 import { requireJsonObject, MESSAGE_MAX } from '../middleware/validate';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
-import { detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, advanceBooking, bookingSummary, type BookingDraft } from '../services/booking';
+import { detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, advanceBooking, bookingSummary, storeBookingBlockedReply, type BookingDraft } from '../services/booking';
 import { consentRecord, isStopMessage, STOP_REPLY } from '../services/booking-lifecycle';
 import { sanitizeOrderContext, type LeadCaptureOptions } from './chat';
 
@@ -67,6 +67,10 @@ export interface WhatsAppRouteOptions {
   /** Plan conversation-quota check (same rule as widget chat). When it
    * returns false the brain does not run; safety replies still send. */
   checkConversationQuota?: (tenantId: string) => boolean;
+  /** Tenant profile store, to resolve the booking business type
+   *  exactly as widget chat does (store tenants must not take
+   *  appointment bookings over WhatsApp either). */
+  widgetConfigRepo?: WidgetConfigRepository;
 }
 
 const HUB_SIGNATURE_HEADER = 'x-hub-signature-256';
@@ -313,10 +317,17 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
     if (isStopMessage(normalizedText)) {
       try {
         const prior: any = leadOptions?.leadRepo?.findBySession(tenantId, sessionId);
-        if (prior) leadOptions!.leadRepo!.upsertBySession({
-          tenantId, sessionId, conversationId,
-          metadata: { ...((prior.metadata as any) || {}), optOut: true, consent: false, optOutAt: new Date().toISOString() },
-        } as any);
+        const optOutMeta = { ...((prior?.metadata as any) || {}), optOut: true, consent: false, optOutAt: new Date().toISOString() };
+        if (prior) {
+          // updateLead, not a partial upsertBySession (wrote leadScore=NaN).
+          leadOptions!.leadRepo!.updateLead(prior.id, tenantId, { metadata: optOutMeta } as any);
+        } else if (leadOptions?.leadRepo) {
+          leadOptions.leadRepo.upsertBySession({
+            tenantId, sessionId, conversationId, phone: message.from,
+            qualificationStatus: 'unqualified', leadScore: 0, buyingIntent: 'low',
+            source: 'whatsapp', metadata: optOutMeta,
+          } as any);
+        }
       } catch { /* reply still sent */ }
       messageRepo.create({ conversationId, tenantId, role: 'assistant', content: STOP_REPLY, sequenceNumber: conversation.messageCount + 2 });
       conversationRepo.incrementMessageCount(conversation.id);
@@ -329,14 +340,53 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
     // as the widget and stores the same bookingRequests record, so a
     // WhatsApp booking is visible/decidable in the dashboard.
     {
+      // Same tenant classification as widget chat: profile + domain +
+      // knowledge. Without it a store tenant took appointment
+      // bookings over WhatsApp that the widget correctly blocks.
+      let bookingBusinessType: string | undefined;
+      if (options.widgetConfigRepo) {
+        try {
+          const wc: any = options.widgetConfigRepo.get(tenantId);
+          const profile: Record<string, unknown> = { ...(wc?.businessProfile || {}) };
+          if (wc?.companyName) profile.companyName = wc.companyName;
+          if (wc?.allowedDomains?.length) profile.domain = profile.domain || wc.allowedDomains[0];
+          let knowledge = '';
+          if (/\b(book|booking|appointment|demo|table|reservation|reserve|schedule|viewing|counselling|counseling|consultation)\b/i.test(normalizedText)) {
+            try { knowledge = ((kb as KnowledgeBaseProvider).getBusinessKnowledge?.(tenantId) || '').slice(0, 30000); } catch { /* profile still classifies */ }
+          }
+          const capability = resolveCapabilityProfile(profile, knowledge);
+          bookingBusinessType = capability.vertical === 'pet' && capability.booking
+            ? 'pet services' : canonicalBusinessType(profile, knowledge) || undefined;
+        } catch { /* kind falls back to message wording */ }
+      }
+      const storeBlocked = storeBookingBlockedReply(normalizedText, bookingBusinessType);
+      if (storeBlocked) {
+        messageRepo.create({ conversationId, tenantId, role: 'assistant', content: storeBlocked, sequenceNumber: conversation.messageCount + 2 });
+        conversationRepo.incrementMessageCount(conversation.id);
+        conversationRepo.incrementMessageCount(conversation.id);
+        const r = await client.sendWhatsAppMessage(message.from, storeBlocked);
+        return r.ok ? { status: 200 } : { status: 502, error: 'Failed to deliver WhatsApp message' };
+      }
       let existingDraft: BookingDraft | null = null;
       try {
         const lead: any = leadOptions?.leadRepo?.findBySession(tenantId, sessionId);
         const stored = lead?.metadata?.booking as BookingDraft | undefined;
-        if (stored && stored.status === 'collecting') existingDraft = stored;
+        // Same 2h draft TTL as widget chat: a stale collecting draft
+        // must not hijack an unrelated message days later.
+        if (stored && stored.status === 'collecting'
+          && Date.now() - new Date(stored.updatedAt).getTime() < 2 * 60 * 60 * 1000) existingDraft = stored;
       } catch { /* best-effort */ }
-      const turn = advanceBooking(existingDraft, normalizedText, {});
-      if (turn && !turn.escaped) {
+      const turn = advanceBooking(existingDraft, normalizedText, { businessType: bookingBusinessType });
+      if (turn?.escaped) {
+        // Topic switch: tombstone the draft so it cannot restore and
+        // hijack the next turn, then fall through to the pipeline.
+        try {
+          const prior: any = leadOptions?.leadRepo?.findBySession(tenantId, sessionId);
+          if (prior) leadOptions!.leadRepo!.updateLead(prior.id, tenantId, {
+            metadata: { ...((prior.metadata as any) || {}), booking: { ...turn.draft, status: 'cancelled' } },
+          } as any);
+        } catch { /* pipeline still answers */ }
+      } else if (turn) {
         let saved = false;
         if (!turn.cancelled && (turn.draft.name || turn.draft.contact || turn.complete)) {
           try {
