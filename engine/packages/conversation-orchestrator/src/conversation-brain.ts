@@ -3428,7 +3428,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         ? `${Array.from(new Set(naming)).join(' ')} 2-pack price` : '2-pack price';
       const packKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge(packQuery, tenantId || 'default'),
-        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 8_000)),
       ]);
       if (packKnowledge) {
         for (const card of extractProductCards(packKnowledge, 24)) {

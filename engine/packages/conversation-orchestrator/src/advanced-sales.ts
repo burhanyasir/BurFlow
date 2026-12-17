@@ -2388,7 +2388,12 @@ export function buildQuantityAnswer(
   }
   // The product in play: a bound pack/combo resolves to its base
   // product; combos are not a quantity form of the named item.
-  const anchor = bound.find((c) => !isComboBundle(c.title)) || bound[0];
+  // Prefer a bound card that actually carries a priced form
+  // (pack variant / range / single) over an SEO-title card that
+  // merely shares the named terms.
+  const anchor = bound.find((c) => !isComboBundle(c.title)
+    && (packVariantPrice(c, qty) || singleVariantPrice(c)))
+    || bound.find((c) => !isComboBundle(c.title)) || bound[0];
   const base = baseProductTitle(anchor.title);
   const single = priced.find((c) => !isBundleForm(c.title)
     && baseProductTitle(c.title) === base);
