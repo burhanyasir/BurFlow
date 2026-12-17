@@ -1969,7 +1969,10 @@ const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
 // llama-3.3-70b-versatile was retired from Groq; compound-mini is its
 // successor (a fast routing model over the same family) and returns clean
 // JSON in the message content — verified against the live API.
-const GROQ_MODEL = process.env.GROQ_MODEL || 'groq/compound-mini';
+// compound-mini is a tool-using compound model: multi-second per turn and
+// the main reason LLM turns blew the first-provider budget live. A fast
+// instruct model answers grounded JSON in ~1s; GROQ_MODEL overrides.
+const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.1-8b-instant';
 const GROK_BASE_URL = 'https://api.x.ai/v1';
 const GROK_MODEL = process.env.GROK_MODEL || 'grok-2-latest';
 const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
@@ -2193,7 +2196,7 @@ async function callOpenRouter(apiKey: string, systemPrompt: string, messages: An
 }
 
 const LLM_PROVIDER_TIMEOUT_MS = 8000;
-const LLM_GLOBAL_BUDGET_MS = 7000;
+const LLM_GLOBAL_BUDGET_MS = 8000;
 
 /**
  * Runs a provider call with an AbortSignal-backed timeout. Aborting the signal
@@ -2269,9 +2272,12 @@ async function callLLMWithFallback(systemPrompt: string, messages: Anthropic.Mes
     const provider = providers[i];
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
-    // Split the remaining budget across providers still to try, so a
-    // hanging first provider cannot starve the fallback of all time.
-    const budget = Math.min(LLM_PROVIDER_TIMEOUT_MS, Math.floor(remaining / (providers.length - i)));
+    // First provider gets most of the budget: splitting evenly killed a
+    // provider that would have answered in 4-6s and restarted cold on
+    // the fallback, spending the whole budget with no answer. Reserve
+    // only a short tail for the fallback attempt.
+    const reserve = i === 0 && providers.length > 1 ? 2000 : 0;
+    const budget = Math.min(LLM_PROVIDER_TIMEOUT_MS, Math.max(1000, remaining - reserve));
     try {
       const result = await withAbortTimeout(provider.call, budget, provider.name);
       console.log(`[brain] LLM response from ${provider.name}`);
@@ -2977,7 +2983,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         // ranked pool; a 3.5s race routinely lost to retrieval
         // latency live and fell back to a dump missing the product.
         new Promise<string>((resolve) => setTimeout(() => resolve(''),
-          3_500)),
+          1_400)),
       ]);
     } catch (err) {
       console.error(`[Brain] getRelevantKnowledge failed for tenant ${tenantId}:`, err);
@@ -3108,7 +3114,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const packKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge(`${effectiveQuery.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 2 && !/^(how|much|the|price|cost|what|does|for|and)$/.test(w)).join(' ')} 2-pack variant`, tenantId || 'default'),
-        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
       ]);
       if (packKnowledge) {
         fastFactualAnswer = buildGroundedExtractiveAnswer(effectiveQuery, packKnowledge, visitorLanguage);
@@ -3211,7 +3217,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       const priceKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge(
           `${Array.from(new Set(naming)).join(' ')} price`, tenantId || 'default'),
-        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
       ]);
       if (priceKnowledge) {
         for (const card of extractProductCards(priceKnowledge, 24)) {
@@ -3258,7 +3264,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       for (const cardQuery of cardQueries) {
       const cardKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge(cardQuery, tenantId || 'default'),
-        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
       ]);
       if (cardKnowledge) {
         const seen = new Set(allCards.map((c) => c.title.toLowerCase()));
@@ -3332,7 +3338,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         .filter((w) => w.length > 2 && !/^(mujhe|apne|kutte|kutta|liye|chahiye|iski|qeemat|keemat|qimat|kitni|kitna|kitne|hai|aur|bhi|shipping|ship|kab|milegi|milega|price|cost|how|much|delivery|deliver|the|for|and)$/.test(w));
       const priceKnowledge = named.length ? await Promise.race([
         kbProvider.getRelevantKnowledge(`${named.join(' ')} price`, tenantId || 'default'),
-        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
       ]) : '';
       const priceLine = priceKnowledge
         ? buildGroundedExtractiveAnswer(`${named.join(' ')} price`, priceKnowledge, visitorLanguage)
@@ -3403,7 +3409,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const sizeKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge(`${effectiveQuery} size chart variant S M L XL`, tenantId || 'default'),
-        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
       ]);
       if (sizeKnowledge) {
         const merged = `${groundingKnowledge}\n${sizeKnowledge}`;
@@ -3423,7 +3429,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const careKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge(buildCareRetrievalQuery(message, historyTexts), tenantId || 'default'),
-        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
       ]);
       if (careKnowledge) {
         const retry = deterministicDecline(effectiveQuery, careKnowledge, visitorLanguage);
@@ -3448,7 +3454,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         ? `${Array.from(new Set(naming)).join(' ')} 2-pack price` : '2-pack price';
       const packKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge(packQuery, tenantId || 'default'),
-        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
       ]);
       if (packKnowledge) {
         for (const card of extractProductCards(packKnowledge, 24)) {
@@ -3500,7 +3506,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const remedyKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge('faulty damaged refund replacement photo proof', tenantId || 'default'),
-        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
       ]);
       if (remedyKnowledge) {
         const merged = `${groundingKnowledge}\n${remedyKnowledge}`;
@@ -3554,7 +3560,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         : 'product price compare-at sale';
       const saleKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge(saleQuery, tenantId || 'default'),
-        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
       ]);
       if (saleKnowledge) {
         // Merge pools: the pack record alone has no single to pair

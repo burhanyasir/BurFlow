@@ -6,7 +6,7 @@ import {
   fuzzyResolveTopic,
 } from '@conversation-engine/conversation-orchestrator';
 import { TopicResponseTemplateRepository, sanitizeCrawledContent } from '@conversation-engine/saas-core';
-import type { SqlDatabase } from '@conversation-engine/saas-core';
+import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import {
   deserializeEmbedding,
   embeddingProviderFromEnv,
@@ -32,6 +32,48 @@ interface TenantChunk {
   title: string;
   sourceUrl: string;
   embedding: number[];
+}
+
+/**
+ * Retrieval SQL, shared verbatim by the sync bridge path and the async
+ * pool path so the two seams can never drift apart in what they load.
+ * `?` placeholders on both: the async PostgreSQL pool rewrites them,
+ * the SQLite wrapper passes them through.
+ */
+const OWN_CHUNK_COUNT_SQL =
+  `SELECT COUNT(*) AS c FROM kb_chunks
+         LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
+           AND kb_documents.tenant_id = kb_chunks.tenant_id
+         WHERE kb_chunks.tenant_id = ? AND LENGTH(kb_chunks.content) > 0
+           AND (kb_documents.id IS NULL OR kb_documents.status NOT IN
+             ('deleted', 'failed', 'error', 'queued', 'pending', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding'))`;
+
+const CORPUS_SQL =
+  `SELECT kb_chunks.id, kb_chunks.content, kb_chunks.metadata FROM kb_chunks
+           LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
+           AND kb_documents.tenant_id = kb_chunks.tenant_id
+           WHERE kb_chunks.tenant_id = ? AND kb_chunks.content IS NOT NULL AND LENGTH(kb_chunks.content) > 0
+             AND (kb_documents.id IS NULL OR kb_documents.status NOT IN
+             ('deleted', 'failed', 'error', 'queued', 'pending', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding'))
+           ORDER BY kb_chunks.created_at DESC LIMIT ?`;
+
+const SNAPSHOT_SQL =
+  `SELECT chunk_data FROM knowledge_snapshots WHERE tenant_id = ? ORDER BY published_at DESC LIMIT 10`;
+
+function relevantChunksSql(scoreExpr: string): string {
+  return `SELECT kb_chunks.id, kb_chunks.content, kb_chunks.metadata, (${scoreExpr}) AS term_hits FROM kb_chunks
+         LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
+           AND kb_documents.tenant_id = kb_chunks.tenant_id
+         WHERE kb_chunks.tenant_id = ? AND kb_chunks.content IS NOT NULL AND LENGTH(kb_chunks.content) > 0
+           AND (kb_documents.id IS NULL OR kb_documents.status NOT IN
+             ('deleted', 'failed', 'error', 'queued', 'pending', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding'))
+         ORDER BY term_hits DESC, kb_chunks.created_at DESC LIMIT ?`;
+}
+
+function embeddingsSql(batchSize: number): string {
+  return `SELECT id, embedding, metadata FROM kb_chunks
+           WHERE tenant_id = ? AND embedding IS NOT NULL
+             AND id IN (${Array.from({ length: batchSize }, () => '?').join(', ')})`;
 }
 
 /**
@@ -86,6 +128,16 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     fallback?: KnowledgeBaseProvider,
     /** Primary SaaS db holding kb_chunks (PostgreSQL in prod, SQLite locally). */
     private pgDb?: SqlDatabase,
+    /**
+     * Async pool seam over the same primary db. When present,
+     * getRelevantKnowledge loads corpus, relevance prefilter and
+     * embeddings through asyncDb.query and never touches the sync
+     * bridge (whose blocking round-trips stall the event loop for
+     * every concurrent chat); it also warms chunkCache/dumpCache so
+     * the sync getBusinessKnowledge/hasOwnKnowledge calls that follow
+     * in a turn hit cache. Null/absent keeps the sync path exactly.
+     */
+    private asyncDb?: AsyncSqlDatabase | null,
   ) {
     this.fallback = fallback || new DefaultKnowledgeBaseProvider();
     providerRegistry.add(this);
@@ -112,15 +164,19 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     const db = this.chunkDb;
     if (!db) return 0;
     try {
-      const row = db.prepare(
-        `SELECT COUNT(*) AS c FROM kb_chunks
-         LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
-           AND kb_documents.tenant_id = kb_chunks.tenant_id
-         WHERE kb_chunks.tenant_id = ? AND LENGTH(kb_chunks.content) > 0
-           AND (kb_documents.id IS NULL OR kb_documents.status NOT IN
-             ('deleted', 'failed', 'error', 'queued', 'pending', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding'))`,
-      ).get(tenantId) as any;
+      const row = db.prepare(OWN_CHUNK_COUNT_SQL).get(tenantId) as any;
       return Number(row?.c || 0);
+    } catch {
+      return 0;
+    }
+  }
+
+  /** Async-pool twin of ownChunkCount (same SQL/params). */
+  private async ownChunkCountAsync(tenantId: string): Promise<number> {
+    if (!this.asyncDb) return 0;
+    try {
+      const rows = await this.asyncDb.query(OWN_CHUNK_COUNT_SQL, [tenantId]);
+      return Number(rows[0]?.c || 0);
     } catch {
       return 0;
     }
@@ -180,6 +236,86 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
 
   // ── Chunk loading ───────────────────────────────────────────────
 
+  private mapSnapshotRows(rows: Array<{ chunk_data: string }>): TenantChunk[] {
+    // Newest snapshot per source only: flattening the last 10
+    // mixed old and new versions of the same page.
+    const all = dedupeSnapshotChunks(rows.map((r) => {
+      try { const parsed = JSON.parse(r.chunk_data || '[]'); return Array.isArray(parsed) ? parsed : []; }
+      catch { return []; }
+    }));
+    return all
+      .filter((c: any) => c && typeof c.content === 'string' && c.content.trim())
+      .map((c: any) => ({
+        content: sanitizeCrawledContent(c.content),
+        title: c.title || c.metadata?.title || '',
+        sourceUrl: c.metadata?.sourceUrl || c.sourceUrl || '',
+        // Snapshot vectors have no recorded model (legacy rows
+        // may be mock) — never serve them. Durable kb_chunks
+        // embeddings are the only vector source.
+        embedding: [],
+      }));
+  }
+
+  /**
+   * Shared tail of corpus loading (sync bridge + async pool):
+   * stale-on-error, the empty-corpus diagnostic, and the
+   * never-cache-empty rules. `ownCount` is computed by callers only
+   * in the empty branch, so the diagnostic costs no query otherwise.
+   * `warmDump` is set on the async path so the sync
+   * getBusinessKnowledge/hasOwnKnowledge calls later in the turn
+   * hit warm caches instead of the sync bridge.
+   */
+  private finishChunkLoad(
+    tenantId: string,
+    chunks: TenantChunk[],
+    loadFailed: boolean,
+    cached: { chunks: TenantChunk[]; ts: number } | undefined,
+    ownCount: number | undefined,
+    warmDump: boolean,
+  ): TenantChunk[] {
+    // DB stall: serve the last good corpus instead of overwriting the
+    // cache with empty — chat keeps answering from cached knowledge
+    // while Postgres recovers.
+    if (loadFailed && chunks.length === 0) {
+      if (cached && cached.chunks.length > 0) {
+        if (warmDump) {
+          // Async path: re-warm both caches from the stale corpus so
+          // the sync calls that follow hit cache instead of stalling
+          // on the bridge during the outage. The relevance prefilter
+          // still retries the pool per question, so fresh relevant
+          // rows merge in as soon as it recovers; the base corpus
+          // refreshes at TTL or on clearTenant (rescan/deletion).
+          this.setCapped(this.chunkCache, tenantId, { chunks: cached.chunks, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_CACHED_TENANTS);
+          this.warmDumpCache(tenantId, cached.chunks);
+        }
+        return cached.chunks;
+      }
+      // Never cache an empty corpus from a failed load — it poisoned
+      // answers for the whole TTL after one DB stall.
+      return chunks;
+    }
+    if (chunks.length === 0 && !loadFailed) {
+      // Diagnostic for the empty-corpus case: distinguishes "never
+      // indexed" from a tenant-id mismatch (slug vs id) in prod logs
+      // without leaking other tenants' data.
+      console.warn(
+        `[KnowledgeLookup] tenant=${tenantId} loaded 0 chunks (ownChunkCount=${ownCount ?? 0}); ` +
+        'if this tenant was scanned, check kb_chunks.tenant_id matches the resolved tenant id, not the slug',
+      );
+    }
+    // Never cache an empty corpus: a boot reindex / rescan may land
+    // chunks seconds later, and a cached empty read kept answering
+    // "no details" for the full TTL after knowledge arrived. A
+    // snapshot fallback served during a primary-load failure is not
+    // cached either — it may be stale, and caching it as fresh hid
+    // the primary corpus for the whole TTL after recovery.
+    if (chunks.length > 0 && !loadFailed) {
+      this.setCapped(this.chunkCache, tenantId, { chunks, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_CACHED_TENANTS);
+      if (warmDump) this.warmDumpCache(tenantId, chunks);
+    }
+    return chunks;
+  }
+
   private loadTenantChunks(tenantId: string): TenantChunk[] {
     const cached = this.chunkCache.get(tenantId);
     if (cached && Date.now() - cached.ts < this.CACHE_TTL) return cached.chunks;
@@ -195,35 +331,10 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
         // connection — load failed, corpus read as empty, and every
         // factual question fell through to a slow LLM decline.
         // Keyword ranking is the live path; vectors are not needed.
-        const rows = db.prepare(
-          `SELECT kb_chunks.id, kb_chunks.content, kb_chunks.metadata FROM kb_chunks
-           LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
-           AND kb_documents.tenant_id = kb_chunks.tenant_id
-           WHERE kb_chunks.tenant_id = ? AND kb_chunks.content IS NOT NULL AND LENGTH(kb_chunks.content) > 0
-             AND (kb_documents.id IS NULL OR kb_documents.status NOT IN
-             ('deleted', 'failed', 'error', 'queued', 'pending', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding'))
-           ORDER BY kb_chunks.created_at DESC LIMIT ?`,
-        ).all(tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS) as Array<{
-          id: string; content: string; metadata: string | null;
-        }>;
-        chunks = rows.map((r) => {
-          let title = '';
-          let sourceUrl = '';
-          try {
-            const meta = JSON.parse(r.metadata || '{}');
-            title = meta.title || '';
-            sourceUrl = meta.sourceUrl || '';
-          } catch { /* metadata is best-effort */ }
-          return {
-            id: r.id,
-            content: sanitizeCrawledContent(r.content),
-            title,
-            sourceUrl,
-            // Filled by attachEmbeddings() only when a real provider
-            // is configured; content load stays embedding-free.
-            embedding: [],
-          };
-        }).filter((c) => c.content.trim().length > 0);
+        const rows = db.prepare(CORPUS_SQL).all(
+          tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS,
+        ) as Array<{ id: string; content: string; metadata: string | null }>;
+        chunks = this.mapChunkRows(rows);
       } catch (err) {
         loadFailed = true;
         console.error(`[KnowledgeLookup] kb_chunks load error for tenant ${tenantId}:`, err);
@@ -233,59 +344,67 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     if (chunks.length === 0 && this.db) {
       // Fallback: SQLite pipeline snapshots (warm cache, wiped on deploys).
       try {
-        const rows = this.db.prepare(
-          `SELECT chunk_data FROM knowledge_snapshots WHERE tenant_id = ? ORDER BY published_at DESC LIMIT 10`,
-        ).all(tenantId) as Array<{ chunk_data: string }>;
-        // Newest snapshot per source only: flattening the last 10
-        // mixed old and new versions of the same page.
-        const all = dedupeSnapshotChunks(rows.map((r) => {
-          try { const parsed = JSON.parse(r.chunk_data || '[]'); return Array.isArray(parsed) ? parsed : []; }
-          catch { return []; }
-        }));
-        chunks = all
-          .filter((c: any) => c && typeof c.content === 'string' && c.content.trim())
-          .map((c: any) => ({
-            content: sanitizeCrawledContent(c.content),
-            title: c.title || c.metadata?.title || '',
-            sourceUrl: c.metadata?.sourceUrl || c.sourceUrl || '',
-            // Snapshot vectors have no recorded model (legacy rows
-            // may be mock) — never serve them. Durable kb_chunks
-            // embeddings are the only vector source.
-            embedding: [],
-          }));
+        const rows = this.db.prepare(SNAPSHOT_SQL).all(tenantId) as Array<{ chunk_data: string }>;
+        chunks = this.mapSnapshotRows(rows);
       } catch {
         // Snapshot table absent (PostgreSQL primary, no knowledge db).
       }
     }
 
-    // DB stall: serve the last good corpus instead of overwriting the
-    // cache with empty — chat keeps answering from cached knowledge
-    // while Postgres recovers.
-    if (loadFailed && chunks.length === 0) {
-      if (cached && cached.chunks.length > 0) return cached.chunks;
-      // Never cache an empty corpus from a failed load — it poisoned
-      // answers for the whole TTL after one DB stall.
-      return chunks;
+    const ownCount = chunks.length === 0 && !loadFailed ? this.ownChunkCount(tenantId) : undefined;
+    return this.finishChunkLoad(tenantId, chunks, loadFailed, cached, ownCount, false);
+  }
+
+  /**
+   * Async-pool twin of loadTenantChunks: same SQL/params and cache
+   * rules, but every read goes through asyncDb.query — the sync
+   * bridge is never touched. Also warms dumpCache (via
+   * finishChunkLoad / the fresh-cache branch) so sync
+   * getBusinessKnowledge and hasOwnKnowledge hit cache afterwards.
+   * Caller gates on asyncDb being present.
+   */
+  private async loadTenantChunksAsync(tenantId: string): Promise<TenantChunk[]> {
+    const cached = this.chunkCache.get(tenantId);
+    if (cached && Date.now() - cached.ts < this.CACHE_TTL) {
+      // Corpus already warm (possibly via the sync path) — make sure
+      // the dump is too, or the sync dump call reloads via bridge.
+      if (cached.chunks.length > 0) this.warmDumpCache(tenantId, cached.chunks);
+      return cached.chunks;
     }
-    if (chunks.length === 0 && !loadFailed) {
-      // Diagnostic for the empty-corpus case: distinguishes "never
-      // indexed" from a tenant-id mismatch (slug vs id) in prod logs
-      // without leaking other tenants' data.
-      console.warn(
-        `[KnowledgeLookup] tenant=${tenantId} loaded 0 chunks (ownChunkCount=${this.ownChunkCount(tenantId)}); ` +
-        'if this tenant was scanned, check kb_chunks.tenant_id matches the resolved tenant id, not the slug',
-      );
+    const asyncDb = this.asyncDb;
+    if (!asyncDb) return [];
+
+    let chunks: TenantChunk[] = [];
+    let loadFailed = false;
+    try {
+      // Content + metadata only, as on the sync path; stored vectors
+      // load separately in attachEmbeddingsAsync, capped per question.
+      const rows = await asyncDb.query(CORPUS_SQL, [
+        tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS,
+      ]);
+      chunks = this.mapChunkRows(rows);
+    } catch (err) {
+      loadFailed = true;
+      console.error(`[KnowledgeLookup] kb_chunks load error for tenant ${tenantId}:`, err);
     }
-    // Never cache an empty corpus: a boot reindex / rescan may land
-    // chunks seconds later, and a cached empty read kept answering
-    // "no details" for the full TTL after knowledge arrived. A
-    // snapshot fallback served during a primary-load failure is not
-    // cached either — it may be stale, and caching it as fresh hid
-    // the primary corpus for the whole TTL after recovery.
-    if (chunks.length > 0 && !loadFailed) {
-      this.setCapped(this.chunkCache, tenantId, { chunks, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_CACHED_TENANTS);
+
+    if (chunks.length === 0) {
+      // Fallback: pipeline snapshots, same SQL via the pool. In prod
+      // the snapshot table lives on the SQLite knowledge db, not the
+      // primary, so this read misses/throws there and is caught —
+      // kb_chunks on the primary is the durable source either way.
+      try {
+        const rows = await asyncDb.query(SNAPSHOT_SQL, [tenantId]);
+        chunks = this.mapSnapshotRows(rows);
+      } catch {
+        // Snapshot table absent on the primary db.
+      }
     }
-    return chunks;
+
+    const ownCount = chunks.length === 0 && !loadFailed
+      ? await this.ownChunkCountAsync(tenantId)
+      : undefined;
+    return this.finishChunkLoad(tenantId, chunks, loadFailed, cached, ownCount, true);
   }
 
   private mapChunkRows(rows: Array<{ id?: string; content: string; metadata: string | null }>): TenantChunk[] {
@@ -315,9 +434,52 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
    * query per distinct question, cached by tenant+terms for the TTL;
    * any failure falls back to the newest-corpus behaviour.
    */
+  private relevantTerms(query: string): string[] {
+    return [...new Set(tokenizeForSearch(query))].filter((t) => t.length >= 3).slice(0, 8);
+  }
+
+  /** Prefilter score expression + LIKE params for the query terms. */
+  private relevantPrefilter(terms: string[]): { scoreExpr: string; likeParams: string[] } {
+    // Portable across SQLite/PostgreSQL: LOWER + LIKE + CASE. Terms are
+    // [a-z0-9] after tokenizeForSearch, so no LIKE wildcards to escape.
+    const scoreExpr = terms
+      .map(() => "(CASE WHEN LOWER(kb_chunks.content) LIKE ? OR LOWER(COALESCE(kb_chunks.metadata, '')) LIKE ? THEN 1 ELSE 0 END)")
+      .join(' + ');
+    // Silent-e stems (price/size) must still prefilter-match
+    // pricing/sizing in chunk text; ranking then exact-matches
+    // stems, so the broader LIKE needle only affects recall.
+    const likeParams = terms.flatMap((t) => {
+      const needle = t.endsWith('e') && t.length > 3 ? t.slice(0, -1) : t;
+      return [`%${needle}%`, `%${needle}%`];
+    });
+    return { scoreExpr, likeParams };
+  }
+
+  /** Merge prefilter hits ahead of the newest corpus, deduped + cached. */
+  private mergeRelevantChunks(
+    cacheKey: string,
+    rows: Array<{ id?: string; content: string; metadata: string | null; term_hits: number }>,
+    base: TenantChunk[],
+  ): TenantChunk[] {
+    const relevant = this.mapChunkRows(rows.filter((r) => Number(r.term_hits) > 0));
+    if (relevant.length === 0) return base;
+    const seen = new Set<string>();
+    const merged: TenantChunk[] = [];
+    for (const chunk of [...relevant, ...base]) {
+      const key = chunk.content.slice(0, 200);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(chunk);
+    }
+    // Bound the cache: distinct questions are unbounded over time.
+    if (this.relevantChunkCache.size >= 200) this.relevantChunkCache.clear();
+    this.relevantChunkCache.set(cacheKey, { chunks: merged, ts: Date.now() });
+    return merged;
+  }
+
   private loadRelevantChunks(tenantId: string, query: string): TenantChunk[] {
     const base = this.loadTenantChunks(tenantId);
-    const terms = [...new Set(tokenizeForSearch(query))].filter((t) => t.length >= 3).slice(0, 8);
+    const terms = this.relevantTerms(query);
     const db = this.chunkDb;
     if (!db || terms.length === 0) return base;
 
@@ -326,46 +488,41 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     if (cached && Date.now() - cached.ts < this.CACHE_TTL) return cached.chunks;
 
     try {
-      // Portable across SQLite/PostgreSQL: LOWER + LIKE + CASE. Terms are
-      // [a-z0-9] after tokenizeForSearch, so no LIKE wildcards to escape.
-      const scoreExpr = terms
-        .map(() => "(CASE WHEN LOWER(kb_chunks.content) LIKE ? OR LOWER(COALESCE(kb_chunks.metadata, '')) LIKE ? THEN 1 ELSE 0 END)")
-        .join(' + ');
-      // Silent-e stems (price/size) must still prefilter-match
-      // pricing/sizing in chunk text; ranking then exact-matches
-      // stems, so the broader LIKE needle only affects recall.
-      const likeParams = terms.flatMap((t) => {
-        const needle = t.endsWith('e') && t.length > 3 ? t.slice(0, -1) : t;
-        return [`%${needle}%`, `%${needle}%`];
-      });
+      const { scoreExpr, likeParams } = this.relevantPrefilter(terms);
       // Deleted documents must not resurrect through the prefilter:
       // the newest-corpus load already excludes them, this query did
       // not, so a deleted page matching the question came back.
-      const rows = db.prepare(
-        `SELECT kb_chunks.id, kb_chunks.content, kb_chunks.metadata, (${scoreExpr}) AS term_hits FROM kb_chunks
-         LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
-           AND kb_documents.tenant_id = kb_chunks.tenant_id
-         WHERE kb_chunks.tenant_id = ? AND kb_chunks.content IS NOT NULL AND LENGTH(kb_chunks.content) > 0
-           AND (kb_documents.id IS NULL OR kb_documents.status NOT IN
-             ('deleted', 'failed', 'error', 'queued', 'pending', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding'))
-         ORDER BY term_hits DESC, kb_chunks.created_at DESC LIMIT ?`,
-      ).all(...likeParams, tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS) as Array<{
-        content: string; metadata: string | null; term_hits: number;
-      }>;
-      const relevant = this.mapChunkRows(rows.filter((r) => Number(r.term_hits) > 0));
-      if (relevant.length === 0) return base;
-      const seen = new Set<string>();
-      const merged: TenantChunk[] = [];
-      for (const chunk of [...relevant, ...base]) {
-        const key = chunk.content.slice(0, 200);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        merged.push(chunk);
-      }
-      // Bound the cache: distinct questions are unbounded over time.
-      if (this.relevantChunkCache.size >= 200) this.relevantChunkCache.clear();
-      this.relevantChunkCache.set(cacheKey, { chunks: merged, ts: Date.now() });
-      return merged;
+      const rows = db.prepare(relevantChunksSql(scoreExpr)).all(
+        ...likeParams, tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS,
+      ) as Array<{ id?: string; content: string; metadata: string | null; term_hits: number }>;
+      return this.mergeRelevantChunks(cacheKey, rows, base);
+    } catch (err) {
+      console.error(`[KnowledgeLookup] relevance prefilter failed for tenant ${tenantId}; newest corpus only:`, err);
+      return base;
+    }
+  }
+
+  /**
+   * Async-pool twin of loadRelevantChunks: corpus + prefilter via
+   * asyncDb.query (same SQL/params), never the sync bridge. Caller
+   * gates on asyncDb being present.
+   */
+  private async loadRelevantChunksAsync(tenantId: string, query: string): Promise<TenantChunk[]> {
+    const base = await this.loadTenantChunksAsync(tenantId);
+    const terms = this.relevantTerms(query);
+    const asyncDb = this.asyncDb;
+    if (!asyncDb || terms.length === 0) return base;
+
+    const cacheKey = `${tenantId}\n${terms.join(' ')}`;
+    const cached = this.relevantChunkCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < this.CACHE_TTL) return cached.chunks;
+
+    try {
+      const { scoreExpr, likeParams } = this.relevantPrefilter(terms);
+      const rows = await asyncDb.query(relevantChunksSql(scoreExpr), [
+        ...likeParams, tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS,
+      ]);
+      return this.mergeRelevantChunks(cacheKey, rows, base);
     } catch (err) {
       console.error(`[KnowledgeLookup] relevance prefilter failed for tenant ${tenantId}; newest corpus only:`, err);
       return base;
@@ -399,6 +556,27 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     if (cachedDump && Date.now() - cachedDump.ts < this.CACHE_TTL) return cachedDump.text;
     const chunks = this.loadTenantChunks(tenantId);
     if (chunks.length === 0) return '';
+    const text = this.buildDump(chunks);
+    this.setCapped(this.dumpCache, tenantId, { text, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_CACHED_TENANTS);
+    return text;
+  }
+
+  /**
+   * Warm dumpCache from an already-loaded corpus (async path), so a
+   * following sync getBusinessKnowledge hits cache instead of
+   * reloading through the sync bridge. No-op when a fresh dump is
+   * already cached or the corpus is empty (empty is never cached —
+   * a rescan may land chunks seconds later).
+   */
+  private warmDumpCache(tenantId: string, chunks: TenantChunk[]): void {
+    if (chunks.length === 0) return;
+    const cachedDump = this.dumpCache.get(tenantId);
+    if (cachedDump && Date.now() - cachedDump.ts < this.CACHE_TTL) return;
+    const text = this.buildDump(chunks);
+    this.setCapped(this.dumpCache, tenantId, { text, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_CACHED_TENANTS);
+  }
+
+  private buildDump(chunks: TenantChunk[]): string {
     const perChunkCap = 2000;
     // Prioritise policy/product chunks: newest-first dump filled the
     // 10k budget with nav/home chunks and buried shipping/returns.
@@ -421,9 +599,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     );
     // Factual extractive matching runs over this dump; a 10k budget
     // crowded priced product chunks out behind policy pages.
-    const text = this.assemble(parts, 36_000);
-    this.setCapped(this.dumpCache, tenantId, { text, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_CACHED_TENANTS);
-    return text;
+    return this.assemble(parts, 36_000);
   }
 
   private async embedQuery(query: string): Promise<number[] | null> {
@@ -466,39 +642,71 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
    * and nothing is fetched at all in keyword-only deployments.
    * Chunks whose metadata records a mock model are never served.
    */
-  private attachEmbeddings(tenantId: string, chunks: TenantChunk[]): void {
-    if (retrievalMode() !== 'hybrid') return;
-    const db = this.chunkDb;
-    if (!db) return;
+  /** Candidate chunks still missing a stored vector, keyed by id. */
+  private missingEmbeddingChunks(chunks: TenantChunk[]): Map<string, TenantChunk> | null {
+    if (retrievalMode() !== 'hybrid') return null;
     const missing = chunks
       .filter((c) => c.id && c.embedding.length === 0)
       .slice(0, DbKnowledgeBaseProvider.MAX_VECTOR_CHUNKS);
-    if (missing.length === 0) return;
-    const byId = new Map(missing.map((c) => [c.id as string, c]));
+    if (missing.length === 0) return null;
+    return new Map(missing.map((c) => [c.id as string, c]));
+  }
+
+  private applyEmbeddingRows(
+    byId: Map<string, TenantChunk>,
+    rows: Array<{ id: string; embedding: Buffer | Uint8Array | null; metadata: string | null }>,
+  ): void {
+    for (const row of rows) {
+      const chunk = byId.get(row.id);
+      if (!chunk) continue;
+      try {
+        const meta = JSON.parse(row.metadata || '{}');
+        if (/^mock/i.test(String(meta.embeddingModel || ''))) continue;
+      } catch {
+        // Unparseable metadata cannot prove the vector is not a
+        // mock — fail closed, keyword ranking still answers.
+        continue;
+      }
+      chunk.embedding = deserializeEmbedding(row.embedding);
+    }
+  }
+
+  private attachEmbeddings(tenantId: string, chunks: TenantChunk[]): void {
+    const byId = this.missingEmbeddingChunks(chunks);
+    if (!byId) return;
+    const db = this.chunkDb;
+    if (!db) return;
     const ids = [...byId.keys()];
     for (let i = 0; i < ids.length; i += 100) {
       const batch = ids.slice(i, i + 100);
       try {
-        const rows = db.prepare(
-          `SELECT id, embedding, metadata FROM kb_chunks
-           WHERE tenant_id = ? AND embedding IS NOT NULL
-             AND id IN (${batch.map(() => '?').join(', ')})`,
-        ).all(tenantId, ...batch) as Array<{
+        const rows = db.prepare(embeddingsSql(batch.length)).all(tenantId, ...batch) as Array<{
           id: string; embedding: Buffer | Uint8Array | null; metadata: string | null;
         }>;
-        for (const row of rows) {
-          const chunk = byId.get(row.id);
-          if (!chunk) continue;
-          try {
-            const meta = JSON.parse(row.metadata || '{}');
-            if (/^mock/i.test(String(meta.embeddingModel || ''))) continue;
-          } catch {
-            // Unparseable metadata cannot prove the vector is not a
-            // mock — fail closed, keyword ranking still answers.
-            continue;
-          }
-          chunk.embedding = deserializeEmbedding(row.embedding);
-        }
+        this.applyEmbeddingRows(byId, rows);
+      } catch (err) {
+        console.error(`[KnowledgeLookup] embedding load failed for tenant ${tenantId}; keyword ranking only:`, err);
+        return;
+      }
+    }
+  }
+
+  /**
+   * Async-pool twin of attachEmbeddings: same SQL/params and batching
+   * via asyncDb.query, never the sync bridge. Caller gates on asyncDb
+   * being present.
+   */
+  private async attachEmbeddingsAsync(tenantId: string, chunks: TenantChunk[]): Promise<void> {
+    const byId = this.missingEmbeddingChunks(chunks);
+    if (!byId) return;
+    const asyncDb = this.asyncDb;
+    if (!asyncDb) return;
+    const ids = [...byId.keys()];
+    for (let i = 0; i < ids.length; i += 100) {
+      const batch = ids.slice(i, i + 100);
+      try {
+        const rows = await asyncDb.query(embeddingsSql(batch.length), [tenantId, ...batch]);
+        this.applyEmbeddingRows(byId, rows);
       } catch (err) {
         console.error(`[KnowledgeLookup] embedding load failed for tenant ${tenantId}; keyword ranking only:`, err);
         return;
@@ -507,10 +715,17 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   }
 
   async getRelevantKnowledge(query: string, tenantId: string): Promise<string> {
-    const chunks = this.loadRelevantChunks(tenantId, query);
+    // Async pool present: corpus, relevance prefilter and embeddings
+    // all load via asyncDb.query — never the sync bridge — and the
+    // load warms chunkCache/dumpCache for the sync calls that follow
+    // in the turn. Absent/null: the original sync path, unchanged.
+    const chunks = this.asyncDb
+      ? await this.loadRelevantChunksAsync(tenantId, query)
+      : this.loadRelevantChunks(tenantId, query);
     if (chunks.length === 0) return '';
 
-    this.attachEmbeddings(tenantId, chunks);
+    if (this.asyncDb) await this.attachEmbeddingsAsync(tenantId, chunks);
+    else this.attachEmbeddings(tenantId, chunks);
     const hasVectors = chunks.some((c) => c.embedding.length > 0);
     const queryEmbedding = hasVectors ? await this.embedQuery(query) : null;
     const ranked = rankChunks(query, chunks, queryEmbedding)

@@ -263,18 +263,19 @@ const knowledgeDb: SqlDatabase | undefined = isPostgresDatabase(db) ? createKnow
 /**
  * Async pool stage 1 (BURFLOW_ASYNC_DB_POOL=1): a pg.Pool seam BESIDE the
  * sync bridge, same database, used only by flag-gated read-only paths
- * (health readiness, widget config). Flag off => null, no extra
- * connections, every path stays on the sync bridge exactly as before.
- * Writes never use the pool in stage 1, so no logical transaction spans
- * the two seams. Known partial coverage: the widget guard middleware and
- * knowledge-chunk loading still read through the sync bridge — they
- * convert with the auth-middleware stage, not here.
+ * (health readiness, widget config, chat knowledge retrieval, chat
+ * conversation/message/usage/analytics/unanswered persistence). Flag off
+ * => null, no extra connections, every path stays on the sync bridge
+ * exactly as before. No logical transaction spans the two seams: each
+ * chat write is a single statement on one seam or the other. Known partial coverage: the widget
+ * guard middleware still reads through the sync bridge — it converts
+ * with the auth-middleware stage, not here.
  */
 const asyncDb: AsyncSqlDatabase | null = createAsyncDatabase({ databaseUrl: DATABASE_URL, syncDb: db });
 if (asyncDb) {
   logger.info(
     { dialect: asyncDb.dialect },
-    'Async DB pool enabled (stage 1: health + widget config reads only)',
+    'Async DB pool enabled (health, widget config, knowledge retrieval, chat persistence)',
   );
 }
 const userRepo = new UserRepository(db);
@@ -593,7 +594,10 @@ app.use('/api/knowledge-bases', auth, tenantGuard, createKnowledgeBaseRoutes(kbR
 // kb_chunks lives on the primary db in both deployments (PostgreSQL in
 // production, SQLite locally) — always pass it, or local tenants' chunks
 // are invisible to retrieval.
-const chatKbProvider = new DbKnowledgeBaseProvider(topicResponseRepo, knowledgeDb || db, undefined, db);
+// asyncDb (created above, before this wiring) moves chat knowledge
+// retrieval — corpus, relevance prefilter, embeddings — onto the pool;
+// null when the flag is off, and the provider stays on the sync bridge.
+const chatKbProvider = new DbKnowledgeBaseProvider(topicResponseRepo, knowledgeDb || db, undefined, db, asyncDb);
 const leadService = new LeadService(leadRepo);
 // Live Human Agent Takeover / Session Handoff
 const sessionHandoff = new SessionHandoffService(conversationRepo);
@@ -669,7 +673,7 @@ app.use('/api/chat', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo
   analyticsRepo,
   getStarterOptions: (tenantId) => widgetConfigRepo.get(tenantId)?.starterOptions,
   dataSourceStore,
-}, sessionHandoff, unansweredRepo, widgetConfigRepo, subRepo));
+}, sessionHandoff, unansweredRepo, widgetConfigRepo, subRepo, asyncDb));
 // Whop is the sole billing provider.
 app.use('/api/webhooks/whop', createWhopWebhookRoutes({ subRepo, tenantRepo, userRepo, invoiceRepo, paymentRepo, eventRepo, customerRepo }));
 app.use('/api/sessions', auth, tenantGuard, createAgentChatRoutes(conversationRepo, messageRepo, sessionHandoff, leadRepo, handoffRepo));
