@@ -1,4 +1,5 @@
-import { SITE_URL } from './site';
+import { SITE_URL } from './site.ts';
+import { safeHexColor } from './branding-safe.ts';
 
 /**
  * Single source of truth for every BurFlow widget install snippet
@@ -26,10 +27,10 @@ function absoluteUrl(value: string | undefined): string | null {
 }
 
 export const WIDGET_API_URL =
-  absoluteUrl(import.meta.env.VITE_WIDGET_API_URL as string | undefined) || SITE_URL;
+  absoluteUrl(import.meta.env?.VITE_WIDGET_API_URL as string | undefined) || SITE_URL;
 
 export const WIDGET_SCRIPT_URL =
-  absoluteUrl(import.meta.env.VITE_WIDGET_CDN_URL as string | undefined) ||
+  absoluteUrl(import.meta.env?.VITE_WIDGET_CDN_URL as string | undefined) ||
   `${SITE_URL}/widget/widget.js`;
 
 export type WidgetSnippetPlatform = 'vanilla' | 'react' | 'wordpress' | 'shopify' | 'webflow';
@@ -49,16 +50,35 @@ function escapeAttr(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
+/**
+ * Escape a value for a single-quoted JS or PHP string literal in a snippet
+ * the customer pastes into their own site. Backslashes must be escaped
+ * first: escaping only the quote let a stored value like `x\';evil();//`
+ * close the literal (the `\\` consumed the escape) and inject code into
+ * the React/WordPress snippet.
+ */
+function escapeSingleQuoted(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n');
+}
+
 function normalizePosition(position?: string): 'bottom-right' | 'bottom-left' {
   return position === 'left' || position === 'bottom-left' ? 'bottom-left' : 'bottom-right';
 }
 
 function scriptTag(options: WidgetSnippetOptions): string {
+  // Stored colours from legacy/other-writer rows are only carried into a
+  // customer-pasted snippet when they are plain hex; anything else is
+  // dropped rather than escaped into code/attribute context.
+  const primaryColor = safeHexColor(options.primaryColor);
   const attrs = [
     `src="${escapeAttr(WIDGET_SCRIPT_URL)}"`,
     `data-tenant-id="${escapeAttr(options.tenantId)}"`,
     `data-api-url="${escapeAttr(WIDGET_API_URL)}"`,
-    options.primaryColor ? `data-primary-color="${escapeAttr(options.primaryColor)}"` : null,
+    primaryColor ? `data-primary-color="${escapeAttr(primaryColor)}"` : null,
     `data-position="${normalizePosition(options.position)}"`,
   ]
     .filter(Boolean)
@@ -77,6 +97,7 @@ export function buildWidgetSnippet(
   options: WidgetSnippetOptions,
 ): string {
   const tag = scriptTag(options);
+  const primaryColor = safeHexColor(options.primaryColor);
   switch (platform) {
     case 'react':
       return [
@@ -90,10 +111,10 @@ export function buildWidgetSnippet(
         `    const script = document.createElement('script');`,
         `    script.src = '${WIDGET_SCRIPT_URL}';`,
         `    script.dataset.burflowWidget = 'true';`,
-        `    script.dataset.tenantId = '${options.tenantId.replace(/'/g, "\\'")}';`,
+        `    script.dataset.tenantId = '${escapeSingleQuoted(options.tenantId)}';`,
         `    script.dataset.apiUrl = '${WIDGET_API_URL}';`,
-        ...(options.primaryColor
-          ? [`    script.dataset.primaryColor = '${options.primaryColor.replace(/'/g, "\\'")}';`]
+        ...(primaryColor
+          ? [`    script.dataset.primaryColor = '${escapeSingleQuoted(primaryColor)}';`]
           : []),
         `    script.dataset.position = '${normalizePosition(options.position)}';`,
         `    document.body.appendChild(script);`,
@@ -102,7 +123,7 @@ export function buildWidgetSnippet(
         `}`,
       ].join('\n');
     case 'wordpress':
-      return `// Add to your theme's functions.php (or a code-snippets plugin):\nadd_action('wp_footer', function() {\n  echo '${tag.replace(/'/g, "\\'")}';\n});`;
+      return `// Add to your theme's functions.php (or a code-snippets plugin):\nadd_action('wp_footer', function() {\n  echo '${escapeSingleQuoted(tag)}';\n});`;
     case 'shopify':
       return `<!-- In theme.liquid, just before </body> -->\n${tag}`;
     case 'webflow':

@@ -7,6 +7,24 @@ import { adminOrOwner } from '../middleware/roles';
 
 const logger = createLogger('saas-api:onboarding');
 
+// Canonical wizard steps (frontend STEPS). Progress is derived from
+// these server-side; client-sent percentage/status/installed flags are
+// never trusted, or a tenant could mark itself 100% complete with no
+// setup and every dashboard would believe it.
+export const ONBOARDING_STEPS = ['welcome', 'workspace', 'knowledge', 'processing', 'customize', 'embed', 'verify', 'first-chat', 'success'] as const;
+export function normalizeSteps(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    // Older frontend sends numeric step indexes; map them to ids.
+    const id = typeof item === 'number' ? ONBOARDING_STEPS[item]
+      : typeof item === 'string' && (ONBOARDING_STEPS as readonly string[]).includes(item) ? item
+      : typeof item === 'string' && /^\d+$/.test(item) ? ONBOARDING_STEPS[Number(item)]
+      : undefined;
+    if (id && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
 const BUSINESS_TYPES = ['ecommerce', 'saas', 'healthcare', 'finance', 'education', 'enterprise', 'other'];
 const SAMPLE_CONVERSATIONS = [
   { sessionId: 'demo-session-1', messages: [{ role: 'user', content: 'How do I reset my password?' }, { role: 'assistant', content: 'To reset your password, go to Settings > Security > Change Password. You will need your current password to set a new one.' }] },
@@ -50,10 +68,25 @@ export function createOnboardingRoutes(
   router.put('/progress', auth, adminGate, requireJsonObject, (req: Request, res: Response) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
     try {
-      const { completedSteps, skippedSteps, currentStep, completionPercentage, onboardingStatus, businessType, primaryWebsite, businessProfile, demoDataLoaded, widgetInstalled, firstSuccessfulConversation, completedAt } = req.body;
+      const { completedSteps, skippedSteps, currentStep, businessType, primaryWebsite, businessProfile } = req.body;
+      const existing = onboardingRepo.init(req.user.tenantId!);
+      const completed = completedSteps !== undefined ? normalizeSteps(completedSteps) : existing.completedSteps;
+      const skipped = skippedSteps !== undefined ? normalizeSteps(skippedSteps) : existing.skippedSteps;
+      const pct = Math.round((completed.length / ONBOARDING_STEPS.length) * 100);
+      // 'completed' means the wizard was finished (success step), not
+      // that every step was done — pct stays the honest step ratio.
+      const finished = completed.includes('success');
       const progress = onboardingRepo.update(req.user.tenantId!, {
-        completedSteps, skippedSteps, currentStep, completionPercentage, onboardingStatus,
-        businessType, primaryWebsite, businessProfile, demoDataLoaded, widgetInstalled, firstSuccessfulConversation, completedAt,
+        completedSteps: completed, skippedSteps: skipped,
+        currentStep: typeof currentStep === 'string' && (ONBOARDING_STEPS as readonly string[]).includes(currentStep) ? currentStep
+          : typeof currentStep === 'number' ? (ONBOARDING_STEPS[currentStep] ?? existing.currentStep) : existing.currentStep,
+        completionPercentage: pct,
+        onboardingStatus: finished ? 'completed' : completed.length > 0 ? 'in_progress' : 'not_started',
+        businessType, primaryWebsite, businessProfile,
+        completedAt: finished ? (existing.completedAt || new Date().toISOString()) : existing.completedAt,
+        // widgetInstalled / firstSuccessfulConversation / demoDataLoaded
+        // are server-derived only (verify-install, chat, seed endpoint);
+        // client claims are ignored.
       });
       // Seed the widget domain allowlist from the onboarding website when
       // none is configured yet (signup may not have captured one), so the
@@ -85,6 +118,7 @@ export function createOnboardingRoutes(
       const { step } = req.body;
       const errors = [validateRequiredString(step, 'step')].filter(Boolean);
       if (errors.length > 0) return validationError(res, errors as any);
+      if (!(ONBOARDING_STEPS as readonly string[]).includes(step)) return res.status(400).json({ error: `Unknown onboarding step: ${step}` });
       const progress = onboardingRepo.markStepComplete(req.user.tenantId!, step);
       res.json({ progress });
     } catch (err: any) {
@@ -99,6 +133,7 @@ export function createOnboardingRoutes(
       const { step } = req.body;
       const errors = [validateRequiredString(step, 'step')].filter(Boolean);
       if (errors.length > 0) return validationError(res, errors as any);
+      if (!(ONBOARDING_STEPS as readonly string[]).includes(step)) return res.status(400).json({ error: `Unknown onboarding step: ${step}` });
       const progress = onboardingRepo.skipStep(req.user.tenantId!, step);
       res.json({ progress });
     } catch (err: any) {

@@ -77,7 +77,9 @@ describe('formatShopifyProducts', () => {
     }, 'https://shop.example', 'AUD');
     expect(records).toHaveLength(1);
     expect(records[0].url).toBe('https://shop.example/products/dog-cooling-vest');
-    expect(records[0].content).toContain('Price: AUD 54.95 - AUD 64.95');
+    // headline range is purchasable variants only (Large is unavailable)
+    expect(records[0].content).toContain('Price: AUD 54.95');
+    expect(records[0].content).not.toContain('AUD 54.95 - AUD 64.95');
     expect(records[0].content).toContain('Variant: Small');
     expect(records[0].content).toContain('Availability: In stock');
   });
@@ -172,6 +174,30 @@ describe('WebsiteCrawler', () => {
     const homeFetch = seen.find((s) => s.url === 'https://shop.example/');
     expect(homeFetch!.headers['Accept-Language']).toContain('en-AU');
     expect(homeFetch!.headers.Cookie).toContain('cart_currency=AUD');
+  });
+
+  it('warns with the dropped count when the product feed exceeds the 100 cap', async () => {
+    const products = Array.from({ length: 150 }, (_, i) => ({
+      title: `Product ${i}`, handle: `product-${i}`,
+      variants: [{ title: 'Default', price: '10.00', available: true }],
+    }));
+    const site = new Map<string, { body: string; type?: string }>([
+      ['https://shop.example/', { body: htmlPage('Home', LONG_TEXT) }],
+      ['https://shop.example/products.json?limit=250', {
+        body: JSON.stringify({ products }), type: 'application/json',
+      }],
+    ]);
+    const warnings: string[] = [];
+    const crawler = new WebsiteCrawler();
+    const docs = await crawler.crawl('https://shop.example/', 't1', {
+      maxDepth: 1, maxPages: 10, useSitemap: false, respectRobotsTxt: false,
+      fetchImpl: makeFetch(site), allowPrivateHosts: true,
+      onWarning: (w) => warnings.push(w),
+    });
+    expect(docs.filter((d) => d.metadata.kind === 'product-record')).toHaveLength(100);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('first 100 of 150');
+    expect(warnings[0]).toContain('50 product(s) were not indexed');
   });
 
   it('keeps a short pricing-table page that the quality gate used to drop', async () => {

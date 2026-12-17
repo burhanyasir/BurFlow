@@ -10,7 +10,7 @@ import {
 import type { ParsedDocument } from '@conversation-engine/knowledge-pipeline';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { KbJobQueue, type KbJob } from './kb-job-queue';
-import { persistCrawledPages, embeddingProviderFromEnv, sweepStaleCrawlPages, sweepBlockReason } from '../utils/knowledge-indexing';
+import { persistCrawledPages, embeddingProviderFromEnv, sweepStaleCrawlPagesDetailed, sweepBlockReason, sweepBlockedWarning, sweepMassDeleteWarning, SWEEP_FAILED_WARNING } from '../utils/knowledge-indexing';
 
 /** Deterministic crawl failure: retrying will not produce chunks. */
 export class ZeroChunksError extends Error {
@@ -248,7 +248,9 @@ export class KbIndexWorker {
     // when set at enqueue time, else deployment defaults.
     const payload = (job.payload || {}) as Record<string, unknown>;
     const crawler = new WebsiteCrawler();
+    const crawlWarnings: string[] = [];
     const docs = await crawler.crawl(url, tenantId, {
+      onWarning: (warning: string) => { crawlWarnings.push(warning); },
       respectRobotsTxt: true,
       maxDepth: job.maxDepth,
       maxPages: job.maxPages,
@@ -334,21 +336,29 @@ export class KbIndexWorker {
     // one with failures must never sweep: unseen pages are unreached,
     // not deleted, and sweeping would wipe the site's knowledge.
     let pagesSwept = 0;
+    let sweepWarning: string | undefined;
     const sweepBlocked = sweepBlockReason({
       payload, crawlUrl: url, maxDepth: job.maxDepth, maxPages: job.maxPages,
       docsSeen: docs.length, pagesFailed: failed,
     });
     if (sweepBlocked) {
       log.info({ jobId: job.id, sweepBlocked }, 'Stale crawl sweep skipped');
+      sweepWarning = sweepBlockedWarning(sweepBlocked);
     } else {
       try {
-        pagesSwept = sweepStaleCrawlPages(this.deps.db, tenantId, url,
+        const sweep = sweepStaleCrawlPagesDetailed(this.deps.db, tenantId, url,
           docs.map((doc) => (doc.metadata?.sourceUrl as string) || url),
           { explicitFullCrawl: payload.fullCrawl === true });
+        pagesSwept = sweep.swept;
+        if (sweep.blockedByMassDeleteGuard && sweep.staleFound > 0) {
+          sweepWarning = sweepMassDeleteWarning(sweep.staleFound);
+        }
       } catch (err: any) {
         log.warn({ jobId: job.id, err: err?.message }, 'Stale crawl sweep failed');
+        sweepWarning = SWEEP_FAILED_WARNING;
       }
     }
+    const warnings = [...crawlWarnings, ...(sweepWarning ? [sweepWarning] : [])];
     try {
       const { clearTenantKnowledgeCache } = await import('../orchestrator/knowledge-base-db-provider');
       clearTenantKnowledgeCache(tenantId);
@@ -368,6 +378,10 @@ export class KbIndexWorker {
       totalDocs: docs.length,
       pagesSwept,
       sweepBlocked,
+      sweepWarning,
+      warnings,
+      // Single user-facing warning (kb-status progress / onboarding poll).
+      warning: warnings.length > 0 ? warnings.join(' ') : undefined,
       starterOptions,
       completedAt: new Date().toISOString(),
     };

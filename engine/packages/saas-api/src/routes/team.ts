@@ -1,13 +1,14 @@
 import { Router, Request, Response } from 'express';
 import {
   TeamMemberRepository, InvitationRepository, ActivityRepository,
-  TenantRepository, UserRepository,
+  TenantRepository, UserRepository, SubscriptionRepository,
   TeamRole, Invitation,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validateRequiredEnum, validateEmail, validationError, validateUUID, LABEL_MAX } from '../middleware/validate';
 import { getEmailService } from '../services/email';
 import { frontendBaseUrl } from '../services/frontend-url';
+import { refuseIfOverPlanLimit } from '../utils/plan-enforcement';
 
 // Ownership is never granted by invite or role edit — it only moves via
 // POST /transfer, which also updates tenants.owner_id. Allowing an
@@ -36,6 +37,7 @@ export function createTeamRoutes(
   activityRepo: ActivityRepository,
   tenantRepo: TenantRepository,
   userRepo: UserRepository,
+  subRepo?: SubscriptionRepository,
 ): Router {
   const router = Router();
 
@@ -44,7 +46,9 @@ export function createTeamRoutes(
   const effectiveRole = (req: Request): string => {
     const tenantId = req.tenantId || req.user?.tenantId;
     if (req.user?.sub && tenantId) {
-      try { return tenantRepo.roleForUser(tenantId, req.user.sub) || 'viewer'; } catch { /* keep claim */ }
+      // Fail closed like middleware/roles: an unverifiable role is not
+      // the JWT-claimed owner/admin role.
+      try { return tenantRepo.roleForUser(tenantId, req.user.sub) || 'viewer'; } catch { return 'viewer'; }
     }
     return req.user?.role || '';
   };
@@ -61,6 +65,23 @@ export function createTeamRoutes(
       return res.status(403).json({ error: 'Admin or owner access required' });
     }
     next();
+  };
+
+  // Seats in use: the workspace owner (tenants.owner_id, usually no
+  // team_members row) + member rows for anyone else + pending invites.
+  // The advertised teamMembers limit is total seats, so a free plan
+  // (1 seat) is owner-only. Pending invites count, otherwise minting
+  // invites first and accepting later would bypass the cap; accept
+  // re-checks because the plan may have downgraded since the invite.
+  const seatsInUse = (tenantId: string, countPending: boolean): number => {
+    const tenant = tenantRepo.findById(tenantId);
+    const members = teamRepo.findByTenant(tenantId)
+      .filter((m) => !tenant || m.userId !== tenant.ownerId).length;
+    const pending = countPending
+      ? invitationRepo.listByTenant(tenantId, 'pending')
+        .filter((i) => new Date(i.expiresAt) > new Date()).length
+      : 0;
+    return (tenant ? 1 : 0) + members + pending;
   };
 
   // ── List Team Members ──
@@ -112,6 +133,8 @@ export function createTeamRoutes(
       const existingInvite = invitationRepo.listByTenant(tenantId, 'pending')
         .find(i => i.email.trim().toLowerCase() === email);
       if (existingInvite) return res.status(409).json({ error: 'Invitation already pending for this user' });
+
+      if (refuseIfOverPlanLimit(res, subRepo, tenantId, 'teamMembers', () => seatsInUse(tenantId, true))) return;
 
       const token = require('crypto').randomBytes(32).toString('hex');
       const expiresAt = new Date(Date.now() + 7 * 86400000).toISOString();
@@ -221,6 +244,9 @@ export function createTeamRoutes(
       if (teamRepo.findByTenantAndUser(invitation.tenantId, user.id)) {
         return res.status(409).json({ error: 'User is already a team member' });
       }
+      // Plan may have downgraded after the invite was minted; accepting
+      // must not seat someone beyond the entitled plan's limit.
+      if (refuseIfOverPlanLimit(res, subRepo, invitation.tenantId, 'teamMembers', () => seatsInUse(invitation.tenantId, false))) return;
 
       const member = teamRepo.add(
         invitation.tenantId, user.id, user.email, user.name,
@@ -343,7 +369,9 @@ export function createTeamRoutes(
 
   // ── Activity History ──
 
-  router.get('/activity', (req: Request, res: Response) => {
+  // Activity is the workspace audit trail (invites, removals, role
+  // changes, member emails) — admin/owner only, like /api/audit.
+  router.get('/activity', adminOrOwner, (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;
       const page = Math.max(1, parseInt(req.query.page as string || '1', 10) || 1);
@@ -372,8 +400,9 @@ export function createInvitationAcceptRoutes(
   activityRepo: ActivityRepository,
   tenantRepo: TenantRepository,
   userRepo: UserRepository,
+  subRepo?: SubscriptionRepository,
 ): Router {
-  const full = createTeamRoutes(teamRepo, invitationRepo, activityRepo, tenantRepo, userRepo);
+  const full = createTeamRoutes(teamRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo);
   const router = Router();
   router.use((req: Request, res: Response, next: Function) => {
     if (/^\/invitations\/accept\/[^/]+$/.test(req.path)

@@ -60,11 +60,26 @@ export function createPrimaryDatabase(opts: CreatePrimaryDatabaseOptions): SqlDa
  * The application never auto-migrates on startup — migrations are an explicit
  * `npm run db:migrate` deployment step.
  */
+/**
+ * Latest migration this build's code depends on. Bump together with every
+ * new file in engine/migrations — the migrations test asserts this matches
+ * the highest version on disk, so the two cannot drift silently.
+ */
+export const LATEST_REQUIRED_MIGRATION = '023';
+
 export function assertSaaSMigrationsApplied(db: SqlDatabase): void {
   if (!isPostgresDatabase(db)) return;
-  let row: { version?: string } | undefined;
+  let rows: { version?: string }[];
   try {
-    row = db.prepare("SELECT version FROM schema_migrations WHERE version = '001'").get() as { version?: string } | undefined;
+    // Checking only 001 (the previous behaviour) let a half-migrated
+    // database start green and then fail per-request on columns/tables
+    // from later migrations (google_sub, token_version, data sources…).
+    // Require the full chain this build was shipped with: the runner
+    // applies in order, so 001 + latest present implies the middle ran,
+    // and a hole below latest is reported by db:migrate drift detection.
+    rows = db.prepare(
+      `SELECT version FROM schema_migrations WHERE version IN ('001', '${LATEST_REQUIRED_MIGRATION}')`,
+    ).all() as { version?: string }[];
   } catch (err: any) {
     const msg = err?.message || String(err);
     if (msg.includes('does not exist') || msg.includes('no such table') || msg.includes('relation')) {
@@ -72,8 +87,15 @@ export function assertSaaSMigrationsApplied(db: SqlDatabase): void {
     }
     throw err;
   }
-  if (!row) {
+  const applied = new Set((rows || []).map((r) => r.version));
+  if (!applied.has('001')) {
     throw new Error('BurFlow PostgreSQL database has no migrations recorded. Run `npm run db:migrate` before starting the application.');
+  }
+  if (!applied.has(LATEST_REQUIRED_MIGRATION)) {
+    throw new Error(
+      `BurFlow PostgreSQL database is behind this build (migration ${LATEST_REQUIRED_MIGRATION} not applied). ` +
+      'Run `npm run db:migrate` before starting the application.',
+    );
   }
 }
 

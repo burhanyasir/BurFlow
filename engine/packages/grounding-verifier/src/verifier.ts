@@ -6,12 +6,15 @@ export class GroundingVerifier {
   constructor(private readonly piiDetector?: PiiDetector) {}
 
   verify(response: string, config: TenantConfig | undefined, signal: AbortSignal): GroundingResult {
+    // Fail closed: an aborted or unconfigured verification has
+    // verified nothing, and the caller replaces the response with
+    // the fallback on !passed.
     if (signal.aborted) {
-      return { passed: true, failures: [], fallbackUsed: true };
+      return { passed: false, failures: ['entity_mismatch'], fallbackUsed: true };
     }
 
     if (!config) {
-      return { passed: true, failures: [], fallbackUsed: false };
+      return { passed: false, failures: ['entity_mismatch'], fallbackUsed: true };
     }
 
     const failures: GroundingFailureType[] = [];
@@ -42,25 +45,35 @@ export class GroundingVerifier {
   private hasEntityMismatch(response: string, config: TenantConfig): boolean {
     const lower = response.toLowerCase();
 
-    // Price reasonableness check: flag prices over $10,000
-    const priceRegex = /\$[\d,]+(?:\.\d{2})?/g;
-    const prices = lower.match(priceRegex);
-    if (prices) {
-      for (const price of prices) {
-        const val = parseFloat(price.replace(/[$,]/g, ''));
-        if (val > 10000) return true;
-      }
+    // Price reasonableness check: flag prices over 10,000 in any
+    // currency format, not just $-prefixed ("€20,000" and
+    // "20000 dollars" passed).
+    const priceRegex = /(?:A\$|US\$|\$|€|£|₹|¥|AUD|USD|EUR|GBP)\s?([\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?)\s?(?:dollars?|euros?|pounds?|rupees?|yen)\b/gi;
+    for (const m of lower.matchAll(priceRegex)) {
+      const val = parseFloat((m[1] || m[2]).replace(/,/g, ''));
+      if (val > 10000) return true;
     }
 
     // Language support check: if response mentions a specific language not in supported list
     const KNOWN_LANGUAGES = ['english', 'spanish', 'french', 'german', 'chinese', 'japanese', 'korean', 'portuguese', 'italian', 'dutch', 'russian', 'arabic', 'hindi', 'bengali', 'turkish', 'vietnamese', 'polish', 'thai', 'swedish', 'danish', 'finnish', 'norwegian', 'czech', 'romanian', 'hungarian', 'ukrainian', 'hebrew', 'indonesian', 'malay', 'tagalog'];
     const normalized = lower.replace(/[^a-z0-9\s]/g, ' ');
     const lowerWords = normalized.split(/\s+/);
-    const mentionedLang = KNOWN_LANGUAGES.find(lang => lowerWords.includes(lang));
-    if (mentionedLang) {
-      const supported = config.supportedLanguages.map(l => l.toLowerCase());
-      if (supported.length > 0 && !supported.includes(mentionedLang)) {
-        return true;
+    // Every mentioned language, and supported entries may be codes
+    // ('en') or names ('english') — both must match.
+    const LANG_CODES: Record<string, string> = {
+      en: 'english', es: 'spanish', fr: 'french', de: 'german', zh: 'chinese',
+      ja: 'japanese', ko: 'korean', pt: 'portuguese', it: 'italian', nl: 'dutch',
+      ru: 'russian', ar: 'arabic', hi: 'hindi', bn: 'bengali', tr: 'turkish',
+      vi: 'vietnamese', pl: 'polish', th: 'thai', sv: 'swedish', da: 'danish',
+      fi: 'finnish', no: 'norwegian', cs: 'czech', ro: 'romanian', hu: 'hungarian',
+      uk: 'ukrainian', he: 'hebrew', id: 'indonesian', ms: 'malay', tl: 'tagalog',
+      ur: 'urdu',
+    };
+    const supported = config.supportedLanguages
+      .map((l: string) => LANG_CODES[l.toLowerCase()] || l.toLowerCase());
+    if (supported.length > 0) {
+      for (const lang of KNOWN_LANGUAGES) {
+        if (lowerWords.includes(lang) && !supported.includes(lang)) return true;
       }
     }
 
@@ -71,7 +84,7 @@ export class GroundingVerifier {
       const hour = parseInt(hourMatch[1], 10);
       const period = hourMatch[3].toUpperCase();
       if ((period === 'AM' && (hour < 5 || hour > 11)) ||
-          (period === 'PM' && hour >= 10)) {
+          (period === 'PM' && hour >= 10 && hour !== 12)) {
         return true;
       }
     }

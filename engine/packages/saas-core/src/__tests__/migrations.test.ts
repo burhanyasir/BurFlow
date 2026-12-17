@@ -19,6 +19,7 @@ const {
   migrationStatus,
 } = require('../../../../scripts/migrate-core.js');
 const { verifySchema } = require('../../../../scripts/verify-schema.js');
+import { LATEST_REQUIRED_MIGRATION } from '../db/select';
 
 const REAL_MIGRATION_DIR = path.join(__dirname, '..', '..', '..', '..', 'migrations');
 
@@ -65,6 +66,14 @@ describe('migration runner — initial schema', () => {
     expect(r.rows[0].applied_at).toBeTruthy();
   });
 
+  it('LATEST_REQUIRED_MIGRATION matches the highest migration on disk', async () => {
+    const versions = fs.readdirSync(REAL_MIGRATION_DIR)
+      .filter((f) => f.endsWith('.sql'))
+      .map((f) => f.split('_')[0])
+      .sort();
+    expect(LATEST_REQUIRED_MIGRATION).toBe(versions[versions.length - 1]);
+  });
+
   it('re-running is a clean no-op', async () => {
     const res = await migrate(adapter, REAL_MIGRATION_DIR);
     expect(res.error).toBeNull();
@@ -72,10 +81,10 @@ describe('migration runner — initial schema', () => {
     expect(res.pending).toEqual([]);
   });
 
-  it('verification passes: 48 tables, 544 columns, 106 explicit indexes', async () => {
+  it('verification passes: 48 tables, 548 columns, 108 explicit indexes', async () => {
     const check = await verifySchema(adapter);
     expect(check.errors).toEqual([]);
-    expect(check.summary).toEqual({ tables: 48, columns: 544, indexes: 106 });
+    expect(check.summary).toEqual({ tables: 48, columns: 548, indexes: 108 });
   });
 });
 

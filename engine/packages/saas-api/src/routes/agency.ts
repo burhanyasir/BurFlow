@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { TenantRepository, generateToken } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { adminOrOwner } from '../middleware/roles';
+import { isSafeImageUrl, isHexColor, customCssError } from '../utils/branding-validation';
 
 const logger = createLogger('saas-api:agency');
 
@@ -171,22 +172,30 @@ export function createAgencyRoutes({ tenantRepo, jwtSecret }: AgencyRouteDeps): 
         }
       }
       const branding: Record<string, unknown> = {};
-      if (logoUrl !== undefined) {
-        if (typeof logoUrl !== 'string') return res.status(400).json({ error: 'logoUrl must be a string' });
-        branding.logoUrl = logoUrl;
+      // Branding is set by an agency admin for client workspaces and
+      // rendered in dashboards/widgets: same URL/color rules as the
+      // widget config, with length caps (previously unbounded strings).
+      for (const [field, value] of [['logoUrl', logoUrl], ['faviconUrl', faviconUrl]] as const) {
+        if (value !== undefined) {
+          if (typeof value !== 'string' || value.length > 2048) {
+            return res.status(400).json({ error: `${field} must be a string of at most 2048 characters` });
+          }
+          if (value.trim() && !isSafeImageUrl(value)) {
+            return res.status(400).json({ error: `${field} must be an http(s) image URL or inline raster image` });
+          }
+          branding[field] = value.trim();
+        }
       }
       if (primaryColor !== undefined) {
-        if (typeof primaryColor !== 'string' || !/^#[0-9a-fA-F]{3,8}$/.test(primaryColor)) {
-          return res.status(400).json({ error: 'primaryColor must be a valid hex color' });
+        if (!isHexColor(primaryColor)) {
+          return res.status(400).json({ error: 'primaryColor must be a hex color like #3B82F6 or #38f' });
         }
-        branding.primaryColor = primaryColor;
-      }
-      if (faviconUrl !== undefined) {
-        if (typeof faviconUrl !== 'string') return res.status(400).json({ error: 'faviconUrl must be a string' });
-        branding.faviconUrl = faviconUrl;
+        branding.primaryColor = (primaryColor as string).trim();
       }
       if (companyName !== undefined) {
-        if (typeof companyName !== 'string' || !companyName.trim()) return res.status(400).json({ error: 'companyName must be a non-empty string' });
+        if (typeof companyName !== 'string' || !companyName.trim() || companyName.trim().length > 100) {
+          return res.status(400).json({ error: 'companyName must be a non-empty string of at most 100 characters' });
+        }
         branding.companyName = companyName.trim();
       }
       if (hideBranding !== undefined) {
@@ -194,7 +203,11 @@ export function createAgencyRoutes({ tenantRepo, jwtSecret }: AgencyRouteDeps): 
         branding.hideBranding = hideBranding;
       }
       if (customCss !== undefined) {
-        if (typeof customCss !== 'string') return res.status(400).json({ error: 'customCss must be a string' });
+        if (typeof customCss !== 'string' || customCss.length > 5000) {
+          return res.status(400).json({ error: 'customCss must be a string of at most 5000 characters' });
+        }
+        const cssError = customCssError('customCss', customCss);
+        if (cssError) return res.status(400).json({ error: cssError });
         branding.customCss = customCss;
       }
       const updated = tenantRepo.updateBranding(req.tenantId!, {

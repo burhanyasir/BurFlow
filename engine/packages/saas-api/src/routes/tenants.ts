@@ -7,6 +7,43 @@ import {
   requireJsonObject, validateRequiredString, validateOptionalString,
   validateOptionalObject, validationError, NAME_MAX, DESCRIPTION_MAX,
 } from '../middleware/validate';
+import { isSafeImageUrl, isHexColor } from '../utils/branding-validation';
+
+/**
+ * settings is stored as a wholesale JSON object, but settings.branding
+ * is rendered in the dashboard and its companyName reaches the public
+ * widget — validate the known branding keys when present so an unsafe
+ * logo URL or CSS-injection color cannot be persisted through here
+ * either. Other settings keys keep their existing behaviour.
+ */
+function brandingSettingsError(settings: unknown): string | null {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return null;
+  const branding = (settings as Record<string, unknown>).branding;
+  if (branding === undefined) return null;
+  if (!branding || typeof branding !== 'object' || Array.isArray(branding)) {
+    return 'settings.branding must be an object';
+  }
+  const b = branding as Record<string, unknown>;
+  for (const field of ['logoUrl', 'faviconUrl', 'avatarUrl'] as const) {
+    const value = b[field];
+    if (value !== undefined && value !== null && value !== '') {
+      if (typeof value !== 'string' || value.length > 2048 || !isSafeImageUrl(value)) {
+        return `settings.branding.${field} must be an http(s) image URL or inline raster image`;
+      }
+    }
+  }
+  for (const field of ['primaryColor', 'secondaryColor', 'accentColor'] as const) {
+    const value = b[field];
+    if (value !== undefined && value !== null && value !== '' && !isHexColor(value)) {
+      return `settings.branding.${field} must be a hex color like #3B82F6 or #38f`;
+    }
+  }
+  if (b.companyName !== undefined && b.companyName !== null
+    && (typeof b.companyName !== 'string' || b.companyName.length > 100)) {
+    return 'settings.branding.companyName must be a string of at most 100 characters';
+  }
+  return null;
+}
 
 const baseLogger = createLogger('saas-api:tenants');
 
@@ -149,6 +186,10 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       const normalizedWebsite = normalizeWebsite(website);
       if (website && !normalizedWebsite) {
         errors.push({ field: 'website', message: 'website must be a valid website URL' } as any);
+      }
+      const brandingError = brandingSettingsError(settings);
+      if (brandingError) {
+        errors.push({ field: 'settings.branding', message: brandingError } as any);
       }
 
       if (errors.length > 0) return validationError(res, errors as any);

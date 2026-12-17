@@ -42,27 +42,21 @@ export function enqueueWebhookEvent(
 ): number {
   const webhooks = findMatchingWebhooks(webhookRepo, tenantId, eventType);
   const body = JSON.stringify(payload);
-  const timestamp = new Date().toISOString();
 
+  // Signing happens in the delivery worker, fresh at send time (the
+  // enqueue-time headers were computed here and never persisted).
+  // Return the number actually enqueued: reporting webhooks.length
+  // counted failed inserts as dispatched deliveries.
+  let enqueued = 0;
   for (const webhook of webhooks) {
     try {
-      // C10: HMAC-SHA256 signing — if webhook has a secret, include signature headers
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'X-BurFlow-Event': eventType,
-        'X-BurFlow-Timestamp': timestamp,
-      };
-      if (webhook.signingSecret) {
-        const signature = signWebhookPayload(body, webhook.signingSecret);
-        headers['X-BurFlow-Signature'] = signature;
-      }
-
       deliveryRepo.create(webhook.id, tenantId, eventType, body);
+      enqueued++;
     } catch (err: any) {
       logger.error({ err, webhookId: webhook.id }, 'Failed to enqueue webhook delivery');
     }
   }
-  return webhooks.length;
+  return enqueued;
 }
 
 export function dispatchLeadWebhook(

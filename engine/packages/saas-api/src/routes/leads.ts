@@ -75,7 +75,8 @@ export function createLeadRoutes(
   const router = Router();
   const leadService = new LeadService(leadRepo);
 
-  router.get('/', (req: Request, res: Response) => {
+  // Bulk lead PII: staff and above (viewer is read-only, no bulk PII).
+  router.get('/', staffOrAbove(), (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;
       const page = Math.max(1, parseInt(req.query.page as string) || 1);
@@ -338,9 +339,14 @@ export function createLeadRoutes(
       }
       const bookingId = String(req.params.id);
       const { leads } = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: 1000, maxLimit: 1000 });
+      // Only a submitted request can be decided. A collecting draft or
+      // a cancelled tombstone was confirmable here, resurrecting a
+      // booking the visitor never finished / explicitly dropped.
       const lead = leads.find(l =>
-        bookingCopies(l).some((b: any) => b && (b.id || l.id) === bookingId));
+        bookingCopies(l).some((b: any) => b && (b.id || l.id) === bookingId
+          && BOOKING_STATUSES.includes(b.status)));
       if (!lead) return res.status(404).json({ error: 'Booking request not found' });
+      const current = bookingCopies(lead).find((b: any) => b && (b.id || lead.id) === bookingId);
 
       const timezoneInput = (req.body || {}).timezone;
       if (timezoneInput !== undefined && timezoneInput !== null && !isValidTimezone(timezoneInput)) {
@@ -369,17 +375,23 @@ export function createLeadRoutes(
         }, new Date(now));
         return decided;
       };
+      // Idempotent re-decision: double-clicking Confirm appended a
+      // second history entry, bumped the calendar SEQUENCE and rebuilt
+      // reminders. Same status + same timezone is a no-op.
+      const nextTimezone = timezoneInput !== undefined ? timezoneInput : (current.timezone || null);
+      if (current.status === status && (current.timezone || null) === nextTimezone) {
+        return res.json({ booking: serializeBooking(lead, current) });
+      }
       const metadata: any = { ...(lead.metadata || {}) };
-      let updatedBooking: any = null;
+      // Decide once and write the same object to every stored copy;
+      // deciding each copy separately let their histories diverge.
+      const updatedBooking: any = decide(current);
       if (Array.isArray(metadata.bookingRequests) && metadata.bookingRequests.length) {
-        metadata.bookingRequests = metadata.bookingRequests.map((b: any) => {
-          if (b && (b.id || lead.id) === bookingId) { updatedBooking = decide(b); return updatedBooking; }
-          return b;
-        });
+        metadata.bookingRequests = metadata.bookingRequests.map((b: any) =>
+          b && (b.id || lead.id) === bookingId ? updatedBooking : b);
       }
       if (metadata.booking && (metadata.booking.id || lead.id) === bookingId) {
-        metadata.booking = decide(metadata.booking);
-        updatedBooking = updatedBooking || metadata.booking;
+        metadata.booking = updatedBooking;
       }
       if (!updatedBooking) return res.status(404).json({ error: 'Booking request not found' });
 
@@ -545,7 +557,7 @@ export function createLeadRoutes(
     }
   });
 
-  router.get('/:id', (req: Request, res: Response) => {
+  router.get('/:id', staffOrAbove(), (req: Request, res: Response) => {
     try {
       const err = validateUUID(req.params.id, 'id');
       if (err) return res.status(400).json({ error: err.message, field: err.field });
@@ -611,7 +623,17 @@ export function createLeadRoutes(
           }
           conversationId = conversation.id;
         }
+        // Caller metadata must not forge booking/CRM state: a
+        // metadata.bookingRequests entry with status "confirmed"
+        // appeared in the booking list/calendar as a team-confirmed
+        // booking. Those keys are written only by the booking flow,
+        // the booking PATCH and the CRM patch.
         let webhookMetadata = data.metadata && typeof data.metadata === 'object' ? { ...data.metadata } : undefined;
+        if (webhookMetadata) {
+          delete webhookMetadata.booking;
+          delete webhookMetadata.bookingRequests;
+          delete webhookMetadata.crm;
+        }
         const revenueInput = data.revenue !== undefined ? data.revenue : webhookMetadata?.revenue;
         if (revenueInput !== undefined && revenueInput !== null) {
           const checked = validateRevenueInput(revenueInput);
@@ -626,18 +648,40 @@ export function createLeadRoutes(
             },
           };
         }
-        const leadScore = typeof data.leadScore === 'number' ? data.leadScore : 0;
+        const leadScore = typeof data.leadScore === 'number' && Number.isFinite(data.leadScore)
+          ? Math.min(100, Math.max(0, Math.round(data.leadScore))) : 0;
+        if (data.buyingIntent !== undefined && !VALID_BUYING_INTENTS.includes(data.buyingIntent)) {
+          return res.status(400).json({ error: `buyingIntent must be one of: ${VALID_BUYING_INTENTS.join(', ')}`, field: 'buyingIntent' });
+        }
         const buyingIntent = (data.buyingIntent || 'low') as BuyingIntentLevel;
         const sessionId = data.sessionId || `webhook_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        if (String(sessionId).length > 200) {
+          return res.status(400).json({ error: 'sessionId must be at most 200 characters', field: 'sessionId' });
+        }
+        const email = data.email ? String(data.email).trim().toLowerCase() : undefined;
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+          return res.status(400).json({ error: 'email must be a valid email address', field: 'email' });
+        }
+        const phone = data.phone ? String(data.phone).trim() : undefined;
+        if (phone && (!/^[+\d][\d\s().-]*$/.test(phone)
+          || phone.replace(/\D/g, '').length < 7 || phone.replace(/\D/g, '').length > 15)) {
+          return res.status(400).json({ error: 'phone must be a valid phone number', field: 'phone' });
+        }
+        for (const field of ['name', 'company'] as const) {
+          if (data[field] !== undefined && data[field] !== null
+            && (typeof data[field] !== 'string' || data[field].length > 200)) {
+            return res.status(400).json({ error: `${field} must be a string of at most 200 characters`, field });
+          }
+        }
 
         const result = leadService.upsertLead({
           tenantId,
           sessionId: String(sessionId),
           conversationId,
-          email: data.email ? String(data.email) : undefined,
-          phone: data.phone ? String(data.phone) : undefined,
-          name: data.name ? String(data.name) : undefined,
-          company: data.company ? String(data.company) : undefined,
+          email,
+          phone,
+          name: data.name ? String(data.name).trim() : undefined,
+          company: data.company ? String(data.company).trim() : undefined,
           leadScore,
           buyingIntent,
           source: 'api',
@@ -653,7 +697,10 @@ export function createLeadRoutes(
 
       let deliveries = 0;
       if (webhookRepo && webhookDeliveryRepo) {
-        if (isNew || lead.source === 'api') {
+        // lead.captured once, when the lead is actually new. The old
+        // source==='api' clause re-fired it on every repost of an
+        // existing api lead (duplicate downstream CRM entries).
+        if (isNew) {
           deliveries += dispatchLeadWebhook(webhookRepo, webhookDeliveryRepo, tenantId, 'lead.captured', serializeLead(lead));
         }
         if (qualificationChanged && lead.qualificationStatus === 'sales_qualified') {

@@ -5,7 +5,7 @@ import {
   UsageRepository, KnowledgeBaseRepository, KbDocumentRepository,
   ApiKeyRepository, AnalyticsRepository, SubscriptionRepository,
   MessageRepository, LeadRepository, HandoffRequestRepository,
-  TeamMemberRepository, findPlanByWhopPlanId, normalizePlanId,
+  TeamMemberRepository, findPlanByWhopPlanId, normalizePlanId, effectivePlanId,
 } from '@conversation-engine/saas-core';
 import { parseWhopEvent, whopEventAction } from './whop-webhooks';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
@@ -129,7 +129,7 @@ export function createOwnerAdminRoutes(
           chunksCount: docStatus.totalChunks,
           failedDocuments: docStatus.failed,
           usageThisMonth: usageMonth,
-          usageLimit: getPlanLimits(s?.plan || tenant.plan || 'free').conversations,
+          usageLimit: getPlanLimits(effectivePlanId(s)).conversations,
           createdAt: tenant.createdAt || null,
         };
       });
@@ -184,7 +184,7 @@ export function createOwnerAdminRoutes(
       const leads = leadRepo.findByTenant(tenantId, 1, 1);
       const apiKeys = apiKeyRepo.findByTenant(tenantId);
 
-      const planLimits = getPlanLimits(sub?.plan || tenant.plan || 'free');
+      const planLimits = getPlanLimits(effectivePlanId(sub));
 
       res.json({
         tenant: {

@@ -11,6 +11,10 @@ export interface BusinessIntelligenceSnapshot {
   conversionScore: number;
   trustScore: number;
   salesReadinessScore: number;
+  /** Real setup signals present / checked — display these counts, not an invented %. */
+  evidenceCount: number;
+  evidenceTotal: number;
+  evidenceSignals: string[];
   recommendedNextAction: string;
   welcomeMessage: string;
   suggestedQuestions: string[];
@@ -54,8 +58,9 @@ function inferPricingModel(industry: string, hasFaqs: boolean): string {
   return hasFaqs ? 'guided offer selection' : 'custom quotes';
 }
 
-function inferTrustSignals(hasFiles: boolean, hasFaqs: boolean, hasWidget: boolean): string[] {
-  const signals = ['website-grounded guidance'];
+function inferTrustSignals(hasFiles: boolean, hasFaqs: boolean, hasWidget: boolean, hasWebsites: boolean): string[] {
+  const signals: string[] = [];
+  if (hasWebsites) signals.push('website-grounded guidance');
   if (hasFiles) signals.push('document-backed answers');
   if (hasFaqs) signals.push('FAQ-ready responses');
   if (hasWidget) signals.push('live website support');
@@ -90,7 +95,7 @@ export function deriveBusinessIntelligenceSnapshot(params: {
 
   const productsAndServices = inferProductsAndServices(industry);
   const pricingModel = inferPricingModel(industry, hasFaqs);
-  const trustSignals = inferTrustSignals(hasFiles, hasFaqs, hasWidget);
+  const trustSignals = inferTrustSignals(hasFiles, hasFaqs, hasWidget, hasWebsites);
   const conversionOpportunities = [
     'Clarify pricing and plan options',
     'Surface a direct demo or contact CTA',
@@ -98,11 +103,22 @@ export function deriveBusinessIntelligenceSnapshot(params: {
   ];
   const missingWebsiteContent = inferMissingContent(hasFiles, hasFaqs, hasWebsites);
 
-  const signalScore = [hasFiles ? 1 : 0, hasFaqs ? 1 : 0, hasWebsites ? 1 : 0, hasWidget ? 1 : 0, hasConversations ? 1 : 0].reduce((sum, value) => sum + value, 0);
-  const intelligenceScore = Math.min(100, 45 + signalScore * 8);
-  const conversionScore = Math.min(100, 50 + (hasWidget ? 15 : 0) + (hasConversations ? 10 : 0) + (hasFaqs ? 8 : 0));
-  const trustScore = Math.min(100, 50 + (hasFiles ? 12 : 0) + (hasFaqs ? 10 : 0) + (hasWidget ? 8 : 0));
-  const salesReadinessScore = Math.min(100, 40 + (hasWidget ? 15 : 0) + (hasFaqs ? 10 : 0) + (hasFiles ? 12 : 0) + (hasConversations ? 8 : 0));
+  // Evidence-only: a score is the share of its real signals that are
+  // present. No floors — an empty setup scores 0, not 40-50.
+  const evidence: Array<{ label: string; present: boolean }> = [
+    { label: 'documents uploaded', present: hasFiles },
+    { label: 'FAQs added', present: hasFaqs },
+    { label: 'website added', present: hasWebsites },
+    { label: 'widget installed', present: hasWidget },
+    { label: 'test conversation', present: hasConversations },
+  ];
+  const evidenceSignals = evidence.filter((e) => e.present).map((e) => e.label);
+  const pct = (signals: boolean[]) =>
+    signals.length === 0 ? 0 : Math.round((signals.filter(Boolean).length / signals.length) * 100);
+  const intelligenceScore = pct(evidence.map((e) => e.present));
+  const conversionScore = pct([hasWidget, hasConversations, hasFaqs]);
+  const trustScore = pct([hasFiles, hasFaqs, hasWidget]);
+  const salesReadinessScore = pct([hasWidget, hasFaqs, hasFiles, hasConversations]);
 
   const serviceLabel = productsAndServices[0]?.toLowerCase() || 'service';
   const welcomeMessage = `Welcome to ${businessName} 👋 I can help you choose the right ${serviceLabel}, compare pricing, answer questions, or request a demo.`;
@@ -130,6 +146,9 @@ export function deriveBusinessIntelligenceSnapshot(params: {
     conversionScore,
     trustScore,
     salesReadinessScore,
+    evidenceCount: evidenceSignals.length,
+    evidenceTotal: evidence.length,
+    evidenceSignals,
     recommendedNextAction: hasWidget
       ? 'Turn this profile into a guided demo flow and keep the widget focused on pricing, services, and next-step CTAs.'
       : 'Install the widget and make the first message point visitors toward products, pricing, and demo booking.',

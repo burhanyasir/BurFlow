@@ -3,6 +3,7 @@ import { LeadRepository, TenantRepository, assertPublicUrl, fetchPublicUrl, Ssrf
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validateRequiredEnum, validationError } from '../middleware/validate';
 import { isDemoSeedAllowed } from '../middleware/auth';
+import { createRateLimit } from '../middleware/rate-limit';
 import { getEmailService } from '../services/email';
 
 const logger = createLogger('saas-api:public');
@@ -141,6 +142,21 @@ export function buildSampleQuestions(input: {
 export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantRepository): Router {
   const router = Router();
 
+  // Dedicated per-endpoint budgets on top of the mount-level limiter:
+  // preview-scan fans out into several server-side fetches per request,
+  // and each lead can trigger a sales-notification email. A shared
+  // 30/min/IP budget let one IP run 30 multi-fetch scans (or 30
+  // email-generating leads) every minute indefinitely. Thresholds are
+  // product-tunable; a human submitting forms/scans stays well under.
+  const leadLimiter = createRateLimit({
+    windowMs: 60_000, max: 15,
+    keyFn: (req) => `public-leads:${req.ip || 'unknown'}`,
+  });
+  const previewScanLimiter = createRateLimit({
+    windowMs: 60_000, max: 5,
+    keyFn: (req) => `preview-scan:${req.ip || 'unknown'}`,
+  });
+
   // Public pricing truth for the marketing site: plan prices and whether
   // Whop checkout is configured server-side. Checkout URLs and plan ids
   // stay server-side; the authenticated checkout endpoint returns the
@@ -163,7 +179,7 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
     });
   });
 
-  router.post('/leads', requireJsonObject, (req: Request, res: Response) => {
+  router.post('/leads', leadLimiter, requireJsonObject, (req: Request, res: Response) => {
     try {
       const { source, name, email, company, message, websiteUrl, teamSize, preferredDate, preferredTime, focus, volume, tool, toolName, resultType, resultSummary } = req.body;
 
@@ -217,6 +233,42 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
         }
       }
 
+      // Cap every free-text field: uncapped company/message/websiteUrl
+      // let an unauthenticated caller store (and email) up to the 10MB
+      // body limit per lead, and non-string values were stored verbatim.
+      const optionalCaps: Array<[string, unknown, number]> = [
+        ['company', company, 200], ['message', message, 5000],
+        ['websiteUrl', websiteUrl, 2048], ['teamSize', teamSize, 50],
+        ['preferredDate', preferredDate, 50], ['preferredTime', preferredTime, 50],
+        ['focus', focus, 500], ['volume', volume, 100],
+      ];
+      for (const [field, value, max] of optionalCaps) {
+        if (value !== undefined && value !== null && value !== ''
+          && (typeof value !== 'string' || value.length > max)) {
+          errors.push({ field, message: `${field} must be a string of at most ${max} characters` });
+        }
+      }
+
+      // Demo slot sanity: garbage or long-past preferred dates were
+      // stored as booking requests the team then had to chase. Allow
+      // yesterday-UTC so a visitor ahead of UTC picking their today
+      // is never rejected on timezone grounds.
+      if (preferredDate !== undefined && preferredDate !== null && preferredDate !== '') {
+        const m = typeof preferredDate === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(preferredDate) : null;
+        const parsed = m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : null;
+        const real = Boolean(m && parsed && parsed.getUTCFullYear() === +m[1]
+          && parsed.getUTCMonth() === +m[2] - 1 && parsed.getUTCDate() === +m[3]);
+        const floor = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        const horizon = new Date(Date.now() + 731 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        if (!real || preferredDate < floor || preferredDate > horizon) {
+          errors.push({ field: 'preferredDate', message: 'preferredDate must be a real future date (yyyy-mm-dd)' });
+        }
+      }
+      if (preferredTime !== undefined && preferredTime !== null && preferredTime !== ''
+        && (typeof preferredTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(preferredTime))) {
+        errors.push({ field: 'preferredTime', message: 'preferredTime must be HH:MM (24h)' });
+      }
+
       if (errors.length > 0) return validationError(res, errors as any);
 
       // BurFlow's own sales tenant must be seeded deliberately. Outside
@@ -238,10 +290,26 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
         salesTenantId = existing.id;
       }
 
+      const normalizedEmail = typeof email === 'string' && email.trim()
+        ? email.trim().toLowerCase() : undefined;
+      // Double-submit guard: identical capture (same email + source +
+      // slot) inside 10 minutes returns the existing lead instead of
+      // a duplicate row and a second sales-notification email.
+      if (normalizedEmail) {
+        const prior = leadRepo.findByEmail(salesTenantId, normalizedEmail);
+        const priorMeta: any = prior?.metadata || {};
+        if (prior && priorMeta.source === source
+          && (priorMeta.preferredDate || undefined) === (preferredDate || undefined)
+          && (priorMeta.preferredTime || undefined) === (preferredTime || undefined)
+          && Date.now() - new Date(prior.createdAt).getTime() < 10 * 60 * 1000) {
+          return res.status(201).json({ id: prior.id, message: 'Lead captured', duplicate: true });
+        }
+      }
+
       const lead = leadRepo.create({
         tenantId: salesTenantId,
         sessionId: `public-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-        email: email || undefined,
+        email: normalizedEmail,
         name: name || undefined,
         company: company || undefined,
         qualificationStatus: 'unqualified',
@@ -299,7 +367,7 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
   // POST /preview-scan — Server-side website fetch + parse for the landing page scanner.
   // No auth needed. Rate-limited at mount point. Returns parsed HTML content
   // so the client never has to deal with CORS proxies.
-  router.post('/preview-scan', requireJsonObject, async (req: Request, res: Response) => {
+  router.post('/preview-scan', previewScanLimiter, requireJsonObject, async (req: Request, res: Response) => {
     const wantsStream = String(req.headers.accept || '').includes('text/event-stream');
     const emit = (event: string, data: unknown) => {
       if (!wantsStream) return;

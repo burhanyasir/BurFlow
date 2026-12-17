@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { ConversationRepository, MessageRepository } from '@conversation-engine/saas-core';
 import { validateUUID, validationError, parsePagination } from '../middleware/validate';
-import { adminOrOwner } from '../middleware/roles';
+import { adminOrOwner, staffOrAbove } from '../middleware/roles';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 
 const logger = createLogger('saas-api:conversations');
@@ -18,7 +18,8 @@ function findConversation(conversationRepo: ConversationRepository, tenantId: st
 export function createConversationRoutes(conversationRepo: ConversationRepository, messageRepo: MessageRepository): Router {
   const router = Router();
 
-  router.get('/', (req: Request, res: Response) => {
+  // Conversation list/messages are visitor PII: staff and above.
+  router.get('/', staffOrAbove(), (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
     const { page, limit } = parsePagination(req.query, { page: 1, limit: 20, maxLimit: 200 });
     const status = req.query.status as string | undefined;
@@ -78,7 +79,7 @@ export function createConversationRoutes(conversationRepo: ConversationRepositor
     }
   });
 
-  router.get('/:id', (req: Request, res: Response) => {
+  router.get('/:id', staffOrAbove(), (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
 
     const idErr = validateUUID(req.params.id, 'id');
@@ -91,7 +92,7 @@ export function createConversationRoutes(conversationRepo: ConversationRepositor
     res.json({ conversation });
   });
 
-  router.get('/:id/messages', (req: Request, res: Response) => {
+  router.get('/:id/messages', staffOrAbove(), (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
 
     const idErr = validateUUID(req.params.id, 'id');

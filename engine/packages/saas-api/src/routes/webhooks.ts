@@ -20,7 +20,14 @@ export function validateWebhookUrl(raw: unknown): string | null {
   if (typeof raw !== 'string' || !raw.trim()) return 'url is required';
   let url: URL;
   try { url = new URL(raw); } catch { return 'url must be a valid URL'; }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'url must use http or https';
+  // https only (same rule as Slack/custom notification URLs): payloads
+  // carry lead PII and an HMAC signature that must not cross plaintext.
+  // Operator escape hatch for private self-hosted receivers, mirroring
+  // ALLOW_PRIVATE_WEBHOOK_URLS at delivery time.
+  if (url.protocol !== 'https:'
+    && !(url.protocol === 'http:' && process.env.ALLOW_PRIVATE_WEBHOOK_URLS === 'true')) {
+    return 'url must use https';
+  }
   if (url.username || url.password) return 'url must not contain embedded credentials';
   if (!url.hostname || isPrivateHostname(url.hostname)) return 'url must be a public address';
   if (process.env.WEBHOOK_ALLOW_NONSTANDARD_PORTS !== 'true' && !isAllowedUrlPort(url)) {
@@ -69,7 +76,7 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
         }
       }
       const signingSecret = crypto.randomBytes(32).toString('hex');
-      const webhook = webhookRepo.create(req.tenantId!, url, events, signingSecret);
+      const webhook = webhookRepo.create(req.tenantId!, url, [...new Set(events)], signingSecret);
       auditRepo.record(req.tenantId!, { userId: req.user!.sub, userName: req.user!.name, eventType: 'webhook.created', resourceType: 'webhook', resourceId: webhook.id, details: `Webhook created for host: ${safeWebhookHost(url)}` });
       res.status(201).json({ id: webhook.id, url: webhook.url, events: webhook.events, isActive: webhook.isActive, signingSecret });
     } catch (err: any) {
@@ -107,10 +114,17 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
         const urlError = validateWebhookUrl(url);
         if (urlError) return res.status(400).json({ error: urlError, field: 'url' });
       }
-      if (events && (!Array.isArray(events) || events.some((e: string) => !VALID_WEBHOOK_EVENTS.includes(e as WebhookEvent)))) {
+      // Parity with create: an empty events array would silently
+      // disable the webhook while reporting success, and a
+      // non-boolean isActive was stored as-is.
+      if (events !== undefined && (!Array.isArray(events) || events.length === 0
+        || events.some((e: string) => !VALID_WEBHOOK_EVENTS.includes(e as WebhookEvent)))) {
         return res.status(400).json({ error: 'Invalid event types' });
       }
-      const updated = webhookRepo.update(req.params.id, req.tenantId!, { url, events, isActive });
+      if (isActive !== undefined && typeof isActive !== 'boolean') {
+        return res.status(400).json({ error: 'isActive must be a boolean', field: 'isActive' });
+      }
+      const updated = webhookRepo.update(req.params.id, req.tenantId!, { url, events: events ? [...new Set(events)] : events, isActive });
       auditRepo.record(req.tenantId!, { userId: req.user!.sub, userName: req.user!.name, eventType: 'webhook.updated', resourceType: 'webhook', resourceId: req.params.id, details: 'Webhook updated' });
       res.json({ id: updated!.id, url: updated!.url, events: updated!.events, isActive: updated!.isActive });
     } catch (err: any) {
@@ -178,6 +192,9 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
         return res.status(404).json({ error: 'Delivery not found' });
       }
       const delivery = deliveryRepo.replay(req.params.deliveryId);
+      // Replay re-sends a PII-bearing payload; audit it like every
+      // other webhook mutation (it was the only unaudited one).
+      auditRepo.record(req.tenantId!, { userId: req.user!.sub, userName: req.user!.name, eventType: 'webhook.delivery_replayed', resourceType: 'webhook', resourceId: req.params.id, details: `Delivery ${req.params.deliveryId} replayed as ${delivery.id}` });
       res.status(201).json(delivery);
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Replay delivery failed');

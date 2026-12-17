@@ -34,7 +34,8 @@ const IS_PRODUCTION = process.env.NODE_ENV === "production";
 //                                                   tenant row is stripped
 //     Static SPA assets and /docs, /sales markdown (see report note).
 //   PROTECTED (LEGACY_ADMIN_TOKEN via x-admin-token or Authorization: Bearer;
-//   fail-closed 503 in production when the token is unset):
+//   fail-closed 503 in every environment when the token is unset,
+//   unless LEGACY_ADMIN_ALLOW_INSECURE=true for a local-only demo):
 //     GET  /api/analytics, /api/conversations, /api/conversations/:id
 //     POST /api/reset
 //     ALL  /api/admin/*        (conversations, replay, export, analytics, status)

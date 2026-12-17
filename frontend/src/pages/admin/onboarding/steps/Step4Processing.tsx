@@ -178,8 +178,8 @@ export function Step4Processing({ knowledge, processing, onCheckStatus }: Props)
               </p>
               <p className="text-xs text-[var(--color-error-600)] mt-1">
                 {timedOut
-                  ? 'The crawl took longer than expected. You can try again from Step 3, or continue — the widget will work with default responses until knowledge is indexed.'
-                  : 'Some sources failed to process. Try re-crawling from Step 3, or continue with the widget using default responses.'}
+                  ? 'The crawl took longer than expected. Try again from the Knowledge step — Continue stays blocked until at least one source is indexed, so your agent is never launched with no knowledge.'
+                  : 'All sources failed to process. Re-add or re-crawl them from the Knowledge step — Continue stays blocked until at least one source is indexed.'}
               </p>
             </div>
           )}

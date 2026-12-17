@@ -96,12 +96,14 @@ USER app
 EXPOSE 3000
 
 HEALTHCHECK --interval=15s --timeout=5s --retries=3 --start-period=15s \
-  CMD curl -fsS http://127.0.0.1:3000/api/health || exit 1
+  CMD curl -fsS http://127.0.0.1:3000/ready || exit 1
 
-# Start the pipeline-orchestrator server as a background worker, then
-# launch the saas-api server as the main process.
+# Supervised startup (same as Render): migrate, then pipeline-orchestrator
+# (:3456) + saas-api (:$PORT); if either child dies the container exits
+# non-zero so the orchestrator restarts it. The previous `& exec` form
+# left a dead pipeline invisible behind a green saas-api healthcheck.
 ENTRYPOINT ["/sbin/tini", "--"]
-CMD ["sh", "-c", "PORT=3456 node packages/pipeline-orchestrator/dist/server.js & exec node packages/saas-api/dist/index.js"]
+CMD ["node", "scripts/start-prod.js"]
 
 # ─── Stage 5: static assets for nginx ─────────────────────────────
 FROM nginx:1.25-alpine AS static

@@ -1,4 +1,11 @@
 import { processConversationBrain, BrainInput, BrainOutput } from '../conversation-brain';
+import { DefaultKnowledgeBaseProvider } from '../knowledge-base-provider';
+
+// These replays simulate a tenant WITH knowledge (generic SaaS sales
+// conversations). Without a provider the brain's zero-knowledge
+// short-circuit correctly returns the honest decline every turn, so
+// the director/qualification behaviour under audit never runs.
+const KB = new DefaultKnowledgeBaseProvider();
 import { ConversationIntelligenceMemory } from '../conversation-intelligence-types';
 import { ConversationStrategy, CTATiming } from '../conversation-director';
 import { DiscernedTopic, ConversationGoal, discernTopics, ConversationMemoryData } from '../conversation-memory';
@@ -103,7 +110,7 @@ export async function runReplayDynamic(replay: ReplayDef): Promise<ConversationA
 
   for (let i = 0; i < replay.turns.length; i++) {
     const { message } = replay.turns[i];
-    const brainOutput = await processConversationBrain({ message, responseText: '', legacyMemory });
+    const brainOutput = await processConversationBrain({ message, responseText: '', legacyMemory, knowledgeBaseProvider: KB, tenantId: 'replay-tenant' });
     const strategy = brainOutput.strategy;
     if (!strategy) {
       throw new Error(`[${replay.name}] No strategy at turn ${i + 1}`);
@@ -111,7 +118,7 @@ export async function runReplayDynamic(replay: ReplayDef): Promise<ConversationA
 
     const generatedResponse = generateResponseForStrategy(strategy, message, allTopics);
 
-    const enrichedOutput = await processConversationBrain({ message, responseText: generatedResponse, legacyMemory });
+    const enrichedOutput = await processConversationBrain({ message, responseText: generatedResponse, legacyMemory, knowledgeBaseProvider: KB, tenantId: 'replay-tenant' });
     const enrichedStrategy = enrichedOutput.strategy;
     if (!enrichedStrategy) {
       throw new Error(`[${replay.name}] No strategy at turn ${i + 1} (enriched)`);
@@ -434,7 +441,7 @@ export async function runReplay(replay: ReplayDef): Promise<ConversationAudit> {
 
   for (let i = 0; i < replay.turns.length; i++) {
     const { message, responseText } = replay.turns[i];
-    const brainOutput = await processConversationBrain({ message, responseText, legacyMemory });
+    const brainOutput = await processConversationBrain({ message, responseText, legacyMemory, knowledgeBaseProvider: KB, tenantId: 'replay-tenant' });
     const strategy = brainOutput.strategy;
     if (!strategy) {
       throw new Error(`[${replay.name}] No strategy at turn ${i + 1}`);

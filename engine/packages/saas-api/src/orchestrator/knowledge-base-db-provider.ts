@@ -13,6 +13,7 @@ import {
   sliceChunkToBudget,
   tokenizeForSearch,
 } from '../utils/knowledge-indexing';
+import { dedupeSnapshotChunks } from '../utils/knowledge-chunks';
 
 /** Registry of live provider instances so invalidation actually clears. */
 const providerRegistry = new Set<DbKnowledgeBaseProvider>();
@@ -107,8 +108,10 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       const row = db.prepare(
         `SELECT COUNT(*) AS c FROM kb_chunks
          LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
+           AND kb_documents.tenant_id = kb_chunks.tenant_id
          WHERE kb_chunks.tenant_id = ? AND LENGTH(kb_chunks.content) > 0
-           AND (kb_documents.id IS NULL OR kb_documents.status != 'deleted')`,
+           AND (kb_documents.id IS NULL OR kb_documents.status NOT IN
+             ('deleted', 'failed', 'error', 'queued', 'pending', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding'))`,
       ).get(tenantId) as any;
       return Number(row?.c || 0);
     } catch {
@@ -136,7 +139,10 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
 
   hasOwnKnowledge(tenantId: string): boolean {
     const cachedChunks = this.chunkCache.get(tenantId);
-    if (cachedChunks && cachedChunks.chunks.length > 0) return true;
+    // TTL-checked: an expired entry trusted forever kept reporting
+    // own knowledge after every source was deleted.
+    if (cachedChunks && cachedChunks.chunks.length > 0
+      && Date.now() - cachedChunks.ts < this.CACHE_TTL) return true;
     if (this.topicRows(tenantId).length > 0) return true;
     return this.loadTenantChunks(tenantId).length > 0;
   }
@@ -185,8 +191,10 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
         const rows = db.prepare(
           `SELECT kb_chunks.content, kb_chunks.metadata FROM kb_chunks
            LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
+           AND kb_documents.tenant_id = kb_chunks.tenant_id
            WHERE kb_chunks.tenant_id = ? AND kb_chunks.content IS NOT NULL AND LENGTH(kb_chunks.content) > 0
-             AND (kb_documents.id IS NULL OR kb_documents.status != 'deleted')
+             AND (kb_documents.id IS NULL OR kb_documents.status NOT IN
+             ('deleted', 'failed', 'error', 'queued', 'pending', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding'))
            ORDER BY kb_chunks.created_at DESC LIMIT ?`,
         ).all(tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS) as Array<{
           content: string; metadata: string | null;
@@ -218,9 +226,12 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
         const rows = this.db.prepare(
           `SELECT chunk_data FROM knowledge_snapshots WHERE tenant_id = ? ORDER BY published_at DESC LIMIT 10`,
         ).all(tenantId) as Array<{ chunk_data: string }>;
-        const all = rows.flatMap((r) => {
-          try { return JSON.parse(r.chunk_data || '[]'); } catch { return []; }
-        });
+        // Newest snapshot per source only: flattening the last 10
+        // mixed old and new versions of the same page.
+        const all = dedupeSnapshotChunks(rows.map((r) => {
+          try { const parsed = JSON.parse(r.chunk_data || '[]'); return Array.isArray(parsed) ? parsed : []; }
+          catch { return []; }
+        }));
         chunks = all
           .filter((c: any) => c && typeof c.content === 'string' && c.content.trim())
           .map((c: any) => ({
@@ -254,8 +265,11 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     }
     // Never cache an empty corpus: a boot reindex / rescan may land
     // chunks seconds later, and a cached empty read kept answering
-    // "no details" for the full TTL after knowledge arrived.
-    if (chunks.length > 0) {
+    // "no details" for the full TTL after knowledge arrived. A
+    // snapshot fallback served during a primary-load failure is not
+    // cached either — it may be stale, and caching it as fresh hid
+    // the primary corpus for the whole TTL after recovery.
+    if (chunks.length > 0 && !loadFailed) {
       this.setCapped(this.chunkCache, tenantId, { chunks, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_CACHED_TENANTS);
     }
     return chunks;
@@ -317,8 +331,10 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       const rows = db.prepare(
         `SELECT kb_chunks.content, kb_chunks.metadata, (${scoreExpr}) AS term_hits FROM kb_chunks
          LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
+           AND kb_documents.tenant_id = kb_chunks.tenant_id
          WHERE kb_chunks.tenant_id = ? AND kb_chunks.content IS NOT NULL AND LENGTH(kb_chunks.content) > 0
-           AND (kb_documents.id IS NULL OR kb_documents.status != 'deleted')
+           AND (kb_documents.id IS NULL OR kb_documents.status NOT IN
+             ('deleted', 'failed', 'error', 'queued', 'pending', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding'))
          ORDER BY term_hits DESC, kb_chunks.created_at DESC LIMIT ?`,
       ).all(...likeParams, tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS) as Array<{
         content: string; metadata: string | null; term_hits: number;

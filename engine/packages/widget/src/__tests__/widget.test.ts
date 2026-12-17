@@ -136,7 +136,7 @@ describe('streamChat', () => {
         'x-widget-token': 'widget-token-xyz',
         'x-session-id': 's-456',
       }),
-      body: JSON.stringify({ message: '' , sessionId: 's-456' }),
+      body: JSON.stringify({ message: '', sessionId: 's-456', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
     }));
   });
 
@@ -155,7 +155,7 @@ describe('streamChat', () => {
     });
 
     expect(fetchFn).toHaveBeenCalledWith('http://test/api/chat/stream', expect.objectContaining({
-      body: JSON.stringify({ message: 'Hello widget' }),
+      body: JSON.stringify({ message: 'Hello widget', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
     }));
   });
 
@@ -814,6 +814,42 @@ describe('ChatWidget', () => {
     input.value = 'Hours?';
     widget.send();
     await new Promise((r) => setTimeout(r, 50));
+  });
+
+  it('clears a stale active card when the next turn sends no ui_state', async () => {
+    const encoder = new TextEncoder();
+    const turn = (events: unknown[]) => new ReadableStream({
+      start(controller) {
+        for (const e of events) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(e)}\n\n`));
+        }
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce({ ok: true, body: turn([
+        { type: 'ui_state', uiState: { buttons: [], suggestedActions: [], activeCard: { type: 'pricing', data: { plan: 'Pro' } } }, suggestedOptions: [] },
+        { type: 'complete', fullContent: 'Here is pricing.', turnId: 't1', suggestedOptions: [] },
+      ]) })
+      .mockResolvedValueOnce({ ok: true, body: turn([
+        { type: 'complete', fullContent: 'We open at nine.', turnId: 't2', suggestedOptions: [] },
+      ]) });
+    vi.stubGlobal('fetch', fetchFn);
+
+    widget = new ChatWidget({ apiUrl: 'http://test', greeting: '' });
+    widget.mount();
+    widget.toggle();
+    const input = document.querySelector('.cw-input') as HTMLTextAreaElement;
+    input.value = 'Pricing?';
+    widget.send();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.querySelector('.cw-active-card')).not.toBeNull();
+
+    input.value = 'Opening hours?';
+    widget.send();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.querySelector('.cw-active-card')).toBeNull();
   });
 
   it('shows the business name in the header and configured launcher label', () => {

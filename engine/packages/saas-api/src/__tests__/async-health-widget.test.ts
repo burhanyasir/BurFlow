@@ -66,7 +66,9 @@ describe('health routes — async pool probe (flagged)', () => {
     app.use(createHealthRoutes(db, { asyncDb: fakeAsyncDb() }));
     const res = await request(app, '/ready');
     expect(res.status).toBe(503);
-    expect(res.body.errorMessage).toContain('sync bridge disconnected');
+    expect(res.body.error).toBe('database_unreachable');
+    // Raw driver/bridge detail is logged server-side, not leaked unauthenticated.
+    expect(res.body.errorMessage).toBeUndefined();
     db.close();
   });
 
@@ -85,7 +87,8 @@ describe('health routes — async pool probe (flagged)', () => {
     const res = await request(app, '/ready');
     expect(res.status).toBe(503);
     expect(res.body.status).toBe('not_ready');
-    expect(res.body.errorMessage).toContain('pool exhausted');
+    expect(res.body.error).toBe('database_unreachable');
+    expect(res.body.errorMessage).toBeUndefined();
     db.close();
   });
 

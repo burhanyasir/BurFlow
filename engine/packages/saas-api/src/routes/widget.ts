@@ -1,13 +1,17 @@
 import { Router, Request, Response } from 'express';
-import { WidgetConfigRepository, TenantRepository, UserRepository, deriveWidgetDefaults, assertPublicUrl, fetchPublicUrl, isPrivateHostname, isAllowedUrlPort } from '@conversation-engine/saas-core';
+import { WidgetConfigRepository, TenantRepository, UserRepository, OnboardingProgressRepository, deriveWidgetDefaults, assertPublicUrl, fetchPublicUrl, isPrivateHostname, isAllowedUrlPort } from '@conversation-engine/saas-core';
 import type { WidgetDerivedDefaults } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { loadWidgetKnowledgeChunks } from '../utils/knowledge-chunks';
 import { resolveHomepageTenant } from '../utils/homepage-tenant';
+import {
+  isSafeImageUrl, customCssError, publicImageUrl, publicHexColor,
+  publicCappedString, sanitizePublicCss,
+} from '../utils/branding-validation';
 import jwt from 'jsonwebtoken';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validationError, LABEL_MAX } from '../middleware/validate';
-import { authMiddleware, isDemoSeedAllowed, invalidateWidgetAuthCache } from '../middleware/auth';
+import { authMiddleware, isDemoSeedAllowed, invalidateWidgetAuthCache, checkTokenVersion } from '../middleware/auth';
 import { DEMO_TENANT_IDS } from '../middleware/tenant';
 import { createHmac, timingSafeEqual } from 'crypto';
 
@@ -91,7 +95,7 @@ function webhookUrlError(field: string, clean: string): string | null {
   return null;
 }
 
-function sanitizeWidgetConfig(body: unknown): SanitizeResult {
+export function sanitizeWidgetConfig(body: unknown): SanitizeResult {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return { ok: false, error: 'Request body must be a JSON object' };
   }
@@ -171,6 +175,11 @@ function sanitizeWidgetConfig(body: unknown): SanitizeResult {
     if (raw[field] !== undefined) {
       const clean = sanitizeString(raw[field], field, 2048);
       if (typeof clean !== 'string') return clean;
+      // Served to unauthenticated visitors and rendered in the dashboard:
+      // javascript:/data:text/html URLs must never be stored.
+      if (clean && !isSafeImageUrl(clean)) {
+        return { ok: false, error: `${field} must be an http(s) image URL or inline raster image` };
+      }
       data[field] = clean || undefined;
     }
   }
@@ -190,6 +199,8 @@ function sanitizeWidgetConfig(body: unknown): SanitizeResult {
   if (raw.customCss !== undefined) {
     const clean = sanitizeString(raw.customCss, 'customCss', MAX_STR_LEN);
     if (typeof clean !== 'string') return clean;
+    const cssError = customCssError('customCss', clean);
+    if (cssError) return { ok: false, error: cssError };
     data.customCss = clean || undefined;
   }
 
@@ -447,31 +458,39 @@ export function originAllowedForDomains(origin: string, allowedDomains: unknown)
 
 export function publicWidgetConfig(config: any): Record<string, unknown> | null {
   if (!config || typeof config !== 'object') return null;
-  const effectivePrimary = config.customPrimaryColor || config.primaryColor || config.detectedPrimaryColor || '#006248';
+  // Read-time sanitization, not just write-time: other writers (scanner,
+  // onboarding, seeds, legacy rows) upsert config directly, so a stored
+  // javascript: logo or CSS-injection color must not reach visitors.
+  const effectivePrimary = publicHexColor(config.customPrimaryColor)
+    || publicHexColor(config.primaryColor)
+    || publicHexColor(config.detectedPrimaryColor)
+    || '#006248';
   return {
-    theme: config.theme,
-    position: config.position,
-    primaryColor: config.primaryColor,
-    accentColor: config.accentColor,
-    logoUrl: config.logoUrl,
-    avatarUrl: config.avatarUrl,
-    companyName: config.companyName,
-    greeting: config.greeting,
-    launcherText: config.launcherText,
+    theme: (THEMES as readonly string[]).includes(config.theme) ? config.theme : undefined,
+    position: (POSITIONS as readonly string[]).includes(config.position) ? config.position : undefined,
+    primaryColor: publicHexColor(config.primaryColor),
+    accentColor: publicHexColor(config.accentColor),
+    logoUrl: publicImageUrl(config.logoUrl),
+    avatarUrl: publicImageUrl(config.avatarUrl),
+    companyName: publicCappedString(config.companyName, 100),
+    greeting: publicCappedString(config.greeting, 500),
+    launcherText: publicCappedString(config.launcherText, 100),
     businessProfile: publicBusinessProfile(config.businessProfile),
     starterOptions: publicStarterOptions(config.starterOptions),
     suggestedActions: publicSuggestedActions(config.suggestedActions),
-    customCss: typeof config.customCss === 'string' ? config.customCss.slice(0, MAX_STR_LEN) : config.customCss,
-    autoOpen: config.autoOpen,
-    autoOpenDelay: config.autoOpenDelay,
-    locale: config.locale,
+    customCss: sanitizePublicCss(config.customCss, MAX_STR_LEN),
+    autoOpen: typeof config.autoOpen === 'boolean' ? config.autoOpen : undefined,
+    autoOpenDelay: typeof config.autoOpenDelay === 'number' && Number.isFinite(config.autoOpenDelay)
+      ? Math.min(60, Math.max(0, config.autoOpenDelay)) : undefined,
+    locale: publicCappedString(config.locale, 35),
     effectivePrimary,
-    effectiveHeaderBg: config.customHeaderBg || config.detectedHeaderBg || effectivePrimary,
-    detectedPrimaryColor: config.detectedPrimaryColor,
-    detectedHeaderBg: config.detectedHeaderBg,
-    customPrimaryColor: config.customPrimaryColor,
-    customHeaderBg: config.customHeaderBg,
-    autoDetectTheme: config.autoDetectTheme,
+    effectiveHeaderBg: publicHexColor(config.customHeaderBg)
+      || publicHexColor(config.detectedHeaderBg) || effectivePrimary,
+    detectedPrimaryColor: publicHexColor(config.detectedPrimaryColor),
+    detectedHeaderBg: publicHexColor(config.detectedHeaderBg),
+    customPrimaryColor: publicHexColor(config.customPrimaryColor),
+    customHeaderBg: publicHexColor(config.customHeaderBg),
+    autoDetectTheme: typeof config.autoDetectTheme === 'boolean' ? config.autoDetectTheme : undefined,
   };
 }
 
@@ -762,7 +781,8 @@ export function createWidgetRoutes(
     try {
       return tenantRepo.roleForUser(tenantId, req.user.sub) || 'viewer';
     } catch {
-      return claimed;
+      // Fail closed: an unverifiable role is not the claimed admin role.
+      return 'viewer';
     }
   }
 
@@ -772,6 +792,8 @@ export function createWidgetRoutes(
     if (!header?.startsWith('Bearer ')) return null;
     const payload = (() => { try { return jwt.verify(header.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any; } catch { return null; } })();
     if (!payload || !payload.tenantId) return null;
+    // Revoked dashboard tokens must not keep config/snippet access.
+    if (primaryDb && checkTokenVersion(payload, new UserRepository(primaryDb)) !== 'ok') return null;
     req.user = payload;
     req.tenantId = payload.tenantId;
     return payload.tenantId;
@@ -969,8 +991,8 @@ export function createWidgetRoutes(
         return res.status(404).json({ error: 'Widget not configured' });
       }
       // Resolve effective theme colors: custom > detected > default
-      const effectivePrimary = config.customPrimaryColor || config.primaryColor || config.detectedPrimaryColor || '#006248';
-      const effectiveHeaderBg = config.customHeaderBg || config.detectedHeaderBg || effectivePrimary;
+      const effectivePrimary = publicHexColor(config.customPrimaryColor) || publicHexColor(config.primaryColor) || publicHexColor(config.detectedPrimaryColor) || '#006248';
+      const effectiveHeaderBg = publicHexColor(config.customHeaderBg) || publicHexColor(config.detectedHeaderBg) || effectivePrimary;
       // Site-adaptive defaults: whenever the tenant has not configured explicit
       // options, derive them from their published knowledge base so the widget
       // always speaks their business instead of generic SaaS prompts.
@@ -997,29 +1019,29 @@ export function createWidgetRoutes(
         return res.status(403).json({ error: 'Domain not allowed' });
       }
       res.json({
-        theme: config.theme,
-        position: config.position,
-        primaryColor: config.primaryColor,
-        accentColor: (config as any).accentColor,
-        logoUrl: config.logoUrl,
-        avatarUrl: config.avatarUrl,
-        companyName: await resolveCompanyNameAsync(tenantId, config.companyName),
-        greeting: config.greeting,
-        launcherText: config.launcherText,
+        theme: (THEMES as readonly string[]).includes(config.theme) ? config.theme : undefined,
+        position: (POSITIONS as readonly string[]).includes(config.position) ? config.position : undefined,
+        primaryColor: publicHexColor(config.primaryColor),
+        accentColor: publicHexColor((config as any).accentColor),
+        logoUrl: publicImageUrl(config.logoUrl),
+        avatarUrl: publicImageUrl(config.avatarUrl),
+        companyName: publicCappedString(await resolveCompanyNameAsync(tenantId, config.companyName), 100),
+        greeting: publicCappedString(config.greeting, 500),
+        launcherText: publicCappedString(config.launcherText, 100),
         businessProfile,
         starterOptions,
         suggestedActions,
-        customCss: typeof config.customCss === 'string' ? config.customCss.slice(0, MAX_STR_LEN) : config.customCss,
+        customCss: sanitizePublicCss(config.customCss, MAX_STR_LEN),
         autoOpen: config.autoOpen,
         autoOpenDelay: config.autoOpenDelay,
-        locale: config.locale,
+        locale: publicCappedString(config.locale, 35),
         effectivePrimary,
         effectiveHeaderBg,
-        detectedPrimaryColor: config.detectedPrimaryColor,
-        detectedHeaderBg: config.detectedHeaderBg,
-        customPrimaryColor: config.customPrimaryColor,
-        customHeaderBg: config.customHeaderBg,
-        autoDetectTheme: config.autoDetectTheme,
+        detectedPrimaryColor: publicHexColor(config.detectedPrimaryColor),
+        detectedHeaderBg: publicHexColor(config.detectedHeaderBg),
+        customPrimaryColor: publicHexColor(config.customPrimaryColor),
+        customHeaderBg: publicHexColor(config.customHeaderBg),
+        autoDetectTheme: typeof config.autoDetectTheme === 'boolean' ? config.autoDetectTheme : undefined,
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Widget config fetch failed');
@@ -1041,8 +1063,8 @@ export function createWidgetRoutes(
         return res.status(404).json({ error: 'Widget not configured' });
       }
       // Resolve effective theme colors: custom > detected > default
-      const effectivePrimary = config.customPrimaryColor || config.primaryColor || config.detectedPrimaryColor || '#006248';
-      const effectiveHeaderBg = config.customHeaderBg || config.detectedHeaderBg || effectivePrimary;
+      const effectivePrimary = publicHexColor(config.customPrimaryColor) || publicHexColor(config.primaryColor) || publicHexColor(config.detectedPrimaryColor) || '#006248';
+      const effectiveHeaderBg = publicHexColor(config.customHeaderBg) || publicHexColor(config.detectedHeaderBg) || effectivePrimary;
 
       const origin = req.get('Origin') || req.get('Referer') || '';
       if (!originAllowedForDomains(origin, config.allowedDomains)) {
@@ -1062,28 +1084,28 @@ export function createWidgetRoutes(
       }
 
       res.json({
-        theme: config.theme,
-        position: config.position,
-        primaryColor: config.primaryColor,
-        logoUrl: config.logoUrl,
-        avatarUrl: config.avatarUrl,
-        companyName: await resolveCompanyNameAsync(tenantId, config.companyName),
-        greeting: config.greeting,
-        launcherText: config.launcherText,
+        theme: (THEMES as readonly string[]).includes(config.theme) ? config.theme : undefined,
+        position: (POSITIONS as readonly string[]).includes(config.position) ? config.position : undefined,
+        primaryColor: publicHexColor(config.primaryColor),
+        logoUrl: publicImageUrl(config.logoUrl),
+        avatarUrl: publicImageUrl(config.avatarUrl),
+        companyName: publicCappedString(await resolveCompanyNameAsync(tenantId, config.companyName), 100),
+        greeting: publicCappedString(config.greeting, 500),
+        launcherText: publicCappedString(config.launcherText, 100),
         businessProfile,
         starterOptions: publicStarterOptions(config.starterOptions?.length ? config.starterOptions : derived?.starterOptions),
         suggestedActions: publicSuggestedActions(config.suggestedActions?.length ? config.suggestedActions : derived?.suggestedActions),
-        customCss: typeof config.customCss === 'string' ? config.customCss.slice(0, MAX_STR_LEN) : config.customCss,
+        customCss: sanitizePublicCss(config.customCss, MAX_STR_LEN),
         autoOpen: config.autoOpen,
         autoOpenDelay: config.autoOpenDelay,
-        locale: config.locale,
+        locale: publicCappedString(config.locale, 35),
         effectivePrimary,
         effectiveHeaderBg,
-        detectedPrimaryColor: config.detectedPrimaryColor,
-        detectedHeaderBg: config.detectedHeaderBg,
-        customPrimaryColor: config.customPrimaryColor,
-        customHeaderBg: config.customHeaderBg,
-        autoDetectTheme: config.autoDetectTheme,
+        detectedPrimaryColor: publicHexColor(config.detectedPrimaryColor),
+        detectedHeaderBg: publicHexColor(config.detectedHeaderBg),
+        customPrimaryColor: publicHexColor(config.customPrimaryColor),
+        customHeaderBg: publicHexColor(config.customHeaderBg),
+        autoDetectTheme: typeof config.autoDetectTheme === 'boolean' ? config.autoDetectTheme : undefined,
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Failed to fetch public widget config');
@@ -1233,7 +1255,13 @@ export function createWidgetRoutes(
         || /\.src\s*=\s*["'][^"']*\/widget\/widget\.js(?:\?[^"']*)?["']/.test(liveHtml);
       const escSlug = String(slug).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const tenantFound = new RegExp(`data-tenant-id\\s*=\\s*["']${escSlug}["']|setAttribute\\(\\s*["']data-tenant-id["']\\s*,\\s*["']${escSlug}["']|dataset\\.tenantId\\s*=\\s*["']${escSlug}["']`).test(liveHtml);
-      res.json({ installed: scriptFound && tenantFound, scriptFound, tenantFound, status });
+      const installed = scriptFound && tenantFound;
+      // Server-derive widgetInstalled from this real verification;
+      // onboarding progress PUT no longer trusts client claims.
+      if (installed && primaryDb && tenant?.id) {
+        try { new OnboardingProgressRepository(primaryDb).update(tenant.id, { widgetInstalled: true }); } catch { /* best effort */ }
+      }
+      res.json({ installed, scriptFound, tenantFound, status });
     } catch (err: any) {
       if (err?.name === 'SsrfBlockedError' || /private|blocked/i.test(String(err?.message || ''))) {
         return res.status(400).json({ installed: false, scriptFound: false, tenantFound: false, error: 'URL is not a public address' });
@@ -1277,8 +1305,13 @@ export function createWidgetRoutes(
         apiUrl = `${req.protocol}://${host}`;
       }
       // Escape values for safe interpolation in JS string literals
-      const esc = (v: string) => v.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-      const safeTenantId = esc(tenantId);
+      const esc = (v: string) => v.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/</g, '\\x3c').replace(/[\r\n]/g, '');
+      // Snippet must carry the slug: verify-install (and the frontend
+      // install check) require data-tenant-id="<slug>", so emitting the
+      // internal tenant id produced a working widget that onboarding
+      // reported as not installed.
+      const snippetTenant: any = tenantRepo ? (tenantRepo.findById(tenantId) || tenantRepo.findBySlug(tenantId)) : null;
+      const safeTenantId = esc(snippetTenant?.slug || tenantId);
       const safeApiUrl = esc(apiUrl);
       const snippet = `<!-- BurFlow Widget -->
 <script>
@@ -1290,7 +1323,6 @@ export function createWidgetRoutes(
   var s=document.getElementsByTagName('script')[0];s.parentNode.insertBefore(t,s);
 })();
 </script>
-<link rel="stylesheet" href="${apiUrl}/widget/styles.css">
 <!-- End BurFlow Widget -->`;
       res.setHeader('Content-Type', 'text/plain');
       res.send(snippet);
@@ -1334,8 +1366,8 @@ export function createWidgetRoutes(
         tenantId,
         companyName: resolveCompanyName(tenantId, config?.companyName) || null,
         greeting: config?.greeting || null,
-        primaryColor: config?.primaryColor || null,
-        logoUrl: config?.logoUrl || null,
+        primaryColor: publicHexColor(config?.primaryColor) || null,
+        logoUrl: publicImageUrl(config?.logoUrl) || null,
         starterOptions: publicStarterOptions(config?.starterOptions),
         businessType,
         description,

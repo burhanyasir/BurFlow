@@ -52,6 +52,20 @@ services:
       # Demo/seed data stays off in production.
       - key: ALLOW_DEMO_SEED
         value: "false"
+      # Homepage widget tenant (explicit real tenant id/slug; unset = off,
+      # never guessed). Was missing from this blueprint, so a fresh
+      # blueprint deploy silently had no homepage widget.
+      - key: HOMEPAGE_WIDGET_TENANT_ID
+        sync: false
+      # AES-256-GCM key for tenant DB-connector connection strings
+      # (base64 32 bytes or 64-char hex). Connectors fail closed until set.
+      - key: DATA_SOURCE_ENCRYPTION_KEY
+        sync: false
+      # Enable only once mail delivery on a verified domain is proven.
+      - key: REQUIRE_EMAIL_VERIFICATION
+        value: "false"
+      - key: TRUST_PROXY
+        value: "1"
       # Sign in with Google (optional): create an OAuth client in
       # Google Cloud Console with authorized redirect URI
       # https://bur-flow.vercel.app/api/auth/google/callback
@@ -74,6 +88,26 @@ services:
       # --- AI / LLM (real brain answers; at least one key required) ---
       - key: GROQ_API_KEY
         sync: false
+      # Optional extra Groq keys (rotation/fallback) + Gemini keys the
+      # brain reads; previously undocumented in this blueprint.
+      - key: GROQ_API_KEY_2
+        sync: false
+      - key: GROQ_API_KEY_3
+        sync: false
+      - key: GROQ_API_KEY_4
+        sync: false
+      - key: GROQ_API_KEY_5
+        sync: false
+      - key: GEMINI_API_KEY_1
+        sync: false
+      - key: GEMINI_API_KEY_2
+        sync: false
+      # Embedding vector dimension. 512 is the code default and what the
+      # live knowledge store was built with — changing it requires a full
+      # knowledge reindex, so it is pinned explicitly here instead of
+      # drifting with compose/example defaults (1536).
+      - key: EMBEDDING_DIMENSION
+        value: "512"
       - key: OPENROUTER_API_KEY
         sync: false
       - key: ANTHROPIC_API_KEY
@@ -105,6 +139,15 @@ services:
       # --- Billing (Whop — the only billing provider) ---
       - key: WHOP_WEBHOOK_SECRET
         sync: false
+      # With API key + account id, checkout carries tenant metadata so
+      # webhooks bind to the right workspace. Missing here before, so a
+      # blueprint deploy silently lost that binding.
+      - key: WHOP_API_KEY
+        sync: false
+      - key: WHOP_ACCOUNT_ID
+        sync: false
+      - key: WHOP_PORTAL_URL
+        value: https://whop.com/hub
       # Checkout URLs + plan IDs from Whop dashboard > Checkout links.
       - key: WHOP_CHECKOUT_STARTER_MONTHLY
         sync: false

@@ -28,7 +28,29 @@ const MIGRATE_SCRIPT = path.join(__dirname, 'db-migrate.js');
 // ---------------------------------------------------------------------------
 
 const ORCHESTRATOR_PORT = '3456';
-const SAAS_API_PORT = process.env.PORT || '3000';
+
+/**
+ * The SaaS API takes Render's $PORT; the orchestrator is pinned to 3456.
+ * If $PORT is 3456 (or invalid) both children race for one socket and the
+ * loser crash-loops while the supervisor reports a generic child death —
+ * fail fast with the actual cause instead.
+ */
+function resolveSaasApiPort(rawPort) {
+  const port = rawPort || '3000';
+  const parsed = Number(port);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new Error(`PORT must be a valid port number (1-65535), got "${port}"`);
+  }
+  if (String(parsed) === ORCHESTRATOR_PORT) {
+    throw new Error(
+      `PORT=${ORCHESTRATOR_PORT} collides with the pipeline-orchestrator port; ` +
+      'set PORT to a different value for the SaaS API',
+    );
+  }
+  return String(parsed);
+}
+
+const SAAS_API_PORT = resolveSaasApiPort(process.env.PORT);
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 // ---------------------------------------------------------------------------
@@ -222,8 +244,10 @@ function gracefulShutdown(signal) {
   }
 }
 
-process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+if (require.main === module) {
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+}
 
 // ---------------------------------------------------------------------------
 // Main
@@ -244,4 +268,8 @@ async function main() {
   startServices();
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = { resolveSaasApiPort, ORCHESTRATOR_PORT };

@@ -34,6 +34,9 @@ import { createWebsiteScanScheduler } from './scheduler';
 
 const logger = createLogger('pipeline-orchestrator');
 const PORT = parseInt(process.env.PORT || '3456', 10);
+if (isNaN(PORT) || PORT < 1 || PORT > 65535) {
+  throw new Error('PORT must be a valid port number (1-65535)');
+}
 const DATA_DIR = process.env.DATA_DIR || join(__dirname, '..', '..', '..', 'data');
 
 // Production guard: reject development-only configurations
@@ -134,8 +137,12 @@ const knowledgeRetriever = new KnowledgeRetriever(knowledgeEmbedder, knowledgeVe
 knowledgeWorker.start();
 logger.info('Knowledge worker started');
 
-// Seed default test tenant if SEED_DEMO=true
-if (process.env.SEED_DEMO === 'true') {
+// Seed default test tenant if SEED_DEMO=true — never in production, where
+// a copied dev flag would register a demo tenant + API key in the live
+// tenant registry.
+if (process.env.SEED_DEMO === 'true' && NODE_ENV === 'production') {
+  logger.error('SEED_DEMO=true ignored in production — demo tenant seeding is disabled there');
+} else if (process.env.SEED_DEMO === 'true') {
   async function seedDefaults(): Promise<void> {
     const tenant = await tenantRegistry.lookupTenant('demo-tenant');
     if (!tenant) {

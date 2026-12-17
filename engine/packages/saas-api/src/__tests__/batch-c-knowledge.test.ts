@@ -10,6 +10,7 @@ import {
 } from '@conversation-engine/saas-core';
 import {
   persistCrawledPages, sweepStaleCrawlPages, sweepBlockReason, deleteKnowledgeEverywhere,
+  sweepBlockedWarning, sweepMassDeleteWarning, SWEEP_FAILED_WARNING,
 } from '../utils/knowledge-indexing';
 import { KbJobQueue } from '../workers/kb-job-queue';
 import { createKnowledgeRoutes } from '../routes/knowledge';
@@ -436,5 +437,16 @@ describe('cache invalidation on upload and scanner', () => {
     expect(third.status).toBe('completed');
     expect(chunksWith('Discontinued gizmo')).toBeGreaterThan(0);
     clearTenantKnowledgeCache(TENANT);
+  });
+});
+
+describe('sweep warning surfacing (batch F)', () => {
+  it('blocked/mass-delete/failed sweeps all produce user-facing stale warnings', () => {
+    expect(sweepBlockedWarning('crawl hit the page cap')).toContain('not purged (crawl hit the page cap)');
+    expect(sweepBlockedWarning('crawl hit the page cap')).toContain('may be stale');
+    expect(sweepMassDeleteWarning(7)).toContain('7 previously scanned page(s)');
+    expect(sweepMassDeleteWarning(7)).toContain('may be stale');
+    expect(SWEEP_FAILED_WARNING).toContain('could not be purged (cleanup failed)');
+    expect(SWEEP_FAILED_WARNING).toContain('may be stale');
   });
 });

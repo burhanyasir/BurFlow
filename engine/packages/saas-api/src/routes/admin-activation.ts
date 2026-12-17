@@ -4,7 +4,7 @@ import {
   KnowledgeSuggestionRepository, CitationAnalyticsRepository,
   ConversationInsightsRepository, TenantRepository, UsageRepository,
   SubscriptionRepository, ConversationRepository, MessageRepository,
-  getPlanConfig, isUnlimited,
+  getPlanConfig, effectivePlanId, isUnlimited,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { computeInsightOverview, computeInsightTrends } from '../services/conversation-intel';
@@ -253,7 +253,11 @@ export function createActivationRoutes(
       // drifted from the canonical plan config (and mapped enterprise
       // down to advanced). Plan comes from the subscription first,
       // matching /billing/current.
-      const plan = sub?.plan || tenant?.plan || 'free';
+      // Entitled plan, matching quota-guard enforcement: a cancelled or
+      // period-ended paid row meters (and limits) as free; past_due
+      // grace keeps the paid limit. Stored-plan metering showed a
+      // cancelled Pro workspace a 10,000 quota the guard denied at 100.
+      const plan = effectivePlanId(sub);
       const conversationLimit = getPlanConfig(plan).conversationLimit;
       const currentMonthConversations = usageRepo.getCurrentMonthConversations(tenantId);
       const pct = (used: number, limit: number) =>
@@ -312,7 +316,7 @@ export function createActivationRoutes(
       // limit for the tenant's current plan applies.
       const tenant = tenantRepo.findById(req.tenantId!);
       const sub = subRepo.findByTenant(req.tenantId!);
-      const quota = getPlanConfig(sub?.plan || tenant?.plan || 'free').conversationLimit;
+      const quota = getPlanConfig(effectivePlanId(sub)).conversationLimit;
       const history = result.records.map(record => {
         const conversations = usageRepo.countByMonth(req.tenantId!, record.period);
         return {

@@ -95,12 +95,18 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
   router.get('/health', (_req: Request, res: Response) => {
     const recoverable = db as { bridgeDead?: boolean; recoverIfDead?: () => boolean };
     if (recoverable.bridgeDead) recoverable.recoverIfDead?.();
-    const bridgeDead = recoverable.bridgeDead === true;
+    // The pg bridge exposes bridgeDead (non-blocking); SQLite has no
+    // such flag, and inferring "connected" from its absence reported
+    // a closed database as healthy. A local SELECT 1 cannot stall on
+    // the network, so probe directly when there is no bridge flag.
+    const databaseConnected = 'bridgeDead' in recoverable
+      ? recoverable.bridgeDead !== true
+      : checkDatabase(db).connected;
     res.status(200).json({
-      status: bridgeDead ? 'degraded' : 'ok',
+      status: databaseConnected ? 'ok' : 'degraded',
       service: SERVICE_NAME,
       version: APP_VERSION,
-      database: bridgeDead ? 'disconnected' : 'connected',
+      database: databaseConnected ? 'connected' : 'disconnected',
       uptime: uptimeSeconds(),
       timestamp: new Date().toISOString(),
     });
@@ -129,12 +135,13 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
       });
       return;
     }
+    // Raw driver errors stay in the log: this endpoint is
+    // unauthenticated and pg messages can carry internal host/port.
     logger.error({ error: dbResult.error }, 'Readiness check failed: database unreachable');
     res.status(503).json({
       status: 'not_ready',
       database: 'disconnected',
       error: 'database_unreachable',
-      errorMessage: dbResult.error,
       latencyMs: dbResult.latencyMs,
       uptime: uptimeSeconds(),
       timestamp: new Date().toISOString(),
@@ -144,11 +151,13 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
   // GET /health/detailed — full dependency report (registered for parity with hardening routes)
   router.get('/health/detailed', async (_req: Request, res: Response) => {
     const dbResult = await probe();
+    if (!dbResult.connected) {
+      logger.error({ error: dbResult.error }, 'Detailed health check: database unreachable');
+    }
     const checks = {
       database: {
         status: dbResult.connected ? 'healthy' : 'unavailable',
         latencyMs: dbResult.latencyMs,
-        ...(dbResult.error ? { error: dbResult.error } : {}),
         ...(asyncDb?.poolStats ? { asyncPool: asyncDb.poolStats() } : {}),
       },
     };

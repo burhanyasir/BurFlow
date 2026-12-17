@@ -13,6 +13,7 @@ import { apiClient } from '../../../lib/api-client';
 import { useToast } from '../../../components/ui/Toast';
 import { useAuth } from '../../../lib/auth-context';
 import { cn } from '../../../utils/cn';
+import { safeHexColor, safeImageUrl } from '../../../lib/branding-safe';
 import {
   SETTINGS_TABS, DEFAULT_SETTINGS_TAB, isKnownSettingsTabParam,
   parseSettingsTab, settingsTabSlug, type SettingsTab,
@@ -311,8 +312,12 @@ function BrandingSection() {
         const branding = t.settings.branding || {};
         setCompanyName(branding.companyName || t.settings.companyName || t.name || '');
         setLogoUrl(branding.logoUrl || t.settings.logoUrl || '');
-        if (branding.primaryColor || t.settings.primaryColor) setPrimaryColor(branding.primaryColor || t.settings.primaryColor);
-        if (branding.secondaryColor || t.settings.secondaryColor) setSecondaryColor(branding.secondaryColor || t.settings.secondaryColor);
+        // Legacy/other-writer rows may hold non-hex colours; only a plain
+        // hex value may reach the colour inputs / save payload.
+        const storedPrimary = safeHexColor(branding.primaryColor || t.settings.primaryColor);
+        if (storedPrimary) setPrimaryColor(storedPrimary);
+        const storedSecondary = safeHexColor(branding.secondaryColor || t.settings.secondaryColor);
+        if (storedSecondary) setSecondaryColor(storedSecondary);
       })
       .catch(() => { if (!cancelled) { setLoadFailed(true); addToast('Failed to load branding settings', 'error'); } })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -350,9 +355,9 @@ function BrandingSection() {
           <Input label="Company Name" value={companyName} onChange={e => setCompanyName(e.target.value)} placeholder="Acme Inc." />
           <div>
             <Input label="Company Logo URL" value={logoUrl} onChange={e => setLogoUrl(e.target.value)} placeholder="https://example.com/logo.png" />
-            {logoUrl && (
+            {safeImageUrl(logoUrl) && (
               <div className="mt-3 flex items-center gap-3 p-3 rounded-[var(--radius-md)] bg-[rgba(255,255,255,0.03)] border border-[rgba(255,255,255,0.06)]">
-                <img src={logoUrl} alt="Logo preview" loading="lazy" decoding="async" className="h-10 w-10 object-contain rounded" onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+                <img src={safeImageUrl(logoUrl)} alt="Logo preview" loading="lazy" decoding="async" className="h-10 w-10 object-contain rounded" onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }} />
                 <span className="text-xs text-[rgba(255,255,255,0.4)]">Preview</span>
               </div>
             )}
@@ -396,7 +401,7 @@ function TeamMembersSection() {
   // The API emails the invitee and returns the invite token once; the link
   // is surfaced here too (it cannot be re-shown) so the admin can share it
   // manually if the email does not land.
-  const [inviteLink, setInviteLink] = useState<{ url: string; email: string; expiresAt?: string } | null>(null);
+  const [inviteLink, setInviteLink] = useState<{ url: string; email: string; expiresAt?: string; emailSent?: boolean } | null>(null);
 
   const loadMembers = useCallback(async () => {
     setLoading(true);
@@ -426,6 +431,7 @@ function TeamMembersSection() {
           url: `${window.location.origin}/invite/${encodeURIComponent(res.token)}`,
           email: res.email || inviteEmail,
           expiresAt: res.expiresAt,
+          emailSent: res.emailSent,
         });
         addToast(res.emailSent
           ? 'Invitation emailed — you can also copy the link below to share it yourself.'
@@ -488,7 +494,7 @@ function TeamMembersSection() {
 
         {inviteLink && (
           <div className="mb-6 p-4 rounded-[var(--radius-md)] bg-[rgba(31,157,107,0.1)] border border-[rgba(31,157,107,0.2)]">
-            <p className="text-sm text-[#3DDC97] font-medium">Invite link for {inviteLink.email} — copy and share it now. It is shown only once and no email was sent.</p>
+            <p className="text-sm text-[#3DDC97] font-medium">Invite link for {inviteLink.email} — copy and share it now. It is shown only once{inviteLink.emailSent ? '; an invitation email was also sent.' : ' and no email was sent.'}</p>
             <p className="mt-1 text-xs text-[rgba(255,255,255,0.6)]">The invitee must sign in (or sign up) with that exact email address, then open this link{inviteLink.expiresAt ? ` before ${new Date(inviteLink.expiresAt).toLocaleDateString()}` : ''}.</p>
             <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
               <code className="flex-1 text-sm text-white bg-[rgba(0,0,0,0.3)] px-3 py-2 rounded font-mono break-all">{inviteLink.url}</code>

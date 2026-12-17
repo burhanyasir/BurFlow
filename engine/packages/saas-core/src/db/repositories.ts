@@ -1133,7 +1133,7 @@ export class OnboardingProgressRepository {
     const completed = progress.completedSteps.includes(step) ? progress.completedSteps : [...progress.completedSteps, step];
     const TOTAL_ONBOARDING_STEPS = 9;
     const pct = Math.round((completed.length / TOTAL_ONBOARDING_STEPS) * 100);
-    const status: OnboardingStatus = pct >= 100 ? 'completed' : 'in_progress';
+    const status: OnboardingStatus = completed.includes('success') || pct >= 100 ? 'completed' : 'in_progress';
     return this.update(tenantId, { completedSteps: completed, completionPercentage: pct, onboardingStatus: status });
   }
 
@@ -1189,7 +1189,7 @@ export class OnboardingProgressRepository {
     return {
       items: [
         { id: 'upload_docs', label: 'Upload documents', completed: docCount > 0, order: 1 },
-        { id: 'publish_ai', label: 'Publish AI', completed: progress?.demoDataLoaded === true || docCount > 0, order: 2 },
+        { id: 'publish_ai', label: 'Publish AI', completed: docCount > 0, order: 2 },
         { id: 'install_widget', label: 'Install widget', completed: !!progress?.widgetInstalled, order: 3 },
         { id: 'test_conversation', label: 'Test conversation', completed: convCount > 0, order: 4 },
         { id: 'invite_teammate', label: 'Invite teammate', completed: teamCount > 0, order: 5 },
@@ -2874,6 +2874,14 @@ export class HandoffRequestRepository {
 export class LeadRepository {
   constructor(private db: SqlDatabase) {}
 
+  /** Lead emails are identity for dedup: trim + lowercase everywhere,
+   * matching user-account normalization. Mixed-case duplicates were
+   * separate leads and findByEmail missed them. */
+  private normalizeEmail(email?: string | null): string | null {
+    const normalized = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    return normalized || null;
+  }
+
   create(data: {
     tenantId: string;
     sessionId: string;
@@ -2895,7 +2903,7 @@ export class LeadRepository {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id, data.tenantId, data.sessionId, data.conversationId || null,
-      data.email || null, data.phone || null, data.name || null, data.company || null,
+      this.normalizeEmail(data.email), data.phone || null, data.name || null, data.company || null,
       data.qualificationStatus, data.leadScore, data.buyingIntent, data.source,
       JSON.stringify(data.metadata || {}), now, now,
     );
@@ -2929,8 +2937,10 @@ export class LeadRepository {
   }
 
   findByEmail(tenantId: string, email: string): Lead | null {
-    const row = this.db.prepare('SELECT * FROM leads WHERE tenant_id = ? AND email = ? ORDER BY created_at DESC LIMIT 1')
-      .get(tenantId, email) as any;
+    const normalized = this.normalizeEmail(email);
+    if (!normalized) return null;
+    const row = this.db.prepare('SELECT * FROM leads WHERE tenant_id = ? AND LOWER(email) = ? ORDER BY created_at DESC LIMIT 1')
+      .get(tenantId, normalized) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -2958,7 +2968,7 @@ export class LeadRepository {
     const vals: any[] = [new Date().toISOString()];
     if (data.sessionId !== undefined) { sets.push('session_id = ?'); vals.push(data.sessionId); }
     if (data.conversationId !== undefined) { sets.push('conversation_id = ?'); vals.push(data.conversationId); }
-    if (data.email !== undefined) { sets.push('email = ?'); vals.push(data.email); }
+    if (data.email !== undefined) { sets.push('email = ?'); vals.push(this.normalizeEmail(data.email)); }
     if (data.phone !== undefined) { sets.push('phone = ?'); vals.push(data.phone); }
     if (data.name !== undefined) { sets.push('name = ?'); vals.push(data.name); }
     if (data.company !== undefined) { sets.push('company = ?'); vals.push(data.company); }
@@ -2978,6 +2988,9 @@ export class LeadRepository {
 
     const sets: string[] = ['updated_at = ?'];
     const vals: any[] = [new Date().toISOString()];
+    if (updates.email !== undefined) {
+      updates = { ...updates, email: (this.normalizeEmail(updates.email) ?? null) as unknown as string };
+    }
     const fieldMap: [keyof Lead, string][] = [
       ['email', 'email'],
       ['phone', 'phone'],
@@ -3066,9 +3079,31 @@ export class LeadRepository {
     source: LeadSource;
     metadata?: Record<string, unknown>;
   }): { lead: Lead; isNew: boolean; qualificationChanged: boolean } {
-    const existing = this.findBySession(data.tenantId, data.sessionId);
+    // Dedup by tenant-scoped email when the session is new: a returning
+    // visitor (new session, same email) created a duplicate lead and a
+    // duplicate team notification every time. The merged lead adopts
+    // the new session so booking-draft restore by session still works.
+    const existing = this.findBySession(data.tenantId, data.sessionId)
+      || (data.email ? this.findByEmail(data.tenantId, data.email) : null);
     if (existing) {
+      // bookingRequests is append-only history: a shallow metadata
+      // merge from a session that never saw earlier requests (merged
+      // by email) silently deleted them. Union by booking id.
+      const priorRequests = Array.isArray((existing.metadata as any)?.bookingRequests)
+        ? (existing.metadata as any).bookingRequests : [];
+      const nextRequests = Array.isArray((data.metadata as any)?.bookingRequests)
+        ? (data.metadata as any).bookingRequests : null;
+      const mergedMetadata: Record<string, unknown> = {
+        ...(existing.metadata || {}), ...(data.metadata || {}),
+      };
+      if (nextRequests && priorRequests.length) {
+        const byId = new Map<string, any>();
+        for (const r of priorRequests) if (r?.id) byId.set(r.id, r);
+        for (const r of nextRequests) if (r?.id) byId.set(r.id, r);
+        mergedMetadata.bookingRequests = [...byId.values()];
+      }
       const updated = this.update(existing.id, {
+        sessionId: data.sessionId,
         conversationId: data.conversationId,
         email: data.email !== undefined ? data.email : existing.email,
         phone: data.phone !== undefined ? data.phone : existing.phone,
@@ -3077,7 +3112,7 @@ export class LeadRepository {
         qualificationStatus: data.qualificationStatus,
         leadScore: Math.max(existing.leadScore, data.leadScore),
         buyingIntent: data.buyingIntent,
-        metadata: { ...(existing.metadata || {}), ...(data.metadata || {}) },
+        metadata: mergedMetadata,
       });
       return {
         lead: updated!,
@@ -3214,14 +3249,16 @@ export class WebsiteScanRepository {
       pagesUnchanged: number; pagesAdded: number; pagesUpdated: number; pagesDeleted: number;
     }>;
     brandTone?: string; primaryCtas?: string[]; confidenceScore?: number; nextScanAt?: string;
+    /** Non-fatal warning shown on the completed scan (stored in last_error). */
+    warning?: string;
   }): void {
     this.setCounts(id, data.counts);
     const now = new Date().toISOString();
     this.db.prepare(
-      `UPDATE website_scans SET status = 'completed', completed_at = ?, brand_tone = ?, primary_ctas = ?, confidence_score = ?, next_scan_at = ?, updated_at = ? WHERE id = ?`
+      `UPDATE website_scans SET status = 'completed', completed_at = ?, brand_tone = ?, primary_ctas = ?, confidence_score = ?, next_scan_at = ?, last_error = ?, updated_at = ? WHERE id = ?`
     ).run(now, data.brandTone || null,
       data.primaryCtas ? JSON.stringify(data.primaryCtas) : '[]',
-      data.confidenceScore ?? null, data.nextScanAt || null, now, id);
+      data.confidenceScore ?? null, data.nextScanAt || null, data.warning || null, now, id);
   }
 
   markFailed(id: string, error: string): void {

@@ -17,6 +17,8 @@
  * are booked.
  */
 
+import { isValidTimezone, zonedTimeToUtc } from './booking-calendar';
+
 export type BookingKind = 'demo' | 'appointment' | 'table' | 'viewing' | 'counselling';
 export type BookingField = 'kind' | 'name' | 'contact' | 'date' | 'time' | 'service' | 'qualification';
 
@@ -58,6 +60,9 @@ export interface BookingDraft {
   /** Viewing/counselling qualification asked (answered or skipped). */
   qualificationAnswered?: boolean;
   businessType?: string;
+  /** Visitor IANA timezone when the widget sent one; slot date/time are
+   * wall-clock in this zone. Absent = timezone unknown, never guessed. */
+  timezone?: string;
   status: 'collecting' | 'requested';
   awaiting?: BookingField;
   createdAt: string;
@@ -152,7 +157,7 @@ export function detectBookingIntent(
   // False triggers first: negations, signup/start-free, buying a book,
   // unrelated travel bookings and reserving store stock are not booking
   // requests for this tenant, however booking-shaped the words look.
-  if (/\b(i (don't|do not|dont) want|please (don't|do not)|don't book|do not book|not (booking|ready to book)|no booking|without booking|just (asking|browsing|looking))\b/.test(text)) return null;
+  if (/\b(i (don't|do not|dont) want|please (don't|do not)|don't book|do not book|not (booking|ready to book|interested in booking)|no booking|no need to book|without booking|just (asking|browsing|looking)|never (book|schedule|reserve|arrange|sign)|stop booking)\b/.test(text)) return null;
   const explicitKindAction =
     /\b(book|schedule|reserve|arrange|request|make)\b[^.?!]*\b(demo class|trial class|demo|appointment|table|reservation|viewing|counselling|counseling|consultation)\b/.test(text);
   if (/\b(start free|free trial|sign ?up|get started|create (an?|my) account)\b/.test(text) && !explicitKindAction) return null;
@@ -272,13 +277,32 @@ function validDate(year: number, month: number, day: number): Date | null {
 
 type DateResult = { date: string; dateText: string } | { invalid: string } | null;
 
-function extractDate(text: string, now: Date): DateResult {
+function localToday(now: Date, timezone?: string): Date {
+  // "today" / "tomorrow" / weekday names are the visitor's local dates.
+  // Resolving them in server UTC put Karachi visitors (UTC+5) a day
+  // behind for the first five hours of their day. Without a timezone
+  // from the widget we keep the UTC reading rather than guessing.
+  if (timezone && isValidTimezone(timezone)) {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(now);
+    const get = (type: string) => Number(parts.find((part) => part.type === type)?.value || 0);
+    return new Date(Date.UTC(get('year'), get('month') - 1, get('day')));
+  }
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+}
+
+function extractDate(text: string, now: Date, timezone?: string): DateResult {
   const lower = text.toLowerCase();
-  const todayIso = toIso(now);
+  const today = localToday(now, timezone);
+  const todayIso = toIso(today);
+  // A slot years out (9999-12-31 was accepted) is a typo, not a request
+  // the team can confirm; two years covers course intakes/viewings.
+  const horizonIso = toIso(new Date(today.getTime() + 731 * 24 * 60 * 60 * 1000));
   const finish = (date: Date | null, dateText: string): DateResult => {
     if (!date) return { invalid: dateText };
     const iso = toIso(date);
-    return iso < todayIso ? { invalid: dateText } : { date: iso, dateText };
+    return iso < todayIso || iso > horizonIso ? { invalid: dateText } : { date: iso, dateText };
   };
 
   let match = lower.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
@@ -300,13 +324,13 @@ function extractDate(text: string, now: Date): DateResult {
     const day = +match[1];
     const month = MONTHS[match[2]];
     if (match[3]) return finish(validDate(+match[3], month, day), match[0]);
-    let date = validDate(now.getUTCFullYear(), month, day);
-    if (date && toIso(date) < todayIso) date = validDate(now.getUTCFullYear() + 1, month, day);
+    let date = validDate(today.getUTCFullYear(), month, day);
+    if (date && toIso(date) < todayIso) date = validDate(today.getUTCFullYear() + 1, month, day);
     return finish(date, match[0]);
   }
 
   if (/\btomorrow\b/.test(lower)) {
-    const date = new Date(now); date.setUTCDate(date.getUTCDate() + 1);
+    const date = new Date(today); date.setUTCDate(date.getUTCDate() + 1);
     return { date: toIso(date), dateText: 'tomorrow' };
   }
   if (/\btoday\b/.test(lower)) return { date: todayIso, dateText: 'today' };
@@ -314,9 +338,9 @@ function extractDate(text: string, now: Date): DateResult {
   match = lower.match(/\b(next\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/);
   if (match) {
     const target = WEEKDAYS[match[2]];
-    let delta = (target - now.getUTCDay() + 7) % 7;
+    let delta = (target - today.getUTCDay() + 7) % 7;
     if (match[1] && delta === 0) delta = 7;
-    const date = new Date(now); date.setUTCDate(date.getUTCDate() + delta);
+    const date = new Date(today); date.setUTCDate(date.getUTCDate() + delta);
     return { date: toIso(date), dateText: match[0] };
   }
   return null;
@@ -327,8 +351,9 @@ type TimeResult = { time: string; timeText: string } | { invalid: string } | nul
 function extractTime(text: string): TimeResult {
   const lower = text.toLowerCase();
   if (/\b(noon|midday)\b/.test(lower)) return { time: '12:00', timeText: 'noon' };
+  if (/\bmidnight\b/.test(lower)) return { time: '00:00', timeText: 'midnight' };
 
-  let match = lower.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/);
+  let match = lower.match(/\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\b/);
   if (match) {
     let hour = +match[1];
     const minute = match[2] ? +match[2] : 0;
@@ -367,11 +392,32 @@ function cleanService(value: string): string | undefined {
   return service;
 }
 
+const WORD_NUMBERS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
+  nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14,
+  fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
+};
+
+export function parsePartySize(value: string): number | undefined {
+  const size = /^\d+$/.test(value.trim()) ? +value.trim() : WORD_NUMBERS[value.trim().toLowerCase()];
+  // "Table for 0" completed as a booking request; 99+ is an event
+  // enquiry, not a table the team can confirm from this flow.
+  return size !== undefined && size >= 1 && size <= 100 ? size : undefined;
+}
+
 function extractService(text: string, draft: BookingDraft): void {
-  const party = text.match(/\btable\s+for\s+(\d{1,2})\b/i) || text.match(/\bfor\s+(\d{1,2})\s+(?:people|persons|guests)\b/i);
+  const party = text.match(/\btable\s+for\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/i)
+    || text.match(/\bfor\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\s+(?:people|persons|guests)\b/i);
   if (party) {
-    draft.partySize = +party[1];
-    draft.service = `Table for ${party[1]}`;
+    const size = parsePartySize(party[1]);
+    if (size !== undefined) {
+      draft.partySize = size;
+      draft.service = `Table for ${size}`;
+    } else if (draft.kind === 'table') {
+      // An impossible party size must re-prompt, never complete.
+      draft.partySize = undefined;
+      if (draft.service && /^table for /i.test(draft.service)) draft.service = undefined;
+    }
     return;
   }
   const labelled = text.match(/\b(?:service|treatment|focus)\s*[:\-]\s*([^.,;]+)/i);
@@ -463,7 +509,7 @@ export function qualificationSummary(draft: BookingDraft): string {
   return parts.join(', ');
 }
 
-function applyExtracted(draft: BookingDraft, text: string, now: Date): BookingField | undefined {
+function applyExtracted(draft: BookingDraft, text: string, now: Date, timezone?: string): BookingField | undefined {
   let invalid: BookingField | undefined;
 
   const email = extractEmail(text);
@@ -474,7 +520,7 @@ function applyExtracted(draft: BookingDraft, text: string, now: Date): BookingFi
   const name = extractName(text);
   if (name) draft.name = name;
 
-  const date = extractDate(text, now);
+  const date = extractDate(text, now, timezone);
   if (date && 'date' in date) { draft.date = date.date; draft.dateText = date.dateText; }
   else if (date && 'invalid' in date) invalid = 'date';
 
@@ -506,7 +552,7 @@ function promptFor(field: BookingField, draft: BookingDraft, invalid = false): s
         : `What date would you prefer for the ${label}? For example, tomorrow or 2027-01-20.`;
     case 'time':
       return invalid
-        ? 'That time does not look right. What time would you prefer? For example, 3pm or 15:30.'
+        ? 'That time does not work — it may already have passed or not be a real time. What time would you prefer? For example, 3pm or 15:30.'
         : 'What time would you prefer? For example, 3pm or 15:30.';
     case 'service':
       if (draft.kind === 'table') return 'How many people is the table for?';
@@ -545,14 +591,33 @@ export function bookingSummary(draft: BookingDraft): string {
 const TOPIC_SWITCH_RE =
   /^(start(\s+free(\s+trial)?|\s+trial)?|sign\s?up|get started|create(\s+an?)?\s+account|pricing(\s+plans?)?|plans?|features?|talk to (a\s+)?(human|person|agent|sales)|human|agent|shipping|delivery|returns?|refund|exchange|support|help|menu|options?|back|home)[.!]?$/i;
 const TOPIC_QUESTION_RE =
-  /\b(how much|what('s| is) the (price|cost|fee)|price|pricing|cost|fees?|tuition|do you (ship|deliver|offer|have|accept)|shipping|delivery|return policy|refund|exchange|warranty|in stock|discount|coupon|where are you|opening hours|menu|listings|available properties|course list|admission|insurance|medicine|diagnose)\b/i;
+  /\b(how much|what('s| is) the (price|cost|fee)|prices?|pricing|cost|fees?|tuition|do you (ship|deliver|offer|have|accept)|shipping|delivery|return policy|refund|exchange|warranty|in stock|discount|coupon|where are you|opening hours|menu|listings|available properties|course list|admission|insurance|medicine|diagnose)\b/i;
 
-export function isTopicSwitch(text: string): boolean {
+// Bare words that are a plausible demo focus / service answer. Asked
+// "what would you like the demo to focus on?", a visitor answering
+// "sales" (or "pricing", "support", "agent") was escaped out of the
+// flow and the whole draft dropped. Navigation words (help, back,
+// menu, options) still escape at the service step, and every bare
+// word still escapes at name/contact/date/time steps.
+const SERVICE_ANSWER_WORDS = /^(sales|agent|support|pricing|prices?|plans?|features?|shipping|delivery|refunds?|exchange|returns?)( please)?[.!]?$/i;
+
+export function isTopicSwitch(text: string, awaiting?: BookingField, kind?: BookingKind): boolean {
   const t = text.trim();
+  if (awaiting === 'service' && SERVICE_ANSWER_WORDS.test(t)) return false;
+  if (awaiting === 'service' && kind === 'viewing' && /^home[.!]?$/i.test(t)) return false;
   if (TOPIC_SWITCH_RE.test(t)) return true;
   // Signup / start-free phrasing in any form, and bare fee/menu/listing
   // asks, are a new intent — never a name, service or qualification.
+  // "How do I start free?", "I want to sign up" and "sign up please"
+  // previously fell through and were swallowed as a name answer.
   if (/^(start free( trial)?( please)?|i want to start free.*|sign me up.*|create (my|an?) account.*|view (the )?menu|view (available )?listings|show (me )?(the )?(menu|listings|courses))\b/i.test(t)) return true;
+  if (/\b(start free|sign ?up|create (my|an?) account|get started)\b/i.test(t)) return true;
+  // A human request in any form ("I want to talk to a human",
+  // "talk to a human please") escapes; only the bare word did.
+  if (/\b(talk|speak|chat|connect me|put me through)\b[^.?!]{0,30}\b(human|person|agent|someone|sales|team)\b/i.test(t)) return true;
+  if (/^(real person|human|agent|sales)( please)?[.!]?$/i.test(t)) return true;
+  // Bare pricing asks ("pricing please", "prices please").
+  if (/^(pricing|prices?|plans?|features?)( please)?[.!?]?$/i.test(t)) return true;
   if (detectFeeIntent(t) && /(\?|how much|what|tell me)/i.test(t)) return true;
   if (detectDiagnosisRequest(t) || detectEmergency(t)) return true;
   // A question is never a name/contact/date/time answer. Service answers
@@ -560,6 +625,24 @@ export function isTopicSwitch(text: string): boolean {
   if (t.includes('?') && TOPIC_QUESTION_RE.test(t)) return true;
   if (/^(how|what|when|where|why|do|does|can|could|is|are)\b/i.test(t) && TOPIC_QUESTION_RE.test(t)) return true;
   return false;
+}
+
+/**
+ * A question the visitor asks mid-flow ("Where is the clinic?",
+ * "Which courses are available?", "Tell me about your company") is a
+ * new intent, not a field answer. Without this it was swallowed whole
+ * as the visitor's name or the demo focus and the booking completed
+ * with garbage. Callers only escape when the message carried no
+ * extractable field value, so "Can we do tomorrow at 3pm?" and
+ * "Teeth cleaning?" still count as answers.
+ */
+export function isQuestionIntent(text: string): boolean {
+  const t = text.trim();
+  if (/^(tell me|show me|explain|describe)\b/i.test(t)) return true;
+  if (/\b(i have a question|one question|quick question|question first)\b/i.test(t)) return true;
+  const interrogative = /^(how|what|where|when|why|who|which|whose|whom|can|could|do|does|did|is|are|was|were|should)\b/i.test(t);
+  if (!interrogative) return false;
+  return t.includes('?') || t.split(/\s+/).length >= 3;
 }
 
 let draftCounter = 0;
@@ -572,7 +655,7 @@ let draftCounter = 0;
 export function advanceBooking(
   existing: BookingDraft | null,
   message: string,
-  options: { now?: Date; businessType?: string } = {},
+  options: { now?: Date; businessType?: string; timezone?: string } = {},
 ): BookingTurn | null {
   const now = options.now || new Date();
   const text = message.trim();
@@ -591,12 +674,13 @@ export function advanceBooking(
         updatedAt: now.toISOString(),
       };
   if (options.businessType) draft.businessType = options.businessType;
+  if (options.timezone && isValidTimezone(options.timezone)) draft.timezone = options.timezone;
 
   // Topic switch mid-flow ("start free", "how much is it?", "talk to a
   // human") is not a field answer. Escape so the caller drops the draft
   // and the normal pipeline answers the new intent instead of swallowing
   // it as a name/service or leaving an empty reply.
-  if (!isNew && isTopicSwitch(text)) {
+  if (!isNew && isTopicSwitch(text, draft.awaiting, draft.kind)) {
     draft.awaiting = undefined;
     draft.updatedAt = now.toISOString();
     return { draft, reply: '', suggestedOptions: [], complete: false, cancelled: false, escaped: true };
@@ -627,7 +711,25 @@ export function advanceBooking(
   }
 
   const awaitingBefore = draft.awaiting;
-  let invalid = applyExtracted(draft, text, now);
+  const beforeExtract = JSON.stringify([
+    draft.kind, draft.name, draft.contact, draft.email, draft.phone,
+    draft.date, draft.time, draft.service, draft.partySize, draft.qualification,
+  ]);
+  let invalid = applyExtracted(draft, text, now, draft.timezone);
+
+  // Question-shaped new intent with no field value in it escapes to
+  // the normal pipeline instead of being stored as name/service.
+  if (!isNew && isQuestionIntent(text)) {
+    const afterExtract = JSON.stringify([
+      draft.kind, draft.name, draft.contact, draft.email, draft.phone,
+      draft.date, draft.time, draft.service, draft.partySize, draft.qualification,
+    ]);
+    if (afterExtract === beforeExtract) {
+      draft.awaiting = undefined;
+      draft.updatedAt = now.toISOString();
+      return { draft, reply: '', suggestedOptions: [], complete: false, cancelled: false, escaped: true };
+    }
+  }
 
   // Whole-reply answers for the field we just asked about.
   if (!isNew && awaitingBefore === 'name' && !draft.name) {
@@ -640,13 +742,18 @@ export function advanceBooking(
   if (!isNew && awaitingBefore === 'date' && !draft.date) invalid = invalid || 'date';
   if (!isNew && awaitingBefore === 'time' && !draft.time) invalid = invalid || 'time';
   if (!isNew && awaitingBefore === 'service' && !draft.service) {
-    const partyAnswer = draft.kind === 'table' ? text.trim().match(/^(\d{1,2})(?:\s+(?:people|persons|guests))?[.!]?$/i) : null;
-    const candidate = partyAnswer ? partyAnswer[1] : cleanService(text.replace(/^for\s+/i, ''));
-    if (candidate && !/^(yes|no|ok|okay|sure)$/i.test(candidate)) {
-      draft.service = draft.kind === 'table' && /^\d{1,2}$/.test(candidate)
-        ? `Table for ${candidate}`
+    const partyAnswer = draft.kind === 'table'
+      ? text.trim().match(/^(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)(?:\s+(?:people|persons|guests))?[.!]?$/i)
+      : null;
+    const partySize = partyAnswer ? parsePartySize(partyAnswer[1]) : undefined;
+    const candidate = partyAnswer
+      ? (partySize !== undefined ? String(partySize) : undefined)
+      : cleanService(text.replace(/^for\s+/i, ''));
+    if (candidate && !/^(yes|no|ok|okay|sure|skip|none|later|not sure|idk|dunno)$/i.test(candidate)) {
+      draft.service = draft.kind === 'table' && partySize !== undefined
+        ? `Table for ${partySize}`
         : candidate;
-      if (draft.kind === 'table' && /^\d{1,2}$/.test(candidate)) draft.partySize = +candidate;
+      if (draft.kind === 'table' && partySize !== undefined) draft.partySize = partySize;
     } else if (draft.kind === 'appointment' && text.length > 80) {
       // A long symptom narrative is not stored as the service; the
       // clinic takes the detail directly, not through this chat.
@@ -660,6 +767,19 @@ export function advanceBooking(
       draft.qualification = { ...(draft.qualification || {}), notes: text.slice(0, 200) };
     }
     draft.qualificationAnswered = true;
+  }
+
+  // With a visitor timezone the slot instant is knowable: a time
+  // already past today must re-prompt, not complete as a request the
+  // team cannot honour. Without a timezone the wall-clock reading is
+  // ambiguous, so we never reject on a guess.
+  if (draft.date && draft.time && draft.timezone) {
+    const slot = zonedTimeToUtc(draft.date, draft.time, draft.timezone);
+    if (slot && slot.getTime() < now.getTime() - 60_000) {
+      draft.time = undefined;
+      draft.timeText = undefined;
+      invalid = 'time';
+    }
   }
 
   draft.updatedAt = now.toISOString();

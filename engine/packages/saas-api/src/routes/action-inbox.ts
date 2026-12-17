@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { getActionInbox } from '../services/action-inbox';
+import { staffOrAbove } from '../middleware/roles';
 
 const logger = createLogger('saas-api:action-inbox');
 
@@ -11,7 +12,8 @@ const logger = createLogger('saas-api:action-inbox');
  */
 export function createActionInboxRoutes(db: any): Router {
   const router = Router();
-  router.get('/', (req: Request, res: Response) => {
+  // Handoff/lead PII queue: staff and above, not viewer.
+  router.get('/', staffOrAbove(), (req: Request, res: Response) => {
     const tenantId = req.tenantId;
     if (!tenantId) return res.status(403).json({ error: 'Tenant context required' });
     try {

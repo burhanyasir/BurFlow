@@ -1043,8 +1043,15 @@ describe('Audit: Crawl Limits', () => {
       url: 'https://93.184.216.34',
       maxDepth: 99,
     }, userToken);
-    expect(res.status).toBe(202);
-    expect(res.body.crawlOptions.maxDepth).toBe(10);
+    // One crawl per tenant at a time (abuse guard): if the previous
+    // test's crawl is still in flight this start is refused with 409
+    // instead of spawning a parallel crawl.
+    if (res.status === 409) {
+      expect(res.body.code).toBe('CRAWL_ALREADY_RUNNING');
+    } else {
+      expect(res.status).toBe(202);
+      expect(res.body.crawlOptions.maxDepth).toBe(10);
+    }
   });
 
   it('crawl caps maxPages at 500', async () => {
@@ -1052,8 +1059,12 @@ describe('Audit: Crawl Limits', () => {
       url: 'https://93.184.216.34',
       maxPages: 999,
     }, userToken);
-    expect(res.status).toBe(202);
-    expect(res.body.crawlOptions.maxPages).toBe(500);
+    if (res.status === 409) {
+      expect(res.body.code).toBe('CRAWL_ALREADY_RUNNING');
+    } else {
+      expect(res.status).toBe(202);
+      expect(res.body.crawlOptions.maxPages).toBe(500);
+    }
   });
 });
 

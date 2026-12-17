@@ -5,6 +5,7 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { randomBytes } from 'crypto';
 import { normalizeBillingPeriod, billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
 import { isValidEntityId } from '../middleware/validate';
+import { checkTokenVersion } from '../middleware/auth';
 
 const logger = createLogger('saas-api:subscription-requests');
 
@@ -57,13 +58,19 @@ export function createSubscriptionRequestRoutes(
 
       let userId: string;
       let tenantId: string;
+      let payload: any;
       try {
-        const payload = jwt.verify(authHeader.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;
+        payload = jwt.verify(authHeader.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;
         userId = payload.sub;
         tenantId = payload.tenantId;
       } catch {
         return res.status(401).json({ error: 'Invalid token' });
       }
+      // Manual JWT checks must honour token-version revocation like
+      // authMiddleware does; a revoked admin token is not a billing actor.
+      const version = checkTokenVersion(payload, userRepo);
+      if (version === 'unavailable') return res.status(503).json({ error: 'Session check unavailable' });
+      if (version === 'revoked') return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
 
       const { plan } = req.body;
       const VALID = ['starter', 'pro', 'advanced'];
@@ -116,11 +123,15 @@ export function createSubscriptionRequestRoutes(
 
       let tenantId: string;
       let userId: string;
+      let payload: any;
       try {
-        const payload = jwt.verify(authHeader.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;
+        payload = jwt.verify(authHeader.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;
         tenantId = payload.tenantId;
         userId = payload.sub;
       } catch { return res.status(401).json({ error: 'Invalid token' }); }
+      const version = checkTokenVersion(payload, userRepo);
+      if (version === 'unavailable') return res.status(503).json({ error: 'Session check unavailable' });
+      if (version === 'revoked') return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
       // Viewing the pending state is read-only billing info every tenant
       // member sees on the billing page; only submitting is owner/admin.
       const role = tenantId ? tenantRepo.roleForUser(tenantId, userId) : null;
@@ -151,6 +162,9 @@ export function createSubscriptionRequestRoutes(
       if (!ownerEmail || typeof payload.email !== 'string' || payload.email.toLowerCase() !== ownerEmail.toLowerCase()) {
         return res.status(403).json({ error: 'Forbidden' });
       }
+      const version = checkTokenVersion(payload, userRepo);
+      if (version === 'unavailable') return res.status(503).json({ error: 'Session check unavailable' });
+      if (version === 'revoked') return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
       next();
     } catch { return res.status(401).json({ error: 'Invalid token' }); }
   };

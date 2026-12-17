@@ -5,6 +5,7 @@ import {
   computeNextScanAt,
 } from '@conversation-engine/saas-core';
 import { adminOrOwner } from '../middleware/roles';
+import { createRateLimit } from '../middleware/rate-limit';
 
 export interface WebsiteScannerRouteDeps {
   scanner: WebsiteScannerService;
@@ -22,8 +23,19 @@ const MAX_PAGE_LIMIT = 500;
 export function createWebsiteScannerRoutes(deps: WebsiteScannerRouteDeps): Router {
   const router = Router();
 
+  // Per-tenant scan-start budget. This router is mounted before the
+  // /api/knowledge IP limiter, so only the global 100/min/IP applied —
+  // and startScan's cancelRunning only flips a DB flag checked after
+  // the crawl finishes, so repeated starts ran parallel crawls of up
+  // to 500 pages each (fetch + embedding cost) for one tenant.
+  const scanStartLimiter = createRateLimit({
+    windowMs: 60_000, max: 5,
+    keyFn: (req) => `knowledge-scan:${req.tenantId || req.ip || 'unknown'}`,
+    message: 'Too many scans started. Please wait a moment before starting another scan.',
+  });
+
   // POST /api/knowledge/scan — start a website scan
-  router.post('/scan', adminOrOwner(), (req: Request, res: Response) => {
+  router.post('/scan', adminOrOwner(), scanStartLimiter, (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId;
       if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });

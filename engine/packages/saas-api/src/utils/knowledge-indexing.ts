@@ -413,6 +413,20 @@ export function sweepBlockReason(input: SweepGuardInput): string | null {
   return null;
 }
 
+/** User-facing warning when the sweep was skipped: removed pages may still answer. */
+export function sweepBlockedWarning(reason: string): string {
+  return `Removed pages were not purged (${reason}); previously scanned pages may be stale until a full root rescan.`;
+}
+
+/** User-facing warning when the mass-delete guard kept unseen pages. */
+export function sweepMassDeleteWarning(staleFound: number): string {
+  return `${staleFound} previously scanned page(s) were not seen and were kept, because this crawl looked partial. They may be stale; run a full rescan to purge removed pages.`;
+}
+
+/** User-facing warning when the sweep itself threw. */
+export const SWEEP_FAILED_WARNING =
+  'Removed pages could not be purged (cleanup failed); previously scanned pages may be stale until a full root rescan.';
+
 /**
  * Rescan sweep: pages on the crawled host that this crawl no longer
  * sees are deleted (chunks + document), so removed products/policies

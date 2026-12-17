@@ -998,6 +998,9 @@ export class ChatWidget {
     // Sanitize CSS: strip dangerous patterns that could exfiltrate data or inject content
     const css = rawCss
       .replace(/url\s*\([^)]*\)/gi, 'url()')           // Block url() — data exfiltration vector
+      .replace(/image-set\s*\([^)]*\)/gi, 'none')      // String-form image-set() bypasses url() strip
+      .replace(/cross-fade\s*\([^)]*\)/gi, 'none')
+      .replace(/@font-face\s*\{[^}]*\}/gi, '')
       .replace(/expression\s*\([^)]*\)/gi, '')           // Block IE expression()
       .replace(/@import\b[^;{]*/gi, '')                  // Block @import
       .replace(/behavior\s*:/gi, '')                      // Block IE behavior
@@ -1670,8 +1673,18 @@ export class ChatWidget {
     this.updateSendButton();
     // Stale-clear: last turn's product cards/citations must never render
     // under this turn's answer if the stream sends none (or fails).
+    // The active card and button groups are turn-scoped too: a
+    // pricing/lead card from the previous turn re-rendered under a
+    // later answer that sent no ui_state at all.
     if (this.uiState) {
-      this.uiState = { ...this.uiState, productCards: [], citations: [] } as any;
+      this.uiState = {
+        ...this.uiState,
+        productCards: [],
+        citations: [],
+        activeCard: undefined,
+        buttons: [],
+        suggestedActions: [],
+      } as any;
     }
     this.quickReplies = [];
     this.suggestedOptions = [];

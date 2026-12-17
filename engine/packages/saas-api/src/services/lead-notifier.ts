@@ -262,7 +262,7 @@ export async function sendLeadAlertEmails(
   });
 }
 
-/** Fire-and-forget dispatch for chat pipeline: email (MailerService) + Slack. */
+/** Fire-and-forget dispatch for chat pipeline: email (MailerService) + Slack + custom webhook. */
 export function dispatchLeadAlerts(
   mailer: MailerService,
   opts: {
@@ -297,6 +297,15 @@ export function dispatchLeadAlerts(
     dispatched += 1;
     void sendSlackNotification(opts.config.slackWebhookUrl, opts.lead, opts.webhookOpts).catch((err: unknown) => {
       createContextLogger(logger).error({ err }, 'Slack lead notification failed');
+    });
+  }
+  // The custom webhook was silently dropped on this (preferred) path:
+  // chat/handoff callers pass customWebhookUrl in the config and the
+  // dashboard reports the channel live, but nothing was ever POSTed.
+  if (opts.config.customWebhookUrl) {
+    dispatched += 1;
+    void sendCustomWebhookNotification(opts.config.customWebhookUrl, opts.lead, opts.webhookOpts).catch((err: unknown) => {
+      createContextLogger(logger).error({ err }, 'Custom webhook lead notification failed');
     });
   }
   return dispatched;

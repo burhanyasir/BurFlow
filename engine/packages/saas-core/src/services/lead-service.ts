@@ -41,7 +41,30 @@ export class LeadService {
     this.hooks = hooks;
   }
 
-  upsertLead(input: UpsertLeadInput): LeadUpsertResult | null {
+  upsertLead(rawInput: UpsertLeadInput): LeadUpsertResult | null {
+    // Sanitize at the service boundary so every caller (chat,
+    // WhatsApp, webhook, booking) shares it: LLM-extracted or
+    // caller-supplied contact values that do not validate are
+    // dropped, never stored/notified as a real lead contact.
+    const email = typeof rawInput.email === 'string'
+      && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawInput.email.trim())
+      ? rawInput.email.trim().toLowerCase() : undefined;
+    const phoneDigits = typeof rawInput.phone === 'string' ? rawInput.phone.replace(/\D/g, '') : '';
+    const phone = typeof rawInput.phone === 'string'
+      && /^[+\d][\d\s().-]*$/.test(rawInput.phone.trim())
+      && phoneDigits.length >= 7 && phoneDigits.length <= 15
+      ? rawInput.phone.trim() : undefined;
+    const input: UpsertLeadInput = {
+      ...rawInput,
+      email,
+      phone,
+      name: typeof rawInput.name === 'string' && rawInput.name.trim()
+        ? rawInput.name.trim().slice(0, 120) : undefined,
+      company: typeof rawInput.company === 'string' && rawInput.company.trim()
+        ? rawInput.company.trim().slice(0, 200) : undefined,
+      leadScore: Number.isFinite(rawInput.leadScore)
+        ? Math.min(100, Math.max(0, rawInput.leadScore)) : 0,
+    };
     const hasContact = Boolean(input.email || input.phone || input.name || input.company);
     const highIntent = input.leadScore >= 60;
     if (!hasContact && !highIntent) return null;

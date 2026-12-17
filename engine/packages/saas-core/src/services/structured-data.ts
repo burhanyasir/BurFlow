@@ -31,15 +31,25 @@ function offerLines(offers: unknown): string[] {
   for (const raw of list) {
     const offer = asRecord(raw);
     if (!offer) continue;
-    const price = textOf(offer.price ?? offer.lowPrice ?? '');
+    const spec = asRecord(offer.priceSpecification);
+    const price = textOf(offer.price ?? offer.lowPrice ?? spec?.price ?? '');
     const high = textOf(offer.highPrice ?? '');
-    const currency = textOf(offer.priceCurrency ?? '');
-    if (price) {
-      lines.push(`Price: ${currency ? currency + ' ' : ''}${price}${high && high !== price ? ` - ${high}` : ''}`);
-    }
+    const currency = textOf(offer.priceCurrency ?? spec?.priceCurrency ?? '');
     const availability = textOf(offer.availability ?? '');
-    if (availability) {
-      lines.push(`Availability: ${availability.split('/').pop()}`);
+    const availLabel = availability ? availability.split('/').pop() : '';
+    const label = textOf(offer.name ?? offer.sku ?? '');
+    const prefix = label ? `${label} ` : '';
+    // Out-of-stock first so a chunk split cannot separate the price
+    // from the fact it cannot be bought; never emit a bare price whose
+    // currency is unknown (agent would assume the tenant currency).
+    if (availLabel && /outofstock|soldout/i.test(availLabel)) lines.push(`${prefix}Availability: ${availLabel}`);
+    if (price) {
+      lines.push(currency
+        ? `${prefix}Price: ${currency} ${price}${high && high !== price ? ` - ${high}` : ''}`
+        : `${prefix}Price: ${price}${high && high !== price ? ` - ${high}` : ''} (currency unconfirmed)`);
+    }
+    if (availLabel && !/outofstock|soldout/i.test(availLabel)) {
+      lines.push(`${prefix}Availability: ${availLabel}`);
     }
     const url = textOf(offer.url ?? '');
     if (url) lines.push(`URL: ${url}`);
@@ -66,7 +76,7 @@ export function extractJsonLdText(html: string): string {
     if (Array.isArray(node)) { node.forEach(walk); return; }
     const obj = asRecord(node);
     if (!obj) return;
-    const type = textOf(obj['@type']).toLowerCase();
+    const type = (Array.isArray(obj['@type']) ? obj['@type'].map(textOf).join(' ') : textOf(obj['@type'])).toLowerCase();
     const name = textOf(obj.name);
 
     if (/(^|\b)(product|service|course|menuitem|event|softwareapplication)(\b|$)/.test(type) && name) {
@@ -161,14 +171,22 @@ export function formatShopifyProducts(payload: unknown, origin: string, currency
 
     const variants = (Array.isArray(product.variants) ? product.variants : [])
       .map(asRecord).filter((v): v is Record<string, unknown> => !!v);
-    const prices = variants.map((v) => parseFloat(textOf(v.price))).filter((n) => Number.isFinite(n));
+    const allOutOfStock = variants.length > 0 && variants.every((v) => v.available === false);
+    if (allOutOfStock) lines.push('Availability: Out of stock');
+    // Headline range from purchasable variants only: quoting the
+    // cheapest (unavailable) variant is a wrong-price answer. Fall
+    // back to all variants only when availability is unknown.
+    const purchasable = variants.filter((v) => v.available !== false);
+    const priceSource = purchasable.length > 0 ? purchasable : variants;
+    const prices = priceSource.map((v) => parseFloat(textOf(v.price))).filter((n) => Number.isFinite(n));
     if (prices.length > 0) {
       const min = Math.min(...prices);
       const max = Math.max(...prices);
       const prefix = currency ? `${currency} ` : '';
+      const suffix = currency ? '' : ' (currency unconfirmed)';
       lines.push(max > min
-        ? `Price: ${prefix}${min.toFixed(2)} - ${prefix}${max.toFixed(2)}`
-        : `Price: ${prefix}${min.toFixed(2)}`);
+        ? `Price: ${prefix}${min.toFixed(2)} - ${prefix}${max.toFixed(2)}${suffix}`
+        : `Price: ${prefix}${min.toFixed(2)}${suffix}`);
     }
     for (const variant of variants.slice(0, 20)) {
       const vTitle = textOf(variant.title);
@@ -177,7 +195,7 @@ export function formatShopifyProducts(payload: unknown, origin: string, currency
       const available = variant.available;
       const parts = [
         vTitle && vTitle !== 'Default Title' ? `Variant: ${vTitle}` : 'Variant: Default',
-        vPrice ? `Price: ${currency ? currency + ' ' : ''}${vPrice}` : '',
+        vPrice ? `Price: ${currency ? currency + ' ' : ''}${vPrice}${currency ? '' : ' (currency unconfirmed)'}` : '',
         compare && compare !== vPrice ? `Compare-at price: ${currency ? currency + ' ' : ''}${compare}` : '',
         typeof available === 'boolean' ? `Availability: ${available ? 'In stock' : 'Out of stock'}` : '',
       ].filter(Boolean);
@@ -187,9 +205,7 @@ export function formatShopifyProducts(payload: unknown, origin: string, currency
       .map(asRecord).filter((i): i is Record<string, unknown> => !!i);
     const imageSrc = textOf(images[0]?.src ?? product.image ?? '');
     if (imageSrc) lines.push(`Image: ${imageSrc}`);
-    if (variants.length > 0 && variants.every((v) => v.available === false)) {
-      lines.push('Availability: Out of stock');
-    } else if (variants.some((v) => v.available === true)) {
+    if (!allOutOfStock && variants.some((v) => v.available === true)) {
       lines.push('Availability: In stock');
     }
     records.push({ title, url, content: lines.join('\n') });
