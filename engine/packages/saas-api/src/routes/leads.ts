@@ -19,6 +19,9 @@ import { buildRevenueAttribution, validateRevenueInput } from '../services/reven
 import { bookingCardLabel, bookingCtaLabel } from '../services/booking';
 import { validateDateRange } from '../services/date-range';
 import { explainLeadScore } from '../services/lead-scoring';
+import { BOOKING_STATUSES, notifyVisitor } from '../services/booking-lifecycle';
+import { getEmailService, isEmailConfigured } from '../services/email';
+import { runReminderDispatchForTenant } from '../services/reminder-dispatch';
 
 const logger = createLogger('saas-api:leads');
 
@@ -182,7 +185,6 @@ export function createLeadRoutes(
   // on every stored copy of the booking (metadata.bookingRequests and
   // the legacy metadata.booking) so the list, a later widget turn and
   // any re-read all agree on the status.
-  const BOOKING_STATUSES = ['requested', 'confirmed', 'declined'] as const;
   type BookingStatus = typeof BOOKING_STATUSES[number];
 
   function bookingCopies(lead: Lead): any[] {
@@ -217,6 +219,9 @@ export function createLeadRoutes(
       decidedBy: booking.decidedBy || null,
       timezone: booking.timezone || null,
       reminders: Array.isArray(booking.reminders) ? booking.reminders : [],
+      declineReason: booking.declineReason || null,
+      visitorNotification: booking.visitorNotification || null,
+      source: booking.source || null,
       createdAt: lead.createdAt,
     };
   }
@@ -297,8 +302,8 @@ export function createLeadRoutes(
     }
   });
 
-  // Reminder queue across confirmed bookings. Queued only: delivery is
-  // reported as not_sent because no visitor-reminder sender is wired up.
+  // Reminder queue across confirmed bookings, with each entry's real
+  // status (queued/sent/failed/expired/cancelled) from the scheduler.
   router.get('/bookings/reminders', staffOrAbove(), (req: Request, res: Response) => {
     try {
       const reminders = collectBookings(req.tenantId!)
@@ -309,6 +314,24 @@ export function createLeadRoutes(
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'List booking reminders failed');
       res.status(500).json({ error: 'Failed to list booking reminders' });
+    }
+  });
+
+  // Reminder dispatch: send due reminders for confirmed bookings and
+  // record sent/failed per entry. Staff-triggered manual run of the
+  // same dispatch the startup scheduler ticks (consent/STOP gate,
+  // claim-before-send idempotency, email-not-configured skip).
+  router.post('/bookings/reminders/run', staffOrAbove(), async (req: Request, res: Response) => {
+    try {
+      const result = await runReminderDispatchForTenant({
+        leadRepo,
+        send: (payload) => getEmailService().send(payload),
+        emailConfigured: isEmailConfigured,
+      }, req.tenantId!);
+      res.json(result);
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Reminder dispatch failed');
+      res.status(500).json({ error: 'Failed to dispatch reminders' });
     }
   });
 
@@ -332,7 +355,7 @@ export function createLeadRoutes(
 
   // Confirm / decline / reopen one booking request. Tenant-scoped: a
   // booking id from another workspace is a 404, never a cross-tenant write.
-  router.patch('/bookings/:id', staffOrAbove(), requireJsonObject, (req: Request, res: Response) => {
+  router.patch('/bookings/:id', staffOrAbove(), requireJsonObject, async (req: Request, res: Response) => {
     try {
       const status = (req.body || {}).status;
       if (!BOOKING_STATUSES.includes(status)) {
@@ -350,6 +373,25 @@ export function createLeadRoutes(
       const current = bookingCopies(lead).find((b: any) => b && (b.id || lead.id) === bookingId);
 
       const timezoneInput = (req.body || {}).timezone;
+      const dateInput = (req.body || {}).date;
+      const timeInput = (req.body || {}).time;
+      if (dateInput !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(String(dateInput))) {
+        return res.status(400).json({ error: 'date must be yyyy-mm-dd', field: 'date' });
+      }
+      if (dateInput !== undefined) {
+        // Regex alone accepted 2026-02-31, which then queued reminders
+        // for a day that does not exist.
+        const [y, m, d] = String(dateInput).split('-').map(Number);
+        const probe = new Date(Date.UTC(y, m - 1, d));
+        if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== m - 1 || probe.getUTCDate() !== d) {
+          return res.status(400).json({ error: 'date must be a real calendar date', field: 'date' });
+        }
+      }
+      if (timeInput !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(timeInput))) {
+        return res.status(400).json({ error: 'time must be HH:MM 24h', field: 'time' });
+      }
+      const declineReason = typeof (req.body || {}).declineReason === 'string'
+        ? String((req.body || {}).declineReason).slice(0, 500) : undefined;
       if (timezoneInput !== undefined && timezoneInput !== null && !isValidTimezone(timezoneInput)) {
         return res.status(400).json({ error: 'timezone must be a valid IANA timezone, e.g. Asia/Karachi', field: 'timezone' });
       }
@@ -359,7 +401,16 @@ export function createLeadRoutes(
         const decided = {
           ...booking,
           status,
-          timezone: timezoneInput !== undefined ? timezoneInput : (booking.timezone || null),
+          // Reschedule: explicit date/time replaces the slot.
+          date: dateInput !== undefined ? dateInput : booking.date,
+          time: timeInput !== undefined ? timeInput : booking.time,
+          declineReason: status === 'declined' ? (declineReason ?? booking.declineReason ?? null) : null,
+          // Timezone preserve: staff browser tz must never clobber the
+          // visitor's captured tz. Only fill when booking has none, or
+          // staff explicitly overrides with timezoneOverride:true.
+          timezone: (req.body || {}).timezoneOverride === true && timezoneInput !== undefined
+            ? timezoneInput
+            : (booking.timezone || timezoneInput || null),
           decidedAt: status === 'requested' ? null : now,
           decidedBy: status === 'requested' ? null : actor,
           statusHistory: [
@@ -367,8 +418,8 @@ export function createLeadRoutes(
             { status, at: now, by: actor },
           ],
         };
-        // Confirming queues reminders; declining/reopening stands them down.
-        // Queued only — nothing is sent (see REMINDER_DELIVERY_NOTE).
+        // Confirming (or rescheduling) queues reminders for the
+        // scheduler; declining/reopening stands them down.
         decided.reminders = buildReminders({
           ...decided,
           email: decided.email || lead.email || null,
@@ -379,8 +430,11 @@ export function createLeadRoutes(
       // Idempotent re-decision: double-clicking Confirm appended a
       // second history entry, bumped the calendar SEQUENCE and rebuilt
       // reminders. Same status + same timezone is a no-op.
-      const nextTimezone = timezoneInput !== undefined ? timezoneInput : (current.timezone || null);
-      if (current.status === status && (current.timezone || null) === nextTimezone) {
+      const nextTimezone = (req.body || {}).timezoneOverride === true && timezoneInput !== undefined
+        ? timezoneInput : (current.timezone || timezoneInput || null);
+      const slotChanged = (dateInput !== undefined && dateInput !== current.date)
+        || (timeInput !== undefined && timeInput !== current.time);
+      if (current.status === status && (current.timezone || null) === nextTimezone && !slotChanged) {
         return res.json({ booking: serializeBooking(lead, current) });
       }
       const metadata: any = { ...(lead.metadata || {}) };
@@ -396,6 +450,26 @@ export function createLeadRoutes(
       }
       if (!updatedBooking) return res.status(404).json({ error: 'Booking request not found' });
 
+      // Visitor notification: confirm/decline/cancel/reschedule must
+      // reach the visitor, not only the dashboard. Outcome recorded
+      // honestly (sent/failed/no_email) on the booking itself.
+      if (['confirmed', 'declined', 'cancelled'].includes(status) || slotChanged) {
+        updatedBooking.visitorNotification = await notifyVisitor(
+          {
+            ...updatedBooking,
+            email: updatedBooking.email || lead.email || null,
+            // Name the old slot so a reschedule email cannot be
+            // mistaken for a fresh confirmation.
+            rescheduledFrom: slotChanged ? { date: current.date, time: current.time } : null,
+          },
+          (payload) => getEmailService().send(payload),
+        );
+        if (Array.isArray(metadata.bookingRequests)) {
+          metadata.bookingRequests = metadata.bookingRequests.map((b: any) =>
+            b && (b.id || lead.id) === bookingId ? updatedBooking : b);
+        }
+        if (metadata.booking && (metadata.booking.id || lead.id) === bookingId) metadata.booking = updatedBooking;
+      }
       const updated = leadRepo.updateLead(lead.id, req.tenantId!, { metadata });
       if (!updated) return res.status(404).json({ error: 'Booking request not found' });
       res.json({ booking: serializeBooking(updated, updatedBooking) });

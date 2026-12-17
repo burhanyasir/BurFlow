@@ -16,7 +16,7 @@ interface IntegrationData {
 // integration exists. Built reality is generic signed lead webhooks
 // (lead.captured / lead.qualified, Settings -> Webhooks), Slack lead alerts
 // (Settings -> Notifications), email alerts, the REST API, and in-chat
-// booking *requests* the team confirms (reminders are queued, never sent).
+// booking *requests* the team confirms (email reminders sent for confirmed bookings with consent).
 // Each entry describes only that route.
 const integrations: Record<string, IntegrationData> = {
   hubspot: {
@@ -155,7 +155,7 @@ const integrations: Record<string, IntegrationData> = {
       { title: 'Demo requests without a form', description: 'A visitor asks for a demo, BurFlow collects name, contact, and preferred time, and clearly tells them it is a request until your team confirms.' },
     ],
     faqs: [
-      { q: 'Are reminders sent to the visitor?', a: 'No. Reminder entries are queued in BurFlow only and no reminder message is sent. Importing the .ics file lets your calendar app fire its own alarms, or your team can contact the visitor.' },
+      { q: 'Are reminders sent to the visitor?', a: 'Email reminders are sent automatically 24h and 1h before a confirmed booking, in the booking timezone, when the visitor gave booking contact consent and email sending is configured. There are no SMS reminders, and phone-only visitors get no email reminder — the lead inbox shows each reminder\'s real status, and the .ics export still lets a calendar app fire its own alarms.' },
       { q: 'Can visitors pick a real available slot?', a: 'Not inside BurFlow — there is no availability check. For real slot picking, share your Calendly/Cal.com link via your knowledge base and let that tool handle scheduling.' },
     ],
   },

@@ -146,6 +146,7 @@ describe('WhatsApp Business API integration', () => {
       verifyToken: 'test-verify-token',
       appSecret: APP_SECRET,
       tenantId: tenantAId,
+      phoneNumberId: '1010101010',
     }));
   });
 
@@ -296,7 +297,9 @@ describe('WhatsApp Business API integration', () => {
   describe('error handling', () => {
     it('returns 500 when the brain pipeline throws', async () => {
       executePipelineMock.mockRejectedValue(new Error('LLM unavailable'));
-      const res = await request('POST', '/api/webhooks/whatsapp', metaPayload());
+      // Non-booking body: 'I want a demo' is handled by the deterministic
+      // WhatsApp booking flow and never reaches the pipeline.
+      const res = await request('POST', '/api/webhooks/whatsapp', metaPayload({ body: 'Show me pricing' }));
       expect(res.status).toBe(500);
       expect(res.body.error).toBe('WhatsApp message processing failed');
       expect(fetchMock).not.toHaveBeenCalled();
@@ -304,7 +307,7 @@ describe('WhatsApp Business API integration', () => {
 
     it('returns 502 when the outbound Meta send fails', async () => {
       fetchMock.mockResolvedValue({ ok: false, status: 429, text: async () => 'rate limited' });
-      const res = await request('POST', '/api/webhooks/whatsapp', metaPayload({ from: '14445556666' }));
+      const res = await request('POST', '/api/webhooks/whatsapp', metaPayload({ from: '14445556666', body: 'Show me pricing' }));
       expect(res.status).toBe(502);
       expect(executePipelineMock).toHaveBeenCalledTimes(1);
     });

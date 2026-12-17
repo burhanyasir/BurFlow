@@ -84,7 +84,7 @@ import {
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, parseRequestedQuantity, buildQuantityAnswer,
   ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, vagueBestProductReply, featuresReply,
-  termInText,
+  termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
 } from './advanced-sales';
 
 function detectSentimentPolarity(message: string): number {
@@ -404,6 +404,8 @@ export interface BrainOutput {
   suggestedOptions: string[];
   productCards?: ProductCard[];
   citations?: Citation[];
+  /** Deterministic product/order context for CRM lead capture. */
+  orderContext?: OrderContext | null;
   visitorLanguage?: string;
   memory: ConversationMemoryData;
   legacyMemory: ConversationIntelligenceMemory;
@@ -2965,9 +2967,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Vague "best product" ask: deterministic per-vertical answer, never
   // the chunk that merely contains the word "product" (live homepage:
   // FAQ-generation/PDF text). Grounded plan facts only on SaaS.
+  let vagueBestDecline = false;
   if (!declineReply) {
     declineReply = vagueBestProductReply(message, capability,
       `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`);
+    vagueBestDecline = !!declineReply;
   }
 
   // "See Features" ask: deterministic per-vertical list from
@@ -3042,8 +3046,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // carried only its prose record (eval Q6, no card live).
   const bundleNeedsDump = /\b(bundle|combo)\b/i.test(message)
     && !allCards.some((c) => isComboBundle(c.title));
+  const productOrderTurn = isProductOrderIntent(message);
   if (tenantOwnKnowledge && kbProvider?.getBusinessKnowledge
     && (allCards.length === 0 || salesIntent === 'objection' || salesIntent === 'comparison'
+      || productOrderTurn
       || priceNeedsDump || quantityNeedsDump || bundleNeedsDump)) {
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
@@ -3055,7 +3061,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         if (!groundingKnowledge) groundingKnowledge = dump;
         // Headline/total may quote a dump-only price; the verifier
         // grounds numbers against groundingKnowledge, so it joins.
-        else if (priceNeedsDump || quantityNeedsDump || bundleNeedsDump) {
+        else if (priceNeedsDump || quantityNeedsDump || bundleNeedsDump || productOrderTurn) {
           groundingKnowledge = `${groundingKnowledge}\n${dump}`;
         }
       }
@@ -3389,6 +3395,29 @@ buyingIntentDetected: memory.buyingIntentDetected,
         }
       }
     } catch {}
+  }
+  // Deterministic product/order path (store verticals only): named
+  // or best/show product -> grounded card + real link or honest
+  // next step; order intent -> product/order link or lead capture
+  // with product context. Other deterministic flows above keep
+  // precedence; a vague-best clarifying reply yields to real cards.
+  let orderFlow: ProductOrderFlow | null = null;
+  if (tenantOwnKnowledge && !advancedAnswer && (!declineReply || vagueBestDecline)) {
+    const profileUrl = businessProfile?.cta?.link
+      || (businessProfile as any)?.websiteUrl || (businessProfile as any)?.website
+      || ((businessProfile as any)?.domain
+        ? (/^https?:\/\//i.test(String((businessProfile as any).domain))
+          ? String((businessProfile as any).domain)
+          : `https://${String((businessProfile as any).domain)}`)
+        : undefined);
+    orderFlow = buildProductOrderFlow({
+      message, history: historyTexts, cards: allCards,
+      knowledge: groundingKnowledge, language: visitorLanguage,
+      capability, storeUrl: profileUrl,
+    });    if (orderFlow) {
+      advancedAnswer = orderFlow.reply;
+      if (vagueBestDecline) { declineReply = null; vagueBestDecline = false; }
+    }
   }
   if (declineReply) {
     enrichedResponse = declineReply;
@@ -3805,7 +3834,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
       turnCards = relevantProductCards(allCards, effectiveQuery, enrichedResponse);
     }
   }
-  if (tenantOwnKnowledge) {
+  // Deterministic product/order reply is grounded by construction
+  // (KB cards + tenant profile store URL, which need not appear in
+  // the KB text) — the ungrounded-speech verifier must not replace
+  // it with the generic decline (vertical eval: order ask on a pet
+  // store declined despite a valid order next step).
+  const isOrderFlowReply = !!orderFlow
+    && enrichedResponse.startsWith(orderFlow.reply.slice(0, 40));
+  if (tenantOwnKnowledge && !isOrderFlowReply) {
     const preVerifyResponse = enrichedResponse;
     enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
     if (enrichedResponse === OUT_OF_KNOWLEDGE_REPLY && preVerifyResponse !== OUT_OF_KNOWLEDGE_REPLY) {
@@ -3883,9 +3919,9 @@ funnelStage: ciResult.funnelStage,
     buttonCTR: Object.fromEntries(Object.entries(telemetrySnapshot.byButton).map(([buttonId, record]) => [buttonId, record.ctr])),
   };
 
-  enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
+  if (!isOrderFlowReply) enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
   // Natural qualification on buying intent: one question, once.
-  const qualify = tenantOwnBusiness && !declineReply
+  const qualify = tenantOwnBusiness && !declineReply && !orderFlow
     ? qualificationPrompt(message, historyTexts, visitorLanguage, capability) : null;
   if (qualify && enrichedResponse !== OUT_OF_KNOWLEDGE_REPLY
       && !enrichedResponse.includes(qualify.slice(0, 24))) {
@@ -3911,6 +3947,9 @@ funnelStage: ciResult.funnelStage,
       id: qr.id, label: qr.label, action: qr.action,
       payload: qr.payload, variant: qr.variant,
     }));
+  }
+  if (orderFlow && !finalDecline && enrichedResponse.startsWith(orderFlow.reply.slice(0, 40))) {
+    turnCards = orderFlow.cards;
   }
   (uiState as any).productCards = turnCards;
   (uiState as any).citations = citations;
@@ -3966,6 +4005,7 @@ funnelStage: ciResult.funnelStage,
     suggestedOptions: groundedSuggestedOptions,
     productCards: turnCards,
     citations,
+    orderContext: orderFlow && !finalDecline ? orderFlow.orderContext : null,
     visitorLanguage,
   };
 }

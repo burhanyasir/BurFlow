@@ -3,6 +3,7 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { getEmailService, sanitizeEmailSubject } from './email';
 import { frontendBaseUrl } from './frontend-url';
 import { postWebhookJson } from './safe-webhook';
+import { stripConsentInternals } from './webhook-dispatcher';
 import type { SafeWebhookOptions } from './safe-webhook';
 
 const logger = createLogger('saas-api:lead-notifier');
@@ -175,7 +176,7 @@ export function shouldNotifyLead(config: LeadNotificationConfig | null | undefin
 export async function sendCustomWebhookNotification(webhookUrl: string, lead: Lead, opts?: SafeWebhookOptions): Promise<void> {
   const res = await postWebhookJson(
     webhookUrl,
-    { ...toLeadAlertData(lead), event: 'lead.alert', timestamp: new Date().toISOString() },
+    stripConsentInternals({ ...toLeadAlertData(lead), event: 'lead.alert', timestamp: new Date().toISOString() }),
     opts,
   );
   if (!res.ok) {

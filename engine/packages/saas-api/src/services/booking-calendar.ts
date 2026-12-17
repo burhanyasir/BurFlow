@@ -11,9 +11,11 @@
  *   and reminder queue entries stay "awaiting_timezone" with no UTC due
  *   time invented. When the team confirms with an IANA timezone, the event
  *   carries that TZID and reminders get real UTC due times.
- * - Reminders are queued, never claimed sent. There is no visitor-reminder
- *   sender wired up, so every entry reports delivery "not_sent"; the ICS
- *   VALARMs are what a calendar app can actually fire.
+ * - Reminder entries start queued with delivery "not_sent". The reminder
+ *   scheduler (services/reminder-dispatch.ts) sends due email reminders
+ *   for confirmed bookings and records the real outcome per entry
+ *   (sent/failed/expired/cancelled) — an entry is only "sent" when the
+ *   email provider accepted it.
  */
 
 export type BookingCalendarStatus = 'requested' | 'confirmed' | 'declined';
@@ -49,8 +51,9 @@ export interface BookingReminder {
   timezone: string | null;
   channel: 'email' | 'phone' | 'manual';
   recipient: string | null;
-  status: 'queued' | 'awaiting_timezone' | 'cancelled';
-  delivery: 'not_sent';
+  status: 'queued' | 'awaiting_timezone' | 'cancelled' | 'sending' | 'sent' | 'failed' | 'expired';
+  delivery: 'not_sent' | 'sent' | 'failed';
+  sentAt?: string;
   createdAt: string;
 }
 
@@ -279,6 +282,9 @@ export function buildReminders(
 }
 
 export const REMINDER_DELIVERY_NOTE =
-  'Reminders are queued only — no reminder message has been sent. ' +
-  'Import the calendar (.ics) file so your calendar app fires its alarms, ' +
-  'or contact the visitor yourself. Entries without a timezone have no UTC due time.';
+  'Email reminders for confirmed bookings are sent automatically 24h and 1h before ' +
+  'the slot (in the booking timezone) when the visitor gave booking contact consent ' +
+  'and email sending is configured. Each entry shows its real status — queued, sent, ' +
+  'failed, expired or cancelled. Phone-only visitors get no email reminder, and entries ' +
+  'without a timezone have no UTC due time and are not sent; import the .ics file or ' +
+  'contact the visitor yourself for those.';

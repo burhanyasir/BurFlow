@@ -29,6 +29,7 @@ import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
 import { advanceBooking, bookingSummary, bookingKindForBusinessType, bookingCtaLabel, bookingCardLabel, BookingDraft, detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, DIAGNOSIS_REPLY_NO_BOOKING, storeBookingBlockedReply, STORE_BOOKING_BLOCKED_OPTIONS } from '../services/booking';
+import { consentRecord, isStopMessage, STOP_REPLY } from '../services/booking-lifecycle';
 import { seedBookingCrm } from '../services/lead-crm';
 import { isValidTimezone } from '../services/booking-calendar';
 import { randomUUID } from 'crypto';
@@ -244,6 +245,29 @@ function setBookingDraft(tenantId: string, sessionId: string, draft: BookingDraf
   bookingDrafts.set(key, { draft, ts: Date.now() });
 }
 
+
+/** Product/order context from the deterministic store flow, kept on
+ *  the CRM lead so the team sees WHAT the visitor wanted to order,
+ *  not just a contact. Sanitised at the route boundary: capped
+ *  strings, http(s) URL only, known next-step values only. */
+export function sanitizeOrderContext(raw: any): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  if (raw.intent !== 'order' && raw.intent !== 'product') return undefined;
+  const str = (v: any, max: number) =>
+    typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined;
+  const url = str(raw.url, 500);
+  const nextSteps = ['product-link', 'store-link', 'ask-variant', 'lead-capture', 'ask-product'];
+  return {
+    intent: raw.intent,
+    productTitle: str(raw.productTitle, 120),
+    price: str(raw.price, 40),
+    url: url && /^https?:\/\//i.test(url) ? url : undefined,
+    variants: Array.isArray(raw.variants)
+      ? raw.variants.filter((v: any) => typeof v === 'string').slice(0, 8) : undefined,
+    nextStep: nextSteps.includes(raw.nextStep) ? raw.nextStep : undefined,
+  };
+}
+
 export function createChatRoutes(
   conversationRepo: ConversationRepository,
   messageRepo: MessageRepository,
@@ -265,6 +289,7 @@ export function createChatRoutes(
     message: string;
     leadCapture?: { email?: string; phone?: string; name?: string; company?: string } | null;
     buyingIntentScore: number;
+    orderContext?: Record<string, unknown> | null;
   }) => {
     if (!leadOptions?.leadService) return;
     try {
@@ -294,7 +319,14 @@ export function createChatRoutes(
         name: llmCapture.name ?? regexExtracted.name,
         company: llmCapture.company ?? regexExtracted.company,
       };
-      if (!hasContactInfo(extracted) && input.buyingIntentScore < 60) return;
+      const orderContext = sanitizeOrderContext(input.orderContext);
+      // Explicit order intent is a high-intent lead even before a
+      // contact exists: capture it with the product context so the
+      // CRM row is created now and the contact turn merges onto it
+      // (metadata merge preserves orderContext).
+      const effectiveScore = orderContext?.intent === 'order'
+        ? Math.max(input.buyingIntentScore, 60) : input.buyingIntentScore;
+      if (!hasContactInfo(extracted) && effectiveScore < 60) return;
 
       const result = leadOptions.leadService.upsertLead({
         tenantId: input.tenantId,
@@ -304,10 +336,10 @@ export function createChatRoutes(
         phone: extracted?.phone,
         name: extracted?.name,
         company: extracted?.company,
-        leadScore: input.buyingIntentScore,
-        buyingIntent: mapScoreToBuyingIntent(input.buyingIntentScore),
+        leadScore: effectiveScore,
+        buyingIntent: mapScoreToBuyingIntent(effectiveScore),
         source: 'chat',
-        metadata: { message: input.message.slice(0, 500) },
+        metadata: { message: input.message.slice(0, 500), ...(orderContext ? { orderContext } : {}) },
       });
       if (!result) return;
 
@@ -498,6 +530,47 @@ export function createChatRoutes(
           return res.end();
         }
         return res.json(crisisPayload);
+      }
+
+      // STOP/opt-out: record on the lead (reminder/autopilot sends gate
+      // on it), confirm, and stop — same as the WhatsApp path. Before
+      // quota/booking/brain so "STOP" never becomes a sales turn.
+      if (isStopMessage(normalizedText)) {
+        try {
+          const prior: any = leadOptions?.leadRepo?.findBySession(tenantId!, convSessionId);
+          if (prior) leadOptions!.leadRepo!.upsertBySession({
+            tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
+            metadata: { ...((prior.metadata as any) || {}), optOut: true, consent: false, optOutAt: new Date().toISOString() },
+          } as any);
+        } catch { /* reply still sent */ }
+        const stopPayload = {
+          response: STOP_REPLY, sessionId: convSessionId, conversationId: conversation.id,
+          strategy: 'opt_out', mood: 'neutral', trustScore: 0, buyingIntentScore: 0,
+          stage: 'opt_out', composition: {}, policy: {}, latencyMs: Date.now() - startTime,
+          quickReplies: [], uiState: { state: 'opt_out' }, cta: null,
+          suggestedOptions: [], productCards: [],
+        };
+        if (!persistenceDegraded) {
+          try {
+            messageRepo.create({ conversationId: conversation.id, tenantId: tenantId!, role: 'user', content: normalizedText, sequenceNumber: conversation.messageCount + 1, idempotencyKey: idempotencyKey || undefined });
+            messageRepo.create({ conversationId: conversation.id, tenantId: tenantId!, role: 'assistant', content: STOP_REPLY, sequenceNumber: conversation.messageCount + 2 });
+            conversationRepo.incrementMessageCount(conversation.id);
+            conversationRepo.incrementMessageCount(conversation.id);
+          } catch { /* answer still returned */ }
+        }
+        if (stream && !String(req.headers.accept || '').includes('application/json')) {
+          res.setHeader('Content-Type', 'text/event-stream');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Connection', 'keep-alive');
+          res.setHeader('X-Accel-Buffering', 'no');
+          res.flushHeaders?.();
+          writeSseEvent(res, { type: 'token', content: STOP_REPLY });
+          writeSseEvent(res, { type: 'ui_state', ...stopPayload });
+          writeSseEvent(res, { type: 'complete', fullContent: STOP_REPLY, turnId: convSessionId, suggestedOptions: [] });
+          writeSseEvent(res, { type: 'done', finishReason: 'stop' });
+          return res.end();
+        }
+        return res.json(stopPayload);
       }
 
       // S1: Atomic quota reserve + message insert — prevents race-condition over-quota
@@ -874,7 +947,7 @@ export function createChatRoutes(
               const bookingRequests = turn.complete && !duplicateRequest
                 && !priorRequests.some((r: any) => r?.id === draft.id)
                 ? [...priorRequests, draft] : priorRequests;
-              const metadata: Record<string, unknown> = { booking: duplicateOf || draft, bookingRequests, message: bookingSummary(draft) };
+              const metadata: Record<string, unknown> = { booking: duplicateOf || draft, bookingRequests, message: bookingSummary(draft), ...(turn.complete ? consentRecord('booking_request') : {}) };
               // CRM seeding on a completed (non-duplicate) request:
               // stage/tags/follow-up/activity, merge-only over any
               // team state already on the lead.
@@ -1227,6 +1300,7 @@ export function createChatRoutes(
         leadCapture,
         productCards,
         citations,
+        orderContext,
       } = pipelineResult as any;
 
       // Post-response persistence runs after the visitor's answer is
@@ -1243,6 +1317,7 @@ export function createChatRoutes(
           message: normalizedText,
           leadCapture,
           buyingIntentScore,
+          orderContext,
         });
 
         // ─── Knowledge Gap Recording ────────────────────────────────

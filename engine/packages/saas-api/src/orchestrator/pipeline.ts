@@ -50,6 +50,7 @@ export interface PipelineResult {
   leadCapture?: { email?: string; phone?: string; name?: string; company?: string } | null;
   /** Set when the deterministic crisis intercept handled this turn. */
   crisis?: CrisisDetection;
+  orderContext?: Record<string, unknown> | null;
 }
 
 const TRACE_LOG = true;
@@ -431,6 +432,7 @@ export async function executePipeline(input: PipelineInput): Promise<PipelineRes
     productCards: brainOutput?.productCards || brainOutput?.uiState?.productCards || [],
     citations: brainOutput?.citations || brainOutput?.uiState?.citations || [],
     leadCapture: brainOutput?.extractedLead || null,
+    orderContext: brainOutput?.orderContext || null,
   };
   } finally {
     releaseLock();

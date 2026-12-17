@@ -64,3 +64,13 @@ export function setEmailProvider(provider: EmailService): void {
 export function getEmailService(): EmailService {
   return _instance;
 }
+
+/**
+ * True only when a real provider is installed. The console provider
+ * resolves true without delivering anything, so scheduled senders
+ * (booking reminders) must gate on this and skip honestly instead of
+ * recording a reminder as "sent" that never left the building.
+ */
+export function isEmailConfigured(): boolean {
+  return !(_instance instanceof ConsoleEmailProvider);
+}

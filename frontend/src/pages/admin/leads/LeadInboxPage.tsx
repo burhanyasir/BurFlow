@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, Fragment } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '../../../components/ui/Card';
 import { Badge } from '../../../components/ui/Badge';
@@ -9,8 +9,13 @@ import { personaLabel, funnelLabel, statusLabel, statusVariant, qualificationLab
 import type { SidebarItem } from '../../../layouts/Sidebar';
 import type { LeadSummary } from '../../../types/conversation-intelligence';
 import { apiClient } from '../../../lib/api-client';
+import {
+  canReschedule, validateReschedule, reschedulePayload,
+  rescheduleOutcomeMessage, todayLocalIso,
+  type VisitorNotificationOutcome,
+} from './booking-reschedule';
 
-type BookingStatus = 'requested' | 'confirmed' | 'declined';
+type BookingStatus = 'requested' | 'confirmed' | 'declined' | 'cancelled' | 'completed' | 'no_show';
 
 interface BookingRequest {
   id: string;
@@ -30,6 +35,7 @@ interface BookingRequest {
   decidedAt?: string | null;
   timezone?: string | null;
   reminders?: BookingReminder[];
+  visitorNotification?: VisitorNotificationOutcome | null;
 }
 
 interface BookingReminder {
@@ -40,14 +46,17 @@ interface BookingReminder {
   dueAtUtc: string | null;
   timezone: string | null;
   channel: string;
-  status: 'queued' | 'awaiting_timezone' | 'cancelled';
-  delivery: 'not_sent';
+  status: 'queued' | 'awaiting_timezone' | 'cancelled' | 'sending' | 'sent' | 'failed' | 'expired';
+  delivery: 'not_sent' | 'sent' | 'failed';
 }
 
 const BOOKING_BADGE: Record<BookingStatus, { label: string; variant: 'info' | 'success' | 'error' }> = {
   requested: { label: 'Requested — not confirmed', variant: 'info' },
   confirmed: { label: 'Confirmed', variant: 'success' },
   declined: { label: 'Declined', variant: 'error' },
+  cancelled: { label: 'Cancelled', variant: 'error' },
+  completed: { label: 'Completed', variant: 'success' },
+  no_show: { label: 'No-show', variant: 'error' },
 };
 
 function ContactLinks({ booking }: { booking: BookingRequest }) {
@@ -96,6 +105,11 @@ export default function LeadInboxPage() {
   const [revenueSaving, setRevenueSaving] = useState(false);
   const [revenueMessage, setRevenueMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [bookingMessage, setBookingMessage] = useState<string | null>(null);
+  const [rescheduleId, setRescheduleId] = useState<string | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState('');
+  const [rescheduleTime, setRescheduleTime] = useState('');
+  const [rescheduleError, setRescheduleError] = useState<string | null>(null);
   const pageSize = 20;
 
   const loadLeads = useCallback(async () => {
@@ -168,6 +182,38 @@ export default function LeadInboxPage() {
   };
 
 
+  const openReschedule = (booking: BookingRequest) => {
+    setRescheduleId(booking.id);
+    setRescheduleDate(booking.date || todayLocalIso());
+    setRescheduleTime(booking.time || '');
+    setRescheduleError(null);
+    setBookingMessage(null);
+  };
+
+  const handleReschedule = async (booking: BookingRequest) => {
+    const invalid = validateReschedule(booking, rescheduleDate, rescheduleTime, todayLocalIso());
+    if (invalid) { setRescheduleError(invalid); return; }
+    setBookingActionId(booking.id);
+    setRescheduleError(null);
+    setActionError(null);
+    try {
+      const res = await apiClient.patch<{ booking: BookingRequest }>(
+        `/leads/bookings/${encodeURIComponent(booking.id)}`,
+        reschedulePayload(booking, rescheduleDate, rescheduleTime));
+      setBookings(prev => prev.map(b => (b.id === booking.id ? { ...b, ...res.booking } : b)));
+      setBookingMessage(rescheduleOutcomeMessage(
+        res.booking, rescheduleDate, rescheduleTime, res.booking.visitorNotification));
+      setRescheduleId(null);
+      loadBookings();
+    } catch (err: any) {
+      // Keep the form open with the typed slot so staff can fix/retry;
+      // the booking itself was not changed by a failed save.
+      setRescheduleError(err?.message || 'Failed to reschedule — the booking was not changed. Try again.');
+    } finally {
+      setBookingActionId(null);
+    }
+  };
+
   const downloadIcs = async (path: string, filename: string) => {
     setActionError(null);
     try {
@@ -232,6 +278,11 @@ export default function LeadInboxPage() {
             {actionError}
           </div>
         )}
+        {bookingMessage && (
+          <div role="status" className="rounded-lg border border-[var(--color-neutral-200)] px-4 py-3 text-sm text-[var(--color-neutral-700)]">
+            {bookingMessage}
+          </div>
+        )}
 
         <Card>
           <CardHeader>
@@ -253,7 +304,7 @@ export default function LeadInboxPage() {
             {reminders.length > 0 && (
               <div className="mb-3 rounded-lg border border-[var(--color-neutral-200)] px-3 py-2 text-xs text-[var(--color-neutral-600)]">
                 <span className="font-medium text-[var(--color-neutral-800)]">Reminder queue ({reminders.length}):</span>{' '}
-                {reminders.slice(0, 4).map(r => `${r.offsetMinutes >= 60 ? `${r.offsetMinutes / 60}h` : `${r.offsetMinutes}m`} before, due ${r.dueAtUtc ? new Date(r.dueAtUtc).toLocaleString() : `${r.dueLocal.replace('T', ' ')} (no timezone)`} via ${r.channel}`).join(' \u00b7 ')}
+                {reminders.slice(0, 4).map(r => `${r.offsetMinutes >= 60 ? `${r.offsetMinutes / 60}h` : `${r.offsetMinutes}m`} before, due ${r.dueAtUtc ? new Date(r.dueAtUtc).toLocaleString() : `${r.dueLocal.replace('T', ' ')} (no timezone)`} via ${r.channel} — ${r.status}`).join(' \u00b7 ')}
                 {reminders.length > 4 ? ` \u00b7 +${reminders.length - 4} more` : ''}
                 {reminderNote && <span className="block mt-1">{reminderNote}</span>}
               </div>
@@ -290,7 +341,8 @@ export default function LeadInboxPage() {
                       const badge = BOOKING_BADGE[booking.status] || BOOKING_BADGE.requested;
                       const busy = bookingActionId === booking.id;
                       return (
-                        <tr key={booking.id} className="border-b border-[var(--color-neutral-100)]">
+                        <Fragment key={booking.id}>
+                        <tr className="border-b border-[var(--color-neutral-100)]">
                           <td className="py-3 capitalize text-[var(--color-neutral-800)]">{booking.kind || 'Booking'}</td>
                           <td className="py-3 text-[var(--color-neutral-700)]">
                             <div className="font-medium">{booking.name || '—'}</div>
@@ -327,6 +379,16 @@ export default function LeadInboxPage() {
                                   {busy ? 'Saving…' : 'Decline'}
                                 </button>
                               )}
+                              {canReschedule(booking) && (
+                                <button
+                                  className="text-xs font-medium text-[var(--color-accent-600)] hover:underline disabled:opacity-50"
+                                  disabled={busy}
+                                  aria-expanded={rescheduleId === booking.id}
+                                  onClick={() => (rescheduleId === booking.id ? setRescheduleId(null) : openReschedule(booking))}
+                                >
+                                  Reschedule
+                                </button>
+                              )}
                               {booking.date && booking.time && (
                                 <button
                                   className="text-xs text-[var(--color-accent-600)] hover:underline disabled:opacity-50"
@@ -348,6 +410,57 @@ export default function LeadInboxPage() {
                             </div>
                           </td>
                         </tr>
+                        {rescheduleId === booking.id && canReschedule(booking) && (
+                          <tr className="border-b border-[var(--color-neutral-100)] bg-[var(--color-neutral-50)]">
+                            <td colSpan={7} className="px-3 py-3">
+                              <div className="flex flex-wrap items-end gap-3">
+                                <label className="text-xs text-[var(--color-neutral-600)]">
+                                  New date
+                                  <input
+                                    type="date"
+                                    aria-label="New booking date"
+                                    min={todayLocalIso()}
+                                    className="mt-1 block min-h-11 rounded-md border border-[var(--color-neutral-300)] bg-white px-2 py-2 text-base sm:text-sm"
+                                    value={rescheduleDate}
+                                    onChange={e => setRescheduleDate(e.target.value)}
+                                  />
+                                </label>
+                                <label className="text-xs text-[var(--color-neutral-600)]">
+                                  New time{booking.timezone ? ` (${booking.timezone})` : ''}
+                                  <input
+                                    type="time"
+                                    aria-label="New booking time"
+                                    className="mt-1 block min-h-11 rounded-md border border-[var(--color-neutral-300)] bg-white px-2 py-2 text-base sm:text-sm"
+                                    value={rescheduleTime}
+                                    onChange={e => setRescheduleTime(e.target.value)}
+                                  />
+                                </label>
+                                <button
+                                  className="min-h-11 rounded-md bg-[var(--color-accent-600)] px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+                                  disabled={busy}
+                                  onClick={() => handleReschedule(booking)}
+                                >
+                                  {busy ? 'Saving\u2026' : 'Save new time'}
+                                </button>
+                                <button
+                                  className="min-h-11 rounded-md border border-[var(--color-neutral-300)] px-4 py-2 text-sm font-medium disabled:opacity-50"
+                                  disabled={busy}
+                                  onClick={() => setRescheduleId(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                              <p className="mt-2 text-xs text-[var(--color-neutral-500)]">
+                                Currently {booking.date || 'no date'}{booking.time ? ` at ${booking.time}` : ''}{booking.timezone ? ` (${booking.timezone})` : ''}.
+                                Saving keeps the booking {booking.status} and emails the visitor the new time if they have an email on file.
+                              </p>
+                              {rescheduleError && (
+                                <p role="alert" className="mt-2 text-sm text-[var(--color-error-500)]">{rescheduleError}</p>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                        </Fragment>
                       );
                     })}
                   </tbody>
