@@ -3175,6 +3175,40 @@ buyingIntentDetected: memory.buyingIntentDetected,
       effectiveQuery, groundingKnowledge, visitorLanguage);
     if (retry && /\d+\.\d{2}/.test(retry)) fastFactualAnswer = retry;
   }
+  // Named price still headlining a sibling form: one targeted
+  // retrieval for the named product's own price record (plain vest
+  // price ranks fine live; the compound query ranked harness).
+  if (priceNeedsDump && fastFactualAnswer && kbProvider?.getRelevantKnowledge
+    && ['harness', 'bandana', 'hammock', 'fountain', 'bottle', 'cleaner']
+      .some((f) => new RegExp(`\\b${f}\\b`, 'i').test(fastFactualAnswer!)
+        && !new RegExp(`\\b${f}\\b`, 'i').test(message))) {
+    try {
+      const naming = message.toLowerCase().replace(/[^a-z ]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length > 2
+          && !/^(how|much|what|price|cost|ship|shipping|free|and|the|for|please|total|want|need)$/.test(w))
+        .map((w) => w.replace(/s$/, ''));
+      const priceKnowledge = await Promise.race([
+        kbProvider.getRelevantKnowledge(
+          `${Array.from(new Set(naming)).join(' ')} price`, tenantId || 'default'),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+      ]);
+      if (priceKnowledge) {
+        for (const card of extractProductCards(priceKnowledge, 24)) {
+          const existing = allCards.find(
+            (c) => c.title.toLowerCase() === card.title.toLowerCase());
+          if (existing) mergeProductCard(existing, card);
+          else allCards.push(card);
+        }
+        const retry = buildGroundedExtractiveAnswer(
+          effectiveQuery, `${priceKnowledge}\n${groundingKnowledge}`, visitorLanguage);
+        if (retry && /\d+\.\d{2}/.test(retry)) {
+          fastFactualAnswer = retry;
+          groundingKnowledge = `${groundingKnowledge}\n${priceKnowledge}`;
+        }
+      }
+    } catch {}
+  }
   // Comparison/objection need a priced card pool. Ranked chunks for
   // "cheapest product" live returned a competitor blog page and the
   // dump load can stall on the sync bridge, leaving <2 priced cards
@@ -3388,7 +3422,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const naming = `${message} ${historyTexts.join(' ')}`.toLowerCase()
         .replace(/[^a-z ]/g, ' ').split(/\s+/)
-        .filter((w) => w.length > 2 && !/^(what|buy|two|three|dogs|dog|for|and|the|how|much|price|cost)$/.test(w));
+        .filter((w) => w.length > 2 && !/^(what|buy|two|three|dogs|dog|for|and|the|how|much|price|cost|want|need|total|please|get|pack)$/.test(w))
+        .map((w) => w.replace(/s$/, ''));
       const packQuery = naming.length
         ? `${Array.from(new Set(naming)).join(' ')} 2-pack price` : '2-pack price';
       const packKnowledge = await Promise.race([
