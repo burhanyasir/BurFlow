@@ -481,7 +481,11 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
           try {
             const meta = JSON.parse(row.metadata || '{}');
             if (/^mock/i.test(String(meta.embeddingModel || ''))) continue;
-          } catch { /* metadata best-effort */ }
+          } catch {
+            // Unparseable metadata cannot prove the vector is not a
+            // mock — fail closed, keyword ranking still answers.
+            continue;
+          }
           chunk.embedding = deserializeEmbedding(row.embedding);
         }
       } catch (err) {

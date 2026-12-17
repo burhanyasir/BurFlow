@@ -2566,7 +2566,7 @@ function quoteFromUnit(
   // segment or title carries that form — the single's price in the
   // same unit is not the pack price.
   let pool = mentions;
-  const askedForms = distinctive.filter((t) => /^(pack|bundle|kit|set|combo)$/.test(t));
+  const askedForms = distinctive.filter((t) => /^(pack|bundle|kit|set|combo|single)$/.test(t));
   if (askedForms.length > 0) {
     const bound = pool.filter((mention) =>
       askedForms.some((t) => termInText(t, segmentOf(mention).text)
@@ -2651,7 +2651,7 @@ export function buildGroundedExtractiveAnswer(
     const joined = /\b(and|also|aur|plus)\b|,/i.test(message);
     if (present.length >= 2 && joined) {
       const named = contentTerms(message).filter((t) =>
-        !/^(price|cost|ship|shipping|deliver|delivery|postage|dispatch|return|returns|exchange|refund|size|sizing|measure|fit|warranty|guarantee|pay|payment|checkout|also|plus|aur|kitna|kitne|qeemat|keemat|time|long|take|much|policy)$/.test(t)).join(' ');
+        !/^(price|cost|ship|shipping|deliver|delivery|postage|dispatch|return|returns|exchange|refund|size|sizing|measure|fit|warranty|guarantee|pay|payment|checkout|also|plus|aur|kitna|kitne|qeemat|keemat|time|long|take|much|policy|free|charge|charges|included)$/.test(t)).join(' ');
       const parts: string[] = [];
       for (const topic of present.slice(0, 3)) {
         const part = buildGroundedExtractiveAnswer(topic.ask(named), knowledge, language, true)
@@ -3241,12 +3241,33 @@ export function buildGroundedExtractiveAnswer(
     // Every distinctive named term must hit (pack/bundle are generic):
     // "cooling vest 2-pack" must not be answered by a cooling bandana
     // 2-pack, which shares cooling+pack but not vest.
-    const distinctive = namedTerms.filter((t) => !/^(pack|bundle|kit|set|combo)$/.test(t));
+    let distinctive = namedTerms.filter((t) => !/^(pack|bundle|kit|set|combo)$/.test(t));
+    // Bare form ask ("How much is the 2-pack?") names no product:
+    // quoting whichever pack ranks first (bandana) is a wrong-
+    // product answer. Caller disambiguates from typed cards —
+    // unless exactly one product in these chunks offers that pack
+    // form, in which case it is unambiguous.
+    if (distinctive.length === 0) {
+      const packContexts = new Set(
+        usableUnits
+          .filter((u) => unitHasPrice(u.text)
+            && /\b(2[- ]?pack|two[- ]?pack)\b/i.test(`${u.context} ${u.variant || ''} ${u.text}`))
+          .map((u) => u.context.toLowerCase()).filter(Boolean));
+      if (packContexts.size !== 1) return null;
+      distinctive = contentTerms([...packContexts][0])
+        .filter((t) => !/^(pack|bundle|kit|set|combo)$/.test(t));
+      if (distinctive.length === 0) return null;
+    }
     const asksPackQ = /\b(2[- ]?pack|two[- ]?pack|pack)\b/i.test(message)
       && !/\bbundle\b/i.test(message);
     const quoteTerms = [...distinctive,
       ...(asksPackQ ? ['pack'] : []),
       ...(/\bbundle\b/i.test(message) ? ['bundle'] : [])];
+    // A variant-range headline ("Price: 59.95 - 99.95" for
+    // Single/2-Pack variants) is a fallback: the Single variant's
+    // own price headlines a plain price ask, while a size range
+    // with no Single variant still quotes as a range.
+    let rangeFallback: string | null = null;
     for (const s of scored) {
       if (!s.priced) continue;
       // Bundle-titled unit never answers a pack question, and the
@@ -3279,16 +3300,25 @@ export function buildGroundedExtractiveAnswer(
       const quote = quoteFromUnit(s.unit, quoteTerms, knowledge);
       if (!quote) continue;
       const name = s.unit.context || '';
-      if (name) {
-        if (language === 'roman-urdu') return `${name} ki price ${quote.text} hai.`;
-        if (language === 'urdu') return `${name} کی قیمت ${quote.text} ہے۔`;
-        if (language === 'arabic') return `سعر ${name} هو ${quote.text}.`;
-        if (language === 'hindi') return `${name} की कीमत ${quote.text} है।`;
-        return `The ${name} is ${quote.text}.`;
+      const composed = name
+        ? (language === 'roman-urdu' ? `${name} ki price ${quote.text} hai.`
+          : language === 'urdu' ? `${name} کی قیمت ${quote.text} ہے۔`
+          : language === 'arabic' ? `سعر ${name} هو ${quote.text}.`
+          : language === 'hindi' ? `${name} की कीमत ${quote.text} है।`
+          : `The ${name} is ${quote.text}.`)
+        : (language === 'roman-urdu' ? `Is ki price ${quote.text} hai.`
+          : `It's ${quote.text}.`);
+      if (quote.isRange && !asksPackQ && !/\bsingle\b/i.test(message)) {
+        if (!rangeFallback) rangeFallback = composed;
+        continue;
       }
-      if (language === 'roman-urdu') return `Is ki price ${quote.text} hai.`;
-      return `It's ${quote.text}.`;
+      // Once a range fallback exists, only the Single variant's
+      // price may replace it — a size variant's price must not
+      // flatten a size range to its low end.
+      if (rangeFallback && !/\bsingle\b/i.test(s.unit.variant || '')) continue;
+      return composed;
     }
+    if (rangeFallback) return rangeFallback;
     // No priced unit about the named product: decline, never quote a
     // different product's price from the picker below.
     return null;
