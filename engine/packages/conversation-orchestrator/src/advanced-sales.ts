@@ -404,7 +404,8 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
     }
     if (chunkLabel) currentChunkLabel = chunkLabel;
     const segments = rawLine.replace(/^\[[^\]]{1,120}\]\s*/, '').split(/\s*\|\s*/);
-    for (const segment of segments) {
+    for (let segIdx = 0; segIdx < segments.length; segIdx++) {
+    const segment = segments[segIdx];
     const line = segment.trim();
     if (!line) continue;
     const product = line.match(/^Product:\s*(.+)$/i);
@@ -465,12 +466,39 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
       String.raw`^Price:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)(k|m|thousand|million)?(${PERIOD_SUFFIX})`, 'i'));
     if (price) {
       const formatted = formatMoney(boundSymbol(price[1], knowledge), price[2], price[3], price[4] || '');
-      if (!current.price) {
+      // Headline range ("Price: AUD 59.95 - AUD 99.95") from a
+      // variant-priced product: keep the range as the headline —
+      // flattening it to the low end presented the single price as
+      // every variant's, and the pack variant then looked like a
+      // different product's price.
+      const rangeTail = !pendingVariant
+        ? line.slice((price.index ?? 0) + price[0].length)
+          .match(/^\s*[-–—]\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i)
+        : null;
+      if (rangeTail && !current.price) {
+        const hi = formatMoney(boundSymbol(rangeTail[1] || price[1], knowledge), rangeTail[2]);
+        if (hi !== formatted) current.price = `${formatted}–${hi}`;
+        else current.price = formatted;
+      } else if (!current.price) {
         current.price = formatted;
         if (pendingVariant) {
           current.variantPrices = [{ variant: pendingVariant, price: formatted }];
         }
-      } else if (current.price !== formatted) {
+      } else if (pendingVariant) {
+        // A priced variant line: record it under its FULL variant
+        // title even when its price equals the headline (the single
+        // variant at the range low end was dropped, leaving only
+        // the pack price labelled with the size alone).
+        const existing = current.variantPrices || [];
+        if (!existing.some((v) => v.variant === pendingVariant && v.price === formatted)
+          && !existing.some((v) => v.price === formatted
+            && /\b(single|2[- ]?pack|two[- ]?pack)\b/i.test(v.variant)
+            && /\b(single|2[- ]?pack|two[- ]?pack)\b/i.test(pendingVariant)
+            && (/\bsingle\b/i.test(v.variant) === /\bsingle\b/i.test(pendingVariant)))) {
+          existing.push({ variant: pendingVariant, price: formatted });
+        }
+        if (existing.length > 0) current.variantPrices = existing;
+      } else if (current.price !== formatted && !current.price.includes('–')) {
         // A second, differently-priced variant in the same record:
         // keep both, headline the range at flush.
         const existing = current.variantPrices || [
@@ -492,8 +520,18 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
     }
     const variant = line.match(/^Variants?:\s*(.+)$/i);
     if (variant) {
-      const values = variant[1].split(/[,/]/).map((v) => v.trim()).filter(Boolean);
-      pendingVariant = values[0] || '';
+      const full = variant[1].trim();
+      const values = full.split(/[,/]/).map((v) => v.trim()).filter(Boolean);
+      // "Variant: XS / 2-Pack | Price: 99.95" is ONE variant title
+      // (size / pack form) priced by the next segment. Splitting on
+      // '/' kept only "XS", so single and 2-pack variant prices
+      // were both labelled XS and pack disambiguation was lost.
+      // The list form ("Variant: S / M / L", no price follows)
+      // keeps its first value as the pending variant.
+      const priceFollows = segments.slice(segIdx + 1)
+        .some((s) => /^Price:/i.test(s.trim()))
+        || /\b(single|2[- ]?pack|two[- ]?pack|bundle)\b/i.test(full);
+      pendingVariant = priceFollows ? full : (values[0] || '');
       current.variants = [...new Set([...(current.variants || []), ...values])].slice(0, 8);
       continue;
     }
@@ -546,7 +584,13 @@ export function relevantProductCards(
     let adj = hits + (amountHit ? 1 : 0);
     if (!wantsCombo && isComboBundle(card.title)) adj -= 4;
     if (/\b(2[- ]?pack|two[- ]?pack|pack)\b/i.test(message) && !wantsCombo) {
-      if (/\b2[- ]?pack\b/i.test(card.title)) adj += 3;
+      // Pack bonus (title or variant form) only for a card the
+      // visitor named — the bandana 2-pack must not leapfrog the
+      // named vest on a shared category word alone.
+      const msgHits = terms.filter((t) => termInText(t, message));
+      const msgDistinctive = msgHits.some(
+        (t) => (termCards.get(t) || 0) <= Math.max(1, cards.length / 2));
+      if (packSizeOfCard(card) && (msgHits.length >= 2 || msgDistinctive)) adj += 3;
     }
     const negated = new RegExp(
       String.raw`\b(?:not|no|never|instead of|rather than)\s+(?:the\s+|a\s+|an\s+)?${baseProductTitle(card.title).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\b`, 'i',
@@ -575,7 +619,13 @@ export function relevantProductCards(
   const ordered: ProductCard[] = [];
   for (const card of [...bound, ...scored.map((s) => s.card)]) {
     if (!ordered.some((c) => c.title.toLowerCase() === card.title.toLowerCase())) {
-      ordered.push(card);
+      // Narrow the card price to the form asked for: a single-vest
+      // ask must not headline the A$59.95–A$99.95 variant range,
+      // and a 2-pack ask headlines the pack variant price.
+      const formPrice = formPriceOf(card, message);
+      ordered.push(formPrice && formPrice !== card.price
+        ? { ...card, price: formPrice, compareAtPrice: undefined }
+        : card);
     }
   }
   return ordered.slice(0, 3);
@@ -1214,14 +1264,16 @@ function extractedOfferingLines(knowledge: string, vertical: string): string[] {
     : vertical === 'education'
       ? /\b(course|class|lesson|program|degree|tuition|curriculum)\b/i
       : vertical === 'clinic' || vertical === 'services'
-        ? /\b(service|treatment|cleaning|consultation|therapy|repair|haircut|massage|facial)\b/i
+        ? /\b(services?|treatments?|cleaning|consultations?|therapy|repairs?|haircut|massage|facial|callouts?|plumbing|electrician)\b/i
         : vertical === 'saas'
-          ? /\b(feature|dashboard|analytics|widget|integration|automation|lead|booking|handoff)\b/i
-          : /\b(product|service|offer|included|feature)\b/i;
+          ? /\b(features?|dashboard|analytics|widget|integrations?|automation|lead|booking|handoff|includes?)\b/i
+          : /\b(products?|services?|offer|included|features?)\b/i;
   const out: string[] = [];
   const seen = new Set<string>();
   for (const rawLine of (knowledge || '').split(/\n|•|;/)) {
-    const line = rawLine.replace(/^[\s\-*#>]+/, '').replace(/\s+/g, ' ').trim();
+    const line = rawLine.replace(/^[\s\-*#>]+/, '')
+      .replace(/^\[[^\]]{1,80}\]\s*/, '')
+      .replace(/\s+/g, ' ').trim();
     if (line.length < 8 || line.length > 110) continue;
     if (!topicRe.test(line)) continue;
     // Nav/CTA/price-only and platform boilerplate lines are not offerings.
@@ -1252,9 +1304,11 @@ export function featuresReply(
   const kb = knowledge || '';
   const lexicon = FEATURE_LEXICON[vertical] || [];
   const evidenced = lexicon.filter(([, re]) => re.test(kb)).map(([label]) => label);
-  const items = evidenced.length >= 2
-    ? evidenced.slice(0, 8)
-    : [...evidenced, ...extractedOfferingLines(kb, vertical)].slice(0, 8);
+  // Lexicon labels are generic (Appointments/Quotes); the tenant's
+  // own offering lines (plumbing repair, task boards) must still
+  // appear — two generic labels never suppress the real list.
+  const items = [...new Set([...evidenced, ...extractedOfferingLines(kb, vertical)])]
+    .slice(0, 8);
   if (items.length === 0) {
     // Honest no-list answer with the vertical's real next step —
     // never a bare "see it in action" dead end, never invented items.
@@ -1366,6 +1420,74 @@ export function packSizeOf(title: string): number | null {
 }
 
 /**
+ * Pack size a card offers in ANY form: pack-titled product
+ * ("Cooling Bandana 2-Pack") or pack VARIANT of a single product
+ * ("Dog Cooling Vest", variant "XS / 2-Pack" at A$99.95). Live
+ * the vest pack is a variant, so title-only pack detection made
+ * the bandana the only "2-pack" in the catalogue.
+ */
+export function packSizeOfCard(card: ProductCard): number | null {
+  const titled = packSizeOf(card.title);
+  if (titled) return titled;
+  for (const vp of card.variantPrices || []) {
+    const size = packSizeOf(vp.variant);
+    if (size) return size;
+  }
+  for (const v of card.variants || []) {
+    const size = packSizeOf(v);
+    if (size) return size;
+  }
+  return null;
+}
+
+/** Priced pack variant for exactly `qty` units, if the card has one. */
+export function packVariantPrice(
+  card: ProductCard, qty: number,
+): { variant: string; price: string } | null {
+  return (card.variantPrices || []).find((vp) => packSizeOf(vp.variant) === qty) || null;
+}
+
+/**
+ * The single-unit price of a card: its Single variant when priced,
+ * else the cheapest non-pack variant, else a non-range headline.
+ * A range headline alone never yields a single price.
+ */
+export function singleVariantPrice(card: ProductCard): string | null {
+  const variants = card.variantPrices || [];
+  const single = variants.find((vp) => /\bsingle\b/i.test(vp.variant));
+  if (single) return single.price;
+  const nonPack = variants.filter((vp) => !packSizeOf(vp.variant));
+  if (nonPack.length > 0) {
+    return nonPack
+      .map((vp) => ({ vp, v: moneyValue(vp.price) ?? Infinity }))
+      .sort((a, b) => a.v - b.v)[0].vp.price;
+  }
+  if (card.price && !card.price.includes('–') && !packSizeOf(card.title)) {
+    return card.price;
+  }
+  return null;
+}
+
+/**
+ * Price for the form the visitor asked for: pack quantity, single,
+ * or null when they named no form (headline/range stands).
+ */
+export function formPriceOf(card: ProductCard, message: string): string | null {
+  const pack = (message || '').match(/\b(2|3|4|5|6|two|three|four|five|six)[- ]?pack\b/i);
+  if (pack) {
+    const qty = PACK_WORDS[pack[1].toLowerCase()] || parseInt(pack[1], 10);
+    const variant = packVariantPrice(card, qty);
+    if (variant) return variant.price;
+    if (packSizeOf(card.title) === qty && card.price && !card.price.includes('–')) {
+      return card.price;
+    }
+    return null;
+  }
+  if (/\bsingle\b/i.test(message || '')) return singleVariantPrice(card);
+  return null;
+}
+
+/**
  * Cards the visitor actually named, best match first. Terms are
  * weighted by rarity across the catalogue, so "vest" binds the vest
  * and not every "cooling" neighbour; a card needs a distinctive hit,
@@ -1396,10 +1518,14 @@ export function bindNamedCards(cards: ProductCard[], message: string): ProductCa
     const terms = titleTerms(card.title);
     let score = 0;
     let hits = 0;
+    let distinctiveHit = false;
     for (const term of terms) {
       if (m.includes(` ${term} `) || m.includes(` ${term}s `)) {
         hits++;
         score += 1 / (termCards.get(term) || 1);
+        if ((termCards.get(term) || 0) <= Math.max(1, priced.length / 2)) {
+          distinctiveHit = true;
+        }
       }
     }
     if (m.includes(card.title.toLowerCase())) score += 3;
@@ -1412,10 +1538,16 @@ export function bindNamedCards(cards: ProductCard[], message: string): ProductCa
     // A combo containing the named item must not outrank the
     // standalone product unless the visitor asked for a bundle.
     if (!wantsCombo && isComboBundle(card.title)) score -= 1;
-    if (wantsPack && packSizeOf(card.title)) score += 0.6;
+    // Pack form counts in title OR variant (vest 2-pack is a
+    // variant), but the bonus only rewards a card the visitor
+    // actually named: a shared-category neighbour ("cooling"
+    // bandana for a "cooling vest 2-pack" ask) must not collect
+    // the pack bonus and outrank the named product.
+    if (wantsPack && packSizeOfCard(card) && (hits >= 2 || distinctiveHit)) score += 0.6;
     // Same-product pack is the named product in pack form: only a
     // mild demotion so the single wins when both exist, while a
-    // pack-only product (bandana 2-pack) still headlines.
+    // pack-only product (bandana 2-pack) still headlines. A
+    // variant-pack product is the product itself — no demotion.
     if (!wantsPack && packSizeOf(card.title)) score -= 0.25;
     return { card, index, score, hits, ratio: terms.length ? hits / terms.length : 0 };
   }).filter((s) => s.hits >= 1 && (s.ratio >= 0.34 || s.score >= 0.9));
@@ -2016,8 +2148,24 @@ export function buildObjectionAnswer(
     }
   }
 
+  // Pack-as-variant saving: the named product's own 2-pack variant
+  // (vest A$99.95 vs two singles) when no pack-titled card exists.
+  if (single && !bundle) {
+    const vp = packVariantPrice(single, 2);
+    const singlePrice = singleVariantPrice(single);
+    const s = singlePrice ? moneyValue(singlePrice) : null;
+    const b = vp ? moneyValue(vp.price) : null;
+    if (vp && s !== null && b !== null && b < s * 2 && b > s) {
+      const saving = (s * 2 - b).toFixed(2);
+      const currency = currencyOf(vp.price);
+      facts.push(language === 'roman-urdu'
+        ? `${single.title} 2-Pack ${vp.price} hai — do alag lene se ${currency}${saving} ki bachat hoti hai.`
+        : `The ${single.title} 2-Pack is ${vp.price} — that saves ${currency}${saving} versus buying two singles.`);
+      savingFact = true;
+    }
+  }
   if (single && bundle) {
-    const s = moneyValue(single.price); const b = moneyValue(bundle.price);
+    const s = moneyValue(singleVariantPrice(single) || single.price); const b = moneyValue(bundle.price);
     const sameCurrency = currencyOf(single.price) === currencyOf(bundle.price)
       && pricePeriod(single.price) === pricePeriod(bundle.price);
     if (s !== null && b !== null && sameCurrency && b < s * 2 && b > s) {
@@ -2179,12 +2327,19 @@ export function buildQuantityAnswer(
     }
   }
   if (bound.length === 0) return null;
-  // Defence in depth: the anchor must actually carry a term the
-  // visitor named. A bound card sharing no named term is another
-  // product's pack, whatever path bound it.
-  if (namedTerms.length > 0
-    && !bound.some((c) => namedTerms.some((t) => termInText(t, c.title)))) {
-    return null;
+  // Defence in depth: the anchor must actually carry the terms the
+  // visitor named. A bound card sharing only a category word
+  // ("cooling" bandana for "cooling vest 2-pack") is another
+  // product's pack, whatever path bound it — keep only the bound
+  // cards with the most named-term hits, and a multi-term name
+  // needs at least two of them on the anchor.
+  if (namedTerms.length > 0) {
+    const hitCount = (c: ProductCard) => namedTerms.filter((t) =>
+      termInText(t, `${c.title} ${(c.variants || []).join(' ')}`)).length;
+    const maxHits = Math.max(...bound.map(hitCount));
+    if (maxHits === 0) return null;
+    if (namedTerms.length >= 2 && maxHits < 2) return null;
+    bound = bound.filter((c) => hitCount(c) === maxHits);
   }
   // The product in play: a bound pack/combo resolves to its base
   // product; combos are not a quantity form of the named item.
@@ -2198,40 +2353,169 @@ export function buildQuantityAnswer(
       const size = packSizeOf(c.title);
       return !!size && qty % size === 0 && baseProductTitle(c.title) === base;
     });
+  // Pack as a VARIANT of the named product ("XS / 2-Pack" on the
+  // vest card) is the same-product pack, priced on the card.
+  const variantPack = !pack
+    ? [single, anchor].filter(Boolean)
+      .map((c) => ({ card: c as ProductCard, vp: packVariantPrice(c as ProductCard, qty) }))
+      .find((x) => x.vp)
+    : undefined;
   const qtyWord = QTY_NAMES[qty] || String(qty);
   const capQty = qtyWord[0].toUpperCase() + qtyWord.slice(1);
 
-  if (pack?.price) {
-    const packSize = packSizeOf(pack.title) || qty;
+  if (pack?.price || variantPack?.vp) {
+    const packPrice = pack?.price || variantPack!.vp!.price;
+    const packTitle = pack?.title
+      || `${variantPack!.card.title} ${qty}-Pack`;
+    const packSize = (pack && packSizeOf(pack.title)) || qty;
     const packsNeeded = qty / packSize;
-    const packValue = moneyValue(pack.price);
+    const packValue = moneyValue(packPrice);
     if (packValue === null) return null;
     const total = packValue * packsNeeded;
-    const cur = currencyOf(pack.price);
-    const totalText = packsNeeded === 1 ? pack.price : `${cur}${total.toFixed(2)}`;
+    const cur = currencyOf(packPrice);
+    const totalText = packsNeeded === 1 ? packPrice : `${cur}${total.toFixed(2)}`;
     // Only amounts the grounding verifier accepts: the listed pack
     // total, and the 2×single−pack saving shape. A derived per-unit
-    // or singles-total amount gets the whole reply declined.
-    const singleValue = single ? moneyValue(single.price) : null;
+    // or singles-total amount gets the whole reply declined. The
+    // single price is the Single variant, never a range headline.
+    const singlePrice = single ? singleVariantPrice(single) : null;
+    const singleValue = singlePrice ? moneyValue(singlePrice) : null;
     const saving = qty === 2 && singleValue !== null && singleValue * qty > total
       ? `, saving ${cur}${(singleValue * qty - total).toFixed(2)} versus buying ${qtyWord} singles`
       : '';
     if (language === 'roman-urdu') {
-      return `${capQty} ka total ${totalText} hai — ye ${pack.title} hai${saving ? saving.replace('saving', 'bachat').replace('versus buying', 'ke muqablay mein').replace('singles', 'alag lene se') : ''}.`;
+      return `${capQty} ka total ${totalText} hai — ye ${packTitle} hai${saving ? saving.replace('saving', 'bachat').replace('versus buying', 'ke muqablay mein').replace('singles', 'alag lene se') : ''}.`;
     }
-    return `${capQty} would be ${totalText} in total — that's the ${pack.title}${saving}.`;
+    return `${capQty} would be ${totalText} in total — that's the ${packTitle}${saving}.`;
   }
   if (opts.requirePack) return null;
-  if (single?.price) {
-    const singleValue = moneyValue(single.price);
+  const singleOnlyPrice = single ? singleVariantPrice(single) : null;
+  if (single && singleOnlyPrice) {
+    const singleValue = moneyValue(singleOnlyPrice);
     if (singleValue === null) return null;
-    const cur = currencyOf(single.price);
+    const cur = currencyOf(singleOnlyPrice);
     const totalText = `${cur}${(singleValue * qty).toFixed(2)}`;
     return language === 'roman-urdu'
-      ? `${capQty} ${single.title} ka total ${totalText} hoga (${qty} × ${single.price}).`
-      : `${capQty} × the ${single.title} would be ${totalText} in total (${qty} × ${single.price}).`;
+      ? `${capQty} ${single.title} ka total ${totalText} hoga (${qty} × ${singleOnlyPrice}).`
+      : `${capQty} × the ${single.title} would be ${totalText} in total (${qty} × ${singleOnlyPrice}).`;
   }
   return null;
+}
+
+/**
+ * Bare pack ask ("How much is the 2-pack?") with no product named
+ * and none in history: when several products offer that pack form
+ * (vest variant A$99.95, bandana A$24.95, harness variant
+ * A$119.90), list the real options and ask which — never silently
+ * pick whichever pack ranked first. One option answers directly;
+ * zero returns null so the caller declines honestly.
+ */
+export function buildPackDisambiguationAnswer(
+  message: string,
+  cards: ProductCard[],
+  language: VisitorLanguage = 'en',
+): string | null {
+  const qty = parseRequestedQuantity(message);
+  if (!qty || qty < 2) return null;
+  const options: Array<{ title: string; price: string }> = [];
+  const seenBases = new Set<string>();
+  for (const card of cards.filter((c) => c.price && !isComboBundle(c.title))) {
+    const base = baseProductTitle(card.title);
+    if (seenBases.has(base)) continue;
+    const variant = packVariantPrice(card, qty);
+    const titled = packSizeOf(card.title) === qty
+      && card.price && !card.price.includes('–') ? card.price : null;
+    const price = variant?.price || titled;
+    if (!price) continue;
+    seenBases.add(base);
+    options.push({
+      title: titled ? card.title : `${card.title} ${qty}-Pack`,
+      price,
+    });
+    if (options.length >= 4) break;
+  }
+  if (options.length === 0) return null;
+  if (options.length === 1) {
+    return language === 'roman-urdu'
+      ? `${options[0].title} ka total ${options[0].price} hai.`
+      : `The ${options[0].title} is ${options[0].price} in total.`;
+  }
+  const list = options.map((o) => `${o.title} — ${o.price}`).join('; ');
+  return language === 'roman-urdu'
+    ? `Kaun sa ${qty}-pack? Listed options ye hain: ${list}. Aap kis ki price chahte hain?`
+    : `Which ${qty}-pack do you mean? The listed options are: ${list}. Which one would you like?`;
+}
+
+export interface StatedVisitorFacts {
+  petName?: string;
+  petBreed?: string;
+  size?: string;
+  visitorName?: string;
+}
+
+/**
+ * Facts the visitor themselves stated earlier in THIS conversation
+ * ("my dog is a Border Collie named Milo, size medium"). Recall
+ * answers quote only these — never knowledge-base facts, never
+ * another visitor's turns (history is tenant+session scoped).
+ */
+export function extractStatedFacts(texts: string[]): StatedVisitorFacts {
+  const facts: StatedVisitorFacts = {};
+  for (const text of texts || []) {
+    const t = ` ${text || ''} `;
+    const pet = t.match(/\b(?:dog|cat|pet|puppy|kitten)(?:'s name is| is called| named| called)\s+([A-Z][a-z]{1,20})\b/)
+      || t.match(/\bnamed\s+([A-Z][a-z]{1,20})\b/);
+    if (pet && !facts.petName) facts.petName = pet[1];
+    const breed = t.match(/\b(?:dog|cat|pet) is an?\s+([A-Z][a-z]+(?:\s[A-Z][a-z]+){0,2}?)(?:\s+named|\s+called|,|\s+and\b)/);
+    if (breed && !facts.petBreed) facts.petBreed = breed[1].trim();
+    const size = t.match(/\bsize\s+(xs|extra small|small|medium|large|xl|extra large|s|m|l)\b/i)
+      || t.match(/\b(xs|small|medium|large|xl)\s+size\b/i);
+    if (size && !facts.size) {
+      facts.size = size[1].toLowerCase() === 'm' ? 'medium'
+        : size[1].toLowerCase() === 's' ? 'small'
+        : size[1].toLowerCase() === 'l' ? 'large'
+        : size[1].toLowerCase();
+    }
+    const name = t.match(/\bmy name is\s+([A-Z][a-z]{1,24}(?:\s[A-Z][a-z]{1,24})?)\b/);
+    if (name && !facts.visitorName) facts.visitorName = name[1];
+  }
+  return facts;
+}
+
+/**
+ * Recall answer for "what size did I say / what is my dog called"
+ * from stated facts only. Returns null when nothing was stated —
+ * the caller then declines honestly instead of inventing a pet.
+ */
+export function buildStatedFactsRecall(
+  message: string,
+  history: string[],
+  language: VisitorLanguage = 'en',
+): string | null {
+  const asksPetName = /\b(dog|cat|pet)(?:'s)?\s+(?:called|name)\b|\bwhat(?:'s| is) my (?:dog|cat|pet) called\b/i.test(message);
+  const asksSize = /\bsize did i (?:say|tell|mention)\b|\bwhat size did i\b/i.test(message);
+  const asksBreed = /\bwhat breed\b|\bbreed did i\b/i.test(message);
+  const asksOwnName = /\bwhat(?:'s| is) my name\b|\bmy name did i\b/i.test(message);
+  if (!asksPetName && !asksSize && !asksBreed && !asksOwnName) return null;
+  const facts = extractStatedFacts(history || []);
+  const parts: string[] = [];
+  if (asksPetName && facts.petName) {
+    parts.push(language === 'roman-urdu'
+      ? `Aap ke pet ka naam ${facts.petName} hai, jo aap ne bataya tha.`
+      : `You said your pet is called ${facts.petName}.`);
+  }
+  if (asksBreed && facts.petBreed) {
+    parts.push(`You said your pet is a ${facts.petBreed}.`);
+  }
+  if (asksSize && facts.size) {
+    parts.push(language === 'roman-urdu'
+      ? `Aap ne size ${facts.size} bataya tha.`
+      : `You said size ${facts.size}.`);
+  }
+  if (asksOwnName && facts.visitorName) {
+    parts.push(`You said your name is ${facts.visitorName}.`);
+  }
+  return parts.length > 0 ? parts.join(' ') : null;
 }
 
 /**
@@ -2256,16 +2540,28 @@ export function ensureQuantityTotal(
       || text.match(/\btotal(?: is| of|:)?\s*(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
     return t ? parseFloat(t[2].replace(/,/g, '')).toFixed(2) : null;
   };
-  if (totalOf(answer)) return answer;
+  const answerTotal = totalOf(answer);
+  if (answerTotal) {
+    // A stated total for the WRONG product (bandana 2-pack total
+    // answering a vest 2-pack ask, live) is not a correct total:
+    // when the deterministic same-product total disagrees, it
+    // replaces the answer instead of blessing it.
+    const deterministicTotal = deterministic ? totalOf(deterministic) : null;
+    if (deterministic && deterministicTotal && deterministicTotal !== answerTotal) {
+      return deterministic;
+    }
+    return answer;
+  }
   // A quoted saving with a known single reconstructs the pack total
   // exactly; a singles-only deterministic total would contradict it
   // when the pack card itself is missing from the pool.
   const saveEarly = answer.match(/\bsav(?:e|ing|ings)\b[^0-9]{0,16}(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
   const boundSingle = bindForQuantity(cards.filter((c) => c.price), message)
     .find((c) => !isBundleForm(c.title));
-  const boundSingleValue = boundSingle ? moneyValue(boundSingle.price) : null;
+  const boundSinglePrice = boundSingle ? singleVariantPrice(boundSingle) : null;
+  const boundSingleValue = boundSinglePrice ? moneyValue(boundSinglePrice) : null;
   const hasPackCard = !!boundSingle && cards.some((c) =>
-    packSizeOf(c.title) === qty
+    packSizeOfCard(c) === qty
     && baseProductTitle(c.title) === baseProductTitle(boundSingle.title));
   if (saveEarly && boundSingle && boundSingleValue !== null && !hasPackCard) {
     const total = boundSingleValue * qty - parseFloat(saveEarly[1].replace(/,/g, ''));
@@ -2295,7 +2591,8 @@ export function ensureQuantityTotal(
   const save = answer.match(/\bsav(?:e|ing|ings)\b[^0-9]{0,16}(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
   const singleCard = bindForQuantity(cards.filter((c) => c.price), message)
     .find((c) => !isBundleForm(c.title));
-  const singleValue = singleCard ? moneyValue(singleCard.price) : null;
+  const singleCardPrice = singleCard ? singleVariantPrice(singleCard) : null;
+  const singleValue = singleCardPrice ? moneyValue(singleCardPrice) : null;
   // Saving + known single reconstructs the exact pack total
   // (2×59.95 − 19.95 = 99.95); per-unit × qty is the fallback
   // (2×49.98 = 99.96, a rounding artefact of the per-unit figure).
@@ -2329,22 +2626,32 @@ export function correctNamedPriceHeadline(
   const bound = bindNamedCards(cards.filter((c) => c.price), bindingText || message);
   const top = bound[0];
   if (!top?.price || isComboBundle(top.title)) return answer;
-  const topAmount = (top.price.match(/\d[\d,]*(?:\.\d{1,2})?/) || [])[0];
+  // Headline price is the asked form's price: single variant for a
+  // plain/single ask, never the variant range and never the pack
+  // variant's amount presented as the product price.
+  const topPrice = formPriceOf(top, message)
+    || singleVariantPrice(top) || top.price;
+  const topAmount = (topPrice.match(/\d[\d,]*(?:\.\d{1,2})?/) || [])[0];
   const sentences = answer.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
   const namesOtherCard = (sentence: string): boolean => cards.some((c) => {
     if (c.title.toLowerCase() === top.title.toLowerCase() || !c.price) return false;
     const amount = (c.price.match(/\d[\d,]*(?:\.\d{1,2})?/) || [])[0];
-    return !!amount && amountInText(amount, sentence)
-      && (isComboBundle(c.title)
-        || sentence.toLowerCase().includes(c.title.toLowerCase().slice(0, 24)));
+    const mentionsTitle = sentence.toLowerCase()
+      .includes(c.title.toLowerCase().slice(0, 24));
+    // A sentence naming another product with ANY amount headlines
+    // that product — its amount need not equal that card's range
+    // low end (harness quoted at the vest pack amount live).
+    return (mentionsTitle && /\d+\.\d{2}/.test(sentence))
+      || (!!amount && amountInText(amount, sentence) && isComboBundle(c.title));
   });
   const firstIsWrong = sentences.length > 0 && namesOtherCard(sentences[0]);
-  const topQuoted = !!topAmount && amountInText(topAmount, answer);
+  const topQuoted = !!topAmount && amountInText(topAmount, answer)
+    && !firstIsWrong;
   if (topQuoted && !firstIsWrong) return answer;
   if (!topQuoted && !sentences.some(namesOtherCard)) return answer;
   const headline = language === 'roman-urdu'
-    ? `${top.title} ki price ${top.price} hai.`
-    : `The ${top.title} is ${top.price}.`;
+    ? `${top.title} ki price ${topPrice} hai.`
+    : `The ${top.title} is ${topPrice}.`;
   // Drop sentences headlining another (combo/neighbour) product;
   // keep genuine extra facts (shipping, sizing) after the headline.
   const kept = sentences.filter((s) => !namesOtherCard(s)

@@ -21,7 +21,7 @@ import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
 import { detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, advanceBooking, bookingSummary, storeBookingBlockedReply, type BookingDraft } from '../services/booking';
 import { consentRecord, isStopMessage, STOP_REPLY } from '../services/booking-lifecycle';
-import { sanitizeOrderContext, type LeadCaptureOptions } from './chat';
+import { sanitizeOrderContext, CHAT_FALLBACK_RESPONSE, type LeadCaptureOptions } from './chat';
 
 const logger = createLogger('saas-api:whatsapp');
 
@@ -472,11 +472,16 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
     });
 
     const {
-      response: finalResponse,
+      response: pipelineResponse,
       buyingIntentScore,
       leadCapture,
       orderContext,
     } = pipelineResult as any;
+    // Empty/blank pipeline answer must never reach WhatsApp as an
+    // empty bubble (or a failed send): same honest fallback as chat.
+    const finalResponse = typeof pipelineResponse === 'string' && pipelineResponse.trim()
+      ? pipelineResponse
+      : CHAT_FALLBACK_RESPONSE;
 
     captureLeadFromTurn({
       tenantId,
