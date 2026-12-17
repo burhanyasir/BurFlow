@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 const sections = [
   {
     title: 'What Are Grounded Answers?',
-    body: 'A grounded answer is generated from excerpts retrieved from the customer\'s own content — crawled website pages, uploaded documents, FAQs, product documentation, or structured data — rather than from the model\'s general knowledge alone. Hybrid keyword and vector retrieval finds the relevant passages, a language model drafts the reply from them, and verification checks claims against the retrieved sources where that check applies. This reduces invented answers; it does not make error impossible.',
+    body: 'A grounded answer is generated from excerpts retrieved from the customer\'s own content — crawled website pages, uploaded documents, FAQs, product documentation, or structured data — rather than from the model\'s general knowledge alone. Keyword retrieval — blended with vector (semantic) retrieval when an embedding provider is configured — finds the relevant passages, a language model drafts the reply from them, and verification checks claims against the retrieved sources where that check applies. This reduces invented answers; it does not make error impossible.',
   },
   {
     title: 'How Citations Work',

@@ -34,7 +34,7 @@ const legacyArticles: BlogArticle[] = [
     excerpt: 'How retrieval strength, verification, and honest declines reduce unsupported answers — and what they cannot guarantee.',
     content: `Every AI support platform claims to deliver accurate answers. But accuracy isn't binary — it's a spectrum. A response can start strong and veer into uncertainty mid-sentence. Traditional systems evaluate confidence at the response level, if at all. That leaves a dangerous blind spot.
 
-BurFlow retrieves relevant excerpts from your own content with hybrid keyword and vector search, passes them to a language model as context, and checks generated claims against those sources where verification applies. When support is weak, it is designed to ask a clarifying question or decline honestly and capture the visitor details for your own team, instead of filling the gap from general knowledge.
+BurFlow retrieves relevant excerpts from your own content with keyword search, blended with vector (semantic) search when an embedding provider is configured, passes them to a language model as context, and checks generated claims against those sources where verification applies. When support is weak, it is designed to ask a clarifying question or decline honestly and capture the visitor details for your own team, instead of filling the gap from general knowledge.
 
 That reduces invented policy quotes and confident-sounding wrong answers; it does not eliminate them. Answer quality still depends on the accuracy of your source content, so reviewing conversations and fixing the underlying pages matters.`,
     author: 'Product Team',

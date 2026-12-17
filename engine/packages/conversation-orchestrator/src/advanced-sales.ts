@@ -1030,6 +1030,42 @@ export function dynamicChips(input: {
  * gets irrelevant text. Answer deterministically per vertical from
  * grounded facts only, or ask the one clarifying question.
  */
+export interface PlanPrice { name: string; amount: number }
+
+/**
+ * Plan name -> monthly amount pairs actually listed in THIS tenant's
+ * knowledge ("Starter $29/month", "Pro plan: $49", "$99 Advanced").
+ * No platform prices are baked in: a tenant whose knowledge lists
+ * Basic $19 / Growth $79 is answered with those, and a tenant with
+ * no listed plans gets no invented pricing.
+ */
+export function parsePlanPricing(knowledge: string): PlanPrice[] {
+  const kb = knowledge || '';
+  const names = 'Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise';
+  const found = new Map<string, number>();
+  const add = (name: string, amount: string) => {
+    const key = name.toLowerCase() === 'professional' ? 'Pro' : name[0].toUpperCase() + name.slice(1).toLowerCase();
+    const value = Number(amount);
+    if (Number.isFinite(value) && !found.has(key)) found.set(key, value);
+  };
+  for (const m of kb.matchAll(new RegExp(`\\b(${names})\\b(?:\\s+plan)?[^$\\n]{0,24}\\$\\s?(\\d+(?:\\.\\d{1,2})?)`, 'gi'))) add(m[1], m[2]);
+  for (const m of kb.matchAll(new RegExp(`\\$\\s?(\\d+(?:\\.\\d{1,2})?)(?:\\s*/\\s*(?:mo|month))?[^$\\n]{0,24}\\b(${names})\\b`, 'gi'))) add(m[2], m[1]);
+  return [...found.entries()]
+    .map(([name, amount]) => ({ name, amount }))
+    .sort((a, b) => a.amount - b.amount);
+}
+
+const fmtPlanAmount = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2));
+
+/** "Here are the plans: Free $0/month, Starter $29/month, ..." composed
+ *  only from listed plan pairs; null when fewer than two are listed. */
+export function composePlanPricingReply(knowledge: string): string | null {
+  const plans = parsePlanPricing(knowledge);
+  if (plans.length < 2 || !plans.some((pl) => pl.amount > 0)) return null;
+  const list = plans.map((pl) => `${pl.name} $${fmtPlanAmount(pl.amount)}/month`).join(', ');
+  return `Here are the plans: ${list}. Want help choosing, or shall I book a demo?`;
+}
+
 export function vagueBestProductReply(
   message: string,
   capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean; pet?: boolean },
@@ -1051,8 +1087,18 @@ export function vagueBestProductReply(
   if (!vague) return null;
   const kb = knowledge || '';
   if (capability.trialDemo || capability.vertical === 'saas') {
-    if (/\$\s?29\b/.test(kb) && /\$\s?49\b/.test(kb) && /\$\s?99\b/.test(kb)) {
-      return 'For most teams the Pro plan ($49/month) is the best fit; Starter is $29/month and Advanced $99/month, with a Free $0 plan to start. Tell me your website type and visitor volume and I will point you to the right plan — or I can book a demo.';
+    const plans = parsePlanPricing(kb);
+    const paid = plans.filter((pl) => pl.amount > 0);
+    if (paid.length >= 2) {
+      // Recommend the middle paid tier from the tenant's own listed
+      // plans (homepage knowledge: Starter/Pro/Advanced -> Pro).
+      const pick = paid[Math.floor((paid.length - 1) / 2)] || paid[0];
+      const others = paid.filter((pl) => pl !== pick)
+        .map((pl, i) => i === 0 ? `${pl.name} is $${fmtPlanAmount(pl.amount)}/month` : `${pl.name} $${fmtPlanAmount(pl.amount)}/month`);
+      const free = plans.find((pl) => pl.amount === 0);
+      const tail = [others.join(' and '), free ? `with a ${free.name} $0 plan to start` : '']
+        .filter(Boolean).join(', ');
+      return `For most teams the ${pick.name} plan ($${fmtPlanAmount(pick.amount)}/month) is the best fit${tail ? `; ${tail}` : ''}. Tell me your website type and visitor volume and I will point you to the right plan — or I can book a demo.`;
     }
     return 'The best fit depends on your website and volume. Tell me what your site sells and roughly how many visitors you get, and I will recommend the right plan — or I can book a demo.';
   }

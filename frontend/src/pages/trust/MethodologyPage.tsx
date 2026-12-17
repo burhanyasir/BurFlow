@@ -14,7 +14,7 @@ export default function MethodologyPage() {
         <section>
           <h2 className="text-xl font-semibold text-[var(--color-neutral-900)]">2. Retrieve before responding</h2>
           <p className="mt-2 text-[var(--color-neutral-600)] leading-relaxed">
-            Every visitor question is matched against your knowledge base using hybrid vector + keyword search.
+            Every visitor question is matched against your knowledge base using keyword search, blended with vector (semantic) search when an embedding provider is configured.
             The relevant excerpts are passed to the LLM as context.
           </p>
         </section>

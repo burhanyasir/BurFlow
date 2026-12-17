@@ -23,6 +23,9 @@ import { KnowledgeRetriever } from '@conversation-engine/knowledge-pipeline';
 import { authenticateRequest } from './auth';
 import { createLogger, metrics } from '@conversation-engine/logger';
 
+const defaultPiiDetector = new PiiDetector();
+const defaultGroundingVerifier = new GroundingVerifier(defaultPiiDetector);
+
 interface RateLimitState {
   minuteCount: number;
   hourCount: number;
@@ -80,6 +83,7 @@ export interface PipelineDeps {
   configStore: ConfigStore;
   dedupStore: DedupStore;
   vault?: SecretsVault;
+  /** Only used by the stage-5 fallback when no responseGenerator is configured. */
   llmApiKey?: string;
   authDisabled?: boolean;
   authenticatedTenantId?: string; // Used with authDisabled; skips authenticateRequest
@@ -187,7 +191,9 @@ export async function runPipeline(req: PipelineRequest, deps: PipelineDeps): Pro
   }
 
   const stages: StageDef[] = [
-    { name: 'stage-1-ingestion', timeoutMs: 1000, execute: (i) => stage1.execute(i, { tripWire: deps.tripWire, inputGuardrail: deps.inputGuardrail, piiDetector: deps.piiDetector }) },
+    // PII detection is deterministic and dependency-free: default it
+    // on so a caller omitting deps cannot silently disable it.
+    { name: 'stage-1-ingestion', timeoutMs: 1000, execute: (i) => stage1.execute(i, { tripWire: deps.tripWire, inputGuardrail: deps.inputGuardrail, piiDetector: deps.piiDetector ?? defaultPiiDetector }) },
     {
       name: 'stage-2-tenant-context',
       timeoutMs: 2000,
@@ -209,15 +215,23 @@ export async function runPipeline(req: PipelineRequest, deps: PipelineDeps): Pro
       },
     },
     {
+      // ONE BRAIN: exactly one generation per turn. Previously stage-5
+      // (stage-5-response-generation) generated an answer that
+      // stage-5b (response-generator) then overwrote, and the server
+      // enrichment brain generated a third, discarded answer — triple
+      // LLM spend/latency per turn. The response-generator output was
+      // the effective answer, so it is now the only generation here
+      // (stage-5 remains only as the either/or fallback for callers
+      // with no responseGenerator — never both). The streaming route
+      // runs this same pipeline and chunks the verified response
+      // (buffer-verify-then-stream), so it is also exactly one
+      // generation — never a raw second completion.
       name: 'stage-5-response-generation',
-      timeoutMs: 10000,
-      execute: (i) => stage5.execute(i, { apiKey: deps.llmApiKey }),
-    },
-    {
-      name: 'stage-5b-llm-enhancement',
       timeoutMs: 15000,
       execute: async (i) => {
-        if (!deps.responseGenerator) return { success: true };
+        if (!deps.responseGenerator) {
+          return stage5.execute(i, { apiKey: deps.llmApiKey });
+        }
         const { used } = await runLLMResponseGeneration(i.context, deps.responseGenerator, i.signal);
         if (!used && !i.context.generatedResponse) {
           i.context.generatedResponse = i.context.tenantConfig?.fallbackResponse || 'Service unavailable';
@@ -228,7 +242,14 @@ export async function runPipeline(req: PipelineRequest, deps: PipelineDeps): Pro
     {
       name: 'stage-6a-safety',
       timeoutMs: 3000,
-      execute: (i) => stage6a.execute(i, { outputGuardrail: deps.outputGuardrail, groundingVerifier: deps.groundingVerifier, piiDetector: deps.piiDetector }),
+      // Grounding verifier + PII default on (see stage-1): omitted
+      // deps must never mean an unverified response reaches a visitor
+      // on either the JSON or the streaming path.
+      execute: (i) => stage6a.execute(i, {
+        outputGuardrail: deps.outputGuardrail,
+        groundingVerifier: deps.groundingVerifier ?? defaultGroundingVerifier,
+        piiDetector: deps.piiDetector ?? defaultPiiDetector,
+      }),
     },
     {
       name: 'stage-7-persistence',

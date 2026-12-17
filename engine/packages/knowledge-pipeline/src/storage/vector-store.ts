@@ -21,8 +21,11 @@ export class SqliteVectorStore implements VectorStore {
   private db: Database.Database;
   private dimension: number;
 
-  constructor(db: Database.Database, dimension = 128) {
+  constructor(db: Database.Database, dimension = 1536) {
     this.db = db;
+    // Kept for call-site compatibility only. Vectors are stored at
+    // their full native length: truncating a real 1536-dim embedding
+    // to a configured 512/128 silently degraded cosine search.
     this.dimension = dimension;
     this.ensureTables();
   }
@@ -59,8 +62,12 @@ export class SqliteVectorStore implements VectorStore {
 
     const tx = this.db.transaction(() => {
       for (const r of records) {
-        const buf = Buffer.alloc(this.dimension * 4);
-        for (let i = 0; i < this.dimension && i < r.embedding.length; i++) {
+        // Never store empty or mock vectors: they poison cosine search
+        // and let a keyword-only deployment pose as hybrid.
+        if (!r.embedding || r.embedding.length === 0) continue;
+        if (/^mock/i.test((r.embeddingModel || '').trim())) continue;
+        const buf = Buffer.alloc(r.embedding.length * 4);
+        for (let i = 0; i < r.embedding.length; i++) {
           buf.writeFloatLE(r.embedding[i], i * 4);
         }
         insert.run(
@@ -80,7 +87,7 @@ export class SqliteVectorStore implements VectorStore {
       return [];
     }
 
-    let sql = 'SELECT chunk_id, document_id, tenant_id, embedding, content, metadata, knowledge_version FROM knowledge_vectors WHERE tenant_id = ? AND deleted = 0';
+    let sql = "SELECT chunk_id, document_id, tenant_id, embedding, content, metadata, knowledge_version, embedding_model FROM knowledge_vectors WHERE tenant_id = ? AND deleted = 0 AND embedding_model NOT LIKE 'mock%'";
     const params: any[] = [tenantId];
 
     if (filters) {
@@ -98,16 +105,24 @@ export class SqliteVectorStore implements VectorStore {
     // Pre-compute BM25 scores for the whole corpus if queryText provided
     const bm25Scores = queryText ? this.computeBM25(queryText, rows) : null;
 
+    const hasQueryVector = Array.isArray(query) && query.length > 0;
     for (const row of rows) {
       const embedding = this.bufferToEmbedding(row.embedding);
-      let similarity = this.cosineSimilarity(query, embedding);
+      // Vector component only on an exact dimension match: a legacy
+      // truncated/mock-dimension row must not cosine against a real
+      // query vector on a shared prefix.
+      const vectorScore = hasQueryVector && embedding.length === query.length
+        ? this.cosineSimilarity(query, embedding)
+        : 0;
       const metadata = JSON.parse(row.metadata || '{}');
+      const bm25 = bm25Scores ? (bm25Scores.get(row.chunk_id) || 0) : 0;
 
-      // Hybrid: blend cosine similarity with BM25 score
-      if (bm25Scores) {
-        const bm25 = bm25Scores.get(row.chunk_id) || 0;
-        similarity = similarity * 0.7 + bm25 * 0.3;
-      }
+      // Fusion: hybrid blend when a real query vector exists;
+      // BM25-only (honestly, full keyword score) when it does not.
+      let similarity: number;
+      if (hasQueryVector && bm25Scores) similarity = Math.max(0, vectorScore) * 0.7 + bm25 * 0.3;
+      else if (hasQueryVector) similarity = vectorScore;
+      else similarity = bm25;
 
       if (similarity >= threshold) {
         results.push({

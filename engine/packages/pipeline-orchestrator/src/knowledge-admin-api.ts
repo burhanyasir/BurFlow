@@ -225,11 +225,10 @@ export function createKnowledgeAdminRouter(
       const { query, topK = 5, threshold = 0.0, useHybridSearch = true } = req.body;
       if (!query) return res.status(400).json({ error: 'query is required' });
 
-      const { KnowledgeRetriever, OpenAIEmbeddingProvider } = await import('@conversation-engine/knowledge-pipeline');
-      const apiKey = process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY;
-      if (!apiKey) throw new Error('OPENROUTER_API_KEY is required for knowledge search in production');
-      const apiUrl = process.env.OPENROUTER_API_KEY ? 'https://openrouter.ai/api/v1/embeddings' : undefined;
-      const embedder = new OpenAIEmbeddingProvider(apiKey, 'text-embedding-3-small', 30000, apiUrl);
+      const { KnowledgeRetriever, createEmbeddingProviderFromEnv } = await import('@conversation-engine/knowledge-pipeline');
+      // No key -> keyword (BM25) only, labelled as such in the
+      // result's usedHybridSearch; never mock vectors, never a 500.
+      const embedder = createEmbeddingProviderFromEnv();
       const retriever = new KnowledgeRetriever(embedder, vectorStore);
 
       const results = await retriever.retrieve({

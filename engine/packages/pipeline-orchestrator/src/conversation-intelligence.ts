@@ -83,6 +83,9 @@ export async function enrichWithConversationIntelligence(
   // tenants that have none of those. Only CI scores are used here.
   const brainResult = await processConversationBrain({
     message,
+    // ONE BRAIN: pipeline already generated the answer; enrichment
+    // only needs CI scores/plan, never a second (discarded) generation.
+    scoringOnly: true,
     responseText: pipelineResponse.response,
     legacyMemory,
     tenantId,

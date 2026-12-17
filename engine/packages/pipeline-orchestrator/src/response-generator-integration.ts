@@ -10,33 +10,33 @@ export function buildGeneratorInput(context: TurnContext): GeneratorInput | null
   const state = context.sessionState?.data || {};
   const intel = state[INTEL_STATE_KEY] as any || {};
 
-  let conversationHistory = (context.conversationHistory || []).map(m => ({
-    role: m.role as 'user' | 'assistant' | 'system',
+  // History is visitor-influenced storage: never let a stored entry
+  // claim the system role. Platform per-turn instructions travel via
+  // platformInstructions, the prompt builder's only system channel.
+  const conversationHistory = (context.conversationHistory || []).map(m => ({
+    role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
     content: m.content,
   }));
 
-  // Inject system-level instruction for greeting bypass
+  const platformInstructions: string[] = [];
+
+  // Greeting handling instruction (platform-authored)
   if ((context as any).isGreeting) {
-    const greetingPrompts = [
+    platformInstructions.push([
       "The user sent a greeting. Respond with a warm, friendly welcome message. Introduce yourself as an AI assistant for Conversation Engine, a platform that turns documentation into instant answers with grounded AI.",
       "Suggest they can ask about: product features, pricing plans, integrations (Zendesk, Intercom, Slack), SSO/SAML, or how the grounding engine works.",
       "Keep the tone enthusiastic and helpful. End with a question to engage them.",
-    ];
-    conversationHistory = [
-      { role: 'system', content: greetingPrompts.join(' ') },
-      ...conversationHistory,
-    ];
+    ].join(' '));
   }
 
-  // RAG guardrail: inject system instruction when knowledge confidence is low
+  // RAG guardrail when knowledge confidence is low
   if ((context as any).knowledgeLowConfidence) {
-    const guardrailPrompt = [
+    platformInstructions.push([
       "IMPORTANT: The knowledge base results below have LOW CONFIDENCE scores and may not be relevant to the user's question.",
       "Do NOT answer the question using these low-confidence knowledge results.",
       "Instead, respond gracefully: explain that you focus on answering questions about Conversation Engine's product, documentation, features, pricing, and integrations.",
       "If the question appears to be about a topic outside of Conversation Engine, politely say: 'I'm sorry, I specialize in answering questions about Conversation Engine and our documentation. I can't help with that specific topic, but I'd be happy to tell you about our product, pricing, or how to get started.'",
-    ];
-    conversationHistory.unshift({ role: 'system', content: guardrailPrompt.join(' ') });
+    ].join(' '));
   }
 
   return {
@@ -96,6 +96,7 @@ export function buildGeneratorInput(context: TurnContext): GeneratorInput | null
     objections: intel.objections || [],
     topics: intel.topics || [],
     systemPrompt: context.tenantConfig?.llm.systemPrompt,
+    platformInstructions,
     tenantConfig: context.tenantConfig ? {
       model: context.tenantConfig.llm.model,
       temperature: context.tenantConfig.llm.temperature,

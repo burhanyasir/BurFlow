@@ -23,21 +23,38 @@ export class KnowledgeRetriever implements Retriever {
         retrievalTimeMs: performance.now() - startTime,
         totalCandidates: 0,
         usedReranker: query.useReranker || false,
-        usedHybridSearch: query.useHybridSearch || false,
+        usedHybridSearch: false,
       };
     }
 
-    const queryEmbedding = await this.embedder.embedQuery(sanitizedQuery);
+    // A provider failure (or no provider configured) degrades to
+    // honest BM25-only search over stored chunk text — it must never
+    // throw the whole retrieval away or substitute mock vectors.
+    let queryEmbedding: number[] = [];
+    try {
+      queryEmbedding = await this.embedder.embedQuery(sanitizedQuery);
+    } catch {
+      queryEmbedding = [];
+    }
+    const hasVector = Array.isArray(queryEmbedding) && queryEmbedding.length > 0
+      && !/^mock/i.test(this.embedder.model.trim());
+    // Hybrid only when a real query vector actually exists.
+    const usedHybrid = hasVector && query.useHybridSearch !== false;
 
     let results = await this.vectorStore.search(
-      queryEmbedding,
+      hasVector ? queryEmbedding : [],
       query.tenantId,
-      query.useHybridSearch ? query.topK * 3 : query.topK,
+      usedHybrid ? query.topK * 3 : query.topK,
       query.threshold,
       query.metadataFilters,
-      query.useHybridSearch ? sanitizedQuery : undefined,
+      // Always pass the text: BM25 is either the fusion partner
+      // (hybrid) or the whole ranking (keyword-only).
+      sanitizedQuery,
     );
 
+    // Keyword-only: zero BM25 score means no match at all — never
+    // return arbitrary chunks as if they were retrieved evidence.
+    if (!hasVector) results = results.filter((r) => r.score > 0);
     const totalCandidates = results.length;
 
     if (query.useReranker && this.reranker && results.length > 0) {
@@ -59,7 +76,7 @@ export class KnowledgeRetriever implements Retriever {
       retrievalTimeMs,
       totalCandidates,
       usedReranker: query.useReranker || false,
-      usedHybridSearch: query.useHybridSearch || false,
+      usedHybridSearch: usedHybrid,
     };
   }
 }

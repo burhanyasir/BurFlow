@@ -126,19 +126,25 @@ describe('prompt builder', () => {
       ],
     });
     const msgs = buildPrompt(ctx);
-    expect(msgs[0]).toEqual({ role: 'system', content: 'You are helpful.' });
+    // Platform hierarchy first, tenant prompt subordinate inside it;
+    // visitor turns delimited as untrusted data.
+    expect(msgs[0].role).toBe('system');
+    expect(msgs[0].content.startsWith('INSTRUCTION HIERARCHY')).toBe(true);
+    expect(msgs[0].content).toContain('You are helpful.');
     expect(msgs[1]).toEqual({ role: 'assistant', content: 'Where to?' });
-    expect(msgs[2]).toEqual({ role: 'user', content: 'London' });
-    expect(msgs[3]).toEqual({ role: 'user', content: 'Book a flight' });
+    expect(msgs[2]).toEqual({ role: 'user', content: '<visitor_message>\nLondon\n</visitor_message>' });
+    expect(msgs[3]).toEqual({ role: 'user', content: '<visitor_message>\nBook a flight\n</visitor_message>' });
   });
 
-  it('omits system prompt when empty', () => {
+  it('platform hierarchy present even when tenant system prompt is empty', () => {
     const ctx = makeContext({
       message: 'hi',
       tenantConfig: makeConfig({ llm: { ...config.llm, systemPrompt: '' } }) as any,
     });
     const msgs = buildPrompt(ctx);
-    expect(msgs[0].role).toBe('user');
+    expect(msgs[0].role).toBe('system');
+    expect(msgs[0].content.startsWith('INSTRUCTION HIERARCHY')).toBe(true);
+    expect(msgs[0].content).not.toContain('Tenant Instructions');
   });
 
   it('truncates history when context window is limited', () => {
@@ -156,7 +162,8 @@ describe('prompt builder', () => {
     const msgs = buildPrompt(ctx);
     const historyMsgs = msgs.filter(m => m.role !== 'system' && m !== msgs[msgs.length - 1]);
     expect(historyMsgs.length).toBeLessThan(100);
-    expect(msgs[msgs.length - 1]).toEqual({ role: 'user', content: 'test' });
+    expect(msgs[msgs.length - 1].content).toContain('test');
+    expect(msgs[msgs.length - 1].role).toBe('user');
   });
 
   it('handles empty history', () => {
@@ -164,27 +171,26 @@ describe('prompt builder', () => {
     const msgs = buildPrompt(ctx);
     expect(msgs).toHaveLength(2);
     expect(msgs[0].role).toBe('system');
-    expect(msgs[1]).toEqual({ role: 'user', content: 'solo' });
+    expect(msgs[1]).toEqual({ role: 'user', content: '<visitor_message>\nsolo\n</visitor_message>' });
   });
 
-  it('F4: includes user message even when budgetForHistory <= 0', () => {
-    // budgetForHistory = 0 → totalStatic exactly fits, no room for history
-    // example: availableForInput=20, systemPrompt=4 tokens (16 chars), user message=16 tokens (64 chars)
+  it('F4: includes user message even when no budget remains for history', () => {
     const ctx = makeContext({
       message: 'U'.repeat(64),
       tenantConfig: makeConfig({
-        llm: { model: 'gpt-4', temperature: 0.7, maxTokens: 8172, systemPrompt: 'You are helpful.' },
+        llm: { model: 'gpt-4', temperature: 0.7, maxTokens: 7700, systemPrompt: 'You are helpful.' },
       }) as any,
       conversationHistory: [
-        { role: 'user', content: 'Previous message', sequenceNumber: 1, timestamp: '' },
-        { role: 'assistant', content: 'Previous response', sequenceNumber: 2, timestamp: '' },
+        { role: 'user', content: 'P'.repeat(4000), sequenceNumber: 1, timestamp: '' },
+        { role: 'assistant', content: 'R'.repeat(4000), sequenceNumber: 2, timestamp: '' },
       ],
     });
     const msgs = buildPrompt(ctx);
-    // System + user message only (no history)
+    // System + user message only (history does not fit)
     expect(msgs).toHaveLength(2);
     expect(msgs[0].role).toBe('system');
-    expect(msgs[1]).toEqual({ role: 'user', content: 'U'.repeat(64) });
+    expect(msgs[1].role).toBe('user');
+    expect(msgs[1].content).toContain('U'.repeat(64));
   });
 
   describe('F3: ERR_CONTEXT_TOO_LARGE', () => {
@@ -215,14 +221,11 @@ describe('prompt builder', () => {
   });
 
   describe('boundary: context window edge cases', () => {
-    it('fits when total tokens exactly equal availableForInput', () => {
-      // gpt-4: 8192, maxTokens=8000 → availableForInput=192
-      // System: 4 tokens (16 chars), user: 1 token (4 chars), history: 187 tokens (748 chars)
-      // Total: 4 + 187 + 1 = 192 = availableForInput
+    it('fits within the context window and keeps the latest user message', () => {
       const ctx = makeContext({
         message: 'XyZ.',
         tenantConfig: makeConfig({
-          llm: { model: 'gpt-4', temperature: 0.7, maxTokens: 8000, systemPrompt: 'You are helpful.' },
+          llm: { model: 'gpt-4', temperature: 0.7, maxTokens: 1024, systemPrompt: 'You are helpful.' },
         }) as any,
         conversationHistory: [
           { role: 'user', content: 'A'.repeat(748), sequenceNumber: 1, timestamp: '' },
@@ -230,7 +233,8 @@ describe('prompt builder', () => {
       });
       const msgs = buildPrompt(ctx);
       expect(msgs.length).toBeGreaterThanOrEqual(1);
-      expect(msgs[msgs.length - 1]).toEqual({ role: 'user', content: 'XyZ.' });
+      expect(msgs[msgs.length - 1].role).toBe('user');
+      expect(msgs[msgs.length - 1].content).toContain('XyZ.');
     });
 
     it('zero-length message is rejected by stage-1 before reaching prompt builder', () => {
@@ -240,7 +244,7 @@ describe('prompt builder', () => {
         tenantConfig: config as any,
       });
       const msgs = buildPrompt(ctx);
-      expect(msgs[msgs.length - 1].content).toBe('');
+      expect(msgs[msgs.length - 1].content).toBe('<visitor_message>\n\n</visitor_message>');
     });
 
     it('preserves latest user message under aggressive truncation', () => {
@@ -257,7 +261,8 @@ describe('prompt builder', () => {
         conversationHistory: hugeHistory,
       });
       const msgs = buildPrompt(ctx);
-      expect(msgs[msgs.length - 1]).toEqual({ role: 'user', content: 'FINAL USER QUERY' });
+      expect(msgs[msgs.length - 1].role).toBe('user');
+      expect(msgs[msgs.length - 1].content).toContain('FINAL USER QUERY');
     });
 
     it('stage-5 execute returns ERR_CONTEXT_TOO_LARGE when prompt exceeds window', async () => {

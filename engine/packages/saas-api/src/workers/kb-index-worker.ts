@@ -3,14 +3,14 @@ import type { SqlDatabase } from '@conversation-engine/saas-core';
 import { assertPublicUrl } from '@conversation-engine/saas-core';
 import {
   KnowledgePipeline, ContentNormalizer, ContentChunker,
-  MockEmbeddingProvider, OpenAIEmbeddingProvider,
+  createEmbeddingProviderFromEnv,
   SqliteVectorStore, SqliteKnowledgeStore,
   WebsiteCrawler, HtmlParser, TextParser, MarkdownParser, FaqParser,
 } from '@conversation-engine/knowledge-pipeline';
 import type { ParsedDocument } from '@conversation-engine/knowledge-pipeline';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { KbJobQueue, type KbJob } from './kb-job-queue';
-import { persistCrawledPages, embeddingProviderFromEnv, sweepStaleCrawlPagesDetailed, sweepBlockReason, sweepBlockedWarning, sweepMassDeleteWarning, SWEEP_FAILED_WARNING } from '../utils/knowledge-indexing';
+import { persistCrawledPages, embeddingProviderFromEnv, embeddingModelLabel, sweepStaleCrawlPagesDetailed, sweepBlockReason, sweepBlockedWarning, sweepMassDeleteWarning, SWEEP_FAILED_WARNING } from '../utils/knowledge-indexing';
 
 /** Deterministic crawl failure: retrying will not produce chunks. */
 export class ZeroChunksError extends Error {
@@ -319,6 +319,7 @@ export class KbIndexWorker {
         metadata: doc.metadata?.kind ? { kind: doc.metadata.kind } : undefined,
       })),
       embedTexts: embeddingProviderFromEnv(this.deps.embeddingApiKey),
+      embeddingModel: embeddingModelLabel(this.deps.embeddingApiKey) || undefined,
       crawledBy: 'kb-index-worker',
       jobId: job.id,
     });
@@ -390,12 +391,9 @@ export class KbIndexWorker {
   // ── Pipeline Factory ──────────────────────────────────────────
 
   private createPipeline(): KnowledgePipeline {
-    const dimension = this.deps.embeddingDimension || 512;
-    const apiKey = process.env.OPENROUTER_API_KEY || this.deps.embeddingApiKey;
-    const apiUrl = process.env.OPENROUTER_API_KEY ? 'https://openrouter.ai/api/v1/embeddings' : undefined;
-    const embedder = apiKey
-      ? new OpenAIEmbeddingProvider(apiKey, 'text-embedding-3-small', 30000, apiUrl)
-      : new MockEmbeddingProvider(dimension);
+    const dimension = this.deps.embeddingDimension || 1536;
+    // Real provider when configured; keyword-only, never mock.
+    const embedder = createEmbeddingProviderFromEnv(this.deps.embeddingApiKey);
 
     const knowledgeRawDb = this.deps.knowledgeDb
       ? (this.deps.knowledgeDb as unknown as Database.Database)

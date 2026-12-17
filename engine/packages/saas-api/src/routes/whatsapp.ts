@@ -339,6 +339,10 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
     // Booking parity: WhatsApp runs the same deterministic booking flow
     // as the widget and stores the same bookingRequests record, so a
     // WhatsApp booking is visible/decidable in the dashboard.
+    // Tenant business profile, shared by booking classification and
+    // the brain turn below (widget chat passes it; WhatsApp previously
+    // did not, so a store tenant got the generic/SaaS brain on WhatsApp).
+    let businessProfile: Record<string, unknown> | undefined;
     {
       // Same tenant classification as widget chat: profile + domain +
       // knowledge. Without it a store tenant took appointment
@@ -348,6 +352,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
         try {
           const wc: any = options.widgetConfigRepo.get(tenantId);
           const profile: Record<string, unknown> = { ...(wc?.businessProfile || {}) };
+          businessProfile = profile;
           if (wc?.companyName) profile.companyName = wc.companyName;
           if (wc?.allowedDomains?.length) profile.domain = profile.domain || wc.allowedDomains[0];
           let knowledge = '';
@@ -457,6 +462,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
       tenantId,
       brainFunction: brainFn,
       knowledgeBaseProvider: kb,
+      businessProfile,
       policy: {
         qualification: DEFAULT_TENANT_POLICY.qualification,
         cta: DEFAULT_TENANT_POLICY.cta,

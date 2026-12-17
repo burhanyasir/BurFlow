@@ -239,9 +239,13 @@ export async function executePipeline(input: PipelineInput): Promise<PipelineRes
     // Generate quickReplies for rapport responses
     const rapportBrainInput = {
       message,
+      // ONE BRAIN: rapport reply is already deterministic; the brain
+      // only scores/chips here and must not burn an LLM generation
+      // whose text would be discarded.
+      scoringOnly: true,
       responseText: rapportResult.response,
       legacyMemory: {
-        turns: [{ message, response: rapportResult.response, polarity: 0, frustration: 0.1, urgency: 0.1, timestamp: Date.now() }],
+        turns: (state.recentTurns || []).map((t) => ({ ...t, polarity: 0, frustration: 0.1, urgency: 0.1 })),
         turnCount: state.turnCount,
         persona: state.knownFacts.industry || 'small_business',
         funnelStage: state.stage,
@@ -459,9 +463,15 @@ function mapStrategyToStage(strategy: Strategy): ConversationStage {
 }
 
 function buildBrainInput(message: string, state: OrchestratorState, policy: PolicyDecision, tenantId?: string, kbProvider?: KnowledgeBaseProvider, businessProfile?: Record<string, unknown>): any {
-  const turns = state.turnCount > 0
-    ? [{ message: state.lastUserMessage || '', response: state.lastBotMessage || '', polarity: 0, frustration: 0, urgency: 0, timestamp: Date.now() }]
-    : [];
+  // Multi-turn memory: hand the brain the bounded last-N turns for
+  // THIS tenant+visitor (state is keyed tenant+session), not just the
+  // previous turn. Fall back to lastUser/lastBot for state objects
+  // created before recentTurns existed.
+  const turns = (state.recentTurns && state.recentTurns.length > 0)
+    ? state.recentTurns.map((t) => ({ ...t, polarity: 0, frustration: 0, urgency: 0 }))
+    : state.turnCount > 0
+      ? [{ message: state.lastUserMessage || '', response: state.lastBotMessage || '', polarity: 0, frustration: 0, urgency: 0, timestamp: Date.now() }]
+      : [];
 
   return {
     message,

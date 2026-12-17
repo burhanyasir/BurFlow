@@ -62,9 +62,13 @@ export function createInitialState(sessionId: string, tenantId: string, policy?:
     turnsSinceLastQualification: 0,
     repeatedQuestionCount: 0,
     conversationSummary: '',
+    recentTurns: [],
     lastStrategy: null,
   };
 }
+
+export const MAX_RECENT_TURNS = 8;
+export const MAX_RECENT_TURN_CHARS = 1000;
 
 export class ConversationStateManager {
   // Keyed by tenant+session: sessionIds are client-supplied and only unique
@@ -146,6 +150,17 @@ export class ConversationStateManager {
     state.turnCount++;
     state.lastUserMessage = userMessage;
     state.lastBotMessage = botResponse;
+    // Bounded multi-turn memory: last N turns, each field capped, so
+    // a long chat cannot grow state (or the brain prompt) unbounded.
+    if (!Array.isArray(state.recentTurns)) state.recentTurns = [];
+    state.recentTurns.push({
+      message: String(userMessage || '').slice(0, MAX_RECENT_TURN_CHARS),
+      response: String(botResponse || '').slice(0, MAX_RECENT_TURN_CHARS),
+      timestamp: Date.now(),
+    });
+    if (state.recentTurns.length > MAX_RECENT_TURNS) {
+      state.recentTurns = state.recentTurns.slice(-MAX_RECENT_TURNS);
+    }
     state.turnsSinceLastQualification++;
     state.metrics.conversationLength = state.turnCount;
 

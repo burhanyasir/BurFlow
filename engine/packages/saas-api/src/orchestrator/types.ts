@@ -161,6 +161,12 @@ export interface ConversationQualityMetrics {
   fallbackFrequency: number;
 }
 
+export interface RecentTurn {
+  message: string;
+  response: string;
+  timestamp: number;
+}
+
 export interface OrchestratorState {
   sessionId: string;
   tenantId: string;
@@ -185,5 +191,9 @@ export interface OrchestratorState {
   turnsSinceLastQualification: number;
   repeatedQuestionCount: number;
   conversationSummary: string;
+  /** Bounded last-N visitor/assistant turns for multi-turn memory.
+   *  Scoped by the state manager's tenant+session key; never shared
+   *  across tenants or visitors. */
+  recentTurns: RecentTurn[];
   lastStrategy: Strategy | null;
 }

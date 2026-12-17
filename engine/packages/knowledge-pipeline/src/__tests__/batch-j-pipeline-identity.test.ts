@@ -6,10 +6,17 @@ import {
   SqliteVectorStore, SqliteKnowledgeStore, KnowledgePipeline,
 } from '../index';
 
+/** Deterministic stand-in for a REAL embedding provider in tests.
+ * MockEmbeddingProvider vectors are (correctly) never stored/served,
+ * so pipeline/retrieval tests simulate a configured provider. */
+class TestEmbeddingProvider extends MockEmbeddingProvider {
+  override readonly model = 'test-embedding-model';
+}
+
 function makePipeline(db: Database.Database) {
   const pipeline = new KnowledgePipeline(
     new ContentNormalizer(), new ContentChunker(),
-    new MockEmbeddingProvider(64), new SqliteVectorStore(db, 64),
+    new TestEmbeddingProvider(64), new SqliteVectorStore(db, 64),
     new SqliteKnowledgeStore(db), db,
   );
   pipeline.registerParser(new TextParser());

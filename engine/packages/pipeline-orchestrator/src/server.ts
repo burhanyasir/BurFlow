@@ -11,17 +11,17 @@ import { InputGuardrailEngine, CircuitBreaker, NoopProvider } from '@conversatio
 import { PiiDetector } from '@conversation-engine/pii-detector';
 import { OutputGuardrailEngine, CircuitBreaker as OutputCircuitBreaker, NoopProvider as OutputNoopProvider } from '@conversation-engine/output-guardrail';
 import { GroundingVerifier } from '@conversation-engine/grounding-verifier';
-import { StreamingOpenAIChatProvider, buildPrompt } from '@conversation-engine/stage-5-response-generation';
 import { existsSync, mkdirSync } from 'fs';
 import { randomUUID } from 'crypto';
 import { join } from 'path';
 import { createLogger, generateRequestId, runWithContext, RequestContext, createContextLogger, metrics } from '@conversation-engine/logger';
 import { enrichWithConversationIntelligence } from './conversation-intelligence';
+import { createChatStreamHandler } from './chat-stream';
 import { ResponseGenerator } from '@conversation-engine/response-generator';
 import { createAdminRouter } from './admin-api';
 import { AdminStore } from './admin-store';
 import {
-  ContentNormalizer, ContentChunker, MockEmbeddingProvider,
+  ContentNormalizer, ContentChunker, createEmbeddingProviderFromEnv, embeddingRetrievalMode,
   SqliteVectorStore, SqliteKnowledgeStore, KnowledgePipeline,
   TextParser, MarkdownParser, HtmlParser, FaqParser, CsvFaqParser, PdfParser, DocxParser, WebsiteCrawler,
 } from '@conversation-engine/knowledge-pipeline';
@@ -41,10 +41,10 @@ const DATA_DIR = process.env.DATA_DIR || join(__dirname, '..', '..', '..', 'data
 
 // Production guard: reject development-only configurations
 const NODE_ENV = process.env.NODE_ENV || 'development';
-if (NODE_ENV === 'production') {
-  if (!process.env.OPENROUTER_API_KEY && !process.env.OPENAI_API_KEY) {
-    throw new Error('OPENROUTER_API_KEY is required in production. Mock embeddings are not allowed.');
-  }
+if (NODE_ENV === 'production' && embeddingRetrievalMode() !== 'hybrid') {
+  // Honest degradation, not a boot failure and never mock vectors:
+  // retrieval runs keyword (BM25) only until a key is configured.
+  logger.warn('No OPENROUTER_API_KEY/OPENAI_API_KEY: knowledge retrieval is keyword (BM25) only, not hybrid');
 }
 
 const MESSAGE_MAX_LENGTH = 4000; // visitor message cap, matches saas-api MESSAGE_MAX
@@ -110,8 +110,8 @@ knowledgeDb.pragma('busy_timeout = 5000');
 
 const knowledgeNormalizer = new ContentNormalizer();
 const knowledgeChunker = new ContentChunker();
-const knowledgeEmbedder = new MockEmbeddingProvider(128);
-const knowledgeVectorStore = new SqliteVectorStore(knowledgeDb, 128);
+const knowledgeEmbedder = createEmbeddingProviderFromEnv();
+const knowledgeVectorStore = new SqliteVectorStore(knowledgeDb, 1536);
 const knowledgeSnapshotStore = new SqliteKnowledgeStore(knowledgeDb);
 const knowledgePipeline = new KnowledgePipeline(
   knowledgeNormalizer,
@@ -488,121 +488,45 @@ app.post('/api/chat', async (req, res) => {
   }
 });
 
-// SSE streaming endpoint
-app.post('/api/chat/stream', async (req, res) => {
-  try {
-    const validation = validateChatInput(req.body);
-    if (validation.errors.length > 0) {
-      return res.status(400).json({ error: 'Validation failed', details: validation.errors });
+// SSE streaming endpoint — buffer-verify-then-stream (chat-stream.ts).
+// The stream carries the JSON pipeline's verified response chunked
+// after the fact; it never streams raw LLM tokens. Crisis intercept,
+// retrieval grounding, stage-6a verifier/guardrail/PII, tenant rate
+// limit and the empty-bubble guard are therefore identical on both
+// paths. (The old handler discarded the pipeline response and
+// streamed an ungrounded second completion — a full safety bypass.)
+app.post('/api/chat/stream', createChatStreamHandler({
+  validate: validateChatInput,
+  resolveTenant,
+  ensureSession: async (tenantId, providedSessionId) => {
+    if (!providedSessionId) {
+      const session = await sessionStore.createSession(tenantId, 1);
+      return session.sessionId;
     }
-
-    const { message, sessionId } = req.body;
-    const headers = req.headers as Record<string, string>;
-
-    const apiKey = process.env.LLM_API_KEY;
-    if (!apiKey) {
-      return res.status(503).json({ error: 'Streaming not configured (no LLM_API_KEY)' });
+    const existing = await sessionStore.loadSession(tenantId, providedSessionId);
+    if (!existing) {
+      const session = await sessionStore.createSession(tenantId, 1, 1440, providedSessionId);
+      return session.sessionId;
     }
-
-    // Resolve tenant from API key (single auth call)
-    const resolvedTenant = await resolveTenant(headers);
-    if (!resolvedTenant) {
-      return res.status(401).json({ error: 'Valid API key required' });
-    }
-    const resolvedSessionId = sessionId || (req.headers['x-session-id'] as string) || '';
-    let effectiveSessionId = resolvedSessionId;
-    if (!resolvedSessionId) {
-      const session = await sessionStore.createSession(resolvedTenant, 1);
-      effectiveSessionId = session.sessionId;
-    } else {
-      const existing = await sessionStore.loadSession(resolvedTenant, resolvedSessionId);
-      if (!existing) {
-        const session = await sessionStore.createSession(resolvedTenant, 1, 1440, resolvedSessionId);
-        effectiveSessionId = session.sessionId;
-      }
-    }
-
-    // Run pipeline for auth, safety, and context loading (uses non-streaming provider)
-    const pipelineResult = await runPipeline({
+    return providedSessionId;
+  },
+  runTurn: async ({ message, tenantId, sessionId, headers, ip }) => {
+    const result = await runPipeline({
       rawMessage: message,
-      headers: { ...headers, 'x-tenant-id': resolvedTenant, 'x-session-id': effectiveSessionId },
-      ip: req.ip || '',
-    }, { ...deps, llmApiKey: undefined, authDisabled: true, authenticatedTenantId: resolvedTenant });
-
-    // If pipeline rejected the request, return the error
-    if (pipelineResult.statusCode !== 200) {
-      return res.status(pipelineResult.statusCode).json({
-        response: pipelineResult.response,
-        turnId: pipelineResult.turnId,
-        error: pipelineResult.error ? { code: pipelineResult.error.errorCode, message: pipelineResult.error.message } : undefined,
-      });
-    }
-
-  // Set SSE headers
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no');
-  res.flushHeaders();
-
-  const controller = new AbortController();
-  req.on('close', () => controller.abort());
-
-  try {
-    const tenantConfig = await configStore.latestVersion(resolvedTenant);
-    if (!tenantConfig) {
-      res.write(`data: ${JSON.stringify({ type: 'error', error: 'No tenant config' })}\n\n`);
-      res.write('data: [DONE]\n\n');
-      return res.end();
-    }
-
-    const provider = new StreamingOpenAIChatProvider(apiKey);
-    const llmConfig = {
-      model: tenantConfig.llm.model,
-      temperature: tenantConfig.llm.temperature,
-      maxTokens: tenantConfig.llm.maxTokens,
+      headers: { ...headers, 'x-tenant-id': tenantId, 'x-session-id': sessionId },
+      ip,
+    }, { ...deps, authDisabled: true, authenticatedTenantId: tenantId });
+    return {
+      statusCode: result.statusCode,
+      response: result.response,
+      turnId: result.turnId || sessionId,
+      error: result.error
+        ? { code: result.error.errorCode, message: result.error.message }
+        : undefined,
     };
-
-    // Build prompt from pipeline context (system prompt + user message)
-    const messages = [
-      { role: 'system' as const, content: tenantConfig.llm.systemPrompt },
-      { role: 'user' as const, content: message },
-    ];
-
-    let fullContent = '';
-
-    for await (const chunk of provider.generateStream(messages, llmConfig, controller.signal)) {
-      fullContent += chunk.delta;
-      res.write(`data: ${JSON.stringify({ type: 'token', content: chunk.delta })}\n\n`);
-
-      if (chunk.finishReason) {
-        res.write(`data: ${JSON.stringify({ type: 'done', finishReason: chunk.finishReason })}\n\n`);
-      }
-    }
-
-    // Send final metadata
-    res.write(`data: ${JSON.stringify({
-      type: 'complete',
-      turnId: effectiveSessionId,
-      fullContent,
-    })}\n\n`);
-    res.write('data: [DONE]\n\n');
-  } catch (err: any) {
-    if (err.code === 'ERR_LLM_TIMEOUT' || controller.signal.aborted) {
-      res.write(`data: ${JSON.stringify({ type: 'error', error: 'Stream cancelled' })}\n\n`);
-    } else {
-      res.write(`data: ${JSON.stringify({ type: 'error', error: err.message || 'Stream error' })}\n\n`);
-    }
-  } finally {
-    res.end();
-  }
-  } catch (err: any) {
-    logger.error({ err }, 'Stream request failed');
-    if (!res.headersSent) {
-      res.status(500).json({ error: 'Internal server error' });
-    }
-  }
-});
+  },
+  onError: (err) => logger.error({ err }, 'Stream request failed'),
+}));
 
 // ─── Admin API (session intelligence) ──────────────────────────
 // Internal auth middleware for admin routes — requires x-tenant-id + valid API key

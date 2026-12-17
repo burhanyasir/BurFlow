@@ -70,6 +70,14 @@ export interface GeneratorInput {
   objections: string[];
   topics: string[];
   systemPrompt?: string;
+  /**
+   * Platform-authored per-turn instructions (codebase strings only,
+   * e.g. greeting handling, low-confidence knowledge guardrail).
+   * This is the ONLY channel for per-turn system instructions:
+   * conversationHistory entries claiming the system role are demoted
+   * to visitor turns by the prompt builder.
+   */
+  platformInstructions?: string[];
   tenantConfig?: {
     model: string;
     temperature: number;

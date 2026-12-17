@@ -14,6 +14,13 @@ import {
   WebsiteKnowledgeEngine,
 } from '../index';
 
+/** Deterministic stand-in for a REAL embedding provider in tests.
+ * MockEmbeddingProvider vectors are (correctly) never stored/served,
+ * so pipeline/retrieval tests simulate a configured provider. */
+class TestEmbeddingProvider extends MockEmbeddingProvider {
+  override readonly model = 'test-embedding-model';
+}
+
 // ─── Phase 1: Parsers ────────────────────────────────────
 describe('Document Parsers', () => {
   describe('TextParser', () => {
@@ -591,12 +598,12 @@ describe('Knowledge Store', () => {
 describe('Retrieval', () => {
   let db: Database.Database;
   let vectorStore: SqliteVectorStore;
-  let embedder: MockEmbeddingProvider;
+  let embedder: TestEmbeddingProvider;
 
   beforeEach(async () => {
     db = new Database(':memory:');
     vectorStore = new SqliteVectorStore(db, 64);
-    embedder = new MockEmbeddingProvider(64);
+    embedder = new TestEmbeddingProvider(64);
 
     const chunks = [
       { content: 'Cats are domestic animals that love to sleep and eat fish', cat: 'pets', doc: 'd1' },
@@ -694,12 +701,12 @@ describe('Retrieval', () => {
     await store.upsert([
       {
         chunkId: 'shared-t1', tenantId: 't1', documentId: sharedDocId, knowledgeVersion: 1,
-        embeddingVersion: 'v1', embeddingModel: 'mock', chunkingVersion: '1', embedding: query,
+        embeddingVersion: 'v1', embeddingModel: 'test-embedding-model', chunkingVersion: '1', embedding: query,
         metadata: { category: 'sales', content: 'tenant one copy' }, deleted: false,
       },
       {
         chunkId: 'shared-t2', tenantId: 't2', documentId: sharedDocId, knowledgeVersion: 1,
-        embeddingVersion: 'v1', embeddingModel: 'mock', chunkingVersion: '1', embedding: query,
+        embeddingVersion: 'v1', embeddingModel: 'test-embedding-model', chunkingVersion: '1', embedding: query,
         metadata: { category: 'sales', content: 'tenant two copy' }, deleted: false,
       },
     ]);
@@ -910,7 +917,7 @@ describe('Integration: Knowledge Pipeline', () => {
     pipeline = new KnowledgePipeline(
       new ContentNormalizer(),
       new ContentChunker(),
-      new MockEmbeddingProvider(64),
+      new TestEmbeddingProvider(64),
       new SqliteVectorStore(db, 64),
       new SqliteKnowledgeStore(db),
       db,
@@ -960,7 +967,7 @@ describe('Integration: Knowledge Pipeline', () => {
     await pipeline.processDocument(id1, 'Cats are animals');
     await pipeline.processDocument(id2, 'Dogs are animals');
 
-    const embedder = new MockEmbeddingProvider(64);
+    const embedder = new TestEmbeddingProvider(64);
     const vectorStore = new SqliteVectorStore(db, 64);
     const retriever = new KnowledgeRetriever(embedder, vectorStore);
 
@@ -995,7 +1002,7 @@ describe('Integration: Knowledge Pipeline', () => {
     const docId = await pipeline.enqueue('t1', 'text', 'eiffel.txt', content);
     await pipeline.processDocument(docId, content);
 
-    const embedder = new MockEmbeddingProvider(64);
+    const embedder = new TestEmbeddingProvider(64);
     const vectorStore = new SqliteVectorStore(db, 64);
     const retriever = new KnowledgeRetriever(embedder, vectorStore);
 
@@ -1020,7 +1027,7 @@ describe('Performance', () => {
     const pipeline = new KnowledgePipeline(
       new ContentNormalizer(),
       new ContentChunker({ chunkSize: 500, overlap: 50 }),
-      new MockEmbeddingProvider(64),
+      new TestEmbeddingProvider(64),
       new SqliteVectorStore(db, 64),
       new SqliteKnowledgeStore(db),
       db,
@@ -1040,7 +1047,7 @@ describe('Performance', () => {
 
   it('retrieval latency under 100ms', async () => {
     const db = new Database(':memory:');
-    const embedder = new MockEmbeddingProvider(64);
+    const embedder = new TestEmbeddingProvider(64);
     const vectorStore = new SqliteVectorStore(db, 64);
 
     const records = Array.from({ length: 100 }, (_, i) => ({
@@ -1067,7 +1074,7 @@ describe('Performance', () => {
     const pipeline = new KnowledgePipeline(
       new ContentNormalizer(),
       new ContentChunker(),
-      new MockEmbeddingProvider(64),
+      new TestEmbeddingProvider(64),
       new SqliteVectorStore(db, 64),
       new SqliteKnowledgeStore(db),
       db,
@@ -1100,7 +1107,7 @@ describe('Audit Remediation', () => {
       const pipeline = new KnowledgePipeline(
         new ContentNormalizer(),
         new ContentChunker(),
-        new MockEmbeddingProvider(64),
+        new TestEmbeddingProvider(64),
         new SqliteVectorStore(db, 64),
         new SqliteKnowledgeStore(db),
         db,
@@ -1141,7 +1148,7 @@ describe('Audit Remediation', () => {
       const pipeline = new KnowledgePipeline(
         new ContentNormalizer(),
         new ContentChunker(),
-        new MockEmbeddingProvider(64),
+        new TestEmbeddingProvider(64),
         new SqliteVectorStore(db, 64),
         new SqliteKnowledgeStore(db),
         db,
@@ -1162,7 +1169,7 @@ describe('Audit Remediation', () => {
       const pipeline = new KnowledgePipeline(
         new ContentNormalizer(),
         new ContentChunker(),
-        new MockEmbeddingProvider(64),
+        new TestEmbeddingProvider(64),
         new SqliteVectorStore(db, 64),
         new SqliteKnowledgeStore(db),
         db,
@@ -1179,7 +1186,7 @@ describe('Audit Remediation', () => {
       const pipeline = new KnowledgePipeline(
         new ContentNormalizer(),
         new ContentChunker(),
-        new MockEmbeddingProvider(64),
+        new TestEmbeddingProvider(64),
         new SqliteVectorStore(db, 64),
         new SqliteKnowledgeStore(db),
         db,
@@ -1195,7 +1202,7 @@ describe('Audit Remediation', () => {
       const pipeline = new KnowledgePipeline(
         new ContentNormalizer(),
         new ContentChunker(),
-        new MockEmbeddingProvider(64),
+        new TestEmbeddingProvider(64),
         new SqliteVectorStore(db, 64),
         new SqliteKnowledgeStore(db),
         db,
@@ -1212,7 +1219,7 @@ describe('Audit Remediation', () => {
       const pipeline = new KnowledgePipeline(
         new ContentNormalizer(),
         new ContentChunker(),
-        new MockEmbeddingProvider(64),
+        new TestEmbeddingProvider(64),
         new SqliteVectorStore(db, 64),
         new SqliteKnowledgeStore(db),
         db,
@@ -1267,7 +1274,7 @@ describe('Audit Remediation', () => {
       const pipeline = new KnowledgePipeline(
         new ContentNormalizer(),
         new ContentChunker(),
-        new MockEmbeddingProvider(64),
+        new TestEmbeddingProvider(64),
         new SqliteVectorStore(db, 64),
         new SqliteKnowledgeStore(db),
         db,
@@ -1291,7 +1298,7 @@ describe('Audit Remediation', () => {
       const pipeline = new KnowledgePipeline(
         new ContentNormalizer(),
         new ContentChunker(),
-        new MockEmbeddingProvider(64),
+        new TestEmbeddingProvider(64),
         new SqliteVectorStore(db, 64),
         new SqliteKnowledgeStore(db),
         db,
@@ -1306,7 +1313,7 @@ describe('Audit Remediation', () => {
       const pipeline = new KnowledgePipeline(
         new ContentNormalizer(),
         new ContentChunker(),
-        new MockEmbeddingProvider(64),
+        new TestEmbeddingProvider(64),
         new SqliteVectorStore(db, 64),
         new SqliteKnowledgeStore(db),
         db,
@@ -1325,7 +1332,7 @@ describe('Audit Remediation', () => {
       const pipeline = new KnowledgePipeline(
         new ContentNormalizer(),
         new ContentChunker(),
-        new MockEmbeddingProvider(64),
+        new TestEmbeddingProvider(64),
         new SqliteVectorStore(db, 64),
         new SqliteKnowledgeStore(db),
         db,

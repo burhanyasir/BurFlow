@@ -9,7 +9,7 @@ export function handleObjection(message: string): ObjectionResult {
       isObjection: true,
       category: 'price',
       groundedAnswer:
-        "Our pricing reflects continuous vector search hosting, zero-hallucination verification, and instant doc re-indexing. Our Professional plan ($99/mo) includes 10,000 messages and 10 Knowledge Bases, typically saving 120+ hours of support agent bandwidth each month. You can start on the Free plan with no credit card required and upgrade when you need more.",
+        "Pricing depends on the plan that fits your volume — the current plans and prices are listed on the pricing page, and you can start free and upgrade when you need more. Tell me your visitor volume and I will point you to the right tier.",
       sources: ['Pricing Overview', 'Value Proposition'],
       proof: 'Pricing vs value summary with estimated ROI calculations',
       documentation: '/docs/pricing-comparison',
@@ -26,7 +26,7 @@ export function handleObjection(message: string): ObjectionResult {
       isObjection: true,
       category: 'security',
       groundedAnswer:
-        "Conversation Engine uses a 4-stage grounding verification pipeline: 1) Document indexing, 2) Hybrid semantic vector search, 3) Cross-encoder re-ranking, and 4) Output grounding verifications. If an answer cannot be sourced strictly from your docs, the bot provides an honest fallback instead of guessing.",
+        "Answers are retrieved from your own indexed content with keyword (BM25) search — blended with vector similarity when embeddings are available for the workspace — and verification checks generated claims against those sources where that check applies. When support is weak, it is designed to clarify or decline honestly instead of guessing; that reduces invented answers, it does not make them impossible.",
       sources: ['How It Works', 'Grounding Architecture'],
       proof: 'Grounding pipeline and verification summary',
       documentation: '/docs/grounding-and-verification',
@@ -77,7 +77,7 @@ export function handleObjection(message: string): ObjectionResult {
       isObjection: true,
       category: 'competition',
       groundedAnswer:
-        "Unlike raw ChatGPT wrappers which hallucinate facts, Conversation Engine strictly grounds every answer in your official docs with exact source citations. And unlike legacy platforms that charge steep per-resolution fees, we offer predictable flat monthly plans ($49–$99/mo) with 10-minute setup.",
+        "Unlike a raw ChatGPT wrapper answering from general knowledge, we retrieve from your own content and checks claims against those sources where verification applies, declining honestly when support is weak. Pricing is flat monthly plans listed on the pricing page, not per-resolution fees.",
       sources: ['Competitive Positioning', 'Pricing Overview'],
       proof: 'Comparison summary and differentiation highlights',
       documentation: '/docs/compare',

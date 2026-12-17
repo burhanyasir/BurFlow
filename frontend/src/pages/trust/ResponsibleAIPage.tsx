@@ -8,7 +8,7 @@ const sections = [
   },
   {
     title: 'Grounding in Verified Knowledge',
-    body: 'BurFlow retrieves from the customer\'s own sources — website content it crawled, uploaded documents, FAQs, and structured data — using hybrid keyword and vector search, and passes the relevant excerpts to the model as context. Answers are designed to stay within that material, and a verifier checks generated claims against the retrieved sources where that check applies. If the sources are incomplete, outdated, or wrong, answers can be too; keeping the knowledge base accurate is essential.',
+    body: 'BurFlow retrieves from the customer\'s own sources — website content it crawled, uploaded documents, FAQs, and structured data — using keyword search, blended with vector (semantic) search when an embedding provider is configured, and passes the relevant excerpts to the model as context. Answers are designed to stay within that material, and a verifier checks generated claims against the retrieved sources where that check applies. If the sources are incomplete, outdated, or wrong, answers can be too; keeping the knowledge base accurate is essential.',
   },
   {
     title: 'Confidence Scoring and Guardrails',
