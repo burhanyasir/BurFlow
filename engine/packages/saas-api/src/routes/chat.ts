@@ -27,7 +27,7 @@ import { executePipeline, getState } from '../orchestrator';
 import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
-import { advanceBooking, bookingSummary, bookingKindForBusinessType, bookingCtaLabel, bookingCardLabel, BookingDraft, detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, DIAGNOSIS_REPLY_NO_BOOKING } from '../services/booking';
+import { advanceBooking, bookingSummary, bookingKindForBusinessType, bookingCtaLabel, bookingCardLabel, BookingDraft, detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, DIAGNOSIS_REPLY_NO_BOOKING, storeBookingBlockedReply, STORE_BOOKING_BLOCKED_OPTIONS } from '../services/booking';
 import { seedBookingCrm } from '../services/lead-crm';
 import { isValidTimezone } from '../services/booking-calendar';
 import { randomUUID } from 'crypto';
@@ -557,15 +557,39 @@ export function createChatRoutes(
       // services keep their booking distinction — canonical 'pet'
       // alone is a store (no bookings), but grooming/training/
       // walking tenants book appointments.
+      //
+      // The classification inputs must match the brain/widget
+      // surface exactly: same profile enrichment (companyName,
+      // domain from allowedDomains) AND the tenant knowledge. The
+      // booking intercept previously resolved the raw stored
+      // profile alone — no domain, no knowledge — so WagBreeze
+      // (business_type ecommerce, stale businessType salon, no
+      // stored domain) classified as salon services here while the
+      // widget/brain, resolving with knowledge, served pet-store,
+      // and an explicit "book an appointment" opened a real
+      // appointment flow on the store. Knowledge is only loaded
+      // for booking/diagnosis-shaped turns, where the kind decides
+      // the intercept; ordinary turns keep the cheap profile read.
       let bookingBusinessType: string | undefined;
       if (widgetConfigRepo) {
         try {
           const wc = getCachedWidgetConfig(widgetConfigRepo, tenantId!);
-          const profile = wc?.businessProfile || {};
-          const capability = resolveCapabilityProfile(profile);
+          const profile: Record<string, unknown> = { ...(wc?.businessProfile || {}) };
+          if (wc?.companyName) profile.companyName = wc.companyName;
+          if (wc?.allowedDomains?.length) {
+            profile.domain = profile.domain || wc.allowedDomains[0];
+          }
+          let knowledge = '';
+          if (/\b(book|booking|appointment|demo|table|reservation|reserve|schedule|viewing|counselling|counseling|consultation|diagnose|medicine|prescribe)\b/i.test(normalizedText)
+            || getBookingDraft(tenantId!, convSessionId)) {
+            try {
+              knowledge = ((kb as KnowledgeBaseProvider).getBusinessKnowledge?.(tenantId!) || '').slice(0, 30000);
+            } catch { /* profile+domain still classify */ }
+          }
+          const capability = resolveCapabilityProfile(profile, knowledge);
           bookingBusinessType = capability.vertical === 'pet' && capability.booking
             ? 'pet services'
-            : canonicalBusinessType(profile) || undefined;
+            : canonicalBusinessType(profile, knowledge) || undefined;
         } catch { /* booking kind falls back to the message wording */ }
       }
 
@@ -669,6 +693,59 @@ export function createChatRoutes(
           return res.end();
         }
         return res.json(diagnosisPayload);
+      }
+
+      // ─── Store booking block ───────────────────────────────
+      // Explicit appointment/demo/table request on a store
+      // vertical (pet/ecommerce/beauty/home): deterministic honest
+      // redirect to products/support. Never opens a booking flow,
+      // never collects name/contact, and any stale draft from an
+      // earlier misclassification is dropped, not completed.
+      const storeBlockedReply = storeBookingBlockedReply(normalizedText, bookingBusinessType);
+      if (storeBlockedReply) {
+        setBookingDraft(tenantId!, convSessionId, null);
+        const blockedPayload = {
+          response: storeBlockedReply,
+          sessionId: convSessionId,
+          conversationId: conversation.id,
+          strategy: 'booking_not_available',
+          mood: 'neutral',
+          trustScore: 0,
+          buyingIntentScore: 0,
+          stage: 'store',
+          composition: {},
+          policy: {},
+          latencyMs: Date.now() - startTime,
+          quickReplies: STORE_BOOKING_BLOCKED_OPTIONS,
+          uiState: { state: 'idle' },
+          cta: null,
+          suggestedOptions: STORE_BOOKING_BLOCKED_OPTIONS,
+          productCards: [],
+        };
+        if (!persistenceDegraded) {
+          try {
+            messageRepo.create({
+              conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
+              content: storeBlockedReply, sequenceNumber: conversation.messageCount + 2,
+            });
+            conversationRepo.incrementMessageCount(conversation.id);
+            conversationRepo.incrementMessageCount(conversation.id);
+          } catch { /* answer still returned */ }
+        }
+        try { usageRepo.incrementMessages(tenantId!, period); } catch { /* non-critical */ }
+        if (stream && !String(req.headers.accept || '').includes('application/json')) {
+          res.setHeader('Content-Type', 'text/event-stream');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Connection', 'keep-alive');
+          res.setHeader('X-Accel-Buffering', 'no');
+          res.flushHeaders?.();
+          writeSseEvent(res, { type: 'token', content: storeBlockedReply });
+          writeSseEvent(res, { type: 'ui_state', ...blockedPayload });
+          writeSseEvent(res, { type: 'complete', fullContent: storeBlockedReply, turnId: convSessionId, suggestedOptions: STORE_BOOKING_BLOCKED_OPTIONS });
+          writeSseEvent(res, { type: 'done', finishReason: 'stop' });
+          return res.end();
+        }
+        return res.json(blockedPayload);
       }
 
       // ─── Booking-request flow ────────────────────────────────

@@ -288,6 +288,37 @@ export function detectBookingIntent(
   return { kind: businessKind };
 }
 
+/**
+ * Explicit booking request on a store vertical (pet / ecommerce /
+ * beauty / home / retail): the intercept answer, or null when this
+ * is not an explicit booking action or the tenant does take
+ * bookings. Falling through to the answer pipeline left the reply
+ * to chance — and any classification slip upstream opened a real
+ * appointment/demo/table flow on a store. Questions *about*
+ * booking and negations stay with the normal path (detectBookingIntent
+ * already separates them); only an explicit request is redirected,
+ * honestly, to products and support. Nothing is collected or sent.
+ */
+export const STORE_BOOKING_BLOCKED_REPLY =
+  "Booking requests aren't taken here — this is a store, so I can't book an appointment, demo or table for you. " +
+  'I can help with products, prices, shipping and returns, or point you to support if you need the team.';
+export const STORE_BOOKING_BLOCKED_OPTIONS = [
+  'What products do you offer?',
+  'Shipping & delivery',
+  'Returns & exchange',
+];
+export function storeBookingBlockedReply(
+  message: string,
+  businessType?: string,
+): string | null {
+  if (bookingKindForBusinessType(businessType) !== 'none') return null;
+  // Explicit-action check with the tenant kind removed: the mapped
+  // 'none' above is the block, this only asks whether the visitor
+  // actually requested a booking (vs asking about one / declining).
+  if (!detectBookingIntent(message, undefined)) return null;
+  return STORE_BOOKING_BLOCKED_REPLY;
+}
+
 /** Deterministic emergency intercept: a visitor describing a medical
  * emergency must never be routed into booking field collection or a
  * sales answer. Checked before booking and before the answer pipeline. */
