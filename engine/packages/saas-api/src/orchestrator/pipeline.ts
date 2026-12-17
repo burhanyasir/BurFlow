@@ -5,7 +5,8 @@ import { processPolicyEngine, PolicyDecision } from './policy-engine';
 import { composeResponse, CompositionResult } from './response-composer';
 import { TenantPolicy } from './types';
 import { TAKEOVER_ACKNOWLEDGEMENT } from '@conversation-engine/saas-core';
-import { KnowledgeBaseProvider, PayloadValidationError, UpstreamLLMError, resolveCapabilityProfile, optionAllowedForCapability } from '@conversation-engine/conversation-orchestrator';
+import { KnowledgeBaseProvider, PayloadValidationError, UpstreamLLMError, resolveCapabilityProfile, optionAllowedForCapability, detectCrisis } from '@conversation-engine/conversation-orchestrator';
+import type { CrisisDetection } from '@conversation-engine/conversation-orchestrator';
 
 export interface PipelineInput {
   message: string;
@@ -47,6 +48,8 @@ export interface PipelineResult {
   productCards?: any[];
   citations?: any[];
   leadCapture?: { email?: string; phone?: string; name?: string; company?: string } | null;
+  /** Set when the deterministic crisis intercept handled this turn. */
+  crisis?: CrisisDetection;
 }
 
 const TRACE_LOG = true;
@@ -122,6 +125,50 @@ export async function executePipeline(input: PipelineInput): Promise<PipelineRes
 
   // Step 1: Load conversation state
   const state = stateManager.getOrCreate(sessionId, tenantId, policy);
+
+  // ─── Crisis / self-harm intercept ─────────────────────────────
+  // Defense-in-depth for direct pipeline callers (the chat and
+  // WhatsApp routes intercept even earlier): before rapport,
+  // retrieval, lead capture and any LLM/brain call. No chips, no
+  // CTA, no lead capture; flagged for owner handoff.
+  const crisis = detectCrisis(message);
+  if (crisis) {
+    state.lastUserMessage = message;
+    state.lastBotMessage = crisis.reply;
+    stateManager.recordTurn(state, message, crisis.reply, []);
+    console.warn(`[ORCH:${traceId}] CRISIS INTERCEPT — tenant=${tenantId} category=${crisis.category} ownerHandoff=true`);
+    return {
+      response: crisis.reply,
+      strategy: 'crisis_redirect' as Strategy,
+      mood: 'neutral',
+      trustScore: state.trustScore,
+      buyingIntentScore: 0,
+      stage: 'crisis',
+      state,
+      composition: { text: crisis.reply, leakageDetected: false, duplicatesRemoved: 0 },
+      policy: {
+        strategy: 'crisis_redirect' as Strategy,
+        priority: 1,
+        buyingSignalDetected: false,
+        canQualify: false,
+        canShowCTA: false,
+        detectedTopics: [],
+        detectedUseCase: null,
+        detectedIndustry: null,
+      },
+      isRapportHandled: false,
+      isFallback: false,
+      traceId,
+      latencyMs: Date.now() - startTime,
+      quickReplies: [],
+      uiState: { state: 'crisis', buttons: [], suggestedActions: [] },
+      cta: null,
+      suggestedOptions: [],
+      productCards: [],
+      leadCapture: null,
+      crisis,
+    };
+  }
 
   // ─── Human Takeover Guard ────────────────────────────────────
   // Skip ALL LLM execution while a human agent is driving the session.

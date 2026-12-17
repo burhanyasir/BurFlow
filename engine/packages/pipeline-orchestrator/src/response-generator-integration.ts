@@ -40,6 +40,9 @@ export function buildGeneratorInput(context: TurnContext): GeneratorInput | null
   }
 
   return {
+    // Tenant scope for the response cache key — without it the
+    // generator cache is fail-closed and never serves/stores.
+    tenantId: context.tenantId,
     message: context.message,
     conversationHistory,
     persona: intel.persona || 'unknown',

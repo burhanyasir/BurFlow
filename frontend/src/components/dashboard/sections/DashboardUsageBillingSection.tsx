@@ -4,10 +4,12 @@ import { DashboardChartCard } from '../DashboardChartCard';
 import { Zap, BarChart3, CalendarDays } from 'lucide-react';
 
 export interface PlanInfo {
-  name: string;
+  // null = billing data unavailable; render "—", never a fake
+  // "Free" plan or 0/0 usage.
+  name: string | null;
   onTrial?: boolean;
-  usageThisMonth: number;
-  usageLimit: number;
+  usageThisMonth: number | null;
+  usageLimit: number | null;
   periodStart?: string;
   periodEnd?: string;
 }
@@ -26,10 +28,12 @@ export interface DashboardUsageBillingSectionProps extends HTMLAttributes<HTMLDi
 export function DashboardUsageBillingSection({
   plan, totalConversations, avgConfidence, resolutionRate, loading, empty, onUpgrade, onBilling, className, ...props
 }: DashboardUsageBillingSectionProps) {
-  const usagePct = plan.usageLimit > 0 ? Math.round((plan.usageThisMonth / plan.usageLimit) * 100) : 0;
+  const usagePct = plan.usageThisMonth !== null && plan.usageLimit !== null && plan.usageLimit > 0
+    ? Math.round((plan.usageThisMonth / plan.usageLimit) * 100)
+    : null;
 
   return (
-    <DashboardChartCard title="Usage & Billing" subtitle={plan.name} loading={loading} empty={empty} className={cn('h-full', className)} {...props}>
+    <DashboardChartCard title="Usage & Billing" subtitle={plan.name ?? 'Plan unavailable'} loading={loading} empty={empty} className={cn('h-full', className)} {...props}>
       <div className="space-y-4">
         {/* Usage bar */}
         <div>
@@ -38,17 +42,17 @@ export function DashboardUsageBillingSection({
               <Zap className="mr-1 inline h-3 w-3" />
               Monthly usage
             </span>
-            <span className={cn('font-medium tabular-nums', usagePct >= 90 ? 'text-destructive' : usagePct >= 75 ? 'text-warning' : 'text-foreground/80')}>
-              {plan.usageThisMonth.toLocaleString()} / {plan.usageLimit.toLocaleString()}
+            <span className={cn('font-medium tabular-nums', usagePct !== null && usagePct >= 90 ? 'text-destructive' : usagePct !== null && usagePct >= 75 ? 'text-warning' : 'text-foreground/80')}>
+              {plan.usageThisMonth === null || plan.usageLimit === null ? '\u2014' : `${plan.usageThisMonth.toLocaleString()} / ${plan.usageLimit.toLocaleString()}`}
             </span>
           </div>
           <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]">
             <div
-              className={cn('h-full rounded-full transition-all duration-500', usagePct >= 90 ? 'bg-destructive' : usagePct >= 75 ? 'bg-warning' : 'bg-wine')}
-              style={{ width: `${Math.min(usagePct, 100)}%` }}
+              className={cn('h-full rounded-full transition-all duration-500', usagePct !== null && usagePct >= 90 ? 'bg-destructive' : usagePct !== null && usagePct >= 75 ? 'bg-warning' : 'bg-wine')}
+              style={{ width: `${Math.min(usagePct ?? 0, 100)}%` }}
             />
           </div>
-          <p className="mt-1 text-[10px] text-muted-foreground">{usagePct}% consumed</p>
+          <p className="mt-1 text-[10px] text-muted-foreground">{usagePct === null ? 'Usage unavailable' : `${usagePct}% consumed`}</p>
         </div>
 
         {/* Stats grid */}

@@ -4,6 +4,39 @@ import { t } from './i18n';
 import { BehaviorTracker, ProactivePrompt } from './behavior';
 
 /**
+ * URL sanitization for every server/tenant-supplied URL the widget renders
+ * or opens (product cards, citations, chips, CTAs, logos). Scraped tenant
+ * content is attacker-influencable, so a card/citation URL must never be
+ * assigned to href/src or window.open raw: `javascript:`/`data:`/
+ * `vbscript:` (incl. whitespace/control-char obfuscation) would execute in
+ * the host page on click. Returns the parser-normalized href (safe to
+ * interpolate into an attribute) or null when not allowlisted.
+ */
+export function sanitizeWidgetUrl(raw: unknown, base?: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  try {
+    const fallbackBase = typeof window !== 'undefined' && window.location?.href
+      ? window.location.href : 'https://burflow.invalid/';
+    const parsed = new URL(trimmed, base || fallbackBase);
+    if (!['http:', 'https:', 'mailto:', 'tel:'].includes(parsed.protocol)) return null;
+    if ((parsed.protocol === 'mailto:' || parsed.protocol === 'tel:') && !parsed.pathname) return null;
+    return parsed.href;
+  } catch { return null; }
+}
+
+/** Images: http(s) (incl. relative) or raster data URIs only — no SVG data
+ *  URIs (script-bearing) and no javascript:/vbscript:. */
+export function sanitizeWidgetImageUrl(raw: unknown, base?: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (/^data:image\/(?:png|jpe?g|gif|webp|avif);base64,[a-z0-9+/=\s]+$/i.test(trimmed)) return trimmed;
+  const safe = sanitizeWidgetUrl(trimmed, base);
+  return safe && /^https?:/i.test(safe) ? safe : null;
+}
+
+/**
  * High-intent visitor language: asking for a human/sales contact, a demo,
  * a call, a quote, or a callback. When a visitor says this (or taps a CTA
  * that says it), the widget surfaces the handoff form so the sales agent
@@ -419,6 +452,7 @@ export class ChatWidget {
   private unreadBadge: HTMLSpanElement | null = null;
   private preOpenPanelEl: HTMLDivElement | null = null;
   private configLoadPromise: Promise<void> | null = null;
+  private configLoadApplied = false;
   private suggestionHistory: SmartButton[] = [];
   private preOpenDismissed = false;
   private preOpenShownCount = 0;
@@ -480,6 +514,7 @@ export class ChatWidget {
    *  the SSE stream pushing TAKEOVER_STARTED for a session that was already in
    *  human_takeover state from a prior page load. */
   private humanTakeoverRequested = false;
+  private humanRequestInFlight = false;
   private lastAgentSeq = 0;
   private get placeholders(): string[] {
     const type = canonicalWidgetTypeText(this.businessProfile);
@@ -1336,7 +1371,7 @@ export class ChatWidget {
 
     const info = document.createElement('div');
     info.style.cssText = 'display:flex;align-items:center;gap:9px;';
-    const logoUrl = this.config.logoUrl || this.config.avatarUrl;
+    const logoUrl = sanitizeWidgetImageUrl(this.config.logoUrl || this.config.avatarUrl);
     if (logoUrl) {
       const logo = document.createElement('img');
       logo.className = 'cw-logo';
@@ -1366,6 +1401,16 @@ export class ChatWidget {
 
     const btnGroup = document.createElement('div');
     btnGroup.style.cssText = 'display:flex;align-items:center;gap:2px;flex-shrink:0;';
+
+    const humanBtn = document.createElement('button');
+    humanBtn.type = 'button';
+    humanBtn.className = 'cw-human';
+    humanBtn.setAttribute('aria-label', t('human.button', this.config.locale));
+    humanBtn.title = t('human.button', this.config.locale);
+    humanBtn.style.cssText = 'background:none;border:none;color:#fff;cursor:pointer;padding:0;width:40px;height:40px;display:grid;place-items:center;border-radius:8px;font-size:16px;line-height:1;';
+    humanBtn.textContent = '\u{1F464}';
+    humanBtn.addEventListener('click', () => { void this.requestHumanAgent(); });
+    btnGroup.appendChild(humanBtn);
 
     const restartBtn = document.createElement('button');
     restartBtn.type = 'button';
@@ -1736,56 +1781,44 @@ export class ChatWidget {
   }
 
   private async requestHumanAgent(): Promise<void> {
-    if (this.isStreaming) return;
-    this.isStreaming = true;
+    if (this.isStreaming || this.humanRequestInFlight) return;
+    this.humanRequestInFlight = true;
     this.humanTakeoverRequested = true;
-
     const msg = t('human.request', this.config.locale);
+    // Conversation summary for the owner alert / handoff row: last turns,
+    // not just the canned request line.
+    const summary = [...this.messages.slice(-6).map((m) => `${m.role}: ${m.content}`), `user: ${msg}`]
+      .join('\n').slice(0, 1900);
     this.addMessage({ role: 'user', content: msg });
-
     const assistantMsg = this.addMessage({ role: 'assistant', content: '', streaming: true });
     this.scrollToBottom();
-    this.renderTypingIndicator();
-
     try {
-      const apiUrl = this.config.apiUrl;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (this.config.tenantId) headers['x-tenant-id'] = this.config.tenantId;
       if (this.config.apiKey) headers['x-api-key'] = this.config.apiKey;
       if (this.config.widgetToken) headers['x-widget-token'] = this.config.widgetToken;
-
-      const res = await fetch(`${apiUrl}/api/support/request-human`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          sessionId: this.config.sessionId,
-          tenantId: this.config.tenantId,
-          message: msg,
-        }),
-        signal: this.abortController?.signal,
+      const res = await fetch(`${this.config.apiUrl}/api/support/request-human`, {
+        method: 'POST', headers,
+        body: JSON.stringify({ sessionId: this.config.sessionId, tenantId: this.config.tenantId, message: summary }),
       });
-
-      this.hideTypingIndicator();
-
-      if (res.ok) {
-        assistantMsg.content = t('human.success', this.config.locale);
-        assistantMsg.streaming = false;
-        this.updateMessageContent(assistantMsg);
-      } else {
-        console.warn(`[BurFlow Widget] Talk to Human failed: HTTP ${res.status}`);
-        assistantMsg.content = t('human.failure', this.config.locale);
-        assistantMsg.streaming = false;
-        this.updateMessageContent(assistantMsg);
-      }
+      // Honest confirmation: the request is recorded and the team is
+      // notified via the existing alert path; nobody has "joined" yet.
+      // Also surface the contact form so the visitor can leave an email
+      // for the reply (creates/updates the lead on the same handoff).
+      assistantMsg.content = res.ok ? t('human.sent', this.config.locale) : t('human.failure', this.config.locale);
+      if (res.ok) this.maybeShowHandoffForm();
+      if (!res.ok) console.warn(`[BurFlow Widget] Talk to Human failed: HTTP ${res.status}`);
     } catch (err: any) {
       console.warn('[BurFlow Widget] Talk to Human error:', err?.message || err);
-      this.hideTypingIndicator();
       assistantMsg.content = t('human.network_error', this.config.locale);
+    } finally {
+      // Previously isStreaming was set here and never cleared, so one
+      // click permanently blocked send()/chips for the session.
       assistantMsg.streaming = false;
+      this.humanRequestInFlight = false;
       this.updateMessageContent(assistantMsg);
+      this.scrollToBottom();
     }
-
-    this.scrollToBottom();
   }
 
   private async streamResponse(userMessage: string): Promise<void> {
@@ -2112,16 +2145,18 @@ export class ChatWidget {
       wrap.tabIndex = 0;
       wrap.style.cssText = 'display:flex;gap:8px;margin-top:8px;overflow-x:auto;width:100%;padding-bottom:2px;';
       for (const card of cards.slice(0, 3)) {
-        const el = document.createElement(card.url ? 'a' : 'div') as HTMLElement;
-        if (card.url) {
-          (el as HTMLAnchorElement).href = card.url;
+        const safeUrl = sanitizeWidgetUrl(card.url);
+        const safeImage = sanitizeWidgetImageUrl(card.imageUrl);
+        const el = document.createElement(safeUrl ? 'a' : 'div') as HTMLElement;
+        if (safeUrl) {
+          (el as HTMLAnchorElement).href = safeUrl;
           (el as HTMLAnchorElement).target = '_blank';
           (el as HTMLAnchorElement).rel = 'noopener noreferrer';
         }
         el.style.cssText = 'flex:0 0 148px;border:1px solid #E5E7EB;border-radius:12px;overflow:hidden;background:#fff;text-decoration:none;color:#111827;display:flex;flex-direction:column;';
-        if (card.imageUrl) {
+        if (safeImage) {
           const img = document.createElement('img');
-          img.src = card.imageUrl; img.alt = ''; // title text next to it names the card/link
+          img.src = safeImage; img.alt = ''; // title text next to it names the card/link
           img.loading = 'lazy';
           img.style.cssText = 'width:100%;height:92px;object-fit:cover;display:block;';
           el.appendChild(img);
@@ -2144,7 +2179,7 @@ export class ChatWidget {
           avail.style.cssText = 'font-size:11px;color:#6B7280;';
           body.appendChild(avail);
         }
-        if (card.url) {
+        if (safeUrl) {
           const view = document.createElement('div');
           view.textContent = 'View product →';
           view.style.cssText = 'font-size:11.5px;font-weight:600;color:#0f766e;margin-top:2px;';
@@ -2163,9 +2198,16 @@ export class ChatWidget {
       label.textContent = 'Source:';
       cite.appendChild(label);
       for (const c of citations.slice(0, 3)) {
+        const safeUrl = sanitizeWidgetUrl(c.url);
+        if (!safeUrl) {
+          // Unsafe/missing URL: show the label as plain text, never a
+          // clickable javascript:/data: link, and never echo the raw URL.
+          if (c.label) { const span = document.createElement('span'); span.textContent = c.label; cite.appendChild(span); }
+          continue;
+        }
         const a = document.createElement('a');
-        a.href = c.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
-        a.textContent = c.label || c.url;
+        a.href = safeUrl; a.target = '_blank'; a.rel = 'noopener noreferrer';
+        a.textContent = c.label || safeUrl;
         a.style.cssText = 'color:#0f766e;text-decoration:underline;';
         cite.appendChild(a);
       }
@@ -2217,8 +2259,7 @@ export class ChatWidget {
       btn.addEventListener('mouseleave', () => { btn.style.transform = ''; btn.style.boxShadow = ''; });
       btn.addEventListener('click', () => {
         if (this.isStreaming) return;
-        if (action === 'navigate' && payload && this.isSafeUrl(payload)) {
-          window.open(payload, '_blank');
+        if (action === 'navigate' && payload && this.openSafeUrl(payload)) {
         } else {
           if (this.inputEl) this.inputEl.value = payload || label;
           this.clearUiState();
@@ -2483,12 +2524,10 @@ export class ChatWidget {
         }
         break;
       case 'navigate':
-        if (this.isSafeUrl(button.payload)) window.open(button.payload, '_blank');
+        this.openSafeUrl(button.payload);
         break;
       case 'open_modal':
-        if (button.payload && this.isSafeUrl(button.payload)) {
-          window.open(button.payload, '_blank');
-        }
+        this.openSafeUrl(button.payload);
         break;
       default:
         if (button.payload) {
@@ -2539,7 +2578,7 @@ export class ChatWidget {
     btn.className = 'cw-cta';
     btn.textContent = label;
     btn.style.cssText = `width:100%;padding:10px 14px;min-height:44px;border:none;border-radius:10px;background:${this.config.primaryColor || '#006248'};color:#fff;font-weight:700;cursor:pointer;font-size:13px;`;
-    btn.addEventListener('click', () => { if (isHighIntentLeadMessage(label)) this.maybeShowHandoffForm(); if (this.isSafeUrl(link)) window.open(link, '_blank'); });
+    btn.addEventListener('click', () => { if (isHighIntentLeadMessage(label)) this.maybeShowHandoffForm(); this.openSafeUrl(link); });
     wrapper.appendChild(btn);
     return wrapper;
   }
@@ -2614,7 +2653,7 @@ export class ChatWidget {
     // URL containing whitespace/quotes) renders as plain label text.
     html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_match, label: string, rawUrl: string) => {
       const url = rawUrl.trim();
-      if (!/^(?:https?:\/\/|mailto:)[^\s"'<>]+$/i.test(url)) return label;
+      if (!/^(?:https?:\/\/|mailto:|tel:)[^\s"'<>]+$/i.test(url)) return label;
       const href = url.replace(/"/g, '&quot;');
       return `<a href="${href}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">${label}</a>`;
     });
@@ -2699,15 +2738,16 @@ export class ChatWidget {
   }
 
   private isSafeUrl(url: string | undefined | null): boolean {
-    if (!url || typeof url !== 'string') return false;
-    const trimmed = url.trim().toLowerCase();
-    if (trimmed.startsWith('javascript:') || trimmed.startsWith('data:') || trimmed.startsWith('vbscript:')) return false;
-    try {
-      const parsed = new URL(url, window.location.href);
-      return ['http:', 'https:', 'mailto:'].includes(parsed.protocol);
-    } catch {
-      return false;
-    }
+    return sanitizeWidgetUrl(url) !== null;
+  }
+
+  /** Open only an allowlisted, parser-normalized URL; returns false (and
+   *  opens nothing) for javascript:/data:/vbscript: and friends. */
+  private openSafeUrl(url: string | undefined | null): boolean {
+    const safe = sanitizeWidgetUrl(url);
+    if (!safe) return false;
+    window.open(safe, '_blank', 'noopener,noreferrer');
+    return true;
   }
 
   private sanitizeColor(color: string | undefined | null): string {
@@ -2845,7 +2885,7 @@ export class ChatWidget {
     if (this.headerSubtitleEl) {
       this.headerSubtitleEl.textContent = this.config.subtitle || t('header.subtitle', this.config.locale);
     }
-    const logoUrl = this.config.logoUrl || this.config.avatarUrl;
+    const logoUrl = sanitizeWidgetImageUrl(this.config.logoUrl || this.config.avatarUrl);
     if (logoUrl) {
       if (!this.headerLogoEl) {
         const info = this.headerTitleEl?.parentElement;
@@ -2964,6 +3004,16 @@ export class ChatWidget {
 
   private applyRemoteConfig(remote: Partial<WidgetConfig>): void {
     const merged = this.normalizeAliases(remote);
+    // Merge, never wipe: a poll payload must not erase identity/transport
+    // state or overwrite live values with null/undefined. Config polling
+    // runs every 30s for the whole session; treating each payload as a
+    // fresh config destroyed conversation UI state (see below).
+    for (const key of Object.keys(merged) as (keyof WidgetConfig)[]) {
+      if (merged[key] === undefined || merged[key] === null) delete merged[key];
+    }
+    for (const key of ['sessionId', 'tenantId', 'apiUrl', 'apiKey', 'widgetToken'] as const) {
+      delete (merged as Record<string, unknown>)[key];
+    }
     const prevTheme = this.config.theme;
     const prevPosition = this.config.position;
     const prevPrimaryColor = this.config.primaryColor;
@@ -2986,11 +3036,21 @@ export class ChatWidget {
     this.config.primaryColor = effectivePrimary;
     (this.config as any).effectiveHeaderBg = effectiveHeaderBg;
     this.businessProfile = this.deriveBusinessProfileFromConfig();
-    if (this.inputEl && this.placeholders.length) {
+    // Composer preservation: never touch a draft or steal the placeholder
+    // rotation while the visitor is typing/focused.
+    if (this.inputEl && this.placeholders.length && !this.inputEl.value
+      && document.activeElement !== this.inputEl) {
       this.inputEl.placeholder = this.placeholders[0];
     }
     this.applyBrandingVars();
-    this.updateBubbleAndContainerStyles();
+    // Restyling the container (cssText reset) on every poll flickered the
+    // open window and dropped inline state; only when visuals changed.
+    const visualsChanged = merged.theme !== undefined && merged.theme !== prevTheme
+      || merged.position !== undefined && merged.position !== prevPosition
+      || this.config.primaryColor !== prevPrimaryColor
+      || (this.config as any).accentColor !== prevAccentColor
+      || !this.configLoadApplied;
+    if (visualsChanged) this.updateBubbleAndContainerStyles();
     this.updateHeaderText();
 
     // Re-apply theme if it changed (light/dark/auto)
@@ -3036,12 +3096,12 @@ export class ChatWidget {
       }
     }
 
-    // If chat is open and has content, refresh the action panel UI state
-    // to reflect any new suggestedActions or business profile changes
-    if (this.isOpen && hasUserMessage) {
-      this.clearUiState();
-      this.renderUiState();
-    }
+    // Deliberately do NOT clearUiState()/renderUiState() here: that ran on
+    // every 30s poll and wiped the current turn's CTA/active card/chips
+    // (and the typing indicator mid-stream) while the visitor was reading
+    // or about to click. Turn UI state is owned by the chat stream, not
+    // by config polling; new suggestedActions apply from the next turn.
+    this.configLoadApplied = true;
 
     if (this.config.autoOpen && !this.isOpen && !this.autoOpenTimer && !this.autoOpenFired) {
       this.autoOpenFired = true;

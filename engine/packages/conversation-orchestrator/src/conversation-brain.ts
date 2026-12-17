@@ -53,6 +53,7 @@ import {
   DebugPanel,
 } from './types';
 import { buttonTelemetry } from './button-telemetry';
+import { detectCrisis, CrisisDetection } from './crisis-intercept';
 import { guardModelOutput, wrapVisitorMessage } from './prompt-guard';
 import { KnowledgeBaseProvider } from './knowledge-base-provider';
 import {
@@ -427,6 +428,8 @@ export interface BrainOutput {
   decisionTrace?: DecisionTrace;
   debugPanel?: DebugPanel;
   extractedLead?: { email?: string; phone?: string; name?: string; company?: string };
+  /** Set when the deterministic crisis intercept handled this turn. */
+  crisis?: CrisisDetection;
 }
 
 export interface ExtractedLeadFields {
@@ -2272,6 +2275,54 @@ async function callLLMWithFallback(systemPrompt: string, messages: Anthropic.Mes
 
 async function processConversationBrainInner(input: BrainInput): Promise<BrainOutput> {
   const { message, responseText, legacyMemory, tenantId, knowledgeBaseProvider: kbProvider, businessProfile } = input;
+
+  // ─── Crisis / self-harm intercept ─────────────────────────────
+  // First thing in the brain, before retrieval, sales logic or any
+  // LLM call: a deterministic empathetic reply with emergency
+  // guidance, no CTA/chips/product cards, no lead extraction. The
+  // route layer intercepts even earlier (before booking/spend cap);
+  // this is the last line for any direct brain caller.
+  const crisis = detectCrisis(message);
+  if (crisis) {
+    const memory = fromLegacyMemory(legacyMemory);
+    const ciResult = buildMinimalCIResult(memory, message);
+    memory.turnCount++;
+    console.warn(`[brain] CRISIS INTERCEPT — tenant=${tenantId || 'unknown'} category=${crisis.category} ownerHandoff=true`);
+    return {
+      responseText: crisis.reply,
+      cta: { primaryCTA: 'none' as CTAType, label: '', link: '' },
+      quickReplies: [],
+      uiState: { buttons: [], suggestedActions: [] },
+      suggestedOptions: [],
+      productCards: [],
+      citations: [],
+      memory,
+      legacyMemory: {
+        ...legacyMemory,
+        turns: [...legacyMemory.turns, { message, response: crisis.reply, polarity: 0, frustration: 0.1, urgency: 0.1, timestamp: Date.now() }],
+        topics: memory.topicsExplained.map(t => t.topic),
+        qualificationState: { ...memory.qualificationCollected },
+        objections: memory.objectionsHandled,
+        persona: ciResult.persona?.persona ?? 'unknown',
+        lastGoal: memory.lastGoal,
+        lastGoalStreak: memory.lastGoalStreak,
+      },
+      plan: {
+        customerIntent: 'learning' as CustomerIntent,
+        funnelStage: memory.funnelStage,
+        conversationStage: memory.currentStage || 'greeting',
+        buyerRole: memory.buyerRole || 'unknown',
+        goal: 'answer_question' as ConversationGoal,
+        topicsToDiscuss: [],
+        missingQualification: [],
+      },
+      validation: { valid: true, issues: [] },
+      ciResult,
+      orchestratorResult: ciResult as any,
+      extractedLead: {},
+      crisis,
+    };
+  }
 
   const memory = fromLegacyMemory(legacyMemory);
 

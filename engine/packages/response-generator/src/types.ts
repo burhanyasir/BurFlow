@@ -1,5 +1,11 @@
 // ─── Generator input — all conversation intelligence ──────────────
 export interface GeneratorInput {
+  /**
+   * Owning tenant. Part of the response-cache key: a cached answer
+   * must never be served to a different tenant. Inputs without a
+   * tenantId are never cached (fail-closed).
+   */
+  tenantId?: string;
   message: string;
   conversationHistory: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
   persona: string;

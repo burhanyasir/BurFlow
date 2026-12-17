@@ -147,6 +147,8 @@ export type TranslationKey =
   | 'suggested.implementation_time'
   | 'suggested.customer_stories'
   | 'human.request'
+  | 'human.button'
+  | 'human.sent'
   | 'human.success'
   | 'human.failure'
   | 'human.network_error'
@@ -305,6 +307,8 @@ const en: Record<string, string> = {
   'suggested.implementation_time': 'Implementation Time',
   'suggested.customer_stories': 'Customer Stories',
   'human.request': "I'd like to talk to a human agent, please.",
+  'human.button': 'Talk to a human',
+  'human.sent': "Your request has been sent to the team and they have been notified. No one has joined yet — please leave your email below so they can reply to you, or keep chatting here.",
   'human.success': 'A team member has been notified and will join this conversation shortly. Please wait a moment.',
   'human.failure': "I wasn't able to reach a human agent right now. Please try again later or email us at support.",
   'human.network_error': 'Connection error. Please try again.',

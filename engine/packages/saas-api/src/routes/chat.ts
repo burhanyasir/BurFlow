@@ -22,6 +22,7 @@ import {
   PayloadValidationError,
   canonicalBusinessType,
   resolveCapabilityProfile,
+  detectCrisis,
 } from '@conversation-engine/conversation-orchestrator';
 import { executePipeline, getState } from '../orchestrator';
 import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
@@ -436,6 +437,68 @@ export function createChatRoutes(
       const conversationId = conversation.id;
       fallbackConversationId = conversationId;
       console.log(`[TRACE:${traceId}] conversationId: ${conversationId}`);
+
+      // ─── Crisis / self-harm intercept ─────────────────────────
+      // Before spend cap, human takeover, booking, DB-record answers,
+      // retrieval and any LLM call — on both the JSON and SSE stream
+      // paths (same handler). Deterministic empathetic reply, no
+      // sales pitch/chips/CTA, flagged for owner handoff. A visitor
+      // in crisis must never get a 429 spend-cap message, a booking
+      // form or a sales answer.
+      const crisis = detectCrisis(normalizedText);
+      if (crisis) {
+        (logger as any).warn(
+          { event: 'crisis_detected', tenantId, conversationId: conversation.id, sessionId: convSessionId, category: crisis.category, language: crisis.language, ownerHandoff: true },
+          'Crisis/self-harm message intercepted — owner handoff flagged',
+        );
+        const crisisPayload = {
+          response: crisis.reply,
+          sessionId: convSessionId,
+          conversationId: conversation.id,
+          strategy: 'crisis_redirect',
+          mood: 'neutral',
+          trustScore: 0,
+          buyingIntentScore: 0,
+          stage: 'crisis',
+          composition: {},
+          policy: {},
+          latencyMs: Date.now() - startTime,
+          quickReplies: [],
+          uiState: { state: 'crisis' },
+          cta: null,
+          suggestedOptions: [],
+          productCards: [],
+          crisis: { detected: true, category: crisis.category, language: crisis.language, ownerHandoff: true },
+        };
+        if (!persistenceDegraded) {
+          try {
+            messageRepo.create({
+              conversationId: conversation.id, tenantId: tenantId!, role: 'user',
+              content: normalizedText, sequenceNumber: conversation.messageCount + 1,
+              idempotencyKey: idempotencyKey || undefined,
+            });
+            messageRepo.create({
+              conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
+              content: crisis.reply, sequenceNumber: conversation.messageCount + 2,
+            });
+            conversationRepo.incrementMessageCount(conversation.id);
+            conversationRepo.incrementMessageCount(conversation.id);
+          } catch { /* answer still returned */ }
+        }
+        if (stream && !String(req.headers.accept || '').includes('application/json')) {
+          res.setHeader('Content-Type', 'text/event-stream');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Connection', 'keep-alive');
+          res.setHeader('X-Accel-Buffering', 'no');
+          res.flushHeaders?.();
+          writeSseEvent(res, { type: 'token', content: crisis.reply });
+          writeSseEvent(res, { type: 'ui_state', ...crisisPayload });
+          writeSseEvent(res, { type: 'complete', fullContent: crisis.reply, turnId: convSessionId, suggestedOptions: [], crisis: crisisPayload.crisis });
+          writeSseEvent(res, { type: 'done', finishReason: 'stop' });
+          return res.end();
+        }
+        return res.json(crisisPayload);
+      }
 
       // S1: Atomic quota reserve + message insert — prevents race-condition over-quota
       const period = new Date().toISOString().slice(0, 7);
