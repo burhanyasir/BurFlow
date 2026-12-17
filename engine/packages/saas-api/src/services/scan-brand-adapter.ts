@@ -10,6 +10,7 @@
 import type { WidgetConfigRepository } from '@conversation-engine/saas-core';
 import type { ParsedDocument } from '@conversation-engine/knowledge-pipeline';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
+import { canonicalBusinessType } from '@conversation-engine/conversation-orchestrator';
 
 const logger = createLogger('saas-api:scan-brand-adapter');
 
@@ -165,7 +166,10 @@ export function detectBusinessType(docs: ParsedDocument[]): string {
 export function explicitBusinessType(profile: Record<string, unknown>): string | null {
   if (!profile) return null;
   if (profile._businessTypeSource === 'scan') return null;
-  const type = profile.businessType || profile.business_type || profile.industry;
+  // Same field precedence as the capability resolver
+  // (business_type before businessType): reading the aliases in the
+  // opposite order here let a stale salon alias survive rescans.
+  const type = profile.business_type || profile.businessType || profile.industry;
   return typeof type === 'string' && type.trim() ? type.trim() : null;
 }
 
@@ -421,8 +425,19 @@ export async function applyBrandAdaptation(
     const updatePayload: Record<string, unknown> = {
       businessProfile,
     };
-    // Only set starterOptions if user hasn't configured them yet
-    if (!(existingConfig as any).starterOptions || ((existingConfig as any).starterOptions as string[]).length === 0) {
+    // Set starterOptions when unconfigured, or when the resolved
+    // type changed: starters from an earlier classification (salon
+    // appointment chips on a pet store) must not outlive the type
+    // they were derived from.
+    const priorType = priorProfile.business_type || priorProfile.businessType;
+    // Vertical change only: healthcare -> dental is the same clinic
+    // vertical and must not clobber configured starters.
+    const verticalChanged = !!priorType
+      && canonicalBusinessType({ business_type: priorType })
+        !== canonicalBusinessType({ business_type: businessType });
+    if (!(existingConfig as any).starterOptions
+      || ((existingConfig as any).starterOptions as string[]).length === 0
+      || verticalChanged) {
       updatePayload.starterOptions = starterOptions;
     }
     if (companyName && !(existingConfig as any).companyName) updatePayload.companyName = companyName;

@@ -1,6 +1,6 @@
 # BurFlow
 
-> BurFlow is an AI website sales agent platform: a chat widget that answers visitor questions, qualifies leads, and captures pipeline on your website — deployed in minutes.
+> BurFlow is an AI website sales agent platform: a chat widget that answers visitor questions, qualifies leads, and captures pipeline on your website — installed with one widget snippet.
 
 - Homepage: https://bur-flow.vercel.app/
 - Free tools (50+, no sign-up): https://bur-flow.vercel.app/free-tools
@@ -67,4 +67,4 @@
 
 ## Business model
 
-BurFlow is a SaaS platform. Free plan: 100 AI chat messages per month. Paid plans add more messages, advanced analytics, and integrations.
+BurFlow is a SaaS platform. Free plan: 100 conversations per month. Paid plans add more conversations, advanced analytics, and integrations.

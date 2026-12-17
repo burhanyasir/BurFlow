@@ -319,7 +319,9 @@ describe('P0-2 widget verify whitelist', () => {
     ]) {
       expect(serialized).not.toContain(secret);
     }
-    expect(res.body.config.businessProfile.businessType).toBe('retail');
+    // Canonical type: stored 'retail' serves as the resolved vertical.
+    expect(res.body.config.businessProfile.businessType).toBe('ecommerce');
+    expect(res.body.config.businessProfile.business_type).toBe('ecommerce');
   });
 
   it('public config endpoint strips private business-profile fields too', async () => {

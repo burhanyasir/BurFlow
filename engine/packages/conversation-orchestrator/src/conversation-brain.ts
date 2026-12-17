@@ -82,7 +82,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, vagueBestProductReply,
   termInText,
 } from './advanced-sales';
 
@@ -2880,10 +2880,27 @@ buyingIntentDetected: memory.buyingIntentDetected,
   }
 
   // Signup intent on a SaaS tenant: deterministic next step, never a
-  // random free-tool chunk that happens to contain the word "free".
-  if (!declineReply && capability.trialDemo
-    && /^\s*(start(\s+free(\s+trial)?|\s+trial)?|sign\s?up|get started|create(\s+an?)?\s+account|how do i start(\s+free)?)\b/i.test(message)) {
-    declineReply = 'You can start on the free plan — use the Start free button to create your account, then scan your website so the agent learns your offer. Want me to walk you through the pricing plans first, or book a demo?';
+  // random free-tool chunk that happens to contain the word "free"
+  // (live: "start free / sign up" answered "start for free without
+  // any sign-up required, just visit the tools" — an invented
+  // process with no sign-up path). An account IS required; the free
+  // plan claim is made only when the tenant knowledge lists one.
+  // This turn never opens demo booking.
+  const signupIntent = capability.trialDemo
+    && /\b(start free|free trial|sign\s?up|create (an? )?account|get started|how do i start|i want to start|start now|register)\b/i.test(message)
+    && !/\b(demo|book|schedule|call)\b/i.test(message);
+  if (!declineReply && signupIntent) {
+    const kbAll = `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`;
+    const freePlanListed = /\bfree\b[^.]{0,40}\$\s?0|\$\s?0[^.]{0,40}\bfree\b|free plan/i.test(kbAll);
+    const signupLink = businessProfile?.cta?.link && /sign\s?up|register|start/i.test(`${businessProfile.cta.label || ''} ${businessProfile.cta.link}`)
+      ? businessProfile.cta.link : '/signup';
+    // Listed trial terms are part of the honest answer ("Is there a
+    // free trial?" on a 14-day-trial tenant), never swallowed.
+    const trialTerms = kbAll.match(/\b(\d+)[- ]day free trial\b/i);
+    const trialLine = trialTerms ? ` There is a ${trialTerms[1]} day free trial.` : '';
+    declineReply = freePlanListed
+      ? `You can start on the free plan ($0) — an account is required: use the Start free button or go to ${signupLink} to create your account, then scan your website so the agent learns your offer.${trialLine}`
+      : `To get started, create your account with the Start free button or at ${signupLink} — an account is required, then scan your website so the agent learns your offer.${trialLine}`;
   }
 
   // SaaS pricing-plans ask: compose from plan amounts actually in the
@@ -2892,6 +2909,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
     && /\b(pricing|plans?|price|cost)\b/i.test(message)
     && (() => { const kb = groundingKnowledge + (kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''); return /\$\s?29\b/.test(kb) && /\$\s?49\b/.test(kb) && /\$\s?99\b/.test(kb); })()) {
     declineReply = 'Here are the plans: Free $0/month, Starter $29/month, Pro $49/month, and Advanced $99/month. Want help choosing, or shall I book a demo?';
+  }
+
+  // Vague "best product" ask: deterministic per-vertical answer, never
+  // the chunk that merely contains the word "product" (live homepage:
+  // FAQ-generation/PDF text). Grounded plan facts only on SaaS.
+  if (!declineReply) {
+    declineReply = vagueBestProductReply(message, capability,
+      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`);
   }
 
   const groundedFallback = (): string =>
@@ -3571,6 +3596,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
     && (!businessProfile?.cta || /trial|demo|pricing plan|sign ?up/i.test(businessProfile.cta.label || ''))) {
     cta = { primaryCTA: 'none' as CTAType, label: '', link: '', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined };
   }
+  // A start-free/sign-up turn on a SaaS tenant carries the sign-up
+  // CTA itself — never a demo-booking CTA the visitor did not ask for.
+  if (signupIntent) {
+    const configured = businessProfile?.cta;
+    cta = configured && /sign\s?up|register|start/i.test(`${configured.label || ''} ${configured.link || ''}`)
+      ? { primaryCTA: (configured.type as CTAType) || 'start_free_trial', label: configured.label, link: configured.link, secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined }
+      : { primaryCTA: 'start_free_trial' as CTAType, label: 'Start Free', link: '/signup', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined };
+  }
 
   const nextBestAction = determineNextBestAction(plan, memory, ciResult);
   const tenantOwnBusiness = tenantOwnKnowledge || !!(businessProfile && (
@@ -3601,7 +3634,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
   if (businessProfile && tenantOwnBusiness) {
     quickReplies = quickReplies.filter((qr: any) =>
       optionAllowedForCapability(capability, String(qr.label || '')));
-    if (quickReplies.length < 2) quickReplies = starterReplies();
+    // Never a thin 1-2 chip row: top up from vertical starters.
+    if (quickReplies.length < 3) {
+      const seenLabels = new Set(quickReplies.map((qr: any) => String(qr.label || '').toLowerCase()));
+      for (const starter of starterReplies()) {
+        if (quickReplies.length >= 3) break;
+        if (!seenLabels.has(String(starter.label).toLowerCase())
+          && optionAllowedForCapability(capability, String(starter.label || ''))) {
+          quickReplies.push(starter);
+        }
+      }
+    }
   }
 
   // recommendPlan kept for output metadata only — buildStrategyResponse already handles plan recommendations
@@ -3806,7 +3849,10 @@ funnelStage: ciResult.funnelStage,
         ].filter(optionClaimOk)).slice(0, 5)
       : sanitizeSuggestedOptions([
           ...llmSuggestedOptions,
-          ...fallbackSuggestedOptions(businessProfile),
+          // Knowledge included: without it a conflicting profile
+          // (ecommerce + stale salon) resolved to salon starters
+          // here while capability/chips resolved to the pet store.
+          ...fallbackSuggestedOptions(businessProfile, groundingKnowledge),
         ].filter(optionClaimOk)).slice(0, 5);
 
   return {

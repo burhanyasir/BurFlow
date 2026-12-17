@@ -20,6 +20,7 @@ import {
   KnowledgeBaseProvider,
   normalizeMessageContent,
   PayloadValidationError,
+  canonicalBusinessType,
 } from '@conversation-engine/conversation-orchestrator';
 import { executePipeline, getState } from '../orchestrator';
 import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
@@ -653,7 +654,10 @@ export function createChatRoutes(
         if (widgetConfigRepo) {
           try {
             const wc = getCachedWidgetConfig(widgetConfigRepo, tenantId!);
-            businessType = wc?.businessProfile?.businessType || wc?.businessProfile?.industry;
+            // Canonical type (one precedence everywhere): reading
+            // businessType first let a stale "salon" alias open the
+            // appointment booking flow on an ecommerce tenant.
+            businessType = canonicalBusinessType(wc?.businessProfile || {}) || undefined;
           } catch { /* booking kind falls back to the message wording */ }
         }
         let existingDraft = getBookingDraft(tenantId!, convSessionId);

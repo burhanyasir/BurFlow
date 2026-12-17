@@ -14,6 +14,7 @@ import { requireJsonObject, validateRequiredString, validationError, LABEL_MAX }
 import { authMiddleware, isDemoSeedAllowed, invalidateWidgetAuthCache, checkTokenVersion } from '../middleware/auth';
 import { DEMO_TENANT_IDS } from '../middleware/tenant';
 import { createHmac, timingSafeEqual } from 'crypto';
+import { resolveCapabilityProfile, optionAllowedForCapability } from '@conversation-engine/conversation-orchestrator';
 
 const logger = createLogger('saas-api:widget');
 
@@ -429,6 +430,49 @@ export function publicSuggestedActions(value: unknown): Array<Record<string, unk
 }
 
 /**
+ * Canonical public surface: one resolved business type in BOTH
+ * aliases, and starter/action labels filtered to that vertical.
+ * Stored config can carry conflicting aliases (business_type
+ * ecommerce, businessType salon) and stale starters from an earlier
+ * classification ("Book an appointment" on a pet store); serving
+ * them raw made the widget flip vertical against the brain. The
+ * brain's resolver (profile + knowledge) decides here too.
+ */
+export function canonicalWidgetSurface(
+  config: any,
+  knowledgeText = '',
+  fallbackStarters?: string[],
+  fallbackActions?: Array<Record<string, unknown>>,
+): {
+  businessProfile: Record<string, unknown>;
+  starterOptions: string[];
+  suggestedActions: Array<Record<string, unknown>>;
+} {
+  const rawProfile = (config?.businessProfile && typeof config.businessProfile === 'object'
+    && !Array.isArray(config.businessProfile)) ? config.businessProfile : {};
+  const capability = resolveCapabilityProfile(rawProfile, knowledgeText);
+  const businessProfile = publicBusinessProfile(rawProfile);
+  if (capability.vertical !== 'generic') {
+    businessProfile.businessType = capability.vertical;
+    businessProfile.business_type = capability.vertical;
+  }
+  const storedStarters = publicStarterOptions(
+    config?.starterOptions?.length ? config.starterOptions : fallbackStarters,
+  );
+  let starterOptions = storedStarters
+    .filter((label) => optionAllowedForCapability(capability, label));
+  if (storedStarters.length > 0 && starterOptions.length < 2) {
+    starterOptions = [...starterOptions,
+      ...capability.starters.filter((s) => !starterOptions.includes(s))].slice(0, 4);
+  }
+  const suggestedActions = publicSuggestedActions(
+    config?.suggestedActions?.length ? config.suggestedActions : fallbackActions,
+  ).filter((action) => optionAllowedForCapability(
+    capability, `${action.label || ''} ${action.payload || ''}`));
+  return { businessProfile, starterOptions, suggestedActions };
+}
+
+/**
  * Origin-vs-allowlist with one semantics everywhere: a plain entry
  * matches that exact host only; "*.example.com" matches subdomains
  * (not the apex). The public-token route previously treated a plain
@@ -475,9 +519,7 @@ export function publicWidgetConfig(config: any): Record<string, unknown> | null 
     companyName: publicCappedString(config.companyName, 100),
     greeting: publicCappedString(config.greeting, 500),
     launcherText: publicCappedString(config.launcherText, 100),
-    businessProfile: publicBusinessProfile(config.businessProfile),
-    starterOptions: publicStarterOptions(config.starterOptions),
-    suggestedActions: publicSuggestedActions(config.suggestedActions),
+    ...canonicalWidgetSurface(config),
     customCss: sanitizePublicCss(config.customCss, MAX_STR_LEN),
     autoOpen: typeof config.autoOpen === 'boolean' ? config.autoOpen : undefined,
     autoOpenDelay: typeof config.autoOpenDelay === 'number' && Number.isFinite(config.autoOpenDelay)
@@ -997,23 +1039,24 @@ export function createWidgetRoutes(
       // options, derive them from their published knowledge base so the widget
       // always speaks their business instead of generic SaaS prompts.
       let derived: WidgetDerivedDefaults | undefined;
+      let knowledgeText = '';
       try {
         const chunks = loadKnowledgeChunks(tenantId);
-        if (chunks.length) derived = deriveWidgetDefaults(chunks);
+        if (chunks.length) {
+          derived = deriveWidgetDefaults(chunks);
+          knowledgeText = chunks.map((c) => c.content || '').join('\n').slice(0, 30000);
+        }
       } catch {
         // derivation is best-effort — fall through to configured/default values
       }
-      const businessProfile: Record<string, unknown> = publicBusinessProfile(config.businessProfile);
-      if (derived?.businessType && !businessProfile.businessType && !businessProfile.business_type) {
-        businessProfile.businessType = derived.businessType;
-        businessProfile.business_type = derived.businessType;
-      }
-      const starterOptions = publicStarterOptions(
-        config.starterOptions?.length ? config.starterOptions : derived?.starterOptions,
-      );
-      const suggestedActions = publicSuggestedActions(
-        config.suggestedActions?.length ? config.suggestedActions : derived?.suggestedActions,
-      );
+      const surfaceConfig = derived?.businessType
+        && !config.businessProfile?.businessType && !config.businessProfile?.business_type
+        ? { ...config, businessProfile: { ...(config.businessProfile || {}),
+            businessType: derived.businessType, business_type: derived.businessType } }
+        : config;
+      const { businessProfile, starterOptions, suggestedActions } =
+        canonicalWidgetSurface(surfaceConfig, knowledgeText,
+          derived?.starterOptions, derived?.suggestedActions as any);
       const origin = req.get('Origin') || req.get('Referer') || '';
       if (!originAllowedForDomains(origin, config.allowedDomains)) {
         return res.status(403).json({ error: 'Domain not allowed' });
@@ -1072,16 +1115,22 @@ export function createWidgetRoutes(
       }
 
       let derived: WidgetDerivedDefaults | undefined;
+      let knowledgeText = '';
       try {
         const chunks = loadKnowledgeChunks(tenantId);
-        if (chunks.length) derived = deriveWidgetDefaults(chunks);
+        if (chunks.length) {
+          derived = deriveWidgetDefaults(chunks);
+          knowledgeText = chunks.map((c) => c.content || '').join('\n').slice(0, 30000);
+        }
       } catch {}
 
-      const businessProfile: Record<string, unknown> = publicBusinessProfile(config.businessProfile);
-      if (derived?.businessType && !businessProfile.businessType && !businessProfile.business_type) {
-        businessProfile.businessType = derived.businessType;
-        businessProfile.business_type = derived.businessType;
-      }
+      const surfaceConfig = derived?.businessType
+        && !config.businessProfile?.businessType && !config.businessProfile?.business_type
+        ? { ...config, businessProfile: { ...(config.businessProfile || {}),
+            businessType: derived.businessType, business_type: derived.businessType } }
+        : config;
+      const surface = canonicalWidgetSurface(surfaceConfig, knowledgeText,
+        derived?.starterOptions, derived?.suggestedActions as any);
 
       res.json({
         theme: (THEMES as readonly string[]).includes(config.theme) ? config.theme : undefined,
@@ -1092,9 +1141,9 @@ export function createWidgetRoutes(
         companyName: publicCappedString(await resolveCompanyNameAsync(tenantId, config.companyName), 100),
         greeting: publicCappedString(config.greeting, 500),
         launcherText: publicCappedString(config.launcherText, 100),
-        businessProfile,
-        starterOptions: publicStarterOptions(config.starterOptions?.length ? config.starterOptions : derived?.starterOptions),
-        suggestedActions: publicSuggestedActions(config.suggestedActions?.length ? config.suggestedActions : derived?.suggestedActions),
+        businessProfile: surface.businessProfile,
+        starterOptions: surface.starterOptions,
+        suggestedActions: surface.suggestedActions,
         customCss: sanitizePublicCss(config.customCss, MAX_STR_LEN),
         autoOpen: config.autoOpen,
         autoOpenDelay: config.autoOpenDelay,
@@ -1357,9 +1406,8 @@ export function createWidgetRoutes(
       const systemPromptHint = typeof (businessProfile as any).systemPromptHint === 'string'
         ? (businessProfile as any).systemPromptHint
         : null;
-      const businessType = (businessProfile as any).businessType
-        || (businessProfile as any).business_type
-        || 'general';
+      const surface = canonicalWidgetSurface(config || {});
+      const businessType = surface.businessProfile.business_type || 'general';
       const description = typeof (businessProfile as any).description === 'string' ? (businessProfile as any).description.slice(0, 500) : null;
 
       res.json({
@@ -1368,7 +1416,7 @@ export function createWidgetRoutes(
         greeting: config?.greeting || null,
         primaryColor: publicHexColor(config?.primaryColor) || null,
         logoUrl: publicImageUrl(config?.logoUrl) || null,
-        starterOptions: publicStarterOptions(config?.starterOptions),
+        starterOptions: surface.starterOptions,
         businessType,
         description,
         hasKnowledge: !!systemPromptHint,
