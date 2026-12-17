@@ -19,7 +19,7 @@ const ABANDONMENT_PHRASES = ["i'll think about it", 'need to think', 'maybe late
 const TRUST_SIGNAL_STAGES: Partial<Record<FunnelStage, { type: TrustSignal['signalType']; reason: string }>> = {
   objection: { type: 'soc2', reason: 'Objection detected — inject trust signal for objection category' },
   evaluation: { type: 'testimonial', reason: 'Evaluation stage — use testimonial to build confidence' },
-  purchase_intent: { type: 'trial', reason: 'Purchase intent — emphasize free trial' },
+  purchase_intent: { type: 'trial', reason: 'Purchase intent — emphasize starting free' },
 };
 const TRUST_SIGNAL_PERSONA: Partial<Record<PersonaType, { type: TrustSignal['signalType']; reason: string }>> = {
   enterprise: { type: 'soc2', reason: 'Enterprise persona detected — emphasize SOC 2 / enterprise security' },
@@ -310,11 +310,11 @@ function buildQuickReplies(stage: FunnelStage, abandonment: AbandonmentRisk, rep
       break;
     case 'evaluation':
       if (!mentionedTopics.has('comparison') && !mentionedTopics.has('pricing')) replies.push({ id: 'qr_compare', label: '📊 Compare Plans', action: 'send_text', payload: 'Compare all plan features', variant: 'secondary' });
-      replies.push({ id: 'qr_trial', label: '🚀 Start Free Trial', action: 'navigate', payload: '/signup', variant: 'primary' });
+      replies.push({ id: 'qr_trial', label: '🚀 Start Free', action: 'navigate', payload: '/signup', variant: 'primary' });
       if (!mentionedTopics.has('security')) replies.push({ id: 'qr_security', label: '🔒 Security', action: 'send_text', payload: 'Tell me about security', variant: 'outline' });
       break;
     case 'purchase_intent':
-      replies.push({ id: 'qr_signup', label: '✨ Start 14-Day Trial', action: 'navigate', payload: '/signup', variant: 'primary' });
+      replies.push({ id: 'qr_signup', label: '✨ Start Free', action: 'navigate', payload: '/signup', variant: 'primary' });
       replies.push({ id: 'qr_contact', label: '💬 Talk to Sales', action: 'send_text', payload: 'I want to talk to sales', variant: 'secondary' });
       if (persona === 'enterprise') {
         replies.push({ id: 'qr_sso', label: '🔐 SSO Setup', action: 'send_text', payload: 'Tell me about SSO/SAML', variant: 'outline' });

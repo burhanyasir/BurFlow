@@ -29,7 +29,7 @@ You cannot plug a leak you cannot quantify. The math is simple:
 
 > Monthly visitors × % with buying intent × % who convert = pipeline captured. Everything else is leak.
 
-Run your own numbers in the [free Lead Leak Calculator](/tools/lead-leak-calculator). Enter your monthly traffic, average contract value, and qualified-lead rate, and it will show you the monthly revenue leaking out of your funnel — and what recovering even 15–30% of it is worth.
+Run your own numbers in the [free Lead Leak Calculator](/tools/lead-leak-calculator). Enter your monthly traffic, average contract value, and qualified leads, then set your own assumed comparison rate, close rate, and capture share — it models what closing that gap would be worth under those assumptions. It is illustrative, not a promised recovery.
 
 ## How to plug the three biggest leaks
 
@@ -47,7 +47,7 @@ Speed-to-lead still wins. Route qualified conversations to your team in real tim
 
 ## What recovery looks like
 
-Teams that move from passive forms to guided, AI-qualified conversations consistently see 15–30% of lost intent recovered — with better-qualified meetings, not just more of them. For a company with a $50K average contract value, that is often six figures in pipeline per quarter.
+How much lost intent guided, AI-qualified conversations recover depends on your traffic, offer, and follow-up — measure it on your own site rather than trusting a generic percentage. Model your own assumptions in the calculator, then compare them with real captured leads.
 
 ## Start with a free calculation
 

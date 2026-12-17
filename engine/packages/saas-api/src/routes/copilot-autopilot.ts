@@ -25,7 +25,7 @@ export interface AutopilotDeps {
   leadRepo: LeadRepository;
   widgetConfigRepo: WidgetConfigRepository;
   presenceStore?: PresenceStore;
-  sendEmail?: (payload: EmailPayload) => Promise<void>;
+  sendEmail?: (payload: EmailPayload) => Promise<boolean | void>;
   whatsappConfiguredFor?: (tenantId: string) => boolean;
 }
 
@@ -115,7 +115,8 @@ async function sendRoiReport(deps: AutopilotDeps, tenantId: string, now = new Da
   const text = renderRoiReportText(report, tenant?.name || 'your workspace');
   const send = deps.sendEmail || ((payload: EmailPayload) => getEmailService().send(payload));
   for (const to of config.roi.recipients) {
-    await send({ to, subject: `BurFlow ROI report — last ${config.roi.periodDays} days`, text });
+    const sent = await send({ to, subject: `BurFlow ROI report — last ${config.roi.periodDays} days`, text });
+    if (sent === false) throw new Error(`Email provider rejected the ROI report to ${to}`);
   }
   return { report, text, recipients: config.roi.recipients };
 }
@@ -384,7 +385,8 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       if (state.channel === 'email') {
         if (!lead.email) return res.status(409).json({ error: 'Lead has no email address' });
         const send = deps.sendEmail || ((payload: EmailPayload) => getEmailService().send(payload));
-        await send({ to: lead.email, subject: state.subject || 'Following up on your enquiry', text: draft });
+        const sent = await send({ to: lead.email, subject: state.subject || 'Following up on your enquiry', text: draft });
+        if (sent === false) throw new Error('Email provider rejected the send');
         deps.leadRepo.update(lead.id, {
           metadata: {
             ...((lead.metadata as any) || {}),

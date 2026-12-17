@@ -18,6 +18,7 @@ import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
 import { requireJsonObject, MESSAGE_MAX } from '../middleware/validate';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
+import { detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY } from '../services/booking';
 import type { LeadCaptureOptions } from './chat';
 
 const logger = createLogger('saas-api:whatsapp');
@@ -221,6 +222,29 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
 
     const period = new Date().toISOString().slice(0, 7);
     usageRepo.incrementMessages(tenantId, period);
+
+    // Safety intercepts run on WhatsApp exactly as on the widget:
+    // an emergency or diagnosis request never reaches the sales
+    // pipeline or lead capture on any channel.
+    const safetyReply = detectEmergency(normalizedText) ? EMERGENCY_REPLY
+      : detectDiagnosisRequest(normalizedText) ? DIAGNOSIS_REPLY : null;
+    if (safetyReply) {
+      messageRepo.create({
+        conversationId,
+        tenantId,
+        role: 'assistant',
+        content: safetyReply,
+        sequenceNumber: conversation.messageCount + 2,
+      });
+      conversationRepo.incrementMessageCount(conversation.id);
+      conversationRepo.incrementMessageCount(conversation.id);
+      const sendResult = await client.sendWhatsAppMessage(message.from, safetyReply);
+      if (!sendResult.ok) {
+        logger.error({ err: sendResult.error, status: sendResult.status, to: message.from }, 'WhatsApp safety reply send failed');
+        return { status: 502, error: 'Failed to deliver WhatsApp message' };
+      }
+      return { status: 200 };
+    }
 
     const brainFn = async (input: any) => processConversationBrain(input);
     const pipelineResult = await executePipeline({

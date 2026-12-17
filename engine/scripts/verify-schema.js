@@ -83,7 +83,7 @@ function parseExpected(sql) {
   }
 
   // Handle ALTER TABLE ... ADD COLUMN from later migrations
-  const alterRe = /ALTER TABLE\s+(\w+)\s+ADD COLUMN\s+(?:IF NOT EXISTS\s+)?(\w+)\s+((?:TEXT|INTEGER|DOUBLE PRECISION|BYTEA|TIMESTAMPTZ|TIMESTAMP|BOOLEAN|BIGINT|SMALLINT|REAL|NUMERIC|JSONB|SERIAL|BIGSERIAL|NUMERIC))\b/gi;
+  const alterRe = /ALTER TABLE\s+(\w+)\s+ADD COLUMN\s+(?:IF NOT EXISTS\s+)?(\w+)\s+((?:TEXT|INTEGER|DOUBLE PRECISION|BYTEA|TIMESTAMPTZ|TIMESTAMP|BOOLEAN|BIGINT|SMALLINT|REAL|NUMERIC|JSONB|SERIAL|BIGSERIAL|NUMERIC))\b([^;]*)/gi;
   let am;
   while ((am = alterRe.exec(sql)) !== null) {
     const tblName = am[1];
@@ -95,12 +95,13 @@ function parseExpected(sql) {
     }
     const tbl = tables.get(tblName);
     if (!tbl.columns.some(c => c.name === colName)) {
-      tbl.columns.push({ name: colName, type, nullable: true });
+      tbl.columns.push({ name: colName, type, nullable: !/\bNOT NULL\b/i.test(am[4] || '') });
     }
   }
 
   // CREATE UNIQUE INDEX (supports partial indexes with WHERE clause)
-  const uniqueIndexRe = /CREATE UNIQUE INDEX\s+(?:IF NOT EXISTS\s+)?(\w+)\s+ON\s+(\w+)\s*\(([\w,\s]+)\)/g;
+  // Column list may contain an expression index, e.g. (lower(email)) in 021.
+  const uniqueIndexRe = /CREATE UNIQUE INDEX\s+(?:IF NOT EXISTS\s+)?(\w+)\s+ON\s+(\w+)\s*\(([\w,\s()]+)\)/g;
   let uim;
   while ((uim = uniqueIndexRe.exec(sql)) !== null) {
     indexes.push({
@@ -110,7 +111,7 @@ function parseExpected(sql) {
     });
   }
 
-  const indexRe = /CREATE INDEX\s+(?:IF NOT EXISTS\s+)?(\w+)\s+ON\s+(\w+)\s*\(([\w,\s]+)\)/g;
+  const indexRe = /CREATE INDEX\s+(?:IF NOT EXISTS\s+)?(\w+)\s+ON\s+(\w+)\s*\(([\w,\s()]+)\)/g;
   let im;
   while ((im = indexRe.exec(sql)) !== null) {
     indexes.push({

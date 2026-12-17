@@ -32,7 +32,7 @@ export function generateChoices(input: ChoiceInput): SmartButton[] {
   if (topicSignal === 'pricing' || /(price|pricing|cost|plan|tier|how much)/i.test(msgLower) || /(price|pricing)/i.test(lastResponseLower)) {
     add('compare_plans', '💰 Compare plans', '/pricing', 'secondary', 'navigate');
     add('estimate_cost', '📊 Estimate my cost', '/pricing#calculator', 'secondary', 'navigate');
-    if (buyingIntentScore > 0.5) add('start_trial', '🎁 Start free trial', '/signup', 'primary', 'navigate');
+    if (buyingIntentScore > 0.5) add('start_trial', '🎁 Start free', '/signup', 'primary', 'navigate');
     add('book_demo', '📅 Book a demo', '/demo', 'secondary', 'navigate');
     add('ask_pricing_question', '❓ Ask another pricing question', 'Tell me more about pricing', 'outline', 'send_text');
   }
@@ -83,12 +83,12 @@ export function generateChoices(input: ChoiceInput): SmartButton[] {
   }
 
   if (buyingIntentScore > 0.7) {
-    add('cta_start_trial', '🚀 Start Free Trial', '/signup', 'primary', 'navigate');
+    add('cta_start_trial', '🚀 Start Free', '/signup', 'primary', 'navigate');
     add('cta_book_demo', '📅 Book a Demo', '/demo', 'secondary', 'navigate');
   }
 
   if (funnelStage === 'purchase_intent' || funnelStage === 'decision') {
-    add('cta_start_trial', '🚀 Start 14-Day Trial', '/signup', 'primary', 'navigate');
+    add('cta_start_trial', '🚀 Start Free', '/signup', 'primary', 'navigate');
     add('cta_contact', '💬 Talk to Sales', '/contact', 'secondary', 'navigate');
   }
 

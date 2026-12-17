@@ -558,7 +558,7 @@ export function buildChannelHub(input: {
       status: whatsappConfigured ? 'live' : 'needs_setup', configured: whatsappConfigured,
       detail: whatsappConfigured
         ? 'Inbound WhatsApp threads land in the same inbox and SLA clock.'
-        : 'Set the WhatsApp tenant + Meta credentials to route threads here. Nothing is faked until then.',
+        : 'WhatsApp is operator-configured for a single tenant (Meta credentials in server config), not self-serve per workspace. Nothing is faked until the operator enables it for this workspace.',
       conversations: byChannel('whatsapp').length,
       waiting: slaFor('whatsapp').filter((r) => r.status === 'breached' || r.status === 'at_risk' || r.status === 'waiting').length,
       breached: slaFor('whatsapp').filter((r) => r.status === 'breached').length,

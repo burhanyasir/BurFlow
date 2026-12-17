@@ -110,7 +110,7 @@ export function ExitIntentPopup() {
             </h3>
             <p className="mt-3 text-[var(--color-neutral-500)]">
               Request received. We'll scan your website and email you how your autonomous AI
-              sales agent would convert your visitors into demos. No scan has run yet —
+              sales agent would help your visitors request demos your team confirms. No scan has run yet —
               this is a request, not instant results.
             </p>
             <Link
@@ -133,7 +133,7 @@ export function ExitIntentPopup() {
               </h3>
               <p className="mt-2 text-[var(--color-neutral-500)]">
                 Request a free website scan and we'll email you how a digital sales employee
-                would convert your traffic into qualified demos — no card required.
+                would help turn your traffic into qualified demo requests — no card required.
               </p>
             </div>
 

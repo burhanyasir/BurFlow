@@ -84,7 +84,7 @@ describe('sales conversion engine', () => {
     expect(result.nextStep).toBe('recommend_trial');
     expect(result.crmAction.action).toBe('create_lead');
     expect(result.analytics.bucket).toBe('hot');
-    expect(result.playbook.cta.label).toContain('Start Free Trial');
+    expect(result.playbook.cta.label).toContain('Start Free');
     expect(result.calendarBooking).toBeDefined();
     const bookingText = [result.calendarBooking?.message ?? '', result.calendarBooking?.bookingCTA.label ?? ''].join(' ').toLowerCase();
     expect(bookingText).toContain('demo');

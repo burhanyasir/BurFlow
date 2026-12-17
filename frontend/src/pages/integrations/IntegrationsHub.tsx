@@ -2,47 +2,52 @@ import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { SEO } from '../../components/SEO';
 
+// Honesty rule: BurFlow has no native HubSpot/Salesforce/Zapier/Intercom/
+// Calendly integration. What exists is generic lead webhooks (lead.captured /
+// lead.qualified), Slack lead alerts via a webhook URL, email alerts, the
+// REST API, and in-chat booking *requests* the team confirms. Every card
+// below says which of those it actually is.
 const integrations = [
   {
     slug: 'hubspot',
-    name: 'HubSpot',
-    description: 'Sync leads, contacts, and deal stages between BurFlow and HubSpot CRM automatically.',
-    category: 'CRM',
+    name: 'HubSpot (via webhook)',
+    description: 'No native HubSpot sync. Send lead events by webhook to an endpoint or automation you configure, and let that create/update HubSpot contacts.',
+    category: 'CRM · via webhook',
     icon: '🟠',
   },
   {
     slug: 'salesforce',
-    name: 'Salesforce',
-    description: 'Push qualified leads directly into Salesforce and trigger follow-up workflows.',
-    category: 'CRM',
+    name: 'Salesforce (via webhook)',
+    description: 'No native Salesforce sync. Send lead events by webhook to your own endpoint or automation, and let that create Salesforce leads.',
+    category: 'CRM · via webhook',
     icon: '☁️',
   },
   {
     slug: 'slack',
-    name: 'Slack',
-    description: 'Get real-time notifications when a visitor qualifies or books a demo.',
+    name: 'Slack lead alerts',
+    description: 'Get a Slack message via your incoming-webhook URL when a lead is captured or qualifies.',
     category: 'Notifications',
     icon: '💬',
   },
   {
     slug: 'zapier',
-    name: 'Zapier',
-    description: 'Connect BurFlow to 5,000+ apps with no-code workflows and automations.',
-    category: 'Automation',
+    name: 'Zapier (via webhook)',
+    description: 'No BurFlow app in Zapier. Point a BurFlow lead webhook at a Zapier catch hook and build your Zap from there.',
+    category: 'Automation · via webhook',
     icon: '⚡',
   },
   {
     slug: 'intercom',
-    name: 'Intercom',
-    description: 'Hand off qualified conversations from BurFlow to Intercom for ongoing support.',
-    category: 'Support',
+    name: 'Intercom (via webhook)',
+    description: 'No Intercom handoff or conversation transfer. A lead webhook can notify your own system; conversations stay in BurFlow.',
+    category: 'Support · via webhook',
     icon: '🔵',
   },
   {
     slug: 'calendly',
-    name: 'Calendly',
-    description: 'Let visitors book demos directly through your Calendly link inside the chat.',
-    category: 'Scheduling',
+    name: 'Calendly & booking requests',
+    description: 'No Calendly embed or calendar sync. BurFlow takes booking requests in chat for your team to confirm, and can share a booking link from your knowledge base.',
+    category: 'Scheduling · requests',
     icon: '📅',
   },
 ];
@@ -51,8 +56,8 @@ export default function IntegrationsHub() {
   return (
     <>
       <SEO
-        title="Integrations | BurFlow Connects to Your Favorite Tools"
-        description="Connect BurFlow to HubSpot, Salesforce, Slack, Zapier, and more. Automate lead routing, notifications, and follow-ups with your existing stack."
+        title="Integrations | BurFlow Webhooks, Slack Alerts & API"
+        description="BurFlow sends captured and qualified leads via generic webhooks (point them at Zapier or your own CRM endpoint), Slack lead alerts, email, and a REST API. No native HubSpot, Salesforce, Intercom, or Calendly integration."
         canonicalPath="/integrations"
       />
       <div className="mx-auto max-w-4xl px-6 pt-24 pb-20">
@@ -61,7 +66,7 @@ export default function IntegrationsHub() {
             Integrations
           </h1>
           <p className="mt-4 text-lg text-[var(--color-neutral-500)]">
-            BurFlow works with the tools you already use. Connect once, automate everything.
+            What BurFlow actually connects today: generic lead webhooks, Slack lead alerts, email alerts, and a REST API. There are no native HubSpot, Salesforce, Zapier, Intercom, or Calendly integrations — the pages below explain the honest webhook route for each.
           </p>
 
           <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -99,7 +104,7 @@ export default function IntegrationsHub() {
               Don't see your tool?
             </h2>
             <p className="mt-3 text-[var(--color-neutral-500)]">
-              BurFlow has a REST API and webhooks. Build a custom integration in minutes.
+              BurFlow has a REST API and signed lead webhooks (lead.captured, lead.qualified). Point a webhook at your own endpoint, a Zapier catch hook, or your CRM automation.
             </p>
             <div className="mt-6 flex flex-wrap justify-center gap-3">
               <Link

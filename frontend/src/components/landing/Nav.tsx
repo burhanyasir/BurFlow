@@ -45,7 +45,7 @@ export function Nav() {
               to="/signup"
               className="btn-wine inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-sm font-medium"
             >
-              Start Free Trial
+              Start Free
               <ArrowRight className="h-3.5 w-3.5" />
             </Link>
           </div>

@@ -9,7 +9,7 @@ export function handleObjection(message: string): ObjectionResult {
       isObjection: true,
       category: 'price',
       groundedAnswer:
-        "Our pricing reflects continuous vector search hosting, zero-hallucination verification, and instant doc re-indexing. Our Professional plan ($99/mo) includes 10,000 messages and 10 Knowledge Bases, typically saving 120+ hours of support agent bandwidth each month. All paid plans include a 14-day free trial with no credit card required.",
+        "Our pricing reflects continuous vector search hosting, zero-hallucination verification, and instant doc re-indexing. Our Professional plan ($99/mo) includes 10,000 messages and 10 Knowledge Bases, typically saving 120+ hours of support agent bandwidth each month. You can start on the Free plan with no credit card required and upgrade when you need more.",
       sources: ['Pricing Overview', 'Value Proposition'],
       proof: 'Pricing vs value summary with estimated ROI calculations',
       documentation: '/docs/pricing-comparison',

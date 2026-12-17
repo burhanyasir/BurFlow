@@ -66,6 +66,7 @@ export function createOwnerAuthRoutes(
           tenantId: undefined,
           role: 'owner',
           panel: 'owner',
+          tv: user.tokenVersion ?? 0,
         },
         jwtSecret,
         { expiresIn: '24h', algorithm: 'HS256' },
@@ -94,6 +95,9 @@ export function createOwnerAuthRoutes(
         return res.status(403).json({ error: 'Owner access required' });
       }
       const user = userRepo.findById(payload.sub);
+      if (user && (payload.tv ?? 0) !== Number(user.tokenVersion ?? 0)) {
+        return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
+      }
       if (user) {
         res.json({ id: user.id, email: user.email, name: user.name });
       } else {

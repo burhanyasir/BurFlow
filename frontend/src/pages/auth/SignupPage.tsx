@@ -5,6 +5,7 @@ import { AuthLayout } from './AuthLayout';
 import { useAuth } from '../../lib/auth-context';
 import { useToast } from '../../components/ui/Toast';
 import { GoogleButton, AuthDivider } from './GoogleButton';
+import { planIntentFromSearchParams, postSignupPathForPlan, planDisplayName } from '../../lib/plan-intent';
 
 function PasswordStrength({ password }: { password: string }) {
   const strength = useMemo(() => {
@@ -60,6 +61,8 @@ export default function SignupPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const scannedUrl = searchParams.get('url') || '';
+  // Paid plan chosen on pricing, carried through signup (validated).
+  const planIntent = planIntentFromSearchParams(searchParams);
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -132,7 +135,12 @@ export default function SignupPage() {
       addToast('Welcome to BurFlow. Your sales agent workspace is ready.', 'success');
       // Scanned-site signups go straight into setup with the URL
       // pre-filled; landing on the empty dashboard discarded the carry.
-      navigate(normalizedScannedUrl ? '/dashboard/onboarding' : '/dashboard', { replace: true });
+      navigate(
+        planIntent && !normalizedScannedUrl
+          ? postSignupPathForPlan(planIntent)
+          : normalizedScannedUrl ? '/dashboard/onboarding' : '/dashboard',
+        { replace: true },
+      );
     } catch (err: any) {
       addToast(err.message || 'Signup failed', 'error');
     } finally {
@@ -144,21 +152,28 @@ export default function SignupPage() {
     <>
       <SEO
         title="Sign Up | BurFlow"
-        description="Create your BurFlow account and start your free trial — no credit card required. Live on your site in under 10 minutes."
+        description="Create your BurFlow account on the Free plan — no credit card required. Live on your site in under 10 minutes."
         canonicalPath="/signup"
       />
       <AuthLayout
         title="Create your account"
-        subtitle="Start your free trial — no credit card required."
+        subtitle="Start on the Free plan — no credit card required."
         showTrustBadges
       >
+      {planIntent && (
+        <div className="mb-4 rounded-[var(--radius-md)] border border-[var(--color-accent-600)]/40 bg-[var(--color-accent-600)]/10 px-3 py-2.5 text-sm text-[var(--color-neutral-900)]">
+          You chose the <span className="font-semibold">{planDisplayName(planIntent.plan)}</span> plan
+          ({planIntent.interval === 'year' ? 'annual' : 'monthly'}). Your account starts on the Free
+          plan — after signup you'll land on billing to complete {planDisplayName(planIntent.plan)} checkout.
+        </div>
+      )}
       {normalizedScannedUrl && (
         <div className="mb-4 rounded-[var(--radius-md)] border border-[var(--color-success-500)]/40 bg-[var(--color-success-500)]/10 px-3 py-2.5 text-sm text-[var(--color-neutral-900)]">
           Setting up your sales agent for <span className="font-semibold">{normalizedScannedUrl}</span> — this site is saved and will be pre-filled during setup.
         </div>
       )}
       <div className="space-y-4 mb-4">
-        <GoogleButton next={normalizedScannedUrl ? '/dashboard/onboarding' : '/dashboard'} />
+        <GoogleButton next={planIntent && !normalizedScannedUrl ? postSignupPathForPlan(planIntent) : normalizedScannedUrl ? '/dashboard/onboarding' : '/dashboard'} />
         <AuthDivider />
       </div>
       <form onSubmit={handleSubmit} className="space-y-4">

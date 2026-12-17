@@ -42,6 +42,7 @@ import { createAuthRoutes } from './routes/auth';
 import { createPasswordResetRoutes } from './routes/auth-password-reset';
 import { createVerifyRoutes } from './routes/auth-verify';
 import { createTenantRoutes } from './routes/tenants';
+import { createAccountRoutes } from './routes/account';
 import { createKbStatusRoutes } from './routes/kb-status';
 import { createApiKeyRoutes } from './routes/api-keys';
 import { createConversationRoutes } from './routes/conversations';
@@ -69,7 +70,9 @@ import { WhatsAppClient } from '@conversation-engine/saas-core';
 import { takeoverEvents } from './services/takeover-events';
 import { createTrustRoutes } from './routes/trust';
 import { createLeadRoutes } from './routes/leads';
-import { createWidgetHandoffHandler } from './routes/widget-handoff';
+import { createDataSourceRoutes } from './routes/data-sources';
+import { DataSourceStore } from './services/db-connector';
+import { createWidgetHandoffHandler, widgetHandoffIpLimiter, widgetHandoffTenantLimiter } from './routes/widget-handoff';
 import { createHardeningRoutes } from './routes/hardening';
 import { validateUUID } from './middleware/validate';
 import { errorHandler } from './middleware/structured-error';
@@ -164,6 +167,19 @@ const RESEND_API_KEY = process.env.RESEND_API_KEY || process.env.SENDGRID_API_KE
 if (RESEND_API_KEY) {
   setEmailProvider(new ResendEmailProvider(RESEND_API_KEY));
   logger.info('Resend email provider configured');
+  // A key alone does not make mail deliverable: Resend's onboarding
+  // sender (onboarding@resend.dev) only delivers to the Resend account
+  // owner's own address. Until EMAIL_FROM is on a verified sending
+  // domain (SPF/DKIM in Resend), customer signup/reset/invite mail will
+  // be rejected by the provider — say so loudly at every boot instead
+  // of letting it fail silently per-email.
+  const emailFrom = process.env.EMAIL_FROM || '';
+  if (NODE_ENV === 'production' && (!emailFrom || emailFrom.includes('resend.dev'))) {
+    logger.error(
+      { emailFrom: emailFrom || '(unset)' },
+      'EMAIL_FROM is unset or on resend.dev — Resend will only deliver to the account owner. Verify a sending domain in Resend and set EMAIL_FROM to an address on it, or customer auth/invite email will not arrive.',
+    );
+  }
 } else if (NODE_ENV === 'production') {
   throw new Error('RESEND_API_KEY is required in production for sending auth emails (signup, password reset, verification). Set RESEND_API_KEY (SENDGRID_API_KEY is accepted as a legacy fallback).');
 } else {
@@ -307,6 +323,21 @@ const scanRepo = new WebsiteScanRepository(db);
 const scannedPageRepo = new ScannedPageRepository(db);
 const kbChunkRepo = new KbChunkRepository(db);
 const signupEventRepo = new SignupEventRepository(db);
+// Tenant external-database connectors: synced records answer chat
+// record-lookup questions; admin routes manage the sources. The store
+// constructor ensures its tables (migration 022 is the production
+// path; ensureTables covers local/SQLite). A failure here must never
+// block startup: chat falls through to the normal pipeline and the
+// admin routes retry construction / return a sanitized 500.
+let dataSourceStore: DataSourceStore | undefined;
+try {
+  dataSourceStore = new DataSourceStore(db);
+} catch (err: any) {
+  logger.warn(
+    { error: String(err?.message || err).slice(0, 300) },
+    'Data source store unavailable at boot — DB connector disabled this run',
+  );
+}
 const websiteScanner = new WebsiteScannerService({
   scanRepo,
   pageRepo: scannedPageRepo,
@@ -376,6 +407,16 @@ app.use(cors({ origin: CORS_ORIGIN === false ? false : (CORS_ORIGIN || false), c
 app.use(compression() as any);
 // Raw body parser for webhook signature verification (must come before json parser)
 app.use('/api/webhooks/whop', express.raw({ type: 'application/json' }));
+// Public widget surface gets a tight body cap: config saves, token
+// verify, handoff forms and behavior batches are all small JSON (the
+// largest legitimate field is 5KB of customCss). Previously these
+// unauthenticated/visitor endpoints accepted the global 10MB limit,
+// so a single request could force 10MB of buffering + JSON parsing
+// before any validation ran. body-parser marks the body parsed, so
+// the global parser below skips these paths. /api/chat keeps the
+// global limit for documented inline base64 image payloads, bounded
+// instead by block/image caps in normalizeMessageContent.
+app.use('/api/widget', express.json({ limit: '256kb' }));
 app.use(express.json({ limit: MAX_BODY_SIZE, verify: (req, _res, buf) => { (req as any).rawBody = buf; } }));
 
 // ─── Global Rate Limiting ──────────────────────────────────────
@@ -458,7 +499,7 @@ app.use('/api/widget/public-token', createRateLimit({
 app.use('/api/widget', guardPublicWidgetRoutes(tenantRepo, widgetConfigRepo), createWidgetRoutes(widgetConfigRepo, JWT_SECRET, tenantRepo, { primaryDb: db, knowledgeDb, asyncDb }));
 
 // Protected routes
-const auth = authMiddleware(JWT_SECRET);
+const auth = authMiddleware(JWT_SECRET, userRepo);
 const tenantGuard = requireTenant(tenantRepo);
 
 // Blocks chat traffic once the current-month conversation count hits the plan limit
@@ -470,15 +511,15 @@ const chatQuotaGuard = createQuotaGuard({
 // Visitor behavior ingest: same widget-token auth + tenant + origin checks
 // as chat, with a dedicated per-IP+tenant rate limit. Mounted as an exact
 // path so it never collides with the generic widget router above.
-app.use('/api/widget/behavior', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed() }), requireAllowedOrigin(widgetConfigRepo, tenantRepo), createRateLimit({
+app.use('/api/widget/behavior', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed() }), requireAllowedOrigin(widgetConfigRepo, tenantRepo), createRateLimit({
   windowMs: 60_000,
   max: 60,
   keyFn: (req) => `visitor-behavior:${req.ip || 'unknown'}:${req.tenantId || ''}`,
 }), createVisitorBehaviorIngestRoutes(db));
 
 // Widget handoff route (uses widget token auth like /api/chat)
-const widgetHandoffAuth = publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo);
-app.post('/api/widget/handoff', widgetHandoffAuth, requireAllowedOrigin(widgetConfigRepo, tenantRepo), createWidgetHandoffHandler({
+const widgetHandoffAuth = publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo);
+app.post('/api/widget/handoff', widgetHandoffAuth, requireAllowedOrigin(widgetConfigRepo, tenantRepo), widgetHandoffIpLimiter, widgetHandoffTenantLimiter, createWidgetHandoffHandler({
   conversationRepo,
   handoffRepo,
   leadRepo,
@@ -526,8 +567,12 @@ app.patch('/api/conversations/:id/resolve', auth, tenantGuard, staffOrAbove(), (
   }
 });
 
-app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createTenantRoutes(tenantRepo, userRepo, JWT_SECRET));
+app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createTenantRoutes(tenantRepo, userRepo, JWT_SECRET, { knowledgeDb: knowledgeDb || db }));
+// Account deletion is auth-only (no tenant guard): it must work even
+// when the caller's token is scoped to a workspace being deleted.
+app.use('/api/account', auth, createAccountRoutes(userRepo, tenantRepo, { knowledgeDb: knowledgeDb || db }));
 app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createKbStatusRoutes({ db, kbJobQueue }));
+app.use('/api/data-sources', auth, tenantGuard, enforceTenantAccess(), createDataSourceRoutes(db, { store: dataSourceStore }));
 app.use('/api/api-keys', auth, tenantGuard, createApiKeyRoutes(enhancedApiKeyRepo, tenantRepo, auditLogRepo));
 app.use('/api/conversations', auth, tenantGuard, createConversationRoutes(conversationRepo, messageRepo));
 app.use('/api/usage', auth, tenantGuard, createUsageRoutes(usageRepo));
@@ -590,7 +635,7 @@ const notifyLeadCaptured = (lead: Lead, context: { message: string }) => {
 // rate-limited so marketing traffic can never drown the API.
 app.use('/api/public', createRateLimit({ windowMs: 60_000, max: 30, keyFn: (req) => `public:${req.ip || 'unknown'}` }), createPublicRoutes(leadRepo, tenantRepo));
 
-app.use('/api/chat', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed() }), requireAllowedOrigin(widgetConfigRepo, tenantRepo), chatQuotaGuard, createChatRoutes(conversationRepo, messageRepo, usageRepo, chatKbProvider, {
+app.use('/api/chat', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed() }), requireAllowedOrigin(widgetConfigRepo, tenantRepo), chatQuotaGuard, createChatRoutes(conversationRepo, messageRepo, usageRepo, chatKbProvider, {
   leadService,
   leadRepo,
   webhookRepo,
@@ -610,6 +655,7 @@ app.use('/api/chat', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo), require
   },
   analyticsRepo,
   getStarterOptions: (tenantId) => widgetConfigRepo.get(tenantId)?.starterOptions,
+  dataSourceStore,
 }, sessionHandoff, unansweredRepo, widgetConfigRepo, subRepo));
 // Whop is the sole billing provider.
 app.use('/api/webhooks/whop', createWhopWebhookRoutes({ subRepo, tenantRepo, userRepo, invoiceRepo, paymentRepo, eventRepo, customerRepo }));
@@ -625,7 +671,7 @@ app.use('/api/admin', auth, tenantGuard, createAdminRoutes(userRepo, tenantRepo,
 // Owner-only admin panel — full control over tenants, plans, subscriptions
 app.use('/api/owner', createRateLimit({ windowMs: 60_000, max: 300 }));
 app.use('/api/owner/auth', createOwnerAuthRoutes(userRepo, tenantRepo, JWT_SECRET));
-app.use('/api/owner', createOwnerAdminRoutes(userRepo, tenantRepo, conversationRepo, usageRepo, kbRepo, docRepo, apiKeyRepo, analyticsRepo, subRepo, messageRepo, leadRepo, handoffRepo, teamMemberRepo, JWT_SECRET, signupEventRepo, db));
+app.use('/api/owner', createOwnerAdminRoutes(userRepo, tenantRepo, conversationRepo, usageRepo, kbRepo, docRepo, apiKeyRepo, analyticsRepo, subRepo, messageRepo, leadRepo, handoffRepo, teamMemberRepo, JWT_SECRET, signupEventRepo, db, knowledgeDb || db));
 
 // Subscription request routes — users request plans, owner approves
 app.use('/api/billing/requests', createSubscriptionRequestRoutes(userRepo, tenantRepo, subRepo, JWT_SECRET, db));

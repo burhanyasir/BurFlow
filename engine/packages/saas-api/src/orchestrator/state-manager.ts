@@ -102,6 +102,12 @@ export class ConversationStateManager {
 
   save(sessionId: string, state: OrchestratorState): void {
     const key = ConversationStateManager.key(state.tenantId, sessionId);
+    // Same bound as getOrCreate: save() with a fresh session id must not
+    // bypass MAX_ENTRIES (session ids are client-supplied).
+    if (!this.stores.has(key) && this.stores.size >= ConversationStateManager.MAX_ENTRIES) {
+      this.evictStale();
+      if (this.stores.size >= ConversationStateManager.MAX_ENTRIES) this.evictOldest();
+    }
     this.stores.set(key, state);
     this.timestamps.set(key, Date.now());
   }

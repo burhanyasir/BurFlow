@@ -518,6 +518,10 @@ function migrate(db: Database.Database): void {
   try { db.exec(`ALTER TABLE users ADD COLUMN verification_token_expiry TEXT;`); } catch {}
   try { db.exec(`ALTER TABLE users ADD COLUMN reset_token TEXT;`); } catch {}
   try { db.exec(`ALTER TABLE users ADD COLUMN reset_token_expiry TEXT;`); } catch {}
+  // Google subject binding + access-JWT revocation (migration 019 on PG)
+  try { db.exec(`ALTER TABLE users ADD COLUMN google_sub TEXT;`); } catch {}
+  try { db.exec(`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0;`); } catch {}
+  try { db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL;`); } catch {}
 
   // Starter options column (additive, safe to re-run)
   try { db.exec(`ALTER TABLE widget_configs ADD COLUMN starter_options TEXT;`); } catch {}
@@ -900,6 +904,26 @@ function migrate(db: Database.Database): void {
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_conversations_tenant_started ON conversations(tenant_id, started_at);`); } catch {}
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_tenant_created ON messages(tenant_id, created_at);`); } catch {}
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_leads_tenant_created_score ON leads(tenant_id, created_at, lead_score);`); } catch {}
+  // Hot-path indexes (migration 021 mirror for the SQLite path, which
+  // builds its schema here instead of running engine/migrations).
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_users_lower_email ON users(lower(email));`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_users_verification_token ON users(verification_token);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_users_reset_token ON users(reset_token);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_refresh_tokens_hash ON refresh_tokens(token_hash);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_conversations_tenant_session ON conversations(tenant_id, session_id);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_conversations_tenant_agent ON conversations(tenant_id, assigned_agent_id);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_conversation_created ON messages(conversation_id, created_at);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_kb_chunks_tenant_created ON kb_chunks(tenant_id, created_at);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_kb_documents_kb ON kb_documents(knowledge_base_id);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_team_members_tenant_user ON team_members(tenant_id, user_id);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_subscriptions_stripe_customer ON subscriptions(stripe_customer_id);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_subscriptions_paddle_customer ON subscriptions(paddle_customer_id);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_leads_tenant_session ON leads(tenant_id, session_id);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_leads_tenant_email ON leads(tenant_id, email);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_unanswered_tenant_resolved_created ON unanswered_questions(tenant_id, resolved_at, created_at);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_handoff_tenant_status_created ON handoff_requests(tenant_id, status, created_at);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_status_retry ON webhook_deliveries(status, next_retry_at);`); } catch {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_analytics_tenant_occurred ON analytics_events(tenant_id, occurred_at);`); } catch {}
 
   // Lead notes column (additive, safe to re-run)
   try { db.exec(`ALTER TABLE leads ADD COLUMN notes TEXT;`); } catch {}

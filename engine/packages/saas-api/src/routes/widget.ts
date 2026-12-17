@@ -1,8 +1,9 @@
 import { Router, Request, Response } from 'express';
-import { WidgetConfigRepository, TenantRepository, deriveWidgetDefaults, assertPublicUrl, fetchPublicUrl, isPrivateHostname, isAllowedUrlPort } from '@conversation-engine/saas-core';
+import { WidgetConfigRepository, TenantRepository, UserRepository, deriveWidgetDefaults, assertPublicUrl, fetchPublicUrl, isPrivateHostname, isAllowedUrlPort } from '@conversation-engine/saas-core';
 import type { WidgetDerivedDefaults } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { loadWidgetKnowledgeChunks } from '../utils/knowledge-chunks';
+import { resolveHomepageTenant } from '../utils/homepage-tenant';
 import jwt from 'jsonwebtoken';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validationError, LABEL_MAX } from '../middleware/validate';
@@ -219,6 +220,22 @@ function sanitizeWidgetConfig(body: unknown): SanitizeResult {
       if (typeof btn.label !== 'string' || btn.label.trim().length === 0 || btn.label.trim().length > 60) {
         return { ok: false, error: 'suggestedActions items must have a label of 1-60 characters' };
       }
+      // Every field is served back to unauthenticated widget visitors, so
+      // cap each one: previously id/action/payload/variant/category/icon
+      // were stored at arbitrary length (up to the 10MB body limit) and
+      // replayed on every public config fetch. Action is an allowlist —
+      // the widget only implements these; anything else fell through to
+      // send_text in the client anyway.
+      const ACTIONS = ['send_text', 'select_choice', 'navigate', 'open_modal'];
+      if (btn.action !== undefined && (typeof btn.action !== 'string' || !ACTIONS.includes(btn.action))) {
+        return { ok: false, error: `suggestedActions action must be one of: ${ACTIONS.join(', ')}` };
+      }
+      for (const field of ['id', 'payload', 'variant', 'category', 'icon'] as const) {
+        const cap = field === 'payload' ? 500 : 64;
+        if (btn[field] !== undefined && (typeof btn[field] !== 'string' || (btn[field] as string).length > cap)) {
+          return { ok: false, error: `suggestedActions ${field} must be a string of at most ${cap} characters` };
+        }
+      }
       const clean: Record<string, unknown> = {
         id: typeof btn.id === 'string' && btn.id ? btn.id : `suggest-${buttons.length}`,
         label: btn.label.trim(),
@@ -240,9 +257,19 @@ function sanitizeWidgetConfig(body: unknown): SanitizeResult {
     const domains: string[] = [];
     for (const item of raw.allowedDomains) {
       if (typeof item !== 'string') return { ok: false, error: 'allowedDomains must contain only strings' };
-      const clean = item.trim().toLowerCase();
-      if (clean.length > 253) return { ok: false, error: 'allowedDomains items must be at most 253 characters' };
-      if (clean && !domains.includes(clean)) domains.push(clean);
+      // Normalize to the bare hostname form every origin check compares
+      // against. Storing "https://shop.example.com/path" verbatim made
+      // some checks never match (widget offline) while others normalized
+      // at read time — one canonical form at write time instead.
+      let clean = item.trim().toLowerCase();
+      clean = clean.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split('/')[0];
+      if (!clean.startsWith('*.')) clean = clean.split(':')[0];
+      clean = clean.replace(/\.$/, '');
+      if (!clean) continue;
+      if (clean.length > 253 || (clean !== 'localhost' && !/^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(clean))) {
+        return { ok: false, error: `allowedDomains contains an invalid domain: ${item.trim().slice(0, 100)}` };
+      }
+      if (!domains.includes(clean)) domains.push(clean);
     }
     data.allowedDomains = domains;
   }
@@ -351,10 +378,71 @@ export function publicBusinessProfile(profile: unknown): Record<string, unknown>
   const raw = profile as Record<string, unknown>;
   const out: Record<string, unknown> = {};
   for (const key of PUBLIC_BUSINESS_PROFILE_KEYS) {
-    if (typeof raw[key] === 'string') out[key] = raw[key];
-    else if (Array.isArray(raw[key]) && (raw[key] as unknown[]).every(v => typeof v === 'string')) out[key] = raw[key];
+    if (typeof raw[key] === 'string') out[key] = (raw[key] as string).slice(0, 500);
+    else if (Array.isArray(raw[key]) && (raw[key] as unknown[]).every(v => typeof v === 'string')) {
+      out[key] = (raw[key] as string[]).slice(0, 20).map((v) => v.slice(0, 500));
+    }
   }
   return out;
+}
+
+/**
+ * Read-time caps for public config arrays. Write-time sanitize caps the
+ * dashboard path, but other writers (scanner, onboarding, seed scripts)
+ * upsert config directly — a bloated stored array must not be replayed
+ * to every unauthenticated visitor on every config poll.
+ */
+export function publicStarterOptions(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((v): v is string => typeof v === 'string')
+    .slice(0, MAX_STARTER_OPTIONS)
+    .map((v) => v.slice(0, 200));
+}
+
+export function publicSuggestedActions(value: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(value)) return [];
+  const out: Array<Record<string, unknown>> = [];
+  for (const item of value.slice(0, MAX_STARTER_OPTIONS)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const btn = item as Record<string, unknown>;
+    if (typeof btn.label !== 'string' || !btn.label.trim()) continue;
+    const clean: Record<string, unknown> = { label: btn.label.slice(0, 60) };
+    for (const field of ['id', 'action', 'variant', 'category', 'icon'] as const) {
+      if (typeof btn[field] === 'string') clean[field] = (btn[field] as string).slice(0, 64);
+    }
+    if (typeof btn.payload === 'string') clean.payload = btn.payload.slice(0, 500);
+    out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * Origin-vs-allowlist with one semantics everywhere: a plain entry
+ * matches that exact host only; "*.example.com" matches subdomains
+ * (not the apex). The public-token route previously treated a plain
+ * entry as also matching every subdomain, so anyone controlling a
+ * subdomain of an allowed host could mint tokens / embed the widget.
+ * Stored entries are normalized the same way sanitizeWidgetConfig
+ * writes them, so legacy "https://host/path" rows still match.
+ */
+export function originAllowedForDomains(origin: string, allowedDomains: unknown): boolean {
+  if (!Array.isArray(allowedDomains) || allowedDomains.length === 0) return true;
+  if (!origin) return false;
+  let host: string;
+  try { host = new URL(origin).hostname.toLowerCase().replace(/\.$/, ''); } catch { return false; }
+  return allowedDomains.some((entry) => {
+    if (typeof entry !== 'string') return false;
+    let d = entry.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split('/')[0];
+    if (!d.startsWith('*.')) d = d.split(':')[0];
+    d = d.replace(/\.$/, '');
+    if (!d) return false;
+    if (d.startsWith('*.')) {
+      const suffix = d.slice(1);
+      return host.length > suffix.length && host.endsWith(suffix);
+    }
+    return host === d;
+  });
 }
 
 export function publicWidgetConfig(config: any): Record<string, unknown> | null {
@@ -371,9 +459,9 @@ export function publicWidgetConfig(config: any): Record<string, unknown> | null 
     greeting: config.greeting,
     launcherText: config.launcherText,
     businessProfile: publicBusinessProfile(config.businessProfile),
-    starterOptions: Array.isArray(config.starterOptions) ? config.starterOptions : [],
-    suggestedActions: Array.isArray(config.suggestedActions) ? config.suggestedActions : [],
-    customCss: config.customCss,
+    starterOptions: publicStarterOptions(config.starterOptions),
+    suggestedActions: publicSuggestedActions(config.suggestedActions),
+    customCss: typeof config.customCss === 'string' ? config.customCss.slice(0, MAX_STR_LEN) : config.customCss,
     autoOpen: config.autoOpen,
     autoOpenDelay: config.autoOpenDelay,
     locale: config.locale,
@@ -416,7 +504,7 @@ export function createWidgetRoutes(
   const knowledgeDb = dbs && typeof dbs === 'object' && 'prepare' in dbs ? undefined : dbs?.knowledgeDb;
   const asyncDb = dbs && typeof dbs === 'object' && 'prepare' in dbs ? null : (dbs?.asyncDb ?? null);
   const router = Router();
-  const widgetAuth = jwtSecret ? authMiddleware(jwtSecret) : undefined;
+  const widgetAuth = jwtSecret ? authMiddleware(jwtSecret, primaryDb ? new UserRepository(primaryDb) : undefined) : undefined;
 
   /**
    * Best-effort loader of the tenant's published knowledge chunks for
@@ -743,48 +831,22 @@ export function createWidgetRoutes(
 
   /**
    * Which real tenant powers the BurFlow homepage widget.
-   * HOMEPAGE_WIDGET_TENANT_ID (id or slug) wins when set; otherwise
-   * resolve the operator's own tenant (OWNER_EMAIL) that actually has
-   * knowledge, preferring a BurFlow-named workspace. No demo fallback:
-   * 404 when nothing real exists, so the homepage stays honestly off.
+   * Explicit config only: HOMEPAGE_WIDGET_TENANT_ID (id or slug) must
+   * name a real, non-demo tenant. Unset/invalid/unknown fails closed
+   * with 404 — the resolver never guesses an operator workspace, so
+   * the homepage can never silently run as the wrong tenant.
    */
   router.get('/homepage-tenant', (_req: Request, res: Response) => {
     try {
-      const DEMO_SLUGS = ['burflow-saas', 'demo-tenant', 'demo-dental', 'demo-ecommerce', 'bright-smile-dental-4b7e29', 'burflow-store-212de6'];
-      const configured = (process.env.HOMEPAGE_WIDGET_TENANT_ID || '').trim();
-      if (configured && tenantRepo && !DEMO_SLUGS.includes(configured)) {
-        const t = tenantRepo.findById(configured) || tenantRepo.findBySlug(configured);
-        if (t && !DEMO_SLUGS.includes(t.slug || '')) return res.json({ tenantId: t.slug || t.id });
-        return res.status(404).json({ error: 'Configured homepage tenant not found' });
+      const resolution = resolveHomepageTenant(process.env.HOMEPAGE_WIDGET_TENANT_ID, tenantRepo);
+      if (!resolution.ok) {
+        return res.status(404).json({
+          error: resolution.reason === 'not_configured'
+            ? 'Homepage tenant not configured'
+            : 'Configured homepage tenant not found',
+        });
       }
-      const ownerEmail = (process.env.OWNER_EMAIL || '').trim().toLowerCase();
-      if (!ownerEmail || !primaryDb) {
-        return res.status(404).json({ error: 'Homepage tenant not configured' });
-      }
-      let row: any;
-      try {
-        row = primaryDb.prepare(
-          `SELECT t.id, t.slug, t.name,
-                  (SELECT COUNT(*) FROM kb_chunks k WHERE k.tenant_id = t.id) AS chunks
-             FROM tenants t JOIN users u ON u.id = t.owner_id
-            WHERE lower(u.email) = ?
-              AND coalesce(t.slug, '') NOT IN ('burflow-saas','demo-tenant','demo-dental','demo-ecommerce','bright-smile-dental-4b7e29','burflow-store-212de6')
-              AND (SELECT COUNT(*) FROM kb_chunks k2 WHERE k2.tenant_id = t.id) > 0
-            ORDER BY (lower(t.name) LIKE '%burflow%') DESC, chunks DESC, t.created_at ASC
-            LIMIT 1`,
-        ).get(ownerEmail);
-      } catch {
-        row = primaryDb.prepare(
-          `SELECT t.id, t.slug, t.name FROM tenants t
-             JOIN users u ON u.id = t.owner_id
-            WHERE lower(u.email) = ?
-              AND coalesce(t.slug, '') NOT IN ('burflow-saas','demo-tenant','demo-dental','demo-ecommerce','bright-smile-dental-4b7e29','burflow-store-212de6')
-            ORDER BY (lower(t.name) LIKE '%burflow%') DESC, t.created_at ASC
-            LIMIT 1`,
-        ).get(ownerEmail);
-      }
-      if (!row) return res.status(404).json({ error: 'Homepage tenant not found' });
-      return res.json({ tenantId: row.slug || row.id });
+      return res.json({ tenantId: resolution.tenantId });
     } catch {
       return res.status(500).json({ error: 'Failed to resolve homepage tenant' });
     }
@@ -814,22 +876,13 @@ export function createWidgetRoutes(
       // the seed script has run) fall through and mint a token carrying the
       // requested demo tenant id instead of failing the bootstrap.
 
-      // Domain allowlist: fail closed if configured and origin doesn't match
+      // Domain allowlist: fail closed if configured and origin doesn't
+      // match. Plain entries are exact-host only (see
+      // originAllowedForDomains) — subdomains need an explicit wildcard.
       if (widgetConfigRepo) {
         const config = getConfigCached(resolvedTenantId);
-        const allowed = config?.allowedDomains;
-        if (Array.isArray(allowed) && allowed.length > 0) {
-          if (!origin) {
-            return res.status(403).json({ error: 'Origin not allowed' });
-          }
-          let originHost: string;
-          try { originHost = new URL(origin).hostname; } catch {
-            return res.status(403).json({ error: 'Origin not allowed' });
-          }
-          const matched = allowed.some(d => originHost === d || originHost.endsWith('.' + d.replace(/^\*\./, '')));
-          if (!matched) {
-            return res.status(403).json({ error: 'Origin not allowed' });
-          }
+        if (!originAllowedForDomains(origin, config?.allowedDomains)) {
+          return res.status(403).json({ error: 'Origin not allowed' });
         }
       }
 
@@ -901,29 +954,15 @@ export function createWidgetRoutes(
         businessProfile.businessType = derived.businessType;
         businessProfile.business_type = derived.businessType;
       }
-      const starterOptions = config.starterOptions?.length
-        ? config.starterOptions
-        : derived?.starterOptions || [];
-      const suggestedActions = config.suggestedActions?.length
-        ? config.suggestedActions
-        : derived?.suggestedActions || [];
+      const starterOptions = publicStarterOptions(
+        config.starterOptions?.length ? config.starterOptions : derived?.starterOptions,
+      );
+      const suggestedActions = publicSuggestedActions(
+        config.suggestedActions?.length ? config.suggestedActions : derived?.suggestedActions,
+      );
       const origin = req.get('Origin') || req.get('Referer') || '';
-      if (config.allowedDomains.length > 0) {
-        if (!origin) {
-          return res.status(403).json({ error: 'Domain not allowed' });
-        }
-        try {
-          const originHost = new URL(origin).hostname;
-          const allowed = config.allowedDomains.some((d: string) => {
-            if (d.startsWith('*.')) return originHost.endsWith(d.slice(1));
-            return originHost === d;
-          });
-          if (!allowed) {
-            return res.status(403).json({ error: 'Domain not allowed' });
-          }
-        } catch {
-          return res.status(403).json({ error: 'Domain not allowed' });
-        }
+      if (!originAllowedForDomains(origin, config.allowedDomains)) {
+        return res.status(403).json({ error: 'Domain not allowed' });
       }
       res.json({
         theme: config.theme,
@@ -938,7 +977,7 @@ export function createWidgetRoutes(
         businessProfile,
         starterOptions,
         suggestedActions,
-        customCss: config.customCss,
+        customCss: typeof config.customCss === 'string' ? config.customCss.slice(0, MAX_STR_LEN) : config.customCss,
         autoOpen: config.autoOpen,
         autoOpenDelay: config.autoOpenDelay,
         locale: config.locale,
@@ -973,22 +1012,8 @@ export function createWidgetRoutes(
       const effectiveHeaderBg = config.customHeaderBg || config.detectedHeaderBg || effectivePrimary;
 
       const origin = req.get('Origin') || req.get('Referer') || '';
-      if (config.allowedDomains.length > 0) {
-        if (!origin) {
-          return res.status(403).json({ error: 'Domain not allowed' });
-        }
-        try {
-          const originHost = new URL(origin).hostname;
-          const allowed = config.allowedDomains.some((d: string) => {
-            if (d.startsWith('*.')) return originHost.endsWith(d.slice(1));
-            return originHost === d;
-          });
-          if (!allowed) {
-            return res.status(403).json({ error: 'Domain not allowed' });
-          }
-        } catch {
-          return res.status(403).json({ error: 'Domain not allowed' });
-        }
+      if (!originAllowedForDomains(origin, config.allowedDomains)) {
+        return res.status(403).json({ error: 'Domain not allowed' });
       }
 
       let derived: WidgetDerivedDefaults | undefined;
@@ -1013,9 +1038,9 @@ export function createWidgetRoutes(
         greeting: config.greeting,
         launcherText: config.launcherText,
         businessProfile,
-        starterOptions: config.starterOptions?.length ? config.starterOptions : derived?.starterOptions || [],
-        suggestedActions: config.suggestedActions?.length ? config.suggestedActions : derived?.suggestedActions || [],
-        customCss: config.customCss,
+        starterOptions: publicStarterOptions(config.starterOptions?.length ? config.starterOptions : derived?.starterOptions),
+        suggestedActions: publicSuggestedActions(config.suggestedActions?.length ? config.suggestedActions : derived?.suggestedActions),
+        customCss: typeof config.customCss === 'string' ? config.customCss.slice(0, MAX_STR_LEN) : config.customCss,
         autoOpen: config.autoOpen,
         autoOpenDelay: config.autoOpenDelay,
         locale: config.locale,
@@ -1270,7 +1295,7 @@ export function createWidgetRoutes(
       const businessType = (businessProfile as any).businessType
         || (businessProfile as any).business_type
         || 'general';
-      const description = (businessProfile as any).description || null;
+      const description = typeof (businessProfile as any).description === 'string' ? (businessProfile as any).description.slice(0, 500) : null;
 
       res.json({
         tenantId,
@@ -1278,7 +1303,7 @@ export function createWidgetRoutes(
         greeting: config?.greeting || null,
         primaryColor: config?.primaryColor || null,
         logoUrl: config?.logoUrl || null,
-        starterOptions: config?.starterOptions || [],
+        starterOptions: publicStarterOptions(config?.starterOptions),
         businessType,
         description,
         hasKnowledge: !!systemPromptHint,

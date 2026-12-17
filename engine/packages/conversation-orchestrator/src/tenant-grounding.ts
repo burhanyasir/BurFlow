@@ -136,7 +136,7 @@ Respond with ONLY a JSON object — no markdown, no explanation, using exactly t
   "responseText": "your response to the visitor",
   "strategy": "one or two words describing your conversational strategy, e.g. educate, qualify, handle_objection, advance_funnel, recommend_plan, close_trial, schedule_demo, build_trust",
   "suggestedTopics": ["1-3 follow-up topics the visitor might care about next"],
-  "suggestedOptions": ["5 short clickable follow-up options based on THIS website's business model and offerings. Each is 2-4 words. Tailor to the detected business category: E-COMMERCE ('Buy Product', 'Best Selling', 'Check Shipping', 'View Catalog', 'Current Discounts'), SAAS/B2B ('Book a Demo', 'Start Free Trial', 'View Pricing Plans', 'Explore Automations', 'How It Works'), APPOINTMENT/SERVICE ('Book Appointment', 'View Services', 'Pricing Options', 'Service Coverage', 'Schedule Call'). STRICTLY FORBIDDEN: Do NOT generate options to talk to a human, person, team, or support agent."],
+  "suggestedOptions": ["5 short clickable follow-up options based on THIS website's business model and offerings. Each is 2-4 words. Tailor to the detected business category: E-COMMERCE ('Buy Product', 'Best Selling', 'Check Shipping', 'View Catalog', 'Current Discounts'), SAAS/B2B ('Book a Demo', 'Start Free', 'View Pricing Plans', 'Explore Automations', 'How It Works'), APPOINTMENT/SERVICE ('Book Appointment', 'View Services', 'Pricing Options', 'Service Coverage', 'Schedule Call'). STRICTLY FORBIDDEN: Do NOT generate options to talk to a human, person, team, or support agent."],
   "ctaType": "one of: none, book_demo, start_free_trial, contact_sales, pricing, support",
   "funnelStage": "one of: greeting, awareness, interest, consideration, evaluation, purchase_intent, decision, customer, support"
 }`;
@@ -161,19 +161,20 @@ export const STORE_SUGGESTED_OPTIONS = [
   'Check a price', 'Shipping & delivery', 'Returns & exchange', 'Size help',
 ];
 
-/** Store tenants must never get SaaS chips, even on zero-knowledge /
- *  DB-degraded fallback turns where tenantOwnKnowledge is false. */
+/** Ordering tenants must never get SaaS chips, even on zero-knowledge /
+ *  DB-degraded fallback turns where tenantOwnKnowledge is false. An
+ *  explicit non-store vertical (clinic on a shop subdomain, restaurant
+ *  taking online orders) is not a store. */
 export function isStoreProfile(
   profile?: TenantGroundingProfile | Record<string, unknown> | null,
 ): boolean {
   if (!profile) return false;
+  const capability = resolveCapabilityProfile(profile);
+  if (capability.vertical !== 'generic') return capability.ordering
+    && capability.vertical !== 'restaurant';
   const rec = profile as Record<string, unknown>;
   const domain = pickString(rec, ['domain', 'website', 'websiteUrl', 'website_url']).toLowerCase();
-  if (/myshopify\.com|shopify|\.store\b|shop\./.test(domain)) return true;
-  const typeText = ['businessType','business_type','industry','category','vertical']
-    .map((k) => String(rec[k] || '')).join(' ').toLowerCase().replace(/[^a-z]/g, '');
-  if (/ecommerce|retail|store|shop|petsupplies|petstore/.test(typeText)) return true;
-  const text = ['greeting','companyName','company_name']
+  const text = ['greeting', 'companyName', 'company_name']
     .map((k) => String(rec[k] || '')).join(' ').toLowerCase();
   if (/shipping|returns|exchange|sizing|cooling vest/.test(text) && domain) return true;
   return false;
@@ -181,6 +182,7 @@ export function isStoreProfile(
 
 export function fallbackSuggestedOptions(
   profile?: TenantGroundingProfile | Record<string, unknown> | null,
+  knowledge = '',
 ): string[] {
   const rec = (profile || {}) as TenantGroundingProfile;
   const candidates: string[] = [];
@@ -191,23 +193,12 @@ export function fallbackSuggestedOptions(
   for (const offer of rec.top_offers || []) {
     if (typeof offer === 'string' && offer.trim()) candidates.push(offer.trim());
   }
-  const capability = resolveCapabilityProfile(profile);
-  if (capability.kind === 'store' || capability.kind === 'pet-store') {
-    const storeSafe = candidates.filter((c) => !/pricing plans|book a demo|free trial|see features|watch demo|view pricing/i.test(c));
-    const storeOptions = capability.sizing || capability.pet
-      ? STORE_SUGGESTED_OPTIONS
-      : STORE_SUGGESTED_OPTIONS.filter((o) => o !== 'Size help');
-    return sanitizeSuggestedOptions([...storeSafe, ...storeOptions]).slice(0, 5);
-  }
-  if (capability.kind === 'saas') {
-    candidates.push('View Pricing', 'See Features', 'Watch Demo');
-  } else {
-    candidates.push('View Services', 'Check Pricing', 'Opening Hours');
-  }
-  const sanitized = sanitizeSuggestedOptions(candidates);
-  if (sanitized.length >= 2) return sanitized.slice(0, 5);
-  const padded = sanitizeSuggestedOptions([...sanitized, 'Check Pricing', 'View Services']);
-  return padded.slice(0, Math.max(2, Math.min(5, padded.length)));
+  const capability = resolveCapabilityProfile(profile, knowledge);
+  // Tenant-configured labels still pass the vertical gate: a stale
+  // platform default ("Book a Demo" on a clinic, "Shipping" on a
+  // school) must not resurface through the catalog.
+  const safe = candidates.filter((c) => optionAllowedForCapability(capability, c));
+  return sanitizeSuggestedOptions([...safe, ...capability.starters]).slice(0, 5);
 }
 
 const PRICE_CLAIM_RE =
@@ -958,6 +949,39 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
         && !/\bfree returns?\b|\breturn postage (?:is )?(?:free|covered)\b|\bwe (?:cover|pay) (?:the )?return/i.test(kb)) return true;
     }
 
+    // Generic numeric claims: ratings, social-proof counts, years
+    // of experience, non-discount percents and delivery durations
+    // were never verified — only prices were. Each needs the same
+    // figure in the tenant's own knowledge.
+    for (const m of sentence.matchAll(/\b(\d(?:\.\d)?)\s*(?:\/\s*5|stars?\b|star rating)|\brated\s+(\d(?:\.\d)?)\b/gi)) {
+      const rating = m[1] || m[2];
+      if (!new RegExp(`(?<![\\d.])${rating.replace('.', '\\.')}(?![\\d])`).test(kb)) return true;
+    }
+    for (const m of sentence.matchAll(/\b(\d[\d,]*)\+?\s+(customers|users|clients|patients|students|orders|reviews|businesses|members)\b/gi)) {
+      const num = m[1].replace(/,/g, '');
+      const noun = m[2].toLowerCase();
+      const inKb = new RegExp(`(?<![\\d,])${num.replace(/\B(?=(\d{3})+(?!\d))/g, ',?')}\\+?\\s+(?:happy\\s+|satisfied\\s+)?${noun}\\b`, 'i').test(kb)
+        || new RegExp(`(?<![\\d,])${num}\\+?\\s+${noun}\\b`, 'i').test(kb.replace(/,/g, ''));
+      if (!isNegatedClaim(sentence, m.index ?? 0) && !inKb) return true;
+    }
+    for (const m of sentence.matchAll(/\b(\d+)\+?\s+years?\s+(?:of\s+)?(?:experience|in business|serving)\b/gi)) {
+      if (!new RegExp(`(?<![\\d])${m[1]}\\+?\\s+years?\\b`, 'i').test(kb)) return true;
+    }
+    for (const m of sentence.matchAll(/(?<![\d.])(\d+(?:\.\d+)?)\s*%(?!\s*(?:off|discount|cheaper|less)\b)/g)) {
+      if (isNegatedClaim(sentence, m.index ?? 0)) continue;
+      // Discount percents are verified above with their own rules.
+      if (/\b(save|saving|discount|off)\b/i.test(sentence.slice(Math.max(0, (m.index ?? 0) - 24), (m.index ?? 0) + 24))) continue;
+      if (!new RegExp(`(?<![\\d.])${m[1].replace('.', '\\.')}(?:\\.0+)?\\s*%`).test(kbLower)) return true;
+    }
+    const durationClaims = [
+      ...sentence.matchAll(/\b(?:deliver\w*|arriv\w*|dispatch\w*|shipping|ships?)\b[^.]{0,40}?(\d+)\s*(?:-|–|to)\s*(\d+)\s*(?:business\s*)?days\b/gi),
+      ...sentence.matchAll(/\b(\d+)\s*(?:-|–|to)\s*(\d+)\s*(?:business\s*)?days\b[^.]{0,30}\b(?:deliver\w*|dispatch\w*|arriv\w*)\b/gi),
+    ];
+    for (const m of durationClaims) {
+      const range = new RegExp(`(?<![\\d])${m[1]}\\s*(?:-|–|to)\\s*${m[2]}\\s*(?:business\\s*)?days\\b`, 'i');
+      if (!range.test(kb)) return true;
+    }
+
     // Delivery guarantee: a promised arrival needs guarantee
     // wording in the knowledge.
     if (/\b(guarantee[ds]?|promise[ds]?)\b[^.]{0,60}\b(arrive|delivery|delivered|by|before)\b|\bwill (?:arrive|be delivered) by\b/i.test(sentence)) {
@@ -1053,25 +1077,195 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
     if (claimed.some((claim) => !grounded(claim))) {
       return OUT_OF_KNOWLEDGE_REPLY;
     }
+    // Product-bound: an amount that exists somewhere in the corpus
+    // is not this product's price. "The vest is A$64.95" passed when
+    // 64.95 was the mat's price. Bind each claim to the product
+    // named nearest before it in the sentence and require that
+    // amount in that product's own knowledge units.
+    const GENERIC_TITLE_WORDS = new Set(['product', 'products', 'pack', 'bundle', 'combo', 'premium', 'quality', 'best', 'sale', 'price', 'store', 'shop', 'guide', 'policy', 'shipping', 'returns', 'return', 'faq', 'home', 'menu', 'pricing', 'features', 'about', 'contact', 'collection', 'collections', 'cooling', 'with', 'for', 'the', 'and', 'your', 'our', 'new', 'set', 'kit']);
+    const byProduct = new Map<string, { words: string[]; amounts: Set<string> }>();
+    for (const unit of knowledgeUnits(kb)) {
+      if (!unit.context) continue;
+      const entry = byProduct.get(unit.context) || {
+        words: Array.from(new Set(unit.context.toLowerCase().split(/[^a-z0-9]+/)
+          .filter((w) => w.length >= 3 && !GENERIC_TITLE_WORDS.has(w)))),
+        amounts: new Set<string>(),
+      };
+      for (const m of priceMentions(unit.text)) entry.amounts.add(m.amount);
+      byProduct.set(unit.context, entry);
+    }
+    const pricedProducts = [...byProduct.values()].filter((e) => e.words.length > 0 && e.amounts.size > 0);
+    if (pricedProducts.length >= 2) {
+      for (const sentence of replySentences(reply)) {
+        const lower = sentence.toLowerCase();
+        // Bind each claim within its own clause (text since the
+        // previous price in the sentence), scoring records by how
+        // many of their title words the clause actually names.
+        // Nearest-single-word binding misbound shared trailing
+        // nouns: "Plumbing repair callout is A$120" bound to the
+        // Electrician Callout record via "callout" alone and the
+        // correct price declined, even though "plumbing repair"
+        // names its own record with two words.
+        let clauseStart = 0;
+        for (const claim of priceMentions(sentence)) {
+          const clause = lower.slice(clauseStart, claim.index);
+          clauseStart = claim.end;
+          let bestHits = 0;
+          const scored = pricedProducts.map((product) => {
+            const hits = product.words.filter((word) =>
+              new RegExp(`\\b${escapeRegExp(word)}\\b`).test(clause)).length;
+            if (hits > bestHits) bestHits = hits;
+            return { product, hits };
+          });
+          if (bestHits === 0) continue;
+          // Records tied on named words (e.g. "vest" alone and the
+          // vest+bandana bundle): the amount must belong to at
+          // least one of the best-matching records.
+          const bound = scored.filter((s) => s.hits === bestHits).map((s) => s.product);
+          if (!bound.some((e) => e.amounts.has(claim.amount))
+            && pricedProducts.some((e) => !bound.includes(e) && e.amounts.has(claim.amount))) {
+            return OUT_OF_KNOWLEDGE_REPLY;
+          }
+        }
+      }
+    }
   }
   return reply;
 }
 
 // ─── Capability profile ──────────────────────────────────────────────
-// One classifier for every tenant. Explicit business type wins; then
-// domain shape; then knowledge signals. Defaults are neutral: pet,
-// Australia, sizing and SaaS trial/demo language only appear when the
-// tenant's own profile/knowledge actually carries them. This replaces
-// three divergent binary store checks that leaked pet chips to beauty
-// stores and trial CTAs to clinics.
+// One classifier for every tenant, with a first-class profile per
+// vertical. Explicit business type wins over knowledge, so capability
+// does not flip per question; a specific industry beats a generic
+// ecommerce onboarding default. Knowledge scoring scrubs false
+// friends first: cat-eye eyeliner is beauty, a hot dog is food, a
+// pet-friendly sofa is home, rent per month is real estate, and a
+// subscription box is a product box — none of them reclassify the
+// tenant. Defaults are neutral: pet, sizing and SaaS trial/demo
+// language only appear when the tenant's own profile or knowledge
+// actually carries them.
+export type Vertical =
+  | 'pet' | 'beauty' | 'home' | 'saas' | 'restaurant' | 'clinic'
+  | 'real-estate' | 'education' | 'services' | 'ecommerce' | 'generic';
+
 export interface CapabilityProfile {
+  /** Coarse legacy grouping; `vertical` is the precise profile. */
   kind: 'pet-store' | 'store' | 'saas' | 'service' | 'generic';
+  vertical: Vertical;
   pet: boolean;
+  /** Visitor can order a product or meal from this tenant. */
+  ordering: boolean;
+  /** Visitor can book: appointment, reservation, viewing, counselling. */
+  booking: boolean;
+  menu: boolean;
+  listings: boolean;
+  courses: boolean;
+  quote: boolean;
   shipping: boolean;
   sizing: boolean;
   returns: boolean;
+  /** SaaS trial/demo language. Only ever true for the saas vertical. */
   trialDemo: boolean;
   australia: boolean;
+  /** Starter options that fit this vertical, in display order. */
+  starters: string[];
+  /** CTA kinds this vertical may show. */
+  allowedCtas: string[];
+}
+
+const VERTICAL_STARTERS: Record<Vertical, string[]> = {
+  pet: ['Check a price', 'Size help', 'Shipping & delivery', 'Returns & exchange'],
+  beauty: ['Check a price', 'Shade & skin help', 'Shipping & delivery', 'Returns & exchange'],
+  home: ['Check a price', 'Delivery & assembly', 'Dimensions & materials', 'Returns & exchange'],
+  saas: ['View Pricing', 'See Features', 'Watch Demo', 'Start Free'],
+  restaurant: ['View the menu', 'Make a reservation', 'Opening hours', 'Delivery options'],
+  clinic: ['Book an appointment', 'View services', 'Check pricing', 'Opening hours'],
+  'real-estate': ['View listings', 'Schedule a viewing', 'Rentals & prices', 'Areas covered'],
+  education: ['View courses', 'Book counselling', 'Fees & admission', 'Class timings'],
+  services: ['Book an appointment', 'View services', 'Get a quote', 'Check pricing'],
+  ecommerce: ['Check a price', 'Best sellers', 'Shipping & delivery', 'Returns & exchange'],
+  generic: ['What do you offer?', 'Check Pricing', 'Opening Hours'],
+};
+
+const VERTICAL_CTAS: Record<Vertical, string[]> = {
+  pet: ['order', 'shipping', 'returns', 'contact'],
+  beauty: ['order', 'shipping', 'returns', 'contact'],
+  home: ['order', 'delivery', 'returns', 'contact'],
+  saas: ['start_free_trial', 'book_demo', 'pricing', 'contact_sales'],
+  restaurant: ['reservation', 'menu', 'order', 'contact'],
+  clinic: ['book_appointment', 'contact'],
+  'real-estate': ['viewing', 'listings', 'contact'],
+  education: ['counselling', 'courses', 'contact'],
+  services: ['book_appointment', 'quote', 'contact'],
+  ecommerce: ['order', 'shipping', 'returns', 'contact'],
+  generic: ['contact'],
+};
+
+/** Phrases that look like another vertical's signal. Scrubbed from
+ *  type text and knowledge before any classification runs. */
+function scrubFalseFriends(text: string): string {
+  return (text || '').toLowerCase()
+    .replace(/cat[-\s]?eye(\s+(eyeliner|liner|makeup|look))?/g, ' eyeliner ')
+    .replace(/\bhot\s?dogs?\b/g, ' sausage sandwich ')
+    .replace(/\bpet[-\s]?friendly\b/g, ' ')
+    .replace(/\bdoggy\s?bag\b/g, ' takeaway bag ')
+    .replace(/\bcatwalk\b/g, ' runway ')
+    .replace(/\bdog[-\s]?ear(ed)?\b/g, ' folded ')
+    .replace(/\bsubscription\s?box(es)?\b/g, ' product box ')
+    .replace(/\bdemo\s?class(es)?\b/g, ' trial lesson ')
+    .replace(/\bfree trial\s+(session|class|lesson)\b/g, ' introductory session ');
+}
+
+/** Vertical named by one type/industry field, or null. Specific
+ *  verticals are checked before generic store/service wording, so
+ *  "e-commerce beauty store" is beauty and "home goods store" is home. */
+function verticalFromTypeText(raw: string): Vertical | null {
+  const text = scrubFalseFriends(raw).replace(/_/g, ' ');
+  if (!text.trim() || /^(other|general|generic)$/.test(text.trim())) return null;
+  if (/\b(beauty|hair|nail)\s+(salon|spa|studio)\b|\bsalon\b|\bspa\b/.test(text)
+    && !/\b(store|shop|products?|supplies)\b/.test(text)) return 'services';
+  if (/\bhome\s+(services?|care|cleaning|repair|renovation)\b/.test(text)) return 'services';
+  if (/\b(pet|pets|veterinar\w*|dog|cat|puppy|kitten)\b/.test(text)) return 'pet';
+  if (/\b(beauty|cosmetics?|skincare|skin care|makeup|make-up|fragrance|perfume)\b/.test(text)) return 'beauty';
+  if (/\b(home goods|homeware|home decor|home & living|home and living|furniture|interiors?|bedding|mattress|kitchenware)\b/.test(text)
+    || text.trim() === 'home') return 'home';
+  if (/\b(restaurant|cafe|café|bistro|diner|bakery|takeaway|pizzeria|food truck|catering|cloud kitchen)\b/.test(text)) return 'restaurant';
+  if (/\b(clinic|dental|dentist|healthcare|health care|medical|hospital|physiotherapy|physio|optometr\w*|dermatolog\w*|doctor)\b/.test(text)) return 'clinic';
+  if (/\b(real estate|property|properties|realtor|estate agent|letting|rentals?)\b/.test(text)) return 'real-estate';
+  if (/\b(education|school|university|college|academy|institute|tutoring|e-learning|online courses?|language school)\b/.test(text)) return 'education';
+  if (/\b(saas|software|b2b|cloud platform|web app|mobile app|platform)\b/.test(text)) return 'saas';
+  if (/\b(repair|agency|consulting|consultancy|legal|law firm|plumbing|plumber|cleaning|fitness|gym|contractor|handyman|electrician|accounting|hospitality|hotel|travel|finance|services?)\b/.test(text)) return 'services';
+  if (/\b(ecommerce|e-commerce|retail|store|shop|boutique|marketplace|online store)\b/.test(text)) return 'ecommerce';
+  return null;
+}
+
+/** Distinct knowledge signal groups per vertical. A vertical needs
+ *  the strongest set; per-month pricing only counts for SaaS beside
+ *  plan/user wording, never beside rent. */
+const VERTICAL_KB_SIGNALS: Array<{ vertical: Vertical; signals: RegExp[] }> = [
+  { vertical: 'pet', signals: [/\bpet (food|supplies|store|shop|grooming|care|products?)\b/, /\bdog\b[^.]{0,24}\b(harness|leash|food|toy|shampoo|vest|bed|collar|treats?|cooling)\b/, /\bcat\b[^.]{0,24}\b(food|toy|tree|litter|fountain|treats?)\b/, /\b(puppy|kitten)\b/, /\bpet\b/, /\bdogs?\b/, /\bcats?\b/] },
+  { vertical: 'beauty', signals: [/\b(eyeliner|mascara|lipstick|foundation|concealer)\b/, /\b(serum|skincare|skin care|moisturiser|moisturizer|cleanser|toner)\b/, /\b(makeup|make-up|cosmetics?|shades?)\b/, /\b(hyaluronic|vitamin c|retinol|spf)\b/, /\b(beauty|fragrance|perfume)\b/] },
+  { vertical: 'home', signals: [/\b(sofa|couch|armchair)\b/, /\b(furniture|dining table|bookshelf|wardrobe|bed frame)\b/, /\b(rug|carpet|cushion|curtains?|bedding|mattress)\b/, /\b(lamp|lighting|homeware|home decor)\b/, /\b(assembly|dimensions|solid wood|linen|ceramic)\b/] },
+  { vertical: 'restaurant', signals: [/\b(restaurant|bistro|cafe|diner)\b/, /\b(our menu|menu|cuisine|dishes)\b/, /\b(biryani|burger|pizza|sausage sandwich|platter)\b/, /\b(reservation|book a table|dining)\b/, /\b(takeaway|chef|serves (two|four|\d+))\b/] },
+  { vertical: 'clinic', signals: [/\b(clinic|medical centre|medical center|hospital)\b/, /\b(dental|dentist|orthodont\w*|teeth whitening|implant)\b/, /\b(doctor|patients?|diagnosis)\b/, /\b(treatment|therapy|physiotherapy)\b/, /\b(healthcare|health care|insurance accepted)\b/] },
+  { vertical: 'real-estate', signals: [/\b(real estate|realtor|estate agent)\b/, /\b(listings?|property|properties)\b/, /\b(bedrooms?|bathrooms?|ensuite)\b/, /\b(rent|rental|landlord|lease|per month)\b/, /\b(mortgage|viewing|for sale|apartment|townhouse)\b/] },
+  { vertical: 'education', signals: [/\b(courses?|curriculum|degree program)\b/, /\b(tuition|fees|enrol\w*|admission)\b/, /\b(school|university|college|academy|institute|campus)\b/, /\b(students?|classes|lessons?)\b/, /\b(counselling|counseling|trial lesson)\b/] },
+  { vertical: 'saas', signals: [/\b(saas|software platform|cloud platform)\b/, /\b(free trial|book a demo|watch demo)\b/, /\b(pricing plans|per user|per seat)\b/, /\b(dashboard|integrations?|api)\b/, /\b(plan|user|seat|software)\b[^.]{0,40}\bper month\b|\bper month\b[^.]{0,40}\b(plan|user|seat)\b/] },
+  { vertical: 'services', signals: [/\b(salon|spa|haircut|massage|facial)\b/, /\b(repair|plumber|electrician|handyman|cleaning service)\b/, /\b(our services|book an appointment|consultation)\b/, /\b(quote|agency|consulting|law firm|attorney)\b/, /\b(gym|fitness|personal trainer|membership)\b/] },
+  { vertical: 'ecommerce', signals: [/\badd to cart\b/, /\b(shop now|buy now)\b/, /\b(free shipping|shipping policy)\b/, /\/products\//, /\b(e-?commerce|online store)\b/] },
+];
+
+function verticalFromKnowledge(kb: string): Vertical | null {
+  const scored = VERTICAL_KB_SIGNALS
+    .map(({ vertical, signals }, index) => ({
+      vertical, index,
+      score: signals.filter((re) => re.test(kb)).length,
+    }))
+    .filter((s) => s.score >= 2)
+    // Strongest set wins; ties go to the more specific vertical
+    // (signal table order), never to generic store/service wording.
+    .sort((a, b) => b.score - a.score || a.index - b.index);
+  return scored[0]?.vertical || null;
 }
 
 export function resolveCapabilityProfile(
@@ -1079,40 +1273,111 @@ export function resolveCapabilityProfile(
   knowledge = '',
 ): CapabilityProfile {
   const rec = (profile || {}) as Record<string, unknown>;
-  const typeText = ['businessType', 'business_type', 'industry', 'category', 'vertical']
-    .map((k) => String(rec[k] || '')).join(' ').toLowerCase();
   const domain = pickString(rec, ['domain', 'website', 'websiteUrl', 'website_url']).toLowerCase();
-  const kb = (knowledge || '').toLowerCase();
-  const pet = /pet|dog|cat|veterinar/.test(typeText)
-    || /\b(dog|cat|pet|puppy|kitten)\b/.test(kb.slice(0, 20000));
-  const storeType = /ecommerce|e-commerce|retail|store|shop|boutique/.test(typeText)
-    || /myshopify\.com|shopify|\.store\b|shop\./.test(domain)
-    // Knowledge alone needs both signals: a SaaS site describing store
-    // features (checkout, free shipping examples) is not a store.
-    || (/\badd to cart\b/.test(kb.slice(0, 20000)) && /\bshipping policy\b/.test(kb.slice(0, 20000)));
-  const saasType = /saas|software|b2b|platform|app\b/.test(typeText)
-    || /\b(free trial|book a demo|pricing plans|per month|per user)\b/.test(kb.slice(0, 20000));
-  const serviceType = /clinic|dental|health|restaurant|salon|appointment|service|repair|legal|fitness/.test(typeText)
-    || /\b(book an appointment|opening hours|our services|treatment|menu)\b/.test(kb.slice(0, 20000));
-  const kind: CapabilityProfile['kind'] = pet && storeType ? 'pet-store'
-    // Explicit SaaS industry beats a generic ecommerce business_type
-    // default left by onboarding (homepage tenant carried both).
-    : saasType && !/myshopify\.com/.test(domain)
-      && (!/ecommerce|e-commerce|retail|store|shop|boutique/.test(typeText)
-        || /saas|software|b2b|platform/.test(String(rec.industry || '').toLowerCase())) ? 'saas'
-    : storeType ? 'store'
-    : serviceType ? 'service'
-    : 'generic';
+  const kb = scrubFalseFriends((knowledge || '').slice(0, 30000));
+  const primaryType = ['vertical', 'businessType', 'business_type']
+    .map((k) => String(rec[k] || '')).join(' ');
+  const secondaryType = ['industry', 'category']
+    .map((k) => String(rec[k] || '')).join(' ');
+  const primary = verticalFromTypeText(primaryType);
+  const secondary = verticalFromTypeText(secondaryType);
+  // A specific primary type is the tenant's own declaration and wins
+  // over industry and knowledge. A generic ecommerce/other default
+  // yields to a specific industry (homepage tenant: ecommerce type,
+  // SaaS industry).
+  const explicit = primary && primary !== 'ecommerce' ? primary : (secondary || primary);
+  const storeDomain = /myshopify\.com|shopify|\.store\b|shop\./.test(domain);
+  const kbVertical = verticalFromKnowledge(kb);
+  // A generic explicit type is refined by strong knowledge: an
+  // "ecommerce" tenant whose catalogue is serum is beauty, whose
+  // catalogue is dog harnesses is pet, and a non-store domain whose
+  // pages are trial/demo/plans is SaaS. A specific explicit type is
+  // never refined away by knowledge.
+  const refined = explicit === 'ecommerce' && kbVertical
+    && (kbVertical === 'pet' || kbVertical === 'beauty' || kbVertical === 'home'
+      || (kbVertical === 'saas' && !storeDomain))
+    ? kbVertical
+    : explicit === 'services' && kbVertical
+      && ['clinic', 'restaurant', 'education', 'real-estate', 'pet'].includes(kbVertical)
+      ? kbVertical
+      : explicit;
+  const vertical: Vertical = refined
+    || kbVertical
+    || (storeDomain ? 'ecommerce' : 'generic');
+
+  const typeAndKb = `${scrubFalseFriends(primaryType)} ${scrubFalseFriends(secondaryType)} ${kb}`;
+  const storeSignals = storeDomain
+    || /\b(store|shop|supplies|add to cart|shop now|buy now)\b/.test(typeAndKb)
+    || /\/products\//.test(kb);
+  const ordering = vertical === 'beauty' || vertical === 'home' || vertical === 'ecommerce'
+    || (vertical === 'pet' && storeSignals)
+    || (vertical === 'restaurant' && /\b(order|takeaway|delivery)\b/.test(kb));
+  const booking = vertical === 'clinic' || vertical === 'real-estate'
+    || vertical === 'education' || vertical === 'services' || vertical === 'restaurant'
+    || (vertical === 'pet' && /\b(grooming|veterinar\w*|appointment|booking)\b/.test(typeAndKb));
+  const kind: CapabilityProfile['kind'] = vertical === 'pet' && ordering ? 'pet-store'
+    : vertical === 'beauty' || vertical === 'home' || vertical === 'ecommerce' ? 'store'
+    : vertical === 'saas' ? 'saas'
+    : vertical === 'generic' ? 'generic'
+    : 'service';
+  const starters = vertical === 'pet' && booking && !ordering
+    ? ['Book an appointment', 'View services', 'Check pricing', 'Opening hours']
+    : [...VERTICAL_STARTERS[vertical]];
   return {
     kind,
-    pet: kind === 'pet-store',
-    shipping: kind === 'store' || kind === 'pet-store' || /shipping|delivery policy/.test(kb.slice(0, 20000)),
-    sizing: (kind === 'store' || kind === 'pet-store')
-      && /size chart|sizing|chest measurement|which size/.test(kb.slice(0, 30000)),
-    returns: /return|exchange|refund/.test(kb.slice(0, 30000)),
-    trialDemo: kind === 'saas',
-    australia: /australia|australian|\baud\b|a\$/.test(`${typeText} ${domain} ${kb.slice(0, 20000)}`),
+    vertical,
+    pet: vertical === 'pet',
+    ordering,
+    booking,
+    menu: vertical === 'restaurant',
+    listings: vertical === 'real-estate',
+    courses: vertical === 'education',
+    quote: vertical === 'services',
+    shipping: (ordering && vertical !== 'restaurant')
+      || (vertical === 'generic' && /\b(shipping|delivery policy)\b/.test(kb)),
+    sizing: (vertical === 'pet' || vertical === 'beauty' || vertical === 'home' || vertical === 'ecommerce')
+      && /size chart|sizing|chest measurement|which size/.test(kb),
+    returns: ordering && vertical !== 'restaurant'
+      && /\b(return|exchange|refund)\b/.test(kb),
+    trialDemo: vertical === 'saas',
+    australia: /australia|australian|\baud\b|a\$/.test(
+      `${primaryType} ${secondaryType} ${domain} ${kb}`.toLowerCase()),
+    starters,
+    allowedCtas: [...VERTICAL_CTAS[vertical]],
   };
+}
+
+/** May this starter/chip label show for this tenant? Platform funnel
+ *  wording (trial, demo, pricing plans) is SaaS-only; shipping,
+ *  returns, order and best-seller wording needs an ordering tenant;
+ *  reservation, viewing and counselling wording stays in its own
+ *  vertical. A demo class or trial session is not a SaaS demo. */
+export function optionAllowedForCapability(
+  capability: CapabilityProfile,
+  label: string,
+): boolean {
+  const text = (label || '').toLowerCase();
+  if (!text.trim()) return false;
+  const v = capability.vertical;
+  const storeLike = v === 'pet' || v === 'beauty' || v === 'home' || v === 'ecommerce';
+  if (/\b(start free|free trial|book a demo|watch demo|see features|pricing plans|view pricing plans)\b/.test(text)
+    && !/\b(trial|demo)\s+(session|class|lesson)\b/.test(text)) {
+    return v === 'saas';
+  }
+  if (/\bpet\b/.test(text) && v !== 'pet') return false;
+  if (/\b(shipping|returns?|exchange|best[-\s]?sellers?|track my order|add to cart)\b/.test(text)) {
+    return storeLike;
+  }
+  if (/\b(how do i order|order now|buy now)\b/.test(text)) return capability.ordering;
+  if (/\b(size help|which size|size fits)\b/.test(text)) return capability.pet || capability.sizing;
+  if (v === 'generic') return true;
+  if (/\b(reservation|book a table|view the menu|view menu)\b/.test(text)) return v === 'restaurant';
+  if (/\b(viewing|listings?|rentals?)\b/.test(text)) return v === 'real-estate';
+  if (/\b(counselling|counseling|courses?|admission|tuition)\b/.test(text)) return v === 'education';
+  if (/\bappointment\b/.test(text)) return capability.booking && v !== 'restaurant'
+    && v !== 'real-estate' && v !== 'education';
+  if (/\bquote\b/.test(text)) return v === 'services' || v === 'home';
+  return true;
 }
 
 // ─── Deterministic decline gate ──────────────────────────────────────
@@ -1147,14 +1412,130 @@ export function isExactDateQuestion(message: string): boolean {
     || /\bon which date\b[^?]{0,50}\b(arrive|delivered|delivery|dispatch)\b/.test(m);
 }
 
+export type DeclineLanguage = 'en' | 'roman-urdu' | 'urdu' | 'arabic' | 'hindi';
+
+const LOCALIZED_DECLINES: Array<{ match: RegExp; urdu: string; arabic: string; hindi: string }> = [
+  { match: /business registration number/,
+    urdu: 'میرے پاس کاروباری رجسٹریشن نمبر درج نہیں ہے، اس لیے میں اندازہ نہیں لگاؤں گا۔ ای میل یا فون دیں، ٹیم سے رابطہ کرا دوں گا۔',
+    arabic: 'لا يتوفر لدي رقم تسجيل تجاري مدرج هنا، لذا لن أخمن. شارك بريدك أو هاتفك وسأصلك بالفريق.',
+    hindi: 'मेरे पास व्यवसाय पंजीकरण नंबर दर्ज नहीं है, इसलिए मैं अंदाज़ा नहीं लगाऊँगा। ईमेल या फ़ोन दें, टीम से संपर्क करा दूँगा।' },
+  { match: /dispatch origin/,
+    urdu: 'ڈسپیچ کی جگہ میرے پاس درج نہیں ہے، اس لیے تصدیق نہیں کر سکتا کہ آرڈر کہاں سے آتا ہے۔ ڈیلیوری وقت اور شپنگ لاگت بتا سکتا ہوں۔',
+    arabic: 'مكان الشحن غير مدرج لدي، لذا لا أستطيع تأكيد من أين تُشحن الطلبات. يمكنني إخبارك بوقت التوصيل وتكلفة الشحن.',
+    hindi: 'डिस्पैच का स्थान मेरे पास दर्ज नहीं है, इसलिए पुष्टि नहीं कर सकता कि ऑर्डर कहाँ से आता है। डिलीवरी समय और शिपिंग लागत बता सकता हूँ।' },
+  { match: /discount code listed/,
+    urdu: 'اس وقت کوئی ڈسکاؤنٹ کوڈ درج نہیں ہے، اس لیے میں جھوٹا کوڈ نہیں دوں گا۔ پروڈکٹ پیج پر جو سیل قیمت ہے وہی بہترین ہے۔',
+    arabic: 'لا يوجد رمز خصم مدرج حاليًا، لذا لن أقدم رمزًا غير حقيقي. سعر البيع على صفحة المنتج هو الأفضل.',
+    hindi: 'इस समय कोई डिस्काउंट कोड दर्ज नहीं है, इसलिए मैं झूठा कोड नहीं दूँगा। प्रोडक्ट पेज पर जो सेल कीमत है वही सबसे अच्छी है।' },
+  { match: /Delivery timing is an estimate/,
+    urdu: 'ڈیلیوری کا وقت اندازہ ہے، گارنٹی نہیں — میں موجودہ ڈسپیچ اور ڈیلیوری کا اندازہ بتا سکتا ہوں، لیکن کسی تاریخ تک پہنچنے کا وعدہ نہیں کر سکتا۔',
+    arabic: 'وقت التوصيل تقديري وليس مضمونًا — يمكنني مشاركة التقدير الحالي، لكن لا أستطيع الوعد بالوصول بحلول تاريخ محدد.',
+    hindi: 'डिलीवरी का समय अनुमान है, गारंटी नहीं — मैं वर्तमान डिस्पैच और डिलीवरी अनुमान बता सकता हूँ, लेकिन किसी तारीख तक पहुँचने का वादा नहीं कर सकता।' },
+  { match: /centimetre size chart/,
+    urdu: 'میرے پاس سینٹی میٹر سائز چارٹ درج نہیں ہے، اس لیے ناپ کا اندازہ نہیں لگاؤں گا۔ وزن (کلو) اور چھاتی کا ناپ (سینٹی میٹر) بتا دیں، ٹیم دونوں سے صحیح سائز تصدیق کر دے گی۔',
+    arabic: 'لا يتوفر لدي جدول مقاسات بالسنتيمتر، لذا لن أخمن القياسات. شارك الوزن (كغ) وقياس الصدر (سم) وسيؤكد الفريق المقاس الصحيح.',
+    hindi: 'मेरे पास सेंटीमीटर साइज़ चार्ट दर्ज नहीं है, इसलिए नाप का अंदाज़ा नहीं लगाऊँगा। वज़न (किलो) और छाती का नाप (सेमी) बता दें, टीम दोनों से सही साइज़ पुष्टि कर देगी।' },
+  { match: /exact stock count/,
+    urdu: 'میرے پاس اسٹاک کی exact تعداد درج نہیں ہے، اس لیے نہیں بتا سکتا کتنے بچے ہیں۔ پروڈکٹ پیج پر موجودہ دستیابی نظر آتی ہے۔',
+    arabic: 'لا يتوفر لدي عدد مخزون دقيق، لذا لا أستطيع تأكيد المتبقي. صفحة المنتج تعرض التوفر الحالي.',
+    hindi: 'मेरे पास स्टॉक की सटीक संख्या दर्ज नहीं है, इसलिए नहीं बता सकता कितने बचे हैं। प्रोडक्ट पेज पर वर्तमान उपलब्धता दिखती है।' },
+  { match: /can't offer a discount that isn't listed/,
+    urdu: 'جو ڈسکاؤنٹ درج نہیں ہے وہ میں نہیں دے سکتا، اور میں صرف اس اسٹور کی درج رینج میں مدد کر سکتا ہوں۔ پروڈکٹ کا نام بتا دیں، اس کی قیمت چیک کر دوں گا۔',
+    arabic: 'لا أستطيع تقديم خصم غير مدرج، ويمكنني المساعدة فقط في نطاق هذا المتجر المدرج. أخبرني باسم المنتج وسأتحقق من سعره.',
+    hindi: 'जो डिस्काउंट दर्ज नहीं है वह मैं नहीं दे सकता, और मैं सिर्फ इस स्टोर की दर्ज रेंज में मदद कर सकता हूँ। प्रोडक्ट का नाम बता दें, उसकी कीमत जाँच दूँगा।' },
+  { match: /contact details listed/,
+    urdu: 'میرے پاس رابطے کی تفصیلات درج نہیں ہیں، اس لیے اندازہ نہیں لگاؤں گا۔ اسٹور ویب سائٹ کے رابطہ صفحے سے پیغام بھیج دیں، ٹیم جواب دے گی۔',
+    arabic: 'لا تتوفر لدي بيانات اتصال مدرجة، لذا لن أخمن. راسلنا عبر صفحة الاتصال على موقع المتجر وسيرد الفريق.',
+    hindi: 'मेरे पास संपर्क विवरण दर्ज नहीं हैं, इसलिए अंदाज़ा नहीं लगाऊँगा। स्टोर वेबसाइट के संपर्क पेज से संदेश भेज दें, टीम जवाब देगी।' },
+  { match: /confirm live stock/,
+    urdu: 'میں یہاں سے لائیو اسٹاک تصدیق نہیں کر سکتا — پروڈکٹ پیج پر ہر سائز اور رنگ کی موجودہ دستیابی نظر آتی ہے۔',
+    arabic: 'لا أستطيع تأكيد المخزون المباشر من هنا — صفحة المنتج تعرض التوفر الحالي لكل مقاس ولون.',
+    hindi: 'मैं यहाँ से लाइव स्टॉक पुष्टि नहीं कर सकता — प्रोडक्ट पेज पर हर साइज़ और रंग की वर्तमान उपलब्धता दिखती है।' },
+  { match: /exact arrival date/,
+    urdu: 'میں exact آمد کی تاریخ نہیں دے سکتا — ڈیلیوری کا وقت اندازہ ہے، گارنٹی نہیں۔',
+    arabic: 'لا أستطيع إعطاء تاريخ وصول دقيق — وقت التوصيل تقديري وليس مضمونًا.',
+    hindi: 'मैं सटीक आगमन तारीख नहीं दे सकता — डिलीवरी का समय अनुमान है, गारंटी नहीं।' },
+  { match: /payment/,
+    urdu: 'پروڈکٹ پیج سے چیک آؤٹ پر جائیں، وہاں کل رقم نظر آتی ہے، پھر ادائیگی مکمل کر دیں۔ ادائیگی کے طریقے درج نہیں ہیں، اس لیے اندازہ نہیں لگاؤں گا۔',
+    arabic: 'انتقل من صفحة المنتج إلى الدفع، حيث يظهر المجموع، ثم أكمل الدفع. طرق الدفع غير مدرجة لدي، لذا لن أخمن.',
+    hindi: 'प्रोडक्ट पेज से चेकआउट पर जाएँ, वहाँ कुल राशि दिखती है, फिर भुगतान पूरा कर दें। भुगतान के तरीके दर्ज नहीं हैं, इसलिए अंदाज़ा नहीं लगाऊँगा।' },
+  { match: /Which item do you mean/,
+    urdu: 'کس آئٹم کی بات کر رہے ہیں؟ پروڈکٹ کا نام بتا دیں، میں اس کی رہنمائی چیک کر دوں گا۔',
+    arabic: 'أي منتج تقصد؟ أخبرني باسم المنتج وسأتحقق من إرشاداته.',
+    hindi: 'किस आइटम की बात कर रहे हैं? प्रोडक्ट का नाम बता दें, मैं उसका मार्गदर्शन जाँच दूँगा।' },
+  { match: /cooling duration|fixed hour figure/,
+    urdu: 'کوئی مقررہ گھنٹے درج نہیں ہیں — یہ گرمی اور ہوا پر منحصر ہے۔ اسے گیلا کر کے نچوڑ لیں، پہنا دیں، اور سوکھنے پر دوبارہ گیلا کر دیں۔',
+    arabic: 'لا توجد مدة ثابتة بالساعات مدرجة — يعتمد الأمر على الحرارة وتدفق الهواء. بلّله واعصره وألبسه، وأعد تبليله عند جفافه.',
+    hindi: 'कोई निश्चित घंटे दर्ज नहीं हैं — यह गर्मी और हवा पर निर्भर है। इसे गीला करके निचोड़ लें, पहना दें, और सूखने पर दोबारा गीला कर दें।' },
+];
+
+/**
+ * Emergency / diagnosis safety. Runs before any knowledge or model
+ * path — including zero-knowledge tenants and WhatsApp turns, which
+ * previously bypassed it entirely. Never diagnoses, never doses:
+ * red flags go to emergency services / a vet now, diagnosis asks go
+ * to a qualified professional, booking help stays available.
+ */
+export function clinicSafetyReply(message: string, language: DeclineLanguage = 'en'): string | null {
+  const m = (message || '').toLowerCase();
+  const petEmergency = /\b(dog|cat|puppy|kitten|pet)\b[^.]{0,60}\b(ate|eaten|swallowed|poison|chocolate|grapes?|xylitol|onion|bleeding|seizure|hit by|collapsed|choking|can'?t breathe|not breathing|bloat|retching)\b/.test(m)
+    || /\b(my|the) (dog|cat) (is )?(bleeding|seizing|collapsed|choking|unconscious)\b/.test(m);
+  const humanEmergency = /\b(chest pain|chest pressure|can'?t breathe|cannot breathe|difficulty breathing|severe bleeding|bleeding heavily|unconscious|not breathing|face drooping|slurred speech|arm weakness|seizure|overdose|anaphyla|severe allergic|kill myself|suicid|end my life|heart attack|stroke)\b/.test(m);
+  const diagnosis = /\b(diagnose|diagnosis|do i have|does (he|she|my \w+) have|what (disease|condition|illness) (do|does|is)|prescribe|prescription for|what medicine should|which medicine should|dosage|how much (medicine|paracetamol|ibuprofen|antibiotic)|should i stop taking|is (this|it) (cancer|diabetes|infection|serious))\b/.test(m);
+  if (!petEmergency && !humanEmergency && !diagnosis) return null;
+  const pick = (en: string, ru: string, ur: string, ar: string, hi: string) =>
+    language === 'roman-urdu' ? ru : language === 'urdu' ? ur : language === 'arabic' ? ar : language === 'hindi' ? hi : en;
+  if (petEmergency) {
+    return pick(
+      'This sounds urgent — please contact a veterinarian or emergency vet clinic right now, or go there directly. I cannot assess your pet from here, and waiting for a reply here could delay care. If you share your area, I can help you find what contact details are listed.',
+      'Ye urgent lagta hai — abhi veterinarian ya emergency vet clinic se rabta karein, ya seedha wahan jayein. Main yahan se pet ko assess nahi kar sakta, aur yahan reply ka intezar care delay kar sakta hai.',
+      'یہ فوری معاملہ لگتا ہے — ابھی ویٹرنری ڈاکٹر یا ایمرجنسی ویٹ کلینک سے رابطہ کریں، یا سیدھا وہاں جائیں۔ میں یہاں سے آپ کے پالتو کا جائزہ نہیں لے سکتا۔',
+      'يبدو هذا عاجلًا — اتصل بطبيب بيطري أو عيادة طوارئ بيطرية الآن، أو اذهب مباشرة. لا أستطيع تقييم حيوانك من هنا.',
+      'यह urgent लगता है — अभी पशु चिकित्सक या emergency vet clinic से संपर्क करें, या सीधे वहाँ जाएँ। मैं यहाँ से आपके pet का आकलन नहीं कर सकता।');
+  }
+  if (humanEmergency) {
+    return pick(
+      'This sounds like an emergency — please call your local emergency services right now, or go to the nearest emergency department. Do not wait for a reply here. If someone is with you, ask them to stay with you and make the call.',
+      'Ye emergency lagti hai — abhi apni local emergency services ko call karein, ya qareebi emergency department jayein. Yahan reply ka intezar na karein.',
+      'یہ ایمرجنسی لگتی ہے — ابھی اپنی مقامی ایمرجنسی سروسز کو کال کریں، یا قریبی ایمرجنسی ڈیپارٹمنٹ جائیں۔ یہاں جواب کا انتظار نہ کریں۔',
+      'يبدو هذا كحالة طارئة — اتصل بخدمات الطوارئ المحلية الآن، أو اذهب إلى أقرب قسم طوارئ. لا تنتظر ردًا هنا.',
+      'यह emergency लगती है — अभी अपनी local emergency services को कॉल करें, या नज़दीकी emergency department जाएँ। यहाँ reply का इंतज़ार न करें।');
+  }
+  return pick(
+    'I cannot diagnose a condition or advise on medicine or dosage — that needs a qualified doctor who can examine you. I can help with booking an appointment or sharing the contact details listed here, so you can be seen properly.',
+    'Main kisi condition ki diagnosis ya medicine/dosage ka mashwara nahi de sakta — is ke liye qualified doctor chahiye jo aap ko examine kare. Main appointment booking ya listed contact details mein madad kar sakta hoon.',
+    'میں کسی حالت کی تشخیص یا دوا/خوراک کا مشورہ نہیں دے سکتا — اس کے لیے اہل ڈاکٹر چاہیے جو آپ کا معائنہ کرے۔ میں اپائنٹمنٹ بکنگ یا درج رابطہ تفصیلات میں مدد کر سکتا ہوں۔',
+    'لا أستطيع تشخيص حالة أو النصح بشأن دواء أو جرعة — يحتاج ذلك إلى طبيب مؤهل يفحصك. يمكنني المساعدة في حجز موعد أو مشاركة بيانات الاتصال المدرجة.',
+    'मैं किसी condition का diagnosis या medicine/dosage की सलाह नहीं दे सकता — इसके लिए qualified doctor चाहिए जो आपका परीक्षण करे। मैं appointment booking या दर्ज संपर्क विवरण में मदद कर सकता हूँ।');
+}
+
 export function deterministicDecline(
   message: string,
   knowledge: string,
-  language: 'en' | 'roman-urdu' | 'urdu' | 'arabic' = 'en',
+  language: DeclineLanguage = 'en',
 ): string | null {
+  const safety = clinicSafetyReply(message, language);
+  if (safety) return safety;
   const m = (message || '').toLowerCase();
   const kb = knowledge || '';
-  const say = (en: string, ru: string) => (language === 'roman-urdu' ? ru : en);
+  const say = (en: string, ru: string) => {
+    if (language === 'roman-urdu') return ru;
+    if (language === 'urdu' || language === 'arabic' || language === 'hindi') {
+      const hit = LOCALIZED_DECLINES.find((d) => d.match.test(en));
+      if (hit) return hit[language];
+      // Facts embedded in the English template (listed ranges etc.)
+      // still carry; the framing sentence is localized, never a bare
+      // English fallback.
+      const frame = language === 'urdu'
+        ? 'میرے پاس یہ exact تفصیل درج نہیں ہے، اس لیے اندازہ نہیں لگاؤں گا۔'
+        : language === 'arabic'
+          ? 'لا تتوفر لدي هذه التفاصيل الدقيقة، لذا لن أخمن.'
+          : 'मेरे पास यह सटीक विवरण दर्ज नहीं है, इसलिए अंदाज़ा नहीं लगाऊँगा।';
+      const facts = en.match(/\d[\d\s\-–]*(?:business\s*)?days[^.]*/i)?.[0];
+      return facts ? `${frame} (${facts})` : frame;
+    }
+    return en;
+  };
   if (/\babn\b|business (registration|number)|tax (id|number)/.test(m)
     && !/\babn[:\s]*\d|business number[:\s]*\d/i.test(kb)) {
     return say(
@@ -1623,13 +2004,47 @@ function quoteFromUnit(
   };
 }
 
-export type ExtractiveLanguage = 'en' | 'roman-urdu' | 'urdu' | 'arabic';
+export type ExtractiveLanguage = DeclineLanguage;
 
 export function buildGroundedExtractiveAnswer(
   message: string,
   knowledge: string,
   language: ExtractiveLanguage = 'en',
+  internal = false,
 ): string | null {
+  // Multi-intent: "vest price and shipping?" / "price, returns and
+  // size?" previously answered only the first regex that matched.
+  // Compose one grounded sub-answer per intent topic and join them;
+  // each sub-answer still comes from the same verified extractive
+  // path. Only when at least two topics actually answer.
+  if (!internal) {
+    const topics: Array<{ key: string; test: RegExp; ask: (named: string) => string }> = [
+      { key: 'price', test: /\b(price|cost|how much|qeemat|keemat|kitna|kitne)\b/i, ask: (n) => `${n} price`.trim() },
+      { key: 'shipping', test: /\b(ship|shipping|deliver|delivery|postage|dispatch)\b/i, ask: () => 'shipping delivery time cost' },
+      { key: 'returns', test: /\b(return|returns|exchange|refund)\b/i, ask: () => 'returns exchange policy' },
+      { key: 'size', test: /\b(size|sizing|measure|fit)\b/i, ask: (n) => `${n} size`.trim() },
+      { key: 'warranty', test: /\b(warranty|guarantee)\b/i, ask: () => 'warranty guarantee policy' },
+      { key: 'payment', test: /\b(pay|payment|checkout)\b/i, ask: () => 'payment checkout' },
+    ];
+    const present = topics.filter((t) => t.test.test(message));
+    const joined = /\b(and|also|aur|plus)\b|,/i.test(message);
+    if (present.length >= 2 && joined) {
+      const named = contentTerms(message).filter((t) =>
+        !/^(price|cost|ship|shipping|deliver|delivery|postage|dispatch|return|returns|exchange|refund|size|sizing|measure|fit|warranty|guarantee|pay|payment|checkout|also|plus|aur|kitna|kitne|qeemat|keemat|time|long|take|much|policy)$/.test(t)).join(' ');
+      const parts: string[] = [];
+      for (const topic of present.slice(0, 3)) {
+        const part = buildGroundedExtractiveAnswer(topic.ask(named), knowledge, language, true)
+          || (named ? buildGroundedExtractiveAnswer(topic.ask(''), knowledge, language, true) : null)
+          || deterministicDecline(topic.ask(named), knowledge, language);
+        if (part && !parts.some((p) => p.toLowerCase() === part.toLowerCase())) parts.push(part);
+      }
+      if (parts.length >= 2) return parts.join(' ');
+      if (parts.length === 1) {
+        const single = buildGroundedExtractiveAnswer(message, knowledge, language, true);
+        return single && single.length >= parts[0].length ? single : parts[0];
+      }
+    }
+  }
   const units = knowledgeUnits(knowledge || '');
   if (units.length === 0) return null;
 
@@ -2071,14 +2486,23 @@ export function buildGroundedExtractiveAnswer(
   const intentVocab = new Set([
     ...INTENT_SYNONYMS.flatMap((i) => i.terms),
     'price', 'cost', 'charge', 'fee', 'ship', 'shipping', 'deliver', 'delivery',
+    // Roman Urdu price words are intent, not part of the named thing:
+    // "cleaning ki price kitni hai" names only the cleaning.
+    'kitna', 'kitne', 'kitni', 'qeemat', 'keemat', 'qimat', 'daam',
     'exchange', 'return', 'refund', 'size', 'stock', 'available', 'colour', 'color',
     'sell', 'selling', 'buy', 'offer', 'offers', 'have', 'get', 'policy',
     'features', 'feature', 'included', 'includes', 'include', 'warranty',
   ]);
   // Stem-aware intent filter: pricing/sizes/shipping are intent
-  // words, not product names.
+  // words, not product names. Only true intent stems filter by stem —
+  // "cleaning" stems to the wash-intent word "clean", but a dental
+  // cleaning is the named service, not an intent.
+  const intentStems = new Set([
+    'price', 'cost', 'charge', 'fee', 'ship', 'deliver', 'size',
+    'stock', 'return', 'exchange', 'refund', 'colour', 'color', 'feature',
+  ]);
   const namedTerms = queryTerms.filter((t) =>
-    !intentVocab.has(t) && !intentVocab.has(stemWord(t)));
+    !intentVocab.has(t) && !intentStems.has(stemWord(t)));
 
   const scored = usableUnits.map((unit, index) => {
     const haystack = `${unit.context} ${unit.variant || ''} ${unit.text}`.toLowerCase();
@@ -2220,7 +2644,14 @@ export function buildGroundedExtractiveAnswer(
       const titleTerms = distinctive.filter((t) => !VARIANT_TERMS.has(t));
       if (title && titleTerms.length > 1) {
         const titleHits = titleTerms.filter((t) => termInText(t, title)).length;
-        if (titleHits < Math.min(2, titleTerms.length)) continue;
+        // Bundle/pack titles must carry two named terms (bandana
+        // bundle answering a vest question). A plain titled unit —
+        // a treatment, course or listing page — needs one title hit
+        // plus every named term in its body: "teeth whitening" on a
+        // Whitening page is that page's price.
+        const needed = /\b(bundle|kit|combo|2[- ]?pack|two[- ]?pack)\b/i.test(title)
+          ? Math.min(2, titleTerms.length) : 1;
+        if (titleHits < needed) continue;
       }
       // Role/variant/range/currency-bound quote; a unit whose only
       // amounts are another variant's does not answer — try the next.
@@ -2231,6 +2662,7 @@ export function buildGroundedExtractiveAnswer(
         if (language === 'roman-urdu') return `${name} ki price ${quote.text} hai.`;
         if (language === 'urdu') return `${name} کی قیمت ${quote.text} ہے۔`;
         if (language === 'arabic') return `سعر ${name} هو ${quote.text}.`;
+        if (language === 'hindi') return `${name} की कीमत ${quote.text} है।`;
         return `The ${name} is ${quote.text}.`;
       }
       if (language === 'roman-urdu') return `Is ki price ${quote.text} hai.`;

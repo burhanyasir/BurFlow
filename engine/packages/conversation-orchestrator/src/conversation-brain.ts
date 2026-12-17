@@ -67,13 +67,14 @@ import {
   buildGroundedSystemPrompt,
   isGenericSalesSpeech,
   fallbackSuggestedOptions,
-  isStoreProfile,
-  STORE_SUGGESTED_OPTIONS,
   replaceUngroundedPlatformSpeech,
   resolveTenantIdentity,
   sanitizeSuggestedOptions,
   deterministicDecline,
+  clinicSafetyReply,
   resolveCapabilityProfile,
+  optionAllowedForCapability,
+  isStoreProfile,
 } from './tenant-grounding';
 import {
   detectVisitorLanguage, languageInstruction, extractProductCards,
@@ -504,15 +505,61 @@ function extractLeadDetails(message: string): ExtractedLeadFields {
   return details;
 }
 
-function mergeLeadFields(regex: ExtractedLeadFields, structured: ExtractedLeadFields | undefined | null): ExtractedLeadFields {
-  const merged: ExtractedLeadFields = { ...regex };
-  if (structured) {
-    if (structured.email) merged.email = structured.email.toLowerCase();
-    if (structured.phone) merged.phone = structured.phone;
-    if (structured.name) merged.name = structured.name;
-    if (structured.company) merged.company = structured.company;
+/**
+ * Lead extraction validation. Model-supplied structured fields were
+ * trusted verbatim — an invented email/phone/name became a stored
+ * lead. A structured field only survives when it is well-formed AND
+ * actually present in the visitor's own message; regex-extracted
+ * fields (already message-grounded) always win.
+ */
+export function validateLeadFields(
+  structured: ExtractedLeadFields | undefined | null,
+  message: string,
+): ExtractedLeadFields {
+  const out: ExtractedLeadFields = {};
+  if (!structured || !message) return out;
+  const lower = message.toLowerCase();
+  if (structured.email) {
+    const email = structured.email.trim().toLowerCase();
+    if (/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)
+      && !/^(test|example|user|name|email|placeholder)@/.test(email)
+      && !/@(example|test|domain|email)\./.test(email)
+      && lower.includes(email)) {
+      out.email = email;
+    }
   }
-  return merged;
+  if (structured.phone) {
+    const digits = structured.phone.replace(/\D/g, '');
+    const messageDigits = message.replace(/\D/g, '');
+    if (digits.length >= 7 && digits.length <= 15
+      && !/^(\d)\1+$/.test(digits)
+      && messageDigits.includes(digits)) {
+      out.phone = structured.phone.trim();
+    }
+  }
+  for (const key of ['name', 'company'] as const) {
+    const value = structured[key]?.trim();
+    if (!value || value.length < 2 || value.length > 60) continue;
+    if (/https?:|www\.|@|\d{4,}/.test(value)) continue;
+    // Every word of the claimed name/company must appear in the
+    // visitor's message — the model cannot invent a person.
+    const words = value.toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 1);
+    if (words.length > 0 && words.every((w) => lower.includes(w))) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+function mergeLeadFields(
+  regex: ExtractedLeadFields,
+  structured: ExtractedLeadFields | undefined | null,
+  message = '',
+): ExtractedLeadFields {
+  const validated = validateLeadFields(structured, message);
+  // Regex fields are message-grounded by construction and win over
+  // model fields; validated model fields only fill gaps.
+  return { ...validated, ...regex };
 }
 
 function parseStructuredLeadFields(parsed: any): ExtractedLeadFields | null {
@@ -576,7 +623,7 @@ const FOLLOW_UP_BY_GOAL: Record<ConversationGoal, string[]> = {
     "Would you like me to walk through what's included?",
   ],
   close_trial: [
-    "Ready to start your free trial?",
+    "Ready to start free?",
     "Want to get signed up and explore on your own?",
   ],
   schedule_demo: [
@@ -643,31 +690,31 @@ const QUICK_REPLIES_BY_GOAL: Record<ConversationGoal, QRDef[]> = {
     { id: 'qr_case_study', label: 'See Case Studies', payload: 'Show me customer success stories', variant: 'secondary' },
     { id: 'qr_pricing', label: 'See Pricing', payload: 'What are your pricing tiers?', variant: 'secondary' },
     { id: 'qr_features', label: 'View Features', payload: 'What features do you offer?', variant: 'secondary' },
-    { id: 'qr_trial', label: 'Start Free Trial', payload: '/signup', variant: 'primary', action: 'navigate' },
+    { id: 'qr_trial', label: 'Start Free', payload: '/signup', variant: 'primary', action: 'navigate' },
   ],
   qualify: [
     { id: 'qr_help_choose', label: 'Help Me Choose', payload: 'Help me find the right plan', variant: 'primary' },
     { id: 'qr_features', label: 'View Features', payload: 'What features do you offer?', variant: 'secondary' },
     { id: 'qr_pricing', label: 'See Pricing', payload: 'What are your pricing tiers?', variant: 'secondary' },
-    { id: 'qr_trial', label: 'Start Free Trial', payload: '/signup', variant: 'primary', action: 'navigate' },
+    { id: 'qr_trial', label: 'Start Free', payload: '/signup', variant: 'primary', action: 'navigate' },
     { id: 'qr_demo', label: 'Book a Demo', payload: '/signup', variant: 'primary', action: 'navigate' },
   ],
   advance_funnel: [
     { id: 'qr_pricing', label: 'See Pricing', payload: 'What are your pricing tiers?', variant: 'secondary' },
     { id: 'qr_demo', label: 'Book a Demo', payload: '/signup', variant: 'primary', action: 'navigate' },
-    { id: 'qr_trial', label: 'Start Free Trial', payload: '/signup', variant: 'primary', action: 'navigate' },
+    { id: 'qr_trial', label: 'Start Free', payload: '/signup', variant: 'primary', action: 'navigate' },
     { id: 'qr_features', label: 'View Features', payload: 'What features do you offer?', variant: 'secondary' },
     { id: 'qr_compare', label: 'Compare Plans', payload: 'Compare all plan features', variant: 'secondary' },
   ],
   recommend_plan: [
-    { id: 'qr_trial', label: 'Start Free Trial', payload: '/signup', variant: 'primary', action: 'navigate' },
+    { id: 'qr_trial', label: 'Start Free', payload: '/signup', variant: 'primary', action: 'navigate' },
     { id: 'qr_compare', label: 'Compare Plans', payload: 'Compare all plan features', variant: 'secondary' },
     { id: 'qr_demo', label: 'Book a Demo', payload: '/signup', variant: 'primary', action: 'navigate' },
     { id: 'qr_pricing', label: 'See Pricing', payload: 'What are your pricing tiers?', variant: 'secondary' },
     { id: 'qr_features', label: 'View Features', payload: 'What features do you offer?', variant: 'secondary' },
   ],
   close_trial: [
-    { id: 'qr_signup', label: 'Start 14-Day Trial', payload: '/signup', variant: 'primary', action: 'navigate' },
+    { id: 'qr_signup', label: 'Start Free', payload: '/signup', variant: 'primary', action: 'navigate' },
     { id: 'qr_demo', label: 'Book a Demo', payload: '/signup', variant: 'primary', action: 'navigate' },
     { id: 'qr_pricing', label: 'See Pricing', payload: 'What are your pricing tiers?', variant: 'secondary' },
     { id: 'qr_compare', label: 'Compare Plans', payload: 'Compare all plan features', variant: 'secondary' },
@@ -676,14 +723,14 @@ const QUICK_REPLIES_BY_GOAL: Record<ConversationGoal, QRDef[]> = {
   schedule_demo: [
     { id: 'qr_book_demo', label: 'Book a Demo', payload: '/signup', variant: 'primary', action: 'navigate' },
     { id: 'qr_pricing', label: 'See Pricing', payload: 'What are your pricing tiers?', variant: 'secondary' },
-    { id: 'qr_trial', label: 'Start Free Trial', payload: '/signup', variant: 'primary', action: 'navigate' },
+    { id: 'qr_trial', label: 'Start Free', payload: '/signup', variant: 'primary', action: 'navigate' },
     { id: 'qr_features', label: 'View Features', payload: 'What features do you offer?', variant: 'secondary' },
     { id: 'qr_compare', label: 'Compare Plans', payload: 'Compare all plan features', variant: 'secondary' },
   ],
   recover_abandonment: [
     { id: 'qr_special', label: 'See Current Offers', payload: 'Tell me about current promotions', variant: 'primary' },
     { id: 'qr_demo', label: 'Book a Demo', payload: '/signup', variant: 'primary', action: 'navigate' },
-    { id: 'qr_trial', label: 'Start Free Trial', payload: '/signup', variant: 'primary', action: 'navigate' },
+    { id: 'qr_trial', label: 'Start Free', payload: '/signup', variant: 'primary', action: 'navigate' },
     { id: 'qr_pricing', label: 'See Pricing', payload: 'What are your pricing tiers?', variant: 'secondary' },
     { id: 'qr_features', label: 'View Features', payload: 'What features do you offer?', variant: 'secondary' },
   ],
@@ -692,12 +739,12 @@ const QUICK_REPLIES_BY_GOAL: Record<ConversationGoal, QRDef[]> = {
 };
 
 const STAGE_BASED_CTA: Record<FunnelStageExtended, { primary: CTAType; label: string; link: string }> = {
-  greeting: { primary: 'start_free_trial', label: 'Start Free Trial', link: '/signup' },
+  greeting: { primary: 'start_free_trial', label: 'Start Free', link: '/signup' },
   awareness: { primary: 'pricing', label: 'See Pricing', link: '/pricing' },
-  interest: { primary: 'start_free_trial', label: 'Start Free Trial', link: '/signup' },
-  consideration: { primary: 'start_free_trial', label: 'Start 14-Day Trial', link: '/signup' },
-  evaluation: { primary: 'start_free_trial', label: 'Start 14-Day Free Trial', link: '/signup' },
-  purchase_intent: { primary: 'start_free_trial', label: 'Start Free Trial', link: '/signup' },
+  interest: { primary: 'start_free_trial', label: 'Start Free', link: '/signup' },
+  consideration: { primary: 'start_free_trial', label: 'Start Free', link: '/signup' },
+  evaluation: { primary: 'start_free_trial', label: 'Start Free', link: '/signup' },
+  purchase_intent: { primary: 'start_free_trial', label: 'Start Free', link: '/signup' },
   decision: { primary: 'contact_sales', label: 'Contact Sales', link: '/contact' },
   customer: { primary: 'support', label: 'Get Support', link: '/support' },
   support: { primary: 'support', label: 'Contact Support', link: '/support' },
@@ -723,7 +770,7 @@ function inferPersonaFromMessage(message: string, memory: ConversationMemoryData
 
 function selectCTAByPlan(persona: PersonaType, plan: { goal: ConversationGoal; funnelStage: FunnelStageExtended; customerIntent: CustomerIntent }, memory: ConversationMemoryData, profile?: TenantCtaProfile): CTASelectionResult {
   // Tenant CTA override: e-commerce / clinic tenants replace the SaaS
-  // "Start Free Trial" / "Book a Demo" funnel CTAs with their own conversion
+  // "Start Free" / "Book a Demo" funnel CTAs with their own conversion
   // action (e.g. shop the catalog, book an appointment).
   const profileCta = profile?.cta;
   const profileCtaResult = (): CTASelectionResult => ({
@@ -754,13 +801,13 @@ function selectCTAByPlan(persona: PersonaType, plan: { goal: ConversationGoal; f
         label: 'Book Enterprise Demo',
         link: '/contact',
         secondaryCTA: 'start_free_trial',
-        secondaryLabel: 'Start Free Trial',
+        secondaryLabel: 'Start Free',
         secondaryLink: '/signup',
       };
     }
     return {
       primaryCTA: 'start_free_trial',
-      label: 'Start 14-Day Free Trial',
+      label: 'Start Free',
       link: '/signup',
       secondaryCTA: 'book_demo',
       secondaryLabel: 'Book a Demo',
@@ -776,7 +823,7 @@ function selectCTAByPlan(persona: PersonaType, plan: { goal: ConversationGoal; f
     if (hasPriceObjection && !hasProofGap) {
       return {
         primaryCTA: 'start_free_trial',
-        label: 'Start 14-Day Free Trial',
+        label: 'Start Free',
         link: '/signup',
         secondaryCTA: 'book_demo',
         secondaryLabel: 'Book a Demo',
@@ -786,7 +833,7 @@ function selectCTAByPlan(persona: PersonaType, plan: { goal: ConversationGoal; f
     if (hasBuyingSignal) {
       return {
         primaryCTA: 'start_free_trial',
-        label: 'Start 14-Day Free Trial',
+        label: 'Start Free',
         link: '/signup',
         secondaryCTA: 'book_demo',
         secondaryLabel: 'Book a Demo',
@@ -838,7 +885,7 @@ function selectCTAByPlan(persona: PersonaType, plan: { goal: ConversationGoal; f
   if (stageCta) ctaOptions.push(stageCta);
 
   ctaOptions.push(
-    { primary: 'start_free_trial', label: 'Start Free Trial', link: '/signup' },
+    { primary: 'start_free_trial', label: 'Start Free', link: '/signup' },
     { primary: 'book_demo', label: 'Book a Demo', link: '/signup' },
     { primary: 'contact_sales', label: 'Talk to Sales', link: '/contact' },
   );
@@ -928,7 +975,7 @@ function buildStrategyResponse(
       memory.lastCta = 'book_demo';
     }
     if (act === 'offer_trial') {
-      const trial = 'You can try our 14-day free trial to evaluate it with your own data — would you like a link to get started?';
+      const trial = 'You can start on the Free plan to evaluate it with your own data — would you like a link to get started?';
       if (!parts.join(' ').includes(trial)) parts.push(trial);
       memory.lastCta = 'start_free_trial';
     }
@@ -1398,7 +1445,7 @@ function buildCTAText(
     text = `Would you like to ${profile.cta.label.toLowerCase()}?`;
   }
   if (cta.primaryCTA === 'start_free_trial' && memory.companySize) {
-    text = `Your ${memory.companySize}-person team can start a free trial today.`;
+    text = `Your ${memory.companySize}-person team can start on the Free plan today.`;
   }
   if (cta.primaryCTA === 'book_demo' && memory.currentHelpdesk) {
     text = `Want to see how it works with ${memory.currentHelpdesk}? Book a demo.`;
@@ -1423,7 +1470,7 @@ const BUTTON_CATALOG: ButtonCandidate[] = [
   { id: 'btn_features', label: 'Features', payload: 'What features do you offer?', action: 'send_text', variant: 'secondary', category: 'features', defaultScore: 40, icon: 'sparkles', locale: 'en-US', tags: ['features', 'capabilities'] },
   { id: 'btn_help_choose', label: 'Help me choose', payload: 'Help me choose the right plan', action: 'send_text', variant: 'primary', category: 'qualification', defaultScore: 45, icon: 'lightbulb', locale: 'en-US', tags: ['help', 'choose', 'plan'] },
   { id: 'btn_compare_plans', label: 'Compare plans', payload: 'Compare plans', action: 'send_text', variant: 'secondary', category: 'competitor', defaultScore: 35, icon: 'compare', locale: 'en-US', tags: ['compare', 'plans', 'pricing'] },
-  { id: 'btn_free_trial', label: 'Free trial', payload: '/signup', action: 'navigate', variant: 'primary', category: 'trial', defaultScore: 50, icon: 'gift', locale: 'en-US', tags: ['trial', 'signup'] },
+  { id: 'btn_free_trial', label: 'Start free', payload: '/signup', action: 'navigate', variant: 'primary', category: 'trial', defaultScore: 50, icon: 'gift', locale: 'en-US', tags: ['trial', 'signup'] },
   // btn_talk_to_sales removed — human contact options are banned from quick replies
   { id: 'btn_monthly_plans', label: 'Monthly plans', payload: 'Tell me about monthly pricing', action: 'send_text', variant: 'secondary', category: 'pricing', defaultScore: 40, icon: 'calendar-month', locale: 'en-US', tags: ['monthly', 'pricing'] },
   { id: 'btn_annual_discount', label: 'Annual discount', payload: 'Tell me about annual discounts', action: 'send_text', variant: 'secondary', category: 'pricing', defaultScore: 38, icon: 'discount', locale: 'en-US', tags: ['annual', 'pricing', 'discount'] },
@@ -1746,9 +1793,20 @@ function updateMemoryFromBrain(
   }
 
   memory.funnelStage = plan.funnelStage;
-  memory.buyingIntentDetected = memory.buyingIntentDetected || ciResult.buyingIntent.hasBuyingIntent;
-  memory.buyingIntentPhrase = memory.buyingIntentPhrase || ciResult.buyingIntent.intentPhrase;
-  memory.buyingIntentTier = memory.buyingIntentTier || ciResult.buyingIntent.targetTier;
+  // Buying intent is not sticky forever: an explicit withdrawal
+  // ("just browsing", "not buying", "changed my mind") clears it,
+  // and a fresh signal updates phrase/tier instead of the first
+  // signal of the session winning for every later turn.
+  const withdrawsIntent = /\b(just browsing|just looking|not buying|not interested|changed my mind|no longer interested|only researching|window shopping|nahi lena|sirf dekh raha|sirf dekh rahi)\b/i.test(message);
+  if (withdrawsIntent) {
+    memory.buyingIntentDetected = false;
+    memory.buyingIntentPhrase = undefined;
+    memory.buyingIntentTier = undefined;
+  } else if (ciResult.buyingIntent.hasBuyingIntent) {
+    memory.buyingIntentDetected = true;
+    if (ciResult.buyingIntent.intentPhrase) memory.buyingIntentPhrase = ciResult.buyingIntent.intentPhrase;
+    if (ciResult.buyingIntent.targetTier) memory.buyingIntentTier = ciResult.buyingIntent.targetTier;
+  }
   memory.persona = ciResult.persona?.persona ?? 'unknown';
   memory.sentiment = ciResult.sentiment;
   memory.leadScore = ciResult.leadScore?.overallScore ?? memory.leadScore;
@@ -2420,7 +2478,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const ending = handleBetterEnding(message);
   if (ending) {
     const eCta: CTASelectionResult = ending.finalCTA
-      ? { primaryCTA: ending.finalCTA as CTAType, label: ending.finalCTA === 'start_free_trial' ? 'Start Free Trial' : 'Contact Sales', link: ending.finalCTA === 'start_free_trial' ? '/signup' : '/contact', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined }
+      ? { primaryCTA: ending.finalCTA as CTAType, label: ending.finalCTA === 'start_free_trial' ? 'Start Free' : 'Contact Sales', link: ending.finalCTA === 'start_free_trial' ? '/signup' : '/contact', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined }
       : { primaryCTA: 'contact_sales' as CTAType, label: 'Email Me Later', link: '/contact', secondaryCTA: 'none' as CTAType, secondaryLabel: undefined, secondaryLink: undefined };
     const ciResult = buildMinimalCIResult(memory, message);
     updateTrustFromSentiment(memory, ciResult.sentiment.polarity);
@@ -2693,9 +2751,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
       });
       const companyName = identity.name || 'this business';
       const isGreeting = /^(hi|hello|hey|howdy|yo)\b/i.test(message.trim());
-      const noKnowledgeResponse = isGreeting
+      const safetyReply = clinicSafetyReply(
+        message,
+        detectVisitorLanguage(message, (legacyMemory.turns || []).map((t: any) => t.message).filter(Boolean)),
+      );
+      const noKnowledgeResponse = safetyReply || (isGreeting
         ? `Hi! Welcome to ${companyName}. I'd love to help — what can I do for you today?`
-        : OUT_OF_KNOWLEDGE_REPLY;
+        : OUT_OF_KNOWLEDGE_REPLY);
 
       memory.turnCount++;
       const updatedLegacyShort: ConversationIntelligenceMemory = {
@@ -2723,13 +2785,25 @@ buyingIntentDetected: memory.buyingIntentDetected,
       ciResult.isFallback = true;
       console.warn(`[brain] ZERO-KNOWLEDGE SHORT-CIRCUIT — tenant=${tenantId || 'unknown'} — ${message.slice(0, 80)}`);
 
+      // Starters follow the tenant's vertical even with no knowledge
+      // loaded: a clinic gets appointment options, a school course
+      // options — never store shipping chips or SaaS trial chips.
+      const zeroStarters = businessProfile ? fallbackSuggestedOptions(businessProfile) : [];
+      const zeroCapability = resolveCapabilityProfile(businessProfile);
+      const tenantCta = businessProfile?.cta
+        && optionAllowedForCapability(zeroCapability, businessProfile.cta.label || '')
+        ? businessProfile.cta : null;
       return {
         responseText: noKnowledgeResponse,
-        cta: { primaryCTA: 'contact_sales', label: 'Contact Our Team', link: '/contact', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined },
-        quickReplies: isStoreProfile(businessProfile)
-          ? STORE_SUGGESTED_OPTIONS.map((label, i) => ({ id: 'store_' + i, label, action: 'send_text', payload: label, variant: i === 0 ? 'primary' : 'secondary', category: 'info', score: 60 - i * 5 }))
+        cta: tenantCta
+          ? { primaryCTA: (tenantCta.type as CTAType) || 'contact_sales', label: tenantCta.label, link: tenantCta.link, secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined }
+          : businessProfile
+            ? { primaryCTA: 'none' as CTAType, label: '', link: '', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined }
+            : { primaryCTA: 'contact_sales', label: 'Contact Our Team', link: '/contact', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined },
+        quickReplies: zeroStarters.length
+          ? zeroStarters.map((label, i) => ({ id: 'starter_' + i, label, action: 'send_text', payload: label, variant: i === 0 ? 'primary' : 'secondary', category: 'info', score: 60 - i * 5 }))
           : buildDynamicQuickReplies(message, plan, memory, ciResult, (input as any).businessProfile),
-        uiState: { buttons: [], suggestedActions: isStoreProfile(businessProfile) ? STORE_SUGGESTED_OPTIONS.map((label, i) => ({ id: 'store_' + i, label, action: 'send_text', payload: label, variant: i === 0 ? 'primary' : 'secondary' })) : [] },
+        uiState: { buttons: [], suggestedActions: zeroStarters.map((label, i) => ({ id: 'starter_' + i, label, action: 'send_text', payload: label, variant: i === 0 ? 'primary' : 'secondary' })) },
         memory,
         legacyMemory: updatedLegacyShort,
         plan: { customerIntent: plan.customerIntent, funnelStage: plan.funnelStage, conversationStage: plan.conversationStage, buyerRole: plan.buyerRole, goal: plan.goal, topicsToDiscuss: plan.topicsToDiscuss, missingQualification: plan.missingQualification },
@@ -2755,7 +2829,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // product terms for retrieval + extractive matching only.
   const historyTexts = (legacyMemory.turns || []).map((t: any) => t.message).filter(Boolean);
   const effectiveQuery = resolveFollowUpQuery(message, historyTexts);
-  const visitorLanguage = detectVisitorLanguage(message);
+  const visitorLanguage = detectVisitorLanguage(message, historyTexts);
   const salesIntent = detectSalesIntent(message);
 
   // Retrieve tenant knowledge up front: the LLM prompt needs it, and so
@@ -2781,8 +2855,9 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Effective query carries the previous turn's product terms, so a
   // pronoun follow-up ("can I wash it?" after the vest) is not
   // mistaken for a fresh ambiguous question.
-  let declineReply = tenantOwnKnowledge
-    ? deterministicDecline(effectiveQuery, groundingKnowledge, visitorLanguage) : null;
+  let declineReply = clinicSafetyReply(message, visitorLanguage)
+    || (tenantOwnKnowledge
+      ? deterministicDecline(effectiveQuery, groundingKnowledge, visitorLanguage) : null);
   if (declineReply && kbProvider?.getBusinessKnowledge) {
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
@@ -3444,8 +3519,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
 
   // LLM-structured CTA hint overrides the deterministic pick when valid
   if (llmCtaHint && llmCtaHint !== 'none' && strategy.cta !== 'none') {
-    // Tenant CTA profile wins over the SaaS label/link map.
-    if (businessProfile?.cta) {
+    // Tenant CTA profile wins over the SaaS label/link map, when the
+    // configured label fits the tenant's vertical.
+    if (businessProfile?.cta
+      && optionAllowedForCapability(capability, businessProfile.cta.label || '')) {
       cta = {
         primaryCTA: (businessProfile.cta.type as CTAType) || llmCtaHint,
         label: businessProfile.cta.label,
@@ -3454,9 +3531,9 @@ buyingIntentDetected: memory.buyingIntentDetected,
         secondaryLabel: undefined,
         secondaryLink: undefined,
       };
-    } else {
+    } else if (!businessProfile || capability.vertical === 'saas') {
       const llmCtaLabels: Record<CTAType, { label: string; link: string }> = {
-      start_free_trial: { label: 'Start Free Trial', link: '/signup' },
+      start_free_trial: { label: 'Start Free', link: '/signup' },
       book_demo: { label: 'Book a Demo', link: '/signup' },
       contact_sales: { label: 'Talk to Sales', link: '/contact' },
       pricing: { label: 'See Pricing', link: '/pricing' },
@@ -3474,9 +3551,22 @@ buyingIntentDetected: memory.buyingIntentDetected,
     }
   }
 
-  // Store tenants never get platform funnel CTAs (trial/demo/pricing
-  // plans) — a WagBreeze visitor was shown a big Start Free Trial
-  // button. Only a tenant-configured non-platform CTA survives.
+  // Non-SaaS tenants never get platform funnel CTAs (trial, demo,
+  // pricing plans, platform signup/contact paths) — a WagBreeze
+  // visitor was shown a big Start Free Trial button, and the same
+  // leak reached clinics and restaurants. Only a tenant-configured
+  // CTA whose label fits the vertical survives. Store profiles are
+  // gated even if capability resolution mislabels them SaaS, and a
+  // configured store CTA promising trial/demo/pricing/signup (the
+  // invented-trial wording) never survives either.
+  if (businessProfile && capability.vertical !== 'saas') {
+    const configured = businessProfile.cta;
+    const isConfiguredCta = !!configured && cta.label === configured.label
+      && optionAllowedForCapability(capability, configured.label || '');
+    if (!isConfiguredCta) {
+      cta = { primaryCTA: 'none' as CTAType, label: '', link: '', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined };
+    }
+  }
   if (isStoreProfile(businessProfile)
     && (!businessProfile?.cta || /trial|demo|pricing plan|sign ?up/i.test(businessProfile.cta.label || ''))) {
     cta = { primaryCTA: 'none' as CTAType, label: '', link: '', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined };
@@ -3484,8 +3574,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
 
   const nextBestAction = determineNextBestAction(plan, memory, ciResult);
   const tenantOwnBusiness = tenantOwnKnowledge || !!(businessProfile && (
-    (businessProfile as any).domain || (businessProfile as any).companyName ||
-    /ecommerce|retail|store|shop|clinic|dental|healthcare/i.test(String((businessProfile as any).businessType || (businessProfile as any).business_type || '').replace(/[^a-z]/gi, ''))
+    (businessProfile as any).domain || (businessProfile as any).companyName
+    || capability.vertical !== 'generic'
   ));
   // Dynamic contextual chips: next-step options for THIS turn, filtered
   // against topics already covered, in the visitor's language. The old
@@ -3494,12 +3584,25 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const dynChips = tenantOwnBusiness && !businessProfile?.button_catalog?.length
     ? dynamicChips({ message, history: historyTexts, cards: turnCards, language: visitorLanguage, capability })
     : [];
-  const quickReplies = dynChips.length
+  const starterReplies = () => capability.starters.map((label, i) => ({
+    id: 'starter_' + i, label, action: 'send_text', payload: label,
+    variant: i === 0 ? 'primary' : 'secondary', category: 'info', score: 60 - i * 5,
+  })) as any[];
+  let quickReplies = dynChips.length
     ? dynChips.map((chip, i) => ({
         id: chip.id, label: chip.label, action: 'send_text', payload: chip.payload,
         variant: i === 0 ? 'primary' : 'secondary', category: chip.topic, score: 60 - i * 5,
       })) as any[]
-    : buildDynamicQuickReplies(message, plan, memory, ciResult, businessProfile);
+    : tenantOwnBusiness
+      ? starterReplies()
+      : buildDynamicQuickReplies(message, plan, memory, ciResult, businessProfile);
+  // A tenant button catalog can carry stale platform defaults; every
+  // label still passes the vertical gate, backfilled with starters.
+  if (businessProfile && tenantOwnBusiness) {
+    quickReplies = quickReplies.filter((qr: any) =>
+      optionAllowedForCapability(capability, String(qr.label || '')));
+    if (quickReplies.length < 2) quickReplies = starterReplies();
+  }
 
   // recommendPlan kept for output metadata only — buildStrategyResponse already handles plan recommendations
   const recommended = recommendPlan(memory, businessProfile ? { plans: businessProfile.cta?.label ? [businessProfile.cta.label] : undefined, ctaLabel: businessProfile.cta?.label } : undefined);
@@ -3669,7 +3772,8 @@ funnelStage: ciResult.funnelStage,
   const groundedSuggestedOptions = tenantOwnBusiness
     ? sanitizeSuggestedOptions([
         ...dynChips.map((c) => c.label),
-        ...llmSuggestedOptions.filter((o) => !/pricing plans|book a demo|free trial|see features|watch demo/i.test(o)),
+        ...llmSuggestedOptions.filter((o) => optionAllowedForCapability(capability, o)),
+        ...(dynChips.length ? [] : capability.starters),
       ]).slice(0, 5)
     : sanitizeSuggestedOptions([
         ...llmSuggestedOptions,
@@ -3709,7 +3813,7 @@ funnelStage: ciResult.funnelStage,
     qualityMetrics: computeQualityMetrics(memory),
     decisionTrace,
     debugPanel: buildDebugPanel(memory, plan, ciResult, quickReplies, nextBestAction, momentum),
-    extractedLead: mergeLeadFields(extractLeadDetails(message), structuredLeadFields),
+    extractedLead: mergeLeadFields(extractLeadDetails(message), structuredLeadFields, message),
     suggestedOptions: groundedSuggestedOptions,
     productCards: turnCards,
     citations,

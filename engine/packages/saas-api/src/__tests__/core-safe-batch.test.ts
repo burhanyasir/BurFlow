@@ -238,6 +238,32 @@ describe('retrieval relevance prefilter', () => {
     const text = await provider.getRelevantKnowledge('zebraquilt warranty stitching', tenantId);
     expect(text).toContain('Zebraquilt warranty');
   });
+
+  it('deleted document chunks do not resurrect via the prefilter', async () => {
+    const now = '2026-01-02T00:00:00.000Z';
+    db.prepare('INSERT INTO knowledge_bases (id, tenant_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run('kb-1', tenantId, 'KB', now, now);
+    db.prepare('INSERT INTO kb_documents (id, knowledge_base_id, tenant_id, filename, source_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run('doc-live', 'kb-1', tenantId, 'site', 'url', now, now);
+    db.prepare(
+      'INSERT INTO kb_chunks (id, document_id, knowledge_base_id, tenant_id, content, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run('live-1', 'doc-live', 'kb-1', tenantId,
+      'Liveproduct everyday price is A$19.99 with free shipping.',
+      JSON.stringify({ title: 'Liveproduct', sourceUrl: 'https://example.com/live' }), now);
+    db.prepare('INSERT INTO kb_documents (id, knowledge_base_id, tenant_id, filename, source_type, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('doc-deleted', 'kb-1', tenantId, 'old-page', 'url', 'deleted', now, now);
+    db.prepare(
+      'INSERT INTO kb_chunks (id, document_id, knowledge_base_id, tenant_id, content, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run('deleted-1', 'doc-deleted', 'kb-1', tenantId,
+      'Ghostproduct clearance price is A$9.99 for a limited time.',
+      JSON.stringify({ title: 'Ghostproduct', sourceUrl: 'https://example.com/ghost' }), now);
+    const provider = new DbKnowledgeBaseProvider(
+      new TopicResponseTemplateRepository(db), db, undefined, db,
+    );
+    const text = await provider.getRelevantKnowledge('ghostproduct clearance price', tenantId);
+    expect(text).not.toContain('Ghostproduct');
+    expect(provider.getBusinessKnowledge(tenantId)).not.toContain('Ghostproduct');
+  });
 });
 
 describe('analytics honesty fields', () => {

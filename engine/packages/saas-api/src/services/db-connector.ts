@@ -1,0 +1,1135 @@
+/**
+ * Tenant database connector: sync an allowlisted slice of a tenant's own
+ * Postgres/MySQL database into tenant-scoped local records, then answer
+ * price/stock/availability questions ONLY from those synced records.
+ *
+ * Safety rules (do not weaken):
+ * - Connection strings are stored AES-256-GCM encrypted
+ *   (DATA_SOURCE_ENCRYPTION_KEY, base64 32 bytes or 64-char hex).
+ *   Encryption fails closed when the key is missing/invalid, and secrets
+ *   are never logged or included in errors / public views.
+ * - Sync targets must be public hosts (SSRF guard from saas-core, incl.
+ *   DNS answers) unless ALLOW_PRIVATE_DB_HOSTS=true (local dev only).
+ * - Only SELECT statements against allowlisted tables ever run, with a
+ *   LIMIT cap of 500 rows per table and a statement timeout. Postgres
+ *   syncs additionally run inside a READ ONLY transaction.
+ * - Every local query is tenant-scoped (tenant_id on every statement).
+ * - Answers come only from synced fields, always carry an
+ *   "as of <syncedAt>" freshness note, and stale data (>24h by default)
+ *   is declined honestly instead of being presented as current.
+ *
+ * NOTE on the `pg` driver: it is a dependency of
+ * @conversation-engine/saas-core and is hoisted to the workspace root,
+ * so it is loaded with a dynamic import typed through a local interface
+ * rather than adding a package.json dependency here. MySQL has no
+ * bundled driver yet: sync validates everything, then fails with a
+ * clear error unless a queryImpl is injected.
+ */
+
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'crypto';
+import { promises as dns } from 'dns';
+import { isIP } from 'net';
+import { isPrivateHostname, isPrivateIpAddress } from '@conversation-engine/saas-core';
+
+export type DbDialect = 'postgres' | 'mysql';
+
+export interface DataSourceAllowlistEntry {
+  table: string;
+  /** Empty columns = all columns may be synced (SELECT * allowed). */
+  columns: string[];
+}
+
+export interface DataSourceRecord {
+  id: string;
+  tenantId: string;
+  name: string;
+  dialect: DbDialect;
+  /** Internal only — never return this to a client; use publicDataSourceView. */
+  encryptedConnectionString: string;
+  allowlist: DataSourceAllowlistEntry[];
+  syncIntervalMinutes: number;
+  lastSyncAt?: string;
+  lastSyncStatus?: string;
+  lastSyncError?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SyncedRecord {
+  id: string;
+  tenantId: string;
+  dataSourceId: string;
+  tableName: string;
+  recordKey: string;
+  title: string;
+  fields: Record<string, unknown>;
+  chunkText: string;
+  syncedAt: string;
+}
+
+export interface PublicDataSourceView extends Omit<DataSourceRecord, 'encryptedConnectionString'> {
+  /** Masked host only (no user/password), e.g. "db.***.com"; null if undecryptable. */
+  host: string | null;
+  /** Masked database name; null if undecryptable. */
+  database: string | null;
+  connectionHint: string;
+}
+
+export const MAX_SYNC_ROWS_PER_TABLE = 500;
+export const DEFAULT_STATEMENT_TIMEOUT_MS = 10_000;
+export const DEFAULT_MAX_ANSWER_AGE_MS = 24 * 60 * 60 * 1000;
+
+const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+// ---------------------------------------------------------------------------
+// Encryption of connection strings at rest (AES-256-GCM)
+// ---------------------------------------------------------------------------
+
+function parseEncryptionKey(raw: string | undefined): Buffer {
+  if (!raw || !raw.trim()) {
+    throw new Error(
+      'DATA_SOURCE_ENCRYPTION_KEY is not set; refusing to store or read database connection strings without it',
+    );
+  }
+  const value = raw.trim();
+  if (/^[0-9a-fA-F]{64}$/.test(value)) return Buffer.from(value, 'hex');
+  // base64 (standard or url-safe) of exactly 32 bytes
+  if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(value)) {
+    const buf = Buffer.from(value.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    if (buf.length === 32) return buf;
+  }
+  throw new Error(
+    'DATA_SOURCE_ENCRYPTION_KEY is invalid; expected base64-encoded 32 bytes or a 64-character hex string',
+  );
+}
+
+/**
+ * Resolve the encryption key. `keyEnv`, when given, is the name of an
+ * environment variable holding the key; a raw base64/hex key passed
+ * directly is also accepted (tests). Defaults to
+ * process.env.DATA_SOURCE_ENCRYPTION_KEY. Fails closed.
+ */
+function resolveKey(keyEnv?: string): Buffer {
+  if (keyEnv) {
+    const fromEnv = process.env[keyEnv];
+    if (fromEnv) return parseEncryptionKey(fromEnv);
+    // Not an env var name we can resolve — try it as raw key material,
+    // which throws the clear invalid-key error if it is neither.
+    return parseEncryptionKey(keyEnv);
+  }
+  return parseEncryptionKey(process.env.DATA_SOURCE_ENCRYPTION_KEY);
+}
+
+/** Encrypt a connection string. Format: v1:<iv b64>:<tag b64>:<ciphertext b64> */
+export function encryptConnectionString(plain: string, keyEnv?: string): string {
+  if (!plain) throw new Error('Connection string must not be empty');
+  const key = resolveKey(keyEnv);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return ['v1', iv.toString('base64'), tag.toString('base64'), ciphertext.toString('base64')].join(':');
+}
+
+export function decryptConnectionString(encrypted: string, keyEnv?: string): string {
+  const key = resolveKey(keyEnv);
+  const parts = (encrypted || '').split(':');
+  if (parts.length !== 4 || parts[0] !== 'v1') {
+    throw new Error('Stored connection string is not in a recognised encrypted format');
+  }
+  try {
+    const iv = Buffer.from(parts[1], 'base64');
+    const tag = Buffer.from(parts[2], 'base64');
+    const ciphertext = Buffer.from(parts[3], 'base64');
+    const decipher = createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  } catch {
+    // Never include key material or ciphertext details in the error.
+    throw new Error('Could not decrypt stored connection string (wrong key or corrupted data)');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// SSRF guard for database hosts
+// ---------------------------------------------------------------------------
+
+export type DbDnsLookup = (
+  hostname: string,
+) => Promise<Array<{ address: string; family: number } | string>>;
+
+export interface AssertPublicDbHostOptions {
+  /** Defaults to process.env.ALLOW_PRIVATE_DB_HOSTS === 'true'. Local dev only. */
+  allowPrivateHosts?: boolean;
+  lookupImpl?: DbDnsLookup;
+}
+
+const defaultLookup: DbDnsLookup = (hostname) =>
+  dns.lookup(hostname, { all: true, verbatim: true });
+
+/**
+ * Parse a DB connection string and reject private/loopback/link-local
+ * targets, including public names that resolve to private addresses.
+ * Errors never echo the connection string.
+ */
+export async function assertPublicDbHost(
+  connectionString: string,
+  opts: AssertPublicDbHostOptions = {},
+): Promise<URL> {
+  let url: URL;
+  try {
+    url = new URL(connectionString);
+  } catch {
+    throw new Error('Invalid database connection string');
+  }
+  if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:' && url.protocol !== 'mysql:') {
+    throw new Error('Database connection string must use postgres://, postgresql:// or mysql://');
+  }
+  if (!url.hostname) throw new Error('Database connection string must include a host');
+
+  const allowPrivate = opts.allowPrivateHosts ?? process.env.ALLOW_PRIVATE_DB_HOSTS === 'true';
+  if (allowPrivate) return url;
+
+  const bare = url.hostname.replace(/^\[|\]$/g, '');
+  if (isPrivateHostname(url.hostname)) {
+    throw new Error('Database host is a private, loopback or local address, which is not allowed');
+  }
+  if (isIP(bare)) return url; // literal already judged above
+
+  let answers: Array<{ address: string; family: number } | string>;
+  try {
+    answers = await (opts.lookupImpl || defaultLookup)(bare);
+  } catch {
+    throw new Error('Could not resolve database host');
+  }
+  if (!answers.length) throw new Error('Could not resolve database host');
+  for (const answer of answers) {
+    const address = typeof answer === 'string' ? answer : answer.address;
+    if (isPrivateIpAddress(address)) {
+      throw new Error('Database host resolves to a private network address, which is not allowed');
+    }
+  }
+  return url;
+}
+
+// ---------------------------------------------------------------------------
+// SELECT-only query validation + sync query building
+// ---------------------------------------------------------------------------
+
+const FORBIDDEN_KEYWORDS = [
+  'INSERT', 'UPDATE', 'DELETE', 'DROP', 'ALTER', 'CREATE', 'TRUNCATE',
+  'GRANT', 'REVOKE', 'COPY', 'CALL', 'EXEC', 'EXECUTE', 'MERGE', 'REPLACE',
+  'VACUUM', 'INTO', 'LOCK', 'HANDLER', 'LOAD', 'OUTFILE', 'DUMPFILE',
+  'PRAGMA', 'ATTACH', 'DETACH', 'REINDEX', 'CLUSTER', 'SET', 'RESET',
+  'BEGIN', 'COMMIT', 'ROLLBACK', 'SAVEPOINT', 'DO', 'LISTEN', 'NOTIFY',
+];
+
+function normalizeTableName(name: string): string {
+  const unquoted = name.replace(/^["'`[]|["'`\]]$/g, '');
+  const parts = unquoted.split('.');
+  return parts[parts.length - 1].replace(/^["'`[]|["'`\]]$/g, '').toLowerCase();
+}
+
+/** Replace string literals with '' so keyword/table parsing can't be fooled. */
+function stripStringLiterals(sql: string): string {
+  return sql.replace(/'(?:[^']|'')*'/g, "''").replace(/\$\$[\s\S]*?\$\$/g, "''");
+}
+
+function referencedTables(scan: string): string[] {
+  const tables: string[] = [];
+  // CTE names are not real tables.
+  const cteNames = new Set<string>();
+  const cteRe = /(?:\bWITH\b|,)\s+["'`]?([A-Za-z_][A-Za-z0-9_]*)["'`]?\s*(?:\([^)]*\))?\s+AS\s*\(/gi;
+  let m: RegExpExecArray | null;
+  while ((m = cteRe.exec(scan)) !== null) cteNames.add(m[1].toLowerCase());
+
+  const ident = '["\'`\\[]?([A-Za-z_][A-Za-z0-9_]*(?:\\s*\\.\\s*["\'`\\[]?[A-Za-z_][A-Za-z0-9_]*["\'`\\]]?)?)["\'`\\]]?';
+  const fromJoinRe = new RegExp(`\\b(?:FROM|JOIN)\\s+(?!\\()${ident}`, 'gi');
+  while ((m = fromJoinRe.exec(scan)) !== null) {
+    const table = normalizeTableName(m[1].replace(/\s+/g, ''));
+    if (!cteNames.has(table)) tables.push(table);
+  }
+  // Comma joins: FROM a, b WHERE ... — capture the extra identifiers.
+  const fromClauseRe = /\bFROM\s+([\s\S]*?)(?=\bWHERE\b|\bGROUP\b|\bORDER\b|\bLIMIT\b|\bHAVING\b|\bUNION\b|\bJOIN\b|\bON\b|\)|$)/gi;
+  while ((m = fromClauseRe.exec(scan)) !== null) {
+    const clause = m[1];
+    if (!clause.includes(',')) continue;
+    // Only top-level commas (ignore commas inside subqueries/functions).
+    let depth = 0;
+    const segments: string[] = [];
+    let current = '';
+    for (const ch of clause) {
+      if (ch === '(') depth++;
+      if (ch === ')') depth--;
+      if (ch === ',' && depth === 0) { segments.push(current); current = ''; } else current += ch;
+    }
+    segments.push(current);
+    for (const segment of segments.slice(1)) {
+      const seg = segment.trim().match(/^["'`[]?([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*["'`[]?[A-Za-z_][A-Za-z0-9_]*["'`\]]?)?)["'`\]]?/);
+      if (seg) {
+        const table = normalizeTableName(seg[1].replace(/\s+/g, ''));
+        if (!cteNames.has(table)) tables.push(table);
+      }
+    }
+  }
+  return [...new Set(tables)];
+}
+
+/**
+ * Validate a user/tenant-supplied query as a single read-only SELECT
+ * against allowlisted tables. Returns normalized SQL with a LIMIT cap
+ * (max 500) appended/capped. Throws with a clear reason otherwise.
+ */
+export function validateSelectQuery(sql: string, allowlist: DataSourceAllowlistEntry[]): string {
+  if (!sql || !sql.trim()) throw new Error('Query must not be empty');
+  let normalized = sql.trim();
+  if (normalized.endsWith(';')) normalized = normalized.slice(0, -1).trimEnd();
+  if (!normalized) throw new Error('Query must not be empty');
+  if (normalized.includes(';')) throw new Error('Only a single statement is allowed');
+  if (/--|\/\*|\*\//.test(normalized) || /(^|\s)#/.test(normalized)) {
+    throw new Error('SQL comments are not allowed');
+  }
+
+  const scan = stripStringLiterals(normalized);
+
+  if (!/^\s*(SELECT\b|WITH\b)/i.test(scan)) {
+    throw new Error('Only SELECT queries are allowed');
+  }
+  if (/^\s*WITH\b/i.test(scan) && !/\bSELECT\b/i.test(scan)) {
+    throw new Error('Only SELECT queries are allowed');
+  }
+  for (const keyword of FORBIDDEN_KEYWORDS) {
+    if (new RegExp(`\\b${keyword}\\b`, 'i').test(scan)) {
+      throw new Error(`Keyword ${keyword} is not allowed in a read-only query`);
+    }
+  }
+
+  const allowed = new Map<string, DataSourceAllowlistEntry>();
+  for (const entry of allowlist || []) allowed.set(normalizeTableName(entry.table), entry);
+
+  const tables = referencedTables(scan);
+  if (tables.length === 0) {
+    throw new Error('Query must read from an allowlisted table');
+  }
+  for (const table of tables) {
+    if (!allowed.has(table)) {
+      throw new Error(`Table "${table}" is not in the allowlist for this data source`);
+    }
+  }
+
+  // SELECT * (or table.*) only when every referenced table allows all columns.
+  const hasStar = /(?:^|,|\bSELECT\b|\bDISTINCT\b)\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)?\*(?=\s*(?:,|\bFROM\b|$))/i.test(scan);
+  if (hasStar) {
+    const restricted = tables.some((t) => (allowed.get(t)?.columns || []).length > 0);
+    if (restricted) {
+      throw new Error('SELECT * is not allowed when the allowlist restricts columns; list columns explicitly');
+    }
+  }
+
+  if (/\bFETCH\s+(?:FIRST|NEXT)\b/i.test(scan)) {
+    throw new Error('FETCH FIRST is not supported; use LIMIT');
+  }
+  const limitMatch = scan.match(/\bLIMIT\s+([^\s,;]+)(?:\s*,\s*([^\s;]+))?/i);
+  if (!limitMatch) {
+    return `${normalized} LIMIT ${MAX_SYNC_ROWS_PER_TABLE}`;
+  }
+  // LIMIT n  |  LIMIT offset, count (MySQL)
+  const countRaw = limitMatch[2] !== undefined ? limitMatch[2] : limitMatch[1];
+  if (!/^\d+$/.test(countRaw) || (limitMatch[2] !== undefined && !/^\d+$/.test(limitMatch[1]))) {
+    throw new Error('LIMIT must be a plain number');
+  }
+  const count = Number(countRaw);
+  if (count > MAX_SYNC_ROWS_PER_TABLE) {
+    const capped = limitMatch[2] !== undefined
+      ? `LIMIT ${limitMatch[1]}, ${MAX_SYNC_ROWS_PER_TABLE}`
+      : `LIMIT ${MAX_SYNC_ROWS_PER_TABLE}`;
+    return normalized.replace(/\bLIMIT\s+[^\s,;]+(?:\s*,\s*[^\s;]+)?/i, capped);
+  }
+  return normalized;
+}
+
+export function assertValidIdentifier(identifier: string, kind: 'table' | 'column'): void {
+  if (!IDENTIFIER_RE.test(identifier || '')) {
+    throw new Error(`Invalid ${kind} name: must match /^[A-Za-z_][A-Za-z0-9_]*$/`);
+  }
+}
+
+/** Build the per-table sync SELECT with quoted, validated identifiers. */
+export function buildSyncQuery(
+  dialect: DbDialect,
+  table: string,
+  columns: string[],
+  limit: number = MAX_SYNC_ROWS_PER_TABLE,
+): string {
+  if (dialect !== 'postgres' && dialect !== 'mysql') {
+    throw new Error(`Unsupported dialect: ${String(dialect)}`);
+  }
+  assertValidIdentifier(table, 'table');
+  const cols = columns || [];
+  for (const column of cols) assertValidIdentifier(column, 'column');
+  const quote = dialect === 'mysql' ? '`' : '"';
+  const capped = Math.max(1, Math.min(MAX_SYNC_ROWS_PER_TABLE, Math.floor(limit) || MAX_SYNC_ROWS_PER_TABLE));
+  const selectList = cols.length ? cols.map((c) => `${quote}${c}${quote}`).join(', ') : '*';
+  return `SELECT ${selectList} FROM ${quote}${table}${quote} LIMIT ${capped}`;
+}
+
+// ---------------------------------------------------------------------------
+// Local store (tenant_data_sources / tenant_synced_records)
+// ---------------------------------------------------------------------------
+
+export interface SqlStatementLike {
+  run(...params: unknown[]): unknown;
+  get(...params: unknown[]): unknown;
+  all(...params: unknown[]): unknown[];
+}
+
+export interface SqlDbLike {
+  prepare(sql: string): SqlStatementLike;
+  exec(sql: string): unknown;
+}
+
+export interface CreateDataSourceInput {
+  id?: string;
+  tenantId: string;
+  name: string;
+  dialect: DbDialect;
+  /** Plain connection string — encrypted before storage. */
+  connectionString?: string;
+  /** Pre-encrypted connection string (v1:...) — stored as-is. */
+  encryptedConnectionString?: string;
+  allowlist: DataSourceAllowlistEntry[];
+  syncIntervalMinutes?: number;
+  /** Env var name / raw key override, see encryptConnectionString. */
+  keyEnv?: string;
+}
+
+function validateAllowlist(allowlist: DataSourceAllowlistEntry[]): DataSourceAllowlistEntry[] {
+  if (!Array.isArray(allowlist) || allowlist.length === 0) {
+    throw new Error('Allowlist must contain at least one table');
+  }
+  return allowlist.map((entry) => {
+    assertValidIdentifier(entry?.table, 'table');
+    const columns = entry.columns || [];
+    for (const column of columns) assertValidIdentifier(column, 'column');
+    return { table: entry.table, columns: [...columns] };
+  });
+}
+
+function sanitizeFieldValue(value: unknown): unknown {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'object') {
+    try { return JSON.parse(JSON.stringify(value)); } catch { return String(value); }
+  }
+  return value;
+}
+
+function pickFields(row: Record<string, unknown>, columns: string[]): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+  const keys = columns.length ? columns.filter((c) => c in row) : Object.keys(row);
+  for (const key of keys) {
+    const value = sanitizeFieldValue(row[key]);
+    if (value !== undefined) fields[key] = value;
+  }
+  return fields;
+}
+
+function recordKeyFor(fields: Record<string, unknown>): string {
+  for (const key of ['id', 'sku', 'code', 'slug', 'name', 'title']) {
+    const value = fields[key];
+    if (value !== undefined && value !== null && String(value).trim() !== '') return String(value);
+  }
+  return createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 32);
+}
+
+function titleFor(fields: Record<string, unknown>, recordKey: string): string {
+  for (const key of ['name', 'title', 'product_name', 'label']) {
+    const value = fields[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (value !== undefined && value !== null && String(value).trim()) return String(value);
+  }
+  return recordKey;
+}
+
+function chunkTextFor(table: string, title: string, fields: Record<string, unknown>): string {
+  const parts = Object.entries(fields)
+    .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '')
+    .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`);
+  return `${table}: ${title}${parts.length ? `. ${parts.join('; ')}` : ''}`;
+}
+
+export class DataSourceStore {
+  constructor(private db: SqlDbLike) {
+    this.ensureTables();
+  }
+
+  /** Idempotent DDL; safe alongside the migration that creates the same tables. */
+  ensureTables(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS tenant_data_sources (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        dialect TEXT NOT NULL,
+        encrypted_connection_string TEXT NOT NULL,
+        allowlist_json TEXT NOT NULL DEFAULT '[]',
+        sync_interval_minutes INTEGER NOT NULL DEFAULT 60,
+        last_sync_at TEXT,
+        last_sync_status TEXT,
+        last_sync_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_tenant_data_sources_tenant
+        ON tenant_data_sources (tenant_id);
+      CREATE TABLE IF NOT EXISTS tenant_synced_records (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        data_source_id TEXT NOT NULL,
+        table_name TEXT NOT NULL,
+        record_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        fields_json TEXT NOT NULL DEFAULT '{}',
+        chunk_text TEXT NOT NULL DEFAULT '',
+        synced_at TEXT NOT NULL,
+        UNIQUE (tenant_id, data_source_id, table_name, record_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_tenant_synced_records_tenant
+        ON tenant_synced_records (tenant_id, synced_at);
+      CREATE INDEX IF NOT EXISTS idx_tenant_synced_records_source
+        ON tenant_synced_records (tenant_id, data_source_id);
+    `);
+  }
+
+  createSource(input: CreateDataSourceInput): DataSourceRecord {
+    if (!input.tenantId) throw new Error('tenantId is required');
+    if (!input.name?.trim()) throw new Error('name is required');
+    if (input.dialect !== 'postgres' && input.dialect !== 'mysql') {
+      throw new Error(`Unsupported dialect: ${String(input.dialect)}`);
+    }
+    const allowlist = validateAllowlist(input.allowlist);
+    let encrypted = input.encryptedConnectionString;
+    if (!encrypted) {
+      if (!input.connectionString) throw new Error('connectionString is required');
+      encrypted = encryptConnectionString(input.connectionString, input.keyEnv);
+    }
+    const syncIntervalMinutes = input.syncIntervalMinutes ?? 60;
+    if (!Number.isFinite(syncIntervalMinutes) || syncIntervalMinutes < 1) {
+      throw new Error('syncIntervalMinutes must be at least 1');
+    }
+    const now = new Date().toISOString();
+    const id = input.id || randomUUID();
+    this.db.prepare(
+      `INSERT INTO tenant_data_sources
+         (id, tenant_id, name, dialect, encrypted_connection_string, allowlist_json,
+          sync_interval_minutes, last_sync_at, last_sync_status, last_sync_error, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
+    ).run(id, input.tenantId, input.name.trim(), input.dialect, encrypted,
+      JSON.stringify(allowlist), Math.floor(syncIntervalMinutes), now, now);
+    return this.getSource(input.tenantId, id)!;
+  }
+
+  /** Full internal records (includes encrypted string). Map through publicDataSourceView before returning to clients. */
+  listSources(tenantId: string): DataSourceRecord[] {
+    const rows = this.db.prepare(
+      'SELECT * FROM tenant_data_sources WHERE tenant_id = ? ORDER BY created_at ASC',
+    ).all(tenantId) as Record<string, unknown>[];
+    return rows.map((row) => this.mapSourceRow(row));
+  }
+
+  getSource(tenantId: string, id: string): DataSourceRecord | null {
+    const row = this.db.prepare(
+      'SELECT * FROM tenant_data_sources WHERE tenant_id = ? AND id = ?',
+    ).get(tenantId, id) as Record<string, unknown> | undefined;
+    return row ? this.mapSourceRow(row) : null;
+  }
+
+  deleteSource(tenantId: string, id: string): boolean {
+    const existing = this.getSource(tenantId, id);
+    if (!existing) return false;
+    this.db.prepare(
+      'DELETE FROM tenant_synced_records WHERE tenant_id = ? AND data_source_id = ?',
+    ).run(tenantId, id);
+    this.db.prepare(
+      'DELETE FROM tenant_data_sources WHERE tenant_id = ? AND id = ?',
+    ).run(tenantId, id);
+    return true;
+  }
+
+  upsertSyncedRecords(
+    tenantId: string,
+    sourceId: string,
+    table: string,
+    rows: Array<Record<string, unknown>>,
+    columns: string[] = [],
+    opts: { now?: Date | string; syncedAt?: string } = {},
+  ): SyncedRecord[] {
+    if (!tenantId || !sourceId) throw new Error('tenantId and sourceId are required');
+    assertValidIdentifier(table, 'table');
+    for (const column of columns || []) assertValidIdentifier(column, 'column');
+    // Cross-tenant guard: a source id owned by another tenant can never
+    // receive records under this tenant.
+    const owner = this.db.prepare(
+      'SELECT tenant_id FROM tenant_data_sources WHERE id = ?',
+    ).get(sourceId) as { tenant_id: string } | undefined;
+    if (owner && owner.tenant_id !== tenantId) {
+      throw new Error('Data source does not belong to this tenant');
+    }
+    const syncedAt = opts.syncedAt
+      || (opts.now instanceof Date ? opts.now.toISOString() : opts.now)
+      || new Date().toISOString();
+    const capped = (rows || []).slice(0, MAX_SYNC_ROWS_PER_TABLE);
+    const records: SyncedRecord[] = [];
+    const stmt = this.db.prepare(
+      `INSERT INTO tenant_synced_records
+         (id, tenant_id, data_source_id, table_name, record_key, title, fields_json, chunk_text, synced_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (tenant_id, data_source_id, table_name, record_key) DO UPDATE SET
+         title = excluded.title,
+         fields_json = excluded.fields_json,
+         chunk_text = excluded.chunk_text,
+         synced_at = excluded.synced_at`,
+    );
+    for (const row of capped) {
+      const fields = pickFields(row || {}, columns || []);
+      const recordKey = recordKeyFor(fields);
+      const title = titleFor(fields, recordKey);
+      const chunkText = chunkTextFor(table, title, fields);
+      const id = `dsr_${createHash('sha256')
+        .update(`${tenantId}\n${sourceId}\n${table}\n${recordKey}`)
+        .digest('hex').slice(0, 40)}`;
+      stmt.run(id, tenantId, sourceId, table, recordKey, title,
+        JSON.stringify(fields), chunkText, syncedAt);
+      records.push({
+        id, tenantId, dataSourceId: sourceId, tableName: table,
+        recordKey, title, fields, chunkText, syncedAt,
+      });
+    }
+    return records;
+  }
+
+  listSyncedRecords(
+    tenantId: string,
+    limitOrOpts: number | { limit?: number; dataSourceId?: string } = MAX_SYNC_ROWS_PER_TABLE,
+  ): SyncedRecord[] {
+    const opts = typeof limitOrOpts === 'number' ? { limit: limitOrOpts } : limitOrOpts || {};
+    const capped = Math.max(1, Math.min(1000, Math.floor(opts.limit || MAX_SYNC_ROWS_PER_TABLE)));
+    const rows = (opts.dataSourceId
+      ? this.db.prepare(
+        `SELECT * FROM tenant_synced_records WHERE tenant_id = ? AND data_source_id = ?
+         ORDER BY synced_at DESC, title ASC LIMIT ?`,
+      ).all(tenantId, opts.dataSourceId, capped)
+      : this.db.prepare(
+        `SELECT * FROM tenant_synced_records WHERE tenant_id = ?
+         ORDER BY synced_at DESC, title ASC LIMIT ?`,
+      ).all(tenantId, capped)) as Record<string, unknown>[];
+    return rows.map((row) => ({
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      dataSourceId: String(row.data_source_id),
+      tableName: String(row.table_name),
+      recordKey: String(row.record_key),
+      title: String(row.title),
+      fields: safeJsonParse<Record<string, unknown>>(row.fields_json, {}),
+      chunkText: String(row.chunk_text || ''),
+      syncedAt: String(row.synced_at),
+    }));
+  }
+
+  /**
+   * Record sync outcome. Accepts (tenantId, id, status, error?, syncedAt?)
+   * or (tenantId, id, status, { error, lastSyncAt, now }).
+   * lastSyncAt is set on success (or when explicitly provided).
+   */
+  setSyncStatus(
+    tenantId: string,
+    id: string,
+    status: string,
+    errorOrOpts?: string | null | { error?: string | null; lastSyncAt?: string; now?: Date | string },
+    syncedAtArg?: string,
+  ): DataSourceRecord | null {
+    const existing = this.getSource(tenantId, id);
+    if (!existing) return null;
+    let error: string | null = null;
+    let lastSyncAt: string | undefined;
+    if (typeof errorOrOpts === 'string' || errorOrOpts === null) {
+      error = errorOrOpts ?? null;
+      lastSyncAt = syncedAtArg;
+    } else if (errorOrOpts) {
+      error = errorOrOpts.error ?? null;
+      lastSyncAt = errorOrOpts.lastSyncAt
+        || (errorOrOpts.now instanceof Date ? errorOrOpts.now.toISOString() : errorOrOpts.now);
+    }
+    if (!lastSyncAt && (status === 'success' || status === 'ok')) {
+      lastSyncAt = new Date().toISOString();
+    }
+    const cleanError = error ? sanitizeErrorMessage(error).slice(0, 500) : null;
+    this.db.prepare(
+      `UPDATE tenant_data_sources
+         SET last_sync_status = ?, last_sync_error = ?,
+             last_sync_at = COALESCE(?, last_sync_at), updated_at = ?
+       WHERE tenant_id = ? AND id = ?`,
+    ).run(status, cleanError, lastSyncAt ?? null, new Date().toISOString(), tenantId, id);
+    return this.getSource(tenantId, id);
+  }
+
+  private mapSourceRow(row: Record<string, unknown>): DataSourceRecord {
+    return {
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      name: String(row.name),
+      dialect: String(row.dialect) as DbDialect,
+      encryptedConnectionString: String(row.encrypted_connection_string),
+      allowlist: safeJsonParse<DataSourceAllowlistEntry[]>(row.allowlist_json, []),
+      syncIntervalMinutes: Number(row.sync_interval_minutes ?? 60),
+      lastSyncAt: row.last_sync_at ? String(row.last_sync_at) : undefined,
+      lastSyncStatus: row.last_sync_status ? String(row.last_sync_status) : undefined,
+      lastSyncError: row.last_sync_error ? String(row.last_sync_error) : undefined,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+}
+
+function safeJsonParse<T>(value: unknown, fallback: T): T {
+  if (typeof value !== 'string' || !value) return fallback;
+  try { return JSON.parse(value) as T; } catch { return fallback; }
+}
+
+// ---------------------------------------------------------------------------
+// Public view + error sanitisation
+// ---------------------------------------------------------------------------
+
+function maskHost(host: string): string {
+  const labels = host.split('.');
+  if (labels.length >= 3) return `${labels[0]}.***.${labels[labels.length - 1]}`;
+  if (labels.length === 2) return `${labels[0].slice(0, 2)}***.${labels[1]}`;
+  return `${host.slice(0, 2)}***`;
+}
+
+function maskName(name: string): string {
+  if (name.length <= 2) return `${name.slice(0, 1)}***`;
+  return `${name.slice(0, 2)}***${name.slice(-1)}`;
+}
+
+/** Client-safe view: no encrypted string, no credentials, host/db masked. */
+export function publicDataSourceView(
+  source: DataSourceRecord,
+  opts: { keyEnv?: string } = {},
+): PublicDataSourceView {
+  const { encryptedConnectionString, ...rest } = source;
+  let host: string | null = null;
+  let database: string | null = null;
+  try {
+    const url = new URL(decryptConnectionString(encryptedConnectionString, opts.keyEnv));
+    host = url.hostname ? maskHost(url.hostname) : null;
+    const dbName = decodeURIComponent(url.pathname.replace(/^\//, ''));
+    database = dbName ? maskName(dbName) : null;
+  } catch {
+    host = null;
+    database = null;
+  }
+  const scheme = source.dialect === 'mysql' ? 'mysql' : 'postgres';
+  return {
+    ...rest,
+    host,
+    database,
+    connectionHint: `${scheme}://***@${host || '***'}/${database || '***'}`,
+  };
+}
+
+/** Strip anything that looks like a connection string / credentials from an error. */
+export function sanitizeErrorMessage(message: string, secrets: string[] = []): string {
+  let clean = String(message || 'Unknown error');
+  for (const secret of secrets) {
+    if (!secret) continue;
+    if (secret.length >= 4) {
+      clean = clean.split(secret).join('[redacted]');
+    } else {
+      // Short secrets: redact only as a standalone token, otherwise a
+      // 1-char password would mangle ordinary words ("private" -> "[redacted]rivate").
+      const escaped = secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      clean = clean.replace(new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'g'), '[redacted]');
+    }
+  }
+  clean = clean
+    .replace(/\b(?:postgres(?:ql)?|mysql):\/\/[^\s'"]+/gi, '[redacted connection string]')
+    .replace(/\/\/[^/\s:@]+:[^/\s@]+@/g, '//[redacted]@')
+    .replace(/\bpassword\s*=\s*[^\s;]+/gi, 'password=[redacted]');
+  return clean;
+}
+
+// ---------------------------------------------------------------------------
+// Sync
+// ---------------------------------------------------------------------------
+
+export interface DbQueryContext {
+  dialect: DbDialect;
+  table: string;
+  statementTimeoutMs: number;
+  rowCap: number;
+}
+
+/**
+ * Injected query runner (tests, MySQL driver, ...). Receives the decrypted
+ * connection string and the validated SELECT; must return row objects
+ * (or a pg-style { rows }).
+ */
+export type DbQueryImpl = (
+  connectionString: string,
+  sql: string,
+  context: DbQueryContext,
+) => Promise<Array<Record<string, unknown>> | { rows: Array<Record<string, unknown>> }>;
+
+export interface SyncDataSourceOptions {
+  queryImpl?: DbQueryImpl;
+  now?: Date | string;
+  allowPrivateHosts?: boolean;
+  lookupImpl?: DbDnsLookup;
+  limitPerTable?: number;
+  /** Alias for limitPerTable. */
+  limit?: number;
+  /** Probe only: validate + query (LIMIT 1 default), no upsert, no status write. */
+  dryRun?: boolean;
+  testOnly?: boolean;
+  statementTimeoutMs?: number;
+  keyEnv?: string;
+}
+
+export interface SyncResult {
+  ok: boolean;
+  status: 'success' | 'error';
+  tenantId: string;
+  dataSourceId: string;
+  tables: Array<{ table: string; rowCount: number }>;
+  totalRecords: number;
+  syncedAt: string;
+  error?: string;
+}
+
+interface PgClientLike {
+  query(sql: string): Promise<{ rows: Array<Record<string, unknown>> }>;
+  release(): void;
+}
+interface PgPoolLike {
+  connect(): Promise<PgClientLike>;
+  end(): Promise<void>;
+}
+interface PgModuleLike {
+  Pool?: new (config: Record<string, unknown>) => PgPoolLike;
+  default?: { Pool?: new (config: Record<string, unknown>) => PgPoolLike };
+}
+
+async function defaultPostgresQuery(
+  connectionString: string,
+  sql: string,
+  context: DbQueryContext,
+): Promise<Array<Record<string, unknown>>> {
+  // Dynamic import via a non-literal specifier: `pg` is provided (hoisted)
+  // by @conversation-engine/saas-core, not declared by saas-api, so its
+  // types are described by the local PgModuleLike interface above.
+  const specifier: string = 'pg';
+  const mod = (await import(specifier)) as PgModuleLike;
+  const Pool = mod.Pool || mod.default?.Pool;
+  if (!Pool) throw new Error('Postgres driver (pg) is not available');
+  const pool = new Pool({
+    connectionString,
+    max: 1,
+    connectionTimeoutMillis: 10_000,
+    idleTimeoutMillis: 5_000,
+    statement_timeout: context.statementTimeoutMs,
+    query_timeout: context.statementTimeoutMs + 5_000,
+    application_name: 'burflow-db-connector',
+  });
+  let client: PgClientLike | undefined;
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN READ ONLY');
+    try {
+      const result = await client.query(sql);
+      return result.rows || [];
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined);
+    }
+  } finally {
+    client?.release();
+    await pool.end().catch(() => undefined);
+  }
+}
+
+/**
+ * Sync every allowlisted table of a data source into local records.
+ * Never throws for sync failures: returns { ok: false, error } with a
+ * sanitized error and records the status on the source.
+ */
+export async function syncDataSource(
+  store: DataSourceStore,
+  source: DataSourceRecord,
+  opts: SyncDataSourceOptions = {},
+): Promise<SyncResult> {
+  const syncedAt = opts.now instanceof Date
+    ? opts.now.toISOString()
+    : opts.now || new Date().toISOString();
+  const dryRun = !!(opts.dryRun || opts.testOnly);
+  const limitPerTable = Math.max(
+    1,
+    Math.min(
+      MAX_SYNC_ROWS_PER_TABLE,
+      Math.floor(opts.limitPerTable || opts.limit || (dryRun ? 1 : MAX_SYNC_ROWS_PER_TABLE)),
+    ),
+  );
+  const statementTimeoutMs = opts.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS;
+  let plainConnectionString = '';
+
+  try {
+    const allowlist = validateAllowlist(source.allowlist);
+    plainConnectionString = decryptConnectionString(source.encryptedConnectionString, opts.keyEnv);
+    const url = await assertPublicDbHost(plainConnectionString, {
+      allowPrivateHosts: opts.allowPrivateHosts,
+      lookupImpl: opts.lookupImpl,
+    });
+    const schemeDialect: DbDialect = url.protocol === 'mysql:' ? 'mysql' : 'postgres';
+    if (schemeDialect !== source.dialect) {
+      throw new Error(`Connection string scheme does not match dialect "${source.dialect}"`);
+    }
+
+    // Build + validate every query before running any of them.
+    const planned = allowlist.map((entry) => {
+      const sql = buildSyncQuery(source.dialect, entry.table, entry.columns, limitPerTable);
+      return { entry, sql: validateSelectQuery(sql, allowlist) };
+    });
+
+    if (source.dialect === 'mysql' && !opts.queryImpl) {
+      throw new Error('mysql driver not bundled yet — use postgres or inject queryImpl');
+    }
+    const queryImpl: DbQueryImpl = opts.queryImpl
+      || ((cs, sql, context) => defaultPostgresQuery(cs, sql, context));
+
+    const tables: Array<{ table: string; rowCount: number }> = [];
+    let totalRecords = 0;
+    for (const { entry, sql } of planned) {
+      const result = await queryImpl(plainConnectionString, sql, {
+        dialect: source.dialect,
+        table: entry.table,
+        statementTimeoutMs,
+        rowCap: limitPerTable,
+      });
+      const rows = (Array.isArray(result) ? result : result.rows || [])
+        .slice(0, limitPerTable);
+      if (dryRun) {
+        tables.push({ table: entry.table, rowCount: rows.length });
+        totalRecords += rows.length;
+        continue;
+      }
+      const records = store.upsertSyncedRecords(
+        source.tenantId, source.id, entry.table, rows, entry.columns, { syncedAt },
+      );
+      tables.push({ table: entry.table, rowCount: records.length });
+      totalRecords += records.length;
+    }
+
+    if (!dryRun) {
+      store.setSyncStatus(source.tenantId, source.id, 'success', { error: null, lastSyncAt: syncedAt });
+    }
+    return {
+      ok: true, status: 'success', tenantId: source.tenantId,
+      dataSourceId: source.id, tables, totalRecords, syncedAt,
+    };
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    let password = '';
+    try { password = plainConnectionString ? new URL(plainConnectionString).password : ''; } catch { /* ignore */ }
+    const error = sanitizeErrorMessage(raw, [plainConnectionString, password]).slice(0, 500);
+    if (!dryRun) {
+      try {
+        store.setSyncStatus(source.tenantId, source.id, 'error', { error });
+      } catch { /* status write must not mask the sync error */ }
+    }
+    return {
+      ok: false, status: 'error', tenantId: source.tenantId,
+      dataSourceId: source.id, tables: [], totalRecords: 0, syncedAt, error,
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Grounded answering from synced records
+// ---------------------------------------------------------------------------
+
+const PRICE_RE = /\b(price|cost|how much|rate|charges?|fee)\b/i;
+const STOCK_RE = /\b(stock|inventory|in stock|out of stock|quantity|qty|left|remaining|units?)\b/i;
+const AVAILABILITY_RE = /\b(available|availability|in stock|out of stock|sold out)\b/i;
+
+export function detectDbQuestion(question: string): boolean {
+  const text = (question || '').trim();
+  if (!text) return false;
+  const priceOrStock = PRICE_RE.test(text) || STOCK_RE.test(text);
+  if (priceOrStock) return true;
+  if (AVAILABILITY_RE.test(text)) {
+    // "When are you available / opening hours / book a table" is not a
+    // product-availability question for the synced DB.
+    if (/\b(open|opening|hours|appointment|booking|book|demo|table|reservation|call|meeting)\b/i.test(text)) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+const STOPWORDS = new Set([
+  'the', 'a', 'an', 'is', 'are', 'do', 'does', 'you', 'your', 'yours', 'i',
+  'me', 'my', 'we', 'for', 'of', 'to', 'in', 'on', 'at', 'and', 'or',
+  'what', 'whats', 'how', 'much', 'many', 'please', 'tell', 'can', 'could',
+  'price', 'cost', 'rate', 'charge', 'charges', 'fee', 'stock', 'inventory',
+  'available', 'availability', 'quantity', 'qty', 'left', 'remaining',
+  'units', 'unit', 'have', 'has', 'got', 'any', 'there', 'it', 'this',
+  'that', 'with', 'per', 'each', 'buy', 'get', 'want', 'need', 'looking',
+  'out', 'sold', 'currently', 'now', 'today',
+]);
+
+function tokens(text: string): string[] {
+  return text.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 2 && !STOPWORDS.has(t));
+}
+
+function fieldValue(fields: Record<string, unknown>, names: string[]): unknown {
+  const byLower = new Map(Object.entries(fields).map(([k, v]) => [k.toLowerCase(), v]));
+  for (const name of names) {
+    const value = byLower.get(name);
+    if (value !== undefined && value !== null && String(value).trim() !== '') return value;
+  }
+  return undefined;
+}
+
+function formatPrice(price: unknown, currency: unknown): string {
+  const currencyText = currency !== undefined ? String(currency).trim() : '';
+  if (typeof price === 'number') {
+    const amount = Number.isInteger(price) ? String(price) : price.toFixed(2);
+    return currencyText ? `${currencyText} ${amount}` : amount;
+  }
+  const priceText = String(price).trim();
+  // Already carries a symbol/code — use exactly as synced, never invent one.
+  if (/[A-Za-z$€£₹]/.test(priceText)) return priceText;
+  const numeric = Number(priceText.replace(/,/g, ''));
+  if (Number.isFinite(numeric) && currencyText) {
+    return `${currencyText} ${Number.isInteger(numeric) ? String(numeric) : numeric.toFixed(2)}`;
+  }
+  return priceText;
+}
+
+export interface AnswerFromSyncedRecordsOptions {
+  now?: Date | string;
+  /** Default 24h. Older matched records are declined, not quoted. */
+  maxAgeMs?: number;
+  /** When set, records belonging to any other tenant are ignored. */
+  tenantId?: string;
+}
+
+/**
+ * Answer a price/stock/availability question from synced records only.
+ * Returns null when the question is not a DB question or nothing matches
+ * (caller falls through to the knowledge base). Never invents values.
+ */
+export function answerFromSyncedRecords(
+  records: SyncedRecord[],
+  question: string,
+  opts: AnswerFromSyncedRecordsOptions = {},
+): string | null {
+  if (!detectDbQuestion(question)) return null;
+  const questionTokens = [...new Set(tokens(question))];
+  if (questionTokens.length === 0) return null;
+
+  const scoped = (records || []).filter(
+    (record) => !opts.tenantId || !record.tenantId || record.tenantId === opts.tenantId,
+  );
+  const scored = scoped.map((record) => {
+    const titleTokens = new Set(tokens(record.title));
+    const fieldTokens = new Set<string>();
+    for (const value of Object.values(record.fields || {})) {
+      if (typeof value === 'string') for (const t of tokens(value)) fieldTokens.add(t);
+    }
+    let score = 0;
+    for (const token of questionTokens) {
+      if (titleTokens.has(token)) score += 2;
+      else if (fieldTokens.has(token)) score += 1;
+    }
+    return { record, score };
+  }).filter((s) => s.score > 0).sort((a, b) => b.score - a.score);
+
+  if (scored.length === 0) return null;
+
+  const best = scored[0];
+  const tied = scored.filter((s) => s.score === best.score && s.record.id !== best.record.id
+    && s.record.title !== best.record.title);
+  if (tied.length > 0) {
+    const names = [best.record, ...tied.map((t) => t.record)]
+      .slice(0, 4).map((r) => r.title).join(', ');
+    return `I found more than one matching item in the synced data (${names}). Which one do you mean? (as of ${best.record.syncedAt})`;
+  }
+
+  const record = best.record;
+  const nowMs = opts.now instanceof Date
+    ? opts.now.getTime()
+    : opts.now ? new Date(opts.now).getTime() : Date.now();
+  const maxAgeMs = opts.maxAgeMs ?? DEFAULT_MAX_ANSWER_AGE_MS;
+  const syncedMs = new Date(record.syncedAt).getTime();
+  const asksPrice = PRICE_RE.test(question);
+  const asksStock = STOCK_RE.test(question) || AVAILABILITY_RE.test(question);
+
+  if (!Number.isFinite(syncedMs) || nowMs - syncedMs > maxAgeMs) {
+    const topic = asksPrice && asksStock ? 'price or stock' : asksPrice ? 'price' : 'stock/availability';
+    return `I can't confirm the current ${topic} for ${record.title} — my last sync of that data was at ${record.syncedAt}, which may be out of date. Please check with the team for the latest ${topic}.`;
+  }
+
+  const fields = record.fields || {};
+  const name = fieldValue(fields, ['name', 'title', 'product_name', 'label']);
+  const displayName = name !== undefined ? String(name) : record.title;
+  const parts: string[] = [];
+
+  if (asksPrice) {
+    const price = fieldValue(fields, ['price', 'sale_price', 'unit_price', 'amount', 'cost', 'rate']);
+    if (price !== undefined) {
+      const currency = fieldValue(fields, ['currency', 'currency_code', 'curr']);
+      parts.push(`the price of ${displayName} is ${formatPrice(price, currency)}`);
+    } else {
+      parts.push(`I don't have a synced price for ${displayName}`);
+    }
+  }
+
+  if (asksStock) {
+    const stock = fieldValue(fields, [
+      'stock', 'stock_quantity', 'stock_count', 'inventory', 'inventory_quantity',
+      'quantity', 'qty', 'units_available', 'available_quantity',
+    ]);
+    const availability = fieldValue(fields, [
+      'availability', 'in_stock', 'available', 'is_available', 'status',
+    ]);
+    if (stock !== undefined) {
+      const numeric = typeof stock === 'number' ? stock : Number(String(stock).replace(/,/g, ''));
+      if (Number.isFinite(numeric)) {
+        parts.push(numeric > 0
+          ? `${displayName} is in stock (${numeric} available)`
+          : `${displayName} is out of stock`);
+      } else {
+        parts.push(`the synced stock for ${displayName} is ${String(stock)}`);
+      }
+    } else if (availability !== undefined) {
+      if (typeof availability === 'boolean') {
+        parts.push(availability ? `${displayName} is available` : `${displayName} is not available`);
+      } else if (/^(true|yes|in stock|available)$/i.test(String(availability).trim())) {
+        parts.push(`${displayName} is available`);
+      } else if (/^(false|no|out of stock|unavailable|sold out)$/i.test(String(availability).trim())) {
+        parts.push(`${displayName} is not available`);
+      } else {
+        parts.push(`the synced availability for ${displayName} is "${String(availability)}"`);
+      }
+    } else if (!asksPrice) {
+      parts.push(`I don't have synced stock/availability for ${displayName}`);
+    }
+  }
+
+  if (parts.length === 0) return null;
+  const sentence = parts.join(', and ');
+  return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)} (as of ${record.syncedAt}).`;
+}

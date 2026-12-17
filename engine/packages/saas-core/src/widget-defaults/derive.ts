@@ -14,37 +14,79 @@ export interface WidgetDerivedDefaults {
 }
 
 export type DerivedBusinessType =
+  | 'pet'
+  | 'beauty'
+  | 'home'
   | 'healthcare'
   | 'ecommerce'
   | 'restaurant'
   | 'real_estate'
+  | 'education'
+  | 'services'
   | 'saas'
   | 'general';
 
+/** False friends scrubbed before scoring: cat-eye eyeliner is
+ *  beauty, a hot dog is food, a pet-friendly sofa is home, and a
+ *  subscription box is a product box, not software. */
+function scrubFalseFriends(text: string): string {
+  return text.toLowerCase()
+    .replace(/cat[-\s]?eye(\s+(eyeliner|liner|makeup|look))?/g, ' eyeliner ')
+    .replace(/\bhot\s?dogs?\b/g, ' sausage sandwich ')
+    .replace(/\bpet[-\s]?friendly\b/g, ' ')
+    .replace(/\bsubscription\s?box(es)?\b/g, ' product box ')
+    .replace(/\bdemo\s?class(es)?\b/g, ' trial lesson ');
+}
+
 const TYPE_KEYWORDS: Array<{ type: Exclude<DerivedBusinessType, 'general'>; words: string[] }> = [
   {
-    type: 'healthcare',
-    words: ['dental', 'dentist', 'clinic', 'medical', 'doctor', 'patient', 'appointment', 'insurance', 'checkup', 'cleaning', 'teeth', 'orthodont', 'physician', 'surgery', 'pediatric', 'treatment', 'exam', 'x-ray', 'hygiene', 'vision', 'eyecare'],
+    type: 'pet',
+    words: ['pet store', 'pet supplies', 'pet food', 'dog harness', 'dog leash', 'dog food', 'cat food', 'puppy', 'kitten', 'pet grooming', 'veterinary'],
   },
   {
-    type: 'ecommerce',
-    words: ['price', 'pricing', 'shipping', 'cart', 'checkout', 'order', 'store', 'shop', 'product', 'delivery', 'returns', 'refund', 'discount', 'stock', 'inventory', 'bestseller', 'headphones', 'wearable', 'warehouse', 'browse', 'add to cart'],
+    type: 'beauty',
+    words: ['eyeliner', 'mascara', 'lipstick', 'foundation', 'serum', 'skincare', 'moisturiser', 'moisturizer', 'makeup', 'cosmetics', 'hyaluronic', 'shade'],
+  },
+  {
+    type: 'home',
+    words: ['sofa', 'furniture', 'rug', 'cushion', 'mattress', 'bedding', 'homeware', 'home decor', 'dining table', 'bookshelf', 'curtains'],
+  },
+  {
+    type: 'healthcare',
+    words: ['dental', 'dentist', 'clinic', 'medical', 'doctor', 'patient', 'appointment', 'insurance', 'checkup', 'teeth', 'orthodont', 'physician', 'surgery', 'pediatric', 'treatment', 'x-ray', 'hygiene', 'vision', 'eyecare'],
   },
   {
     type: 'restaurant',
-    words: ['menu', 'reservation', 'table', 'dish', 'chef', 'kitchen', 'beverage', 'dining', 'restaurant', 'cafe', 'bakery', 'brunch', 'cuisine', 'drinks', 'catering', 'takeout', 'delivery order'],
+    words: ['menu', 'reservation', 'dish', 'chef', 'cuisine', 'dining', 'restaurant', 'cafe', 'bakery', 'brunch', 'catering', 'takeout', 'sausage sandwich', 'biryani', 'pizza', 'burger'],
   },
   {
     type: 'real_estate',
-    words: ['listing', 'mortgage', 'property', 'real estate', 'house', 'apartment', 'condo', 'rent', 'lease', 'closing', 'home buyer', 'showing', 'neighborhood', 'realtor', 'broker'],
+    words: ['listing', 'mortgage', 'property', 'real estate', 'apartment', 'condo', 'rent', 'lease', 'landlord', 'bedroom', 'viewing', 'realtor', 'broker'],
+  },
+  {
+    type: 'education',
+    words: ['course', 'tuition', 'enrol', 'admission', 'campus', 'degree', 'students', 'curriculum', 'counselling', 'counseling', 'academy', 'institute', 'classes'],
   },
   {
     type: 'saas',
-    words: ['subscription', 'sign up', 'dashboard', 'api', 'integration', 'pricing plan', 'saas', 'software', 'platform', 'trial', 'workspace', 'feature', 'workflow', 'automation', 'app store', 'onboard'],
+    words: ['sign up', 'dashboard', 'api', 'integration', 'pricing plan', 'saas', 'software', 'platform', 'free trial', 'per user', 'per seat', 'workspace', 'workflow', 'automation', 'book a demo'],
+  },
+  {
+    type: 'services',
+    words: ['salon', 'spa', 'haircut', 'massage', 'repair', 'plumber', 'electrician', 'cleaning service', 'consultation', 'get a quote', 'law firm', 'attorney', 'gym', 'fitness', 'our services'],
+  },
+  {
+    type: 'ecommerce',
+    words: ['shipping', 'cart', 'checkout', 'store', 'shop', 'product', 'returns', 'refund', 'discount', 'stock', 'bestseller', 'add to cart', 'free shipping'],
   },
 ];
 
 const TYPE_BASES: Record<DerivedBusinessType, string[]> = {
+  pet: ['What are your best-selling products?', 'Which size should I choose?', 'How fast is shipping?', 'What is your return policy?'],
+  beauty: ['Which shade or product suits my skin?', 'What ingredients does it contain?', 'How fast is shipping?', 'What is your return policy?'],
+  home: ['What are the dimensions and materials?', 'How does delivery and assembly work?', 'What warranty applies?', 'What is your return policy?'],
+  education: ['What courses do you offer?', 'How do I book counselling?', 'What are the fees and admission steps?', 'What are the class timings?'],
+  services: ['What services do you offer?', 'How do I book an appointment?', 'Can I get a quote?', 'Which areas do you cover?'],
   ecommerce: ['What are your best-selling products?', 'How fast is shipping?', 'What is your return policy?', 'Do you have any discounts or deals?'],
   healthcare: ['What services do you offer?', 'How do I book an appointment?', 'Do you accept insurance?', 'What are your hours?'],
   restaurant: ['What is on your menu?', 'How do I make a reservation?', 'Do you have dietary or vegetarian options?', 'What are your hours?'],
@@ -53,7 +95,32 @@ const TYPE_BASES: Record<DerivedBusinessType, string[]> = {
   general: ['What do you offer?', 'How can I get started?', 'Do you have pricing or rates?', 'How do I contact you?'],
 };
 
-const TOPIC_QUESTIONS: Record<DerivedBusinessType, Record<string, string>> = {
+const TOPIC_QUESTIONS: Record<DerivedBusinessType, Partial<Record<string, string>>> = {
+  pet: {
+    shipping: 'How fast is shipping?',
+    returns: 'What is your return policy?',
+    pricing: 'Do you have any discounts or deals?',
+    products: 'What products do you offer?',
+    booking: 'Which size should I choose?',
+    hours: 'What are your hours?',
+    contact: 'How can I contact you?',
+  },
+  beauty: {
+    shipping: 'How fast is shipping?',
+    returns: 'What is your return policy?',
+    pricing: 'Do you have any discounts or deals?',
+    products: 'Which shade or product suits my skin?',
+    hours: 'What are your hours?',
+    contact: 'How can I contact you?',
+  },
+  home: {
+    shipping: 'How does delivery and assembly work?',
+    returns: 'What is your return policy?',
+    pricing: 'Do you have any discounts or deals?',
+    products: 'What are the dimensions and materials?',
+    hours: 'What are your hours?',
+    contact: 'How can I contact you?',
+  },
   ecommerce: {
     shipping: 'How fast is shipping?',
     returns: 'What is your return policy?',
@@ -62,47 +129,50 @@ const TOPIC_QUESTIONS: Record<DerivedBusinessType, Record<string, string>> = {
     booking: 'How do I place an order?',
     hours: 'What are your hours?',
     contact: 'How can I contact you?',
-    insurance: 'Do you accept insurance?',
   },
   healthcare: {
-    shipping: 'How fast is shipping?',
-    returns: 'What is your return policy?',
     pricing: 'How much do services cost?',
-    products: 'What products do you offer?',
+    products: 'What services do you offer?',
     booking: 'How do I book an appointment?',
     hours: 'What are your hours?',
     contact: 'How can I contact you?',
     insurance: 'Do you accept insurance?',
   },
   restaurant: {
-    shipping: 'How fast is shipping?',
-    returns: 'What is your return policy?',
+    shipping: 'Do you offer delivery?',
     pricing: 'Do you have set menus or specials?',
     products: 'What is on your menu?',
     booking: 'How do I make a reservation?',
     hours: 'What are your hours?',
     contact: 'How can I contact you?',
-    insurance: 'Do you accept insurance?',
   },
   real_estate: {
-    shipping: 'How fast is shipping?',
-    returns: 'What is your return policy?',
-    pricing: 'How much does a showing cost?',
+    pricing: 'What are the rental prices?',
     products: 'What listings do you have available?',
-    booking: 'How do I book a showing?',
+    booking: 'How do I book a viewing?',
     hours: 'What are your hours?',
     contact: 'How can I contact you?',
-    insurance: 'Do you accept insurance?',
+  },
+  education: {
+    pricing: 'What are the fees and admission steps?',
+    products: 'What courses do you offer?',
+    booking: 'How do I book counselling?',
+    hours: 'What are the class timings?',
+    contact: 'How can I contact you?',
+  },
+  services: {
+    pricing: 'Can I get a quote?',
+    products: 'What services do you offer?',
+    booking: 'How do I book an appointment?',
+    hours: 'What are your hours?',
+    contact: 'How can I contact you?',
   },
   saas: {
-    shipping: 'How fast is shipping?',
-    returns: 'What is your return policy?',
     pricing: 'How much does it cost?',
     products: 'What does your product do?',
     booking: 'How do I get started?',
     hours: 'What are your hours?',
     contact: 'How can I contact you?',
-    insurance: 'Do you accept insurance?',
   },
   general: {
     shipping: 'How fast is shipping?',
@@ -112,7 +182,6 @@ const TOPIC_QUESTIONS: Record<DerivedBusinessType, Record<string, string>> = {
     booking: 'How do I book or place an order?',
     hours: 'What are your hours?',
     contact: 'How can I contact you?',
-    insurance: 'Do you accept insurance?',
   },
 };
 
@@ -160,6 +229,11 @@ const SHORT_LABELS: Record<string, string> = {
 };
 
 const PRIMARY_LABELS: Record<DerivedBusinessType, string> = {
+  pet: 'Browse products',
+  beauty: 'Shade & skin help',
+  home: 'Dimensions & materials',
+  education: 'View courses',
+  services: 'Our services',
   ecommerce: 'Browse products',
   healthcare: 'Our services',
   restaurant: 'View menu',
@@ -169,6 +243,11 @@ const PRIMARY_LABELS: Record<DerivedBusinessType, string> = {
 };
 
 const PRIMARY_CATEGORIES: Record<DerivedBusinessType, string> = {
+  pet: 'products',
+  beauty: 'products',
+  home: 'products',
+  education: 'guidance',
+  services: 'guidance',
   ecommerce: 'products',
   healthcare: 'guidance',
   restaurant: 'guidance',
@@ -191,7 +270,7 @@ function shortLabel(question: string): string {
 }
 
 export function detectBusinessType(text: string): DerivedBusinessType | undefined {
-  const lower = text.toLowerCase();
+  const lower = scrubFalseFriends(text);
   let best: Exclude<DerivedBusinessType, 'general'> | undefined;
   let bestScore = 0;
   for (const group of TYPE_KEYWORDS) {
@@ -209,7 +288,7 @@ export function detectBusinessType(text: string): DerivedBusinessType | undefine
 }
 
 export function detectTopics(text: string): string[] {
-  const lower = text.toLowerCase();
+  const lower = scrubFalseFriends(text);
   const found: string[] = [];
   for (const pattern of TOPIC_PATTERNS) {
     if (pattern.re.test(lower) && !found.includes(pattern.topic)) found.push(pattern.topic);

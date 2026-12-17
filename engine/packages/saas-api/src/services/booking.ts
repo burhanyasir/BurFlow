@@ -2,10 +2,14 @@
  * Booking-request flow for the visitor widget.
  *
  * A visitor can ask to book a demo (SaaS), an appointment (clinic /
- * services) or a table (restaurant). The flow collects, one question at
- * a time: name, contact (email or phone), preferred date, preferred
- * time and service. The result is stored as a tenant-scoped lead whose
- * metadata carries the booking request.
+ * services), a table (restaurant), a property viewing (real estate) or
+ * counselling / a demo class (education). The flow collects, one
+ * question at a time: name, contact (email or phone), preferred date,
+ * preferred time, service and — for viewing/counselling — one skippable
+ * per-vertical qualification question. Volunteered qualification detail
+ * (dietary needs, new/existing patient, team size, budget, bedrooms,
+ * course level, start timing) is captured for every kind. The result is
+ * stored as a tenant-scoped lead whose metadata carries the request.
  *
  * Honesty rule: this is a *request*, never a confirmed booking. The
  * widget has no live calendar / table inventory, so every reply says
@@ -13,8 +17,26 @@
  * are booked.
  */
 
-export type BookingKind = 'demo' | 'appointment' | 'table';
-export type BookingField = 'kind' | 'name' | 'contact' | 'date' | 'time' | 'service';
+export type BookingKind = 'demo' | 'appointment' | 'table' | 'viewing' | 'counselling';
+export type BookingField = 'kind' | 'name' | 'contact' | 'date' | 'time' | 'service' | 'qualification';
+
+/** Per-vertical qualification detail, only ever what the visitor said. */
+export interface BookingQualification {
+  buyOrRent?: 'buy' | 'rent';
+  budget?: string;
+  bedrooms?: number;
+  bathrooms?: number;
+  area?: string;
+  courseLevel?: string;
+  startTiming?: string;
+  patientType?: 'new' | 'existing';
+  /** Cover is never confirmed here; this only records it was mentioned. */
+  insurance?: string;
+  dietary?: string;
+  occasion?: string;
+  teamSize?: number;
+  notes?: string;
+}
 
 export interface BookingDraft {
   id: string;
@@ -32,6 +54,10 @@ export interface BookingDraft {
   timeText?: string;
   service?: string;
   partySize?: number;
+  qualification?: BookingQualification;
+  /** Viewing/counselling qualification asked (answered or skipped). */
+  qualificationAnswered?: boolean;
+  businessType?: string;
   status: 'collecting' | 'requested';
   awaiting?: BookingField;
   createdAt: string;
@@ -50,12 +76,18 @@ export interface BookingTurn {
   invalidField?: BookingField;
 }
 
-const FIELD_ORDER: BookingField[] = ['kind', 'name', 'contact', 'date', 'time', 'service'];
+const FIELD_ORDER: BookingField[] = ['kind', 'name', 'contact', 'date', 'time', 'service', 'qualification'];
 
 export function missingBookingFields(draft: BookingDraft): BookingField[] {
   return FIELD_ORDER.filter((field) => {
     if (field === 'kind') return !draft.kind;
     if (field === 'contact') return !draft.contact;
+    if (field === 'qualification') {
+      // One skippable qualification step for the new verticals only;
+      // demo/appointment/table keep their established shorter flow and
+      // capture qualification detail only when volunteered.
+      return (draft.kind === 'viewing' || draft.kind === 'counselling') && !draft.qualificationAnswered;
+    }
     return !draft[field];
   });
 }
@@ -63,16 +95,45 @@ export function missingBookingFields(draft: BookingDraft): BookingField[] {
 export function kindLabel(kind?: BookingKind): string {
   if (kind === 'demo') return 'demo';
   if (kind === 'table') return 'table';
-  return 'appointment';
+  if (kind === 'viewing') return 'viewing';
+  if (kind === 'counselling') return 'counselling';
+  if (kind === 'appointment') return 'appointment';
+  return 'booking';
 }
 
 function kindFromBusinessType(businessType?: string): BookingKind | undefined {
   const type = (businessType || '').toLowerCase();
+  if (/real[ _-]?estate|property|realtor|estate agent|letting/.test(type)) return 'viewing';
+  if (/education|school|university|college|academy|institute|course|training|tutor|admission/.test(type)) return 'counselling';
   if (/restaurant|cafe|café|dining|bistro|eatery|food/.test(type)) return 'table';
-  if (/clinic|dental|health|medical|salon|spa|vet|physio|therapy|doctor/.test(type)) return 'appointment';
+  if (/clinic|dental|health|medical|hospital|salon|spa|vet|physio|therapy|doctor/.test(type)) return 'appointment';
   if (/saas|software|platform|app\b|tech/.test(type)) return 'demo';
   return undefined;
 }
+
+function isEducationType(businessType?: string): boolean {
+  return kindFromBusinessType(businessType) === 'counselling';
+}
+function isClinicType(businessType?: string): boolean {
+  return kindFromBusinessType(businessType) === 'appointment';
+}
+
+/** Fee / tuition intent (education pricing). A fee question is a pricing
+ * question for the grounded answer path, never a booking action. */
+export function detectFeeIntent(message: string): boolean {
+  return /\b(fees?|tuition|admission (fee|charges?)|course (fee|charges?|cost)|charges? for (the )?course)\b/i.test(message || '');
+}
+
+/** Diagnosis / prescribing requests must never be answered as sales or
+ * collected as a booking "service". Deterministic safety intercept. */
+const DIAGNOSIS_RE = /\b(diagnose me|what (disease|illness|condition) do i have|do i have (diabetes|cancer|infection|a fever|flu|covid|hypertension|asthma)|what (medicine|drug|antibiotic|tablet)s? should i take|prescribe (me|something)|which medicine (for|should)|dosage (for me|should i)|is it (serious|cancer)|what is wrong with me)\b/i;
+export function detectDiagnosisRequest(message: string): boolean {
+  return DIAGNOSIS_RE.test(message || '');
+}
+export const DIAGNOSIS_REPLY =
+  'I cannot diagnose a condition or recommend medicine or a dosage — a clinician who can assess you needs to do that. ' +
+  'If symptoms are severe or getting worse, please seek urgent care or your local emergency number now. ' +
+  'Otherwise I can take an appointment request for the team to confirm; please do not share detailed medical history here.';
 
 /**
  * Detect an explicit booking action. Questions *about* booking
@@ -83,31 +144,72 @@ export function detectBookingIntent(
   message: string,
   businessType?: string,
 ): { kind?: BookingKind } | null {
-  const text = ` ${message.trim().toLowerCase()} `;
-  if (!text.trim()) return null;
+  const raw = message.trim().toLowerCase();
+  const text = ` ${raw} `;
+  if (!raw) return null;
+  const businessKind = kindFromBusinessType(businessType);
+
+  // False triggers first: negations, signup/start-free, buying a book,
+  // unrelated travel bookings and reserving store stock are not booking
+  // requests for this tenant, however booking-shaped the words look.
+  if (/\b(i (don't|do not|dont) want|please (don't|do not)|don't book|do not book|not (booking|ready to book)|no booking|without booking|just (asking|browsing|looking))\b/.test(text)) return null;
+  const explicitKindAction =
+    /\b(book|schedule|reserve|arrange|request|make)\b[^.?!]*\b(demo class|trial class|demo|appointment|table|reservation|viewing|counselling|counseling|consultation)\b/.test(text);
+  if (/\b(start free|free trial|sign ?up|get started|create (an?|my) account)\b/.test(text) && !explicitKindAction) return null;
+  if (/\b(buy|purchase|order)\b[^.?!]*\b(a |the )?book\b/.test(text)) return null;
+  if (/\b(book|reserve)\b[^.?!]*\b(flight|hotel|taxi|cab|movie|train|bus|ticket)s?\b/.test(text)
+      && !/travel|hotel|tourism/.test((businessType || '').toLowerCase())) return null;
+  if (/\breserve\b/.test(text) && !/\b(table|reservation|seat|place|spot)\b/.test(text)
+      && /e-?commerce|store|shop|pet|retail/.test((businessType || '').toLowerCase())) return null;
 
   const asksAboutBooking =
-    /\b(do you|does|can you tell|how (do|can|to)|what (are|is)|when (are|is)|where)\b[^.?!]*\b(book|booking|appointment|demo|reservation|reserve)\b/.test(text) ||
-    /\b(opening hours|available times|availability)\b/.test(text);
+    /\b(do you|does|can you tell|how (do|can|to)|what (are|is)|when (are|is)|where)\b[^.?!]*\b(book|booking|appointment|demo|reservation|reserve|viewing|counselling|counseling)\b/.test(text) ||
+    /\b(opening hours|available times|availability|how booking works|book online|need to book|booking required|is booking)\b/.test(text);
+  // A fee question is answered from tenant knowledge first, even when it
+  // rides along with a booking phrase but no contact/date detail yet.
+  const feeQuestion = detectFeeIntent(text)
+    && /(\?|how much|what|tell me|please share)/.test(text)
+    && !/@|\b\d{4}-\d{1,2}-\d{1,2}\b|\btomorrow\b/.test(text);
+  if (feeQuestion) return null;
+
   const action =
-    /\b(i want|i'd like|i would like|i need|can i|could i|please|let me|help me)\b[^.?!]*\b(book|reserve|schedule|arrange|set up)\b/.test(text) ||
-    /^\s*(book|reserve|schedule|arrange|set up)\b/.test(message.trim().toLowerCase()) ||
-    /\b(book|reserve|schedule|arrange|set up)\s+(me|us|a|an|the|my)\b/.test(text) ||
-    /\b(i want|i'd like|i would like|i need|can i|could i)\b[^.?!]*\b(an?|the)\s+(demo|appointment|table|reservation|consultation|visit)\b/.test(text) ||
-    /\b(demo|appointment|table|reservation)\s+please\b/.test(text);
+    /\b(i want|i'd like|i would like|i need|can i|could i|please|let me|help me)\b[^.?!]*\b(book|reserve|schedule|arrange|set up|make|request)\b/.test(text) ||
+    /^(book|reserve|schedule|arrange|set up|make|request)\b/.test(raw) ||
+    /\b(book|reserve|schedule|arrange|set up|make|request)\s+(me|us|a|an|the|my)\b/.test(text) ||
+    /\b(i want|i'd like|i would like|i need|can i|could i)\b[^.?!]*\b(an?|the)\s+(demo class|trial class|demo|appointment|table|reservation|consultation|visit|viewing|counselling|counseling)\b/.test(text) ||
+    /\b(demo class|trial class|demo|appointment|table|reservation|viewing|counselling|counseling)\s+please\b/.test(text) ||
+    /\b(sign me up|enrol me|enroll me)\b[^.?!]*\b(demo class|trial class|counselling|counseling|appointment|viewing)\b/.test(text) ||
+    /\b(i want|i'd like|i would like|i need)\b[^.?!]*\b(see|view)\b[^.?!]*\b(property|house|flat|apartment|listing|home)\b/.test(text);
   if (!action || asksAboutBooking) return null;
 
-  if (/\bdemo\b/.test(text)) return { kind: 'demo' };
-  if (/\b(call|meeting|walkthrough)\b/.test(text)) return { kind: kindFromBusinessType(businessType) || 'demo' };
+  // Demo/trial class is education, never a SaaS demo — phrase wins over
+  // any tenant type. Same for a plain "demo" on an education tenant.
+  if (/\b(demo|trial|free)\s+(class|lesson)\b/.test(text)) return { kind: 'counselling' };
+  if (/\b(counselling|counseling)\b/.test(text)) {
+    return { kind: isClinicType(businessType) ? 'appointment' : 'counselling' };
+  }
+  if (/\b(viewing|property tour|house tour|open house)\b/.test(text)
+      || /\b(see|view)\b[^.?!]*\b(property|house|flat|apartment|listing)\b/.test(text)) return { kind: 'viewing' };
+  if (/\breserve\b[^.?!]*\b(seat|place|spot)\b/.test(text) && isEducationType(businessType)) return { kind: 'counselling' };
   if (/\btable\b|\breservation\b/.test(text)) return { kind: 'table' };
-  if (/\bappointment|consultation|check-?up|visit\b/.test(text)) return { kind: 'appointment' };
-  return { kind: kindFromBusinessType(businessType) };
+  if (/\bappointment|check-?up\b/.test(text)) return { kind: 'appointment' };
+  if (/\bconsultation\b/.test(text)) {
+    if (isEducationType(businessType)) return { kind: 'counselling' };
+    if (businessKind === 'viewing') return { kind: 'viewing' };
+    return { kind: 'appointment' };
+  }
+  if (/\bdemo\b/.test(text)) {
+    if (isEducationType(businessType)) return { kind: 'counselling' };
+    return { kind: businessKind && businessKind !== 'demo' ? businessKind : 'demo' };
+  }
+  if (/\b(call|meeting|walkthrough|visit)\b/.test(text)) return { kind: businessKind || 'demo' };
+  return { kind: businessKind };
 }
 
 /** Deterministic emergency intercept: a visitor describing a medical
  * emergency must never be routed into booking field collection or a
  * sales answer. Checked before booking and before the answer pipeline. */
-const EMERGENCY_RE = /\b(chest pain|heart attack|can'?t breathe|cannot breathe|difficulty breathing|severe bleeding|bleeding heavily|unconscious|not breathing|stroke|seizure|overdose|suicidal|kill myself|severe allergic|anaphylaxis|broken bone|head injury)\b/i;
+const EMERGENCY_RE = /\b(chest pain|chest tightness|heart attack|can'?t breathe|cannot breathe|difficulty breathing|saans nahi|severe bleeding|bleeding heavily|can'?t stop bleeding|cannot stop bleeding|vomiting blood|unconscious|not breathing|stroke|face drooping|slurred speech|seizure|overdose|overdosed|took too many pills|suicidal|kill myself|want to die|end my life|severe allergic|allergic reaction|swelling (lips|tongue|throat)|anaphylaxis|broken bone|head injury)\b/i;
 export function detectEmergency(message: string): boolean {
   return EMERGENCY_RE.test(message || '');
 }
@@ -278,15 +380,87 @@ function extractService(text: string, draft: BookingDraft): void {
   const known = KNOWN_SERVICES.find((service) => text.toLowerCase().includes(service));
   if (known) { draft.service = known; return; }
 
-  const ofMatch = text.match(/\bdemo\s+of\s+([^.,;]+?)(?=\s+(?:on|at|tomorrow|today)\b|$)/i);
+  // Demo class: service is the class (plus subject when named), so the
+  // team never reads it as a SaaS product demo.
+  const demoClass = text.match(/\b(demo|trial|free)\s+(class|lesson)\b(?:\s+(?:for|in|of)\s+([^.,;]+?)(?=\s+(?:on|at)\s|\s+(?:tomorrow|today)\b|$))?/i);
+  if (demoClass) {
+    const subject = demoClass[3] ? cleanService(demoClass[3]) : undefined;
+    draft.service = subject ? `demo class — ${subject}` : 'demo class';
+    return;
+  }
+
+  const ofMatch = text.match(/\b(?:demo|viewing)\s+of\s+([^.,;]+?)(?=\s+(?:on|at|tomorrow|today)\b|$)/i);
   if (ofMatch) { draft.service = cleanService(ofMatch[1]) || draft.service; return; }
 
   const forMatch = text.match(
-    /\b(?:demo|appointment|consultation|visit|table)\s+for\s+([^.,;]+?)(?=\s+(?:on|at)\s|\s+(?:tomorrow|today|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|$)/i,
+    /\b(?:demo|appointment|consultation|visit|table|viewing|counselling|counseling|reservation)\s+for\s+([^.,;]+?)(?=\s+(?:on|at)\s|\s+(?:tomorrow|today|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|$)/i,
   );
   if (forMatch && !/^\d/.test(forMatch[1].trim())) {
     draft.service = cleanService(forMatch[1]) || draft.service;
   }
+}
+
+function extractQualification(text: string, draft: BookingDraft): void {
+  const q: BookingQualification = draft.qualification || {};
+  const lower = text.toLowerCase();
+  if (draft.kind === 'viewing') {
+    if (/\b(buying|to buy|purchase|for sale)\b/.test(lower)) q.buyOrRent = 'buy';
+    else if (/\b(renting|to rent|for rent|rental)\b/.test(lower)) q.buyOrRent = 'rent';
+    const budget = text.match(/budget[^0-9$£€]{0,16}([$£€]?\s?\d(?:[\d,]*\d)?(?:\.\d+)?\s?(?:k|m|million|lakh|crore)?)/i);
+    if (budget) q.budget = budget[1].trim();
+    const beds = lower.match(/\b(\d{1,2})\s*(?:bed|bedroom|br)\b/);
+    if (beds) q.bedrooms = +beds[1];
+    const baths = lower.match(/\b(\d{1,2})\s*(?:bath|bathroom)\b/);
+    if (baths) q.bathrooms = +baths[1];
+    const area = text.match(/\b(?:in|near)\s+([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,2})\b/);
+    if (area && !/^(january|february|march|april|may|june|july|august|september|october|november|december|monday|tuesday|wednesday|thursday|friday|saturday|sunday)$/i.test(area[1])) q.area = area[1];
+    if (q.buyOrRent && q.budget) draft.qualificationAnswered = true;
+  }
+  if (draft.kind === 'counselling') {
+    const level = lower.match(/\b(beginner|intermediate|advanced|matric|bachelor'?s?|master'?s?|undergraduate|postgraduate|grade \d{1,2}|class \d{1,2})\b/);
+    if (level) q.courseLevel = level[1];
+    const timing = lower.match(/\b(?:start|starting|join|joining|intake)\b[^.,;]{0,24}?\b(january|february|march|april|may|june|july|august|september|october|november|december|next month|immediately|as soon as possible)\b/);
+    if (timing) q.startTiming = timing[1];
+    if (q.courseLevel && q.startTiming) draft.qualificationAnswered = true;
+  }
+  if (draft.kind === 'appointment') {
+    if (/\bnew patient\b|\bfirst visit\b/.test(lower)) q.patientType = 'new';
+    else if (/\bexisting patient\b|\breturning patient\b/.test(lower)) q.patientType = 'existing';
+    if (/\binsurance\b/.test(lower)) q.insurance = 'mentioned — cover not confirmed';
+  }
+  if (draft.kind === 'table') {
+    const dietary = ['vegetarian', 'vegan', 'gluten-free', 'gluten free', 'halal', 'nut allergy', 'dairy-free']
+      .filter((d) => lower.includes(d));
+    if (dietary.length) q.dietary = dietary.join(', ');
+    const occasion = lower.match(/\b(birthday|anniversary|business dinner|date night|family dinner)\b/);
+    if (occasion) q.occasion = occasion[1];
+  }
+  if (draft.kind === 'demo') {
+    const team = lower.match(/team of (\d{1,5})\b|(\d{1,5})\s+(?:users|employees|staff)\b/);
+    if (team) q.teamSize = +(team[1] || team[2]);
+  }
+  if (Object.keys(q).length) draft.qualification = q;
+}
+
+export function qualificationSummary(draft: BookingDraft): string {
+  const q = draft.qualification;
+  if (!q) return '';
+  const parts = [
+    q.buyOrRent ? `looking to ${q.buyOrRent}` : '',
+    q.budget ? `budget ${q.budget}` : '',
+    q.bedrooms ? `${q.bedrooms} bed` : '',
+    q.bathrooms ? `${q.bathrooms} bath` : '',
+    q.area ? `area ${q.area}` : '',
+    q.courseLevel ? `level ${q.courseLevel}` : '',
+    q.startTiming ? `start ${q.startTiming}` : '',
+    q.patientType ? `${q.patientType} patient` : '',
+    q.insurance ? `insurance ${q.insurance}` : '',
+    q.dietary ? `dietary: ${q.dietary}` : '',
+    q.occasion ? q.occasion : '',
+    q.teamSize ? `team of ${q.teamSize}` : '',
+    q.notes && q.notes !== 'skipped' ? q.notes : '',
+  ].filter(Boolean);
+  return parts.join(', ');
 }
 
 function applyExtracted(draft: BookingDraft, text: string, now: Date): BookingField | undefined {
@@ -309,6 +483,7 @@ function applyExtracted(draft: BookingDraft, text: string, now: Date): BookingFi
   else if (time && 'invalid' in time) invalid = invalid || 'time';
 
   extractService(text, draft);
+  extractQualification(text, draft);
   return invalid;
 }
 
@@ -316,7 +491,7 @@ function promptFor(field: BookingField, draft: BookingDraft, invalid = false): s
   const label = kindLabel(draft.kind);
   switch (field) {
     case 'kind':
-      return 'Happy to take a booking request for the team. What would you like to request — a demo, an appointment, or a table?';
+      return 'Happy to take a booking request for the team. What would you like to request — a demo, an appointment, a table, a property viewing, or counselling?';
     case 'name':
       return invalid
         ? 'I did not catch your name there. What name should the team ask for?'
@@ -336,13 +511,21 @@ function promptFor(field: BookingField, draft: BookingDraft, invalid = false): s
     case 'service':
       if (draft.kind === 'table') return 'How many people is the table for?';
       if (draft.kind === 'demo') return 'What would you like the demo to focus on?';
-      return 'Which service or treatment is the appointment for?';
+      if (draft.kind === 'viewing') return 'Which property or area would you like to view?';
+      if (draft.kind === 'counselling') return 'Which course or goal is the counselling for?';
+      return 'Which service or treatment is the appointment for? Please keep it brief — no detailed medical history here.';
+    case 'qualification':
+      if (draft.kind === 'viewing') {
+        return 'To help the team prepare: are you looking to buy or rent, what budget range, and how many bedrooms do you need? You can also say skip.';
+      }
+      return 'To help the team prepare: what is your current level or qualification, and when would you like to start? You can also say skip.';
   }
 }
 
 function optionsFor(field: BookingField): string[] {
-  if (field === 'kind') return ['Book a demo', 'Book an appointment', 'Reserve a table'];
+  if (field === 'kind') return ['Book a demo', 'Book an appointment', 'Reserve a table', 'Schedule a viewing', 'Book counselling'];
   if (field === 'date') return ['Tomorrow'];
+  if (field === 'qualification') return ['Skip'];
   return [];
 }
 
@@ -352,6 +535,7 @@ export function bookingSummary(draft: BookingDraft): string {
     draft.service ? `for ${draft.service}` : '',
     draft.date ? `on ${draft.date}${draft.dateText && draft.dateText !== draft.date ? ` (${draft.dateText})` : ''}` : '',
     draft.time ? `at ${draft.time}` : '',
+    qualificationSummary(draft) ? `(${qualificationSummary(draft)})` : '',
     draft.name ? `for ${draft.name}` : '',
     draft.contact ? `— contact: ${draft.contact}` : '',
   ].filter(Boolean);
@@ -361,11 +545,16 @@ export function bookingSummary(draft: BookingDraft): string {
 const TOPIC_SWITCH_RE =
   /^(start(\s+free(\s+trial)?|\s+trial)?|sign\s?up|get started|create(\s+an?)?\s+account|pricing(\s+plans?)?|plans?|features?|talk to (a\s+)?(human|person|agent|sales)|human|agent|shipping|delivery|returns?|refund|exchange|support|help|menu|options?|back|home)[.!]?$/i;
 const TOPIC_QUESTION_RE =
-  /\b(how much|what('s| is) the (price|cost)|price|pricing|cost|do you (ship|deliver|offer|have)|shipping|delivery|return policy|refund|exchange|warranty|in stock|discount|coupon|where are you|opening hours)\b/i;
+  /\b(how much|what('s| is) the (price|cost|fee)|price|pricing|cost|fees?|tuition|do you (ship|deliver|offer|have|accept)|shipping|delivery|return policy|refund|exchange|warranty|in stock|discount|coupon|where are you|opening hours|menu|listings|available properties|course list|admission|insurance|medicine|diagnose)\b/i;
 
 export function isTopicSwitch(text: string): boolean {
   const t = text.trim();
   if (TOPIC_SWITCH_RE.test(t)) return true;
+  // Signup / start-free phrasing in any form, and bare fee/menu/listing
+  // asks, are a new intent — never a name, service or qualification.
+  if (/^(start free( trial)?( please)?|i want to start free.*|sign me up.*|create (my|an?) account.*|view (the )?menu|view (available )?listings|show (me )?(the )?(menu|listings|courses))\b/i.test(t)) return true;
+  if (detectFeeIntent(t) && /(\?|how much|what|tell me)/i.test(t)) return true;
+  if (detectDiagnosisRequest(t) || detectEmergency(t)) return true;
   // A question is never a name/contact/date/time answer. Service answers
   // are short noun phrases, so a priced/policy question escapes too.
   if (t.includes('?') && TOPIC_QUESTION_RE.test(t)) return true;
@@ -392,14 +581,16 @@ export function advanceBooking(
 
   const isNew = !existing;
   const draft: BookingDraft = existing
-    ? { ...existing }
+    ? { ...existing, qualification: existing.qualification ? { ...existing.qualification } : undefined }
     : {
         id: `booking_${now.getTime()}_${++draftCounter}`,
         kind: intent?.kind,
         status: 'collecting',
+        businessType: options.businessType,
         createdAt: now.toISOString(),
         updatedAt: now.toISOString(),
       };
+  if (options.businessType) draft.businessType = options.businessType;
 
   // Topic switch mid-flow ("start free", "how much is it?", "talk to a
   // human") is not a field answer. Escape so the caller drops the draft
@@ -424,9 +615,13 @@ export function advanceBooking(
     };
   }
 
-  // A chip / short answer while we are waiting on the kind.
+  // A chip / short answer while we are waiting on the kind. Demo class
+  // is checked before demo so it can never land as a SaaS demo.
   if (!draft.kind) {
-    if (/\bdemo\b/i.test(text)) draft.kind = 'demo';
+    if (/\b(demo|trial|free)\s+(class|lesson)\b/i.test(text)) draft.kind = 'counselling';
+    else if (/\bcounselling|counseling\b/i.test(text)) draft.kind = isClinicType(draft.businessType) ? 'appointment' : 'counselling';
+    else if (/\bviewing|property tour\b/i.test(text)) draft.kind = 'viewing';
+    else if (/\bdemo\b/i.test(text)) draft.kind = isEducationType(draft.businessType) ? 'counselling' : 'demo';
     else if (/\btable|reservation\b/i.test(text)) draft.kind = 'table';
     else if (/\bappointment|consultation|visit\b/i.test(text)) draft.kind = 'appointment';
   }
@@ -445,13 +640,26 @@ export function advanceBooking(
   if (!isNew && awaitingBefore === 'date' && !draft.date) invalid = invalid || 'date';
   if (!isNew && awaitingBefore === 'time' && !draft.time) invalid = invalid || 'time';
   if (!isNew && awaitingBefore === 'service' && !draft.service) {
-    const candidate = cleanService(text.replace(/^for\s+/i, ''));
+    const partyAnswer = draft.kind === 'table' ? text.trim().match(/^(\d{1,2})(?:\s+(?:people|persons|guests))?[.!]?$/i) : null;
+    const candidate = partyAnswer ? partyAnswer[1] : cleanService(text.replace(/^for\s+/i, ''));
     if (candidate && !/^(yes|no|ok|okay|sure)$/i.test(candidate)) {
       draft.service = draft.kind === 'table' && /^\d{1,2}$/.test(candidate)
         ? `Table for ${candidate}`
         : candidate;
       if (draft.kind === 'table' && /^\d{1,2}$/.test(candidate)) draft.partySize = +candidate;
+    } else if (draft.kind === 'appointment' && text.length > 80) {
+      // A long symptom narrative is not stored as the service; the
+      // clinic takes the detail directly, not through this chat.
+      draft.service = 'appointment — details to discuss with the clinic';
     } else invalid = invalid || 'service';
+  }
+  if (!isNew && awaitingBefore === 'qualification' && !draft.qualificationAnswered) {
+    if (/^(skip|no|none|not sure|later|prefer not to say)[.!]?$/i.test(text)) {
+      draft.qualification = { ...(draft.qualification || {}), notes: 'skipped' };
+    } else {
+      draft.qualification = { ...(draft.qualification || {}), notes: text.slice(0, 200) };
+    }
+    draft.qualificationAnswered = true;
   }
 
   draft.updatedAt = now.toISOString();
@@ -474,8 +682,17 @@ export function advanceBooking(
 
   const next = invalid || missing[0];
   draft.awaiting = next;
+  const safetyNote = draft.kind === 'appointment'
+    ? 'I cannot confirm a specific doctor or insurance cover here, and please do not share detailed medical history in this chat. '
+    : draft.kind === 'viewing'
+      ? 'Property availability is not confirmed here. '
+      : draft.kind === 'counselling'
+        ? 'A seat and the exact fee are not confirmed here. '
+        : draft.kind === 'table'
+          ? 'Table availability is not confirmed here. '
+          : '';
   const intro = isNew
-    ? `Happy to take that ${kindLabel(draft.kind)} request for the team. Please note it is not confirmed until they reply to you. `
+    ? `Happy to take that ${kindLabel(draft.kind)} request for the team. Please note it is not confirmed until they reply to you. ${safetyNote}`
     : '';
   return {
     draft,

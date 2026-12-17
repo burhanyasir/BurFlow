@@ -12,158 +12,151 @@ interface IntegrationData {
   faqs: Array<{ q: string; a: string }>;
 }
 
+// Honesty rule: no native HubSpot/Salesforce/Zapier/Intercom/Calendly
+// integration exists. Built reality is generic signed lead webhooks
+// (lead.captured / lead.qualified, Settings -> Webhooks), Slack lead alerts
+// (Settings -> Notifications), email alerts, the REST API, and in-chat
+// booking *requests* the team confirms (reminders are queued, never sent).
+// Each entry describes only that route.
 const integrations: Record<string, IntegrationData> = {
   hubspot: {
-    name: 'HubSpot',
+    name: 'HubSpot (via webhook)',
     icon: '\u{1F7E0}',
-    description: 'Connect BurFlow to HubSpot to automatically sync leads, update contact properties, and trigger workflows when visitors qualify.',
+    description: 'BurFlow has no native HubSpot integration and does not create or update HubSpot contacts, deals, or workflows itself. It can send captured/qualified lead events by signed webhook to an endpoint or automation you configure, which can then write to HubSpot.',
     benefits: [
-      'Auto-create HubSpot contacts from qualified leads',
-      'Sync lead score and buying intent to HubSpot properties',
-      'Trigger HubSpot workflows on demo bookings',
-      'Keep your CRM data fresh without manual entry',
+      'Lead events (lead.captured, lead.qualified) sent to an endpoint you control',
+      'Your automation decides what becomes a HubSpot contact or deal',
+      'Signed webhook deliveries with retry and delivery history',
+      'No manual copying of leads out of BurFlow',
     ],
     setupSteps: [
-      'Go to Settings \u2192 Integrations in BurFlow',
-      'Click "Connect HubSpot" and authorize the connection',
-      'Map BurFlow lead fields to HubSpot contact properties',
-      'Enable auto-sync for real-time lead updates',
+      'Create the receiving side first: your own endpoint, a HubSpot workflow webhook (if your HubSpot plan supports it), or an automation tool such as a Zapier catch hook',
+      'In BurFlow, go to Settings → Webhooks and add that URL',
+      'Choose lead.captured and/or lead.qualified, and save the signing secret',
+      'Map the lead fields to HubSpot properties in your receiving automation — BurFlow has no field-mapping screen',
     ],
     useCases: [
-      { title: 'SaaS Lead Routing', description: "When BurFlow qualifies a visitor as sales-qualified, automatically create a HubSpot deal and assign it to the right sales rep." },
-      { title: 'Demo Follow-up', description: "When a visitor books a demo through BurFlow, trigger a HubSpot workflow that sends confirmation emails and pre-demo materials." },
-      { title: 'Lead Scoring Sync', description: "Push BurFlow's AI-driven lead scores to HubSpot so your sales team sees qualification data alongside their existing CRM data." },
+      { title: 'Lead routing you control', description: 'A qualified-lead webhook hits your automation, which creates the HubSpot contact/deal and assigns an owner using your rules.' },
+      { title: 'Demo-request follow-up', description: 'Booking requests land in the BurFlow lead inbox for your team to confirm; the lead webhook can also notify your automation so follow-up starts promptly.' },
     ],
     faqs: [
-      { q: 'Does the HubSpot integration require a paid HubSpot plan?', a: "No. The integration works with HubSpot's free CRM. You only need a paid plan if you want to use HubSpot's marketing automation features." },
-      { q: 'How often does data sync between BurFlow and HubSpot?', a: "Data syncs in real-time. When a lead qualifies in BurFlow, it appears in HubSpot within seconds." },
-      { q: 'Can I choose which leads get synced to HubSpot?', a: "Yes. You can filter by lead score, buying intent, or qualification status. Only leads that meet your criteria get synced." },
+      { q: 'Is this a native HubSpot integration?', a: 'No. There is no Connect HubSpot button, OAuth flow, or automatic contact/deal sync in BurFlow. The connection is a generic webhook to a receiver you configure.' },
+      { q: 'Does data sync in real time, and can I filter which leads sync?', a: 'Webhook events fire when a lead is captured or qualifies. BurFlow does not offer lead-score or intent filters for webhooks — filtering happens in your receiving automation.' },
     ],
   },
   salesforce: {
-    name: 'Salesforce',
+    name: 'Salesforce (via webhook)',
     icon: '\u2601\uFE0F',
-    description: 'Push qualified leads from BurFlow into Salesforce and keep your sales pipeline updated automatically.',
+    description: 'BurFlow has no native Salesforce integration and never writes to Salesforce itself. It can send captured/qualified lead events by signed webhook to your own endpoint or automation, which can then create Salesforce leads.',
     benefits: [
-      'Create Salesforce leads or contacts from BurFlow conversations',
-      'Update lead status and score in real-time',
-      'Trigger Salesforce flows on demo bookings',
-      'Sync conversation history to lead records',
+      'Lead events (lead.captured, lead.qualified) sent to an endpoint you control',
+      'Your middleware decides lead vs contact, assignment, and dedupe rules',
+      'Signed webhook deliveries with retry and delivery history',
+      'Conversation and qualification context stays in BurFlow; the lead payload carries the lead fields',
     ],
     setupSteps: [
-      'Create a Connected App in Salesforce (one-time setup)',
-      'Enter your Salesforce credentials in BurFlow Settings',
-      'Map BurFlow fields to Salesforce lead/contact fields',
-      'Enable the integration and test with a sample lead',
+      'Build the receiving side: your own service, a Salesforce Flow/automation that accepts webhooks, or an automation tool',
+      'In BurFlow, go to Settings → Webhooks and add that URL',
+      'Choose lead.captured and/or lead.qualified, and save the signing secret',
+      'Map BurFlow lead fields to Salesforce fields in your receiver — there is no credential entry or field mapping in BurFlow',
     ],
     useCases: [
-      { title: 'Enterprise Lead Capture', description: "Enterprise visitors get qualified by BurFlow and automatically appear in Salesforce with full conversation context and intent signals." },
-      { title: 'Pipeline Automation', description: "When BurFlow detects high buying intent, create an Opportunity in Salesforce and notify the account owner via Slack." },
+      { title: 'Enterprise lead capture', description: 'A qualified visitor becomes a lead in BurFlow, the webhook notifies your receiver, and your receiver creates the Salesforce lead with your assignment rules.' },
     ],
     faqs: [
-      { q: 'Does this work with Salesforce Lightning?', a: "Yes. The integration supports both Salesforce Classic and Lightning editions." },
-      { q: 'Can I map custom fields?', a: "Yes. You can map any BurFlow lead property to any Salesforce field, including custom fields." },
+      { q: 'Does BurFlow support Salesforce Classic/Lightning or custom fields?', a: 'BurFlow does not connect to Salesforce directly, so editions and custom fields are handled entirely by your receiving automation, which can map the webhook payload however you need.' },
+      { q: 'Will BurFlow create Opportunities or trigger Salesforce flows?', a: 'No. BurFlow only sends the lead webhook; anything that happens in Salesforce is done by your receiver.' },
     ],
   },
   slack: {
-    name: 'Slack',
+    name: 'Slack lead alerts',
     icon: '\u{1F4AC}',
-    description: 'Get instant notifications in Slack when a visitor qualifies, books a demo, or asks a question that needs human attention.',
+    description: 'BurFlow can post a lead alert to Slack through an incoming-webhook URL you paste in Settings → Notifications. That is the whole Slack feature: lead alerts, not a Slack app, handover channel, or daily summary.',
     benefits: [
-      'Real-time notifications for qualified leads',
-      'Demo booking alerts in your sales channel',
-      'Human handover notifications for support teams',
-      'Daily summary of conversation activity',
+      'Slack alert when a lead is captured or qualifies, subject to your notification threshold',
+      'Lead details in the alert so the team can follow up fast',
+      'Works alongside email lead alerts',
     ],
     setupSteps: [
-      'Create a Slack webhook in your workspace settings',
-      'Paste the webhook URL in BurFlow Settings \u2192 Notifications',
-      'Choose which events trigger notifications',
-      'Select the channel for each notification type',
+      'Create an incoming webhook in your Slack workspace for the channel that should get lead alerts',
+      'Paste the webhook URL in BurFlow Settings → Notifications (Slack Webhook URL)',
+      'Choose your lead-alert threshold and save',
     ],
     useCases: [
-      { title: 'Sales Team Alerts', description: "When a visitor qualifies as sales-qualified on your pricing page, your sales team gets a Slack message with the lead details and conversation summary." },
-      { title: 'Support Escalation', description: "When a visitor asks a question BurFlow cannot answer, the support team gets notified in Slack with the full conversation context." },
+      { title: 'Sales team alerts', description: 'A visitor qualifies on your pricing page and the sales channel gets a Slack lead alert with the lead details.' },
     ],
     faqs: [
-      { q: 'Can I customize the notification format?', a: "Yes. You can customize which fields appear in the notification and add custom context like team tags or priority levels." },
-      { q: 'Does this work with Slack channels?', a: "Yes. You can send notifications to any Slack channel or DM." },
+      { q: 'Can I pick different channels or formats per event?', a: 'No. There is one Slack webhook URL for lead alerts, with a fixed alert format. Booking, handoff, and daily-summary Slack messages are not sent.' },
+      { q: 'Does this work with any Slack channel?', a: 'Yes — whichever channel your incoming-webhook URL points at.' },
     ],
   },
   zapier: {
-    name: 'Zapier',
+    name: 'Zapier (via webhook)',
     icon: '\u26A1',
-    description: 'Connect BurFlow to 5,000+ apps with no-code automations. Trigger actions when leads qualify, book demos, or ask specific questions.',
+    description: 'There is no BurFlow app in the Zapier directory and no Zapier triggers to pick. What works: create a Zap with a Webhooks by Zapier catch hook, then point a BurFlow lead webhook at that catch-hook URL.',
     benefits: [
-      'Connect to 5,000+ apps without writing code',
-      'Trigger automations on lead qualification',
-      'Sync data to Google Sheets, Notion, Airtable, and more',
-      'Build custom workflows in minutes',
+      'Lead events (lead.captured, lead.qualified) delivered to your Zapier catch hook',
+      'From there, your Zap can write to Sheets, a CRM, or any app you connect in Zapier',
+      'Signed deliveries with retry and delivery history on the BurFlow side',
     ],
     setupSteps: [
-      'Create a Zapier account (free tier works)',
-      'Search for "BurFlow" in Zapier app directory',
-      'Choose a trigger (e.g., "New Qualified Lead")',
-      'Connect your BurFlow account with your API key',
-      'Set up the action (e.g., "Create Google Sheet row")',
+      'In Zapier, create a Zap with the Webhooks by Zapier “Catch Hook” trigger and copy its URL',
+      'In BurFlow, go to Settings → Webhooks and add the catch-hook URL',
+      'Choose lead.captured and/or lead.qualified',
+      'Finish the Zap actions in Zapier (for example, create a CRM contact or a Sheet row)',
     ],
     useCases: [
-      { title: 'Lead Logging', description: "Every qualified lead automatically gets logged to a Google Sheet for tracking and reporting." },
-      { title: 'CRM Sync', description: "When a lead qualifies, create a contact in any CRM \u2014 HubSpot, Pipedrive, Freshsales, or custom databases." },
+      { title: 'Lead logging', description: 'Every captured lead webhook reaches your Zap, which appends it to a Google Sheet.' },
+      { title: 'CRM sync via your Zap', description: 'Your Zap creates the contact in HubSpot, Pipedrive, or another CRM you connect — BurFlow itself does not sync to any CRM.' },
     ],
     faqs: [
-      { q: 'Do I need a paid Zapier plan?', a: "No. Zapier's free plan includes 100 tasks/month, which is enough for most startups." },
-      { q: 'What triggers are available?', a: 'Triggers include: New Lead, Lead Qualified, Demo Booked, Conversation Started, and Custom Events.' },
+      { q: 'What BurFlow triggers exist in Zapier?', a: 'None — there is no BurFlow Zapier app. The trigger is a generic catch hook receiving lead.captured / lead.qualified webhooks. Demo-booked and conversation events are not emitted.' },
+      { q: 'Do I need a paid Zapier plan?', a: 'That depends on your Zap (multi-step Zaps and some apps need a paid Zapier plan). BurFlow only sends the webhook.' },
     ],
   },
   intercom: {
-    name: 'Intercom',
+    name: 'Intercom (via webhook)',
     icon: '\u{1F535}',
-    description: 'Use BurFlow for top-of-funnel qualification and hand off qualified conversations to Intercom for ongoing support.',
+    description: 'BurFlow does not hand conversations off to Intercom, tag Intercom contacts, or transfer conversation history. A lead webhook can notify your own system when a lead is captured or qualifies; the conversation itself stays in BurFlow.',
     benefits: [
-      'Seamless handoff from BurFlow to Intercom',
-      'Qualified leads get tagged in Intercom',
-      'Conversation history transfers automatically',
-      'Best of both worlds: AI qualification + human support',
+      'Lead events (lead.captured, lead.qualified) to an endpoint or automation you configure',
+      'Your automation can create or update records in Intercom or elsewhere',
+      'Human handoff requests are captured in BurFlow for your team',
     ],
     setupSteps: [
-      'Get your Intercom API token from Settings \u2192 Intercom',
-      'Enter the token in BurFlow Settings \u2192 Integrations',
-      'Configure handoff rules (e.g., hand off after 3 questions)',
-      'Test with a sample conversation',
+      'Create the receiving side: your own endpoint or an automation tool that writes to Intercom',
+      'In BurFlow, go to Settings → Webhooks and add that URL',
+      'Choose lead.captured and/or lead.qualified, and save the signing secret',
     ],
     useCases: [
-      { title: 'Hybrid Support Model', description: "BurFlow handles initial qualification and common questions, then hands off complex issues to your support team in Intercom." },
-      { title: 'Lead-to-Support Pipeline', description: "Qualified leads get passed to Intercom with full context, so your team can follow up without asking the visitor to repeat themselves." },
+      { title: 'Notify your support stack', description: 'A qualified lead webhook alerts your automation, which can open a task or record in the tool your team already watches.' },
     ],
     faqs: [
-      { q: 'Does this replace Intercom?', a: "No. BurFlow handles top-of-funnel qualification and demo booking. Intercom handles ongoing support and customer communication." },
-      { q: 'Can I customize when the handoff happens?', a: "Yes. You can set rules based on conversation length, topic, buying intent, or visitor behavior." },
+      { q: 'Does the conversation move into Intercom?', a: 'No. There is no Intercom token entry, handoff rule, or history transfer in BurFlow.' },
+      { q: 'Does this replace Intercom?', a: 'No — and it does not integrate with it natively either. BurFlow qualifies visitors and captures leads/requests on your website; Intercom remains a separate tool.' },
     ],
   },
   calendly: {
-    name: 'Calendly',
+    name: 'Calendly & booking requests',
     icon: '\u{1F4C5}',
-    description: 'Let visitors book demos directly through your Calendly link inside the BurFlow chat widget.',
+    description: 'BurFlow has no Calendly embed, booking-link setting, or calendar sync, and it cannot check availability or prevent double-booking. What it does: take a demo/appointment/table request in chat (name, contact, preferred date/time) for your team to confirm, and share a booking link if you put one in your knowledge base.',
     benefits: [
-      'Embed Calendly booking inside the chat widget',
-      'Auto-fill visitor info from the conversation',
-      'Sync booking data back to BurFlow leads',
-      'No double-booking or scheduling conflicts',
+      'In-chat booking requests with preferred date/time, collected conversationally',
+      'Requests land in the lead inbox; your team confirms or suggests another time',
+      'Confirmed bookings export as a calendar (.ics) file your calendar app can import',
+      'If your knowledge base contains your Calendly (or similar) link, answers can share it',
     ],
     setupSteps: [
-      'Copy your Calendly booking link',
-      'Paste it in BurFlow Settings \u2192 Booking \u2192 Calendly URL',
-      'Enable the "Book a Demo" button in the chat widget',
-      'Test by starting a conversation and clicking the booking button',
+      'Nothing to connect: booking requests work in the widget as a request flow',
+      'Optionally add your Calendly link to your website/knowledge base so grounded answers can share it',
+      'Confirm or decline requests in the BurFlow lead inbox, then download the .ics file if you want it on a calendar',
     ],
     useCases: [
-      { title: 'Instant Demo Booking', description: "When a visitor expresses interest, BurFlow shows a Calendly embed right in the chat. No redirect, no form, no friction." },
-      { title: 'Meeting Scheduling', description: "For sales calls, let visitors pick a time that works for them without leaving the conversation." },
+      { title: 'Demo requests without a form', description: 'A visitor asks for a demo, BurFlow collects name, contact, and preferred time, and clearly tells them it is a request until your team confirms.' },
     ],
     faqs: [
-      { q: 'Does this require a paid Calendly plan?', a: "No. Calendly's free plan works with BurFlow. Paid plans add features like team scheduling and integrations." },
-      { q: 'Can I use a different scheduling tool?', a: "Yes. Any scheduling tool with a booking link (SavvyCal, Cal.com, TidyCal) works by pasting the URL in BurFlow settings." },
+      { q: 'Are reminders sent to the visitor?', a: 'No. Reminder entries are queued in BurFlow only and no reminder message is sent. Importing the .ics file lets your calendar app fire its own alarms, or your team can contact the visitor.' },
+      { q: 'Can visitors pick a real available slot?', a: 'Not inside BurFlow — there is no availability check. For real slot picking, share your Calendly/Cal.com link via your knowledge base and let that tool handle scheduling.' },
     ],
   },
 };
@@ -189,7 +182,7 @@ export default function IntegrationArticle() {
     <>
       <SEO
         title={`${data.name} Integration | BurFlow + ${data.name}`}
-        description={`Connect BurFlow to ${data.name} to sync leads, automate follow-ups, and trigger workflows. Set up in minutes.`}
+        description={`${data.description}`}
         canonicalPath={`/integrations/${slug}`}
       />
       <article className="mx-auto max-w-3xl px-6 pt-24 pb-20">
@@ -209,7 +202,7 @@ export default function IntegrationArticle() {
           </div>
 
           {/* Benefits */}
-          <h2 className="mt-12 text-2xl font-bold text-[var(--color-neutral-900)]">Why connect {data.name}?</h2>
+          <h2 className="mt-12 text-2xl font-bold text-[var(--color-neutral-900)]">What actually works</h2>
           <ul className="mt-6 space-y-3">
             {data.benefits.map((benefit) => (
               <li key={benefit} className="flex gap-3 text-[var(--color-neutral-700)]">
@@ -261,8 +254,8 @@ export default function IntegrationArticle() {
 
           {/* CTA */}
           <div className="mt-14 rounded-2xl bg-[var(--color-accent-600)] p-8 text-center">
-            <h2 className="text-2xl font-bold text-white">Try BurFlow with {data.name}</h2>
-            <p className="mt-2 text-white/80">Set up in minutes. Free to start.</p>
+            <h2 className="text-2xl font-bold text-white">Try BurFlow</h2>
+            <p className="mt-2 text-white/80">Scan your website, add the widget, and route leads by webhook.</p>
             <div className="mt-6 flex flex-wrap justify-center gap-3">
               <Link
                 to="/signup"

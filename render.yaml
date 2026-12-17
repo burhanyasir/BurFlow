@@ -89,7 +89,12 @@ services:
       - key: SITE_URL
         value: https://bur-flow.vercel.app
 
-      # --- Email (Resend; optional until a verified domain exists) ---
+      # --- Email (Resend) ---
+      # RESEND_API_KEY is required in production. EMAIL_FROM below is
+      # Resend's onboarding sender, which ONLY delivers to the Resend
+      # account owner's own address — verify a sending domain in Resend
+      # (SPF/DKIM DNS) and change EMAIL_FROM to an address on that domain
+      # or customer verification/reset/invite email will be rejected.
       - key: RESEND_API_KEY
         sync: false
       - key: EMAIL_FROM

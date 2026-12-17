@@ -148,7 +148,7 @@ function buildOffTopicRedirects(companyName: string): Record<string, string> {
 
 const BETTER_ENDINGS: Record<string, { response: string; finalCTA?: string }> = {
   'all the information i need': { response: 'Glad that covered everything. The trial is open whenever you are ready.', finalCTA: 'start_free_trial' },
-  'answers my questions': { response: 'Good, glad that cleared things up. If you want to try it, you can start a free trial anytime.', finalCTA: 'start_free_trial' },
+  'answers my questions': { response: 'Good, glad that cleared things up. If you want to try it, you can start on the Free plan anytime.', finalCTA: 'start_free_trial' },
   'good for now': { response: 'No problem — I am here when you need me.', finalCTA: undefined },
   bye: { response: 'Take care. Message me anytime.', finalCTA: undefined },
   goodbye: { response: 'Take care. Message me anytime.', finalCTA: undefined },
@@ -500,12 +500,12 @@ const INDUSTRY_PATTERNS: Array<{ pattern: RegExp; industry: string; context: str
 
 const INDUSTRY_SPECIFIC_RESPONSES: Record<string, Array<{ pattern: RegExp; response: string }>> = {
   ecommerce: [
-    { pattern: /\bshopify\b/i, response: 'If you are on Shopify, it connects directly to your product catalog and order data. ' },
-    { pattern: /\bproduct\b|\border\b|\breturn\b|\bshipping\b/i, response: 'For ecommerce, it handles product questions, order status, returns, and shipping inquiries on their own. ' },
-    { pattern: /.*/, response: 'For ecommerce, it handles the common questions customers ask — products, orders, shipping. ' },
+    { pattern: /\bshopify\b/i, response: 'If you are on Shopify, the widget embeds with a snippet and answers from your scanned store pages — there is no Shopify app or order-data connection. ' },
+    { pattern: /\bproduct\b|\border\b|\breturn\b|\bshipping\b/i, response: 'For ecommerce, it answers product, shipping, and returns-policy questions from your store content; it cannot look up a live order status or process a return. ' },
+    { pattern: /.*/, response: 'For ecommerce, it handles the common questions customers ask — products, shipping, and returns policy. ' },
   ],
   healthcare: [
-    { pattern: /\bpatient\b|\bappointment\b/i, response: 'In healthcare, it manages patient inquiries, appointment scheduling, and insurance questions. ' },
+    { pattern: /\bpatient\b|\bappointment\b/i, response: 'In healthcare, it answers service and insurance questions and takes appointment requests your team confirms — it does not check a live calendar. ' },
     { pattern: /.*/, response: 'For healthcare, it helps patients find answers about services, insurance, and appointments. ' },
   ],
   legal: [

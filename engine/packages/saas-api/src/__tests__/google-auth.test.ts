@@ -4,6 +4,8 @@ import {
   createDatabase, UserRepository, TenantRepository, RefreshTokenRepository, WidgetConfigRepository,
 } from '@conversation-engine/saas-core';
 import { createAuthRoutes } from '../routes/auth';
+import { createPasswordResetRoutes } from '../routes/auth-password-reset';
+import { generateToken, comparePassword } from '@conversation-engine/saas-core';
 import type Database from 'better-sqlite3';
 import { join } from 'path';
 import { existsSync, rmSync } from 'fs';
@@ -15,6 +17,7 @@ const JWT_SECRET = 'google-auth-test-secret-at-least-32-chars';
 let db: Database.Database;
 let userRepo: UserRepository;
 let tenantRepo: TenantRepository;
+let refreshTokenRepo: RefreshTokenRepository;
 let app: express.Express;
 let profile: any;
 
@@ -25,12 +28,14 @@ function fakeFetch(url: string) {
   return Promise.resolve({ ok: true, json: async () => profile });
 }
 
-function request(path: string, cookie?: string) {
+function request(path: string, cookie?: string, opts?: { method?: string; headers?: Record<string, string>; body?: any }) {
   return new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: any }>((resolve) => {
     const server = app.listen(0, () => {
       const port = (server.address() as any).port;
-      const headers: Record<string, string> = cookie ? { Cookie: cookie } : {};
-      http.get({ hostname: '127.0.0.1', port, path, headers }, (res) => {
+      const headers: Record<string, string> = { ...(cookie ? { Cookie: cookie } : {}), ...(opts?.headers || {}) };
+      const payload = opts?.body ? JSON.stringify(opts.body) : undefined;
+      if (payload) { headers['Content-Type'] = 'application/json'; headers['Content-Length'] = String(Buffer.byteLength(payload)); }
+      const req = http.request({ hostname: '127.0.0.1', port, path, headers, method: opts?.method || 'GET' }, (res) => {
         let data = '';
         res.on('data', (c) => { data += c; });
         res.on('end', () => {
@@ -40,8 +45,19 @@ function request(path: string, cookie?: string) {
           resolve({ status: res.statusCode || 0, headers: res.headers, body });
         });
       });
+      if (payload) req.write(payload);
+      req.end();
     });
   });
+}
+
+async function googleCallback() {
+  const { state, cookie } = await startFlow();
+  return request(`/api/auth/google/callback?code=abc&state=${encodeURIComponent(state)}`, cookie);
+}
+
+function fragmentToken(location: string): string {
+  return new URLSearchParams(location.split('#')[1]).get('token')!;
 }
 
 async function startFlow() {
@@ -57,10 +73,11 @@ beforeAll(() => {
   db = createDatabase(TEST_DB);
   userRepo = new UserRepository(db);
   tenantRepo = new TenantRepository(db);
-  const refreshTokenRepo = new RefreshTokenRepository(db);
+  refreshTokenRepo = new RefreshTokenRepository(db);
   const widgetConfigRepo = new WidgetConfigRepository(db);
   app = express();
   app.use(express.json());
+  app.use('/api/auth', createPasswordResetRoutes(userRepo, refreshTokenRepo));
   app.use('/api/auth', createAuthRoutes(userRepo, tenantRepo, refreshTokenRepo, JWT_SECRET, widgetConfigRepo, undefined, undefined, {
     clientId: 'test-client-id',
     clientSecret: 'test-client-secret',
@@ -93,7 +110,7 @@ describe('Google sign-in', () => {
   });
 
   it('callback creates a verified account and workspace for a new Google user', async () => {
-    profile = { email: 'New@Gmail.com', email_verified: true, name: 'New Person', picture: 'https://example.com/a.png' };
+    profile = { sub: 'google-sub-new', email: 'New@Gmail.com', email_verified: true, name: 'New Person', picture: 'https://example.com/a.png' };
     const { state, cookie } = await startFlow();
     const res = await request(`/api/auth/google/callback?code=abc&state=${encodeURIComponent(state)}`, cookie);
     expect(res.status).toBe(302);
@@ -102,13 +119,14 @@ describe('Google sign-in', () => {
     const user = userRepo.findByEmail('new@gmail.com');
     expect(user).not.toBeNull();
     expect(user!.emailVerified).toBe(true);
+    expect(user!.googleSub).toBe('google-sub-new');
     expect(tenantRepo.findByOwner(user!.id)).toHaveLength(1);
   });
 
   it('callback links to the existing account with the same verified email', async () => {
     const existing = userRepo.create({ email: 'owner@company.com', password: 'password123', name: 'Owner' });
     const tenant = tenantRepo.create({ name: 'Owner Co', ownerId: existing.id });
-    profile = { email: 'owner@company.com', email_verified: true, name: 'Owner' };
+    profile = { sub: 'google-sub-owner', email: 'owner@company.com', email_verified: true, name: 'Owner' };
     const { state, cookie } = await startFlow();
     const res = await request(`/api/auth/google/callback?code=abc&state=${encodeURIComponent(state)}`, cookie);
     expect(res.status).toBe(302);
@@ -116,6 +134,7 @@ describe('Google sign-in', () => {
     const after = userRepo.findByEmail('owner@company.com');
     expect(after!.id).toBe(existing.id);
     expect(after!.emailVerified).toBe(true);
+    expect(after!.googleSub).toBe('google-sub-owner');
     expect(tenantRepo.findByOwner(existing.id).map((t) => t.id)).toEqual([tenant.id]);
   });
 
@@ -123,7 +142,7 @@ describe('Google sign-in', () => {
     const squatter = userRepo.create({ email: 'squatted@company.com', password: 'attacker-chosen-1', name: 'Squatter' });
     expect(squatter.emailVerified).toBeFalsy();
     const beforeHash = userRepo.findByEmail('squatted@company.com')!.passwordHash;
-    profile = { email: 'squatted@company.com', email_verified: true, name: 'Real Owner' };
+    profile = { sub: 'google-sub-squatted', email: 'squatted@company.com', email_verified: true, name: 'Real Owner' };
     const { state, cookie } = await startFlow();
     const res = await request(`/api/auth/google/callback?code=abc&state=${encodeURIComponent(state)}`, cookie);
     expect(res.status).toBe(302);
@@ -134,7 +153,7 @@ describe('Google sign-in', () => {
   });
 
   it('callback rejects an unverified Google email', async () => {
-    profile = { email: 'victim@company.com', email_verified: false, name: 'Attacker' };
+    profile = { sub: 'google-sub-attacker', email: 'victim@company.com', email_verified: false, name: 'Attacker' };
     const { state, cookie } = await startFlow();
     const res = await request(`/api/auth/google/callback?code=abc&state=${encodeURIComponent(state)}`, cookie);
     expect(res.headers.location).toContain('error=google_email_unverified');
@@ -142,9 +161,144 @@ describe('Google sign-in', () => {
   });
 
   it('callback rejects a state that does not match the cookie', async () => {
-    profile = { email: 'new@gmail.com', email_verified: true, name: 'New Person' };
+    profile = { sub: 'google-sub-new', email: 'new@gmail.com', email_verified: true, name: 'New Person' };
     const { state } = await startFlow();
     const res = await request(`/api/auth/google/callback?code=abc&state=${encodeURIComponent(state)}`, 'burflow_google_state=forged');
     expect(res.headers.location).toContain('error=google_state_mismatch');
   });
+
+  it('repeat Google sign-in with the same sub creates no duplicate user or workspace', async () => {
+    profile = { sub: 'google-sub-repeat', email: 'repeat@gmail.com', email_verified: true, name: 'Repeat' };
+    const first = await googleCallback();
+    expect(first.headers.location).toContain('/auth/google/callback#');
+    const user = userRepo.findByEmail('repeat@gmail.com')!;
+    const second = await googleCallback();
+    expect(second.headers.location).toContain('/auth/google/callback#');
+    expect(userRepo.findByEmail('repeat@gmail.com')!.id).toBe(user.id);
+    expect(tenantRepo.findByOwner(user.id)).toHaveLength(1);
+  });
+
+  it('same email with a different Google sub must not silently link', async () => {
+    const existing = userRepo.create({ email: 'bound@company.com', password: 'password123', name: 'Bound' });
+    userRepo.update(existing.id, { emailVerified: true, googleSub: 'google-sub-original' });
+    profile = { sub: 'google-sub-different', email: 'bound@company.com', email_verified: true, name: 'Impostor' };
+    const res = await googleCallback();
+    expect(res.headers.location).toContain('error=google_account_mismatch');
+    expect(res.headers.location).not.toContain('token=');
+    expect(userRepo.findByEmail('bound@company.com')!.googleSub).toBe('google-sub-original');
+  });
+
+  it('sub bound to one account with the email of another is a conflict, not a merge', async () => {
+    const a = userRepo.create({ email: 'a@company.com', password: 'password123', name: 'A' });
+    userRepo.update(a.id, { emailVerified: true, googleSub: 'google-sub-a' });
+    userRepo.create({ email: 'b@company.com', password: 'password123', name: 'B' });
+    profile = { sub: 'google-sub-a', email: 'b@company.com', email_verified: true, name: 'A' };
+    const res = await googleCallback();
+    expect(res.headers.location).toContain('error=google_account_conflict');
+    expect(res.headers.location).not.toContain('token=');
+  });
+
+  it('bound sub signs in even after the Google email changed, without rewriting the stored email', async () => {
+    const existing = userRepo.create({ email: 'old@company.com', password: 'password123', name: 'Moved' });
+    const tenant = tenantRepo.create({ name: 'Moved Co', ownerId: existing.id });
+    userRepo.update(existing.id, { emailVerified: true, googleSub: 'google-sub-moved' });
+    profile = { sub: 'google-sub-moved', email: 'new-address@gmail.com', email_verified: true, name: 'Moved' };
+    const res = await googleCallback();
+    expect(res.headers.location).toContain('/auth/google/callback#');
+    expect(userRepo.findByEmail('old@company.com')!.id).toBe(existing.id);
+    expect(userRepo.findByEmail('new-address@gmail.com')).toBeNull();
+    expect(tenantRepo.findByOwner(existing.id).map((t) => t.id)).toEqual([tenant.id]);
+  });
+
+  it('callback rejects a profile without a Google sub', async () => {
+    profile = { email: 'nosub@gmail.com', email_verified: true, name: 'No Sub' };
+    const res = await googleCallback();
+    expect(res.headers.location).toContain('error=google_profile_failed');
+    expect(userRepo.findByEmail('nosub@gmail.com')).toBeNull();
+  });
+
+  it('linking to a verified account keeps its password and sessions', async () => {
+    const existing = userRepo.create({ email: 'verified@company.com', password: 'keep-this-password', name: 'Verified' });
+    userRepo.update(existing.id, { emailVerified: true });
+    tenantRepo.create({ name: 'Verified Co', ownerId: existing.id });
+    const before = userRepo.findByEmail('verified@company.com')!;
+    profile = { sub: 'google-sub-verified', email: 'verified@company.com', email_verified: true, name: 'Verified' };
+    const res = await googleCallback();
+    expect(res.headers.location).toContain('/auth/google/callback#');
+    const after = userRepo.findByEmail('verified@company.com')!;
+    expect(after.passwordHash).toBe(before.passwordHash);
+    expect(comparePassword('keep-this-password', after.passwordHash)).toBe(true);
+    expect(after.tokenVersion).toBe(before.tokenVersion);
+  });
+
+  it('unverified link revokes refresh sessions AND outstanding access JWTs', async () => {
+    const squatter = userRepo.create({ email: 'hijack@company.com', password: 'attacker-chosen-1', name: 'Squatter' });
+    tenantRepo.create({ name: 'Hijack Co', ownerId: squatter.id });
+    // Attacker session issued before the real owner links via Google.
+    const attackerToken = generateToken({ sub: squatter.id, email: squatter.email, name: squatter.name, tv: squatter.tokenVersion }, JWT_SECRET);
+    refreshTokenRepo.create(squatter.id, 'attacker-refresh-token', new Date(Date.now() + 86400000).toISOString());
+    const meBefore = await request('/api/auth/me', undefined, { headers: { Authorization: `Bearer ${attackerToken}` } });
+    expect(meBefore.status).toBe(200);
+
+    profile = { sub: 'google-sub-hijack', email: 'hijack@company.com', email_verified: true, name: 'Real Owner' };
+    const res = await googleCallback();
+    expect(res.headers.location).toContain('/auth/google/callback#');
+
+    const meAfter = await request('/api/auth/me', undefined, { headers: { Authorization: `Bearer ${attackerToken}` } });
+    expect(meAfter.status).toBe(401);
+    const refresh = await request('/api/auth/refresh', undefined, { method: 'POST', body: { refreshToken: 'attacker-refresh-token' } });
+    expect(refresh.status).toBe(401);
+    // The Google-issued session at the new token version works.
+    const ownerToken = fragmentToken(res.headers.location as string);
+    const meOwner = await request('/api/auth/me', undefined, { headers: { Authorization: `Bearer ${ownerToken}` } });
+    expect(meOwner.status).toBe(200);
+    expect(meOwner.body.user.email).toBe('hijack@company.com');
+  }, 30000);
+});
+
+describe('access JWT revocation on password rotation', () => {
+  it('password change kills the old access token and returns a working fresh session', async () => {
+    const user = userRepo.create({ email: 'rotate@company.com', password: 'old-password-1', name: 'Rotate' });
+    userRepo.update(user.id, { emailVerified: true });
+    tenantRepo.create({ name: 'Rotate Co', ownerId: user.id });
+    const login = await request('/api/auth/login', undefined, { method: 'POST', body: { email: 'rotate@company.com', password: 'old-password-1' } });
+    expect(login.status).toBe(200);
+    const oldToken = login.body.token;
+
+    const change = await request('/api/auth/password', undefined, {
+      method: 'PUT', headers: { Authorization: `Bearer ${oldToken}` },
+      body: { currentPassword: 'old-password-1', newPassword: 'new-password-2' },
+    });
+    expect(change.status).toBe(200);
+    expect(change.body.token).toBeTruthy();
+
+    const meOld = await request('/api/auth/me', undefined, { headers: { Authorization: `Bearer ${oldToken}` } });
+    expect(meOld.status).toBe(401);
+    const meNew = await request('/api/auth/me', undefined, { headers: { Authorization: `Bearer ${change.body.token}` } });
+    expect(meNew.status).toBe(200);
+    const refreshOld = await request('/api/auth/refresh', undefined, { method: 'POST', body: { refreshToken: login.body.refreshToken } });
+    expect(refreshOld.status).toBe(401);
+  }, 30000);
+
+  it('password reset kills outstanding access tokens', async () => {
+    const user = userRepo.create({ email: 'reset@company.com', password: 'old-password-1', name: 'Reset' });
+    userRepo.update(user.id, { emailVerified: true, resetToken: 'raw-reset-token', resetTokenExpiry: new Date(Date.now() + 3600000).toISOString() });
+    tenantRepo.create({ name: 'Reset Co', ownerId: user.id });
+    const token = generateToken({ sub: user.id, email: user.email, name: user.name, tv: user.tokenVersion }, JWT_SECRET);
+    const reset = await request('/api/auth/reset-password', undefined, { method: 'POST', body: { token: 'raw-reset-token', password: 'brand-new-password' } });
+    expect(reset.status).toBe(200);
+    const me = await request('/api/auth/me', undefined, { headers: { Authorization: `Bearer ${token}` } });
+    expect(me.status).toBe(401);
+  }, 30000);
+
+  it('logout kills the access token, not just the refresh token', async () => {
+    const user = userRepo.create({ email: 'logout@company.com', password: 'password-123', name: 'Logout' });
+    userRepo.update(user.id, { emailVerified: true });
+    tenantRepo.create({ name: 'Logout Co', ownerId: user.id });
+    const login = await request('/api/auth/login', undefined, { method: 'POST', body: { email: 'logout@company.com', password: 'password-123' } });
+    const out = await request('/api/auth/logout', undefined, { method: 'POST', headers: { Authorization: `Bearer ${login.body.token}` }, body: {} });
+    expect(out.status).toBe(200);
+    const me = await request('/api/auth/me', undefined, { headers: { Authorization: `Bearer ${login.body.token}` } });
+    expect(me.status).toBe(401);
+  }, 30000);
 });

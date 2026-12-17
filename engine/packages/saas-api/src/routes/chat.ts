@@ -10,7 +10,7 @@ import {
   Lead,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
-import { requireJsonObject, MESSAGE_MAX } from '../middleware/validate';
+import { requireJsonObject, MESSAGE_MAX, isValidSessionId } from '../middleware/validate';
 import { createRateLimit } from '../middleware/rate-limit';
 import { openSessionEventStream } from '../services/takeover-events';
 import {
@@ -24,7 +24,10 @@ import { executePipeline, getState } from '../orchestrator';
 import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
-import { advanceBooking, bookingSummary, BookingDraft, detectEmergency, EMERGENCY_REPLY } from '../services/booking';
+import { advanceBooking, bookingSummary, BookingDraft, detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY } from '../services/booking';
+import { randomUUID } from 'crypto';
+import { detectDbQuestion, answerFromSyncedRecords } from '../services/db-connector';
+import type { DataSourceStore } from '../services/db-connector';
 
 const logger = createLogger('saas-api:chat');
 
@@ -59,6 +62,55 @@ const chatTenantLimiter = createRateLimit({
   keyFn: (req) => `tenant:${req.tenantId || 'unknown'}`,
   message: RATE_LIMIT_MESSAGE,
 });
+
+// Operator-message polling (widget polls every 4s = 15/min per visitor).
+// Previously only the global per-IP limiter bounded it, so one widget
+// token could burn the whole IP budget on history polls and starve chat
+// for everyone behind the same NAT. 60/min per IP+tenant leaves room for
+// a few simultaneous visitors per IP.
+const chatHistoryLimiter = createRateLimit({
+  windowMs: RATE_LIMIT_WINDOW_MS,
+  max: 60,
+  keyFn: (req) => `history:${req.ip || 'unknown'}:${req.tenantId || 'unknown'}`,
+  message: RATE_LIMIT_MESSAGE,
+});
+
+/**
+ * Session ids are bearer capabilities within a tenant: whoever presents
+ * one can read that visitor's operator messages, subscribe to takeover
+ * events, and continue the conversation (including booking drafts that
+ * echo name/contact). They must therefore be bounded, well-formed
+ * strings — previously any JSON value of any length (up to the 10MB
+ * body) was accepted and used as a DB/map key. The widget mints
+ * `session_<uuid>`; UUIDs and other slug-like ids from API clients fit
+ * the same charset.
+ */
+export { isValidSessionId };
+
+// Long-lived SSE takeover streams: each holds a socket, a heartbeat
+// interval and a hub listener. Without a cap, one widget token could
+// open unbounded streams and exhaust file descriptors / memory.
+// Legitimate use is one stream per visitor tab.
+export const MAX_EVENT_STREAMS_PER_IP = 20;
+export const MAX_EVENT_STREAMS_PER_TENANT = 200;
+const eventStreamsByIp = new Map<string, number>();
+const eventStreamsByTenant = new Map<string, number>();
+function acquireEventStream(ip: string, tenantId: string): (() => void) | null {
+  const byIp = eventStreamsByIp.get(ip) || 0;
+  const byTenant = eventStreamsByTenant.get(tenantId) || 0;
+  if (byIp >= MAX_EVENT_STREAMS_PER_IP || byTenant >= MAX_EVENT_STREAMS_PER_TENANT) return null;
+  eventStreamsByIp.set(ip, byIp + 1);
+  eventStreamsByTenant.set(tenantId, byTenant + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const nextIp = (eventStreamsByIp.get(ip) || 1) - 1;
+    if (nextIp <= 0) eventStreamsByIp.delete(ip); else eventStreamsByIp.set(ip, nextIp);
+    const nextTenant = (eventStreamsByTenant.get(tenantId) || 1) - 1;
+    if (nextTenant <= 0) eventStreamsByTenant.delete(tenantId); else eventStreamsByTenant.set(tenantId, nextTenant);
+  };
+}
 
 
 // Widget config changes rarely; a sync DB read per chat turn queued
@@ -149,6 +201,15 @@ export interface LeadCaptureOptions {
   notifyLeadCaptured?: (lead: Lead, context: { message: string }) => void;
   analyticsRepo?: AnalyticsRepository;
   getStarterOptions?: (tenantId: string) => string[] | undefined;
+  /**
+   * Tenant external-DB connector store. When present, questions that
+   * look like database/record lookups are answered from the tenant's
+   * synced records before the normal answer pipeline. Optional and
+   * backwards compatible: absent (or any failure) falls through.
+   */
+  dataSourceStore?: InstanceType<typeof DataSourceStore> | {
+    listSyncedRecords: (tenantId: string, limit?: number) => Promise<any> | any;
+  };
 }
 
 
@@ -287,6 +348,14 @@ export function createChatRoutes(
         return res.status(400).json({ error: 'message is required', code: 'REQUIRED', traceId });
       }
 
+      if (sessionId !== undefined && sessionId !== null && sessionId !== '' && !isValidSessionId(sessionId)) {
+        return res.status(400).json({ error: 'sessionId must be a string of at most 200 characters (letters, digits, . _ : -)', code: 'INVALID_SESSION_ID', traceId });
+      }
+      if (idempotencyKey !== undefined && idempotencyKey !== null && idempotencyKey !== ''
+        && (typeof idempotencyKey !== 'string' || idempotencyKey.length > 128)) {
+        return res.status(400).json({ error: 'idempotencyKey must be a string of at most 128 characters', code: 'INVALID_IDEMPOTENCY_KEY', traceId });
+      }
+
       // Strict runtime payload validation. Rejects non-string messages, oversized
       // messages, and invalid/unsupported image MIME or malformed data URIs before
       // any content reaches the LLM pipeline. Returns 400 to the caller.
@@ -304,7 +373,11 @@ export function createChatRoutes(
         throw validationErr;
       }
 
-      const convSessionId = sessionId || `session_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      // Unguessable session ids: timestamp + 8 Math.random base36 chars
+      // (~41 bits, and the timestamp is known to an attacker) made
+      // session hijacking within a tenant feasible to brute-force
+      // online. UUIDv4 from the CSPRNG instead.
+      const convSessionId = sessionId || `session_${randomUUID()}`;
       fallbackSessionId = convSessionId;
 
       if (leadOptions?.analyticsRepo && leadOptions?.getStarterOptions) {
@@ -496,8 +569,57 @@ export function createChatRoutes(
         return res.json(emergencyPayload);
       }
 
+      // ─── Diagnosis intercept ───────────────────────────────
+      // Same safety class as emergency: never diagnose/prescribe, and
+      // never collect a diagnosis request as a booking service. Any
+      // in-progress booking draft is left intact to continue after.
+      if (detectDiagnosisRequest(normalizedText)) {
+        const diagnosisPayload = {
+          response: DIAGNOSIS_REPLY,
+          sessionId: convSessionId,
+          conversationId: conversation.id,
+          strategy: 'diagnosis_redirect',
+          mood: 'neutral',
+          trustScore: 0,
+          buyingIntentScore: 0,
+          stage: 'safety',
+          composition: {},
+          policy: {},
+          latencyMs: Date.now() - startTime,
+          quickReplies: ['Book an appointment'],
+          uiState: { state: 'safety' },
+          cta: null,
+          suggestedOptions: ['Book an appointment'],
+          productCards: [],
+        };
+        if (!persistenceDegraded) {
+          try {
+            messageRepo.create({
+              conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
+              content: DIAGNOSIS_REPLY, sequenceNumber: conversation.messageCount + 2,
+            });
+            conversationRepo.incrementMessageCount(conversation.id);
+            conversationRepo.incrementMessageCount(conversation.id);
+          } catch { /* answer still returned */ }
+        }
+        if (stream && !String(req.headers.accept || '').includes('application/json')) {
+          res.setHeader('Content-Type', 'text/event-stream');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Connection', 'keep-alive');
+          res.setHeader('X-Accel-Buffering', 'no');
+          res.flushHeaders?.();
+          writeSseEvent(res, { type: 'token', content: DIAGNOSIS_REPLY });
+          writeSseEvent(res, { type: 'ui_state', ...diagnosisPayload });
+          writeSseEvent(res, { type: 'complete', fullContent: DIAGNOSIS_REPLY, turnId: convSessionId, suggestedOptions: diagnosisPayload.suggestedOptions });
+          writeSseEvent(res, { type: 'done', finishReason: 'stop' });
+          return res.end();
+        }
+        return res.json(diagnosisPayload);
+      }
+
       // ─── Booking-request flow ────────────────────────────────
-      // Demo / appointment / table intent is handled deterministically
+      // Demo / appointment / table / viewing / counselling intent is
+      // handled deterministically
       // before the answer pipeline: collect name, contact, date, time
       // and service, then store a tenant-scoped booking lead. It is a
       // request for the team to confirm, never a confirmed booking.
@@ -642,6 +764,7 @@ export function createChatRoutes(
               name: draft.name || null, contact: draft.contact || null,
               date: draft.date || null, time: draft.time || null,
               service: draft.service || null, partySize: draft.partySize || null,
+              qualification: draft.qualification || null,
             },
           };
           if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -657,6 +780,96 @@ export function createChatRoutes(
             return res.end();
           }
           return res.json(bookingPayload);
+        }
+      }
+
+      // ─── Synced database-record answers ──────────────────────
+      // Tenants may connect an external database (see
+      // routes/data-sources.ts); allowlisted rows are synced locally.
+      // Record-lookup questions ("do you have X in stock", "price of
+      // Y", order/status lookups) are answered deterministically from
+      // those tenant-scoped synced records before the answer pipeline.
+      // Any failure, no records, or no confident answer falls through
+      // to the normal pipeline — this block never 502s a visitor turn.
+      if (leadOptions?.dataSourceStore) {
+        try {
+          const detected: any = detectDbQuestion(normalizedText);
+          const isDbQuestion = detected === true
+            || (detected && typeof detected === 'object'
+              && detected.isDbQuestion !== false && detected.detected !== false);
+          if (isDbQuestion) {
+            const listed: any = await (leadOptions.dataSourceStore as any)
+              .listSyncedRecords(tenantId!, 500);
+            const records: any[] = (Array.isArray(listed) ? listed : (listed?.records ?? []))
+              .filter((r: any) => {
+                const owner = r?.tenantId ?? r?.tenant_id;
+                return !owner || owner === tenantId;
+              });
+            if (records.length) {
+              const answered: any = await answerFromSyncedRecords(records, normalizedText, {});
+              const reply = typeof answered === 'string'
+                ? answered
+                : (answered?.response ?? answered?.answer ?? answered?.text);
+              if (typeof reply === 'string' && reply.trim()) {
+                const suggestedOptions: string[] = Array.isArray(answered?.suggestedOptions)
+                  ? answered.suggestedOptions
+                  : Array.isArray(answered?.quickReplies)
+                    ? answered.quickReplies
+                    : ['Check another item', 'Shipping & delivery', 'Talk to the team'];
+
+                if (!persistenceDegraded) {
+                  try {
+                    messageRepo.create({
+                      conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
+                      content: reply, sequenceNumber: conversation.messageCount + 2,
+                    });
+                    conversationRepo.incrementMessageCount(conversation.id);
+                    conversationRepo.incrementMessageCount(conversation.id);
+                  } catch { /* answer still returned */ }
+                }
+                try { usageRepo.incrementMessages(tenantId!, period); } catch { /* non-critical */ }
+
+                const dbPayload = {
+                  response: reply,
+                  sessionId: convSessionId,
+                  conversationId: conversation.id,
+                  strategy: 'db_record',
+                  mood: 'neutral',
+                  trustScore: 0,
+                  buyingIntentScore: 0,
+                  stage: 'discovery',
+                  composition: {},
+                  policy: {},
+                  latencyMs: Date.now() - startTime,
+                  quickReplies: suggestedOptions,
+                  uiState: { state: 'idle' },
+                  cta: null,
+                  suggestedOptions,
+                  productCards: Array.isArray(answered?.productCards) ? answered.productCards : [],
+                };
+                if (stream && !String(req.headers.accept || '').includes('application/json')) {
+                  res.setHeader('Content-Type', 'text/event-stream');
+                  res.setHeader('Cache-Control', 'no-cache');
+                  res.setHeader('Connection', 'keep-alive');
+                  res.setHeader('X-Accel-Buffering', 'no');
+                  res.flushHeaders?.();
+                  writeSseEvent(res, { type: 'token', content: reply });
+                  writeSseEvent(res, { type: 'ui_state', ...dbPayload });
+                  writeSseEvent(res, { type: 'complete', fullContent: reply, turnId: convSessionId, suggestedOptions });
+                  writeSseEvent(res, { type: 'done', finishReason: 'stop' });
+                  return res.end();
+                }
+                return res.json(dbPayload);
+              }
+            }
+          }
+        } catch (err: any) {
+          // Fall through to the normal pipeline. Message only (never
+          // the raw error object) in case it embeds record contents.
+          createContextLogger(logger).error(
+            { tenantId, traceId, error: String(err?.message || err).slice(0, 300) },
+            'Synced-record answer failed — falling through to pipeline',
+          );
         }
       }
 
@@ -960,10 +1173,13 @@ export function createChatRoutes(
   // Only agent-sent messages are returned; AI responses arrive synchronously
   // through the POST /stream SSE channel, so nothing is duplicated client-side.
   // `after` is the highest sequence number the client has already rendered.
-  router.get('/history', (req: Request, res: Response) => {
+  router.get('/history', chatHistoryLimiter, (req: Request, res: Response) => {
     const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
     if (!sessionId) {
       return res.status(400).json({ error: 'sessionId query parameter is required' });
+    }
+    if (!isValidSessionId(sessionId)) {
+      return res.status(400).json({ error: 'sessionId is invalid' });
     }
     const after = Math.max(parseInt(String(req.query.after || '0'), 10) || 0, 0);
 
@@ -996,9 +1212,19 @@ export function createChatRoutes(
     if (!sessionId) {
       return res.status(400).json({ error: 'sessionId query parameter is required' });
     }
+    if (!isValidSessionId(sessionId)) {
+      return res.status(400).json({ error: 'sessionId is invalid' });
+    }
     const tenantId = req.tenantId!;
 
-    const close = openSessionEventStream(res, tenantId, sessionId);
+    const releaseStream = acquireEventStream(req.ip || 'unknown', tenantId);
+    if (!releaseStream) {
+      res.setHeader('Retry-After', '30');
+      return res.status(429).json({ error: 'Too many live event streams. Please retry shortly.' });
+    }
+
+    const closeStream = openSessionEventStream(res, tenantId, sessionId);
+    const close = () => { releaseStream(); closeStream(); };
 
     // If the session is already under human control when the visitor
     // subscribes, push the current state immediately.

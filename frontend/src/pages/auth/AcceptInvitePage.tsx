@@ -7,12 +7,13 @@ import { useToast } from '../../components/ui/Toast';
 
 /**
  * Landing page for team invite links (/invite/:token) created in
- * Settings -> Team Members. No invitation email is sent, so this link is
- * the only delivery path. The API requires the signed-in account's email
- * to match the invited address; this route sits behind ProtectedRoute, so
- * a signed-out invitee is sent to login and returned here afterwards.
- * A brand-new invitee should sign up with the invited email first, then
- * open the link again.
+ * Settings -> Team Members and emailed to the invitee. The API requires
+ * the signed-in account's email to match the invited address AND to be
+ * verified (an unverified account could be someone squatting the
+ * invitee's email); this route sits behind ProtectedRoute, so a
+ * signed-out invitee is sent to login and returned here afterwards.
+ * A brand-new invitee should sign up with the invited email, verify it,
+ * then open the link again.
  */
 export default function AcceptInvitePage() {
   const { token } = useParams<{ token: string }>();
@@ -32,7 +33,7 @@ export default function AcceptInvitePage() {
       try { await refreshUser(); } catch { /* dashboard reload will refresh */ }
       navigate('/dashboard', { replace: true });
     } catch (err: any) {
-      setError(err?.message || 'This invitation could not be accepted. It may have expired, or you may be signed in with a different email than the one invited.');
+      setError(err?.message || 'This invitation could not be accepted. It may have expired, you may be signed in with a different email than the one invited, or your email may not be verified yet.');
     } finally {
       setAccepting(false);
     }
@@ -45,8 +46,15 @@ export default function AcceptInvitePage() {
           You are signed in as <span className="font-medium text-foreground">{user?.email || 'your account'}</span>.
           The invitation only works for the exact email address it was issued to. If that is not
           this account, sign out, sign in (or sign up) with the invited email, then open the
-          invite link again.
+          invite link again. Your email must also be verified before you can accept — check
+          your inbox for the verification link if you have not verified yet.
         </p>
+        {user && user.emailVerified === false && (
+          <p role="alert" className="rounded-xl border border-error-300/40 bg-error-300/10 px-4 py-3 text-sm">
+            This account's email is not verified yet. Verify it from the link in your inbox,
+            then open the invite link again.
+          </p>
+        )}
         {error && (
           <p role="alert" className="rounded-xl border border-error-300/40 bg-error-300/10 px-4 py-3 text-sm">{error}</p>
         )}

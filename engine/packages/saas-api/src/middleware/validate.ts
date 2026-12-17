@@ -308,6 +308,16 @@ export const PASSWORD_MAX = 128;
  *  full prompt-injection payload. 4000 chars (~650 words) is generous. */
 export const MESSAGE_MAX = 4000;
 
+/**
+ * Visitor session ids are bearer capabilities within a tenant (operator
+ * messages, takeover events, booking drafts). Bounded slug-like strings
+ * only — never arbitrary JSON values or multi-KB keys.
+ */
+export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
+export function isValidSessionId(value: unknown): value is string {
+  return typeof value === 'string' && SESSION_ID_RE.test(value);
+}
+
 export const VALID_API_KEY_ROLES = ['admin', 'operator', 'service', 'end-user'] as const;
 export const VALID_SUBSCRIPTION_PLANS = ['free', 'starter', 'professional', 'enterprise', 'pro', 'advanced'] as const;
 export const VALID_KB_SOURCE_TYPES = ['pdf', 'docx', 'text', 'markdown', 'html', 'faq', 'url'] as const;

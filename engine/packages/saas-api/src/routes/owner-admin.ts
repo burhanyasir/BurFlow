@@ -11,6 +11,7 @@ import { parseWhopEvent, whopEventAction } from './whop-webhooks';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { validateUUID } from '../middleware/validate';
 import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
+import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
 
 const logger = createLogger('saas-api:owner-admin');
 
@@ -34,6 +35,7 @@ export function createOwnerAdminRoutes(
   jwtSecret: string,
   signupEventRepo: any,
   db: any,
+  knowledgeDb?: any,
 ): Router {
   const router = Router();
 
@@ -55,6 +57,11 @@ export function createOwnerAdminRoutes(
       }
       if (typeof payload.email !== 'string' || payload.email.toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
         return res.status(403).json({ error: 'Forbidden' });
+      }
+      // Token-version revocation applies to owner-panel tokens too.
+      const ownerUser = userRepo.findById(payload.sub);
+      if (!ownerUser || (payload.tv ?? 0) !== Number(ownerUser.tokenVersion ?? 0)) {
+        return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
       }
       req.user = payload;
       req.tenantId = payload.tenantId;
@@ -391,6 +398,7 @@ export function createOwnerAdminRoutes(
       const { tenantId } = req.params;
       const deleted = tenantRepo.delete(tenantId);
       if (!deleted) return res.status(404).json({ error: 'Tenant not found' });
+      purgeTenantKnowledgePipeline(knowledgeDb || db, tenantId);
 
       createContextLogger(logger).info({ tenantId }, 'Owner deleted tenant');
       res.json({ ok: true });

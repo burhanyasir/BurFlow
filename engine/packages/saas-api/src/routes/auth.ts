@@ -51,6 +51,7 @@ function syncConfigToPipeline(tenantId: string): void {
     method: 'POST',
     headers,
     body: JSON.stringify({ tenantId, config }),
+    signal: AbortSignal.timeout(5000),
   }).catch(() => { /* pipeline may not be available */ });
 }
 
@@ -95,7 +96,7 @@ function safeNextPath(next: unknown): string {
 
 export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRepository, refreshTokenRepo: RefreshTokenRepository, jwtSecret: string, widgetConfigRepo?: WidgetConfigRepository, kbJobQueue?: KbJobQueue, signupEventRepo?: SignupEventRepository, googleOptions?: GoogleOAuthOptions): Router {
   const router = Router();
-  const auth = authMiddleware(jwtSecret);
+  const auth = authMiddleware(jwtSecret, userRepo);
 
 // Role for the JWT: the user's real role in the primary tenant.
   // Team-only members (viewer/support/admin) must never receive an
@@ -109,13 +110,14 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
     }
   }
 
-  function issueSession(user: { id: string; email: string; name: string }, tenant: { id: string } | null | undefined) {
+  function issueSession(user: { id: string; email: string; name: string; tokenVersion?: number }, tenant: { id: string } | null | undefined) {
     const accessToken = generateToken({
       sub: user.id,
       email: user.email,
       name: user.name,
       tenantId: tenant?.id,
       role: roleForTenant(user.id, tenant?.id),
+      tv: user.tokenVersion ?? 0,
     }, jwtSecret);
     const { token: refreshTokenValue, expiresAt } = generateRefreshToken();
     refreshTokenRepo.create(user.id, refreshTokenValue, expiresAt);
@@ -234,6 +236,8 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         subject: 'Verify your email',
         text: `Welcome! Use this link to verify your email:\n\n${frontendBaseUrl()}/verify-email?token=${verificationToken}\n\nThis link expires in 24 hours.`,
         html: `<p>Welcome! Use this link to verify your email:</p><p><a href="${frontendBaseUrl()}/verify-email?token=${verificationToken}">Verify Email</a></p><p>This link expires in 24 hours.</p>`,
+      }).then((sent) => {
+        if (!sent) createContextLogger(baseLogger).error({ to: user.email }, 'Signup verification email was not delivered');
       }).catch((err: any) => {
         createContextLogger(baseLogger).error({ err, to: user.email }, 'Verification email failed (non-fatal)');
       });
@@ -244,6 +248,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         name: user.name,
         tenantId: tenant.id,
         role: 'owner',
+        tv: user.tokenVersion ?? 0,
       }, jwtSecret);
 
       const { token: refreshTokenValue, expiresAt } = generateRefreshToken();
@@ -319,6 +324,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         name: user.name,
         tenantId: primaryTenant?.id,
         role: roleForTenant(user.id, primaryTenant?.id),
+        tv: user.tokenVersion ?? 0,
       }, jwtSecret);
 
       const { token: refreshTokenValue, expiresAt } = generateRefreshToken();
@@ -419,10 +425,18 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         return res.status(401).json({ error: 'Current password is incorrect' });
       }
 
-      userRepo.update(user.id, { passwordHash: hashPassword(newPassword) });
+      // Clear any outstanding reset token too: a leaked/old reset link
+      // must not survive the account holder changing their password.
+      userRepo.update(user.id, { passwordHash: hashPassword(newPassword), resetToken: null, resetTokenExpiry: null });
       refreshTokenRepo.revokeAllForUser(user.id);
+      // Kill every outstanding access JWT too (a stolen token must not
+      // survive the password change), then hand the caller a fresh
+      // session at the new token version so they stay signed in.
+      const rotated = userRepo.incrementTokenVersion(user.id) || user;
+      const tenant = tenantRepo.findByOwner(user.id)[0] || tenantRepo.findByMember(user.id)[0];
+      const session = issueSession(rotated, tenant);
       logAuditEvent(createContextLogger(baseLogger), { event: 'password_change', success: true, userId: user.id, ip: req.ip });
-      res.json({ message: 'Password updated' });
+      res.json({ message: 'Password updated', token: session.accessToken, refreshToken: session.refreshTokenValue });
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'Password change failed');
       res.status(500).json({ error: 'Failed to change password' });
@@ -468,6 +482,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         name: user.name,
         tenantId: primaryTenant?.id,
         role: roleForTenant(user.id, primaryTenant?.id),
+        tv: user.tokenVersion ?? 0,
       }, jwtSecret);
 
       const newRefresh = generateRefreshToken();
@@ -486,6 +501,9 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
   router.post('/logout', auth, (req: Request, res: Response) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
     refreshTokenRepo.revokeAllForUser(req.user.sub);
+    // Logout already revoked every refresh session; bump the token
+    // version so outstanding access JWTs die now, not at 7-day expiry.
+    try { userRepo.incrementTokenVersion(req.user.sub); } catch { /* refresh revoke above already applied */ }
     logAuditEvent(createContextLogger(baseLogger), { event: 'logout', success: true, userId: req.user.sub });
     res.json({ message: 'Logged out' });
   });
@@ -493,9 +511,11 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
   // ── Sign in with Google (OAuth 2.0 authorization-code flow) ──────
   // Enabled only when GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET are set
   // on the server; the values never reach the browser. Account linking
-  // is by Google-verified email: an existing BurFlow account with the
-  // same email is signed in (and marked verified), otherwise a new
-  // account + workspace is provisioned exactly like email signup.
+  // is by Google-verified email plus the bound Google subject id: an
+  // existing BurFlow account with the same email is signed in (and
+  // marked verified) and bound to that subject, a different subject
+  // for the same email is rejected, otherwise a new account +
+  // workspace is provisioned exactly like email signup.
   const GOOGLE_STATE_COOKIE = 'burflow_google_state';
 
   function signGoogleState(next: string): string {
@@ -593,37 +613,71 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       // Only a Google-verified email may link to an existing account;
       // anything else could take over someone else's workspace.
       if (!email || profile.email_verified !== true) return fail('google_email_unverified');
+      // The OIDC subject id is the durable Google identity (emails can
+      // change hands); without it we cannot bind the account safely.
+      const googleSub = typeof profile.sub === 'string' && profile.sub.trim() ? profile.sub.trim() : '';
+      if (!googleSub) return fail('google_profile_failed');
       const name = typeof profile.name === 'string' && profile.name.trim() ? profile.name.trim() : email.split('@')[0];
       const avatarUrl = typeof profile.picture === 'string' && /^https:\/\//.test(profile.picture) ? profile.picture : undefined;
 
-      let user = userRepo.findByEmail(email);
+      // Identity resolution: the bound Google subject wins over email.
+      // - sub bound to account A, profile email belongs to account B:
+      //   conflict, never merge silently.
+      // - email account already bound to a different sub: a different
+      //   Google account presenting the same email must not link.
+      // - sub bound and no conflicting email account: sign in as the
+      //   bound account even if the Google email changed since linking
+      //   (stored email is left unchanged).
+      const bySub = userRepo.findByGoogleSub(googleSub);
+      const byEmail = userRepo.findByEmail(email);
+      if (bySub && byEmail && bySub.id !== byEmail.id) return fail('google_account_conflict');
+      if (byEmail?.googleSub && byEmail.googleSub !== googleSub) return fail('google_account_mismatch');
+
+      let user = bySub || byEmail;
       let tenant: { id: string } | null | undefined;
       if (user) {
-        // Link: same verified email = same person. Mark verified and
-        // fill in the avatar if we do not have one yet.
+        // Link: same verified email (or same bound subject) = same
+        // person. Mark verified, bind the subject if not bound yet,
+        // and fill in the avatar if we do not have one yet.
         // Pre-hijacking guard: if the existing account never verified its
         // email, its password was never proven to belong to the mailbox
         // owner — an attacker may have pre-registered the victim's email.
-        // Rotate to an unusable password and revoke refresh sessions so
-        // only the Google-proven owner keeps access; password reset can
+        // Rotate to an unusable password, revoke refresh sessions, and
+        // bump the token version so outstanding access JWTs die too;
+        // only the Google-proven owner keeps access. Password reset can
         // set a fresh password later.
         const wasUnverified = !user.emailVerified;
         user = userRepo.update(user.id, {
           emailVerified: true,
+          ...(user.googleSub ? {} : { googleSub }),
           ...(wasUnverified ? { passwordHash: hashPassword(randomBytes(32).toString('base64url')) } : {}),
           ...(avatarUrl && !user.avatarUrl ? { avatarUrl } : {}),
         }) || user;
         if (wasUnverified) {
           try { refreshTokenRepo.revokeAllForUser(user.id); } catch { /* session issue below still proceeds */ }
+          user = userRepo.incrementTokenVersion(user.id) || user;
         }
         tenant = tenantRepo.findByOwner(user.id)[0] || tenantRepo.findByMember(user.id)[0];
         if (!tenant) tenant = provisionWorkspace(user);
       } else {
         // New account: random unusable password (Google is the login
         // method; password reset can set one later if wanted).
-        user = userRepo.create({ email, password: randomBytes(32).toString('base64url'), name });
-        user = userRepo.update(user.id, { emailVerified: true, ...(avatarUrl ? { avatarUrl } : {}) }) || user;
-        tenant = provisionWorkspace(user);
+        try {
+          user = userRepo.create({ email, password: randomBytes(32).toString('base64url'), name });
+        } catch {
+          // Concurrent first sign-ins raced on the unique email/sub:
+          // re-resolve instead of 500ing; the winner's account is the
+          // same verified identity.
+          user = userRepo.findByGoogleSub(googleSub) || userRepo.findByEmail(email);
+          if (!user || (user.googleSub && user.googleSub !== googleSub)) return fail('google_failed');
+        }
+        user = userRepo.update(user.id, {
+          emailVerified: true,
+          ...(user.googleSub ? {} : { googleSub }),
+          ...(avatarUrl && !user.avatarUrl ? { avatarUrl } : {}),
+        }) || user;
+        tenant = tenantRepo.findByOwner(user.id)[0] || tenantRepo.findByMember(user.id)[0];
+        if (!tenant) tenant = provisionWorkspace(user);
       }
 
       const { accessToken, refreshTokenValue } = issueSession(user, tenant);

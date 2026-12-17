@@ -105,7 +105,7 @@ describe('booking flow fixtures', () => {
   it('generic request asks which kind, then continues', () => {
     const turns = runFlow(['I would like to book please', 'Book an appointment', 'Omar Farooq']);
     expect(turns[0].draft.awaiting).toBe('kind');
-    expect(turns[0].suggestedOptions).toEqual(['Book a demo', 'Book an appointment', 'Reserve a table']);
+    expect(turns[0].suggestedOptions).toEqual(['Book a demo', 'Book an appointment', 'Reserve a table', 'Schedule a viewing', 'Book counselling']);
     expect(turns[1].draft.kind).toBe('appointment');
     expect(turns[2].draft.name).toBe('Omar Farooq');
   });

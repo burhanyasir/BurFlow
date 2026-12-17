@@ -1,9 +1,9 @@
 const capabilities = [
   'Website-grounded answers',
   'Lead capture',
-  'Demo booking',
+  'Demo requests',
   'Intent qualification',
-  'Knowledge sync',
+  'Website knowledge',
 ];
 
 export function RatingProof() {

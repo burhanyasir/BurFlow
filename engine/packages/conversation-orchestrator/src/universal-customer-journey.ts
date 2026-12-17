@@ -82,7 +82,7 @@ const defaultTemplates: Record<BusinessType, JourneyTemplate> = {
       { id: 'trial', name: 'Trial', description: 'Proof of value with evaluation', keywords: ['trial', 'pilot', 'evaluate', 'test drive'] },
       { id: 'purchase', name: 'Purchase', description: 'Decision and procurement', keywords: ['buy', 'purchase', 'contract', 'sign up'] },
     ],
-    ctas: ['Book demo', 'Start free trial', 'Talk to sales', 'Compare plans'],
+    ctas: ['Book demo', 'Start free', 'Talk to sales', 'Compare plans'],
     enabled: true,
   },
   shopify: {
@@ -588,7 +588,7 @@ export function buildSmartChoices(
     saas: [
       { text: 'Book demo', score: 92, category: 'sales' },
       { text: 'Compare plans', score: 86, category: 'compare' },
-      { text: 'Start free trial', score: 81, category: 'trial' },
+      { text: 'Start free', score: 81, category: 'trial' },
       { text: 'Talk to sales', score: 79, category: 'sales' },
       { text: 'Get pricing', score: 77, category: 'pricing' },
       { text: 'View integrations', score: 74, category: 'product' },

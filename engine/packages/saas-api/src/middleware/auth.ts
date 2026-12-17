@@ -80,7 +80,7 @@ type TenantLike = {
 /** Statuses that may still serve public widget traffic. */
 const SERVABLE_SUBSCRIPTION_STATUSES = new Set(['active', 'trialing', 'past_due']);
 
-function isServableTenant(tenant: TenantLike): boolean {
+export function isServableTenant(tenant: TenantLike): boolean {
   // Rows from the real repository always carry a status; a missing status
   // (partial stub) is not treated as a suspension signal.
   if (!tenant.subscriptionStatus) return true;
@@ -292,7 +292,32 @@ export function verifyWidgetToken(token: string, requestOrigin?: string): { tena
   }
 }
 
-export function authMiddleware(secret: string) {
+export interface TokenVersionLookup {
+  findById(id: string): { tokenVersion?: number } | null;
+}
+
+/**
+ * Access-JWT revocation check. Tokens carry the user's token version
+ * (`tv`) from issue time; password rotation/reset, a Google link onto
+ * an unverified account, and logout bump users.token_version, which
+ * must kill already-issued access JWTs immediately instead of letting
+ * them live out their 7-day expiry. Tokens minted before this claim
+ * existed have no `tv` and count as version 0, so they stay valid
+ * until the first bump. Returns 'ok' | 'revoked' | 'unavailable'.
+ */
+export function checkTokenVersion(payload: JwtPayload, userRepo?: TokenVersionLookup): 'ok' | 'revoked' | 'unavailable' {
+  if (!userRepo) return 'ok';
+  let user: { tokenVersion?: number } | null;
+  try {
+    user = userRepo.findById(payload.sub);
+  } catch {
+    return 'unavailable';
+  }
+  if (!user) return 'revoked';
+  return (payload.tv ?? 0) === Number(user.tokenVersion ?? 0) ? 'ok' : 'revoked';
+}
+
+export function authMiddleware(secret: string, userRepo?: TokenVersionLookup) {
   return (req: Request, res: Response, next: NextFunction) => {
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith('Bearer ')) {
@@ -304,6 +329,13 @@ export function authMiddleware(secret: string) {
     if (!payload) {
       return res.status(401).json({ error: 'Invalid or expired token' });
     }
+    const version = checkTokenVersion(payload, userRepo);
+    if (version === 'unavailable') {
+      return res.status(503).json({ error: 'Session check unavailable' });
+    }
+    if (version === 'revoked') {
+      return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
+    }
 
     req.user = payload;
     req.tenantId = payload.tenantId;
@@ -311,13 +343,15 @@ export function authMiddleware(secret: string) {
   };
 }
 
-export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, tenantRepo?: TenantRepository) {
+export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, tenantRepo?: TenantRepository, userRepo?: TokenVersionLookup) {
   return (req: Request, res: Response, next: NextFunction) => {
     // Try JWT Bearer first (admin dashboard users)
     const authHeader = req.headers.authorization;
     if (authHeader?.startsWith('Bearer ')) {
       const payload = verifyTokenWithAlg(authHeader.slice(7), secret);
-      if (payload && payload.tenantId) {
+      // A revoked dashboard JWT must not keep chat access; fall through
+      // to widget/API-key auth, which a revoked session does not hold.
+      if (payload && payload.tenantId && checkTokenVersion(payload, userRepo) === 'ok') {
         req.user = payload;
         req.tenantId = payload.tenantId;
         return next();
@@ -496,26 +530,37 @@ export function guardPublicWidgetRoutes(
       return next();
     }
 
-    // GET /config and POST /verify — config by widget token. A Bearer JWT is
-    // an authenticated dashboard request and keeps its own auth path; an
-    // invalid/missing widget token is left for the route to reject. A valid
-    // token must still target a real, servable, non-demo (in production)
-    // tenant and satisfy its allowlist.
-    const isTokenConfig = (req.method === 'GET' && path === '/config')
+    // GET /config, /context, /snippet and POST /verify — public widget
+    // surface by widget token (or dashboard Bearer JWT). /context and
+    // /snippet previously bypassed this guard entirely, so a token minted
+    // before suspension (or for a demo tenant in production) kept serving
+    // them and a configured domain allowlist was never checked there.
+    // An invalid/missing token is left for the route to reject. A claimed
+    // tenant must still be real, servable, non-demo (in production) and
+    // satisfy its allowlist.
+    const isTokenConfig = (req.method === 'GET' && (path === '/config' || path === '/context' || path === '/snippet'))
       || (req.method === 'POST' && path === '/verify');
-    if (isTokenConfig && !req.headers.authorization?.startsWith('Bearer ')) {
+    if (isTokenConfig) {
+      const bearer = req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7)
+        : '';
       const token = (typeof req.query.token === 'string' ? req.query.token : '')
         || (req.headers['x-widget-token'] as string)
         || (typeof (req.body as any)?.token === 'string' ? (req.body as any).token : '');
-      if (!token) return next();
+      if (!token && !bearer) return next();
       const origin = req.get('Origin') || req.get('Referer') || undefined;
-      const payload = verifyWidgetToken(token, origin);
+      const payload = token ? verifyWidgetToken(token, origin) : null;
       // Even when verification fails here (e.g. an origin-bound token sent
       // with no Origin), still validate the claimed tenant so the route's
       // own checks can never serve demo branding or bypass an allowlist.
-      // The route remains responsible for rejecting a bad signature.
+      // The route remains responsible for rejecting a bad signature. The
+      // same blocking-only check applies to a Bearer JWT's claimed
+      // tenantId: the payload is decoded WITHOUT trusting it (this guard
+      // has no JWT secret) purely to fail closed for suspended/demo
+      // tenants and allowlist violations — it can only block, never
+      // authorize, and the route still verifies the signature.
       let claimedTenantId = payload?.tenantId;
-      if (!claimedTenantId) {
+      if (!claimedTenantId && token) {
         try {
           const decoded = JSON.parse(
             Buffer.from(token.split('.')[0], 'base64url').toString(),
@@ -524,6 +569,14 @@ export function guardPublicWidgetRoutes(
             claimedTenantId = decoded.tenantId;
           }
         } catch { /* undecodable — route returns 401 */ }
+      }
+      if (!claimedTenantId && bearer) {
+        try {
+          const decoded = JSON.parse(
+            Buffer.from(bearer.split('.')[1] || '', 'base64url').toString(),
+          ) as { tenantId?: unknown };
+          if (typeof decoded.tenantId === 'string') claimedTenantId = decoded.tenantId;
+        } catch { /* undecodable — route returns 401/400 */ }
       }
       if (!claimedTenantId) return next();
       const result = validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, claimedTenantId, req);

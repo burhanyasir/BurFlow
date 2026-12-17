@@ -450,22 +450,30 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
         }
         if (!subBefore) deps.subRepo.init(tenantId, 'free');
         const effectivePlan = (planId || subBefore!.plan) as SubscriptionPlan;
+        // Payload period end wins; fall back to a computed end (yearly
+        // variant = a year) so entitlement never reads a paying tenant
+        // as expired, and never shorten a period already running further.
+        const periodEnd = parsed.currentPeriodEnd
+          || (() => {
+            const yearly = parsed.variantId !== '' && parsed.variantId === getTierWhopPlanId(effectivePlan, 'year');
+            const freshEnd = new Date(Date.now() + (yearly ? 365 : 30) * 86400000).toISOString();
+            const existingEnd = subBefore?.currentPeriodEnd;
+            return existingEnd && existingEnd > freshEnd ? existingEnd : freshEnd;
+          })();
+        // Stamp the period start on a real activation / plan change /
+        // recovery (batch E), but not on a membership.updated no-op for
+        // the already-active same plan, which would move the start.
+        const sameActivePlan = subBefore?.status === 'active' && subBefore.plan === effectivePlan;
         deps.subRepo.update(tenantId, {
           plan: effectivePlan,
           status: 'active',
           paddleSubscriptionId: parsed.membershipId || undefined,
           paddleCustomerId: parsed.customerId || undefined,
           paddlePriceId: parsed.variantId || undefined,
-          // Payload period end wins; fall back to a computed end (yearly
-          // variant = a year) so entitlement never reads a paying tenant
-          // as expired, and never shorten a period already running further.
-          currentPeriodEnd: parsed.currentPeriodEnd
-            || (() => {
-              const yearly = parsed.variantId !== '' && parsed.variantId === getTierWhopPlanId(effectivePlan, 'year');
-              const freshEnd = new Date(Date.now() + (yearly ? 365 : 30) * 86400000).toISOString();
-              const existingEnd = subBefore?.currentPeriodEnd;
-              return existingEnd && existingEnd > freshEnd ? existingEnd : freshEnd;
-            })(),
+          ...(sameActivePlan && subBefore?.currentPeriodStart
+            ? {}
+            : { currentPeriodStart: new Date().toISOString() }),
+          currentPeriodEnd: periodEnd,
           trialEnd: null,
           // null (not undefined) clears a stale cancellation timestamp.
           cancelledAt: null,
@@ -480,6 +488,7 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
         deps.tenantRepo.update(tenantId, {
           plan: effectivePlan,
           subscriptionStatus: 'active',
+          subscriptionPeriodEnd: periodEnd,
           paddleCustomerId: parsed.customerId || undefined,
         } as any);
         recordInvoice(tenantId, parsed, data);

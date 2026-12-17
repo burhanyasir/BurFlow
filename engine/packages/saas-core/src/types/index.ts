@@ -15,6 +15,10 @@ export interface User {
   name: string;
   avatarUrl?: string;
   emailVerified: boolean;
+  /** Google OIDC subject id bound at first Google sign-in; null until linked. */
+  googleSub?: string | null;
+  /** Bumped to revoke every outstanding access JWT (claim `tv`). */
+  tokenVersion: number;
   verificationToken?: string;
   verificationTokenExpiry?: string;
   resetToken?: string;

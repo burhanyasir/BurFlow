@@ -6,21 +6,29 @@ import {
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validateRequiredEnum, validateEmail, validationError, validateUUID, LABEL_MAX } from '../middleware/validate';
+import { getEmailService } from '../services/email';
+import { frontendBaseUrl } from '../services/frontend-url';
 
 // Ownership is never granted by invite or role edit — it only moves via
 // POST /transfer, which also updates tenants.owner_id. Allowing an
 // admin to invite/promote an 'owner' minted a second owner.
 const VALID_TEAM_ROLES = ['admin', 'support_agent', 'viewer'];
 
-// Invitation tokens are bearer credentials for joining the workspace.
-// The create response returns the token once to the admin/owner who
-// minted it (no invitation email is sent, so they must deliver the
-// accept link themselves); list responses never echo tokens.
+// Invitation tokens are bearer credentials for joining the workspace,
+// stored only as SHA-256 hashes. The invite is emailed to the invitee,
+// and the create response also returns the raw token once to the
+// admin/owner who minted it so they can share the accept link manually
+// if the email does not land; list responses never echo tokens.
 function publicInvitation(inv: Invitation) {
   const { token: _token, ...rest } = inv as Invitation & { token?: string };
   return rest;
 }
 const logger = createLogger('saas-api:team');
+
+function escapeHtml(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
 
 export function createTeamRoutes(
   teamRepo: TeamMemberRepository,
@@ -77,10 +85,15 @@ export function createTeamRoutes(
 
   // ── Invite Member ──
 
-  router.post('/invite', requireJsonObject, adminOrOwner, (req: Request, res: Response) => {
+  router.post('/invite', requireJsonObject, adminOrOwner, async (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;
-      const { email, role } = req.body;
+      const { role } = req.body;
+      // Normalize like user emails: A@x.com and a@x.com are one invitee,
+      // not two pending invitations.
+      const email = typeof req.body.email === 'string'
+        ? req.body.email.trim().toLowerCase()
+        : req.body.email;
 
       const errors: any[] = [];
       const emailErr = validateEmail(email, 'email');
@@ -97,7 +110,7 @@ export function createTeamRoutes(
       if (existingMember) return res.status(409).json({ error: 'User is already a team member' });
 
       const existingInvite = invitationRepo.listByTenant(tenantId, 'pending')
-        .find(i => i.email === email);
+        .find(i => i.email.trim().toLowerCase() === email);
       if (existingInvite) return res.status(409).json({ error: 'Invitation already pending for this user' });
 
       const token = require('crypto').randomBytes(32).toString('hex');
@@ -115,7 +128,27 @@ export function createTeamRoutes(
         { email, role },
       );
 
-      res.status(201).json(invitation);
+      // Email the invitee their accept link. Delivery failure is reported
+      // honestly as emailSent:false — the invitation still exists and the
+      // admin can share the link from this response instead.
+      const acceptUrl = `${frontendBaseUrl()}/invite/${encodeURIComponent(token)}`;
+      const tenant = tenantRepo.findById(tenantId);
+      const workspaceName = tenant?.name || 'a BurFlow workspace';
+      const emailSent = await getEmailService().send({
+        to: email,
+        subject: `You have been invited to ${workspaceName} on BurFlow`,
+        text: `${req.user!.name} invited you to join ${workspaceName} on BurFlow as ${role}.\n\nAccept the invitation:\n\n${acceptUrl}\n\nSign in (or sign up) with this email address and verify it first, then open the link. It expires in 7 days.\n\nIf you were not expecting this, you can ignore this email.`,
+        html: `<p>${escapeHtml(req.user!.name)} invited you to join <strong>${escapeHtml(workspaceName)}</strong> on BurFlow as ${escapeHtml(String(role))}.</p><p><a href="${acceptUrl}">Accept invitation</a></p><p>Sign in (or sign up) with this email address and verify it first, then open the link. It expires in 7 days.</p><p>If you were not expecting this, you can ignore this email.</p>`,
+      }).catch((err: any) => {
+        createContextLogger(logger).error({ err, to: email }, 'Invitation email failed');
+        return false;
+      });
+      if (!emailSent) {
+        createContextLogger(logger).error({ to: email, tenantId }, 'Invitation email was not delivered; admin must share the link');
+      }
+
+      // invitation.token is the stored hash — return the raw token once.
+      res.status(201).json({ ...invitation, token, emailSent });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Invite member failed');
       res.status(500).json({ error: 'Failed to invite member' });
@@ -175,6 +208,15 @@ export function createTeamRoutes(
       // an invitation addressed to another person).
       if (!req.user?.sub || req.user.sub !== user.id) {
         return res.status(403).json({ error: 'This invitation was issued to a different account' });
+      }
+      // Pre-hijack guard: an unverified account may have been registered
+      // by someone else squatting the invitee's email. Only a mailbox the
+      // account holder has proven they control may accept.
+      if (!user.emailVerified) {
+        return res.status(403).json({
+          error: 'Verify your email address before accepting this invitation. Check your inbox for the verification link, then open the invite link again.',
+          code: 'EMAIL_NOT_VERIFIED',
+        });
       }
       if (teamRepo.findByTenantAndUser(invitation.tenantId, user.id)) {
         return res.status(409).json({ error: 'User is already a team member' });
@@ -304,8 +346,8 @@ export function createTeamRoutes(
   router.get('/activity', (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;
-      const page = parseInt(req.query.page as string || '1', 10);
-      const limit = parseInt(req.query.limit as string || '20', 10);
+      const page = Math.max(1, parseInt(req.query.page as string || '1', 10) || 1);
+      const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string || '20', 10) || 20));
       const result = activityRepo.listByTenant(tenantId, page, limit);
       res.json(result);
     } catch (err: any) {

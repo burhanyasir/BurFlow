@@ -60,6 +60,7 @@ export class WhatsAppClient {
           'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
+        signal: AbortSignal.timeout(10000),
         body: JSON.stringify({
           messaging_product: 'whatsapp',
           to: toPhoneNumber,

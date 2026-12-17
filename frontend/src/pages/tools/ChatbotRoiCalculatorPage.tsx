@@ -6,6 +6,7 @@ import { GenericToolWrapper } from './GenericToolWrapper';
 import LeadCaptureModal from '../../components/LeadCaptureModal';
 import { track } from '../../lib/analytics';
 import { formatNumber } from '../../utils/formatters';
+import { estimateChatbotRoi } from '../../lib/roi-calculators';
 
 const tool = getToolBySlug('chatbot-roi-calculator')!;
 
@@ -63,23 +64,24 @@ export default function ChatbotRoiCalculatorPage() {
   const [chatbotCost, setChatbotCost] = useState(99);
   const [showLeadModal, setShowLeadModal] = useState(false);
 
-  const results = useMemo(() => {
-    const hoursPerMonth = (tickets * minutesPerTicket) / 60;
-    const supportCostPerMonth = hoursPerMonth * hourlyRate;
-    const deflectedTickets = Math.round(tickets * (deflectionRate / 100));
-    const savedHoursPerMonth = (deflectedTickets * minutesPerTicket) / 60;
-    const savingsBeforeCost = savedHoursPerMonth * hourlyRate;
-    const netMonthly = Math.max(0, savingsBeforeCost - chatbotCost);
-    const netAnnual = netMonthly * 12;
-    const roiPct = chatbotCost > 0 ? (netMonthly / chatbotCost) * 100 : 0;
-    const paybackMonths = netMonthly > 0 ? chatbotCost / netMonthly : 0;
-    return { hoursPerMonth, supportCostPerMonth, deflectedTickets, savedHoursPerMonth, savingsBeforeCost, netMonthly, netAnnual, roiPct, paybackMonths };
-  }, [tickets, minutesPerTicket, hourlyRate, deflectionRate, chatbotCost]);
+  // Deflection, labour rate and cost are the visitor's editable assumptions;
+  // net savings are shown unclamped so a negative result stays visible.
+  const results = useMemo(
+    () =>
+      estimateChatbotRoi({
+        monthlyTickets: tickets,
+        minutesPerTicket,
+        hourlyRate,
+        deflectionPct: deflectionRate,
+        chatbotCostPerMonth: chatbotCost,
+      }),
+    [tickets, minutesPerTicket, hourlyRate, deflectionRate, chatbotCost],
+  );
 
   return (
     <GenericToolWrapper
       tool={tool}
-      subtitle="Estimate your company’s potential savings from AI-powered chat — cost reductions across customer service and sales, in minutes."
+      subtitle="Model support savings with your own deflection, time and labour-rate assumptions. Every result is an estimate from those assumptions — nothing is promised."
     >
       <div className="grid grid-cols-1 gap-10 lg:grid-cols-2">
         {/* Inputs */}
@@ -116,7 +118,7 @@ export default function ChatbotRoiCalculatorPage() {
           />
           <SliderField
             label="% Tickets Deflectable by AI"
-            hint="Share of tickets an AI chatbot can resolve end-to-end."
+            hint="Your assumption: share of tickets resolved end-to-end without a human. BurFlow does not guarantee a deflection rate — try a low number too."
             value={deflectionRate}
             min={0}
             max={80}
@@ -149,41 +151,41 @@ export default function ChatbotRoiCalculatorPage() {
             <StatCard
               icon={<PiggyBank className="h-5 w-5" aria-hidden="true" />}
               tone="accent"
-              label="Deflected tickets"
+              label="Estimated deflected tickets"
               value={formatNumber(results.deflectedTickets)}
-              sub={`${results.savedHoursPerMonth.toFixed(0)} agent hours saved / mo`}
+              sub={`at your assumed ${deflectionRate}% deflection · ${results.savedHoursPerMonth.toFixed(0)} agent hours saved / mo`}
             />
           </div>
 
           <StatCard
             icon={<Wallet className="h-5 w-5" aria-hidden="true" />}
             tone="success"
-            label="Net savings with AI chat"
+            label="Estimated net savings"
             value={`${usd(results.netMonthly)} / mo`}
-            sub={`${usd(results.netAnnual)} / year after chatbot cost`}
+            sub={`${usd(results.netAnnual)} / year after ${usd(chatbotCost)}/mo cost, at ${deflectionRate}% assumed deflection and ${usd(hourlyRate)}/hr`}
           />
 
           <div className="grid grid-cols-2 gap-4">
             <StatCard
               icon={<PiggyBank className="h-5 w-5" aria-hidden="true" />}
               tone="accent"
-              label="ROI on chatbot cost"
+              label="Estimated ROI on chatbot cost"
               value={`${results.roiPct.toFixed(0)}%`}
-              sub="per month"
+              sub="per month, if assumptions hold"
             />
             <StatCard
               icon={<Repeat className="h-5 w-5" aria-hidden="true" />}
               tone="accent"
-              label="Payback period"
-              value={results.paybackMonths === 0 ? '—' : `${results.paybackMonths.toFixed(1)} mo`}
-              sub="at current deflection"
+              label="Estimated payback period"
+              value={results.paybackMonths === null ? '—' : `${results.paybackMonths.toFixed(1)} mo`}
+              sub={results.paybackMonths === null ? 'net savings are not positive at these assumptions' : `at your assumed ${deflectionRate}% deflection`}
             />
           </div>
 
           <div className="rounded-2xl border border-[var(--color-success-500)]/30 bg-[var(--color-success-500)]/10 p-5">
-            <p className="text-sm font-semibold text-[var(--color-neutral-900)]">See these savings in production</p>
+            <p className="text-sm font-semibold text-[var(--color-neutral-900)]">Measure deflection on your own tickets</p>
             <p className="mt-1 text-sm text-[var(--color-neutral-500)]">
-              BurFlow resolves support questions and captures sales pipeline automatically. Set up in 5 minutes.
+              Start free and compare real deflection against the assumption you just modelled.
             </p>
             <Link
               to="/signup"
@@ -214,7 +216,7 @@ export default function ChatbotRoiCalculatorPage() {
         toolSlug={tool.slug}
         toolName={tool.name}
         resultType="calculation"
-        resultSummary={`Net savings: ${usd(results.netMonthly)}/mo (${usd(results.netAnnual)}/yr) after ${usd(chatbotCost)}/mo chatbot cost. ${results.roiPct.toFixed(0)}% monthly ROI, ${results.paybackMonths === 0 ? 'immediate' : `${results.paybackMonths.toFixed(1)}-month`} payback at ${deflectionRate}% deflection.`}
+        resultSummary={`Estimate from your assumptions (${deflectionRate}% deflection, ${usd(hourlyRate)}/hr, ${minutesPerTicket} min/ticket): net ${usd(results.netMonthly)}/mo (${usd(results.netAnnual)}/yr) after ${usd(chatbotCost)}/mo cost, ${results.roiPct.toFixed(0)}% monthly ROI. Not a promised result.`}
       />
     </GenericToolWrapper>
   );

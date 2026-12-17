@@ -690,8 +690,9 @@ export const STEPS = [
 ];
 
 export const INDUSTRIES = [
-  'Technology', 'E-commerce', 'Healthcare', 'Finance', 'Education',
-  'Real Estate', 'Travel', 'Hospitality', 'Legal', 'SaaS', 'Other',
+  'Pet', 'Beauty', 'Home & Living', 'SaaS', 'Restaurant', 'Healthcare',
+  'Real Estate', 'Education', 'Services', 'E-commerce',
+  'Technology', 'Finance', 'Travel', 'Hospitality', 'Legal', 'Other',
 ];
 
 export const WIDGET_POSITIONS = [

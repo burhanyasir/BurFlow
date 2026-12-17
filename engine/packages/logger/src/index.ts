@@ -35,6 +35,15 @@ const REDACT_PATHS = [
   'apiKey', 'apiKeyHash',
   'secret', '*.secret',
   'salt', '*.salt',
+  // Webhook URLs are bearer secrets (a Slack/custom hook URL alone is
+  // enough to post into the customer's channel) — never log them.
+  'slackWebhookUrl', '*.slackWebhookUrl',
+  'customWebhookUrl', '*.customWebhookUrl',
+  'webhookUrl', '*.webhookUrl',
+  'signingSecret', '*.signingSecret',
+  'webhookSecret', '*.webhookSecret',
+  'req.body.slackWebhookUrl', 'req.body.customWebhookUrl',
+  'req.body.webhookUrl', 'req.body.url',
   'Authorization',
   'req.headers.authorization',
   'req.headers["x-api-key"]',

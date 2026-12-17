@@ -18,6 +18,25 @@ const VALID_EVENTS = [
   'billing.updated',
 ];
 
+/**
+ * Audit details written before this change embedded full webhook URLs
+ * ("Webhook created for URL: https://hooks.slack.com/services/…"),
+ * which are bearer secrets. Redact URL paths on every read so the
+ * list/export cannot hand them to anyone with audit access; the host
+ * stays for debuggability.
+ */
+export function redactAuditDetails(details: string | null | undefined): string {
+  if (!details) return details || '';
+  return details.replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
+    try {
+      const url = new URL(match);
+      return `${url.protocol}//${url.host}/[redacted]`;
+    } catch {
+      return '[redacted-url]';
+    }
+  });
+}
+
 export function createAuditRoutes(auditRepo: AuditLogRepository): Router {
   const router = Router();
 
@@ -29,7 +48,7 @@ export function createAuditRoutes(auditRepo: AuditLogRepository): Router {
       const { page, limit } = parsePagination(req.query as any, { limit: 50, maxLimit: 200 });
       const { eventType, resourceType, from, to, search } = req.query as Record<string, string | undefined>;
       const result = auditRepo.listByTenant(tenantId, { eventType, resourceType, from, to, search }, page, limit);
-      res.json({ entries: result.entries, total: result.total, page, limit });
+      res.json({ entries: result.entries.map(e => ({ ...e, details: redactAuditDetails(e.details) })), total: result.total, page, limit });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Audit list failed');
       res.status(500).json({ error: 'Failed to list audit entries' });
@@ -49,7 +68,7 @@ export function createAuditRoutes(auditRepo: AuditLogRepository): Router {
         return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
       };
       const rows = entries.map(e =>
-        [e.id, e.userName, e.eventType, e.resourceType, e.resourceId, e.details, e.ipAddress, e.createdAt].map(csvEscape).join(',')
+        [e.id, e.userName, e.eventType, e.resourceType, e.resourceId, redactAuditDetails(e.details), e.ipAddress, e.createdAt].map(csvEscape).join(',')
       );
       const csv = [header, ...rows].join('\n');
 

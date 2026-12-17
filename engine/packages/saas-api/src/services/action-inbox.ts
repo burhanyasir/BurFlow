@@ -91,13 +91,18 @@ export function getActionInbox(
   const counts: Record<ActionKind, number> = { handoff: 0, booking: 0, unanswered: 0, followup: 0 };
 
   // ── Pending handoffs ──────────────────────────────────────
+  // Counts are exact (COUNT), row fetches bounded: items is sliced to
+  // <=50 after a priority-then-recency sort, so the newest 50 per kind
+  // is sufficient and a huge backlog no longer loads in full per poll.
+  counts.handoff = Number((db.prepare(
+    `SELECT COUNT(*) AS c FROM handoff_requests WHERE tenant_id = ? AND status = 'pending'`,
+  ).get(tenantId) as any)?.c || 0);
   const handoffs = db.prepare(
     `SELECT id, visitor_email, conversation_summary, created_at
      FROM handoff_requests
      WHERE tenant_id = ? AND status = 'pending'
-     ORDER BY created_at DESC`,
+     ORDER BY created_at DESC LIMIT 50`,
   ).all(tenantId) as any[];
-  counts.handoff = handoffs.length;
   for (const row of handoffs) {
     items.push({
       id: `handoff:${row.id}`,
@@ -111,14 +116,18 @@ export function getActionInbox(
   }
 
   // ── Unresolved unanswered questions ───────────────────────
+  counts.unanswered = Number((db.prepare(
+    `SELECT COUNT(*) AS c FROM unanswered_questions
+     WHERE tenant_id = ? AND resolved_at IS NULL
+       AND COALESCE(escalation_status, 'none') != 'resolved'`,
+  ).get(tenantId) as any)?.c || 0);
   const unanswered = db.prepare(
     `SELECT id, question, created_at
      FROM unanswered_questions
      WHERE tenant_id = ? AND resolved_at IS NULL
        AND COALESCE(escalation_status, 'none') != 'resolved'
-     ORDER BY created_at DESC`,
+     ORDER BY created_at DESC LIMIT 50`,
   ).all(tenantId) as any[];
-  counts.unanswered = unanswered.length;
   for (const row of unanswered) {
     items.push({
       id: `unanswered:${row.id}`,

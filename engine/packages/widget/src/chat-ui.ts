@@ -15,6 +15,27 @@ export function isHighIntentLeadMessage(text: string | undefined | null): boolea
   return !!text && HIGH_INTENT_LEAD_RE.test(text.trim());
 }
 
+/**
+ * Session ids are bearer capabilities within a tenant (operator
+ * messages, takeover events, booking drafts), so mint them from the
+ * CSPRNG. Timestamp + 8 Math.random base36 chars was ~41 bits with a
+ * known timestamp — brute-forceable online. Falls back to a longer
+ * Math.random string only where WebCrypto is unavailable (very old
+ * browsers / non-secure contexts without randomUUID).
+ */
+export function generateSessionId(): string {
+  const cryptoObj: any = (globalThis as any).crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    return `session_${cryptoObj.randomUUID()}`;
+  }
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    cryptoObj.getRandomValues(bytes);
+    return `session_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  }
+  return `session_${Date.now()}_${Math.random().toString(36).slice(2, 12)}${Math.random().toString(36).slice(2, 12)}`;
+}
+
 /** Server-driven signals that the visitor should be offered the handoff form. */
 export function shouldShowHandoffForUiState(
   uiState: ConversationUIState | null | undefined,
@@ -382,6 +403,36 @@ export class ChatWidget {
   private configLoadPromise: Promise<void> | null = null;
   private suggestionHistory: SmartButton[] = [];
   private preOpenDismissed = false;
+  private preOpenShownCount = 0;
+
+  /** Pre-open panel budget: at most once per tab session per tenant,
+   *  and a dismissal is remembered for the session — previously the
+   *  panel re-appeared on every page load and proactive prompts
+   *  overrode an explicit dismissal. */
+  private preOpenStorageKey(kind: 'shown' | 'dismissed'): string {
+    return `burflow_preopen_${kind}_${this.config.tenantId || 'site'}`;
+  }
+  private preOpenSessionGet(kind: 'shown' | 'dismissed'): string | null {
+    try { return window.sessionStorage.getItem(this.preOpenStorageKey(kind)); } catch { return null; }
+  }
+  private preOpenSessionSet(kind: 'shown' | 'dismissed', value: string): void {
+    try { window.sessionStorage.setItem(this.preOpenStorageKey(kind), value); } catch { /* private mode */ }
+  }
+  private preOpenCapped(): boolean {
+    if (this.preOpenDismissed || this.preOpenSessionGet('dismissed') === '1') {
+      this.preOpenDismissed = true;
+      return true;
+    }
+    return this.preOpenShownCount >= 1 || this.preOpenSessionGet('shown') === '1';
+  }
+  private markPreOpenShown(): void {
+    this.preOpenShownCount += 1;
+    this.preOpenSessionSet('shown', '1');
+  }
+  private markPreOpenDismissed(): void {
+    this.preOpenDismissed = true;
+    this.preOpenSessionSet('dismissed', '1');
+  }
   private preOpenQuestionEl: HTMLDivElement | null = null;
   private behaviorTracker: BehaviorTracker | null = null;
   private proactivePrompt: ProactivePrompt | null = null;
@@ -643,7 +694,8 @@ export class ChatWidget {
   }
 
   private showProactivePrompt(prompt: ProactivePrompt): void {
-    if (this.isOpen || !this.preOpenPanelEl) return;
+    if (this.isOpen || !this.preOpenPanelEl || this.preOpenCapped()) return;
+    this.markPreOpenShown();
     this.proactivePrompt = prompt;
     if (this.preOpenQuestionEl) this.preOpenQuestionEl.textContent = prompt.message;
     this.renderPreOpenOptions(prompt.options);
@@ -1033,7 +1085,7 @@ export class ChatWidget {
         this.behaviorTracker?.recordProactiveOutcome('dismissed', this.proactivePrompt.trigger);
         this.proactivePrompt = null;
       }
-      this.preOpenDismissed = true;
+      this.markPreOpenDismissed();
       this.dismissPreOpenPanel();
     });
     header.appendChild(closeBtn);
@@ -1065,7 +1117,8 @@ export class ChatWidget {
     this.renderPreOpenOptions();
 
     setTimeout(() => {
-      if (!this.preOpenDismissed && !this.isOpen && panel.parentNode) {
+      if (!this.preOpenCapped() && !this.isOpen && panel.parentNode) {
+        this.markPreOpenShown();
         panel.style.display = 'block';
       }
     }, 2000);
@@ -1120,11 +1173,11 @@ export class ChatWidget {
   }
 
   private showPreOpenPanel(): void {
-    if (this.preOpenDismissed || this.isOpen || !this.preOpenPanelEl) return;
+    if (this.preOpenCapped() || this.isOpen || !this.preOpenPanelEl) return;
+    this.markPreOpenShown();
     this.preOpenPanelEl.style.setProperty('display', 'block');
     this.preOpenPanelEl.style.setProperty('visibility', 'visible');
     this.preOpenPanelEl.style.setProperty('pointer-events', 'auto');
-    this.preOpenDismissed = true;
     setTimeout(() => this.dismissPreOpenPanel(), 12000);
   }
 
@@ -1790,7 +1843,7 @@ export class ChatWidget {
     if (this.takeoverEl) this.takeoverEl.style.display = 'none';
     if (this.handoffEl) this.handoffEl.style.display = 'none';
     this.clearUiState();
-    this.config.sessionId = `session_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    this.config.sessionId = generateSessionId();
     const key = this.getSessionStorageKey();
     if (key) {
       try {
@@ -2563,7 +2616,7 @@ export class ChatWidget {
       // sessionId so this page load has a stable conversation identity.
       // fetchTokenInBackground re-runs this once the tenant is known and
       // upgrades to the persisted, tenant-keyed session.
-      this.config.sessionId = `session_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      this.config.sessionId = generateSessionId();
       return;
     }
     try {
@@ -2589,7 +2642,7 @@ export class ChatWidget {
       // localStorage unavailable
     }
 
-    this.config.sessionId = `session_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    this.config.sessionId = generateSessionId();
     try {
       const wrapped = JSON.stringify({ sessionId: this.config.sessionId, expiresAt: Date.now() + 24 * 60 * 60 * 1000 });
       window.localStorage.setItem(key, wrapped);

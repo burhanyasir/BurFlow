@@ -10,6 +10,30 @@ const DEFAULT_SETTINGS: TenantSettings = {
   widget: { position: 'bottom-right', theme: 'light', autoOpen: false },
 };
 
+/**
+ * Existence check for tables that only some deployments have (support /
+ * subscription-request tables are created lazily by their routes on
+ * SQLite and by migrations on PostgreSQL). Checked BEFORE opening a
+ * transaction: on PostgreSQL a missing-table error inside a transaction
+ * would poison every later statement in it.
+ */
+function tableExists(db: SqlDatabase, table: string): boolean {
+  try {
+    if (db.dialect === 'postgres') {
+      const row = db.prepare(
+        "SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?"
+      ).get(table) as any;
+      return !!row;
+    }
+    const row = db.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?"
+    ).get(table) as any;
+    return !!row;
+  } catch {
+    return false;
+  }
+}
+
 export class UserRepository {
   constructor(private db: SqlDatabase) {}
 
@@ -45,13 +69,14 @@ export class UserRepository {
     return row ? this.mapRow(row) : null;
   }
 
-  update(id: string, data: Partial<Pick<User, 'name' | 'avatarUrl' | 'emailVerified' | 'passwordHash'>> & { verificationToken?: string | null; verificationTokenExpiry?: string | null; resetToken?: string | null; resetTokenExpiry?: string | null; }): User | null {
+  update(id: string, data: Partial<Pick<User, 'name' | 'avatarUrl' | 'emailVerified' | 'passwordHash' | 'googleSub'>> & { verificationToken?: string | null; verificationTokenExpiry?: string | null; resetToken?: string | null; resetTokenExpiry?: string | null; }): User | null {
     const sets: string[] = [];
     const vals: any[] = [];
     if (data.name !== undefined) { sets.push('name = ?'); vals.push(data.name); }
     if (data.avatarUrl !== undefined) { sets.push('avatar_url = ?'); vals.push(data.avatarUrl); }
     if (data.emailVerified !== undefined) { sets.push('email_verified = ?'); vals.push(data.emailVerified ? 1 : 0); }
     if (data.passwordHash !== undefined) { sets.push('password_hash = ?'); vals.push(data.passwordHash); }
+    if (data.googleSub !== undefined) { sets.push('google_sub = ?'); vals.push(data.googleSub); }
     if (data.verificationToken !== undefined) { sets.push('verification_token = ?'); vals.push(data.verificationToken ? hashToken(data.verificationToken) : null); }
     if (data.verificationTokenExpiry !== undefined) { sets.push('verification_token_expiry = ?'); vals.push(data.verificationTokenExpiry); }
     if (data.resetToken !== undefined) { sets.push('reset_token = ?'); vals.push(data.resetToken ? hashToken(data.resetToken) : null); }
@@ -61,6 +86,25 @@ export class UserRepository {
     vals.push(new Date().toISOString());
     vals.push(id);
     this.db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+    return this.findById(id);
+  }
+
+  findByGoogleSub(googleSub: string): User | null {
+    const row = this.db.prepare('SELECT * FROM users WHERE google_sub = ?').get(googleSub) as any;
+    return row ? this.mapRow(row) : null;
+  }
+
+  /**
+   * Revoke every outstanding access JWT for the user: tokens carry the
+   * token version (`tv`) they were issued with and auth middleware
+   * rejects any whose version no longer matches. Call on password
+   * rotation/reset, Google link onto an unverified account, and logout.
+   * Returns the refreshed user (with the new version) or null.
+   */
+  incrementTokenVersion(id: string): User | null {
+    this.db.prepare(
+      'UPDATE users SET token_version = COALESCE(token_version, 0) + 1, updated_at = ? WHERE id = ?'
+    ).run(new Date().toISOString(), id);
     return this.findById(id);
   }
 
@@ -78,10 +122,60 @@ export class UserRepository {
     return row ? this.mapRow(row) : null;
   }
 
+  /**
+   * Permanently delete the user row and every user-scoped record that
+   * does not cascade from it. Owned tenants must be deleted first
+   * (tenants.owner_id has no ON DELETE CASCADE — by design, so a user
+   * delete can never silently wipe workspaces the caller did not
+   * enumerate). Email-keyed tables (support tickets, plan requests,
+   * payment confirmations, signup events, pending invitations) hold
+   * personal data with no user FK, so they are purged by email here;
+   * without this, "delete my account" left the person's name, email
+   * and messages behind indefinitely.
+   */
+  deleteAccount(id: string): boolean {
+    const user = this.findById(id);
+    if (!user) return false;
+    const email = user.email;
+    // Resolve existence outside the transaction (see tableExists).
+    const optional = [
+      'support_tickets', 'support_messages', 'payment_confirmations',
+      'subscription_requests', 'signup_events',
+    ].filter(t => tableExists(this.db, t));
+    const has = (t: string) => optional.includes(t);
+    return this.db.transaction(() => {
+      if (has('support_messages') && has('support_tickets')) {
+        this.db.prepare(
+          'DELETE FROM support_messages WHERE ticket_id IN (SELECT id FROM support_tickets WHERE lower(user_email) = lower(?))'
+        ).run(email);
+      }
+      if (has('support_tickets')) {
+        this.db.prepare('DELETE FROM support_tickets WHERE lower(user_email) = lower(?)').run(email);
+      }
+      if (has('payment_confirmations')) {
+        this.db.prepare('DELETE FROM payment_confirmations WHERE lower(user_email) = lower(?)').run(email);
+      }
+      if (has('subscription_requests')) {
+        this.db.prepare('DELETE FROM subscription_requests WHERE lower(user_email) = lower(?)').run(email);
+      }
+      if (has('signup_events')) {
+        this.db.prepare('DELETE FROM signup_events WHERE user_id = ? OR lower(email) = lower(?)').run(id, email);
+      }
+      // Pending invitations addressed to (or sent by) this person carry
+      // their email/name in other tenants' workspaces.
+      this.db.prepare('DELETE FROM invitations WHERE lower(email) = lower(?) OR invited_by = ?').run(email, id);
+      this.db.prepare('DELETE FROM team_members WHERE user_id = ?').run(id);
+      this.db.prepare('DELETE FROM refresh_tokens WHERE user_id = ?').run(id);
+      const result = this.db.prepare('DELETE FROM users WHERE id = ?').run(id);
+      return result.changes > 0;
+    })();
+  }
+
   private mapRow(row: any): User {
     return {
       id: row.id, email: row.email, passwordHash: row.password_hash,
       name: row.name, avatarUrl: row.avatar_url, emailVerified: !!row.email_verified,
+      googleSub: row.google_sub ?? null, tokenVersion: Number(row.token_version ?? 0),
       verificationToken: row.verification_token, verificationTokenExpiry: row.verification_token_expiry,
       resetToken: row.reset_token, resetTokenExpiry: row.reset_token_expiry,
       createdAt: row.created_at, updatedAt: row.updated_at,
@@ -303,9 +397,46 @@ export class TenantRepository {
     return this.findById(id);
   }
 
+  /**
+   * Delete a workspace and ALL of its data. Most tenant tables carry
+   * ON DELETE CASCADE, but support tickets/messages, payment
+   * confirmations, subscription requests and billing events have a
+   * bare tenant_id with no FK — deleting only the tenant row left
+   * visitor names, emails, messages and payment payloads orphaned
+   * forever while the privacy policy promised workspace deletion
+   * removes the workspace's data. Those rows go first, in the same
+   * transaction, so a failure cannot half-delete a workspace.
+   * (Knowledge-pipeline stores live in a separate SQLite file when
+   * the primary db is PostgreSQL; callers purge those via
+   * purgeTenantKnowledgePipeline.)
+   */
   delete(id: string): boolean {
-    const result = this.db.prepare('DELETE FROM tenants WHERE id = ?').run(id);
-    return result.changes > 0;
+    const optional = [
+      'support_tickets', 'support_messages', 'payment_confirmations',
+      'subscription_requests', 'billing_events',
+    ].filter(t => tableExists(this.db, t));
+    const has = (t: string) => optional.includes(t);
+    return this.db.transaction(() => {
+      if (has('support_messages') && has('support_tickets')) {
+        this.db.prepare(
+          'DELETE FROM support_messages WHERE ticket_id IN (SELECT id FROM support_tickets WHERE tenant_id = ?)'
+        ).run(id);
+      }
+      if (has('support_tickets')) {
+        this.db.prepare('DELETE FROM support_tickets WHERE tenant_id = ?').run(id);
+      }
+      if (has('payment_confirmations')) {
+        this.db.prepare('DELETE FROM payment_confirmations WHERE tenant_id = ?').run(id);
+      }
+      if (has('subscription_requests')) {
+        this.db.prepare('DELETE FROM subscription_requests WHERE tenant_id = ?').run(id);
+      }
+      if (has('billing_events')) {
+        this.db.prepare('DELETE FROM billing_events WHERE tenant_id = ?').run(id);
+      }
+      const result = this.db.prepare('DELETE FROM tenants WHERE id = ?').run(id);
+      return result.changes > 0;
+    })();
   }
 
   private mapRow(row: any): Tenant {
@@ -570,6 +701,35 @@ export class ConversationRepository {
       "SELECT substr(started_at, 1, 7) as month, COUNT(*) as count FROM conversations WHERE tenant_id = ? GROUP BY month ORDER BY month"
     ).all(tenantId) as any[];
     return rows.map(r => ({ month: r.month, count: r.count }));
+  }
+
+  /**
+   * Delete one conversation and everything derived from it (visitor
+   * erasure): messages cascade by FK, but handoff requests and
+   * unanswered questions reference the conversation with no FK and
+   * carry the visitor's own words, so they are removed explicitly.
+   * Leads captured in the conversation are the workspace owner's
+   * records and are deleted separately (DELETE /leads/:id).
+   */
+  delete(id: string, tenantId: string): boolean {
+    const optional = ['handoff_requests', 'unanswered_questions']
+      .filter(t => tableExists(this.db, t));
+    // handoff_requests has no conversation_id column in the migrated
+    // schema; it keys the visitor by session, like the conversation.
+    const sessionId = (this.db.prepare(
+      'SELECT session_id FROM conversations WHERE id = ? AND tenant_id = ?'
+    ).get(id, tenantId) as any)?.session_id as string | undefined;
+    return this.db.transaction(() => {
+      if (optional.includes('unanswered_questions')) {
+        this.db.prepare('DELETE FROM unanswered_questions WHERE conversation_id = ? AND tenant_id = ?').run(id, tenantId);
+      }
+      if (optional.includes('handoff_requests') && sessionId) {
+        this.db.prepare('DELETE FROM handoff_requests WHERE session_id = ? AND tenant_id = ?').run(sessionId, tenantId);
+      }
+      this.db.prepare('DELETE FROM messages WHERE conversation_id = ? AND tenant_id = ?').run(id, tenantId);
+      const result = this.db.prepare('DELETE FROM conversations WHERE id = ? AND tenant_id = ?').run(id, tenantId);
+      return result.changes > 0;
+    })();
   }
 
   private mapRow(row: any): Conversation {
@@ -1957,9 +2117,15 @@ export class InvitationRepository {
   create(tenantId: string, email: string, role: TeamRole, invitedBy: string, invitedByName: string, token: string, expiresAt: string): Invitation {
     const id = generateId();
     const now = new Date().toISOString();
+    // Invite tokens are 7-day bearer credentials for joining a workspace,
+    // so only the SHA-256 hash is stored (same treatment as verify/reset/
+    // refresh tokens): a database leak must not hand out live join links.
+    // The caller keeps the raw token to email/return once; the row this
+    // returns therefore carries the hash, never the usable token. Emails
+    // are normalized like user emails so case variants cannot duplicate.
     this.db.prepare(
       'INSERT INTO invitations (id, tenant_id, email, role, token, invited_by, invited_by_name, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(id, tenantId, email, role, token, invitedBy, invitedByName, expiresAt, now, now);
+    ).run(id, tenantId, email.trim().toLowerCase(), role, hashToken(token), invitedBy, invitedByName, expiresAt, now, now);
     return this.findById(id)!;
   }
 
@@ -1969,7 +2135,10 @@ export class InvitationRepository {
   }
 
   findByToken(token: string): Invitation | null {
-    const row = this.db.prepare('SELECT * FROM invitations WHERE token = ?').get(token) as any;
+    const row = this.db.prepare('SELECT * FROM invitations WHERE token = ?').get(hashToken(token)) as any
+      // Legacy plaintext rows (pre-hashing); invites expire within 7 days
+      // of issue, so plaintext ages out on its own.
+      || this.db.prepare('SELECT * FROM invitations WHERE token = ?').get(token) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -2024,6 +2193,8 @@ export class ActivityRepository {
   }
 
   listByTenant(tenantId: string, page = 1, limit = 20): { events: ActivityEvent[]; total: number } {
+    page = Math.max(1, Math.floor(page) || 1);
+    limit = Math.min(100, Math.max(1, Math.floor(limit) || 20));
     const total = (this.db.prepare('SELECT COUNT(*) as c FROM activity_history WHERE tenant_id = ?').get(tenantId) as any).c;
     const rows = this.db.prepare('SELECT * FROM activity_history WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
       .all(tenantId, limit, (page - 1) * limit) as any[];
@@ -2078,7 +2249,8 @@ export class AuditLogRepository {
     if (filter?.from) { conditions.push('created_at >= ?'); params.push(filter.from); }
     if (filter?.to) { conditions.push('created_at <= ?'); params.push(filter.to); }
     const where = conditions.join(' AND ');
-    const rows = this.db.prepare(`SELECT * FROM audit_logs WHERE ${where} ORDER BY created_at DESC`).all(...params) as any[];
+    // Bounded export: an unbounded audit export is one giant sync read.
+    const rows = this.db.prepare(`SELECT * FROM audit_logs WHERE ${where} ORDER BY created_at DESC LIMIT 10000`).all(...params) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
@@ -3229,8 +3401,8 @@ export class SignupEventRepository {
   }
 
   list(opts: { page?: number; limit?: number; search?: string } = {}): { items: any[]; total: number; page: number; totalPages: number } {
-    const page = opts.page || 1;
-    const limit = Math.min(opts.limit || 20, 100);
+    const page = Math.max(1, Math.floor(opts.page || 1));
+    const limit = Math.min(100, Math.max(1, Math.floor(opts.limit || 20)));
     const offset = (page - 1) * limit;
     const search = opts.search ? `%${opts.search}%` : null;
 

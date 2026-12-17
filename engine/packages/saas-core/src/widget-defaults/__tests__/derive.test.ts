@@ -98,3 +98,59 @@ describe('buildStarterOptions / buildSuggestedActions', () => {
     }
   });
 });
+describe('vertical derivation and starter gating', () => {
+  it('cat-eye eyeliner is beauty, never pet or healthcare', () => {
+    const derived = deriveWidgetDefaults([
+      { content: 'Cat-eye eyeliner and mascara in six shades. Vitamin C serum and skincare with free shipping.', metadata: {} },
+    ]);
+    expect(derived.businessType).toBe('beauty');
+    expect(derived.starterOptions.join(' ')).not.toMatch(/pet|insurance|appointment/i);
+  });
+
+  it('hot dog menu is restaurant, never pet', () => {
+    const derived = deriveWidgetDefaults([
+      { content: 'Our menu: hot dog, burger and pizza. Make a reservation for dining.', metadata: {} },
+    ]);
+    expect(derived.businessType).toBe('restaurant');
+    expect(derived.starterOptions.join(' ')).not.toMatch(/pet|shipping|return policy/i);
+  });
+
+  it('pet-friendly sofa is home, never pet', () => {
+    const derived = deriveWidgetDefaults([
+      { content: 'Pet-friendly sofa, rug and cushion range. Furniture delivery and assembly.', metadata: {} },
+    ]);
+    expect(derived.businessType).toBe('home');
+    expect(derived.starterOptions.join(' ')).not.toMatch(/pet|size should/i);
+  });
+
+  it('rental per month is real estate, never SaaS', () => {
+    const derived = deriveWidgetDefaults([
+      { content: 'Two bedroom apartment for rent at $2,400 per month. Landlord lease, book a viewing.', metadata: {} },
+    ]);
+    expect(derived.businessType).toBe('real_estate');
+    expect(derived.starterOptions.join(' ')).not.toMatch(/trial|demo|shipping/i);
+  });
+
+  it('subscription box is beauty, never SaaS', () => {
+    const derived = deriveWidgetDefaults([
+      { content: 'Beauty subscription box with serum, lipstick shades and skincare every month.', metadata: {} },
+    ]);
+    expect(derived.businessType).toBe('beauty');
+    expect(derived.starterOptions.join(' ')).not.toMatch(/trial|demo/i);
+  });
+
+  it('education starters carry courses and counselling, no shipping', () => {
+    const derived = deriveWidgetDefaults([
+      { content: 'Web design course tuition and admission. Book counselling, classes on campus for students. Shipping of certificates by post.', metadata: {} },
+    ]);
+    expect(derived.businessType).toBe('education');
+    expect(derived.starterOptions.join(' ')).toMatch(/courses|counselling/i);
+    expect(derived.starterOptions.join(' ')).not.toMatch(/shipping|return policy|trial/i);
+  });
+
+  it('clinic starters never carry shipping or returns topics', () => {
+    const starters = buildStarterOptions('healthcare', ['shipping', 'returns', 'booking', 'insurance']);
+    expect(starters.join(' ')).not.toMatch(/shipping|return policy/i);
+    expect(starters).toContain('How do I book an appointment?');
+  });
+});
