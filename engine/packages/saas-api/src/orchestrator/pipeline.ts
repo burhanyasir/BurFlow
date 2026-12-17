@@ -5,7 +5,7 @@ import { processPolicyEngine, PolicyDecision } from './policy-engine';
 import { composeResponse, CompositionResult } from './response-composer';
 import { TenantPolicy } from './types';
 import { TAKEOVER_ACKNOWLEDGEMENT } from '@conversation-engine/saas-core';
-import { KnowledgeBaseProvider, PayloadValidationError, UpstreamLLMError, resolveCapabilityProfile } from '@conversation-engine/conversation-orchestrator';
+import { KnowledgeBaseProvider, PayloadValidationError, UpstreamLLMError, resolveCapabilityProfile, optionAllowedForCapability } from '@conversation-engine/conversation-orchestrator';
 
 export interface PipelineInput {
   message: string;
@@ -362,7 +362,18 @@ export async function executePipeline(input: PipelineInput): Promise<PipelineRes
     traceId,
     latencyMs,
     quickReplies: sanitizeQuickReplies(brainOutput?.quickReplies?.length ? brainOutput.quickReplies : generateStageFallbackQuickReplies(policyDecision.strategy, state))
-      .filter((qr: any) => !isStoreBusinessProfile(input.businessProfile) || !/trial|demo|pricing plan/i.test(`${qr?.label || ''} ${qr?.payload || ''}`)),
+      .filter((qr: any) => {
+        if (isStoreBusinessProfile(input.businessProfile)
+          && /trial|demo|pricing plan/i.test(`${qr?.label || ''} ${qr?.payload || ''}`)) return false;
+        // SaaS funnel chips (Start Free / Book a Demo / pricing
+        // plans) are SaaS-only on every surface, fallback included.
+        if (input.businessProfile) {
+          const capability = resolveCapabilityProfile(input.businessProfile);
+          if (capability.vertical !== 'generic'
+            && !optionAllowedForCapability(capability, String(qr?.label || ''))) return false;
+        }
+        return true;
+      }),
     uiState: brainOutput?.uiState || { buttons: [], suggestedActions: [] },
     // Store tenants never receive platform funnel CTAs.
     cta: isStoreBusinessProfile(input.businessProfile)
@@ -472,42 +483,42 @@ function generateStageFallbackQuickReplies(strategy: string, state: any): any[] 
     greeting: [
       { id: 'fb_features', label: 'See Features', action: 'send_text', payload: 'What features do you offer?', variant: 'secondary', category: 'info', score: 50 },
       { id: 'fb_pricing', label: 'View Pricing Plans', action: 'send_text', payload: 'What are the pricing plans?', variant: 'secondary', category: 'pricing', score: 45 },
-      { id: 'fb_demo', label: 'Book a Demo', action: 'send_text', payload: 'Show me a demo', variant: 'primary', category: 'demo', score: 55 },
-      { id: 'fb_trial', label: 'Start Free', action: 'send_text', payload: 'How do I get started?', variant: 'primary', category: 'action', score: 52 },
+      { id: 'fb_demo', label: 'Book a Demo', action: 'navigate', payload: '/signup', variant: 'primary', category: 'demo', score: 55 },
+      { id: 'fb_trial', label: 'Start Free', action: 'navigate', payload: '/signup', variant: 'primary', category: 'action', score: 52 },
       { id: 'fb_how', label: 'How It Works', action: 'send_text', payload: 'How does this work?', variant: 'secondary', category: 'info', score: 42 },
     ],
     discovery: [
       { id: 'fb_pricing', label: 'View Pricing Plans', action: 'send_text', payload: 'Tell me about pricing', variant: 'secondary', category: 'pricing', score: 45 },
       { id: 'fb_features', label: 'Explore Features', action: 'send_text', payload: 'What features do you offer?', variant: 'secondary', category: 'info', score: 50 },
-      { id: 'fb_demo', label: 'Book a Demo', action: 'send_text', payload: 'I want to book a demo', variant: 'primary', category: 'demo', score: 55 },
-      { id: 'fb_trial', label: 'Start Free', action: 'send_text', payload: 'How do I get started?', variant: 'primary', category: 'action', score: 52 },
+      { id: 'fb_demo', label: 'Book a Demo', action: 'navigate', payload: '/signup', variant: 'primary', category: 'demo', score: 55 },
+      { id: 'fb_trial', label: 'Start Free', action: 'navigate', payload: '/signup', variant: 'primary', category: 'action', score: 52 },
       { id: 'fb_how', label: 'How It Works', action: 'send_text', payload: 'How does this work?', variant: 'secondary', category: 'info', score: 42 },
     ],
     qualification: [
       { id: 'fb_features', label: 'See Features', action: 'send_text', payload: 'Show me the key features', variant: 'secondary', category: 'info', score: 50 },
       { id: 'fb_pricing', label: 'View Pricing Plans', action: 'send_text', payload: 'What are the pricing plans?', variant: 'secondary', category: 'pricing', score: 45 },
-      { id: 'fb_demo', label: 'Book a Demo', action: 'send_text', payload: 'I want to book a demo', variant: 'primary', category: 'demo', score: 55 },
-      { id: 'fb_trial', label: 'Start Free', action: 'send_text', payload: 'How do I get started?', variant: 'primary', category: 'action', score: 52 },
+      { id: 'fb_demo', label: 'Book a Demo', action: 'navigate', payload: '/signup', variant: 'primary', category: 'demo', score: 55 },
+      { id: 'fb_trial', label: 'Start Free', action: 'navigate', payload: '/signup', variant: 'primary', category: 'action', score: 52 },
       { id: 'fb_compare', label: 'Compare Plans', action: 'send_text', payload: 'Compare the different plan options', variant: 'secondary', category: 'pricing', score: 43 },
     ],
     booking: [
-      { id: 'fb_demo', label: 'Book a Demo', action: 'send_text', payload: 'I want to book a demo', variant: 'primary', category: 'demo', score: 60 },
+      { id: 'fb_demo', label: 'Book a Demo', action: 'navigate', payload: '/signup', variant: 'primary', category: 'demo', score: 60 },
       { id: 'fb_pricing', label: 'See Pricing Details', action: 'send_text', payload: 'What are the pricing details?', variant: 'secondary', category: 'pricing', score: 45 },
-      { id: 'fb_trial', label: 'Start Free', action: 'send_text', payload: 'How do I get started?', variant: 'primary', category: 'action', score: 52 },
+      { id: 'fb_trial', label: 'Start Free', action: 'navigate', payload: '/signup', variant: 'primary', category: 'action', score: 52 },
       { id: 'fb_features', label: 'View Features', action: 'send_text', payload: 'What features do you offer?', variant: 'secondary', category: 'info', score: 50 },
       { id: 'fb_how', label: 'How It Works', action: 'send_text', payload: 'How does this work?', variant: 'secondary', category: 'info', score: 42 },
     ],
     consultation: [
-      { id: 'fb_demo', label: 'Book a Demo', action: 'send_text', payload: 'I want to book a demo', variant: 'primary', category: 'demo', score: 55 },
+      { id: 'fb_demo', label: 'Book a Demo', action: 'navigate', payload: '/signup', variant: 'primary', category: 'demo', score: 55 },
       { id: 'fb_pricing', label: 'Compare Plan Options', action: 'send_text', payload: 'Compare the different plan options', variant: 'secondary', category: 'pricing', score: 45 },
-      { id: 'fb_trial', label: 'Start Free', action: 'send_text', payload: 'How do I get started?', variant: 'primary', category: 'action', score: 52 },
+      { id: 'fb_trial', label: 'Start Free', action: 'navigate', payload: '/signup', variant: 'primary', category: 'action', score: 52 },
       { id: 'fb_features', label: 'See Features', action: 'send_text', payload: 'What features do you offer?', variant: 'secondary', category: 'info', score: 50 },
       { id: 'fb_how', label: 'How It Works', action: 'send_text', payload: 'How does this work?', variant: 'secondary', category: 'info', score: 42 },
     ],
     general: [
-      { id: 'fb_demo', label: 'Book a Demo', action: 'send_text', payload: 'I want to book a demo', variant: 'primary', category: 'demo', score: 55 },
+      { id: 'fb_demo', label: 'Book a Demo', action: 'navigate', payload: '/signup', variant: 'primary', category: 'demo', score: 55 },
       { id: 'fb_pricing', label: 'See Pricing', action: 'send_text', payload: 'What are the pricing plans?', variant: 'secondary', category: 'pricing', score: 45 },
-      { id: 'fb_trial', label: 'Start Free', action: 'send_text', payload: 'How do I get started?', variant: 'primary', category: 'action', score: 52 },
+      { id: 'fb_trial', label: 'Start Free', action: 'navigate', payload: '/signup', variant: 'primary', category: 'action', score: 52 },
       { id: 'fb_features', label: 'View Features', action: 'send_text', payload: 'What features do you offer?', variant: 'secondary', category: 'info', score: 50 },
       { id: 'fb_how', label: 'How It Works', action: 'send_text', payload: 'How does this work?', variant: 'secondary', category: 'info', score: 42 },
     ],

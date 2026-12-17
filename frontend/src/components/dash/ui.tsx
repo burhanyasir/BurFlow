@@ -10,12 +10,12 @@ export function PageHead({
   actions?: ReactNode;
 }) {
   return (
-    <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight md:text-3xl">{title}</h1>
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3 sm:mb-8 sm:gap-4">
+      <div className="min-w-0">
+        <h1 className="text-[1.65rem] font-bold leading-tight tracking-tight sm:text-2xl md:text-3xl">{title}</h1>
         <p className="mt-1.5 text-sm text-muted-foreground">{sub}</p>
       </div>
-      {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
+      {actions ? <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto [&>*]:min-h-11">{actions}</div> : null}
     </div>
   );
 }
@@ -48,7 +48,7 @@ export function DashButton({
       disabled={disabled}
       title={title}
       aria-disabled={disabled || undefined}
-      className={`inline-flex h-10 items-center gap-2 rounded-full px-5 text-sm font-semibold transition-all duration-200 ${styles} ${
+      className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-full px-4 text-sm font-semibold sm:px-5 transition-all duration-200 ${styles} ${
         disabled ? 'pointer-events-none cursor-not-allowed opacity-60' : ''
       } ${className}`}
     >
@@ -66,7 +66,7 @@ export function Panel({
 }) {
   return (
     <div
-      className={`rounded-3xl border border-hairline bg-surface p-6 shadow-soft md:p-8 ${className}`}
+      className={`min-w-0 rounded-2xl border border-hairline bg-surface p-4 shadow-soft sm:rounded-3xl sm:p-6 md:p-8 ${className}`}
     >
       {children}
     </div>
@@ -85,12 +85,12 @@ export function StatCard({
   hint?: string;
 }) {
   return (
-    <div className="rounded-2xl border border-hairline bg-surface p-5 shadow-soft transition hover:-translate-y-0.5 hover:shadow-lift">
-      <span className="grid size-9 place-items-center rounded-xl bg-ember-soft text-primary">
+    <div className="min-w-0 rounded-2xl border border-hairline bg-surface p-4 shadow-soft transition hover:-translate-y-0.5 hover:shadow-lift sm:p-5">
+      <span className="grid size-8 place-items-center rounded-xl bg-ember-soft text-primary sm:size-9">
         {icon}
       </span>
-      <p className="mt-4 font-display text-3xl font-bold tracking-tight">{value}</p>
-      <p className="mt-1 text-sm text-muted-foreground">{label}</p>
+      <p className="mt-3 break-words font-display text-2xl font-bold tracking-tight sm:mt-4 sm:text-3xl">{value}</p>
+      <p className="mt-1 text-[13px] leading-snug text-muted-foreground sm:text-sm">{label}</p>
       {hint ? <p className="mt-2 text-xs text-muted-foreground/80">{hint}</p> : null}
     </div>
   );
@@ -108,7 +108,7 @@ export function EmptyState({
   actions?: ReactNode;
 }) {
   return (
-    <div className="aurora relative overflow-hidden rounded-3xl border border-hairline bg-surface px-6 py-16 text-center shadow-soft">
+    <div className="aurora relative overflow-hidden rounded-3xl border border-hairline bg-surface px-4 py-10 text-center shadow-soft sm:px-6 sm:py-16">
       <div className="aurora-layer opacity-60" />
       <span className="mx-auto grid size-14 place-items-center rounded-2xl bg-ember-soft text-primary">
         {icon}

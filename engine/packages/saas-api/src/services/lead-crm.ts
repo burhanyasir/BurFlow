@@ -87,6 +87,48 @@ export function crmOf(lead: Lead): LeadCrm {
   };
 }
 
+export interface BookingCrmSeed {
+  id?: string;
+  kind?: string | null;
+  requestedAt?: string;
+}
+
+/**
+ * Seed CRM state when a booking request lands on a lead. A completed
+ * request previously arrived with no stage/tags/follow-up/activity,
+ * so it was invisible to the pipeline counts, overdue queue and tag
+ * filters until a human edited it. Seeding is merge-only: team state
+ * (assignee, expected value, a proposal-stage pipeline, a future
+ * follow-up) is preserved; a won/lost/new/contacted lead reopens as
+ * qualified because a fresh request is live intent again. The
+ * follow-up is due at request time — the team still has to confirm
+ * or decline, so it belongs in today's queue, not after the slot.
+ * lastContactedAt is never faked: the visitor contacted us.
+ */
+export function seedBookingCrm(
+  priorMetadata: Record<string, unknown> | null | undefined,
+  booking: BookingCrmSeed,
+  now = new Date(),
+): LeadCrm {
+  const prev = crmOf({ metadata: priorMetadata || {}, qualificationStatus: 'unqualified' } as Lead);
+  const at = booking.requestedAt && !Number.isNaN(new Date(booking.requestedAt).getTime())
+    ? new Date(booking.requestedAt).toISOString()
+    : now.toISOString();
+  const kind = typeof booking.kind === 'string' && booking.kind ? booking.kind : 'booking';
+  const tags = cleanTags([...prev.tags, 'booking', `booking-${kind}`]);
+  const detail = `Booking request${booking.id ? ` ${booking.id}` : ''} received (${kind}) — awaiting team confirmation`;
+  const activity = prev.activity.some((a) => a.detail === detail)
+    ? prev.activity
+    : [...prev.activity, { type: 'note' as const, at, by: null, detail }].slice(-MAX_ACTIVITY);
+  return {
+    ...prev,
+    stage: prev.stage === 'proposal' || prev.stage === 'qualified' ? prev.stage : 'qualified',
+    tags,
+    nextFollowUpAt: prev.nextFollowUpAt && prev.nextFollowUpAt > at ? prev.nextFollowUpAt : at,
+    activity,
+  };
+}
+
 export interface CrmPatch {
   stage?: CrmStage;
   tags?: string[];

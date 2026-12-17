@@ -82,7 +82,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, vagueBestProductReply,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, vagueBestProductReply, featuresReply,
   termInText,
 } from './advanced-sales';
 
@@ -2919,6 +2919,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
       `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`);
   }
 
+  // "See Features" ask: deterministic per-vertical list from
+  // KB-evidenced items only (live answer was a weak
+  // "See BurFlow in action >." with no features named).
+  if (!declineReply) {
+    declineReply = featuresReply(message, capability,
+      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`);
+  }
+
   const groundedFallback = (): string =>
     buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage) || OUT_OF_KNOWLEDGE_REPLY;
 
@@ -3605,6 +3613,19 @@ buyingIntentDetected: memory.buyingIntentDetected,
       : { primaryCTA: 'start_free_trial' as CTAType, label: 'Start Free', link: '/signup', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined };
   }
 
+  // Burhan override (17:32): both Start Free and Book a Demo
+  // chips/actions link to the signup page, SaaS only (non-SaaS
+  // CTAs were already stripped above). A typed "book a demo" in
+  // chat still opens the in-chat booking form via the chat route.
+  if (capability.vertical === 'saas' || capability.trialDemo) {
+    if (cta.primaryCTA === 'book_demo' || cta.primaryCTA === 'start_free_trial') {
+      cta = { ...cta, link: '/signup' };
+    }
+    if (cta.secondaryCTA === 'book_demo' || cta.secondaryCTA === 'start_free_trial') {
+      cta = { ...cta, secondaryLink: '/signup' };
+    }
+  }
+
   const nextBestAction = determineNextBestAction(plan, memory, ciResult);
   const tenantOwnBusiness = tenantOwnKnowledge || !!(businessProfile && (
     (businessProfile as any).domain || (businessProfile as any).companyName
@@ -3617,13 +3638,21 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const dynChips = tenantOwnBusiness && !businessProfile?.button_catalog?.length
     ? dynamicChips({ message, history: historyTexts, cards: turnCards, language: visitorLanguage, capability })
     : [];
-  const starterReplies = () => capability.starters.map((label, i) => ({
-    id: 'starter_' + i, label, action: 'send_text', payload: label,
-    variant: i === 0 ? 'primary' : 'secondary', category: 'info', score: 60 - i * 5,
-  })) as any[];
+  const starterReplies = () => capability.starters.map((label, i) => {
+    // Start Free / Watch Demo / Book a Demo starters link to the
+    // signup page (SaaS starters only; other verticals never carry
+    // them). Typed "book a demo" still opens in-chat booking.
+    const signupChip = /^(watch demo|book a demo|start free)$/i.test(label);
+    return {
+      id: 'starter_' + i, label,
+      action: signupChip ? 'navigate' : 'send_text',
+      payload: signupChip ? '/signup' : label,
+      variant: i === 0 ? 'primary' : 'secondary', category: 'info', score: 60 - i * 5,
+    };
+  }) as any[];
   let quickReplies = dynChips.length
     ? dynChips.map((chip, i) => ({
-        id: chip.id, label: chip.label, action: 'send_text', payload: chip.payload,
+        id: chip.id, label: chip.label, action: chip.action || 'send_text', payload: chip.payload,
         variant: i === 0 ? 'primary' : 'secondary', category: chip.topic, score: 60 - i * 5,
       })) as any[]
     : tenantOwnBusiness

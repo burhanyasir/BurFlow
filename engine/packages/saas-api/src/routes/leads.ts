@@ -16,6 +16,7 @@ import {
   buildIcsCalendar, buildReminders, isValidTimezone, REMINDER_DELIVERY_NOTE,
 } from '../services/booking-calendar';
 import { buildRevenueAttribution, validateRevenueInput } from '../services/revenue-attribution';
+import { bookingCardLabel, bookingCtaLabel } from '../services/booking';
 import { validateDateRange } from '../services/date-range';
 import { explainLeadScore } from '../services/lead-scoring';
 
@@ -197,6 +198,8 @@ export function createLeadRoutes(
       id: booking.id || lead.id,
       leadId: lead.id,
       kind: booking.kind || null,
+      label: bookingCardLabel(booking.kind),
+      ctaLabel: bookingCtaLabel(booking.kind),
       status: booking.status as BookingStatus,
       name: booking.name || lead.name || null,
       contact: booking.contact || lead.email || lead.phone || null,

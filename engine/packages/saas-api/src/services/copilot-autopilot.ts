@@ -457,6 +457,57 @@ export interface FollowupPlanItem {
   dueAt: string;
 }
 
+/**
+ * Follow-up copy for a pending booking request, per kind. A request
+ * is never a confirmed booking, so no line may promise confirmation,
+ * a slot, a table, a seat or availability — the team still has to
+ * check and reply. (The old generic line said "I can confirm a
+ * slot", promising exactly what the booking flow refuses to.)
+ */
+export function bookingFollowupCopy(kind?: string | null): { subject: string; line: string } {
+  switch (kind) {
+    case 'demo':
+      return {
+        subject: 'Following up on your demo request',
+        line: 'you sent a demo request — it is not confirmed yet, as the team still needs to check availability. Reply with times that suit you and a real person will confirm or suggest another time.',
+      };
+    case 'appointment':
+      return {
+        subject: 'Following up on your appointment request',
+        line: 'you sent an appointment request — it is not confirmed yet, as the team still needs to check availability. Reply here if your preferred time has changed, and a real person will confirm or suggest another time.',
+      };
+    case 'table':
+      return {
+        subject: 'Following up on your table reservation request',
+        line: 'you sent a table reservation request — the table is not confirmed yet, as the team still needs to check availability. Reply here if your party size or preferred time has changed, and a real person will confirm or suggest another time.',
+      };
+    case 'viewing':
+      return {
+        subject: 'Following up on your viewing request',
+        line: 'you sent a viewing request — it is not confirmed yet, and property availability is not confirmed here. Reply here if your preferred time has changed, and a real person will confirm or suggest another time.',
+      };
+    case 'counselling':
+      return {
+        subject: 'Following up on your counselling request',
+        line: 'you sent a counselling request — it is not confirmed yet, and a seat and the exact fee are not confirmed here. Reply here if your preferred time has changed, and a real person will confirm or suggest another time.',
+      };
+    default:
+      return {
+        subject: 'Following up on your booking request',
+        line: 'you sent a booking request — it is not confirmed yet, as the team still needs to check availability. Reply here if anything has changed, and a real person will confirm or suggest another time.',
+      };
+  }
+}
+
+function pendingBookingKind(lead: Lead): string | null {
+  const metadata: any = lead.metadata || {};
+  const requests: any[] = Array.isArray(metadata.bookingRequests) && metadata.bookingRequests.length
+    ? metadata.bookingRequests
+    : (metadata.booking ? [metadata.booking] : []);
+  const pending = requests.find((b: any) => b?.status === 'requested');
+  return typeof pending?.kind === 'string' ? pending.kind : null;
+}
+
 export function planFollowups(
   items: Array<{ lead: Lead; conversation: Conversation | null; messages: Message[] }>,
   rules: FollowupRules,
@@ -497,8 +548,10 @@ export function planFollowups(
     const reason = deriveFollowUpReason(conversation, messages, lead, now);
     const name = firstName(lead);
     const hello = name ? `Hi ${name},` : 'Hi there,';
+    const bookingCopy = reason === 'booking_requested'
+      ? bookingFollowupCopy(pendingBookingKind(lead)) : null;
     const reasonLine: Record<string, string> = {
-      booking_requested: 'you asked about booking a time — I can confirm a slot that suits you if you tell me a day that works.',
+      booking_requested: bookingCopy?.line || bookingFollowupCopy(null).line,
       high_buying_intent: 'you were looking at options with us recently — happy to answer anything still open, or send a short summary.',
       purchase_intent: 'you got close to a decision last time — anything I can clarify to help you finish?',
       sales_qualified: 'you look like a strong fit for what we do — would a short call this week be useful?',
@@ -516,7 +569,7 @@ export function planFollowups(
       leadScore: lead.leadScore,
       consent: consentOf(lead),
       requiresApproval: true,
-      subject: 'Following up on your enquiry',
+      subject: bookingCopy?.subject || 'Following up on your enquiry',
       draft: `${hello} ${reasonLine[reason] || reasonLine.needs_followup}\n\nReply here and a real person will pick it up. If you would rather not hear from us, reply STOP and we will close this out.`,
       dueAt: dueAt.toISOString(),
     });

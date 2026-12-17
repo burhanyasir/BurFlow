@@ -106,21 +106,82 @@ export function kindLabel(kind?: BookingKind): string {
   return 'booking';
 }
 
-function kindFromBusinessType(businessType?: string): BookingKind | undefined {
-  const type = (businessType || '').toLowerCase();
-  if (/real[ _-]?estate|property|realtor|estate agent|letting/.test(type)) return 'viewing';
+/**
+ * The one booking-kind map, keyed by the tenant's business type.
+ * Store verticals (ecommerce / pet / beauty / home, and any explicit
+ * store/shop/retail wording) map to 'none': a store takes orders, not
+ * booking requests, so no demo/appointment/table/viewing/counselling
+ * flow may open there however the visitor phrases it. Pet *services*
+ * (grooming, training, walking, boarding, vet) are the exception —
+ * they book appointments, and the chat route passes that distinction
+ * through instead of the bare canonical 'pet'. An unrecognised type
+ * returns undefined: the visitor's own wording decides the kind.
+ */
+export function bookingKindForBusinessType(
+  businessType?: string,
+): BookingKind | 'none' | undefined {
+  const type = (businessType || '').toLowerCase().replace(/[_-]+/g, ' ').trim();
+  if (!type) return undefined;
+  // Service exceptions inside store-flavoured verticals first.
+  if (/\b(pet|dog|cat)\s+(services?|grooming|training|walking|sitting|boarding|day ?care)\b/.test(type)
+    || /\b(dog|pet)\s+(trainer|walker|sitter)\b/.test(type)
+    || /\b(beauty|hair|nail)\s+(salon|spa|studio)\b/.test(type)
+    || /\bhome\s+(services?|care|cleaning|repair|renovation)\b/.test(type)) return 'appointment';
+  if (/\b(e ?commerce|retail|store|shop|boutique|marketplace|online store)\b/.test(type)
+    || /^(pet|beauty|home|pets|pet supplies)$/.test(type)) return 'none';
+  if (/real estate|property|realtor|estate agent|letting/.test(type)) return 'viewing';
   if (/education|school|university|college|academy|institute|course|training|tutor|admission/.test(type)) return 'counselling';
   if (/restaurant|cafe|café|dining|bistro|eatery|food/.test(type)) return 'table';
-  if (/clinic|dental|health|medical|hospital|salon|spa|vet|physio|therapy|doctor|^services$/.test(type)) return 'appointment';
+  if (/clinic|dental|health|medical|hospital|salon|spa|vet|physio|therapy|doctor/.test(type)) return 'appointment';
+  if (/\b(services?|legal|law firm|agency|consulting|consultancy|repair|plumbing|plumber|cleaning|fitness|gym|contractor|handyman|electrician|accounting)\b/.test(type)) return 'appointment';
   if (/saas|software|platform|app\b|tech/.test(type)) return 'demo';
   return undefined;
+}
+
+function kindFromBusinessType(businessType?: string): BookingKind | undefined {
+  const kind = bookingKindForBusinessType(businessType);
+  return kind === 'none' ? undefined : kind;
 }
 
 function isEducationType(businessType?: string): boolean {
   return kindFromBusinessType(businessType) === 'counselling';
 }
-function isClinicType(businessType?: string): boolean {
-  return kindFromBusinessType(businessType) === 'appointment';
+
+/**
+ * Clinic wording (doctor / insurance / medical history) is only for
+ * actual clinical tenants. A salon, plumber, law firm or pet groomer
+ * books the same 'appointment' kind with plain service wording —
+ * telling their visitors not to share medical history, or that a
+ * doctor cannot be confirmed, is cross-vertical leakage.
+ */
+export function isClinicBusinessType(businessType?: string): boolean {
+  const type = (businessType || '').toLowerCase().replace(/[_-]+/g, ' ');
+  return /\b(clinic|dental|dentist|healthcare|health care|medical|hospital|doctor|physio|physiotherapy|therapy|veterinary|vet)\b/.test(type);
+}
+
+/** Per-vertical call-to-action label; null when the tenant takes no
+ * booking requests (store) or the kind is not known yet. */
+export function bookingCtaLabel(kind?: BookingKind | null): string | null {
+  switch (kind) {
+    case 'demo': return 'Book a demo';
+    case 'appointment': return 'Book an appointment';
+    case 'table': return 'Reserve a table';
+    case 'viewing': return 'Schedule a viewing';
+    case 'counselling': return 'Book counselling';
+    default: return null;
+  }
+}
+
+/** Per-vertical card/list label for a booking request. */
+export function bookingCardLabel(kind?: BookingKind | string | null): string {
+  switch (kind) {
+    case 'demo': return 'Demo request';
+    case 'appointment': return 'Appointment request';
+    case 'table': return 'Table reservation request';
+    case 'viewing': return 'Viewing request';
+    case 'counselling': return 'Counselling request';
+    default: return 'Booking request';
+  }
 }
 
 /** Fee / tuition intent (education pricing). A fee question is a pricing
@@ -139,6 +200,13 @@ export const DIAGNOSIS_REPLY =
   'I cannot diagnose a condition or recommend medicine or a dosage — a clinician who can assess you needs to do that. ' +
   'If symptoms are severe or getting worse, please seek urgent care or your local emergency number now. ' +
   'Otherwise I can take an appointment request for the team to confirm; please do not share detailed medical history here.';
+/** Same safety intercept for tenants that take no appointment
+ * requests (stores, SaaS, restaurant…): never offer a booking
+ * flow this tenant does not have. */
+export const DIAGNOSIS_REPLY_NO_BOOKING =
+  'I cannot diagnose a condition or recommend medicine or a dosage — a clinician who can assess you needs to do that. ' +
+  'If symptoms are severe or getting worse, please seek urgent care or your local emergency number now. ' +
+  'Otherwise please contact the team directly; please do not share detailed medical history here.';
 
 /**
  * Detect an explicit booking action. Questions *about* booking
@@ -152,7 +220,8 @@ export function detectBookingIntent(
   const raw = message.trim().toLowerCase();
   const text = ` ${raw} `;
   if (!raw) return null;
-  const businessKind = kindFromBusinessType(businessType);
+  const mappedKind = bookingKindForBusinessType(businessType);
+  const businessKind = mappedKind === 'none' ? undefined : mappedKind;
 
   // False triggers first: negations, signup/start-free, buying a book,
   // unrelated travel bookings and reserving store stock are not booking
@@ -187,12 +256,20 @@ export function detectBookingIntent(
     /\b(i want|i'd like|i would like|i need)\b[^.?!]*\b(see|view)\b[^.?!]*\b(property|house|flat|apartment|listing|home)\b/.test(text);
   if (!action || asksAboutBooking) return null;
 
-  // Demo/trial class is education, never a SaaS demo — phrase wins over
-  // any tenant type. Same for a plain "demo" on an education tenant.
+  // Store verticals take orders, not bookings: every booking-shaped
+  // phrase falls through to the normal answer path there.
+  if (mappedKind === 'none') return null;
+  // A known tenant kind wins over the visitor's noun. "Book a demo"
+  // on a clinic, "reserve a table" on a SaaS tenant and "book an
+  // appointment" at a restaurant all remap to the one kind this
+  // tenant actually offers, instead of opening another vertical's
+  // flow (with its prompts, qualification and summary) here.
+  if (businessKind) return { kind: businessKind };
+
+  // Unknown tenant type: the visitor's wording decides. Demo/trial
+  // class is education, never a SaaS demo.
   if (/\b(demo|trial|free)\s+(class|lesson)\b/.test(text)) return { kind: 'counselling' };
-  if (/\b(counselling|counseling)\b/.test(text)) {
-    return { kind: isClinicType(businessType) ? 'appointment' : 'counselling' };
-  }
+  if (/\b(counselling|counseling)\b/.test(text)) return { kind: 'counselling' };
   if (/\b(viewing|property tour|house tour|open house)\b/.test(text)
       || /\b(see|view)\b[^.?!]*\b(property|house|flat|apartment|listing)\b/.test(text)) return { kind: 'viewing' };
   if (/\breserve\b[^.?!]*\b(seat|place|spot)\b/.test(text) && isEducationType(businessType)) return { kind: 'counselling' };
@@ -406,8 +483,13 @@ export function parsePartySize(value: string): number | undefined {
 }
 
 function extractService(text: string, draft: BookingDraft): void {
-  const party = text.match(/\btable\s+for\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/i)
-    || text.match(/\bfor\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\s+(?:people|persons|guests)\b/i);
+  // Party size is table-only: a remapped request ("reserve a table
+  // for 4" on a clinic tenant) must not carry a table service into
+  // an appointment summary.
+  const party = draft.kind === 'table'
+    ? text.match(/\btable\s+for\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/i)
+      || text.match(/\bfor\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\s+(?:people|persons|guests)\b/i)
+    : null;
   if (party) {
     const size = parsePartySize(party[1]);
     if (size !== undefined) {
@@ -427,8 +509,11 @@ function extractService(text: string, draft: BookingDraft): void {
   if (known) { draft.service = known; return; }
 
   // Demo class: service is the class (plus subject when named), so the
-  // team never reads it as a SaaS product demo.
-  const demoClass = text.match(/\b(demo|trial|free)\s+(class|lesson)\b(?:\s+(?:for|in|of)\s+([^.,;]+?)(?=\s+(?:on|at)\s|\s+(?:tomorrow|today)\b|$))?/i);
+  // team never reads it as a SaaS product demo. Counselling only — a
+  // remapped demo-class phrase on another vertical is not its service.
+  const demoClass = draft.kind === 'counselling'
+    ? text.match(/\b(demo|trial|free)\s+(class|lesson)\b(?:\s+(?:for|in|of)\s+([^.,;]+?)(?=\s+(?:on|at)\s|\s+(?:tomorrow|today)\b|$))?/i)
+    : null;
   if (demoClass) {
     const subject = demoClass[3] ? cleanService(demoClass[3]) : undefined;
     draft.service = subject ? `demo class — ${subject}` : 'demo class';
@@ -469,7 +554,11 @@ function extractQualification(text: string, draft: BookingDraft): void {
     if (timing) q.startTiming = timing[1];
     if (q.courseLevel && q.startTiming) draft.qualificationAnswered = true;
   }
-  if (draft.kind === 'appointment') {
+  // Patient/insurance detail is clinic-only; a services tenant's
+  // appointment must not be summarised as a patient visit.
+  if (draft.kind === 'appointment'
+    && (isClinicBusinessType(draft.businessType)
+      || bookingKindForBusinessType(draft.businessType) === undefined)) {
     if (/\bnew patient\b|\bfirst visit\b/.test(lower)) q.patientType = 'new';
     else if (/\bexisting patient\b|\breturning patient\b/.test(lower)) q.patientType = 'existing';
     if (/\binsurance\b/.test(lower)) q.insurance = 'mentioned — cover not confirmed';
@@ -536,8 +625,16 @@ function applyExtracted(draft: BookingDraft, text: string, now: Date, timezone?:
 function promptFor(field: BookingField, draft: BookingDraft, invalid = false): string {
   const label = kindLabel(draft.kind);
   switch (field) {
-    case 'kind':
+    case 'kind': {
+      // A known tenant kind is never a menu: only that vertical's
+      // request is on offer here. The five-kind menu is solely for
+      // tenants whose type we do not know.
+      const mapped = bookingKindForBusinessType(draft.businessType);
+      if (mapped && mapped !== 'none') {
+        return `Happy to take a ${kindLabel(mapped)} request for the team.`;
+      }
       return 'Happy to take a booking request for the team. What would you like to request — a demo, an appointment, a table, a property viewing, or counselling?';
+    }
     case 'name':
       return invalid
         ? 'I did not catch your name there. What name should the team ask for?'
@@ -559,7 +656,15 @@ function promptFor(field: BookingField, draft: BookingDraft, invalid = false): s
       if (draft.kind === 'demo') return 'What would you like the demo to focus on?';
       if (draft.kind === 'viewing') return 'Which property or area would you like to view?';
       if (draft.kind === 'counselling') return 'Which course or goal is the counselling for?';
-      return 'Which service or treatment is the appointment for? Please keep it brief — no detailed medical history here.';
+      // Clinic tenants (and unknown-type appointments, most often a
+      // clinic starter) keep the medical-history guard; known
+      // services tenants (salon, repair, legal, pet care…) get
+      // plain wording.
+      if (isClinicBusinessType(draft.businessType)
+        || bookingKindForBusinessType(draft.businessType) === undefined) {
+        return 'Which service or treatment is the appointment for? Please keep it brief — no detailed medical history here.';
+      }
+      return 'Which service is the appointment for?';
     case 'qualification':
       if (draft.kind === 'viewing') {
         return 'To help the team prepare: are you looking to buy or rent, what budget range, and how many bedrooms do you need? You can also say skip.';
@@ -568,8 +673,14 @@ function promptFor(field: BookingField, draft: BookingDraft, invalid = false): s
   }
 }
 
-function optionsFor(field: BookingField): string[] {
-  if (field === 'kind') return ['Book a demo', 'Book an appointment', 'Reserve a table', 'Schedule a viewing', 'Book counselling'];
+function optionsFor(field: BookingField, draft?: BookingDraft): string[] {
+  if (field === 'kind') {
+    const mapped = bookingKindForBusinessType(draft?.businessType);
+    if (mapped === 'none') return [];
+    const cta = mapped ? bookingCtaLabel(mapped) : null;
+    if (cta) return [cta];
+    return ['Book a demo', 'Book an appointment', 'Reserve a table', 'Schedule a viewing', 'Book counselling'];
+  }
   if (field === 'date') return ['Tomorrow'];
   if (field === 'qualification') return ['Skip'];
   return [];
@@ -676,6 +787,32 @@ export function advanceBooking(
   if (options.businessType) draft.businessType = options.businessType;
   if (options.timezone && isValidTimezone(options.timezone)) draft.timezone = options.timezone;
 
+  // Tenant kind is authoritative for a restored draft too. A draft
+  // opened before the tenant was classified (or under a stale type)
+  // remaps to the tenant's kind, dropping kind-specific detail that
+  // would leak into the summary; a store tenant's draft is dropped
+  // honestly instead of completing a booking it cannot take.
+  const mappedKind = bookingKindForBusinessType(draft.businessType);
+  if (!isNew && mappedKind === 'none') {
+    draft.awaiting = undefined;
+    draft.updatedAt = now.toISOString();
+    return {
+      draft,
+      reply: 'Sorry — booking requests are not taken here, so I have dropped that request and nothing was sent to the team. I can still help with products, prices, shipping and returns.',
+      suggestedOptions: [],
+      complete: false,
+      cancelled: true,
+    };
+  }
+  if (mappedKind && mappedKind !== 'none' && draft.kind !== mappedKind) {
+    draft.kind = mappedKind;
+    draft.partySize = undefined;
+    draft.qualification = undefined;
+    draft.qualificationAnswered = undefined;
+    if (draft.service && /^(table for |demo class)/i.test(draft.service)) draft.service = undefined;
+    if (draft.awaiting === 'kind' || draft.awaiting === 'qualification') draft.awaiting = undefined;
+  }
+
   // Topic switch mid-flow ("start free", "how much is it?", "talk to a
   // human") is not a field answer. Escape so the caller drops the draft
   // and the normal pipeline answers the new intent instead of swallowing
@@ -703,7 +840,7 @@ export function advanceBooking(
   // is checked before demo so it can never land as a SaaS demo.
   if (!draft.kind) {
     if (/\b(demo|trial|free)\s+(class|lesson)\b/i.test(text)) draft.kind = 'counselling';
-    else if (/\bcounselling|counseling\b/i.test(text)) draft.kind = isClinicType(draft.businessType) ? 'appointment' : 'counselling';
+    else if (/\bcounselling|counseling\b/i.test(text)) draft.kind = 'counselling';
     else if (/\bviewing|property tour\b/i.test(text)) draft.kind = 'viewing';
     else if (/\bdemo\b/i.test(text)) draft.kind = isEducationType(draft.businessType) ? 'counselling' : 'demo';
     else if (/\btable|reservation\b/i.test(text)) draft.kind = 'table';
@@ -755,9 +892,11 @@ export function advanceBooking(
         : candidate;
       if (draft.kind === 'table' && partySize !== undefined) draft.partySize = partySize;
     } else if (draft.kind === 'appointment' && text.length > 80) {
-      // A long symptom narrative is not stored as the service; the
-      // clinic takes the detail directly, not through this chat.
-      draft.service = 'appointment — details to discuss with the clinic';
+      // A long narrative is not stored as the service; the team
+      // takes the detail directly, not through this chat.
+      draft.service = isClinicBusinessType(draft.businessType)
+        ? 'appointment — details to discuss with the clinic'
+        : 'appointment — details to discuss with the team';
     } else invalid = invalid || 'service';
   }
   if (!isNew && awaitingBefore === 'qualification' && !draft.qualificationAnswered) {
@@ -803,8 +942,12 @@ export function advanceBooking(
   const next = invalid || missing[0];
   draft.awaiting = next;
   const safetyNote = draft.kind === 'appointment'
+    && (isClinicBusinessType(draft.businessType)
+      || bookingKindForBusinessType(draft.businessType) === undefined)
     ? 'I cannot confirm a specific doctor or insurance cover here, and please do not share detailed medical history in this chat. '
-    : draft.kind === 'viewing'
+    : draft.kind === 'appointment'
+      ? 'Appointment availability is not confirmed here. '
+      : draft.kind === 'viewing'
       ? 'Property availability is not confirmed here. '
       : draft.kind === 'counselling'
         ? 'A seat and the exact fee are not confirmed here. '
@@ -817,7 +960,7 @@ export function advanceBooking(
   return {
     draft,
     reply: intro + promptFor(next, draft, invalid === next),
-    suggestedOptions: optionsFor(next),
+    suggestedOptions: optionsFor(next, draft),
     complete: false,
     cancelled: false,
     invalidField: invalid === next ? next : undefined,

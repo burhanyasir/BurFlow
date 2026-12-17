@@ -52,7 +52,7 @@ export function DashboardUsageBillingSection({
         </div>
 
         {/* Stats grid */}
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
           <div className="rounded-xl bg-white/[0.03] p-3 text-center">
             <BarChart3 className="mx-auto mb-1 h-4 w-4 text-muted-foreground" />
             <p className="text-sm font-bold tabular-nums text-foreground">{totalConversations ?? '—'}</p>

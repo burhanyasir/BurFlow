@@ -760,7 +760,7 @@ export function coveredTopics(history: string[], currentMessage: string): Set<Sa
   return covered;
 }
 
-interface ChipDef { id: string; topic: SalesIntent | 'buy' | 'qualify'; label: { en: string } & Partial<Record<VisitorLanguage, string>>; payload: string }
+interface ChipDef { id: string; topic: SalesIntent | 'buy' | 'qualify'; label: { en: string } & Partial<Record<VisitorLanguage, string>>; payload: string; action?: 'send_text' | 'navigate' }
 
 const CHIP_FLOW: Record<string, ChipDef[]> = {
   price: [
@@ -802,9 +802,9 @@ const CHIP_FLOW: Record<string, ChipDef[]> = {
   ],
   saas: [
     { id: 'dyn_plans', topic: 'price', label: { en: 'See pricing plans', 'roman-urdu': 'Pricing plans batao', urdu: 'قیمت کے پلان', arabic: 'خطط الأسعار' }, payload: 'What are your pricing plans?' },
-    { id: 'dyn_demo', topic: 'qualify', label: { en: 'Book a demo', 'roman-urdu': 'Demo book karo', urdu: 'ڈیمو بک کریں', arabic: 'احجز عرضًا' }, payload: 'I want to book a demo' },
+    { id: 'dyn_demo', topic: 'qualify', label: { en: 'Book a demo', 'roman-urdu': 'Demo book karo', urdu: 'ڈیمو بک کریں', arabic: 'احجز عرضًا' }, payload: '/signup', action: 'navigate' },
     { id: 'dyn_features', topic: 'product', label: { en: 'What does it do?', 'roman-urdu': 'Yeh kya karta hai?', urdu: 'یہ کیا کرتا ہے؟', arabic: 'ماذا يفعل؟' }, payload: 'What does it do and what features are included?' },
-    { id: 'dyn_start', topic: 'buy', label: { en: 'Start free', 'roman-urdu': 'Free start karo', urdu: 'مفت شروع کریں', arabic: 'ابدأ مجانًا' }, payload: 'How do I start free?' },
+    { id: 'dyn_start', topic: 'buy', label: { en: 'Start free', 'roman-urdu': 'Free start karo', urdu: 'مفت شروع کریں', arabic: 'ابدأ مجانًا' }, payload: '/signup', action: 'navigate' },
     { id: 'dyn_how', topic: 'product', label: { en: 'How does it work?', 'roman-urdu': 'Yeh kaise kaam karta hai?' }, payload: 'How does it work?' },
     { id: 'dyn_integrations', topic: 'product', label: { en: 'Integrations?', 'roman-urdu': 'Integrations kya hain?' }, payload: 'What integrations do you support?' },
   ],
@@ -879,7 +879,7 @@ const VERTICAL_CHIP_FLOW: Record<string, ChipDef[]> = {
   ],
 };
 
-export interface DynamicChip { id: string; label: string; payload: string; topic: string }
+export interface DynamicChip { id: string; label: string; payload: string; topic: string; action?: 'send_text' | 'navigate' }
 
 /** Every chip payload text, for language stickiness on chip clicks. */
 const CHIP_PAYLOADS = new Set(
@@ -1006,7 +1006,7 @@ export function dynamicChips(input: {
     // natural close and the current intent's own next step.
     if (def.topic !== 'buy' && def.topic !== intent && covered.has(def.topic as SalesIntent)) continue;
     if (def.topic !== 'buy' && repeatsAnswered(def)) continue;
-    push({ id: def.id, topic: def.topic, label: labelOf(def), payload: def.payload });
+    push({ id: def.id, topic: def.topic, label: labelOf(def), payload: def.payload, action: def.action });
   }
   // Backfill from the same vertical so the row is never thin: first
   // skipping covered topics, then — a 2-chip row reads broken (live
@@ -1016,7 +1016,7 @@ export function dynamicChips(input: {
       if (!chipAllowed(def)) continue;
       if (chips.length >= 3) break;
       if (!allowCovered && covered.has(def.topic as SalesIntent)) continue;
-      push({ id: def.id, topic: def.topic, label: labelOf(def), payload: def.payload });
+      push({ id: def.id, topic: def.topic, label: labelOf(def), payload: def.payload, action: def.action });
     }
     if (chips.length >= 3) break;
   }
@@ -1038,7 +1038,16 @@ export function vagueBestProductReply(
   const m = (message || '').trim().toLowerCase();
   const vague = /^(the )?(best|top|most popular|popular|recommended|best[- ]selling)( product| plan| option| service| item| one| seller)?[?.!]*$/.test(m)
     || /\b(what|which) (is|are) (the |your )?(best|top|most popular|popular|recommended|best[- ]selling)\b[^?]*\b(product|plan|option|service|item|one|seller)s?\b/.test(m)
-    || /\b(best|top|popular|recommended) (product|plan|option|service|item)s?\s*(please)?[?.!]*$/.test(m);
+    || /\b(best|top|popular|recommended) (product|plan|option|service|item)s?\s*(please)?[?.!]*$/.test(m)
+    // Bare recommendation asks with no named item ("What do you
+    // recommend?") are the same vague class — retrieval declined
+    // them on every vertical instead of asking the clarifier.
+    // Anchored whole-message so "Do you recommend the vest?" (named)
+    // is never intercepted.
+    || /^(what|which)( one)? (do|would) you recommend( for me)?[?.!]*$/.test(m)
+    || /^recommend (something|anything|one|the best)( for me)?[?.!]*$/.test(m)
+    || /^help me (choose|pick|decide)[?.!]*$/.test(m)
+    || /^what should i (buy|get|choose|pick|order)[?.!]*$/.test(m);
   if (!vague) return null;
   const kb = knowledge || '';
   if (capability.trialDemo || capability.vertical === 'saas') {
@@ -1047,11 +1056,9 @@ export function vagueBestProductReply(
     }
     return 'The best fit depends on your website and volume. Tell me what your site sells and roughly how many visitors you get, and I will recommend the right plan — or I can book a demo.';
   }
-  if (capability.ordering) {
-    return capability.pet
-      ? 'Happy to point you to the best fit — is it for a dog or a cat, and what do you need it for (cooling, travel, feeding)? Tell me that and I will recommend the right product with its price.'
-      : 'Happy to point you to the best fit — what are you shopping for, and any size, budget or use in mind? Tell me that and I will recommend the right product with its price.';
-  }
+  // Vertical first, ordering second: a restaurant with takeaway
+  // ordering got store wording ("what are you shopping for, any
+  // size…") because ordering pre-empted the menu/dish reply.
   if (capability.vertical === 'clinic' || capability.vertical === 'services') {
     return 'The best option depends on what you need help with. Tell me the service or concern and I will point you to the right option — or I can help you book an appointment.';
   }
@@ -1064,7 +1071,160 @@ export function vagueBestProductReply(
   if (capability.vertical === 'real-estate') {
     return 'The best listing depends on your budget and area. Tell me both and I will point you to the right properties.';
   }
+  if (capability.ordering) {
+    return capability.pet
+      ? 'Happy to point you to the best fit — is it for a dog or a cat, and what do you need it for (cooling, travel, feeding)? Tell me that and I will recommend the right product with its price.'
+      : 'Happy to point you to the best fit — what are you shopping for, and any size, budget or use in mind? Tell me that and I will recommend the right product with its price.';
+  }
   return 'Tell me a little more about what you need it for, and I will point you to the best option.';
+}
+
+
+/**
+ * "See Features" / "What features do you offer?" — the live answer
+ * was a weak "See BurFlow in action >." with no features at all.
+ * Answer deterministically per vertical, listing ONLY items the
+ * tenant knowledge actually evidences (a feature/service/dish/course
+ * is named only when the KB mentions it), extracted list lines as a
+ * fallback, and an honest no-list reply when the KB carries none.
+ * Never invent a feature, and never answer a clinic with SaaS
+ * features or a restaurant with a plan pitch.
+ */
+const FEATURE_LEXICON: Record<string, Array<[string, RegExp]>> = {
+  saas: [
+    ['Verified answers from your own website knowledge', /\b(verified answers?|grounded answers?|answers? from your (own )?(website|knowledge)|knowledge base)\b/i],
+    ['Lead capture', /\blead capture\b|\bcaptures? leads?\b/i],
+    ['In-chat booking requests (demo/appointment/table/viewing/counselling)', /\b(booking|book a demo|demo booking|appointment booking)\b/i],
+    ['Analytics and reporting', /\b(analytics|reporting|insights dashboard)\b/i],
+    ['Website scan that learns your offer', /\b(scan(s|ned|ning)? your website|website scan|learns your (offer|products|services))\b/i],
+    ['Embeddable chat widget', /\b(chat widget|embed(dable)? widget|widget embed)\b/i],
+    ['Human handoff', /\b(human handoff|handoff to (a )?(human|team)|talk to a human)\b/i],
+    ['Follow-ups and lead CRM', /\b(follow[- ]?ups?|lead crm|crm pipeline)\b/i],
+    ['Integrations and API access', /\b(integrations?|api access)\b/i],
+    ['Multi-tenant workspaces', /\b(multi[- ]tenant|workspaces?)\b/i],
+    ['WhatsApp channel', /\bwhatsapp\b/i],
+    ['Free plan to start', /\bfree\b[^.]{0,30}\$\s?0|\$\s?0[^.]{0,30}\bfree\b|\bfree plan\b/i],
+  ],
+  clinic: [
+    ['Dental cleaning', /\b(dental cleaning|teeth cleaning)\b/i],
+    ['Teeth whitening', /\bteeth whitening\b/i],
+    ['Dental implants', /\bimplants?\b/i],
+    ['Braces / orthodontics', /\b(braces|orthodont\w*)\b/i],
+    ['Check-ups', /\b(check[- ]?ups?|examinations?)\b/i],
+    ['Root canal treatment', /\broot canal\b/i],
+    ['Vaccination', /\bvaccinat\w*\b/i],
+    ['Physiotherapy', /\bphysiotherapy\b/i],
+    ['Consultations', /\bconsultations?\b/i],
+  ],
+  restaurant: [
+    ['Table reservations', /\b(reservations?|book a table)\b/i],
+    ['Takeaway', /\btakeaway\b/i],
+    ['Delivery', /\bdelivery\b/i],
+    ['Dine-in', /\bdine[- ]in\b/i],
+  ],
+  education: [
+    ['Counselling / admissions guidance', /\b(counselling|counseling|admissions? guidance)\b/i],
+    ['Demo / trial classes', /\b(demo|trial) (class|lesson)s?\b/i],
+    ['Online classes', /\bonline (classes|courses|learning)\b/i],
+    ['Certificates', /\bcertificates?\b/i],
+  ],
+  'real-estate': [
+    ['Property listings', /\blistings?\b/i],
+    ['Property viewings', /\bviewings?\b/i],
+    ['Rentals', /\brentals?\b/i],
+    ['Homes for sale', /\bfor sale\b/i],
+    ['Mortgage guidance', /\bmortgage\b/i],
+  ],
+  services: [
+    ['Appointments', /\bappointments?\b/i],
+    ['Quotes', /\b(get a quote|quotes?|estimates?)\b/i],
+    ['Consultations', /\bconsultations?\b/i],
+    ['Same-day service', /\bsame[- ]day\b/i],
+  ],
+};
+
+const FEATURE_INTRO: Record<string, string> = {
+  saas: 'Here are the key features I can confirm from the information here:',
+  clinic: 'Here are the services I can confirm from the information here:',
+  services: 'Here are the services I can confirm from the information here:',
+  restaurant: 'Here is what I can confirm from the menu information here:',
+  education: 'Here is what I can confirm from the course information here:',
+  'real-estate': 'Here is what I can confirm from the listing information here:',
+};
+const FEATURE_NEXT: Record<string, string> = {
+  saas: 'Want pricing, or shall I book a demo so you can see it on your own website?',
+  clinic: 'Tell me which service you need, or I can help you book an appointment.',
+  services: 'Tell me which service you need, or I can help you book an appointment.',
+  restaurant: 'Want to see the menu, or shall I help you reserve a table?',
+  education: 'Tell me your goal and level, or I can help you book counselling.',
+  'real-estate': 'Tell me your budget and area, or I can help you schedule a viewing.',
+};
+
+/** Clean list-like KB lines (bullets / labelled records) that read as
+ * an offering, for verticals/items the lexicon does not name. */
+function extractedOfferingLines(knowledge: string, vertical: string): string[] {
+  const topicRe = vertical === 'restaurant'
+    ? /\b(menu|dish|biryani|burger|pizza|pasta|salad|soup|sandwich|dessert|coffee|platter|cuisine)\b/i
+    : vertical === 'education'
+      ? /\b(course|class|lesson|program|degree|tuition|curriculum)\b/i
+      : vertical === 'clinic' || vertical === 'services'
+        ? /\b(service|treatment|cleaning|consultation|therapy|repair|haircut|massage|facial)\b/i
+        : vertical === 'saas'
+          ? /\b(feature|dashboard|analytics|widget|integration|automation|lead|booking|handoff)\b/i
+          : /\b(product|service|offer|included|feature)\b/i;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of (knowledge || '').split(/\n|•|;/)) {
+    const line = rawLine.replace(/^[\s\-*#>]+/, '').replace(/\s+/g, ' ').trim();
+    if (line.length < 8 || line.length > 110) continue;
+    if (!topicRe.test(line)) continue;
+    // Nav/CTA/price-only and platform boilerplate lines are not offerings.
+    if (/\b(book now|sign up|start free|add to cart|checkout|privacy policy|terms|copyright|all rights reserved)\b/i.test(line)) continue;
+    if (/^(https?:\/\/|www\.)/i.test(line)) continue;
+    const key = line.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(line.replace(/[.:]+$/, ''));
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+export function featuresReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
+  knowledge: string,
+): string | null {
+  const m = (message || '').trim().toLowerCase();
+  const asksFeatures =
+    /^(see|view|show( me)?|explore|list)?\s*(the |your |key )?features?[?.!]*$/.test(m)
+    || /\b(what|which|show me|see|list|tell me about)\b[^?]*\bfeatures?\b/.test(m)
+    || /\bwhat (does it do|do you offer|services do you offer|is included)\b/.test(m)
+    || /^(what do you offer|view services|our services|see services)[?.!]*$/.test(m);
+  if (!asksFeatures) return null;
+  const vertical = capability.trialDemo ? 'saas' : (capability.vertical || 'generic');
+  const kb = knowledge || '';
+  const lexicon = FEATURE_LEXICON[vertical] || [];
+  const evidenced = lexicon.filter(([, re]) => re.test(kb)).map(([label]) => label);
+  const items = evidenced.length >= 2
+    ? evidenced.slice(0, 8)
+    : [...evidenced, ...extractedOfferingLines(kb, vertical)].slice(0, 8);
+  if (items.length === 0) {
+    // Honest no-list answer with the vertical's real next step —
+    // never a bare "see it in action" dead end, never invented items.
+    const noun = vertical === 'clinic' || vertical === 'services' ? 'service list'
+      : vertical === 'restaurant' ? 'menu list'
+        : vertical === 'education' ? 'course list'
+          : vertical === 'real-estate' ? 'listing details'
+            : 'feature list';
+    const next = FEATURE_NEXT[vertical]
+      || 'Tell me what you are looking for and I will point you to the right option.';
+    return `I do not have a ${noun} listed in the information here, so I will not guess one. ${next}`;
+  }
+  const intro = FEATURE_INTRO[vertical]
+    || 'Here is what I can confirm from the information here:';
+  const next = FEATURE_NEXT[vertical];
+  return `${intro}\n${items.map((item) => `• ${item}`).join('\n')}${next ? `\n${next}` : ''}`;
 }
 
 /**

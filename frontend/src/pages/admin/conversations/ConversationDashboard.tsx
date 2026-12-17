@@ -167,7 +167,7 @@ export default function ConversationDashboard() {
           sub="Every visitor conversation captured by your widget — with status, escalation, and handoff state."
         />
 
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-3">
           <StatCard
             icon={<MessageSquare className="size-4" />}
             label="Conversations today"

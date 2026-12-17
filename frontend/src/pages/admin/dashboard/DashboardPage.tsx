@@ -367,7 +367,7 @@ export default function DashboardPage() {
       )}
 
       {isBusy ? (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
           {[0, 1, 2, 3].map(i => (
             <div key={i} className="h-36 animate-pulse rounded-2xl border border-hairline bg-surface" />
           ))}
@@ -391,7 +391,7 @@ export default function DashboardPage() {
       ) : (
         <div className="space-y-6">
           {/* ── AI Health + usage strip ── */}
-          <Panel className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+          <Panel className="flex flex-col gap-4 sm:gap-6 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex items-center gap-4">
               <span className="grid size-12 place-items-center rounded-2xl bg-ember-soft text-primary">
                 <Activity className="size-6" />
@@ -412,7 +412,7 @@ export default function DashboardPage() {
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-6">
+            <div className="grid w-full grid-cols-3 gap-3 sm:flex sm:w-auto sm:items-center sm:gap-6">
               <div>
                 <p className="text-xs uppercase tracking-wider text-muted-foreground">Usage this month</p>
                 <p className="mt-1 font-display text-lg font-bold tabular-nums">
@@ -435,7 +435,7 @@ export default function DashboardPage() {
           </Panel>
 
           {/* ── Key metrics ── */}
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <StatCard
               icon={<MessageSquare className="size-4" />}
               label="Conversations"

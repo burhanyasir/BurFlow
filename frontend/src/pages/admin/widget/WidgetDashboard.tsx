@@ -333,7 +333,7 @@ export default function WidgetDashboard() {
               <p className="mt-1 text-sm text-muted-foreground">Appearance preview only — this mock reflects your saved color, position, greeting and starter questions, but it is not the live widget and cannot send messages. Test the real widget on your site after installing the snippet.</p>
               <div className="relative mt-6 h-[380px] overflow-hidden rounded-2xl border border-hairline bg-surface-2/60">
                 <div className={cn('absolute bottom-4 transition-all z-10', position === 'right' ? 'right-4' : 'left-4')}>
-                  <div className="w-[260px] overflow-hidden rounded-2xl border border-hairline bg-surface shadow-soft">
+                  <div className="w-full max-w-[260px] overflow-hidden rounded-2xl border border-hairline bg-surface shadow-soft">
                     <div className="flex items-center gap-3 p-3" style={{ backgroundColor: primaryColor }}>
                       <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/20 text-sm font-bold text-white">{(workspaceName || 'B').charAt(0).toUpperCase()}</div>
                       <div>

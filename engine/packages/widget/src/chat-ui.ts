@@ -498,11 +498,27 @@ export class ChatWidget {
     // ecommerce, industry SaaS) must win over store-flavoured words in
     // greeting/starters — otherwise SaaS visitors rotate through
     // "How fast is delivery?" / return-policy placeholders.
-    if (/saas|software|platform|tech|agency|consulting/.test(type)) {
+    if (/saas|software|platform|tech/.test(type)) {
       return [t('placeholder.saas_0', locale), t('placeholder.saas_1', locale), t('placeholder.saas_2', locale), t('placeholder.saas_3', locale)];
     }
     if (/clinic|dental|healthcare|hospital/.test(type)) {
       return [t('placeholder.clinic_0', locale), t('placeholder.clinic_1', locale), t('placeholder.clinic_2', locale), t('placeholder.clinic_3', locale)];
+    }
+    // Every named vertical gets its own rotation; restaurant,
+    // education and real-estate tenants previously fell through to
+    // the default set ("Book a demo..." / "What products…"), and a
+    // consultant got the SaaS set (demo/integrations).
+    if (/restaurant|cafe|bistro|diner|bakery|food/.test(type)) {
+      return [t('placeholder.restaurant_0', locale), t('placeholder.restaurant_1', locale), t('placeholder.restaurant_2', locale), t('placeholder.restaurant_3', locale)];
+    }
+    if (/education|school|university|college|academy|institute|tutoring|courses/.test(type)) {
+      return [t('placeholder.education_0', locale), t('placeholder.education_1', locale), t('placeholder.education_2', locale), t('placeholder.education_3', locale)];
+    }
+    if (/realestate|property|realtor|letting|rentals/.test(type)) {
+      return [t('placeholder.realestate_0', locale), t('placeholder.realestate_1', locale), t('placeholder.realestate_2', locale), t('placeholder.realestate_3', locale)];
+    }
+    if (/consulting|consultant|agency|legal|lawfirm|accounting|services|salon|spa|repair|cleaning|fitness|gym/.test(type)) {
+      return [t('placeholder.services_0', locale), t('placeholder.services_1', locale), t('placeholder.services_2', locale), t('placeholder.services_3', locale)];
     }
     if (/ecommerce|retail|store|shop|medical|pharma|petsupplies|^pet$|^beauty$|^home$/.test(type) || looksLikeStore) {
       return [t('placeholder.ecommerce_0', locale), t('placeholder.ecommerce_1', locale), t('placeholder.ecommerce_2', locale), t('placeholder.ecommerce_3', locale)];

@@ -111,6 +111,22 @@ export type TranslationKey =
   | 'placeholder.default_1'
   | 'placeholder.default_2'
   | 'placeholder.default_3'
+  | 'placeholder.restaurant_0'
+  | 'placeholder.restaurant_1'
+  | 'placeholder.restaurant_2'
+  | 'placeholder.restaurant_3'
+  | 'placeholder.education_0'
+  | 'placeholder.education_1'
+  | 'placeholder.education_2'
+  | 'placeholder.education_3'
+  | 'placeholder.realestate_0'
+  | 'placeholder.realestate_1'
+  | 'placeholder.realestate_2'
+  | 'placeholder.realestate_3'
+  | 'placeholder.services_0'
+  | 'placeholder.services_1'
+  | 'placeholder.services_2'
+  | 'placeholder.services_3'
   | 'starter.ecommerce_0'
   | 'starter.ecommerce_1'
   | 'starter.ecommerce_2'
@@ -251,8 +267,24 @@ const en: Record<string, string> = {
   'placeholder.clinic_3': 'Do you accept insurance?',
   'placeholder.default_0': 'Ask about pricing...',
   'placeholder.default_1': 'How does it work?',
-  'placeholder.default_2': 'Book a demo...',
-  'placeholder.default_3': 'What products do you offer?',
+  'placeholder.default_2': 'What do you offer?',
+  'placeholder.default_3': 'What are your hours?',
+  'placeholder.restaurant_0': 'Can I see the menu?',
+  'placeholder.restaurant_1': 'How do I make a reservation?',
+  'placeholder.restaurant_2': 'What are your opening hours?',
+  'placeholder.restaurant_3': 'Do you have vegetarian options?',
+  'placeholder.education_0': 'What courses do you offer?',
+  'placeholder.education_1': 'What are the fees?',
+  'placeholder.education_2': 'How does admission work?',
+  'placeholder.education_3': 'Can I book a counselling session?',
+  'placeholder.realestate_0': 'What properties are available?',
+  'placeholder.realestate_1': 'How do I schedule a viewing?',
+  'placeholder.realestate_2': 'What are the rental prices?',
+  'placeholder.realestate_3': 'Which areas do you cover?',
+  'placeholder.services_0': 'What services do you offer?',
+  'placeholder.services_1': 'How do I book a consultation?',
+  'placeholder.services_2': 'Ask about pricing...',
+  'placeholder.services_3': 'Can I get a quote?',
   'starter.ecommerce_0': 'Find the right product',
   'starter.ecommerce_1': 'How fast is delivery?',
   'starter.ecommerce_2': 'What is your return policy?',
