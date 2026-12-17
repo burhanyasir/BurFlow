@@ -78,8 +78,7 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
     // not-ready even when the pool answers. bridgeDead is a non-blocking
     // flag read; recoverIfDead gives it the same self-heal chance /health
     // already triggers.
-    const recoverable = db as { bridgeDead?: boolean; recoverIfDead?: () => boolean };
-    if (recoverable.bridgeDead) recoverable.recoverIfDead?.();
+    const recoverable = db as { bridgeDead?: boolean };
     if (result.connected && recoverable.bridgeDead) {
       return { connected: false, latencyMs: result.latencyMs, error: 'sync bridge disconnected (async pool healthy)' };
     }
@@ -93,8 +92,7 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
   // sync SELECT here would freeze the loop during a DB stall, and a
   // green health hid a dead database during the chat outage).
   router.get('/health', (_req: Request, res: Response) => {
-    const recoverable = db as { bridgeDead?: boolean; recoverIfDead?: () => boolean };
-    if (recoverable.bridgeDead) recoverable.recoverIfDead?.();
+    const recoverable = db as { bridgeDead?: boolean };
     // The pg bridge exposes bridgeDead (non-blocking); SQLite has no
     // such flag, and inferring "connected" from its absence reported
     // a closed database as healthy. A local SELECT 1 cannot stall on

@@ -2961,7 +2961,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         // ranked pool; a 3.5s race routinely lost to retrieval
         // latency live and fell back to a dump missing the product.
         new Promise<string>((resolve) => setTimeout(() => resolve(''),
-          parseRequestedQuantity(message) || salesIntent === 'price' ? 8_000 : 3_500)),
+          3_500)),
       ]);
     } catch (err) {
       console.error(`[Brain] getRelevantKnowledge failed for tenant ${tenantId}:`, err);
@@ -3432,7 +3432,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         ? `${Array.from(new Set(naming)).join(' ')} 2-pack price` : '2-pack price';
       const packKnowledge = await Promise.race([
         kbProvider.getRelevantKnowledge(packQuery, tenantId || 'default'),
-        new Promise<string>((resolve) => setTimeout(() => resolve(''), 8_000)),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
       ]);
       if (packKnowledge) {
         for (const card of extractProductCards(packKnowledge, 24)) {
@@ -3441,7 +3441,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
           if (existing) mergeProductCard(existing, card);
           else allCards.push(card);
         }
-        advancedAnswer = buildQuantityAnswer(message, allCards, visitorLanguage, historyTexts, { requirePack: true });
+        advancedAnswer = buildQuantityAnswer(message, allCards, visitorLanguage, historyTexts, { requirePack: true })
+          // Pack record missing live ("two cooling vests" declined
+          // while "vest 2-pack" answered): quantity x listed single
+          // is grounded and beats a decline.
+          || buildQuantityAnswer(message, allCards, visitorLanguage, historyTexts);
         if (!advancedAnswer) {
           // Pack variant may live only as a prose/variant unit, not
           // a parsed card (live vest: card carried XS/Single only).
