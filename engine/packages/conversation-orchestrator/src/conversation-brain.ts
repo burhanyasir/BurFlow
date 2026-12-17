@@ -3112,9 +3112,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Compound price+shipping intent resolves to 'shipping', but the
   // price half still needs the priced product card from the dump —
   // ranked SEO prose quoted A$139.95 for the vest live.
+  const siblingBound = boundPre.length > 0
+    && ['harness', 'bandana', 'hammock', 'fountain', 'bottle', 'cleaner']
+      .some((f) => new RegExp(`\\b${f}\\b`, 'i').test(boundPre[0].title)
+        && !new RegExp(`\\b${f}\\b`, 'i').test(message));
   const priceNeedsDump = (salesIntent === 'price'
     || /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat)\b/i.test(message))
-    && (boundPre.length === 0 || isComboBundle(boundPre[0].title));
+    && (boundPre.length === 0 || isComboBundle(boundPre[0].title) || siblingBound);
   // Bare pack ask ("the 2-pack?") with no product in message or
   // history needs the full catalogue to disambiguate — ranked
   // chunks carrying only the bandana pack would make it the
