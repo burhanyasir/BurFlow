@@ -1,6 +1,10 @@
 import { Router, Request, Response } from 'express';
 import { ConversationRepository, MessageRepository } from '@conversation-engine/saas-core';
 import { validateUUID, validationError, parsePagination } from '../middleware/validate';
+import { adminOrOwner } from '../middleware/roles';
+import { createLogger, createContextLogger } from '@conversation-engine/logger';
+
+const logger = createLogger('saas-api:conversations');
 
 function findConversation(conversationRepo: ConversationRepository, tenantId: string, idOrSession: string) {
   const uuidErr = validateUUID(idOrSession, 'id');
@@ -25,6 +29,53 @@ export function createConversationRoutes(conversationRepo: ConversationRepositor
     }
     const result = conversationRepo.listByTenant(req.user.tenantId, page, limit, status, q || undefined);
     res.json(result);
+  });
+
+  // Export conversations with their messages (the privacy policy
+  // promises owners can export conversations; only leads had an
+  // export). Admin/owner only — this is bulk visitor PII. Bounded
+  // with honest truncation headers, like the leads export.
+  router.get('/export', adminOrOwner(), (req: Request, res: Response) => {
+    try {
+      if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
+      const EXPORT_CAP = 1000;
+      const MESSAGES_PER_CONVERSATION = 500;
+      const { conversations, total } = conversationRepo.listByTenant(
+        req.user.tenantId, 1, EXPORT_CAP,
+      );
+      const exported = conversations.map((conversation) => ({
+        ...conversation,
+        messages: messageRepo.listByConversation(
+          conversation.id, 1, MESSAGES_PER_CONVERSATION,
+        ).messages,
+      }));
+      res.setHeader('X-Export-Total', String(total));
+      res.setHeader('X-Export-Returned', String(exported.length));
+      res.setHeader('X-Export-Truncated', total > exported.length ? 'true' : 'false');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="conversations-export.json"');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(JSON.stringify(exported, null, 2));
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Export conversations failed');
+      res.status(500).json({ error: 'Failed to export conversations' });
+    }
+  });
+
+  // Delete one conversation (visitor erasure): messages, handoff
+  // requests and unanswered questions derived from it go too.
+  router.delete('/:id', adminOrOwner(), (req: Request, res: Response) => {
+    try {
+      if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
+      const conversation = findConversation(conversationRepo, req.user.tenantId, req.params.id);
+      if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
+      const deleted = conversationRepo.delete(conversation.id, req.user.tenantId);
+      if (!deleted) return res.status(404).json({ error: 'Conversation not found' });
+      res.status(204).send();
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Delete conversation failed');
+      res.status(500).json({ error: 'Failed to delete conversation' });
+    }
   });
 
   router.get('/:id', (req: Request, res: Response) => {

@@ -28,10 +28,13 @@ export {
   resolveTenantIdentity,
   sanitizeSuggestedOptions,
   deterministicDecline,
+  clinicSafetyReply,
   resolveCapabilityProfile,
+  optionAllowedForCapability,
   cleanChunkText,
   listedContactChannels,
 } from './tenant-grounding';
+export type { CapabilityProfile, Vertical } from './tenant-grounding';
 export {
   normalizeMessageContent,
   normalizeToNormalizedContent,

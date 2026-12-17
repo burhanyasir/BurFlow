@@ -107,11 +107,17 @@ export class SetupWizard extends Component {
             <label style="display:block;font-size:14px;font-weight:500;color:#374151;margin-bottom:6px;">Business Type</label>
             <select class="form-input" data-testid="input-business-type" id="wizard-business" style="width:100%;padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;font-family:inherit;box-sizing:border-box;">
               <option value="">Select...</option>
-              <option value="ecommerce" ${this.formData.businessType === 'ecommerce' ? 'selected' : ''}>E-commerce</option>
+              <option value="pet" ${this.formData.businessType === 'pet' ? 'selected' : ''}>Pet</option>
+              <option value="beauty" ${this.formData.businessType === 'beauty' ? 'selected' : ''}>Beauty</option>
+              <option value="home" ${this.formData.businessType === 'home' ? 'selected' : ''}>Home & Living</option>
               <option value="saas" ${this.formData.businessType === 'saas' ? 'selected' : ''}>SaaS / Technology</option>
-              <option value="healthcare" ${this.formData.businessType === 'healthcare' ? 'selected' : ''}>Healthcare</option>
-              <option value="finance" ${this.formData.businessType === 'finance' ? 'selected' : ''}>Finance</option>
+              <option value="restaurant" ${this.formData.businessType === 'restaurant' ? 'selected' : ''}>Restaurant</option>
+              <option value="healthcare" ${this.formData.businessType === 'healthcare' ? 'selected' : ''}>Healthcare / Clinic</option>
+              <option value="real_estate" ${this.formData.businessType === 'real_estate' ? 'selected' : ''}>Real Estate</option>
               <option value="education" ${this.formData.businessType === 'education' ? 'selected' : ''}>Education</option>
+              <option value="services" ${this.formData.businessType === 'services' ? 'selected' : ''}>Services</option>
+              <option value="ecommerce" ${this.formData.businessType === 'ecommerce' ? 'selected' : ''}>E-commerce</option>
+              <option value="finance" ${this.formData.businessType === 'finance' ? 'selected' : ''}>Finance</option>
               <option value="enterprise" ${this.formData.businessType === 'enterprise' ? 'selected' : ''}>Enterprise</option>
               <option value="other" ${this.formData.businessType === 'other' ? 'selected' : ''}>Other</option>
             </select>

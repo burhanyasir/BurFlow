@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
 import type { NavItem } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
@@ -8,7 +8,8 @@ import { apiClient } from '../../../lib/api-client';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
 import { Check, CreditCard, FileText, MessageSquare, RefreshCw, Zap, AlertTriangle, Clock, Send, Inbox } from 'lucide-react';
-import { isWhopConfigured, openWhopCheckout } from '../../../lib/whop';
+import { openWhopCheckout } from '../../../lib/whop';
+import { planIntentFromSearchParams, planDisplayName } from '../../../lib/plan-intent';
 
 const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', href: '/dashboard' },
@@ -32,7 +33,7 @@ interface Plan {
   whopCheckoutUrls?: { monthly: string; yearly: string };
   features: string[]; limits: PlanLimits;
 }
-interface CurrentSubscription { planId: string; planName: string; status: string; currentPeriodStart: string; currentPeriodEnd: string; trialEnd: string | null; cancelledAt: string | null; onTrial: boolean; daysLeftInTrial: number | null; conversationsLimit: number; conversationsUsed: number; documentsLimit: number; documentsUsed: number; teamMembers: number; features: string[]; }
+interface CurrentSubscription { planId: string; storedPlan?: string; entitled?: boolean; whopMembershipId?: string | null; planName: string; status: string; currentPeriodStart: string; currentPeriodEnd: string; trialEnd: string | null; cancelledAt: string | null; onTrial: boolean; daysLeftInTrial: number | null; conversationsLimit: number; conversationsUsed: number; documentsLimit: number; documentsUsed: number; teamMembers: number; features: string[]; }
 interface UsageRecord { date: string; conversations: number; messages: number; documentsUploaded: number; }
 interface PendingRequest { id: string; plan: string; billingPeriod: string; status: string; createdAt: string; }
 
@@ -49,7 +50,8 @@ function normalizePeriod(value: string | undefined): BillingPeriod {
     : 'month';
 }
 
-type BillingSection = 'current' | 'plans' | 'usage' | 'pending' | 'tickets';
+type BillingSection = 'current' | 'plans' | 'usage' | 'pending' | 'tickets' | 'history';
+interface PaymentHistory { invoices: Array<{ id: string; status: string; amount: number; currency: string; paidAt: string | null; periodStart?: string }>; payments: Array<{ id: string; status: string; amount: number; currency: string; method?: string; paidAt: string | null; createdAt?: string }>; }
 
 function SectionError({ title, message, onRetry }: { title: string; message: string; onRetry: () => void }) {
   return (
@@ -63,6 +65,9 @@ function SectionError({ title, message, onRetry }: { title: string; message: str
 
 export default function BillingDashboard() {
   const navigate = useNavigate(); const { user, tenant, logout } = useAuth(); const { addToast } = useToast();
+  const [searchParams] = useSearchParams();
+  // Paid plan chosen before signup, carried through to here.
+  const planIntent = planIntentFromSearchParams(searchParams);
   const workspaceName = tenant?.name || 'Conversation Engine';
   const [currentSub, setCurrentSub] = useState<CurrentSubscription | null>(null);
   const [plans, setPlans] = useState<Plan[]>([]);
@@ -72,11 +77,15 @@ export default function BillingDashboard() {
   // or masquerade as empty data (no subscription / no tickets / …).
   const [sectionErrors, setSectionErrors] = useState<Partial<Record<BillingSection, string>>>({});
   const [serverCheckoutConfigured, setServerCheckoutConfigured] = useState<boolean | null>(null);
-  const [billingPeriod, setBillingPeriod] = useState<BillingPeriod>('month');
+  const [billingPeriod, setBillingPeriod] = useState<BillingPeriod>(planIntent?.interval ?? 'month');
   const [pendingRequest, setPendingRequest] = useState<PendingRequest | null>(null);
   const [requestingPlan, setRequestingPlan] = useState<string | null>(null);
   const [checkoutPlan, setCheckoutPlan] = useState<string | null>(null);
-  const checkoutConfigured = isWhopConfigured() || serverCheckoutConfigured === true;
+  const [history, setHistory] = useState<PaymentHistory | null>(null);
+  const [billingAction, setBillingAction] = useState<string | null>(null);
+  // Server-bound checkout only (trial/homepage batch): no static
+  // frontend Whop link fallback, which could credit no workspace.
+  const checkoutConfigured = serverCheckoutConfigured === true;
 
   const [supportSubject, setSupportSubject] = useState('');
   const [supportMessage, setSupportMessage] = useState('');
@@ -86,12 +95,13 @@ export default function BillingDashboard() {
   const loadData = useCallback(async () => {
     // Skeleton only on first load; retries/refresh keep sections visible
     // and report failures per section instead of blanking the page.
-    const [currentRes, plansRes, usageRes, pendingRes, ticketsRes] = await Promise.allSettled([
+    const [currentRes, plansRes, usageRes, pendingRes, ticketsRes, historyRes] = await Promise.allSettled([
       apiClient.get<CurrentSubscription>('/billing/current'),
       apiClient.get<{ plans: Plan[]; checkoutConfigured?: boolean }>('/billing/plans'),
       apiClient.get<{ usage: UsageRecord[] }>('/billing/usage'),
       apiClient.get<{ request: PendingRequest | null }>('/billing/requests/pending'),
       apiClient.get<{ tickets: any[] }>('/support/tickets?status=all'),
+      apiClient.get<PaymentHistory>('/billing/payment-history'),
     ]);
     const errors: Partial<Record<BillingSection, string>> = {};
     const fail = (section: BillingSection, res: PromiseRejectedResult, fallback: string) => {
@@ -111,6 +121,8 @@ export default function BillingDashboard() {
     else fail('pending', pendingRes, 'Failed to check for a pending plan request');
     if (ticketsRes.status === 'fulfilled') setSupportTickets(ticketsRes.value.tickets || []);
     else fail('tickets', ticketsRes, 'Failed to load your support messages');
+    if (historyRes.status === 'fulfilled') setHistory(historyRes.value);
+    else fail('history', historyRes, 'Failed to load payment history');
     setSectionErrors(errors);
     setLoading(false);
   }, []);
@@ -140,7 +152,8 @@ export default function BillingDashboard() {
   // URL first: when Whop API credentials are configured it returns a
   // tenant-bound checkout configuration (metadata tenant_id), so the
   // purchase credits this workspace even if paid with a different email.
-  // The static hosted link is only a fallback when checkout is not configured.
+  // There is no static-link fallback: unbound purchases can credit
+  // no workspace, so unconfigured checkout means plan request only.
   const handleUpgrade = async (plan: Plan) => {
     setCheckoutPlan(plan.id);
     try {
@@ -153,10 +166,6 @@ export default function BillingDashboard() {
     } catch (err: any) {
       const notConfigured = err?.code === 'checkout_not_configured' || err?.checkoutConfigured === false;
       if (notConfigured) {
-        // Only an explicitly unconfigured checkout may use the static
-        // hosted link, then the owner-reviewed plan request.
-        const staticUrl = (billingPeriod === 'year' ? plan.whopCheckoutUrls?.yearly : plan.whopCheckoutUrls?.monthly) || '';
-        if (openWhopCheckout(plan.id, billingPeriod, staticUrl)) return;
         setCheckoutPlan(null);
         addToast('Online checkout is not configured yet — submit a plan request and the owner will activate it after review.', 'info');
         return;
@@ -171,6 +180,38 @@ export default function BillingDashboard() {
         'error',
       );
     }
+  };
+
+  // Cancel/resume/manage are real API routes. Whop-billed memberships
+  // answer 409 with a portalUrl (cancellation happens in Whop, not here);
+  // non-Whop subscriptions cancel/resume server-side. Never fake success.
+  const handleBillingAction = async (action: 'cancel' | 'resume' | 'manage') => {
+    if (action === 'cancel' && !window.confirm(
+      currentSub?.whopMembershipId
+        ? 'Your membership is billed through Whop — continue to Whop to cancel it there?'
+        : 'Cancel your subscription now? Your workspace moves to the Free plan immediately.',
+    )) return;
+    setBillingAction(action);
+    try {
+      const res = await apiClient.post<{ url?: string; message?: string }>(`/billing/${action}`, {});
+      if (action === 'manage') {
+        if (res?.url) { window.open(res.url, '_blank', 'noopener'); return; }
+        addToast('Billing portal did not return a link. Please try again shortly.', 'error');
+        return;
+      }
+      addToast(res?.message || (action === 'cancel' ? 'Subscription cancelled' : 'Subscription resumed'), 'success');
+      await loadData();
+    } catch (err: any) {
+      const portalUrl = err?.data?.portalUrl;
+      if (err?.status === 409 && portalUrl) {
+        addToast(err.message || 'Manage this membership in Whop.', 'info');
+        window.open(portalUrl, '_blank', 'noopener');
+      } else if (err?.status === 403) {
+        addToast('Only the workspace owner can change the subscription.', 'error');
+      } else {
+        addToast(err?.message || `Failed to ${action} subscription`, 'error');
+      }
+    } finally { setBillingAction(null); }
   };
 
   const handleSendSupport = async () => {
@@ -188,11 +229,26 @@ export default function BillingDashboard() {
   };
 
   const statusLabel = (sub: CurrentSubscription): string => {
-    if (sub.onTrial) return `${sub.daysLeftInTrial ?? 0} days left in trial`;
-    if (sub.status === 'cancelled') return 'Cancelled';
-    if (sub.status === 'past_due') return 'Past due';
-    return 'Active';
+    if (sub.onTrial || sub.status === 'trialing') return `${sub.daysLeftInTrial ?? 0} days left in trial`;
+    // Honest label for every stored status — unknown states must not
+    // render as "Active".
+    const labels: Record<string, string> = {
+      active: 'Active', cancelled: 'Cancelled', past_due: 'Past due',
+      expired: 'Expired', paused: 'Paused', incomplete: 'Payment incomplete',
+      unpaid: 'Unpaid', trialing: 'Trialing',
+    };
+    return labels[sub.status] || sub.status.replace(/_/g, ' ');
   };
+
+  const fmtDate = (iso: string | null | undefined) => {
+    if (!iso) return null;
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString();
+  };
+  const isOwner = user?.role === 'owner';
+  const canCancel = !!currentSub && currentSub.planId !== 'free'
+    && ['active', 'trialing', 'past_due'].includes(currentSub.status);
+  const canResume = !!currentSub && currentSub.status === 'cancelled';
 
   const displayPlans = plans;
 
@@ -276,6 +332,44 @@ export default function BillingDashboard() {
               </div>
               <p className="mt-3 text-sm text-muted-foreground">{currentSub.conversationsUsed.toLocaleString()} / {currentSub.conversationsLimit.toLocaleString()} conversations this month</p>
             </Panel>
+
+            <Panel>
+              <h2 className="text-lg font-bold tracking-tight">Subscription</h2>
+              <dl className="mt-4 space-y-2 text-sm text-muted-foreground">
+                <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Status:</dt><dd>{statusLabel(currentSub)}</dd></div>
+                {fmtDate(currentSub.trialEnd) && currentSub.onTrial && (
+                  <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Trial ends:</dt><dd>{fmtDate(currentSub.trialEnd)}</dd></div>
+                )}
+                {fmtDate(currentSub.currentPeriodEnd) && (
+                  <div className="flex flex-wrap gap-x-2">
+                    <dt className="font-semibold text-foreground">{currentSub.status === 'cancelled' || currentSub.status === 'expired' ? 'Period ended:' : 'Current period ends / renews:'}</dt>
+                    <dd>{fmtDate(currentSub.currentPeriodEnd)}</dd>
+                  </div>
+                )}
+                {fmtDate(currentSub.cancelledAt) && (
+                  <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Cancelled on:</dt><dd>{fmtDate(currentSub.cancelledAt)}</dd></div>
+                )}
+                <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Billed via:</dt><dd>{currentSub.whopMembershipId ? 'Whop (card and cancellation are managed in Whop)' : currentSub.planId === 'free' ? 'Free plan — no payment method' : 'No Whop membership on file'}</dd></div>
+              </dl>
+              <div className="mt-5 flex flex-wrap gap-3">
+                <DashButton variant="ghost" onClick={() => handleBillingAction('manage')} disabled={billingAction !== null}>
+                  {billingAction === 'manage' ? 'Opening…' : 'Manage in Whop'}
+                </DashButton>
+                {canCancel && (
+                  <DashButton variant="ghost" onClick={() => handleBillingAction('cancel')} disabled={billingAction !== null || !isOwner}>
+                    {billingAction === 'cancel' ? 'Cancelling…' : currentSub.whopMembershipId ? 'Cancel in Whop' : 'Cancel subscription'}
+                  </DashButton>
+                )}
+                {canResume && (
+                  <DashButton variant="primary" onClick={() => handleBillingAction('resume')} disabled={billingAction !== null || !isOwner}>
+                    {billingAction === 'resume' ? 'Resuming…' : currentSub.whopMembershipId ? 'Resume in Whop' : 'Resume subscription'}
+                  </DashButton>
+                )}
+              </div>
+              {(canCancel || canResume) && !isOwner && (
+                <p className="mt-3 text-xs text-muted-foreground">Only the workspace owner can cancel or resume the subscription.</p>
+              )}
+            </Panel>
           </>
         ) : sectionErrors.current ? (
           <EmptyState
@@ -305,6 +399,11 @@ export default function BillingDashboard() {
                         ? ' Online checkout is not configured yet — submit a plan request and the owner will review and activate it.'
                         : ''}
                   </p>
+                  {planIntent && currentSub?.planId !== planIntent.plan && (
+                    <p className="mt-2 text-sm font-medium text-foreground">
+                      You chose {planDisplayName(planIntent.plan)} ({planIntent.interval === 'year' ? 'annual' : 'monthly'}) before signup — complete checkout below to activate it. Until then your workspace stays on the Free plan.
+                    </p>
+                  )}
                 </div>
                 <div className="flex items-center gap-1 rounded-full border border-hairline bg-surface-2 p-1">
                   <button
@@ -335,6 +434,8 @@ export default function BillingDashboard() {
                 {displayPlans.map(plan => {
                   const isCurrent = plan.id === currentSub?.planId;
                   const isRequested = pendingRequest?.plan === plan.id && normalizePeriod(pendingRequest.billingPeriod) === billingPeriod;
+                  const currentPlanPrice = plans.find(p => p.id === currentSub?.planId)?.price ?? 0;
+                  const isDowngrade = !!currentSub && currentSub.planId !== 'free' && plan.price < currentPlanPrice;
                   return (
                     <div key={plan.id} className={cn('flex flex-col rounded-3xl border p-6 transition', isCurrent ? 'border-primary shadow-glow' : 'border-hairline')}>
                       <div className="flex items-center justify-between gap-2">
@@ -358,19 +459,21 @@ export default function BillingDashboard() {
                       </ul>
                       <div className="mt-6">
                         {isCurrent ? (
-                          <DashButton variant="primary" className="pointer-events-none w-full opacity-60">Current plan</DashButton>
+                          <DashButton variant="primary" className="w-full" disabled>Current plan</DashButton>
                         ) : isRequested ? (
-                          <DashButton variant="ghost" className="pointer-events-none w-full opacity-60">Request pending</DashButton>
+                          <DashButton variant="ghost" className="w-full" disabled>Request pending</DashButton>
                         ) : plan.price === 0 ? (
-                          <DashButton variant="ghost" className="w-full" disabled>Free plan</DashButton>
-                        ) : (checkoutConfigured || (billingPeriod === 'year' ? plan.whopCheckoutUrls?.yearly : plan.whopCheckoutUrls?.monthly)) ? (
+                          <DashButton variant="ghost" className="w-full" disabled title="Downgrade by cancelling your paid subscription above">
+                            {currentSub && currentSub.planId !== 'free' ? 'Downgrade by cancelling above' : 'Free plan'}
+                          </DashButton>
+                        ) : checkoutConfigured ? (
                           <DashButton
                             variant="primary"
                             className="w-full"
                             onClick={() => handleUpgrade(plan)}
                             disabled={checkoutPlan === plan.id}
                           >
-                            {checkoutPlan === plan.id ? 'Opening checkout…' : `Upgrade to ${plan.name}`}
+                            {checkoutPlan === plan.id ? 'Opening checkout…' : isDowngrade ? `Switch to ${plan.name}` : `Upgrade to ${plan.name}`}
                           </DashButton>
                         ) : (
                           <DashButton
@@ -379,7 +482,7 @@ export default function BillingDashboard() {
                             onClick={() => handleRequestPlan(plan)}
                             disabled={requestingPlan === plan.id}
                           >
-                            {requestingPlan === plan.id ? 'Sending request…' : 'Request Plan'}
+                            {requestingPlan === plan.id ? 'Sending request…' : isDowngrade ? `Request switch to ${plan.name}` : 'Request Plan'}
                           </DashButton>
                         )}
                       </div>
@@ -421,6 +524,44 @@ export default function BillingDashboard() {
                   </table>
                 </div>
                 )}
+            </Panel>
+
+            <Panel>
+              <h2 className="text-lg font-bold tracking-tight">Payment history</h2>
+              {sectionErrors.history ? (
+                <div className="mt-4"><SectionError title="Couldn't load payment history" message={sectionErrors.history} onRetry={loadData} /></div>
+              ) : !history || (history.invoices.length === 0 && history.payments.length === 0) ? (
+                <p className="mt-4 text-sm text-muted-foreground">No payments or invoices yet. Paid Whop purchases will appear here after checkout.</p>
+              ) : (
+                <div className="mt-4 overflow-x-auto rounded-2xl border border-hairline">
+                  <table className="w-full text-sm">
+                    <thead><tr className="border-b border-hairline">
+                      <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Date</th>
+                      <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Type</th>
+                      <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground">Amount</th>
+                      <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground">Status</th>
+                    </tr></thead>
+                    <tbody>
+                      {history.invoices.map(inv => (
+                        <tr key={`inv-${inv.id}`} className="border-b border-hairline last:border-0">
+                          <td className="px-4 py-3">{fmtDate(inv.paidAt || inv.periodStart) || '—'}</td>
+                          <td className="px-4 py-3">Invoice</td>
+                          <td className="px-4 py-3 text-right tabular-nums">{inv.currency} {typeof inv.amount === 'number' ? inv.amount.toFixed(2) : '—'}</td>
+                          <td className="px-4 py-3 text-right capitalize">{inv.status}</td>
+                        </tr>
+                      ))}
+                      {history.payments.map(pay => (
+                        <tr key={`pay-${pay.id}`} className="border-b border-hairline last:border-0">
+                          <td className="px-4 py-3">{fmtDate(pay.paidAt || pay.createdAt) || '—'}</td>
+                          <td className="px-4 py-3">Payment{pay.method ? ` (${pay.method})` : ''}</td>
+                          <td className="px-4 py-3 text-right tabular-nums">{pay.currency} {typeof pay.amount === 'number' ? pay.amount.toFixed(2) : '—'}</td>
+                          <td className="px-4 py-3 text-right capitalize">{pay.status}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </Panel>
 
             <div id="support"><Panel>

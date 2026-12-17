@@ -111,28 +111,48 @@ function extractThemeColors(docs: ParsedDocument[]): {
  * single weak hit reads as general rather than a confident guess.
  */
 const BUSINESS_TYPE_SIGNALS: Array<{ type: string; signals: RegExp[] }> = [
+  { type: 'pet', signals: [/\bpet (store|shop|supplies|food|grooming)\b/, /\bdog (harness|leash|food|toy|shampoo|vest|collar)\b/, /\bcat (food|toy|tree|litter|fountain)\b/, /\b(puppy|kitten|veterinary)\b/] },
+  { type: 'beauty', signals: [/\b(eyeliner|mascara|lipstick|foundation)\b/, /\b(serum|skincare|skin care|moisturiser|moisturizer)\b/, /\b(makeup|make-up|cosmetics?)\b/, /\b(hyaluronic|retinol|shades?)\b/] },
+  { type: 'home', signals: [/\b(sofa|couch|armchair)\b/, /\b(furniture|dining table|bookshelf|wardrobe)\b/, /\b(rug|cushion|mattress|bedding|curtains?)\b/, /\b(homeware|home decor|lamp|lighting)\b/] },
   { type: 'dental', signals: [/\bdentist\b/, /\bdental\b/, /\borthodont/, /\bteeth whitening\b/, /\bdental implant/] },
-  { type: 'restaurant', signals: [/\brestaurant\b/, /\bour menu\b/, /\bcuisine\b/, /\bdining\b/, /\bbistro\b/, /\bchef\b/] },
+  { type: 'restaurant', signals: [/\brestaurant\b/, /\bour menu\b/, /\bcuisine\b/, /\bdining\b/, /\bbistro\b/, /\bchef\b/, /\b(sausage sandwich|biryani|burger|pizza)\b/] },
+  { type: 'real_estate', signals: [/\breal estate\b/, /\bproperty listing/, /\bmortgage\b/, /\brealtor\b/, /\bhomes? for sale\b/, /\b(rent|rental|landlord|lease)\b/, /\b(bedrooms?|viewing)\b/] },
+  { type: 'education', signals: [/\buniversity\b/, /\btuition\b/, /\benrol/, /\bcampus\b/, /\bdegree program/, /\b(courses?|admission|curriculum)\b/, /\b(counselling|counseling|trial lesson)\b/] },
+  { type: 'healthcare', signals: [/\bhospital\b/, /\bclinic\b/, /\bpatients?\b/, /\bhealthcare\b/, /\bmedical centre\b/, /\bmedical center\b/] },
   { type: 'fitness', signals: [/\bgym\b/, /\bfitness\b/, /\bworkout/, /\bpersonal trainer\b/, /\bclass schedule\b/] },
   { type: 'salon', signals: [/\bsalon\b/, /\bspa\b/, /\bhaircut/, /\bnail salon\b/, /\bmassage\b/, /\bfacial\b/] },
-  { type: 'real_estate', signals: [/\breal estate\b/, /\bproperty listing/, /\bmortgage\b/, /\brealtor\b/, /\bhomes? for sale\b/] },
   { type: 'legal', signals: [/\battorney\b/, /\blaw firm\b/, /\blitigation\b/, /\blegal counsel\b/, /\blawsuit\b/] },
+  { type: 'services', signals: [/\b(repair|plumber|electrician|handyman)\b/, /\b(cleaning service|consultation|get a quote)\b/, /\b(agency|consulting)\b/, /\bour services\b/] },
+  { type: 'saas', signals: [/\bsaas\b/, /\bfree trial\b/, /\bapi\b/, /\bdashboard\b/, /\bintegrations?\b/, /\bsoftware platform\b/, /\b(pricing plans|per user|per seat|book a demo)\b/] },
   { type: 'ecommerce', signals: [/\badd to cart\b/, /\bbuy now\b/, /\bfree shipping\b/, /\bshop now\b/, /\/products\//, /\be-?commerce\b/] },
-  { type: 'saas', signals: [/\bsaas\b/, /\bfree trial\b/, /\bapi\b/, /\bdashboard\b/, /\bintegrations?\b/, /\bsubscription\b/, /\bsoftware platform\b/] },
-  { type: 'education', signals: [/\buniversity\b/, /\btuition\b/, /\benroll/, /\bcampus\b/, /\bdegree program/] },
-  { type: 'healthcare', signals: [/\bhospital\b/, /\bclinic\b/, /\bpatients?\b/, /\bhealthcare\b/, /\bmedical centre\b/, /\bmedical center\b/] },
 ];
 
+/** False friends scrubbed before scoring, matching the capability
+ *  classifier: cat-eye eyeliner, hot dogs, pet-friendly furniture,
+ *  subscription boxes and demo classes never reclassify a tenant. */
+function scrubFalseFriends(text: string): string {
+  return text.toLowerCase()
+    .replace(/cat[-\s]?eye(\s+(eyeliner|liner|makeup|look))?/g, ' eyeliner ')
+    .replace(/\bhot\s?dogs?\b/g, ' sausage sandwich ')
+    .replace(/\bpet[-\s]?friendly\b/g, ' ')
+    .replace(/\bsubscription\s?box(es)?\b/g, ' product box ')
+    .replace(/\bdemo\s?class(es)?\b/g, ' trial lesson ');
+}
+
 export function detectBusinessType(docs: ParsedDocument[]): string {
-  const allText = docs.map(d => d.content || '').join(' ').toLowerCase();
+  const allText = scrubFalseFriends(docs.map(d => d.content || '').join(' '));
   const scored = BUSINESS_TYPE_SIGNALS
-    .map(({ type, signals }) => ({
-      type,
+    .map(({ type, signals }, index) => ({
+      type, index,
       score: signals.filter((re) => re.test(allText)).length,
     }))
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => b.score - a.score || a.index - b.index);
   if (!scored[0] || scored[0].score === 0) return 'general';
-  if (scored[1] && scored[1].score === scored[0].score) return 'general';
+  // A specific vertical tied with generic store wording is that
+  // vertical's store (pet catalogue + cart/shipping), not general.
+  // A tie between two specific verticals stays general.
+  if (scored[1] && scored[1].score === scored[0].score
+    && scored[1].type !== 'ecommerce') return 'general';
   return scored[0].type;
 }
 
@@ -150,7 +170,7 @@ export function explicitBusinessType(profile: Record<string, unknown>): string |
 }
 
 /** Generate smart starter options based on business type and crawled pages. */
-function buildStarterOptions(businessType: string, docs: ParsedDocument[]): string[] {
+export function buildStarterOptions(businessType: string, docs: ParsedDocument[]): string[] {
   const urls = docs.map(d => (d.metadata?.sourceUrl as string || '').toLowerCase());
   const allText = docs.map(d => d.content || '').join(' ').toLowerCase();
 
@@ -163,6 +183,37 @@ function buildStarterOptions(businessType: string, docs: ParsedDocument[]): stri
   const options: string[] = [];
 
   switch (businessType) {
+    case 'pet':
+      options.push('Check a price');
+      options.push('Size help');
+      options.push('Shipping & delivery');
+      options.push('Returns & exchange');
+      break;
+    case 'beauty':
+      options.push('Check a price');
+      options.push('Shade & skin help');
+      options.push('Shipping & delivery');
+      options.push('Returns & exchange');
+      break;
+    case 'home':
+      options.push('Check a price');
+      options.push('Delivery & assembly');
+      options.push('Dimensions & materials');
+      options.push('Returns & exchange');
+      break;
+    case 'education':
+      options.push('View courses');
+      options.push('Book counselling');
+      options.push('Fees & admission');
+      options.push('Class timings');
+      break;
+    case 'services':
+    case 'legal':
+      options.push('Book an appointment');
+      options.push('What services do you offer?');
+      options.push('Get a quote');
+      if (hasContact) options.push('How do I reach your team?');
+      break;
     case 'dental':
       options.push('Book an appointment');
       if (hasServices) options.push('What dental services do you offer?');
@@ -191,11 +242,6 @@ function buildStarterOptions(businessType: string, docs: ParsedDocument[]): stri
       options.push('Schedule a viewing');
       options.push('How do I get pre-approved?');
       break;
-    case 'legal':
-      options.push('Schedule a consultation');
-      options.push('What areas of law do you cover?');
-      if (hasContact) options.push('How do I reach your team?');
-      break;
     case 'ecommerce':
       options.push('Track my order');
       options.push("What's your return policy?");
@@ -206,6 +252,11 @@ function buildStarterOptions(businessType: string, docs: ParsedDocument[]): stri
       if (hasPricing) options.push('Compare pricing plans');
       options.push('Schedule a demo');
       options.push('What integrations do you support?');
+      break;
+    case 'education':
+      options.push('Book counselling');
+      options.push('Book a demo class');
+      options.push('What are the course fees?');
       break;
     case 'healthcare':
       options.push('Book an appointment');

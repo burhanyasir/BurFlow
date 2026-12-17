@@ -366,7 +366,7 @@ export default function AutopilotHubPage() {
           <EmptyState
             icon={<Bot className="size-6" />}
             title="The hub fills up as conversations arrive"
-            body="Website and WhatsApp threads, SLA timers, copilot drafts and follow-up queues all appear here from real tenant data."
+            body="Website threads, SLA timers, copilot drafts and follow-up queues appear here from real tenant data. WhatsApp threads appear only for the single operator-configured WhatsApp tenant — WhatsApp is not self-serve per workspace."
           />
         </div>
       )}

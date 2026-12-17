@@ -100,13 +100,13 @@ export default function DemoPage() {
   return (
     <>
       <SEO
-        title="Book a Live Demo | BurFlow"
+        title="Request a Live Demo | BurFlow"
         description="See BurFlow in action — grounded AI answers, lead capture, and human handover, set up for your business in a 20-minute walkthrough."
         canonicalPath="/demo"
         schema={`{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"${SITE_URL}"},{"@type":"ListItem","position":2,"name":"Demo","item":"${SITE_URL}/demo"}]}`}
       />
       <PageSection
-        title="Book a Live Demo"
+        title="Request a Live Demo"
         description="See BurFlow in action — grounded AI answers, lead capture, and human handover, set up for your business in a 20-minute walkthrough."
         size="md"
         titleAs="h1"
@@ -132,9 +132,9 @@ export default function DemoPage() {
           </div>
           <div className="rounded-2xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-50)] p-5">
             <p className="text-sm font-medium text-[var(--color-neutral-900)] mb-1">Prefer to try it yourself?</p>
-            <p className="text-sm text-[var(--color-neutral-500)]">Start a 14-day free trial — no credit card required. Or talk to sales for enterprise needs.</p>
+            <p className="text-sm text-[var(--color-neutral-500)]">Start on the Free plan — no credit card required. Or talk to sales for enterprise needs.</p>
             <div className="flex flex-wrap gap-3 mt-4">
-              <Button variant="primary" onClick={() => window.open('/signup', '_self')}>Start Free Trial</Button>
+              <Button variant="primary" onClick={() => window.open('/signup', '_self')}>Start Free</Button>
               <Button variant="secondary" onClick={() => window.open('/contact', '_self')}>Contact Sales</Button>
             </div>
           </div>
@@ -188,10 +188,10 @@ export default function DemoPage() {
           </div>
 
           <Button type="submit" variant="primary" fullWidth loading={submitting}>
-            {submitting ? 'Booking your demo…' : 'Book My Demo'}
+            {submitting ? 'Sending your request…' : 'Request My Demo'}
           </Button>
           <p className="text-xs text-[var(--color-neutral-400)] text-center">
-            No spam, ever. We'll only use your details to arrange this demo.
+            This sends a demo request with your preferred date/time — we'll reply to confirm. No spam, ever.
           </p>
         </motion.form>
       </div>

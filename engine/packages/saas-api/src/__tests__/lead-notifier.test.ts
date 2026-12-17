@@ -61,7 +61,7 @@ function makeLead(overrides: Partial<Lead> = {}): Lead {
 
 class FakeEmailProvider implements EmailService {
   public sent: EmailPayload[] = [];
-  async send(payload: EmailPayload): Promise<void> { this.sent.push(payload); }
+  async send(payload: EmailPayload): Promise<boolean> { this.sent.push(payload); return true; }
 }
 
 describe('lead-notifier — Slack payload', () => {

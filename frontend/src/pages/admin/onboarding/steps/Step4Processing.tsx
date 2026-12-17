@@ -98,7 +98,7 @@ export function Step4Processing({ knowledge, processing, onCheckStatus }: Props)
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
       <h2 className="text-2xl font-bold text-[var(--color-neutral-900)] mb-2">Preparing your sales intelligence</h2>
-      <p className="text-sm text-[var(--color-neutral-500)] mb-4">BurFlow is building a knowledge graph from your website and documents so the widget can recommend products, answer pricing questions, and book demos.</p>
+      <p className="text-sm text-[var(--color-neutral-500)] mb-4">BurFlow is building a knowledge graph from your website and documents so the widget can recommend products, answer pricing questions, and take demo requests your team confirms.</p>
       <div className="mb-6 rounded-2xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-50)] p-4 text-sm text-[var(--color-neutral-600)]">
         <p className="font-semibold text-[var(--color-neutral-900)] mb-2">What we’re doing now</p>
         <ul className="space-y-2 list-disc list-inside">

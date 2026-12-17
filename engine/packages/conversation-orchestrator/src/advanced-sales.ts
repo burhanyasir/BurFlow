@@ -14,7 +14,7 @@
  *  - source citations from chunk URLs
  */
 
-export type VisitorLanguage = 'en' | 'roman-urdu' | 'urdu' | 'arabic';
+export type VisitorLanguage = 'en' | 'roman-urdu' | 'urdu' | 'arabic' | 'hindi';
 
 const ROMAN_URDU_WORDS = new Set([
   'kya', 'hai', 'hain', 'mujhe', 'mera', 'meri', 'mere', 'aap', 'tum', 'yeh',
@@ -27,9 +27,16 @@ const ROMAN_URDU_WORDS = new Set([
   'kutta', 'billi', 'ke', 'ka', 'ki', 'ko', 'se', 'par', 'bhi',
 ]);
 
-export function detectVisitorLanguage(message: string): VisitorLanguage {
+const ROMAN_HINDI_STRONG = new Set([
+  'namaste', 'dhanyavaad', 'dhanyavad', 'kripya', 'rupaye', 'rupay',
+  'paise', 'samajh', 'nahin', 'kyon', 'accha', 'bhaiya',
+]);
+
+export function detectVisitorLanguage(message: string, history: string[] = []): VisitorLanguage {
   const text = (message || '').trim();
   if (!text) return 'en';
+  // Devanagari script is Hindi — it previously fell through to English.
+  if (/[\u0900-\u097F]/.test(text)) return 'hindi';
   // Urdu-specific letters (ٹ ڈ ڑ ے ھ ہ ں) separate Urdu script from Arabic.
   if (/[\u0679\u0688\u0691\u06D2\u06BE\u06C1\u06BA]/.test(text)) return 'urdu';
   if (/[\u0600-\u06FF]/.test(text)) {
@@ -39,11 +46,27 @@ export function detectVisitorLanguage(message: string): VisitorLanguage {
   }
   const words = text.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
   if (words.length === 0) return 'en';
+  const hindiHits = words.filter((w) => ROMAN_HINDI_STRONG.has(w)).length;
+  if (hindiHits >= 2 || words.some((w) => ['namaste', 'dhanyavaad', 'dhanyavad', 'kripya', 'rupaye'].includes(w))) {
+    return 'hindi';
+  }
   const hits = words.filter((w) => ROMAN_URDU_WORDS.has(w)).length;
   // Two or more Roman Urdu markers, or a short message that is mostly
   // markers, counts — a single shared word ("size", "price") does not.
   if (hits >= 2 || (words.length <= 4 && hits >= 1 && hits / words.length >= 0.5)) {
     return 'roman-urdu';
+  }
+  // Language stickiness: a short follow-up ("price?", "ok") carries
+  // no language signal of its own — keep the language the visitor
+  // was already speaking instead of flipping to English. A full
+  // English sentence is a real switch and wins.
+  const strongEnglish = words.length >= 5
+    && words.some((w) => ['what', 'how', 'when', 'where', 'which', 'does', 'can', 'the', 'your', 'please'].includes(w));
+  if (!strongEnglish && words.length <= 6) {
+    for (let i = history.length - 1; i >= 0; i--) {
+      const prior = detectVisitorLanguage(history[i]);
+      if (prior !== 'en') return prior;
+    }
   }
   return 'en';
 }
@@ -635,7 +658,7 @@ export function coveredTopics(history: string[], currentMessage: string): Set<Sa
   return covered;
 }
 
-interface ChipDef { id: string; topic: SalesIntent | 'buy' | 'qualify'; label: Record<VisitorLanguage, string>; payload: string }
+interface ChipDef { id: string; topic: SalesIntent | 'buy' | 'qualify'; label: { en: string } & Partial<Record<VisitorLanguage, string>>; payload: string }
 
 const CHIP_FLOW: Record<string, ChipDef[]> = {
   price: [
@@ -689,17 +712,85 @@ const CHIP_FLOW: Record<string, ChipDef[]> = {
   ],
 };
 
+/** Next-step chips per vertical. A clinic visitor is offered an
+ *  appointment, a renter a viewing, a student counselling — never
+ *  shipping, returns, best sellers or a SaaS trial. Labels fall back
+ *  to English where a translation is not carried yet. */
+const VERTICAL_CHIP_FLOW: Record<string, ChipDef[]> = {
+  beauty: [
+    { id: 'dyn_beauty_shade', topic: 'product', label: { en: 'Shade & skin help', 'roman-urdu': 'Shade aur skin help' }, payload: 'Which shade or product suits my skin type?' },
+    { id: 'dyn_beauty_ingredients', topic: 'product', label: { en: 'Ingredients?', 'roman-urdu': 'Ingredients kya hain?' }, payload: 'What ingredients does it contain?' },
+    { id: 'dyn_beauty_ship', topic: 'shipping', label: { en: 'Shipping cost?', 'roman-urdu': 'Shipping kitni hai?' }, payload: 'How much is shipping and how long does delivery take?' },
+    { id: 'dyn_beauty_returns', topic: 'returns', label: { en: 'Returns policy?', 'roman-urdu': 'Return policy kya hai?' }, payload: 'What is your returns and exchange policy?' },
+    { id: 'dyn_beauty_buy', topic: 'buy', label: { en: 'How do I order?', 'roman-urdu': 'Order kaise karoon?' }, payload: 'How do I order this?' },
+  ],
+  home: [
+    { id: 'dyn_home_dims', topic: 'product', label: { en: 'Dimensions?', 'roman-urdu': 'Size aur dimensions?' }, payload: 'What are the dimensions and materials?' },
+    { id: 'dyn_home_delivery', topic: 'shipping', label: { en: 'Delivery & assembly?', 'roman-urdu': 'Delivery aur assembly?' }, payload: 'How does delivery and assembly work, and how long does it take?' },
+    { id: 'dyn_home_warranty', topic: 'returns', label: { en: 'Warranty?', 'roman-urdu': 'Warranty kitni hai?' }, payload: 'What warranty and returns policy applies?' },
+    { id: 'dyn_home_buy', topic: 'buy', label: { en: 'How do I order?', 'roman-urdu': 'Order kaise karoon?' }, payload: 'How do I order this?' },
+  ],
+  restaurant: [
+    { id: 'dyn_rest_menu', topic: 'product', label: { en: 'View the menu', 'roman-urdu': 'Menu dikhao' }, payload: 'Can I see the menu?' },
+    { id: 'dyn_rest_reserve', topic: 'qualify', label: { en: 'Make a reservation', 'roman-urdu': 'Table reserve karo' }, payload: 'I want to make a reservation' },
+    { id: 'dyn_rest_delivery', topic: 'shipping', label: { en: 'Delivery options?', 'roman-urdu': 'Delivery hoti hai?' }, payload: 'Do you offer delivery, and how long does it take?' },
+    { id: 'dyn_rest_dietary', topic: 'product', label: { en: 'Dietary options?', 'roman-urdu': 'Dietary options hain?' }, payload: 'What vegetarian and gluten-free options do you have?' },
+    { id: 'dyn_rest_hours', topic: 'general', label: { en: 'Opening hours?', 'roman-urdu': 'Timings kya hain?' }, payload: 'What are your opening hours?' },
+  ],
+  clinic: [
+    { id: 'dyn_clinic_book', topic: 'qualify', label: { en: 'Book an appointment', 'roman-urdu': 'Appointment book karo' }, payload: 'I want to book an appointment' },
+    { id: 'dyn_clinic_services', topic: 'product', label: { en: 'View services', 'roman-urdu': 'Services batao' }, payload: 'What services and treatments do you offer?' },
+    { id: 'dyn_clinic_price', topic: 'price', label: { en: 'Check pricing', 'roman-urdu': 'Price batao' }, payload: 'How much does it cost?' },
+    { id: 'dyn_clinic_hours', topic: 'general', label: { en: 'Opening hours?', 'roman-urdu': 'Timings kya hain?' }, payload: 'What are your opening hours and where are you located?' },
+  ],
+  'real-estate': [
+    { id: 'dyn_re_listings', topic: 'product', label: { en: 'View listings', 'roman-urdu': 'Listings dikhao' }, payload: 'What properties are available?' },
+    { id: 'dyn_re_viewing', topic: 'qualify', label: { en: 'Schedule a viewing', 'roman-urdu': 'Viewing book karo' }, payload: 'I want to schedule a viewing' },
+    { id: 'dyn_re_budget', topic: 'price', label: { en: 'Rentals & prices', 'roman-urdu': 'Rent aur prices batao' }, payload: 'What are the rental prices and what is included?' },
+    { id: 'dyn_re_areas', topic: 'general', label: { en: 'Areas covered?', 'roman-urdu': 'Konse areas hain?' }, payload: 'Which areas do you cover?' },
+  ],
+  education: [
+    { id: 'dyn_edu_courses', topic: 'product', label: { en: 'View courses', 'roman-urdu': 'Courses batao' }, payload: 'What courses do you offer?' },
+    { id: 'dyn_edu_counselling', topic: 'qualify', label: { en: 'Book counselling', 'roman-urdu': 'Counselling book karo' }, payload: 'I want to book a counselling session' },
+    { id: 'dyn_edu_fees', topic: 'price', label: { en: 'Fees & admission', 'roman-urdu': 'Fees aur admission?' }, payload: 'What are the fees and how does admission work?' },
+    { id: 'dyn_edu_timings', topic: 'general', label: { en: 'Class timings?', 'roman-urdu': 'Class timings kya hain?' }, payload: 'What are the class timings?' },
+  ],
+  services: [
+    { id: 'dyn_svc_book', topic: 'qualify', label: { en: 'Book an appointment', 'roman-urdu': 'Appointment book karo' }, payload: 'I want to book an appointment' },
+    { id: 'dyn_svc_list', topic: 'product', label: { en: 'View services', 'roman-urdu': 'Services batao' }, payload: 'What services do you offer?' },
+    { id: 'dyn_svc_quote', topic: 'price', label: { en: 'Get a quote', 'roman-urdu': 'Quote batao' }, payload: 'Can I get a quote?' },
+    { id: 'dyn_svc_area', topic: 'general', label: { en: 'Areas covered?', 'roman-urdu': 'Konse areas hain?' }, payload: 'Which areas do you cover?' },
+  ],
+  ecommerce: [
+    { id: 'dyn_ec_best', topic: 'product', label: { en: 'Best sellers?', 'roman-urdu': 'Sab se best kya hai?' }, payload: 'What are your best-selling products?' },
+    { id: 'dyn_ec_price', topic: 'price', label: { en: 'Check a price', 'roman-urdu': 'Price batao' }, payload: 'How much does it cost?' },
+    { id: 'dyn_ec_ship', topic: 'shipping', label: { en: 'Shipping & delivery', 'roman-urdu': 'Shipping kitni hai?' }, payload: 'How much is shipping and how long does delivery take?' },
+    { id: 'dyn_ec_returns', topic: 'returns', label: { en: 'Returns policy?', 'roman-urdu': 'Return policy kya hai?' }, payload: 'What is your returns and exchange policy?' },
+    { id: 'dyn_ec_buy', topic: 'buy', label: { en: 'How do I order?', 'roman-urdu': 'Order kaise karoon?' }, payload: 'How do I order this?' },
+  ],
+  generic: [
+    { id: 'dyn_gen_offer', topic: 'product', label: { en: 'What do you offer?', 'roman-urdu': 'Kya offer karte hain?' }, payload: 'What do you offer?' },
+    { id: 'dyn_gen_price', topic: 'price', label: { en: 'Check pricing', 'roman-urdu': 'Price batao' }, payload: 'How much does it cost?' },
+    { id: 'dyn_gen_hours', topic: 'general', label: { en: 'Opening hours?', 'roman-urdu': 'Timings kya hain?' }, payload: 'What are your opening hours?' },
+  ],
+};
+
 export interface DynamicChip { id: string; label: string; payload: string; topic: string }
 
 /**
- * Chips for the NEXT step of this conversation: driven by the current
- * intent, filtered against topics already covered, product-aware when
- * a card is in play, and labelled in the visitor's language. The same
- * four options never loop turn after turn.
+ * Chips for the NEXT step of this conversation: driven by the
+ * tenant's vertical first and the current intent second, filtered
+ * against topics already covered, product-aware when a card is in
+ * play, and labelled in the visitor's language. The same four
+ * options never loop turn after turn, and a chip from another
+ * vertical (shipping for a clinic, a trial for a restaurant) never
+ * shows.
  */
 export interface ChipCapability {
   pet?: boolean; shipping?: boolean; sizing?: boolean; returns?: boolean; australia?: boolean;
-  kind?: string; trialDemo?: boolean;
+  kind?: string; trialDemo?: boolean; vertical?: string;
+  ordering?: boolean; booking?: boolean; menu?: boolean;
+  listings?: boolean; courses?: boolean; quote?: boolean;
 }
 
 export function dynamicChips(input: {
@@ -710,22 +801,52 @@ export function dynamicChips(input: {
   capability?: ChipCapability;
 }): DynamicChip[] {
   const cap = input.capability || {};
-  const isStore = cap.kind === 'store' || cap.kind === 'pet-store';
+  const vertical = cap.vertical
+    || (cap.kind === 'pet-store' ? 'pet'
+      : cap.kind === 'store' ? 'ecommerce'
+      : cap.kind === 'saas' ? 'saas'
+      : cap.kind === 'service' ? 'services'
+      : cap.kind === 'generic' ? 'generic'
+      : undefined);
+  const known = vertical !== undefined;
+  const storeLike = vertical === 'pet' || vertical === 'beauty'
+    || vertical === 'home' || vertical === 'ecommerce';
   const chipAllowed = (def: ChipDef): boolean => {
-    // Store-only chips (best sellers, shipping, sizing) never leak to
-    // SaaS/service tenants whose kind is known.
-    if (cap.kind && !isStore && /best-selling|shipping|delivery|which size|order this/i.test(def.payload)) return false;
-    if (def.topic === 'size' && cap.sizing === false && !cap.pet) return false;
-    if (def.topic === 'shipping' && cap.shipping === false) return false;
-    if (def.topic === 'returns' && cap.returns === false) return false;
-    if (/pet/i.test(def.payload) && !cap.pet) return false;
-    if (/2-pack|bundle/i.test(def.payload) && !(input.cards || []).some((c) => /2[- ]?pack|bundle/i.test(c.title))) return false;
+    const text = `${def.label.en} ${def.payload}`.toLowerCase();
+    if (/\b(start free|free trial|book a demo|pricing plans)\b/.test(text)) {
+      return vertical === 'saas' || cap.trialDemo === true;
+    }
+    if (/\bpet\b/.test(text) && known && !cap.pet) return false;
+    if (def.topic === 'size' && known && !cap.sizing && !cap.pet) return false;
+    if (/\b(best[-\s]?selling|best sellers?)\b/.test(text) && known && !storeLike) return false;
+    if (/\border this\b/.test(text) && known && !cap.ordering && !storeLike) return false;
+    if (def.topic === 'shipping') {
+      if (cap.shipping === false && vertical !== 'restaurant') return false;
+      if (known && !storeLike && vertical !== 'restaurant') return false;
+    }
+    if (def.topic === 'returns') {
+      if (known && !storeLike) return false;
+      if (cap.returns === false && vertical !== 'home') return false;
+    }
+    if (/\breservation\b/.test(text) && known && vertical !== 'restaurant') return false;
+    if (/\b(viewing|listings?)\b/.test(text) && known && vertical !== 'real-estate') return false;
+    if (/\b(counselling|counseling|courses?)\b/.test(text) && known && vertical !== 'education') return false;
+    if (/\bappointment\b/.test(text) && known
+      && !(vertical === 'clinic' || vertical === 'services' || (vertical === 'pet' && cap.booking))) return false;
+    if (/\bquote\b/.test(text) && known && vertical !== 'services' && vertical !== 'home') return false;
+    if (/2-pack|bundle/i.test(def.payload)
+      && !(input.cards || []).some((c) => /2[- ]?pack|bundle/i.test(c.title))) return false;
     return true;
   };
   const language = input.language || detectVisitorLanguage(input.message);
   const intent = detectSalesIntent(input.message);
   const covered = coveredTopics(input.history || [], input.message);
-  const flow = (cap.kind === 'saas' || cap.trialDemo) ? CHIP_FLOW.saas : (CHIP_FLOW[intent] || CHIP_FLOW.general);
+  const verticalFlow = vertical === 'saas' || cap.trialDemo
+    ? CHIP_FLOW.saas
+    : vertical && vertical !== 'pet'
+      ? VERTICAL_CHIP_FLOW[vertical]
+      : undefined;
+  const flow = verticalFlow || CHIP_FLOW[intent] || CHIP_FLOW.general;
   const chips: DynamicChip[] = [];
   const seen = new Set<string>();
 
@@ -735,6 +856,7 @@ export function dynamicChips(input: {
     seen.add(key);
     chips.push(chip);
   };
+  const labelOf = (def: ChipDef) => def.label[language] || def.label.en;
 
   // Product-aware chip first when a specific product is in play.
   const card = (input.cards || [])[0];
@@ -753,15 +875,15 @@ export function dynamicChips(input: {
     // Skip topics already answered, except the buy step which is the
     // natural close and the current intent's own next step.
     if (def.topic !== 'buy' && def.topic !== intent && covered.has(def.topic as SalesIntent)) continue;
-    push({ id: def.id, topic: def.topic, label: def.label[language], payload: def.payload });
+    push({ id: def.id, topic: def.topic, label: labelOf(def), payload: def.payload });
   }
-  // Backfill from the general flow so the row is never empty, still
+  // Backfill from the same vertical so the row is never empty, still
   // skipping covered topics.
-  for (const def of ((cap.kind === 'saas' || cap.trialDemo) ? CHIP_FLOW.saas : CHIP_FLOW.general)) {
+  for (const def of (verticalFlow || CHIP_FLOW.general)) {
     if (!chipAllowed(def)) continue;
     if (chips.length >= 3) break;
     if (covered.has(def.topic as SalesIntent)) continue;
-    push({ id: def.id, topic: def.topic, label: def.label[language], payload: def.payload });
+    push({ id: def.id, topic: def.topic, label: labelOf(def), payload: def.payload });
   }
   return chips.slice(0, 4);
 }
@@ -864,8 +986,17 @@ export function packSizeOf(title: string): number | null {
  * and not every "cooling" neighbour; a card needs a distinctive hit,
  * not just shared category words.
  */
+const TRADE_SYNONYMS: Record<string, string> = {
+  electrical: 'electrician', plumber: 'plumbing', carpenter: 'carpentry',
+  painter: 'painting', cleaner: 'cleaning', gardener: 'gardening',
+};
+
 export function bindNamedCards(cards: ProductCard[], message: string): ProductCard[] {
-  const m = ` ${(message || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ')} `;
+  // Visitors name the trade ("electrical callout"), cards name the
+  // tradesperson ("Electrician Callout") — expand synonyms so both bind.
+  const expanded = (message || '').toLowerCase().replace(/\b(electrical|plumber|carpenter|painter|cleaner|gardener)\b/g,
+    (w) => `${w} ${TRADE_SYNONYMS[w]}`);
+  const m = ` ${expanded.replace(/[^a-z0-9 ]/g, ' ')} `;
   if (!m.trim()) return [];
   const priced = cards.filter((c) => c.price);
   const termCards = new Map<string, number>();
@@ -1878,6 +2009,9 @@ export function qualificationPrompt(
   capability?: ChipCapability,
 ): string | null {
   if (detectSalesIntent(message) !== 'buy') return null;
+  // The pet-weight check is pet-only: a sized rug or foundation shade
+  // must never trigger it.
+  if (capability && (capability.vertical || capability.kind) && !capability.pet) return null;
   if (capability && !capability.pet && !capability.sizing) return null;
   const alreadyAsked = (history || []).some((h) => /weight|chest|size|breed/i.test(h));
   if (alreadyAsked) return null;
@@ -1891,6 +2025,7 @@ const LANGUAGE_INSTRUCTION: Record<VisitorLanguage, string> = {
   'roman-urdu': 'The visitor writes Roman Urdu. Reply in Roman Urdu (Latin script), warm and natural, keeping product names and prices exact.',
   urdu: 'The visitor writes Urdu script. Reply in Urdu script, keeping product names and prices exact.',
   arabic: 'The visitor writes Arabic. Reply in Arabic, keeping product names and prices exact.',
+  hindi: 'The visitor writes Hindi. Reply in Hindi (Devanagari script unless they used Roman script), keeping product names and prices exact.',
 };
 
 export function languageInstruction(language: VisitorLanguage): string {

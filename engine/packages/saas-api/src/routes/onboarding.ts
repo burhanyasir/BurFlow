@@ -29,7 +29,7 @@ export function createOnboardingRoutes(
   tenantRepo?: TenantRepository,
 ): Router {
   const router = Router();
-  const auth = authMiddleware(jwtSecret);
+  const auth = authMiddleware(jwtSecret, userRepo);
   // Onboarding writes configure the workspace (incl. the widget domain
   // allowlist), so they are admin/owner only. The gate re-reads the DB
   // role when a tenant repo is available because the inner auth above

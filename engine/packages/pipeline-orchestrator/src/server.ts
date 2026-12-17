@@ -758,7 +758,7 @@ app.post('/api/auth/signup', (req, res) => {
     const { token: verificationToken, expiresAt: verificationTokenExpiry } = generateVerificationToken();
     const user = userRepo.create({ email, password, name, verificationToken, verificationTokenExpiry });
     const tenant = tenantRepo.create({ name: companyName || `${name}'s Organization`, ownerId: user.id });
-    const token = generateToken({ sub: user.id, email: user.email, name: user.name, tenantId: tenant.id, role: 'owner' }, JWT_SECRET);
+    const token = generateToken({ sub: user.id, email: user.email, name: user.name, tenantId: tenant.id, role: 'owner', tv: user.tokenVersion ?? 0 }, JWT_SECRET);
     res.status(201).json({
       user: { id: user.id, email: user.email, name: user.name },
       tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, plan: tenant.plan },
@@ -782,7 +782,7 @@ app.post('/api/auth/login', (req, res) => {
     }
     const tenants = tenantRepo.findByOwner(user.id);
     const primaryTenant = tenants[0];
-    const token = generateToken({ sub: user.id, email: user.email, name: user.name, tenantId: primaryTenant?.id, role: 'owner' }, JWT_SECRET);
+    const token = generateToken({ sub: user.id, email: user.email, name: user.name, tenantId: primaryTenant?.id, role: 'owner', tv: user.tokenVersion ?? 0 }, JWT_SECRET);
     res.json({
       user: { id: user.id, email: user.email, name: user.name },
       tenant: primaryTenant ? { id: primaryTenant.id, name: primaryTenant.name, slug: primaryTenant.slug, plan: primaryTenant.plan } : null,
@@ -801,6 +801,7 @@ app.get('/api/auth/me', (req, res) => {
     const decoded = require('jsonwebtoken').verify(auth.slice(7), JWT_SECRET) as any;
     const user = userRepo.findById(decoded.sub);
     if (!user) return res.status(404).json({ error: 'User not found' });
+    if ((decoded.tv ?? 0) !== Number(user.tokenVersion ?? 0)) return res.status(401).json({ error: 'Session revoked' });
     const tenants = tenantRepo.findByOwner(user.id);
     res.json({
       user: { id: user.id, email: user.email, name: user.name, avatarUrl: user.avatarUrl },

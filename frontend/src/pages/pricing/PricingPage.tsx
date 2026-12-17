@@ -7,7 +7,8 @@ import { cn } from '../../utils/cn';
 import { SITE_URL } from '../../lib/site';
 import { storage } from '../../lib/storage';
 import { API_BASE } from '../../lib/api-client';
-import { isWhopConfigured, openWhopCheckout } from '../../lib/whop';
+import { openWhopCheckout } from '../../lib/whop';
+import { parsePlanIntent, signupPathForPlan } from '../../lib/plan-intent';
 import { BURFLOW_PLANS, ANNUAL_SAVINGS_PERCENT } from '../../lib/plans';
 
 const TIER_VARIANTS: Record<string, PricingTier['variant']> = {
@@ -25,7 +26,7 @@ function toTier(plan: (typeof BURFLOW_PLANS)[number], annual: boolean): PricingT
     variant: TIER_VARIANTS[plan.id],
     popular: plan.popular,
     features: plan.features,
-    cta: plan.id === 'free' ? 'Get Started' : 'Start Free Trial',
+    cta: plan.id === 'free' ? 'Get Started' : `Choose ${plan.name}`,
     ctaVariant: plan.id === 'free' ? 'ghost' : plan.id === 'starter' ? 'secondary' : 'primary',
   };
 }
@@ -39,10 +40,9 @@ export default function PricingPage() {
   const [requestResult, setRequestResult] = useState<{ plan: string; message: string } | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
 
-  const frontendCheckoutConfigured = isWhopConfigured();
-  // The server may have Whop checkout configured even when no
-  // VITE_WHOP_CHECKOUT_* URLs are baked into this bundle, so only
-  // claim checkout is unavailable once the server confirms it.
+  // Tenant-bound checkout is configured server-side only; static
+  // purchase links are unbound and never used. Only claim checkout
+  // is unavailable once the server confirms it.
   const [serverCheckoutConfigured, setServerCheckoutConfigured] = useState<boolean | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -56,7 +56,7 @@ export default function PricingPage() {
       .catch(() => { /* unknown — do not claim checkout is unavailable */ });
     return () => { cancelled = true; };
   }, []);
-  const checkoutConfigured = frontendCheckoutConfigured || serverCheckoutConfigured !== false;
+  const checkoutConfigured = serverCheckoutConfigured !== false;
 
   // Whop checkout is hosted; the webhook activates the plan after payment.
 
@@ -67,7 +67,11 @@ export default function PricingPage() {
     }
 
     if (!storage.getToken()) {
-      window.location.href = '/login';
+      // Preserve the paid-plan choice through signup instead of
+      // discarding it at a bare login page. The new account starts
+      // on Free; signup lands on billing for this plan.
+      const intent = parsePlanIntent(plan, annual ? 'year' : 'month');
+      window.location.href = intent ? signupPathForPlan(intent) : '/signup';
       return;
     }
 
@@ -75,11 +79,11 @@ export default function PricingPage() {
     setRequestError(null);
     setRequestResult(null);
 
-    // Preferred path: Whop-hosted checkout (server returns the configured
-    // purchase URL). The static link / plan-request fallback below is
-    // ONLY for an explicitly unconfigured checkout — a permission
-    // refusal, provider failure or network error must surface, not
-    // silently become a purchase or a plan request.
+    // Only path: tenant-bound Whop checkout issued by the server.
+    // The plan-request fallback below is ONLY for an explicitly
+    // unconfigured checkout — a permission refusal, provider failure,
+    // partial config or network error must surface, never silently
+    // become an unbound purchase or a plan request.
     let checkoutNotConfigured = false;
     try {
       const res = await fetch(`${API_BASE}/billing/checkout`, {
@@ -104,7 +108,6 @@ export default function PricingPage() {
         setRequesting(null);
         return;
       }
-      if (openWhopCheckout(plan, annual ? 'year' : 'month')) return;
     } catch {
       setRequestError('Network error. Please try again.');
       setRequesting(null);
@@ -143,13 +146,13 @@ export default function PricingPage() {
     <>
       <SEO
         title="Pricing | BurFlow"
-        description="A digital sales employee that qualifies, follows up and books meetings around the clock — priced by conversation volume. Start free, no credit card required."
+        description="A digital sales employee that qualifies visitors and captures meeting and demo requests your team confirms, around the clock — priced by conversation volume. Start free, no credit card required."
         canonicalPath="/pricing"
         schema={`{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"${SITE_URL}"},{"@type":"ListItem","position":2,"name":"Pricing","item":"${SITE_URL}/pricing"}]}`}
       />
       <PageSection
         title="Hire Your Autonomous AI Sales Agent."
-        description="Sales intelligence that works every visitor, day and night — scaling from your first website visitor to millions of monthly conversations. Start free, upgrade when your pipeline outgrows the plan."
+        description="Sales intelligence that works every visitor, day and night — scaling as your conversation volume grows. Start free, upgrade when your pipeline outgrows the plan."
         size="lg"
         titleAs="h1"
         className="pt-20 md:pt-28 relative z-10"

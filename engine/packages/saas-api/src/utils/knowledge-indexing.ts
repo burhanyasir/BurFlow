@@ -868,3 +868,40 @@ export function embeddingProviderFromEnv(
     return results;
   };
 }
+
+/**
+ * Purge every knowledge-pipeline row for a tenant (workspace/account
+ * deletion). The pipeline stores — snapshots and vectors holding the
+ * full text of the customer's crawled pages and uploads — live in a
+ * separate SQLite file when the primary db is PostgreSQL, with bare
+ * tenant_id columns and no FK, so deleting the tenant row alone left
+ * the entire knowledge base behind. Table-guarded so it is safe to
+ * call with the primary db handle on SQLite deployments (where the
+ * pipeline tables may or may not exist) and a no-op for tables a
+ * deployment never created. Returns rows deleted per table.
+ */
+export function purgeTenantKnowledgePipeline(
+  knowledgeDb: SqlDatabase | null | undefined,
+  tenantId: string,
+): Record<string, number> {
+  const deleted: Record<string, number> = {};
+  if (!knowledgeDb) return deleted;
+  const tables = [
+    'knowledge_snapshots', 'knowledge_vectors', 'knowledge_queue',
+    'knowledge_documents', 'knowledge_chunks', 'knowledge_relations',
+    'knowledge_versions', 'knowledge_monitoring',
+  ];
+  for (const table of tables) {
+    if (!tableExists(knowledgeDb, table)) continue;
+    try {
+      deleted[table] = changesOf(
+        knowledgeDb.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(tenantId),
+      );
+    } catch {
+      // A legacy table without tenant_id must not block deletion of
+      // the rest; the caller logs the purge result.
+      deleted[table] = 0;
+    }
+  }
+  return deleted;
+}

@@ -90,7 +90,7 @@ export function Hero() {
             to="/signup"
             className="btn-wine inline-flex items-center gap-2 rounded-full px-6 py-3 text-sm font-medium"
           >
-            Start Free Trial <ArrowRight className="h-4 w-4" />
+            Start Free <ArrowRight className="h-4 w-4" />
           </Link>
           <Link
             to="/contact"
@@ -100,7 +100,7 @@ export function Hero() {
           </Link>
         </div>
         <div className="fade-up mt-4 text-xs text-muted-foreground">
-          14-day free trial · No credit card required
+          Free plan · No credit card required
         </div>
         <div className="relative mx-auto mt-20 max-w-3xl">
           <div

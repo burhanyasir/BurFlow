@@ -1,5 +1,13 @@
 import { PersonaType, ScenarioType } from './types';
 
+// QUARANTINE (claims honesty): baseResponses are an evaluator baseline, not
+// marketing copy and not a source of product claims. They must describe
+// built reality only: widget snippet, scanned site/documents, lead capture,
+// booking *requests* the team confirms (reminders queued, never sent),
+// signed lead webhooks (lead.captured/lead.qualified), Slack/email lead
+// alerts, REST API. No native Shopify/HubSpot/Salesforce/Zapier/Intercom/
+// Calendly/EHR/POS integration, no order-status/checkout/add-to-cart in
+// chat, WhatsApp operator-configured for a single tenant only.
 export interface ConversationScript {
   id: string;
   persona: PersonaType;
@@ -29,11 +37,11 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'Alright, this is looking good. What\'s the next step if I want to try it out?',
     ],
     baseResponses: [
-      'Our platform automates customer support for ecommerce stores. It handles common questions, order lookups, and issue triage so you can focus on making candles instead of answering the same email ten times.',
-      'Yes, it integrates directly with Shopify — it connects to your order API, so customers can ask about order status, tracking, returns, and product availability in real time.',
+      'Our platform answers customer questions from your scanned store pages and documents, qualifies visitors, and captures leads so you can focus on making candles instead of answering the same email ten times. It cannot look up live orders.',
+      'No native Shopify integration exists: there is no Shopify app and no order-API connection, so it cannot answer live order-status or tracking questions. The widget embeds on Shopify with a snippet and answers product, shipping, and returns-policy questions from your store content.',
       'Absolutely. You can upload your product catalog and knowledge base, and the AI learns the specifics — wax types, dimensions, scent profiles, whatever your customers typically ask about.',
       'You have full control over the tone and voice. You set the style guidelines and the AI adapts — quirky, professional, warm, whatever fits your brand.',
-      'You can start a free 14-day trial with no credit card required. We\'ll help you import your Shopify data and get the bot trained on your products within a day.',
+      'You can start on the free plan, scan your store, and add the widget snippet. Product knowledge comes from your scanned pages and documents you add — Shopify data is not imported automatically.',
     ],
   },
 
@@ -54,7 +62,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'I hear the skepticism. We\'ve designed the system to only answer questions it\'s confident about — everything else gets escalated to you. The accuracy improves as it learns from your product data and past conversations.',
       'You can customize the tone to match your voice exactly, and every bot response includes a clear path to talk to you if the customer prefers. It\'s not replacing your personal touch — it\'s handling the repetitive stuff so you have more time for the conversations that matter.',
       'The AI is trained on your specific data — products, policies, shipping info. If it doesn\'t know something with confidence, it says so and offers to connect the customer to you. No hallucinated answers.',
-      'Basic setup with Shopify takes about an hour. Full customization with your brand voice and product knowledge usually takes a day or two. Our team handles the heavy lifting.',
+      'Embedding the widget snippet takes minutes; tuning brand voice and knowledge from your pages/documents is the longer part. There is no Shopify app to install.',
       'We have a Starter plan at $49/month designed for stores your size. Most merchants see a reduction in support tickets within the first month, so it typically pays for itself in time saved.',
     ],
   },
@@ -75,7 +83,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
     baseResponses: [
       'Our Starter plan is $49/month and covers up to 500 conversations monthly. For your volume, that would likely be more than enough. There\'s also a free 14-day trial so you can see the value before committing.',
       'At 150 orders, you\'d probably be well under the 500-conversation limit. Most stores at your volume see about 50–80 support conversations per month, so you\'d have plenty of headroom.',
-      'No hidden fees at all. The $49 is the full price — includes setup assistance, Shopify integration, and all features. No extra charges for setup, training, or standard features.',
+      'The plan price is the price for the widget, knowledge, leads, and webhooks. There is no Shopify integration included, because none exists — the widget embeds with a snippet.',
       'You have full control over which products the AI handles. You can set rules per product, category, or collection. Complex items can be excluded and routed directly to you.',
       'Month-to-month, cancel anytime. No contracts, no commitments. If it doesn\'t work out in the first month, you\'re free to leave with no penalties.',
     ],
@@ -95,9 +103,9 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'How does the AI handle multi-currency? We sell in USD, CAD, and EUR, and pricing questions need to reference the right currency.',
     ],
     baseResponses: [
-      'The integration is quite deep. It pulls orders, products, collections, customer notes, tags, and more via the Shopify Admin API. You can configure exactly which data fields it has access to.',
-      'Yes, responses support dynamic variables including Liquid syntax for Shopify data. You can template in order status, tracking numbers, product details, and customer info.',
-      'Webhooks are supported for escalation events, new conversations, and customer satisfaction ratings. You can route them to Slack, email, or any HTTP endpoint you configure.',
+      'It does not connect to the Shopify Admin API and does not read orders, customer notes, or tags. It learns products and policies from your scanned public pages and documents you add.',
+      'No. Responses are grounded in your scanned pages/documents; order status, tracking numbers, and customer data cannot be templated in because there is no order-data connection.',
+      'Webhooks fire for lead.captured and lead.qualified only — not escalations, new conversations, or satisfaction ratings. Lead alerts can also go to Slack via an incoming-webhook URL.',
       'We have a REST and GraphQL API that exposes conversation logs, metrics, and configuration. You can build custom dashboards or integrate with your existing BI tools.',
       'Multi-currency is handled automatically — the bot detects the order currency and adjusts pricing and shipping responses accordingly. You configure the supported currencies in settings.',
     ],
@@ -117,8 +125,8 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'Looks good so far. When I\'m ready, how do I turn it on for real customers?',
     ],
     baseResponses: [
-      'Great choice! Go ahead and install our Shopify app from the App Store. It will guide you through connecting your store. The trial is 14 days, fully featured, no credit card needed.',
-      'Once the app is installed, you\'ll be walked through the connection wizard. It authorizes with your Shopify Admin API and starts importing your products, orders, and customer data automatically.',
+      'Start by scanning your store and adding the widget snippet to your theme. There is no Shopify app in the App Store to install.',
+      'There is no connection wizard or Shopify authorization. After the scan, review what was learned from your public pages, add policy documents, and embed the snippet.',
       'You can add your policies in the Knowledge Base section. There\'s a template for returns, shipping, and FAQs. You can also upload existing documents or paste the content directly.',
       'Yes, there\'s a testing sandbox mode. You can simulate conversations and see how the bot responds before it goes live. It won\'t interact with real customers until you flip the switch.',
       'When you\'re ready, just toggle "Live Mode" in the dashboard. We recommend starting with 50% of traffic to make sure everything runs smoothly, then scaling up from there.',
@@ -144,9 +152,9 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
     ],
     baseResponses: [
       'Yes, we specialize in SaaS support automation. The AI ingests your documentation, help center articles, and product specs to answer technical questions accurately.',
-      'Absolutely — it pulls user context from your app via API integration, including plan tier, permissions, feature access, and account history. Responses are personalized to each user\'s context.',
+      'No — it does not pull plan tier, permissions, or account history from your app. It answers from your website and documents you add, and captures leads.',
       'Onboarding is one of our most common use cases. The bot can guide users through setup steps, answer FAQs about the onboarding flow, and escalate blockers to your success team.',
-      'Billing integration pulls real-time usage data and plan details. The AI quotes current charges and plan limits, and flags anything uncertain for human review before quoting.',
+      'It cannot pull live billing or usage data. Pricing answers come from your published pages/documents, and uncertain questions are flagged for your team.',
       'We support proactive messaging based on in-app events. If a user hits an error or lingers on a setup page, the bot can offer help without them having to type a message first.',
     ],
   },
@@ -166,7 +174,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
     ],
     baseResponses: [
       'Most chatbots fail because they\'re rule-based and can\'t handle nuance. Our AI is context-aware — it understands the product, the user, and the conversation history. It doesn\'t just match keywords.',
-      'The AI can access the user\'s configuration, plan, and history through your API. When a user asks something that depends on their specific setup, the bot pulls the relevant context before responding.',
+      'It cannot access a user configuration, plan, or history through your API. Answers are grounded in your website and documents.',
       'Your team becomes more valuable — they handle the complex edge cases while the bot manages the repetitive questions. Every team we\'ve worked with has seen higher job satisfaction because they\'re doing more meaningful work.',
       'Your data stays yours. We\'re SOC 2 compliant and offer data residency options. We do not train on your customer conversations unless you explicitly opt in, and we encrypt everything at rest and in transit.',
       'For a standard SaaS setup: one day for integration, two days for knowledge import and training, one day for testing. Most teams are live within a week. We have dedicated engineers helping with setup.',
@@ -209,10 +217,10 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'How customizable is the NLP model? We have domain-specific terminology that generic models get wrong.',
     ],
     baseResponses: [
-      'You integrate via our REST API or WebSocket for real-time communication. The bot connects to your backend to pull user context, product data, and perform actions on behalf of users. We provide SDKs for Node.js, Python, and Ruby.',
+      'Integration is a widget snippet plus a REST API and signed lead webhooks. The bot does not connect to your backend to pull user context or perform actions on behalf of users, and there are no Node/Python/Ruby SDKs.',
       'Yes, you pass an auth token with the user\'s session, and the bot operates within those permission boundaries. It can only access data and perform actions the user is authorized to do.',
       'We support in-app embedding via a JavaScript widget that mounts in your application DOM. It inherits your app\'s authentication and UI theme. No redirects or iframes.',
-      'Yes, the AI can construct and execute GraphQL queries against your API. You define the schema and allowed operations, and the bot generates queries based on the user\'s natural language request.',
+      'No. The bot does not construct or execute GraphQL queries against your API.',
       'You can fine-tune the NLP model on your domain — upload glossaries, train on past conversations, and define custom intents. The more you train it, the better it handles your specific terminology.',
     ],
   },
@@ -260,7 +268,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'Our enterprise plan includes SSO, role-based access control, audit logging, data residency options, 99.9% uptime SLA, and dedicated infrastructure if needed. We serve several Fortune 500 companies.',
       'Yes, we support SAML 2.0, Okta, Azure AD, and OneLogin. You can provision users automatically via SCIM and enforce your existing authentication policies.',
       'We offer 99.9% uptime SLA on enterprise plans with guaranteed response times. If the primary instance goes down, traffic automatically fails over to a redundant region within 30 seconds.',
-      'Every conversation is logged with full transcript, timestamps, user identity, and system actions. Logs are immutable and retained per your policy. We integrate with Splunk and Datadog for SIEM.',
+      'Conversations are logged in BurFlow. There is no Splunk or Datadog SIEM integration; lead events can be sent to your own endpoint by webhook.',
       'You can create multiple bot instances or use "knowledge groups" within a single bot, each with its own knowledge base, tone rules, and escalation paths. Access can be scoped per department.',
     ],
   },
@@ -325,7 +333,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
     baseResponses: [
       'We support cloud (AWS/GCP/Azure), dedicated single-tenant, and on-premise deployment. For on-prem, we provide a Docker-based deployment that runs in your Kubernetes cluster with your infrastructure.',
       'Azure AD is fully supported — we sync users, groups, org hierarchy, and manager relationships. The bot uses this context to understand who reports to whom within the company.',
-      'Yes, we have native ServiceNow integration and can trigger ticket creation, updates, and closure from conversations. We also support Jira, Zendesk, and generic webhook-based workflows.',
+      'No native ServiceNow, Jira, or Zendesk integration exists. Lead events can go to your own endpoint by generic webhook, and your receiver can create tickets from there.',
       'P95 response time is under 1.5 seconds for most queries. Complex queries that require multiple API calls average under 3 seconds. We cache frequently asked questions for near-instant responses.',
       'We run in multiple availability zones within each region. Regional failover happens within 30 seconds with no data loss. Enterprise customers get geo-redundant deployment with active-active configuration.',
     ],
@@ -372,9 +380,9 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
     ],
     baseResponses: [
       'Yes, we are fully HIPAA compliant. We sign BAAs with all healthcare customers, encrypt all PHI at rest and in transit, and our infrastructure is audited annually by a third party.',
-      'Yes, the bot integrates with your scheduling system — we support Epic, Athenahealth, and most major EHRs. Patients can book, reschedule, or cancel appointments through natural conversation.',
+      'It takes appointment requests in chat for your team to confirm. It does not integrate with Epic, Athenahealth, or other EHRs, cannot check a live calendar, and cannot reschedule or cancel in a scheduling system.',
       'The bot can check a patient\'s insurance against your accepted plans list. For complex cases, it collects the details and passes them to your billing team with full context.',
-      'Yes, automated reminders via SMS, email, or both. You configure the timing — 48 hours, 24 hours, and 1 hour before the appointment. We\'ve seen no-show rates drop by 40% on average.',
+      'No reminder messages are sent. Reminder entries are queued in BurFlow only; a confirmed booking can export as an .ics file so a calendar app fires its own alarms, or your team contacts the patient.',
       'Yes, the bot supports English and Spanish natively, and can switch between them mid-conversation if the patient switches. More languages can be added based on your patient demographics.',
     ],
   },
@@ -416,10 +424,10 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
     ],
     baseResponses: [
       'Our HIPAA-compliant plan starts at $149/month for clinics. This includes the BAA, encrypted data storage, and all compliance features. For a clinic your size, that\'s the standard plan.',
-      'For your volume, the Essentials plan at $149/month covers appointment scheduling, FAQs, and reminders. That\'s likely all you need. You can add features later as you grow.',
+      'Plans cover the website agent, knowledge, leads, and booking requests. Appointment scheduling against a live calendar and sent reminders are not features at any price.',
       'The BAA is included at no extra cost. We sign it as part of onboarding — no upcharge for compliance. It\'s standard for all our healthcare customers.',
-      'We offer a 14-day free trial that\'s fully HIPAA compliant. You can connect your calendar, set up reminders, and see the impact on your front desk workload before spending a dime.',
-      'Absolutely — you can activate just the Appointment Reminders module first. That\'s a standalone feature at $49/month. When you\'re ready for the full chatbot, you upgrade seamlessly.',
+      'You can trial the website agent and booking-request inbox. There is no calendar connection or reminder sending to set up.',
+      'No standalone reminders module exists, because no reminder messages are sent. Booking requests and the reminder queue are part of the lead inbox.',
     ],
   },
 
@@ -437,11 +445,11 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'Does the bot support HL7 FHIR? We\'re migrating to a FHIR-based system next year and need forward compatibility.',
     ],
     baseResponses: [
-      'We connect to Athenahealth via their API — no on-premise software needed. The integration is cloud-to-cloud and handled through their secure OAuth flow. Setup takes about a day.',
+      'We do not connect to Athenahealth or any EHR. The agent answers from your website/documents and takes appointment requests for your team to confirm.',
       'Patient messages are encrypted and stored in our HIPAA-compliant data store with full audit logging. Every interaction is timestamped with the patient ID, staff member involved, and the content of the exchange.',
       'Yes, RBAC is fully configurable. You define roles like Front Desk, Nurse, Billing, and Admin, each with granular permissions on what patient data they can access through the bot interface.',
       'Upon termination, all PHI is deleted within 30 days with a certificate of destruction provided. You can request a one-time export of all conversation logs in a structured format before deletion.',
-      'We support FHIR R4 for patient data exchange. If your EHR supports FHIR, we can integrate that way for forward compatibility with your migration plans.',
+      'No FHIR integration exists. Patient-data exchange with an EHR is not something BurFlow does.',
     ],
   },
 
@@ -460,10 +468,10 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
     ],
     baseResponses: [
       'I\'ll create your trial account now. You\'ll need your clinic name, address, and a basic idea of which features you want to start with. The BAA will be ready for signature within the hour.',
-      'You connect your calendar through the Integration settings. We support Google Calendar, Outlook, and most EHR systems. Just authorize via OAuth and the bot will read appointment slots automatically.',
-      'SMS reminders can go live today. Once your calendar is connected, you configure the reminder timing and message templates, and we enable it. Some clinics go from signup to live reminders in under 2 hours.',
-      'We have pre-built templates for reminder messages — appointment confirmations, 24-hour reminders, and follow-ups. You can customize them or use our default versions that are optimized for response rates.',
-      'Yes, the dashboard shows real-time status of all reminders — sent, delivered, confirmed, declined. Your front desk staff gets a simple view of who\'s coming and who needs a follow-up call.',
+      'There is no calendar connection or OAuth authorization. The bot collects a preferred date/time as a request; your team checks availability and confirms.',
+      'SMS reminders cannot go live — no reminder messages are sent at all. Reminders stay queued in BurFlow; use the .ics export or contact patients yourselves.',
+      'There are no reminder templates, because no reminders are sent. The booking-request confirmation wording tells the visitor the team will confirm.',
+      'The dashboard shows booking requests and a queued-reminder list marked not sent. It does not show sent/delivered/confirmed reminder status.',
     ],
   },
 
@@ -489,7 +497,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'The bot can answer general questions about your practice areas, fee structures, and typical case timelines. For anything requiring legal advice, it clearly disclaims and escalates to an attorney.',
       'Yes, the bot asks qualifying questions to determine the prospective client\'s needs and routes them to the appropriate practice area or specific attorney based on your rules.',
       'All client communications are encrypted and privileged. We sign confidentiality agreements with our law firm clients. The bot is designed to avoid collecting unnecessary sensitive details until a formal intake begins.',
-      'Yes, it integrates with your calendar and finds mutually available slots. Clients can book directly through the conversation, reducing the back-and-forth your intake team handles daily.',
+      'It collects a preferred time as a consultation request for your team to confirm. It does not read your calendar or find available slots.',
     ],
   },
 
@@ -510,7 +518,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'The bot is designed to provide information, not legal advice. Every response includes appropriate disclaimers. It defers to attorneys for any question that touches on legal judgment. You can also review and approve all responses before they go live.',
       'We work with your compliance team to configure jurisdiction-specific rules. The bot can adapt its disclaimers, intake questions, and routing rules based on the client\'s location and your bar requirements.',
       'The AI is trained to handle ambiguity. When a client is unclear, the bot asks clarifying questions rather than guessing. If it\'s still unsure after two rounds, it escalates to a human.',
-      'The bot handles the administrative layer — "what are your office hours?", "do you handle divorce cases?", etc. It generates qualified leads and booked consultations, not free legal work. Your billable hours start when the consultation begins.',
+      'It generates qualified leads and consultation requests your team confirms, not booked consultations.',
       'The bot is trained to detect inconsistencies — conflicting dates, improbable details, vague descriptions that contradict known facts. It flags these for human review rather than accepting them at face value.',
     ],
   },
@@ -529,7 +537,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'What\'s the ROI if we only automate intake scheduling? How much time would that actually save?',
     ],
     baseResponses: [
-      'For a firm your size, our Legal Essentials plan is $199/month. It covers up to 200 intake conversations and includes practice area routing, calendar integration, and client intake forms.',
+      'Plans cover intake conversations, qualification, and consultation requests. Calendar integration is not included because it does not exist.',
       'At 50–100 inquiries a month, the $199 plan covers you comfortably. If you exceed it, overage rates are very reasonable — $0.50 per additional conversation.',
       'No setup fees, no implementation charges. The $199 is your full monthly cost. We help you configure the bot as part of the standard onboarding included in your plan.',
       'Absolutely. You can activate just the Family Law intake module to start. We\'ll configure the questions, routing, and disclaimers for that practice area only.',
@@ -551,7 +559,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'Can the bot be configured to ask clients for identification verification before sharing case information?',
     ],
     baseResponses: [
-      'Yes, we integrate with Clio for contact management, matter tracking, and billing. For NetDocuments, we support document retrieval and storage through their API. Both are commonly used by our law firm clients.',
+      'No Clio or NetDocuments integration exists. It answers from your website and documents you upload, and sends lead events by webhook to a receiver you configure.',
       'Yes, clients can upload documents through a secure portal linked from the chat. Files are encrypted and stored with chain-of-custody logging. You control retention and access policies.',
       'We support customizable retention policies. You can set a 7-year retention period with automated deletion after expiry. All logs are immutable and timestamped for audit compliance.',
       'We use AES-256 encryption at rest and TLS 1.3 in transit. Our infrastructure is FIPS 140-2 compliant. We also support client-side encryption keys if your firm requires it.',
@@ -577,7 +585,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'Yes, we can crawl your website to seed the bot\'s knowledge base. It will learn your practice area descriptions, office locations, attorney bios, and fee structures from your existing content.',
       'You have full control over the intake questionnaire. I\'ll share the template — you can add, remove, or reorder questions, and set which answers route to which attorney.',
       'You\'ll be assigned a dedicated onboarding specialist who handles the technical setup. Your job is to review the bot\'s responses and give feedback. We do the heavy lifting.',
-      'If you decide to go live, we flip a switch and the bot starts handling intake on your site. All the trial configuration carries over. Your intake team gets a dashboard to review leads and booked consultations.',
+      'Your team reviews leads and consultation requests in the dashboard. Nothing is booked until your team confirms it.',
     ],
   },
 
@@ -599,11 +607,11 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'Does it work with OpenTable? We use that for online bookings and I don\'t want to manage two systems.',
     ],
     baseResponses: [
-      'Absolutely — restaurants are one of our most popular use cases. The bot handles reservations, answers menu and hour questions, and manages waitlist updates. It integrates with your existing reservation system.',
+      'It answers menu and hours questions and takes table requests for your team to confirm. It does not integrate with your reservation system or manage a live waitlist.',
       'Yes, the bot can answer all those common questions instantly. You provide the answers once — hours, menu highlights, dietary options, parking info — and it handles unlimited repetitions without getting tired.',
       'The bot can handle initial private event inquiries — capture party size, date range, and requirements — then pass the details to your events coordinator with full context so they don\'t start from scratch.',
       'Reservation modifications are fully supported. Customers can change time, party size, or special requests through the bot, and it updates the reservation in real time without human involvement.',
-      'Yes, we integrate with OpenTable, Resy, and Toast. When a customer books or modifies through the bot, it syncs with your existing system. No double-entry needed.',
+      'No OpenTable, Resy, or Toast integration exists, and nothing syncs with those systems. Table requests land in the BurFlow lead inbox for your team.',
     ],
   },
 
@@ -621,11 +629,11 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'What if the bot makes a mistake and double-books a table? That would be a disaster for us.',
     ],
     baseResponses: [
-      'I get that. Many guests prefer the speed of a bot for simple things — checking hours, booking a table — but your staff is always available for the personal conversations. The bot handles the 80% that\'s repetitive.',
-      'Yes — the bot asks about allergies, dietary restrictions, seating preferences, and special occasions during the booking flow. It captures structured notes that your staff can review before the guest arrives.',
+      'The bot handles repetitive questions and takes table requests; your staff confirms every reservation and stays available for personal conversations.',
+      'During a table request it can capture party size and notes for your staff to review before confirming.',
       'Unlike phone trees, our bot understands natural language. A customer can say "I need a table for 4 at 7:30, someone\'s gluten-free" and the bot handles it. No pressing 1 for reservations.',
       'Menu updates take minutes. You edit the menu items, dietary tags, and descriptions in the dashboard, and the bot starts using the new information immediately. No recoding or retraining required.',
-      'The bot reads your reservation system\'s real-time availability. It only books tables that are actually open. If a slot is taken between the time the customer starts and confirms, the bot catches it and offers alternatives.',
+      'It cannot read real-time availability, so it never promises a table is open. Every request is confirmed by your staff, which is how double-booking is avoided.',
     ],
   },
 
@@ -665,11 +673,11 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'What analytics do you provide? I want to know how many reservations the bot is actually handling.',
     ],
     baseResponses: [
-      'We integrate natively with Toast — it reads your menu, reservation book, and table layout. Changes made in Toast sync instantly. The bot can also process payments through Toast if needed.',
-      'The bot can check delivery order status through DoorDash and UberEats APIs if customers ask "where\'s my order?" It pulls tracking info directly from those platforms.',
+      'No native Toast integration exists: it does not read your menu, reservation book, or table layout from Toast, and cannot process payments. Menu answers come from your scanned site/documents.',
+      'No. It cannot check DoorDash or UberEats order status or pull tracking from those platforms. It can explain your delivery policy from your site content.',
       'Yes, you can add custom questions to the reservation flow. We\'ll ask about celebrations, seating preferences, or anything else you want to know before guests arrive.',
       'If your loyalty program has an API — and most modern POS systems do — the bot can look up points, rewards, and membership status. You control how much access it has.',
-      'You get a dashboard showing reservations booked, FAQs answered, peak inquiry times, and estimated staff time saved. You can see exactly how many calls the bot diverted.',
+      'You get a dashboard showing conversations, leads, and table requests awaiting your confirmation, plus estimated time saved.',
     ],
   },
 
@@ -687,11 +695,11 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'Is there a way to preview what customers will see before it goes live on my site?',
     ],
     baseResponses: [
-      'Yes, we can have you live by Friday. I\'ll prioritize your setup. The Toast integration takes about an hour, and we\'ll configure the reservation flow today.',
-      'I need your restaurant name, address, phone, website URL, typical hours, and access to your Toast account for the integration. That\'s it. I can start as soon as I have those.',
-      'Great choice. I\'ll initiate the Toast connection. You\'ll get an OAuth prompt to authorize the integration. Once approved, the bot will sync your menu and reservation book immediately.',
+      'Start with the website scan and widget snippet. There is no Toast integration to connect.',
+      'I need your restaurant name, website URL, hours, and menu/policy pages. No Toast account access is needed or used.',
+      'There is no Toast connection or OAuth prompt. After the scan, review what was learned and embed the widget snippet.',
       'Absolutely. You can write the greeting in your own voice. I recommend something like: "Ciao! Welcome to [Restaurant Name]. Want to book a table or check something on our menu?"',
-      'Yes, we have a preview mode. You\'ll see exactly what customers see — the widget, the conversation flow, the responses. You can test bookings yourself before publishing.',
+      'You can test the widget and table-request flow yourselves before publishing it to customers.',
     ],
   },
 
@@ -739,7 +747,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'You can review and approve all responses before they go live. You set the accuracy thresholds — the bot only answers questions it\'s confident about and escalates everything else. Quality is in your control.',
       'We have an API and a plugin system. If a client needs something custom, you can build it or we can build it for you. Most feature requests can be accommodated within a sprint cycle.',
       'Our agency wholesale pricing starts at $39 per client bot per month. You set your own retail price. Most agencies charge $99–$199/month per client, which gives you healthy margins.',
-      'We offer 24/7 support for our agency partners. Critical issues get a response within 30 minutes, even at 2 AM. You also get a dedicated Slack channel with our engineering team.',
+      'Support is by email. There is no dedicated Slack channel with our engineering team; Slack is only for lead alerts to your own channel.',
     ],
   },
 
@@ -780,9 +788,9 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
     ],
     baseResponses: [
       'Yes, we have a management API that lets you embed client bot creation, monitoring, and reporting inside your own platform. You can also use it to automate provisioning and deprovisioning.',
-      'Absolutely. We have a Zapier integration and a direct API for auto-provisioning. When a new client is added in your CRM, a webhook can trigger bot creation with your template and their branding.',
+      'There is no Zapier app and no auto-provisioning API. Lead webhooks can be pointed at a Zapier catch hook or your own endpoint, but bot creation is done in BurFlow, not triggered from your CRM.',
       'Full CSS/JS customization is supported. You can override the widget\'s look and feel entirely — animation, layout, color scheme, font, everything. We provide a starter template to build from.',
-      'Webhook support is built in. You can configure escalation events to create tasks in Asana, Monday.com, ClickUp, Jira, or any HTTP endpoint. The task includes the full conversation transcript.',
+      'Webhooks fire for lead.captured and lead.qualified only — not conversation escalations — and do not include a full transcript. Your receiver can create a task from the lead payload.',
       'Yes, you can set up A/B tests on response styles, greeting messages, and conversation flows. Test different approaches across clients or within a single client\'s bot and measure which performs better.',
     ],
   },
@@ -827,10 +835,10 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'Can it handle multiple brands? We sell 50+ brands and each has different sizing, quality, and shipping policies.',
     ],
     baseResponses: [
-      'For your volume, our bot can handle order status inquiries, product questions, size recommendations, return processing, and shipping updates. Most ecommerce stores automate 60% of their support within the first week.',
-      'Yes, you can upload size charts per brand or product line. The bot uses customer measurements and product dimensions to make personalized size recommendations, reducing return rates.',
+      'Our bot answers product, sizing, shipping, and returns-policy questions from your store content and captures leads. It cannot handle live order status, return processing, or shipping updates for a specific order.',
+      'The bot can explain the return policy and steps from your content. It cannot generate return labels or track a return — your team/store system does that.',
       'The bot can explain the return policy, generate return labels, and track the return status. It handles the entire process without your team touching it until a refund needs processing.',
-      'When you add products to your catalog, the bot learns about them in real time. You can also schedule knowledge base updates to sync with your product launch calendar.',
+      'New products are learned when your site is rescanned or you add documents; there is no real-time catalog sync.',
       'Yes, the bot can handle multi-brand setups. Each brand can have its own size guide, shipping policy, and return rules. The bot detects which brand the customer is asking about and responds accordingly.',
     ],
   },
@@ -873,7 +881,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
     baseResponses: [
       'Our Ecommerce Growth plan at $149/month covers up to 1,500 conversations. With 2,000 orders, you\'d likely be in that range. If you go over, extra conversations are $0.10 each, capped at $50 overage per month.',
       'No surprise bills. We send alerts when you hit 80% of your limit. Overage is billed at a low per-conversation rate with a safety cap. Your bill won\'t double just because you had a great sales month.',
-      'Shopify integration is included in every plan — no premium tier needed. You connect via the native Shopify app, which takes about 5 minutes to set up.',
+      'There is no Shopify or BigCommerce integration at any tier and no native Shopify app. The widget embeds on Shopify with a snippet and answers from scanned pages.',
       'A store your size typically gets 300–400 support conversations a month. At 5 minutes per conversation, that\'s 25–33 hours of staff time. Even at $15/hour, that\'s $375–$500 in monthly cost. Our $149 plan saves you $200+ per month minimum.',
       'Unlimited team members included. No per-seat pricing. Add your whole support team, your operations manager, and your leadership — everyone gets access at no extra cost.',
     ],
@@ -893,7 +901,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'We use multi-warehouse fulfillment. Can the bot check inventory across all locations?',
     ],
     baseResponses: [
-      'Yes, we have a REST API that connects to any ecommerce platform. You map your product, order, and customer endpoints, and the bot reads/writes through your API. We provide SDKs to make the integration straightforward.',
+      'Yes — the widget embeds on any platform with a snippet, and answers come from your scanned pages/documents. It does not read or write your product, order, or customer endpoints, and there are no SDKs.',
       'Yes, the bot can capture customer email/phone for out-of-stock items and subscribe them to notifications. When inventory is replenished, it triggers an automated alert. You configure the restock threshold.',
       'Yes, if your shipping provider has an API, the bot can fetch real-time rates based on the customer\'s zip code, cart weight, and selected carrier. Rates are displayed directly in the conversation.',
       'The bot can compare products by attributes — price, material, rating, features. You define which comparison criteria to expose. The response includes a side-by-side summary the customer can act on.',
@@ -915,8 +923,8 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'If this trial goes well, can I convert to a paid plan instantly without any downtime?',
     ],
     baseResponses: [
-      'Perfect timing. I\'ll activate your account now. Connect your Shopify store today, and we can have the bot answering basic questions within a few hours. Black Friday setup — let\'s make it happen.',
-      'Order status is the quickest feature to set up. Once your store is connected, the bot immediately starts handling "where\'s my order?" questions. No additional configuration needed — it pulls tracking data automatically.',
+      'Scan your store and embed the snippet today, and the bot can answer product and policy questions from your pages within hours. There is no store connection step.',
+      'Order-status answers are not a feature: there is no order or tracking data connection, so the bot cannot answer where-is-my-order questions with live data. It can explain shipping policy and capture the customer as a lead for your team.',
       'Yes, upload the PDF in the Knowledge Base section. The AI will parse it and extract the size information. You can review and edit the extracted data before it goes live.',
       'Yes, shadow mode is built in. The bot responds only to your team\'s test messages. You can see its answers, rate them, and fine-tune before flipping the switch to live.',
       'Zero downtime conversion. Your trial account becomes a paid plan with one click. All configuration, training, and conversation history carries over seamlessly. Your customers won\'t notice a thing.',
@@ -1007,9 +1015,9 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'What search engine do you use under the hood? We care about relevance ranking and result quality.',
     ],
     baseResponses: [
-      'We have a native Confluence integration. The bot connects via Confluence Cloud API or Server REST API and indexes your spaces, pages, and attachments. Content updates in Confluence are reflected in the bot automatically.',
+      'No native Confluence integration exists. Add knowledge as public URLs or uploaded documents; Confluence content is not indexed or synced automatically.',
       'The bot understands content hierarchy and uses parent context to interpret child pages. If an employee asks about "the policy" and the page is nested under "Remote Work Policy," the bot knows which policy they mean.',
-      'SCIM 2.0 is supported for user provisioning and deprovisioning. When an employee is deactivated in your identity provider, their bot access is revoked within minutes. We integrate with Okta, Azure AD, and OneLogin.',
+      'No SCIM provisioning and no Okta, Azure AD, or OneLogin integration. Team access is managed with BurFlow roles and invitations.',
       'The bot can be read-only or action-enabled. If you configure it with action capabilities, it can reset passwords, submit tickets, request time off, or trigger any workflow your backend supports.',
       'We use a hybrid search engine combining vector embeddings and keyword search with learning-to-rank optimization. Relevance improves over time based on which answers employees actually find useful.',
     ],
@@ -1029,10 +1037,10 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'If the IT trial goes well, I want to roll out to HR and Finance after. How much additional setup is needed?',
     ],
     baseResponses: [
-      'Great choice. We can have the Confluence integration set up today and the bot answering questions by tomorrow. IT content is usually straightforward to index because your articles are already structured.',
-      'You authorize the integration through an OAuth flow from the dashboard. Click "Connect Confluence," log in with your admin account, and select which spaces to index. That\'s it — the bot starts learning immediately.',
+      'There is no Confluence integration to set up. Add your IT articles as documents or public URLs and the bot can answer from them.',
+      'There is no Connect Confluence OAuth flow. Upload documents or add public URLs in the Knowledge Base instead.',
       'Absolutely. We\'ll configure the bot to answer only questions related to passwords and software access. Every other question will be politely redirected or escalated to your IT team.',
-      'Yes, we can deploy the bot on an internal URL or Slack integration that\'s only accessible to your IT team. It won\'t appear in any public-facing channels.',
+      'The widget can be embedded on an internal page you control. There is no Slack deployment of the bot; Slack only receives lead alerts.',
       'HR and Finance modules are pre-built — you just connect their knowledge sources and enable them. HR might need additional access controls and sensitive content handling, but the setup process is the same as IT.',
     ],
   },
@@ -1057,7 +1065,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
     baseResponses: [
       'We\'re API-first. Everything you can do in our dashboard, you can do through our REST and GraphQL APIs. You can create conversations, send messages, configure bots, and retrieve analytics programmatically.',
       'We have a TypeScript SDK that works with Next.js, React, and Node.js. It handles authentication, real-time messaging via WebSockets, and provides typed interfaces for all API responses.',
-      'Yes, you can configure webhooks for message events, conversation start/end, escalations, and custom events. Events are delivered in real-time with HMAC-signed payloads for security.',
+      'Webhooks fire for lead.captured and lead.qualified with HMAC-signed payloads. Message, conversation start/end, escalation, and custom events are not emitted, so conversations cannot be streamed that way.',
       'Our NLP pipeline supports custom entity extraction. You define entity schemas and training phrases, and the model learns to extract them from conversations. You can also plug in your own NER model via our model hosting API.',
       'Yes, the bot can return structured data in responses. You define response schemas — JSON, markdown, or HTML — and the bot formats its output accordingly. Your frontend renders the response as native components.',
     ],
@@ -1081,7 +1089,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
       'Rate limits are clearly documented: 1,000 requests per minute per API key on the standard tier, with burst up to 2,000. You get proper HTTP 429 responses with Retry-After headers. No silent dropping. We also support pooling API keys for higher limits.',
       'We follow semantic versioning strictly. v1 endpoints are stable and won\'t break. Deprecations are announced 6 months in advance with migration guides. We\'ve never made a breaking change without a deprecation window.',
       'Yes, our TypeScript SDK is open source on GitHub. We accept PRs and have a contributing guide. The SDK is MIT licensed. You can also fork it and customize it for your needs.',
-      'Our sandbox environment is a full replica of production. You get test API keys that work against mock data. You can simulate conversations, webhook deliveries, and error scenarios without touching real data or using quota.',
+      'There is no sandbox replica or mock-data test keys. Test with the real widget on a staging page and a webhook receiver you control.',
     ],
   },
 
@@ -1145,7 +1153,7 @@ export const ALL_CONVERSATIONS: ConversationScript[] = [
     baseResponses: [
       'Self-serve mode — I love it. Your account is active. You\'ll find your API keys in the Developer Settings area. We also have a quickstart guide that gets you from zero to first API call in under 5 minutes.',
       'Try the GET /v1/me endpoint first — it returns your account info and confirms your API key works. Then POST /v1/conversations to create your first conversation. It returns a conversation ID you\'ll use for all subsequent messages.',
-      'We provide a webhook inspector in the dashboard — you can see all webhook events in real time, inspect payloads, and replay events. No need to set up your own endpoint for testing.',
+      'There is no webhook inspector. Delivery history is shown on the webhook row, and you test against your own endpoint (for example a request-capture URL).',
       'Use POST /v1/conversations/:id/messages with your conversation ID and the user\'s message. The response includes the bot\'s reply. Keep sending messages using the same conversation ID to maintain context.',
       'You configure bot settings through our Configuration API — POST /v1/bots/:id/config with your personality settings, response guidelines, and knowledge sources. Everything available in the dashboard is available through the API.',
     ],

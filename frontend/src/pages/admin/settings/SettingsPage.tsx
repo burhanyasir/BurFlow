@@ -14,16 +14,17 @@ import { useToast } from '../../../components/ui/Toast';
 import { useAuth } from '../../../lib/auth-context';
 import { cn } from '../../../utils/cn';
 import {
+  SETTINGS_TABS, DEFAULT_SETTINGS_TAB, isKnownSettingsTabParam,
+  parseSettingsTab, settingsTabSlug, type SettingsTab,
+} from './settings-tabs';
+import {
   DEFAULT_DISPLAY_PREFERENCES, applyDisplayPreferences, initDisplayPreferences,
   saveDisplayPreferences, updateDisplayPreference, type DisplayPreferences,
 } from '../../../lib/display-preferences';
 
-const TABS = [
-  'Workspace', 'Branding', 'Team Members', 'API Keys', 'Webhooks',
-  'Billing', 'Security', 'Notifications', 'Accessibility', 'Audit Logs', 'Danger Zone',
-] as const;
+const TABS = SETTINGS_TABS;
 
-type Tab = (typeof TABS)[number];
+type Tab = SettingsTab;
 
 const TIMEZONES = [
   'UTC', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles',
@@ -50,11 +51,10 @@ const EVENT_TYPE_OPTIONS = [
   { value: 'webhook', label: 'Webhook' },
 ];
 
-// Must match the backend's VALID_WEBHOOK_EVENTS exactly — anything else 400s.
-const WEBHOOK_EVENTS = [
-  'conversation.created', 'conversation.completed', 'escalation.created',
-  'unanswered.created', 'feedback.received', 'lead.captured', 'lead.qualified',
-];
+// Only events the API actually dispatches. The backend still accepts older
+// event names on existing webhooks, but they are never emitted, so offering
+// them here would promise deliveries that never happen.
+const WEBHOOK_EVENTS = ['lead.captured', 'lead.qualified'];
 
 const API_KEY_PERMISSIONS = [
   { value: 'read', label: 'Read — view conversations and analytics' },
@@ -79,7 +79,9 @@ interface Webhook {
 }
 
 interface Invoice {
-  id: string; date: string; amount: number; currency: string; status: string;
+  // API rows carry paidAt/periodStart, not `date` (rendering `date`
+  // showed "Invalid Date").
+  id: string; paidAt?: string | null; periodStart?: string; amount: number; currency: string; status: string;
 }
 
 interface CurrentPlan {
@@ -88,6 +90,7 @@ interface CurrentPlan {
   planId?: string; planName?: string;
   id?: string; name?: string; price?: number; currency?: string; interval?: string;
   whopMembershipId?: string | null;
+  status?: string; currentPeriodEnd?: string | null; cancelledAt?: string | null;
   features: string[];
   conversationsLimit: number; conversationsUsed: number;
   documentsLimit: number; documentsUsed: number;
@@ -129,13 +132,34 @@ async function saveMergedSettings(
 
 export default function SettingsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
+  // The URL is the source of truth for the active tab: deriving it (instead
+  // of seeding state once) keeps back/forward, pasted deep links, and in-app
+  // navigation to ?tab=... in sync while this page stays mounted. The page
+  // renders inside DashboardLayout, so sidebar/topbar/logout/mobile nav are
+  // always present — settings is not a nav trap.
   const tabParam = searchParams.get('tab');
-  const initialTab = (TABS as readonly string[]).includes(tabParam || '') ? (tabParam as Tab) : 'Workspace';
-  const [activeTab, setActiveTabState] = useState<Tab>(initialTab);
+  const activeTab = parseSettingsTab(tabParam);
   const setActiveTab = (tab: Tab) => {
-    setActiveTabState(tab);
-    setSearchParams(tab === 'Workspace' ? {} : { tab }, { replace: true });
+    if (tab === activeTab) return;
+    // Push (not replace) so Back returns to the previous tab; preserve any
+    // other query params instead of wiping them.
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (tab === DEFAULT_SETTINGS_TAB) next.delete('tab');
+      else next.set('tab', settingsTabSlug(tab));
+      return next;
+    });
   };
+  // Clean an unknown ?tab= value out of the URL without adding history.
+  useEffect(() => {
+    if (tabParam !== null && !isKnownSettingsTabParam(tabParam)) {
+      setSearchParams((prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete('tab');
+        return next;
+      }, { replace: true });
+    }
+  }, [tabParam, setSearchParams]);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -162,6 +186,8 @@ export default function SettingsPage() {
                 key={tab}
                 ref={el => { tabRefs.current[index] = el; }}
                 role="tab"
+                id={`settings-tab-${settingsTabSlug(tab)}`}
+                aria-controls="settings-tabpanel"
                 aria-selected={activeTab === tab}
                 tabIndex={activeTab === tab ? 0 : -1}
                 onKeyDown={e => onTabKeyDown(e, index)}
@@ -180,6 +206,7 @@ export default function SettingsPage() {
           </div>
         </div>
 
+        <div role="tabpanel" id="settings-tabpanel" aria-labelledby={`settings-tab-${settingsTabSlug(activeTab)}`}>
         {activeTab === 'Workspace' && <WorkspaceSection />}
         {activeTab === 'Branding' && <BrandingSection />}
         {activeTab === 'Team Members' && <TeamMembersSection />}
@@ -191,6 +218,7 @@ export default function SettingsPage() {
         {activeTab === 'Accessibility' && <AccessibilitySection />}
         {activeTab === 'Audit Logs' && <AuditLogsSection />}
         {activeTab === 'Danger Zone' && <DangerZoneSection />}
+        </div>
       </div>
     </DashboardLayout>
   );
@@ -365,8 +393,9 @@ function TeamMembersSection() {
   const [inviteRole, setInviteRole] = useState('support_agent');
   const [inviting, setInviting] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
-  // The API returns the invite token once and sends no email, so the link
-  // must be surfaced here for the admin to deliver — it cannot be re-shown.
+  // The API emails the invitee and returns the invite token once; the link
+  // is surfaced here too (it cannot be re-shown) so the admin can share it
+  // manually if the email does not land.
   const [inviteLink, setInviteLink] = useState<{ url: string; email: string; expiresAt?: string } | null>(null);
 
   const loadMembers = useCallback(async () => {
@@ -391,14 +420,16 @@ function TeamMembersSection() {
     if (!inviteEmail) return;
     setInviting(true);
     try {
-      const res = await apiClient.post<{ token?: string; email?: string; expiresAt?: string }>('/team/invite', { email: inviteEmail, role: inviteRole });
+      const res = await apiClient.post<{ token?: string; email?: string; expiresAt?: string; emailSent?: boolean }>('/team/invite', { email: inviteEmail, role: inviteRole });
       if (res.token) {
         setInviteLink({
           url: `${window.location.origin}/invite/${encodeURIComponent(res.token)}`,
           email: res.email || inviteEmail,
           expiresAt: res.expiresAt,
         });
-        addToast('Invitation created — copy the link and share it. No email was sent.', 'success');
+        addToast(res.emailSent
+          ? 'Invitation emailed — you can also copy the link below to share it yourself.'
+          : 'Invitation created, but the email could not be sent — copy the link below and share it.', res.emailSent ? 'success' : 'error');
       } else {
         addToast('Invitation created, but no invite link was returned', 'error');
       }
@@ -516,6 +547,7 @@ function ApiKeysSection() {
   const { addToast } = useToast();
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
   const [newKeyPerms, setNewKeyPerms] = useState<string[]>(['read']);
@@ -529,7 +561,9 @@ function ApiKeysSection() {
       // Map the API's label/keyPrefix/role fields onto the UI's name/prefix/status
       // shape; listed keys are never revoked, so status is always active.
       setKeys((res.keys || []).map(k => ({ id: k.id, name: k.label, prefix: k.keyPrefix, status: 'active', createdAt: k.createdAt, lastUsedAt: k.lastUsedAt, permissions: k.permissions })));
+      setLoadFailed(false);
     } catch {
+      setLoadFailed(true);
       addToast('Failed to load API keys', 'error');
     } finally {
       setLoading(false);
@@ -629,14 +663,17 @@ function ApiKeysSection() {
                 <p className="text-xs text-[#3DDC97] font-medium mb-2">Key generated — copy it now. It will not be shown again.</p>
                 <div className="flex items-center gap-2">
                   <code className="flex-1 text-sm text-white bg-[rgba(0,0,0,0.3)] px-3 py-2 rounded font-mono break-all">{generatedKey}</code>
-                  <Button size="sm" variant="secondary" onClick={() => { navigator.clipboard.writeText(generatedKey); addToast('Copied to clipboard', 'success'); }}>
+                  <Button size="sm" variant="secondary" onClick={async () => { try { await navigator.clipboard.writeText(generatedKey); addToast('Copied to clipboard', 'success'); } catch { addToast('Copy failed — select the key and copy it manually', 'error'); } }}>
                     Copy
                   </Button>
                 </div>
               </div>
         )}
 
-        {keys.length === 0 ? (
+        {loadFailed && keys.length === 0 ? (
+          <EmptyState icon="⚠️" title="Couldn't load API keys" description="This is a loading error, not an empty list. Retry before creating or revoking keys."
+            primaryAction={{ label: 'Retry', onClick: loadKeys }} />
+        ) : keys.length === 0 ? (
           <EmptyState icon="🔑" title="No API keys" description="Create an API key to integrate with external services."
             primaryAction={{ label: 'Create API Key', onClick: () => setShowCreate(true) }} />
         ) : (
@@ -874,6 +911,8 @@ function BillingSection() {
   const { addToast } = useToast();
   const [plan, setPlan] = useState<CurrentPlan | null>(null);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [planError, setPlanError] = useState<string | null>(null);
+  const [invoicesError, setInvoicesError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const loadData = useCallback(async () => {
@@ -883,10 +922,12 @@ function BillingSection() {
         apiClient.get<CurrentPlan>('/billing/current'),
         apiClient.get<{ invoices: Invoice[] }>('/billing/payment-history'),
       ]);
-      if (planRes.status === 'fulfilled') setPlan(planRes.value);
-      if (invRes.status === 'fulfilled') setInvoices(invRes.value.invoices || []);
-    } catch {
-      addToast('Failed to load billing data', 'error');
+      // allSettled never rejects — surface each failure instead of
+      // rendering "No active plan" / "No invoices yet" on an error.
+      if (planRes.status === 'fulfilled') { setPlan(planRes.value); setPlanError(null); }
+      else setPlanError(planRes.reason?.message || 'Failed to load your current plan');
+      if (invRes.status === 'fulfilled') { setInvoices(invRes.value.invoices || []); setInvoicesError(null); }
+      else setInvoicesError(invRes.reason?.message || 'Failed to load invoices');
     } finally {
       setLoading(false);
     }
@@ -916,9 +957,15 @@ function BillingSection() {
         return;
       }
       throw new Error('No portal URL returned');
-    } catch {
-      addToast('No online subscription to manage yet — opening billing.', 'info');
-      window.location.href = '/dashboard/billing';
+    } catch (err: any) {
+      // Only a missing subscription (404) means "nothing to manage";
+      // permission/server failures must not be misreported as that.
+      if (err?.status === 404) {
+        addToast('No online subscription to manage yet — opening billing.', 'info');
+        window.location.href = '/dashboard/billing';
+      } else {
+        addToast(err?.message || 'Could not open subscription management. Please try again shortly.', 'error');
+      }
     }
   };
 
@@ -939,6 +986,14 @@ function BillingSection() {
                     <span className="text-sm font-normal text-[rgba(255,255,255,0.5)]">/{plan.interval || 'month'}</span>
                   </p>
                   <p className="text-sm text-[rgba(255,255,255,0.5)] mt-1">Powering your autonomous AI sales agent</p>
+                  {plan.status && (
+                    <p className="text-sm text-[rgba(255,255,255,0.5)] mt-1 capitalize">
+                      Status: {plan.status.replace(/_/g, ' ')}
+                      {plan.currentPeriodEnd && !Number.isNaN(new Date(plan.currentPeriodEnd).getTime())
+                        ? ` · ${plan.status === 'cancelled' || plan.status === 'expired' ? 'period ended' : 'period ends / renews'} ${new Date(plan.currentPeriodEnd).toLocaleDateString()}`
+                        : ''}
+                    </p>
+                  )}
                 </div>
                 <Badge variant="premium" size="md">Current</Badge>
               </div>
@@ -989,6 +1044,11 @@ function BillingSection() {
                 </p>
               </div>
             </div>
+          ) : planError ? (
+            <div className="space-y-3">
+              <p className="text-[rgba(255,255,255,0.5)] text-sm">Couldn’t load your current plan — {planError}</p>
+              <Button variant="secondary" size="sm" onClick={loadData}>Retry</Button>
+            </div>
           ) : (
             <p className="text-[rgba(255,255,255,0.5)] text-sm">No active plan found.</p>
           )}
@@ -1013,7 +1073,12 @@ function BillingSection() {
           <PremiumCardTitle>Invoices</PremiumCardTitle>
         </PremiumCardHeader>
         <PremiumCardContent>
-          {invoices.length === 0 ? (
+          {invoicesError ? (
+            <div className="space-y-3">
+              <p className="text-[rgba(255,255,255,0.5)] text-sm">Couldn’t load invoices — {invoicesError}</p>
+              <Button variant="secondary" size="sm" onClick={loadData}>Retry</Button>
+            </div>
+          ) : invoices.length === 0 ? (
             <p className="text-[rgba(255,255,255,0.4)] text-sm">No invoices yet.</p>
           ) : (
             <div className="overflow-x-auto">
@@ -1028,8 +1093,8 @@ function BillingSection() {
                 <tbody>
                   {invoices.map(inv => (
                     <tr key={inv.id} className="border-b border-[rgba(255,255,255,0.04)]">
-                      <td className="py-3 pr-4 text-white">{new Date(inv.date).toLocaleDateString()}</td>
-                      <td className="py-3 pr-4 text-white">{inv.currency} {inv.amount.toFixed(2)}</td>
+                      <td className="py-3 pr-4 text-white">{(() => { const d = new Date(inv.paidAt || inv.periodStart || ''); return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString(); })()}</td>
+                      <td className="py-3 pr-4 text-white">{inv.currency} {typeof inv.amount === 'number' ? inv.amount.toFixed(2) : '—'}</td>
                       <td className="py-3 pr-4">
                         <Badge variant={inv.status === 'paid' ? 'success' : inv.status === 'pending' ? 'warning' : 'error'} size="sm">{inv.status}</Badge>
                       </td>
@@ -1248,6 +1313,7 @@ function AuditLogsSection() {
   const { addToast } = useToast();
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [search, setSearch] = useState('');
   const [eventType, setEventType] = useState('all');
   const [page, setPage] = useState(1);
@@ -1271,7 +1337,9 @@ function AuditLogsSection() {
         details: e.details,
       })));
       setTotalPages(res.total ? Math.ceil(res.total / 50) : 1);
+      setLoadFailed(false);
     } catch {
+      setLoadFailed(true);
       addToast('Failed to load audit logs', 'error');
     } finally {
       setLoading(false);
@@ -1290,7 +1358,7 @@ function AuditLogsSection() {
     const a = document.createElement('a');
     a.href = url; a.download = `audit-log-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
     URL.revokeObjectURL(url);
-    addToast('Audit log exported', 'success');
+    addToast(`Exported ${logs.length} log entries from this page`, 'success');
   };
 
   return (
@@ -1298,7 +1366,7 @@ function AuditLogsSection() {
       <PremiumCardHeader>
         <PremiumCardTitle>Audit Logs</PremiumCardTitle>
         <Button size="sm" variant="secondary" onClick={handleExport} disabled={logs.length === 0}>
-          CSV Export
+          CSV Export (this page)
         </Button>
       </PremiumCardHeader>
       <PremiumCardContent>
@@ -1314,6 +1382,9 @@ function AuditLogsSection() {
 
         {loading ? (
           <div className="space-y-3">{[1, 2, 3, 4, 5].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
+        ) : loadFailed && logs.length === 0 ? (
+          <EmptyState icon="⚠️" title="Couldn't load audit logs" description="This is a loading error, not an empty log. Retry to see workspace activity."
+            primaryAction={{ label: 'Retry', onClick: loadLogs }} />
         ) : logs.length === 0 ? (
           <EmptyState icon="📋" title="No audit logs found" description="Actions performed in this workspace will appear here." />
         ) : (
@@ -1361,10 +1432,26 @@ function AuditLogsSection() {
 
 function DangerZoneSection() {
   const { addToast } = useToast();
-  const { tenant, logout } = useAuth();
+  const { tenant, user, logout } = useAuth();
   const navigate = useNavigate();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [confirmAccountDelete, setConfirmAccountDelete] = useState(false);
+  const [accountEmail, setAccountEmail] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
+
+  const handleDeleteAccount = async () => {
+    setDeletingAccount(true);
+    try {
+      await apiClient.delete('/account', { confirmEmail: accountEmail.trim() });
+      addToast('Account deleted', 'success');
+      logout();
+      navigate('/login', { replace: true });
+    } catch {
+      addToast('Failed to delete account — check the email matches your account', 'error');
+      setDeletingAccount(false);
+    }
+  };
 
   const handleDeleteWorkspace = async () => {
     if (!tenant?.id) return;
@@ -1408,6 +1495,42 @@ function DangerZoneSection() {
                   </div>
                 ) : (
                   <Button size="sm" variant="danger" onClick={() => setConfirmDelete(true)}>Delete my workspace</Button>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="p-4 mt-4 rounded-[var(--radius-md)] border border-[rgba(201,59,59,0.2)] bg-[rgba(201,59,59,0.04)]">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-sm font-semibold text-white">Delete Account</p>
+                <p className="text-xs text-[rgba(255,255,255,0.4)] mt-0.5">
+                  Permanently delete your account and every workspace you own, including all
+                  conversations, leads and knowledge base data. This action cannot be undone.
+                </p>
+              </div>
+              <div className="shrink-0 ml-4">
+                {confirmAccountDelete ? (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="email"
+                      value={accountEmail}
+                      onChange={(e) => setAccountEmail(e.target.value)}
+                      placeholder={user?.email || 'Type your account email'}
+                      className="px-3 py-2 text-sm rounded-[var(--radius-md)] bg-[rgba(255,255,255,0.04)] border border-[rgba(255,255,255,0.1)] text-white placeholder:text-[rgba(255,255,255,0.3)]"
+                    />
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={handleDeleteAccount}
+                      loading={deletingAccount}
+                      disabled={!user?.email || accountEmail.trim().toLowerCase() !== user.email.toLowerCase()}
+                    >
+                      Confirm
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setConfirmAccountDelete(false)}>Cancel</Button>
+                  </div>
+                ) : (
+                  <Button size="sm" variant="danger" onClick={() => setConfirmAccountDelete(true)}>Delete my account</Button>
                 )}
               </div>
             </div>

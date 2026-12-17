@@ -1,5 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { TenantRepository, UserRepository, generateToken } from '@conversation-engine/saas-core';
+import type { SqlDatabase } from '@conversation-engine/saas-core';
+import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import {
   requireJsonObject, validateRequiredString, validateOptionalString,
@@ -43,7 +45,7 @@ function normalizeWebsite(value: unknown): string | undefined {
   }
 }
 
-export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserRepository, jwtSecret?: string): Router {
+export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserRepository, jwtSecret?: string, opts?: { knowledgeDb?: SqlDatabase | null }): Router {
   const router = Router();
 
   router.get('/', (req: Request, res: Response) => {
@@ -112,6 +114,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
             name: owner?.name || req.user.name,
             tenantId: tenant.id,
             role: 'owner',
+            tv: owner?.tokenVersion ?? req.user.tv ?? 0,
           }, jwtSecret)
         : undefined;
       res.status(201).json({
@@ -185,6 +188,10 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
       if (tenant.ownerId !== req.user.sub) return res.status(403).json({ error: 'Access denied' });
       tenantRepo.delete(tenant.id);
+      // The knowledge pipeline (snapshots/vectors with the full text of
+      // the customer's site) lives outside the tenant FK cascade.
+      const purged = purgeTenantKnowledgePipeline(opts?.knowledgeDb, tenant.id);
+      createContextLogger(baseLogger).info({ tenantId: tenant.id, purged }, 'Workspace deleted');
       res.json({ message: 'Tenant deleted' });
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'Delete tenant failed');

@@ -30,6 +30,7 @@ export interface CalendarBooking {
   time?: string | null; // HH:MM 24h
   service?: string | null;
   partySize?: number | null;
+  qualification?: Record<string, unknown> | null;
   timezone?: string | null;
   requestedAt?: string | null;
   decidedAt?: string | null;
@@ -54,7 +55,7 @@ export interface BookingReminder {
 }
 
 export const REMINDER_OFFSETS_MINUTES = [24 * 60, 60] as const;
-const DURATION_MINUTES: Record<string, number> = { demo: 60, appointment: 60, table: 90 };
+const DURATION_MINUTES: Record<string, number> = { demo: 60, appointment: 60, table: 90, viewing: 45, counselling: 45 };
 
 export function isValidTimezone(tz: unknown): tz is string {
   if (typeof tz !== 'string' || !tz.trim() || tz.length > 64) return false;
@@ -148,7 +149,18 @@ export function foldIcsLine(line: string): string {
 function kindLabel(kind?: string | null): string {
   if (kind === 'demo') return 'Demo';
   if (kind === 'table') return 'Table';
+  if (kind === 'viewing') return 'Viewing';
+  if (kind === 'counselling') return 'Counselling';
   return 'Appointment';
+}
+
+function qualificationLine(booking: CalendarBooking): string {
+  const q = booking.qualification;
+  if (!q || typeof q !== 'object') return '';
+  const parts = Object.entries(q)
+    .filter(([k, v]) => v !== undefined && v !== null && v !== '' && !(k === 'notes' && v === 'skipped'))
+    .map(([k, v]) => `${k}: ${String(v)}`);
+  return parts.length ? `Qualification: ${parts.join(', ')}` : '';
 }
 
 export function bookingEventLines(booking: CalendarBooking, now: Date = new Date()): string[] | null {
@@ -166,6 +178,7 @@ export function bookingEventLines(booking: CalendarBooking, now: Date = new Date
   const description = [
     booking.service ? `Service: ${booking.service}` : '',
     booking.partySize ? `Party size: ${booking.partySize}` : '',
+    qualificationLine(booking),
     booking.name ? `Visitor: ${booking.name}` : '',
     booking.email ? `Email: ${booking.email}` : '',
     booking.phone ? `Phone: ${booking.phone}` : '',

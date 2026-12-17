@@ -22,6 +22,9 @@ export interface JwtPayload {
   name: string;
   tenantId?: string;
   role?: string;
+  panel?: string;
+  /** Token version at issue time; must match users.token_version. Absent = 0 (pre-revocation tokens). */
+  tv?: number;
 }
 
 export function generateToken(payload: JwtPayload, secret: string): string {

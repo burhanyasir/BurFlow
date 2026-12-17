@@ -43,19 +43,19 @@ export const TOOLS: ToolDefinition[] = [
   live({
     slug: 'lead-leak-calculator',
     name: 'SaaS Lead Leak Calculator',
-    shortDescription: 'See how much qualified pipeline your website is leaking every month — and what BurFlow could recover.',
+    shortDescription: 'Compare your qualified-lead rate with a rate you choose and model the gap with your own close-rate and capture assumptions.',
     category: 'sales-roi',
     badges: ['Interactive', 'Free', 'Popular'],
     icon: 'calculator',
     route: '/tools/lead-leak-calculator',
     seo: {
       title: 'SaaS Lead Leak Calculator | BurFlow',
-      description: 'Calculate how much qualified SaaS pipeline your website leaks each month and estimate recovered revenue with AI lead capture — 15–34% lift benchmarks.',
+      description: 'Illustrative lead-gap calculator: compare your qualified-lead rate with your own assumed rate, close rate and capture share. No benchmark or recovery is promised.',
     },
     faqs: [
-      { q: 'How does the lead leak calculator work?', a: 'It compares your actual qualified lead volume against typical B2B SaaS visitor-to-lead benchmarks. The gap between the two is your monthly leak, which is converted into lost revenue using your average contract value (ACV).' },
-      { q: 'What does "leaked revenue" mean?', a: 'Leaked revenue is the pipeline value of qualified leads your site should have generated — based on benchmark conversion rates — but never captured because visitors left without converting or qualifying.' },
-      { q: 'Where do the 15–34% lift benchmarks come from?', a: 'They reflect the range of pipeline improvements observed when AI chat assistants qualify and capture leads in real time, compared with static forms and no-chat baselines.' },
+      { q: 'How does the lead leak calculator work?', a: 'It compares your actual qualified lead volume against a visitor-to-lead rate you choose. The gap is valued only after your assumed close rate and ACV, so gap leads are never counted at full contract value.' },
+      { q: 'What does the gap value mean?', a: 'It is an illustrative figure: how much the difference between your actual leads and your assumed rate would be worth if those leads existed and closed at your assumed rate. It is not a measured loss.' },
+      { q: 'Does BurFlow guarantee recovered revenue?', a: 'No. The comparison rate, close rate and capture share are your editable assumptions, shown beside every result. Set capture share to 0% to see the no-recovery case, then measure your real numbers after starting free.' },
       { q: 'Is my data stored?', a: 'No. Everything is calculated locally in your browser and never sent to our servers.' },
     ],
   }),
@@ -74,7 +74,7 @@ export const TOOLS: ToolDefinition[] = [
     faqs: [
       { q: 'What does the chatbot ROI calculator measure?', a: 'It estimates the fully-loaded cost of your current support workload and compares it against an AI chatbot that deflects a share of tickets, then subtracts the chatbot’s subscription cost.' },
       { q: 'What is a "deflected ticket"?', a: 'A ticket that the chatbot resolves end-to-end without a human agent, so it never reaches your support team.' },
-      { q: 'What deflection rate should I use?', a: 'A conservative 20–30% for general chat, up to 40–60% for well-trained knowledge bases. The calculator defaults to 40% and lets you adjust.' },
+      { q: 'What deflection rate should I use?', a: 'Your own assumption — BurFlow does not guarantee a deflection rate. The calculator starts at 40% as an illustrative default; try lower values and check whether the result still holds before relying on it.' },
       { q: 'Does the calculator include implementation costs?', a: 'No — it focuses on recurring operational savings. Implementation is typically one-time and, with BurFlow, takes under an hour.' },
     ],
   }),

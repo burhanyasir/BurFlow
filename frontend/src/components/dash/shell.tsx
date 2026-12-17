@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   Clock,
   CreditCard,
+  Database,
   HelpCircle,
   LayoutDashboard,
   Lightbulb,
@@ -179,6 +180,7 @@ const NAV: DashNavItem[] = [
   { to: '/dashboard/conversations', label: 'Conversations', icon: MessageSquare },
   { to: '/dashboard/analytics', label: 'Analytics', icon: BarChart3 },
   { to: '/dashboard/knowledge', label: 'Knowledge', icon: BookOpen },
+  { to: '/dashboard/data-sources', label: 'Data sources', icon: Database },
   { to: '/dashboard/widget', label: 'Widget', icon: MessageCircle },
   { to: '/dashboard/billing', label: 'Billing', icon: CreditCard },
   { to: '/dashboard/onboarding', label: 'Onboarding', icon: Rocket },
@@ -212,7 +214,9 @@ export function DashShell({
   const [search, setSearch] = useState('');
   const { user, logout } = useAuth();
 
+  const [billingLoaded, setBillingLoaded] = useState(false);
   const [billing, setBilling] = useState<{
+    planId?: string;
     planName?: string;
     conversationsUsed?: number;
     conversationsLimit?: number;
@@ -224,10 +228,10 @@ export function DashShell({
     fetchWithAuth('/api/billing/current')
       .then((r) => (r.ok ? r.json() : null))
       .then((b) => {
-        if (active) setBilling(b || null);
+        if (active) { setBilling(b || null); setBillingLoaded(true); }
       })
       .catch(() => {
-        if (active) setBilling(null);
+        if (active) { setBilling(null); setBillingLoaded(true); }
       });
     return () => {
       active = false;
@@ -237,7 +241,8 @@ export function DashShell({
   const visibleNav = [...NAV, ...NAV_MORE].filter((n) => !n.admin || isAdmin(user));
   const mainNav = visibleNav.filter((n) => !n.admin);
   const moreNav = visibleNav.filter((n) => n.admin);
-  const planName = billing?.planName || 'Free';
+  const planName = billing?.planName || (billingLoaded ? 'Plan unavailable' : '…');
+  const isTopPlan = billing?.planId === 'advanced';
   const usageThisMonth = billing?.conversationsUsed ?? 0;
   const usageLimit = billing?.conversationsLimit ?? 0;
   const usagePercent = usageLimit > 0 ? Math.min(Math.round((usageThisMonth / usageLimit) * 100), 100) : 0;
@@ -313,20 +318,26 @@ export function DashShell({
           {!collapsed && (
             <div className="mb-3 rounded-xl bg-ember-soft p-3">
               <p className="text-xs font-semibold text-foreground">{planName} plan</p>
-              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-2">
-                <div
-                  className="h-full rounded-full bg-primary"
-                  style={{ width: `${usagePercent}%` }}
-                />
-              </div>
-              <p className="mt-1.5 text-xs text-muted-foreground">
-                {usageThisMonth} / {usageLimit} conversations this month
-              </p>
+              {billing ? (
+                <>
+                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-2">
+                    <div
+                      className="h-full rounded-full bg-primary"
+                      style={{ width: `${usagePercent}%` }}
+                    />
+                  </div>
+                  <p className="mt-1.5 text-xs text-muted-foreground">
+                    {usageThisMonth} / {usageLimit} conversations this month
+                  </p>
+                </>
+              ) : billingLoaded ? (
+                <p className="mt-1.5 text-xs text-muted-foreground">Usage could not be loaded.</p>
+              ) : null}
               <Link
                 to="/dashboard/billing"
                 className="mt-2 inline-flex text-xs font-semibold text-primary hover:underline"
               >
-                Upgrade plan →
+                {isTopPlan ? 'Manage billing →' : billing ? 'Upgrade plan →' : 'View billing →'}
               </Link>
             </div>
           )}
@@ -337,7 +348,7 @@ export function DashShell({
             {!collapsed && (
               <div className="min-w-0 flex-1">
                 <p className="truncate text-xs font-semibold text-foreground">{email}</p>
-                <p className="text-[11px] text-muted-foreground">{planName} workspace</p>
+                <p className="text-[11px] text-muted-foreground">{billing ? `${planName} workspace` : planName}</p>
               </div>
             )}
             {!collapsed && (

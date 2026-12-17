@@ -112,8 +112,9 @@ beforeAll(() => {
     new BillingEventRepository(db), conversationRepo, usageRepo, docRepo,
   ));
 
+  const ownerUser = userRepo.create({ email: OWNER_EMAIL, password: 'password123', name: 'Owner' });
   ownerToken = jwt.sign(
-    { sub: 'o', email: OWNER_EMAIL, name: 'Owner', role: 'owner', panel: 'owner' },
+    { sub: ownerUser.id, email: OWNER_EMAIL, name: 'Owner', role: 'owner', panel: 'owner', tv: 0 },
     JWT_SECRET, { algorithm: 'HS256' },
   );
 });
@@ -268,15 +269,20 @@ describe('resume guard', () => {
 });
 
 describe('entitlement: status + period end', () => {
-  it('effectivePlanId falls back to free unless active/trialing within period', () => {
+  it('effectivePlanId falls back to free unless active/trialing within period, or past_due in grace', () => {
     const future = new Date(Date.now() + 86400000).toISOString();
     const past = new Date(Date.now() - 86400000).toISOString();
     expect(effectivePlanId({ plan: 'advanced', status: 'active', currentPeriodEnd: future })).toBe('advanced');
     expect(effectivePlanId({ plan: 'advanced', status: 'trialing', currentPeriodEnd: future })).toBe('advanced');
     expect(effectivePlanId({ plan: 'advanced', status: 'active', currentPeriodEnd: past })).toBe('free');
-    for (const status of ['cancelled', 'expired', 'paused', 'past_due']) {
+    for (const status of ['cancelled', 'expired', 'paused']) {
       expect(effectivePlanId({ plan: 'advanced', status, currentPeriodEnd: future }), status).toBe('free');
     }
+    // Grace (batch B): past_due keeps the plan while Whop retries the
+    // renewal charge — including after the period end the failed charge
+    // was for. Only the terminal membership.updated downgrades.
+    expect(effectivePlanId({ plan: 'advanced', status: 'past_due', currentPeriodEnd: future })).toBe('advanced');
+    expect(effectivePlanId({ plan: 'advanced', status: 'past_due', currentPeriodEnd: past })).toBe('advanced');
     expect(effectivePlanId({ plan: 'enterprise', status: 'active', currentPeriodEnd: future })).toBe('advanced');
     expect(effectivePlanId(null)).toBe('free');
     expect(effectivePlanId({ plan: 'free', status: 'cancelled', currentPeriodEnd: past })).toBe('free');
@@ -291,6 +297,16 @@ describe('entitlement: status + period end', () => {
     expect(res.body.storedPlan).toBe('advanced');
     expect(res.body.entitled).toBe(false);
     expect(res.body.conversationsLimit).toBe(100);
+  });
+
+  it('billing /current keeps the paid plan during past_due grace', async () => {
+    const { tenant, billingHeaders } = makeTenant('advanced', 'past_due');
+    subRepo.update(tenant.id, { currentPeriodEnd: new Date(Date.now() - 86400000).toISOString() });
+    const res = await request('GET', '/api/billing/current', undefined, undefined, billingHeaders);
+    expect(res.status).toBe(200);
+    expect(res.body.planId).toBe('advanced');
+    expect(res.body.storedPlan).toBe('advanced');
+    expect(res.body.entitled).toBe(true);
   });
 
   it('quota guard limits a cancelled paid tenant at free, not paid', async () => {
@@ -308,6 +324,9 @@ describe('entitlement: status + period end', () => {
     expect((await run({ plan: 'advanced', status: 'cancelled', currentPeriodEnd: future }, 150)).status).toBe(429);
     expect((await run({ plan: 'advanced', status: 'active', currentPeriodEnd: future }, 150)).status).toBeNull();
     expect((await run({ plan: 'advanced', status: 'active', currentPeriodEnd: new Date(Date.now() - 1000).toISOString() }, 150)).status).toBe(429);
+    // Grace: past_due keeps paid limits while Whop retries, even though
+    // the period the failed renewal was for has already ended.
+    expect((await run({ plan: 'advanced', status: 'past_due', currentPeriodEnd: new Date(Date.now() - 1000).toISOString() }, 150)).status).toBeNull();
   });
 });
 

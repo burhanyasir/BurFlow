@@ -46,7 +46,9 @@ export default function LoginPage() {
   const googleError = new URLSearchParams(location.search).get('error');
   const googleErrorText = googleError === 'google_not_configured'
     ? 'Google sign-in is not set up yet. Please use your email and password.'
-    : googleError
+    : googleError === 'google_account_mismatch' || googleError === 'google_account_conflict'
+      ? 'This email is linked to a different Google account. Please sign in with your email and password, or use the Google account you linked first.'
+      : googleError
       ? 'Google sign-in did not complete. Please try again or use your email and password.'
       : null;
 

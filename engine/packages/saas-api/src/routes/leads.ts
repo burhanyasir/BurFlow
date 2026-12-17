@@ -205,6 +205,7 @@ export function createLeadRoutes(
       time: booking.time || null,
       service: booking.service || null,
       partySize: booking.partySize || null,
+      qualification: booking.qualification || null,
       sessionId: lead.sessionId,
       requestedAt: booking.requestedAt || lead.createdAt,
       decidedAt: booking.decidedAt || null,
@@ -557,6 +558,21 @@ export function createLeadRoutes(
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Get lead failed');
       res.status(500).json({ error: 'Failed to get lead' });
+    }
+  });
+
+  // Delete one lead (visitor erasure). Admin/owner only, like the
+  // bulk export: viewers/support keep read access, not destruction.
+  router.delete('/:id', adminOrOwner(), (req: Request, res: Response) => {
+    try {
+      const err = validateUUID(req.params.id, 'id');
+      if (err) return res.status(400).json({ error: err.message, field: err.field });
+      const deleted = leadRepo.delete(req.params.id, req.tenantId!);
+      if (!deleted) return res.status(404).json({ error: 'Lead not found' });
+      res.status(204).send();
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Delete lead failed');
+      res.status(500).json({ error: 'Failed to delete lead' });
     }
   });
 

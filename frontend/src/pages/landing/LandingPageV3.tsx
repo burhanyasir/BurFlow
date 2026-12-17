@@ -34,7 +34,7 @@ const outcomes = [
   },
   {
     k: 'Capture demand now',
-    v: 'Anonymous traffic becomes booked demos and warm leads while the intent is still hot.',
+    v: 'Anonymous traffic becomes demo requests and warm leads while the intent is still hot — your team confirms each request.',
   },
 ];
 
@@ -44,7 +44,8 @@ const proof = [
   { n: 'Capture', l: 'leads and demo requests from site visitors' },
 ];
 
-const testimonials = [
+// Capability highlights, not customer testimonials — no invented quotes or people.
+const highlights = [
   {
     q: 'Answers grounded in your own website content — products, pricing, and services — instead of generic replies.',
     a: 'Grounded answers',
@@ -60,7 +61,7 @@ const testimonials = [
 const steps = [
   { n: '01', t: 'Scan', d: 'BurFlow reads your website and identifies products, pricing, and buyer paths.' },
   { n: '02', t: 'Understand', d: 'The agent learns your offer and how to guide each visitor to the right next step.' },
-  { n: '03', t: 'Convert', d: 'Visitors get smart suggestions, product guidance, and a clear path to book.' },
+  { n: '03', t: 'Convert', d: 'Visitors get smart suggestions, product guidance, and a clear path to request a demo your team confirms.' },
   { n: '04', t: 'Measure', d: 'You see higher intent, better qualification, and clearer conversion signals.' },
 ];
 
@@ -113,7 +114,7 @@ const softwareApplicationSchema = {
   applicationCategory: 'BusinessApplication',
   operatingSystem: 'Web',
   description:
-    'BurFlow is an autonomous AI sales agent platform that scans your website, learns your products and pricing, qualifies visitors in real time, and books demos automatically.',
+    'BurFlow is an autonomous AI sales agent platform that scans your website, learns your products and pricing, qualifies visitors in real time, and captures demo requests for your team to confirm.',
   offers: {
     '@type': 'Offer',
     price: '0',
@@ -129,7 +130,7 @@ const softwareApplicationSchema = {
     'Autonomous website scan and offer extraction',
     'AI visitor qualification and buying-intent detection',
     'Grounded, site-specific answers for every visitor',
-    'Automated demo booking and lead capture',
+    'Demo-request capture (your team confirms) and lead capture',
     'Human handover and conversation analytics',
   ],
 };
@@ -159,7 +160,7 @@ const faqSchema = {
       name: 'How long does it take to set up BurFlow?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'BurFlow can be live in under 10 minutes — just paste the widget snippet into your website and it immediately starts scanning and qualifying visitors.',
+        text: 'Setup is a website scan plus one widget snippet pasted into your website; then BurFlow can start qualifying visitors from your own content.',
       },
     },
     {
@@ -175,7 +176,7 @@ const faqSchema = {
       name: 'Can I humanly hand off conversations?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'Yes. BurFlow supports seamless handover to human reps when visitors request escalation or when the conversation is escalated by the team.',
+        text: 'Yes. BurFlow can request a handover and pass the conversation to your team, who follow up with the visitor.',
       },
     },
   ],
@@ -371,8 +372,8 @@ export default function LandingPageV3() {
   return (
     <main ref={sectionsRef} className="landing min-h-screen bg-background">
       <SEO
-        title="BurFlow — Autonomous AI Sales Agents That Turn Traffic Into Demos"
-        description="BurFlow scans your website, learns your offer, and helps visitors compare options, qualify themselves, and book a demo — automatically, without friction or dead-end chat."
+        title="BurFlow — Autonomous AI Sales Agents That Turn Traffic Into Demo Requests"
+        description="BurFlow scans your website, learns your offer, and helps visitors compare options, qualify themselves, and request a demo your team confirms — without dead-end chat."
         canonicalPath="/"
         schema={JSON.stringify(softwareApplicationSchema)}
       />
@@ -393,7 +394,7 @@ export default function LandingPageV3() {
                   New
                 </span>
                 <span className="text-muted-foreground">
-                  Agents now qualify and book demos on their own
+                  Agents now qualify visitors and capture demo requests
                 </span>
               </span>
               <h1 className="mt-5 text-5xl font-bold leading-[0.95] md:text-6xl lg:text-7xl">
@@ -422,7 +423,7 @@ export default function LandingPageV3() {
               <p className="mt-6 max-w-xl text-lg leading-relaxed text-muted-foreground">
                 BurFlow is your autonomous AI sales agent — a digital sales employee that scans your
                 site, learns your offer, and helps visitors compare options, qualify themselves,
-                and book a demo around the clock.
+                and request a demo around the clock — your team confirms each request.
               </p>
 
               <div id="scan" className="mt-9 max-w-lg scroll-mt-24">
@@ -453,7 +454,7 @@ export default function LandingPageV3() {
                   </button>
                 </form>
                 <div className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">
-                  {['Free scan, no card', 'Live in under 10 minutes', 'No training on your data'].map((t) => (
+                  {['Free scan, no card', 'One snippet to install', 'No training on your data'].map((t) => (
                     <span key={t} className="inline-flex items-center gap-2">
                       <Check className="text-success" />
                       {t}
@@ -527,11 +528,11 @@ export default function LandingPageV3() {
         </div>
       </section>
 
-      {/* ─── Why teams switch ───────────────────────────────────── */}
+      {/* ─── Why teams consider BurFlow ───────────────────────────────────── */}
       <section className="border-t border-hairline px-6 py-24 md:py-32">
         <div className="mx-auto grid w-full max-w-6xl gap-14 lg:grid-cols-2">
           <div>
-            <Eyebrow>Why teams switch</Eyebrow>
+            <Eyebrow>Why teams consider BurFlow</Eyebrow>
             <h2 className="mt-5 text-4xl font-bold leading-tight md:text-5xl">
               Most generic assistants lose the visitor exactly when they were ready to buy.
             </h2>
@@ -565,7 +566,7 @@ export default function LandingPageV3() {
         </div>
       </section>
 
-      {/* ─── Social proof ───────────────────────────────────────── */}
+      {/* ─── How it helps ───────────────────────────────────────── */}
       <section className="border-t border-hairline bg-surface-2/60 px-6 py-24 md:py-32">
         <div className="mx-auto w-full max-w-6xl">
           <Eyebrow>How it helps</Eyebrow>
@@ -573,7 +574,7 @@ export default function LandingPageV3() {
             Built for conversion, not just chat.
           </h2>
           <div className="mt-12 grid gap-6 md:grid-cols-2">
-            {testimonials.map((t, i) => (
+            {highlights.map((t, i) => (
               <Reveal key={t.a} delay={i * 110} as="figure" className="rounded-2xl border border-hairline bg-surface p-8 shadow-soft transition-transform duration-300 hover:-translate-y-1">
                 <blockquote className="font-display text-xl leading-snug">“{t.q}”</blockquote>
                 <figcaption className="mt-6 flex items-center gap-3">
@@ -596,7 +597,7 @@ export default function LandingPageV3() {
         <div className="mx-auto w-full max-w-6xl">
           <Eyebrow>Conversion flow</Eyebrow>
           <h2 className="mt-5 max-w-2xl text-4xl font-bold leading-tight md:text-5xl">
-            From website scan to booked demo in one motion.
+            From website scan to demo request in one motion.
           </h2>
           <ol className="mt-12 grid gap-px overflow-hidden rounded-2xl border border-hairline bg-hairline md:grid-cols-4">
             {steps.map((s) => (
@@ -642,10 +643,10 @@ export default function LandingPageV3() {
           <div className="max-w-2xl">
             <Eyebrow>Simple pricing</Eyebrow>
             <h2 className="mt-5 text-4xl font-bold leading-tight md:text-5xl">
-              Start free. Pay only when it is already working.
+              Start free. Upgrade when you need more volume.
             </h2>
             <p className="mt-4 text-lg text-muted-foreground">
-              Get live in minutes, then scale when your pipeline grows. Cancel anytime.
+              Start with a scan and one snippet, then scale when your pipeline grows. Cancel anytime.
             </p>
             <p className="mt-5 inline-flex items-center gap-2 rounded-full border border-hairline bg-surface px-4 py-2 text-sm shadow-soft">
               <Check className="text-success" />
@@ -683,11 +684,6 @@ export default function LandingPageV3() {
                     : 'border-hairline bg-surface transition-all duration-300 hover:-translate-y-1 hover:border-primary/30 hover:shadow-soft'
                 }`}
               >
-                {p.popular && (
-                  <span className="absolute -top-3 left-7 rounded-full bg-primary px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-primary-foreground">
-                    Most popular
-                  </span>
-                )}
                 <h3 className="text-lg font-semibold">{p.name}</h3>
                 <p className="mt-4 font-display text-4xl font-bold">
                   ${annualBilling ? p.yearlyPrice : p.monthlyPrice}

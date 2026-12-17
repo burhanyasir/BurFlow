@@ -26,7 +26,7 @@ const proofItems = [
   'No training required on your data',
   'Guided setup from a website scan',
   'Sales conversations, not generic replies',
-  'Built for demo booking and lead qualification',
+  'Built for demo-request capture and lead qualification',
 ];
 
 const trustBadges = [
@@ -41,7 +41,8 @@ const roiStats = [
   { value: 'Capture', label: 'leads and demo requests' },
 ];
 
-const socialProof = [
+// Capability highlights, not customer testimonials — no invented quotes or people.
+const capabilityHighlights = [
   {
     quote: 'Answers grounded in your own website content instead of generic replies.',
     author: 'Grounded answers',
@@ -90,7 +91,7 @@ const faqItems = [
   },
   {
     question: 'Will visitors see the widget immediately?',
-    answer: 'Yes. Once installed, the widget is live and ready to help visitors book demos, compare options, and ask better questions the same day.',
+    answer: 'Yes. Once installed, the widget is live and ready to help visitors request demos (your team confirms each one), compare options, and ask better questions the same day.',
   },
 ];
 
@@ -193,7 +194,7 @@ export default function LandingPage() {
   const [scanState, setScanState] = useState<'idle' | 'scanning' | 'done'>('idle');
   const [scanStage, setScanStage] = useState('');
   const [scanProgress, setScanProgress] = useState(0);
-  const [scanSummary, setScanSummary] = useState({ pages: 0, products: 0, services: 0, pricing: 0, faqs: 0, intents: 0, readyIn: '4 min' });
+  const [scanSummary, setScanSummary] = useState({ pages: 0, products: 0, services: 0, pricing: 0, faqs: 0, intents: 0 });
   const [scanDetails, setScanDetails] = useState<{ name: string; description: string; pages: string[]; products: string[]; services: string[]; headings: string[] } | null>(null);
   const scanTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -274,7 +275,7 @@ export default function LandingPage() {
         { label: 'Services found', value: `${scanSummary.services}` },
         { label: 'Pricing pages', value: `${scanSummary.pricing}` },
         { label: 'FAQs detected', value: `${scanSummary.faqs}` },
-        { label: 'Buyer intents', value: `${scanSummary.intents}` },
+        { label: 'Buyer intents', value: '—' },
       ];
     }
     return [
@@ -345,7 +346,8 @@ export default function LandingPage() {
       setScanStage('Classifying content…');
       setScanProgress(88);
       const classified = classifyContent(parsed.links, extraHeadings, extraParagraphs, extraLists);
-      const intents = Math.max(5, classified.products.length * 3 + classified.services.length * 2 + classified.pricing * 2);
+      // Buyer intents are not measured by this preview scan — never invent a count.
+      const intents = 0;
 
       setScanStage('Building knowledge graph…');
       setScanProgress(98);
@@ -356,12 +358,11 @@ export default function LandingPage() {
       setScanProgress(100);
       setScanSummary({
         pages: discoveredPages.length,
-        products: classified.products.length || 1,
-        services: classified.services.length || 1,
-        pricing: classified.pricing || 1,
-        faqs: classified.faqs || 1,
+        products: classified.products.length,
+        services: classified.services.length,
+        pricing: classified.pricing,
+        faqs: classified.faqs,
         intents,
-        readyIn: '4 min',
       });
       setScanDetails({
         name: parsed.title || new URL(url).hostname,
@@ -374,15 +375,14 @@ export default function LandingPage() {
       setScanStage('Scan complete');
       setScanState('done');
     } catch {
-      // Fallback: show what we can from the homepage alone
+      // Honest failure: never present invented counts as a completed scan.
       if (scanTimerRef.current) clearInterval(scanTimerRef.current);
       scanTimerRef.current = null;
-      const domain = url.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-      setScanProgress(100);
-      setScanSummary({ pages: 1, products: 1, services: 1, pricing: 1, faqs: 1, intents: 5, readyIn: '4 min' });
-      setScanDetails({ name: domain, description: 'Could not fully fetch the website. The agent will learn more during setup.', pages: [url], products: [], services: [], headings: [] });
-      setScanStage('Scan complete — limited data');
-      setScanState('done');
+      setScanProgress(0);
+      setScanSummary({ pages: 0, products: 0, services: 0, pricing: 0, faqs: 0, intents: 0 });
+      setScanDetails(null);
+      setScanStage('Could not read that site — check the URL and try again.');
+      setScanState('idle');
     }
   };
 
@@ -400,7 +400,7 @@ export default function LandingPage() {
                 Turn your website into a premium AI sales agent.
               </h1>
               <p className="mt-5 max-w-2xl text-lg text-[var(--color-neutral-600)] leading-8">
-                BurFlow scans your website, understands your offer automatically, and helps visitors compare options, qualify themselves, and book a demo without friction.
+                BurFlow scans your website, understands your offer automatically, and helps visitors compare options, qualify themselves, and request a demo your team confirms.
               </p>
 
               <div className="mt-6 flex flex-wrap gap-2 text-sm text-[var(--color-neutral-600)]">
@@ -420,7 +420,7 @@ export default function LandingPage() {
                 </div>
                 <div className="rounded-3xl border border-[var(--color-neutral-200)] bg-white p-4 shadow-sm">
                   <p className="font-semibold text-[var(--color-neutral-900)]">Capture demand</p>
-                  <p className="mt-2 text-[var(--color-neutral-500)]">The widget helps turn anonymous traffic into booked demos and warm leads almost immediately.</p>
+                  <p className="mt-2 text-[var(--color-neutral-500)]">The widget helps turn anonymous traffic into demo requests and warm leads — your team confirms each request.</p>
                 </div>
               </div>
 
@@ -452,7 +452,7 @@ export default function LandingPage() {
                   </span>
                   <span className="inline-flex items-center gap-2 rounded-full bg-[var(--color-neutral-100)] px-3 py-1">
                     <svg className="h-4 w-4 text-[var(--color-accent-600)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></svg>
-                    Live in under 10 minutes
+                    One snippet to install
                   </span>
                 </div>
               </form>
@@ -462,7 +462,7 @@ export default function LandingPage() {
                   Watch live demo
                 </button>
                 <Link to="/signup" className="inline-flex h-12 items-center justify-center rounded-full bg-[var(--color-neutral-900)] px-5 text-sm font-semibold text-white transition hover:bg-[var(--color-neutral-800)]">
-                  Book a demo
+                  Get started
                 </Link>
               </div>
             </motion.div>
@@ -482,10 +482,10 @@ export default function LandingPage() {
                 <div className="mt-4 rounded-2xl bg-[var(--color-neutral-50)] p-4">
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-[var(--color-neutral-500)]">{scanState === 'scanning' ? scanStage : scanState === 'done' ? 'Scan complete' : 'Waiting to scan'}</span>
-                    <span className="font-semibold text-[var(--color-neutral-900)]">{scanState === 'done' ? '97% ready' : scanState === 'scanning' ? `${Math.round(scanProgress)}%` : '—'}</span>
+                    <span className="font-semibold text-[var(--color-neutral-900)]">{scanState === 'done' ? 'Scan complete' : scanState === 'scanning' ? `${Math.round(scanProgress)}%` : '—'}</span>
                   </div>
                   <div className="mt-3 h-2 rounded-full bg-[var(--color-neutral-200)]">
-                    <div className={cn('h-2 rounded-full bg-[var(--color-accent-600)] transition-all duration-300')} style={{ width: scanState === 'done' ? '97%' : `${scanProgress}%` }} />
+                    <div className={cn('h-2 rounded-full bg-[var(--color-accent-600)] transition-all duration-300')} style={{ width: scanState === 'done' ? '100%' : `${scanProgress}%` }} />
                   </div>
                   <div className="mt-4 grid gap-3 sm:grid-cols-3">
                     {scanPreview.map((item) => (
@@ -576,7 +576,7 @@ export default function LandingPage() {
         <Container>
           <div className="grid gap-8 lg:grid-cols-[0.9fr_1.1fr]">
             <motion.div {...fadeUp} transition={{ duration: 0.5 }}>
-              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--color-accent-600)]">Why teams switch</p>
+              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--color-accent-600)]">Why teams consider BurFlow</p>
               <h2 className="mt-3 text-3xl font-bold tracking-tight text-[var(--color-neutral-900)]">The website becomes your best-performing salesperson.</h2>
               <p className="mt-4 text-lg text-[var(--color-neutral-600)] leading-8">
                 Most chatbots feel generic. BurFlow is built to feel grounded in your business, confident in the offer, and useful at the exact moment a visitor is deciding whether to trust you.
@@ -612,11 +612,11 @@ export default function LandingPage() {
       <section className="py-16 md:py-24 bg-[var(--color-neutral-50)]/60">
         <Container>
           <motion.div {...fadeUp} transition={{ duration: 0.5 }} className="text-center max-w-3xl mx-auto">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--color-accent-600)]">Social proof</p>
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--color-accent-600)]">How it helps</p>
             <h2 className="mt-3 text-3xl font-bold tracking-tight text-[var(--color-neutral-900)]">Built for conversion, not just chat.</h2>
           </motion.div>
           <div className="mt-10 grid gap-6 lg:grid-cols-2">
-            {socialProof.map((item) => (
+            {capabilityHighlights.map((item) => (
               <motion.div key={item.author} {...fadeUp} transition={{ duration: 0.5, delay: 0.05 }} className="rounded-3xl border border-[var(--color-neutral-200)] bg-white p-7 shadow-sm">
                 <p className="text-lg leading-8 text-[var(--color-neutral-700)]">“{item.quote}”</p>
                 <p className="mt-5 text-sm font-semibold text-[var(--color-neutral-900)]">{item.author}</p>
@@ -647,13 +647,13 @@ export default function LandingPage() {
         <Container>
           <motion.div {...fadeUp} transition={{ duration: 0.5 }} className="text-center max-w-3xl mx-auto">
             <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--color-accent-600)]">Conversion flow</p>
-            <h2 className="mt-3 text-3xl font-bold tracking-tight text-[var(--color-neutral-900)]">From website scan to booked demo in one motion.</h2>
+            <h2 className="mt-3 text-3xl font-bold tracking-tight text-[var(--color-neutral-900)]">From website scan to demo request in one motion.</h2>
           </motion.div>
           <div className="mt-10 grid gap-6 lg:grid-cols-4">
             {[
               { title: 'Scan', description: 'BurFlow reads your website and identifies your products, pricing, and buyer paths.' },
               { title: 'Understand', description: 'The agent learns your offer and how to guide visitors to the right next step.' },
-              { title: 'Convert', description: 'Visitors see smart suggestions, product guidance, and a clear path to book a demo.' },
+              { title: 'Convert', description: 'Visitors see smart suggestions, product guidance, and a clear path to request a demo your team confirms.' },
               { title: 'Measure', description: 'You see higher intent, better qualification, and clearer conversion signals.' },
             ].map((step, index) => (
               <motion.div key={step.title} {...fadeUp} transition={{ duration: 0.4, delay: 0.05 * index }} className="rounded-3xl border border-[var(--color-neutral-200)] bg-white p-6 shadow-sm">
@@ -687,7 +687,7 @@ export default function LandingPage() {
         <Container>
           <motion.div {...fadeUp} transition={{ duration: 0.5 }} className="text-center mb-8">
             <h2 className="text-3xl font-bold tracking-tight text-[var(--color-neutral-900)]">Simple pricing. Clear value.</h2>
-            <p className="mt-3 text-lg text-[var(--color-neutral-600)]">Get live in minutes, then scale when your pipeline grows.</p>
+            <p className="mt-3 text-lg text-[var(--color-neutral-600)]">Start with a scan and one snippet, then scale when your pipeline grows.</p>
           </motion.div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch max-w-6xl mx-auto">
             {previewTiers.map((tier, i) => (

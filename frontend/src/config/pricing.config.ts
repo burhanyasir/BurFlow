@@ -45,7 +45,7 @@ export const PRICING_TIERS: PricingTier[] = [
       '5 team members',
       'Email support',
     ],
-    ctaText: 'Start Free Trial',
+    ctaText: 'Start Free',
     ctaHref: '/signup?plan=starter',
     isPopular: false,
   },
@@ -65,7 +65,7 @@ export const PRICING_TIERS: PricingTier[] = [
       'Advanced analytics',
       'Priority support',
     ],
-    ctaText: 'Start Free Trial',
+    ctaText: 'Start Free',
     ctaHref: '/signup?plan=pro',
     isPopular: true,
   },
@@ -94,8 +94,8 @@ export const PRICING_TIERS: PricingTier[] = [
 
 export const PRICING_FAQS = [
   {
-    question: 'How does the 14-day free trial work?',
-    answer: 'You get full access to the Pro plan for 14 days. No credit card is required to start. Connect your knowledge base and test live answers immediately.',
+    question: 'How does the Free plan work?',
+    answer: 'Create an account on the Free plan — no credit card required — connect your knowledge base and test live answers within the Free plan limits. Upgrade to a paid plan when you need more volume or features.',
   },
   {
     question: 'What happens when confidence is low?',
@@ -107,6 +107,6 @@ export const PRICING_FAQS = [
   },
   {
     question: 'Does BurFlow work with our existing helpdesk?',
-    answer: 'Yes. It integrates with existing documentation, websites, Zendesk, Help Scout, Shopify, and custom REST APIs.',
+    answer: 'BurFlow learns from your website and documents you add, and sends captured/qualified leads to your team by email, Slack webhook, or a generic webhook to an endpoint you configure (for example a Zapier catch hook or your own CRM endpoint). There are no native Zendesk, Help Scout, or Shopify integrations, and no Shopify app.',
   },
 ];

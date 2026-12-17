@@ -90,12 +90,13 @@ async function dispatchToEmails(recipients: string[], payload: LeadAlertPayload)
     `Summary: ${payload.conversationSummary}`,
     payload.topics.length > 0 ? `Topics: ${payload.topics.join(', ')}` : null,
   ].filter(Boolean).join('\n');
-  await getEmailService().send({
+  const sent = await getEmailService().send({
     to: recipients.join(', '),
     subject: `Qualified lead alert: ${payload.conversationSummary.slice(0, 80) || payload.tenantId}`,
     text,
     html: `<pre>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre>`,
   });
+  if (!sent) throw new Error('Email provider rejected the lead alert');
 }
 
 /**

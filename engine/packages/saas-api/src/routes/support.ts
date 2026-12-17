@@ -3,8 +3,9 @@ import jwt from 'jsonwebtoken';
 import { UserRepository, TenantRepository, ConversationRepository, MessageRepository, SubscriptionRepository, WidgetConfigRepository, TeamMemberRepository, HandoffRequestRepository, LeadRepository, normalizePlanId, type SqlDatabase, MailerService } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { randomBytes } from 'crypto';
-import { verifyWidgetToken, checkAllowedOrigin } from '../middleware/auth';
-import { validateEntityId } from '../middleware/validate';
+import { verifyWidgetToken, checkAllowedOrigin, isServableTenant, isDemoTenantId, isDemoSeedAllowed } from '../middleware/auth';
+import { validateEntityId, isValidSessionId } from '../middleware/validate';
+import { createRateLimit } from '../middleware/rate-limit';
 import { normalizeBillingPeriod, billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
 import { dispatchLeadAlerts, LeadNotificationConfig } from '../services/lead-notifier';
 import { requestHandoff } from '../services/handoff-request';
@@ -101,9 +102,11 @@ export function createSupportRoutes(
   // ─── OWNER: Inbox — aggregated view ─────────────────────────────────
   router.get('/inbox', ownerOnly, (_req: Request, res: Response) => {
     try {
-      const tickets = db.prepare('SELECT * FROM support_tickets ORDER BY updated_at DESC').all();
-      const payments = db.prepare('SELECT * FROM payment_confirmations ORDER BY created_at DESC').all();
-      const subRequests = db.prepare('SELECT * FROM subscription_requests WHERE status = ? ORDER BY created_at DESC').all('pending');
+      // Bounded: this owner inbox previously returned every row of three
+      // tables in one synchronous bridge read. Newest 200 of each.
+      const tickets = db.prepare('SELECT * FROM support_tickets ORDER BY updated_at DESC LIMIT 200').all();
+      const payments = db.prepare('SELECT * FROM payment_confirmations ORDER BY created_at DESC LIMIT 200').all();
+      const subRequests = db.prepare('SELECT * FROM subscription_requests WHERE status = ? ORDER BY created_at DESC LIMIT 200').all('pending');
 
       res.json({ tickets, payments, subRequests });
     } catch (err: any) {
@@ -115,7 +118,8 @@ export function createSupportRoutes(
   // ─── OWNER: Agent conversations (from all tenants) ────────────────
   router.get('/agent-conversations', ownerOnly, (req: Request, res: Response) => {
     try {
-      const limit = parseInt(req.query.limit as string) || 50;
+      // Clamp both ends: a negative LIMIT is 'no limit' in SQLite.
+      const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string) || 50));
       const rows = db.prepare(`
         SELECT c.id, c.session_id, c.tenant_id, c.started_at, c.message_count, c.status,
                t.name as tenant_name,
@@ -357,11 +361,22 @@ export function createSupportRoutes(
   });
 
   // ─── WIDGET: Visitor requests human agent ──────────────────────────
-  router.post('/request-human', (req: Request, res: Response) => {
+  // Same spam class as /api/widget/handoff: each unique session creates
+  // a conversation + handoff + tenant alert. Tenant is only known after
+  // token verification inside the handler, so the mount limiter keys on
+  // IP; 10/min is far above legitimate use.
+  const requestHumanLimiter = createRateLimit({
+    windowMs: 60_000,
+    max: 10,
+    keyFn: (req) => `request-human:${req.ip || 'unknown'}`,
+    message: 'Too many handoff requests. Please wait a moment.',
+  });
+  router.post('/request-human', requestHumanLimiter, (req: Request, res: Response) => {
     try {
-      const { sessionId, message } = req.body;
-      const bodyTenantId = typeof req.body.tenantId === 'string' ? req.body.tenantId : undefined;
+      const { sessionId, message } = req.body || {};
+      const bodyTenantId = typeof req.body?.tenantId === 'string' ? req.body.tenantId : undefined;
       if (!sessionId) return res.status(400).json({ error: 'sessionId is required' });
+      if (!isValidSessionId(sessionId)) return res.status(400).json({ error: 'sessionId is invalid' });
 
       // A valid widget token is always required: a tenantId in the body is
       // an unauthenticated claim, and accepting it let anyone create
@@ -375,6 +390,12 @@ export function createSupportRoutes(
       if (!verified) return res.status(401).json({ error: 'Invalid or expired widget token' });
       const tenantRow = tenantRepo.findById(verified.tenantId) || tenantRepo.findBySlug(verified.tenantId);
       if (!tenantRow) return res.status(401).json({ error: 'Invalid or expired widget token' });
+      // Same servable/demo gate as chat and handoff: a token minted
+      // before suspension must not keep creating handoffs and alerts.
+      if (!isServableTenant(tenantRow as any)
+        || ((isDemoTenantId(tenantRow.id) || isDemoTenantId((tenantRow as any).slug)) && !isDemoSeedAllowed())) {
+        return res.status(403).json({ error: 'Tenant is not active' });
+      }
       const tenantId = tenantRow.id;
       if (bodyTenantId && bodyTenantId !== tenantId) {
         const claimed = tenantRepo.findById(bodyTenantId) || tenantRepo.findBySlug(bodyTenantId);

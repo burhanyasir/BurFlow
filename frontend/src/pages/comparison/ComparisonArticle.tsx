@@ -28,7 +28,7 @@ const comparisons: Record<string, ComparisonData> = {
       { feature: 'Product knowledge', burflow: 'Auto-extracted from your site', competitor: 'Manual training required', winner: 'burflow' },
       { feature: 'Pricing awareness', burflow: 'Automatic (reads your pricing pages)', competitor: 'Manual setup per plan', winner: 'burflow' },
       { feature: 'Lead qualification', burflow: 'AI-driven buying intent detection', competitor: 'Form-based or rule-based', winner: 'burflow' },
-      { feature: 'Demo booking', burflow: 'Built-in calendar integration', competitor: 'Requires third-party tools', winner: 'burflow' },
+      { feature: 'Demo booking', burflow: 'Built-in booking requests your team confirms (no calendar sync)', competitor: 'Requires third-party tools', winner: 'burflow' },
       { feature: 'Live chat support', burflow: 'Included', competitor: 'Included (strength)', winner: 'tie' },
       { feature: 'Help desk', burflow: 'Not included', competitor: 'Full help desk suite (strength)', winner: 'competitor' },
       { feature: 'Pricing', burflow: 'From $0/mo (free tier)', competitor: 'From $39/seat/mo', winner: 'burflow' },
@@ -40,7 +40,7 @@ const comparisons: Record<string, ComparisonData> = {
       },
       {
         q: 'Does BurFlow integrate with Intercom?',
-        a: 'BurFlow works standalone but can complement Intercom. Many teams use BurFlow for top-of-funnel qualification and hand off to Intercom for ongoing support.',
+        a: 'Not natively. BurFlow works standalone for top-of-funnel qualification; conversations do not transfer to Intercom. A lead webhook can notify your own automation when a lead is captured or qualifies.',
       },
       {
         q: 'How does pricing compare?',
@@ -100,7 +100,7 @@ const comparisons: Record<string, ComparisonData> = {
     faqs: [
       {
         q: 'Can I use BurFlow with HubSpot CRM?',
-        a: 'Yes. BurFlow works standalone but can send leads to HubSpot via API. Many teams use BurFlow for qualification and HubSpot for CRM management.',
+        a: 'You can keep HubSpot as your CRM, but there is no native BurFlow–HubSpot sync. BurFlow sends lead events by generic webhook to an endpoint or automation you configure, which can then create HubSpot contacts.',
       },
       {
         q: 'Is HubSpot chatbot free?',

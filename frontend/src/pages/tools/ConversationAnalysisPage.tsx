@@ -10,8 +10,8 @@ const tool = getToolBySlug('conversation-analysis')!;
 
 const SAMPLE_LOG = `Visitor: Hi! How does your pricing work?
 Agent: Hi! Plans start free; Starter is $29/mo.
-Visitor: Do you have a free trial?
-Agent: Yes, you get a 14-day free trial on every plan.
+Visitor: Can I try it before paying?
+Agent: Yes — start on the Free plan, no credit card required, and upgrade when you need more.
 Visitor: And what happens after the trial ends?
 Visitor: Can I cancel anytime?
 Agent: After the trial you pick a plan — you can cancel anytime from the dashboard.

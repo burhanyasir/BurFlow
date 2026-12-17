@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Check, ArrowRight, ChevronDown, Quote } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { PLANS, FAQS } from '../../config/landing-content';
+import { parsePlanIntent, signupPathForPlan } from '../../lib/plan-intent';
 import { DesignSectionHead } from '../design-system/DesignSectionHead';
 
 export function PricingSection() {
@@ -32,7 +33,7 @@ export function PricingSection() {
               </div>
               <p className="mt-3 text-sm text-muted-foreground">{p.description}</p>
               <Link
-                to={p.name === 'Enterprise' ? '/contact' : '/signup'}
+                to={(() => { const intent = parsePlanIntent(p.id, 'month'); return intent ? signupPathForPlan(intent) : '/signup'; })()}
                 className={`mt-6 inline-flex w-full items-center justify-center gap-2 rounded-full px-4 py-2.5 text-sm font-medium transition ${
                   p.featured ? 'btn-wine' : 'glass hover:bg-white/[0.06]'
                 }`}
@@ -117,7 +118,7 @@ export function FinalCTA() {
         </p>
         <div className="mt-9 flex flex-col items-center justify-center gap-3 sm:flex-row">
           <Link to="/signup" className="btn-wine inline-flex items-center gap-2 rounded-full px-6 py-3 text-sm font-medium">
-            Start Free Trial <ArrowRight className="h-4 w-4" />
+            Start Free <ArrowRight className="h-4 w-4" />
           </Link>
           <Link to="/contact" className="glass inline-flex items-center gap-2 rounded-full px-6 py-3 text-sm font-medium hover:bg-white/[0.06]">
             Talk to Sales

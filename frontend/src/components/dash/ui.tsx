@@ -27,6 +27,7 @@ export function DashButton({
   className = '',
   disabled = false,
   type = 'button',
+  title,
 }: {
   children: ReactNode;
   variant?: 'primary' | 'ghost';
@@ -34,6 +35,7 @@ export function DashButton({
   className?: string;
   disabled?: boolean;
   type?: 'button' | 'submit';
+  title?: string;
 }) {
   const styles =
     variant === 'primary'
@@ -44,6 +46,7 @@ export function DashButton({
       type={type}
       onClick={disabled ? undefined : onClick}
       disabled={disabled}
+      title={title}
       aria-disabled={disabled || undefined}
       className={`inline-flex h-10 items-center gap-2 rounded-full px-5 text-sm font-semibold transition-all duration-200 ${styles} ${
         disabled ? 'pointer-events-none cursor-not-allowed opacity-60' : ''

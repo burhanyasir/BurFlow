@@ -29,6 +29,11 @@ export function validateWebhookUrl(raw: unknown): string | null {
   return null;
 }
 
+/** Host only — a webhook URL path/query is a bearer secret. */
+function safeWebhookHost(raw: string): string {
+  try { return new URL(raw).host; } catch { return 'unknown'; }
+}
+
 export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo: WebhookDeliveryRepository, auditRepo: AuditLogRepository): Router {
   const router = Router();
 
@@ -65,7 +70,7 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
       }
       const signingSecret = crypto.randomBytes(32).toString('hex');
       const webhook = webhookRepo.create(req.tenantId!, url, events, signingSecret);
-      auditRepo.record(req.tenantId!, { userId: req.user!.sub, userName: req.user!.name, eventType: 'webhook.created', resourceType: 'webhook', resourceId: webhook.id, details: `Webhook created for URL: ${url}` });
+      auditRepo.record(req.tenantId!, { userId: req.user!.sub, userName: req.user!.name, eventType: 'webhook.created', resourceType: 'webhook', resourceId: webhook.id, details: `Webhook created for host: ${safeWebhookHost(url)}` });
       res.status(201).json({ id: webhook.id, url: webhook.url, events: webhook.events, isActive: webhook.isActive, signingSecret });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Create webhook failed');
@@ -150,8 +155,8 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
       if (err) return res.status(400).json({ error: err.message, field: err.field });
       const webhook = webhookRepo.findById(req.params.id);
       if (!webhook || webhook.tenantId !== req.tenantId) return res.status(404).json({ error: 'Webhook not found' });
-      const page = parseInt(req.query.page as string) || 1;
-      const limit = Math.min(parseInt(req.query.limit as string) || 20, 100);
+      const page = Math.max(1, parseInt(req.query.page as string) || 1);
+      const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
       const result = deliveryRepo.listByWebhook(req.params.id, page, limit);
       res.json(result);
     } catch (err: any) {

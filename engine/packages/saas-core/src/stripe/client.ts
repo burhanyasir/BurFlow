@@ -38,6 +38,7 @@ export class StripeClient {
         ...(body ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
       },
       body,
+      signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) {
       const detail = (await res.text()).slice(0, 300);

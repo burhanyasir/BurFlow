@@ -41,7 +41,7 @@ export async function getAnalytics() {
     conversionRate: 0.07,
     ctaCTR: 0.05,
     journeyCompletion: 0.34,
-    topButtons: [ 'Book demo', 'Free trial' ],
+    topButtons: [ 'Book demo', 'Start free' ],
     knowledgeAccuracy: 0.72,
     aiConfidence: { low: 0.1, med: 0.6, high: 0.3 },
     csat: null,

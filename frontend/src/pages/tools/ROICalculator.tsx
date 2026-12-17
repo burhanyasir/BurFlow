@@ -4,6 +4,7 @@ import { motion } from 'framer-motion';
 import { SEO } from '../../components/SEO';
 import { Helmet } from 'react-helmet-async';
 import { SITE_URL } from '../../lib/site';
+import { estimateRoi, WEEKS_PER_MONTH } from '../../lib/roi-calculators';
 
 export default function ROICalculator() {
   const [monthlyVisitors, setMonthlyVisitors] = useState(10000);
@@ -16,16 +17,26 @@ export default function ROICalculator() {
   const [uplift, setUplift] = useState(1.5);
   const [closeRate, setCloseRate] = useState(20);
   const [timeSavingPct, setTimeSavingPct] = useState(20);
+  const [burflowCost, setBurflowCost] = useState(99);
 
-  const burflowConversion = Math.min(currentConversion * uplift, 25);
-  const additionalConversions = Math.round((monthlyVisitors * (burflowConversion - currentConversion)) / 100);
-  const additionalRevenue = Math.round(additionalConversions * (closeRate / 100) * avgDealValue);
-  const timeSaved = Math.round(supportHours * (timeSavingPct / 100));
-  const supportSavings = timeSaved * supportRate * 4;
-  const totalMonthlyValue = additionalRevenue + supportSavings;
-  const annualValue = totalMonthlyValue * 12;
-  const burflowCost = 99;
-  const roi = totalMonthlyValue > 0 ? Math.round(((totalMonthlyValue - burflowCost) / burflowCost) * 100) : 0;
+  const estimate = estimateRoi({
+    monthlyVisitors,
+    currentConversionPct: currentConversion,
+    avgDealValue,
+    supportHoursPerWeek: supportHours,
+    supportRatePerHour: supportRate,
+    conversionUplift: uplift,
+    closeRatePct: closeRate,
+    timeSavingPct,
+    planCostPerMonth: burflowCost,
+  });
+  const burflowConversion = estimate.assumedConversionPct;
+  const additionalConversions = estimate.additionalDemosPerMonth;
+  const additionalRevenue = estimate.additionalRevenuePerMonth;
+  const timeSaved = Math.round(estimate.timeSavedHoursPerWeek);
+  const supportSavings = estimate.supportSavingsPerMonth;
+  const annualValue = estimate.annualValue;
+  const roi = estimate.roiPct;
 
   const formatCurrency = (n: number) => n >= 1000 ? `$${(n / 1000).toFixed(1)}k` : `$${n.toLocaleString()}`;
 
@@ -33,7 +44,7 @@ export default function ROICalculator() {
     <>
       <SEO
         title="ROI Calculator | How Much Revenue Can AI Sales Agents Generate?"
-        description="Calculate the ROI of AI sales agents for your website. See how much revenue you could gain by converting more visitors into qualified demos."
+        description="Model the ROI of AI sales agents with your own assumptions: conversion uplift, close rate, time saved and labour rate are all editable, and every result is labelled an estimate."
         canonicalPath="/tools/roi-calculator"
       />
       <Helmet>
@@ -52,7 +63,9 @@ export default function ROICalculator() {
             ROI Calculator
           </h1>
           <p className="mt-4 text-lg text-[var(--color-neutral-500)]">
-            See how much additional revenue AI sales agents can generate for your website.
+            Model what an AI sales agent would have to deliver to pay for itself.
+            Every multiplier below is your assumption — BurFlow does not promise
+            any of them. Set one to zero and its value disappears.
           </p>
 
           <div className="mt-10 grid gap-8 lg:grid-cols-[1fr_1.2fr]">
@@ -152,8 +165,17 @@ export default function ROICalculator() {
                     onChange={(e) => setSupportRate(Number(e.target.value))}
                     className="mt-2 w-full accent-[var(--color-accent-600)]" />
                 </div>
+                <div>
+                  <label className="block text-sm font-medium text-[var(--color-neutral-900)]">
+                    Monthly plan cost ROI is measured against: <span className="text-[var(--color-accent-600)]">${burflowCost}/mo</span>
+                  </label>
+                  <input type="range" min={0} max={500} step={1} value={burflowCost}
+                    onChange={(e) => setBurflowCost(Number(e.target.value))}
+                    className="mt-2 w-full accent-[var(--color-accent-600)]" />
+                </div>
                 <p className="text-xs text-[var(--color-neutral-500)]">
                   Hypothetical estimate from your inputs, not a promised result. BurFlow does not guarantee a conversion uplift.
+                  Support savings use {WEEKS_PER_MONTH.toFixed(2)} weeks per month (52 ÷ 12).
                 </p>
               </div>
             </div>
@@ -161,18 +183,20 @@ export default function ROICalculator() {
             {/* Results */}
             <div className="space-y-4">
               <div className="rounded-2xl border border-[var(--color-accent-600)]/20 bg-[var(--color-accent-600)]/5 p-8 text-center">
-                <p className="text-sm font-semibold uppercase tracking-wider text-[var(--color-accent-600)]">Estimated annual value</p>
+                <p className="text-sm font-semibold uppercase tracking-wider text-[var(--color-accent-600)]">Estimated annual value — if your assumptions hold</p>
                 <p className="mt-2 font-display text-5xl font-bold text-[var(--color-neutral-900)]">{formatCurrency(annualValue)}</p>
                 <p className="mt-1 text-sm text-[var(--color-neutral-500)]">
-                  with BurFlow Advanced at $99/mo
+                  Assumes {uplift.toFixed(1)}x conversion uplift, {closeRate}% close rate,{' '}
+                  {timeSavingPct}% of support time saved at ${supportRate}/hr, against ${burflowCost}/mo.
+                  An estimate from those assumptions, not a promised result.
                 </p>
               </div>
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="rounded-2xl border border-[var(--color-neutral-200)] bg-white p-6">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-neutral-400)]">Additional demos/month</p>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-neutral-400)]">Estimated additional demos/month</p>
                   <p className="mt-2 text-3xl font-bold text-[var(--color-neutral-900)]">{additionalConversions}</p>
-                  <p className="text-xs text-[var(--color-neutral-500)]">from {currentConversion}% to ~{burflowConversion.toFixed(1)}% conversion</p>
+                  <p className="text-xs text-[var(--color-neutral-500)]">if conversion rose from {currentConversion}% to ~{burflowConversion.toFixed(1)}% ({uplift.toFixed(1)}x, your assumption)</p>
                 </div>
                 <div className="rounded-2xl border border-[var(--color-neutral-200)] bg-white p-6">
                   <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-neutral-400)]">Hypothetical extra revenue/month</p>
@@ -180,28 +204,28 @@ export default function ROICalculator() {
                   <p className="text-xs text-[var(--color-neutral-500)]">at ${avgDealValue.toLocaleString()} avg deal and {closeRate}% close rate</p>
                 </div>
                 <div className="rounded-2xl border border-[var(--color-neutral-200)] bg-white p-6">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-neutral-400)]">Time saved/week</p>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-neutral-400)]">Estimated time saved/week</p>
                   <p className="mt-2 text-3xl font-bold text-[var(--color-neutral-900)]">{timeSaved}h</p>
-                  <p className="text-xs text-[var(--color-neutral-500)]">on repetitive Q&A</p>
+                  <p className="text-xs text-[var(--color-neutral-500)]">at your assumed {timeSavingPct}% of {supportHours}h on repetitive Q&A</p>
                 </div>
                 <div className="rounded-2xl border border-[var(--color-neutral-200)] bg-white p-6">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-neutral-400)]">Support savings/month</p>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-neutral-400)]">Estimated support savings/month</p>
                   <p className="mt-2 text-3xl font-bold text-[var(--color-neutral-900)]">{formatCurrency(supportSavings)}</p>
-                  <p className="text-xs text-[var(--color-neutral-500)]">at ${supportRate}/hr</p>
+                  <p className="text-xs text-[var(--color-neutral-500)]">at ${supportRate}/hr × {WEEKS_PER_MONTH.toFixed(2)} weeks/month</p>
                 </div>
               </div>
 
               <div className="rounded-2xl border border-[var(--color-neutral-200)] bg-white p-6 text-center">
-                <p className="text-sm text-[var(--color-neutral-500)]">Return on investment</p>
+                <p className="text-sm text-[var(--color-neutral-500)]">Estimated return on investment</p>
                 <p className="mt-1 text-4xl font-bold text-[var(--color-accent-600)]">{roi.toLocaleString()}%</p>
-                <p className="text-xs text-[var(--color-neutral-400)]">monthly ROI at $99/mo</p>
+                <p className="text-xs text-[var(--color-neutral-400)]">monthly, at ${burflowCost}/mo, only if the assumptions above hold</p>
               </div>
 
               <Link
                 to="/signup"
                 className="block w-full rounded-xl bg-[var(--color-accent-600)] py-3 text-center text-sm font-semibold text-white transition-all hover:-translate-y-0.5 hover:shadow-lg"
               >
-                Start free and see real results →
+                Start free and measure your real numbers →
               </Link>
             </div>
           </div>

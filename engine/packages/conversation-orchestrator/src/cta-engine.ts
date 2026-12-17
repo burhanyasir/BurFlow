@@ -127,7 +127,7 @@ export function selectCTA(input: CTAInput): CTASelectionResult {
     if (!isRejected(rejectedCTAs, 'start_free_trial')) {
       return {
         primaryCTA: 'start_free_trial',
-        label: 'Start 14-Day Free Trial',
+        label: 'Start Free',
         link: '/signup',
         secondaryCTA: 'book_demo',
         secondaryLabel: 'Book a Demo',
@@ -153,14 +153,14 @@ export function selectCTA(input: CTAInput): CTASelectionResult {
         label: 'Book Enterprise Demo',
         link: '/contact',
         secondaryCTA: 'start_free_trial',
-        secondaryLabel: 'Start Free Trial',
+        secondaryLabel: 'Start Free',
         secondaryLink: '/signup',
       };
     }
     if (!isRejected(rejectedCTAs, 'start_free_trial')) {
       return {
         primaryCTA: 'start_free_trial',
-        label: 'Start Free Trial',
+        label: 'Start Free',
         link: '/signup',
         secondaryCTA: 'book_demo',
         secondaryLabel: 'Book a Demo',
@@ -189,7 +189,7 @@ export function selectCTA(input: CTAInput): CTASelectionResult {
         label: 'Join Partner Program',
         link: '/contact',
         secondaryCTA: 'start_free_trial',
-        secondaryLabel: 'Start Free Trial',
+        secondaryLabel: 'Start Free',
         secondaryLink: '/signup',
       };
     }
@@ -202,14 +202,14 @@ export function selectCTA(input: CTAInput): CTASelectionResult {
         label: 'Book a Demo',
         link: '/demo',
         secondaryCTA: 'start_free_trial',
-        secondaryLabel: 'Start Free Trial',
+        secondaryLabel: 'Start Free',
         secondaryLink: '/signup',
       };
     }
     if (!isRejected(rejectedCTAs, 'start_free_trial')) {
       return {
         primaryCTA: 'start_free_trial',
-        label: 'Start Free Trial',
+        label: 'Start Free',
         link: '/signup',
         secondaryCTA: 'book_demo',
         secondaryLabel: 'Book a Demo',
@@ -225,7 +225,7 @@ export function selectCTA(input: CTAInput): CTASelectionResult {
         label: 'Watch Demo',
         link: '/demo',
         secondaryCTA: 'start_free_trial',
-        secondaryLabel: 'Start Free Trial',
+        secondaryLabel: 'Start Free',
         secondaryLink: '/signup',
       };
     }
@@ -234,7 +234,7 @@ export function selectCTA(input: CTAInput): CTASelectionResult {
   if (trustLevel === 'high' && qualificationCompleted && !isRejected(rejectedCTAs, 'start_free_trial')) {
     return {
       primaryCTA: 'start_free_trial',
-      label: 'Start 14-Day Free Trial',
+      label: 'Start Free',
       link: '/signup',
       secondaryCTA: 'book_demo',
       secondaryLabel: 'Book a Demo',
@@ -245,7 +245,7 @@ export function selectCTA(input: CTAInput): CTASelectionResult {
   if (!isRejected(rejectedCTAs, 'start_free_trial')) {
     return {
       primaryCTA: 'start_free_trial',
-      label: 'Start Free Trial',
+      label: 'Start Free',
       link: '/signup',
       secondaryCTA: 'book_demo',
       secondaryLabel: 'See Demo',

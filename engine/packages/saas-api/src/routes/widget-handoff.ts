@@ -7,8 +7,32 @@ import {
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requestHandoff } from '../services/handoff-request';
+import { createRateLimit } from '../middleware/rate-limit';
 
 const logger = createLogger('saas-api:widget-handoff');
+
+/**
+ * Handoff spam bounds. Every unique sessionId creates a conversation, a
+ * pending handoff, a sales-qualified lead and a tenant alert
+ * (email/Slack/webhook) — previously bounded only by the global
+ * 100/min-per-IP limiter, so one widget token could flood a tenant's
+ * Lead Inbox and alert channels. Legitimate handoffs are rare:
+ * 10/min per IP+tenant and 30/min per tenant is generous headroom.
+ * Mounted in index.ts ahead of the handler (tenant is known there from
+ * publicChatAuth); exported so the limits are unit-testable.
+ */
+export const widgetHandoffIpLimiter = createRateLimit({
+  windowMs: 60_000,
+  max: 10,
+  keyFn: (req) => `widget-handoff:${req.ip || 'unknown'}:${req.tenantId || ''}`,
+  message: 'Too many handoff requests. Please wait a moment.',
+});
+export const widgetHandoffTenantLimiter = createRateLimit({
+  windowMs: 60_000,
+  max: 30,
+  keyFn: (req) => `widget-handoff-tenant:${req.tenantId || 'unknown'}`,
+  message: 'Too many handoff requests. Please wait a moment.',
+});
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -39,7 +63,9 @@ export function createWidgetHandoffHandler(deps: WidgetHandoffDeps) {
         return res.status(400).json({ error: 'sessionId is required' });
       }
       const contactEmail = typeof (visitorEmail ?? email) === 'string' ? (visitorEmail ?? email).trim() : '';
-      if (contactEmail && !EMAIL_RE.test(contactEmail)) {
+      // Length cap before the regex/store: phone/name/message were
+      // sliced, but email was stored and alerted at arbitrary length.
+      if (contactEmail.length > 254 || (contactEmail && !EMAIL_RE.test(contactEmail))) {
         return res.status(400).json({ error: 'A valid email address is required' });
       }
       const contactPhone = typeof phone === 'string' && phone.trim() ? phone.trim().slice(0, 40) : undefined;

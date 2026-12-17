@@ -14,8 +14,9 @@ const DEFAULT_FROM = 'BurFlow <onboarding@resend.dev>';
  * The sender address comes from EMAIL_FROM, defaulting to the BurFlow
  * onboarding address on resend.dev.
  *
- * Delivery failures are logged as non-fatal warnings and never rethrown, so a
- * mail outage (or a bad recipient address) can never take down the API process.
+ * Delivery failures are logged at error level and reported as `false`
+ * (never thrown), so a mail outage cannot take down the API process but
+ * callers can still tell the user the truth instead of claiming "sent".
  */
 export class ResendEmailProvider implements EmailService {
   private readonly resend: Resend;
@@ -26,7 +27,7 @@ export class ResendEmailProvider implements EmailService {
     this.from = process.env.EMAIL_FROM || DEFAULT_FROM;
   }
 
-  async send(payload: EmailPayload): Promise<void> {
+  async send(payload: EmailPayload): Promise<boolean> {
     try {
       const { data, error } = await this.resend.emails.send({
         from: this.from,
@@ -36,13 +37,15 @@ export class ResendEmailProvider implements EmailService {
         html: payload.html,
       });
       if (error) {
-        logger.warn({ err: error, to: payload.to, subject: payload.subject }, 'Resend email failed (non-fatal)');
-        return;
+        logger.error({ err: error, to: payload.to, subject: payload.subject }, 'Resend email failed');
+        return false;
       }
       logger.info({ to: payload.to, subject: payload.subject, id: data?.id }, 'Email sent via Resend');
+      return true;
     } catch (err: any) {
-      // Non-fatal: never let email delivery bring down the API.
-      logger.warn({ err, to: payload.to, subject: payload.subject }, 'Resend email delivery error (non-fatal)');
+      // Never let email delivery bring down the API — but do report it.
+      logger.error({ err, to: payload.to, subject: payload.subject }, 'Resend email delivery error');
+      return false;
     }
   }
 }

@@ -2,10 +2,14 @@ import { Router, Request, Response } from 'express';
 import { UserRepository, RefreshTokenRepository, generateResetToken, hashPassword, isExpired } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validationError, PASSWORD_MIN, PASSWORD_MAX } from '../middleware/validate';
-import { getEmailService } from '../services/email';
+import { getEmailService, tokenIssuedWithinCooldown } from '../services/email';
 import { frontendBaseUrl } from '../services/frontend-url';
 
 const baseLogger = createLogger('saas-api:auth-password-reset');
+
+// Must match generateResetToken's TTL (1h) — used to derive the
+// issued-at time for the per-recipient resend cooldown.
+const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
 
 export function createPasswordResetRoutes(userRepo: UserRepository, refreshTokenRepo?: RefreshTokenRepository): Router {
   const router = Router();
@@ -17,27 +21,43 @@ export function createPasswordResetRoutes(userRepo: UserRepository, refreshToken
       const errors = [validateEmail(email, 'email')].filter(Boolean);
       if (errors.length > 0) return validationError(res, errors as any);
 
+      const generic = { message: 'If that email is registered, a reset link has been sent.' };
       const user = userRepo.findByEmail(email);
       if (!user) {
-        return res.json({ message: 'If that email is registered, a reset link has been sent.' });
+        return res.json(generic);
+      }
+
+      // Per-recipient cooldown: a reset link issued moments ago stays
+      // valid and no second email goes out, whatever IP asked — rotating
+      // IPs must not be able to bomb the inbox or invalidate the link.
+      if (user.resetToken
+        && tokenIssuedWithinCooldown(user.resetTokenExpiry, RESET_TOKEN_TTL_MS)) {
+        return res.json(generic);
       }
 
       const { token, expiresAt } = generateResetToken();
-      userRepo.update(user.id, { resetToken: token, resetTokenExpiry: expiresAt });
-
-      const emailService = getEmailService();
-      // Email delivery is best-effort: a failure must NEVER crash the API.
-      emailService.send({
-        to: user.email,
-        subject: 'Reset your password',
-        text: `You requested a password reset. Use this link to reset your password:\n\n${frontendBaseUrl()}/reset-password?token=${token}\n\nThis link expires in 1 hour.\n\nIf you did not request this, please ignore this email.`,
-        html: `<p>You requested a password reset. Use this link to reset your password:</p><p><a href="${frontendBaseUrl()}/reset-password?token=${token}">Reset Password</a></p><p>This link expires in 1 hour.</p><p>If you did not request this, please ignore this email.</p>`,
-      }).catch((err: any) => {
+      // Persist the new token only after the provider accepts the email:
+      // rotating first would kill the old working link when delivery
+      // fails. Runs detached so the generic response (and its timing)
+      // does not reveal whether the account exists.
+      void (async () => {
+        const sent = await getEmailService().send({
+          to: user.email,
+          subject: 'Reset your password',
+          text: `You requested a password reset. Use this link to reset your password:\n\n${frontendBaseUrl()}/reset-password?token=${token}\n\nThis link expires in 1 hour.\n\nIf you did not request this, please ignore this email.`,
+          html: `<p>You requested a password reset. Use this link to reset your password:</p><p><a href="${frontendBaseUrl()}/reset-password?token=${token}">Reset Password</a></p><p>This link expires in 1 hour.</p><p>If you did not request this, please ignore this email.</p>`,
+        });
+        if (sent) {
+          userRepo.update(user.id, { resetToken: token, resetTokenExpiry: expiresAt });
+        } else {
+          createContextLogger(baseLogger).error({ to: user.email }, 'Password reset email was not delivered; previous token left valid');
+        }
+      })().catch((err: any) => {
         createContextLogger(baseLogger).error({ err, to: user.email }, 'Password reset email failed (non-fatal)');
       });
 
       logAuditEvent(createContextLogger(baseLogger), { event: 'forgot_password', success: true, userId: user.id });
-      res.json({ message: 'If that email is registered, a reset link has been sent.' });
+      res.json(generic);
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'Forgot password failed');
       res.status(500).json({ error: 'Failed to process request' });
@@ -69,9 +89,10 @@ export function createPasswordResetRoutes(userRepo: UserRepository, refreshToken
         resetTokenExpiry: null,
       });
       // A reset may mean the account was compromised: revoke every
-      // refresh session so existing logins cannot outlive it. (Access
-      // JWTs are stateless and expire on their own schedule.)
+      // refresh session and bump the token version so outstanding
+      // access JWTs die immediately instead of at their 7-day expiry.
       refreshTokenRepo?.revokeAllForUser(user.id);
+      userRepo.incrementTokenVersion(user.id);
 
       logAuditEvent(createContextLogger(baseLogger), { event: 'reset_password', success: true, userId: user.id });
       res.json({ message: 'Password has been reset successfully' });

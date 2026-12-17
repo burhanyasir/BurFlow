@@ -43,7 +43,7 @@ export function Step5Customize({ data, businessProfile, onChange }: Props) {
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-3xl mx-auto py-4">
       <h2 className="text-2xl font-bold text-[var(--color-neutral-900)] mb-2">Customize the visitor experience</h2>
-      <p className="text-sm text-[var(--color-neutral-500)] mb-8">Pick a look and messaging that makes visitors feel confident, and steer them toward products, pricing, and demo booking.</p>
+      <p className="text-sm text-[var(--color-neutral-500)] mb-8">Pick a look and messaging that makes visitors feel confident, and steer them toward products, pricing, and demo requests.</p>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
         <div className="space-y-5">

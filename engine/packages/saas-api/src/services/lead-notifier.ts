@@ -143,12 +143,13 @@ export async function sendEmailNotification(recipientEmail: string, lead: Lead):
     `View session: ${sessionUrl(lead)}`,
   ].filter(Boolean).join('\n');
 
-  await getEmailService().send({
+  const sent = await getEmailService().send({
     to: recipientEmail,
     subject,
     text,
     html: buildLeadEmailHtml(lead),
   });
+  if (!sent) throw new Error('Email provider rejected the lead alert');
 }
 
 export function shouldNotifyLead(config: LeadNotificationConfig | null | undefined, lead: Lead): boolean {

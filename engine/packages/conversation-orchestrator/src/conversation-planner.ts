@@ -532,9 +532,21 @@ export function planConversation(
 
   const salesSignals = extractSalesSignals(message, memory.salesSignals);
   memory.salesSignals = salesSignals;
-  if (salesSignals.objections.length > 0 || salesSignals.trustIssues.length > 0 || salesSignals.urgencySignals.length > 0) {
+  // An objection or trust concern alone is not buying intent —
+  // treating it as such made intent sticky for unhappy visitors.
+  // Urgency (a timeline/deadline signal) is the buying signal here;
+  // explicit withdrawal clears it again.
+  if (/\b(just browsing|just looking|not buying|not interested|changed my mind|no longer interested)\b/i.test(message)) {
+    memory.buyingIntentDetected = false;
+    memory.buyingIntentPhrase = undefined;
+    memory.buyingIntentTier = undefined;
+  } else if (salesSignals.urgencySignals.length > 0
+    || ((salesSignals.objections.length > 0 || salesSignals.trustIssues.length > 0)
+      && (memory.turnCount || 0) >= 2)) {
+    // Engaged objection (several turns in) is evaluation behaviour;
+    // a first-turn complaint is not buying intent.
     memory.buyingIntentDetected = true;
-    memory.buyingIntentPhrase = memory.buyingIntentPhrase || 'evaluation signals detected';
+    memory.buyingIntentPhrase = 'evaluation signals detected';
   }
 
   const customerIntent = detectCustomerIntent(message, memory, ciResult);

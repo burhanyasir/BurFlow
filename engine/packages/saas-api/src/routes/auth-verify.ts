@@ -3,14 +3,18 @@ import { UserRepository, generateVerificationToken, isExpired } from '@conversat
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validationError } from '../middleware/validate';
 import { authMiddleware } from '../middleware/auth';
-import { getEmailService } from '../services/email';
+import { getEmailService, tokenIssuedWithinCooldown } from '../services/email';
 import { frontendBaseUrl } from '../services/frontend-url';
 
 const baseLogger = createLogger('saas-api:auth-verify');
 
+// Must match generateVerificationToken's TTL (24h) — used to derive the
+// issued-at time for the per-recipient resend cooldown.
+const VERIFICATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+
 export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string): Router {
   const router = Router();
-  const auth = authMiddleware(jwtSecret);
+  const auth = authMiddleware(jwtSecret, userRepo);
 
   router.post('/verify-email', requireJsonObject, (req: Request, res: Response) => {
     try {
@@ -54,14 +58,30 @@ export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string):
       const generic = { message: 'If that email is registered and unverified, a verification link has been sent.' };
       const user = userRepo.findByEmail(email);
       if (!user || user.emailVerified) return res.json(generic);
+      // Per-recipient cooldown: a token issued moments ago stays valid and
+      // no second email goes out, whatever IP the request came from.
+      if (user.verificationToken
+        && tokenIssuedWithinCooldown(user.verificationTokenExpiry, VERIFICATION_TOKEN_TTL_MS)) {
+        return res.json(generic);
+      }
       const { token, expiresAt } = generateVerificationToken();
-      userRepo.update(user.id, { verificationToken: token, verificationTokenExpiry: expiresAt });
-      getEmailService().send({
-        to: user.email,
-        subject: 'Verify your email',
-        text: `Use this link to verify your email:\n\n${frontendBaseUrl()}/verify-email?token=${token}\n\nThis link expires in 24 hours.`,
-        html: `<p>Use this link to verify your email:</p><p><a href="${frontendBaseUrl()}/verify-email?token=${token}">Verify Email</a></p><p>This link expires in 24 hours.</p>`,
-      }).catch((err: any) => {
+      // Persist the new token only after the provider accepts the email:
+      // rotating first would kill the old working link when delivery
+      // fails. Runs detached so the generic response (and its timing)
+      // does not reveal whether the account exists.
+      void (async () => {
+        const sent = await getEmailService().send({
+          to: user.email,
+          subject: 'Verify your email',
+          text: `Use this link to verify your email:\n\n${frontendBaseUrl()}/verify-email?token=${token}\n\nThis link expires in 24 hours.`,
+          html: `<p>Use this link to verify your email:</p><p><a href="${frontendBaseUrl()}/verify-email?token=${token}">Verify Email</a></p><p>This link expires in 24 hours.</p>`,
+        });
+        if (sent) {
+          userRepo.update(user.id, { verificationToken: token, verificationTokenExpiry: expiresAt });
+        } else {
+          createContextLogger(baseLogger).error({ to: user.email }, 'Verification email was not delivered; previous token left valid');
+        }
+      })().catch((err: any) => {
         createContextLogger(baseLogger).error({ err }, 'Verification email failed (non-fatal)');
       });
       logAuditEvent(createContextLogger(baseLogger), { event: 'resend_verification', success: true, userId: user.id });
@@ -72,7 +92,7 @@ export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string):
     }
   });
 
-  router.post('/resend-verification', auth, requireJsonObject, (req: Request, res: Response) => {
+  router.post('/resend-verification', auth, requireJsonObject, async (req: Request, res: Response) => {
     if (!req.user) {
       return res.status(401).json({ error: 'Not authenticated' });
     }
@@ -87,19 +107,32 @@ export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string):
         return res.status(400).json({ error: 'Email is already verified' });
       }
 
-      const { token, expiresAt } = generateVerificationToken();
-      userRepo.update(user.id, { verificationToken: token, verificationTokenExpiry: expiresAt });
+      if (user.verificationToken
+        && tokenIssuedWithinCooldown(user.verificationTokenExpiry, VERIFICATION_TOKEN_TTL_MS)) {
+        return res.status(429).json({
+          error: 'A verification email was sent recently. Check your inbox, or wait a couple of minutes before requesting another.',
+          code: 'EMAIL_COOLDOWN',
+        });
+      }
 
-      const emailService = getEmailService();
-      // Email delivery is best-effort: a failure must NEVER crash the API.
-      emailService.send({
+      const { token, expiresAt } = generateVerificationToken();
+      // Authenticated caller: report delivery honestly. The new token is
+      // persisted only after the provider accepts the email, so a failed
+      // send leaves the previous link working instead of rotating it away.
+      const sent = await getEmailService().send({
         to: user.email,
         subject: 'Verify your email',
         text: `Use this link to verify your email:\n\n${frontendBaseUrl()}/verify-email?token=${token}\n\nThis link expires in 24 hours.`,
         html: `<p>Use this link to verify your email:</p><p><a href="${frontendBaseUrl()}/verify-email?token=${token}">Verify Email</a></p><p>This link expires in 24 hours.</p>`,
       }).catch((err: any) => {
-        createContextLogger(baseLogger).error({ err, to: user.email }, 'Verification email failed (non-fatal)');
+        createContextLogger(baseLogger).error({ err, to: user.email }, 'Verification email failed');
+        return false;
       });
+      if (!sent) {
+        logAuditEvent(createContextLogger(baseLogger), { event: 'resend_verification', success: false, userId: user.id });
+        return res.status(502).json({ error: 'We could not send the verification email. Please try again in a few minutes.' });
+      }
+      userRepo.update(user.id, { verificationToken: token, verificationTokenExpiry: expiresAt });
 
       logAuditEvent(createContextLogger(baseLogger), { event: 'resend_verification', success: true, userId: user.id });
       res.json({ message: 'Verification email sent' });

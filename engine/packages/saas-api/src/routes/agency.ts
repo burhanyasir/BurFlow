@@ -139,6 +139,7 @@ export function createAgencyRoutes({ tenantRepo, jwtSecret }: AgencyRouteDeps): 
         name: req.user!.name,
         tenantId: sub.id,
         role: targetRole,
+        tv: req.user!.tv ?? 0,
       }, jwtSecret);
       res.json({
         token,

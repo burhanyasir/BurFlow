@@ -130,9 +130,10 @@ export type { HandoffRequest } from './db/repositories';
 export {
   WHOP_TIERS, WHOP_TIERS_BY_ID, WHOP_TRIAL_DAYS,
   getTierById, getTierWhopPlanId, findPlanByWhopPlanId, getTierCheckoutUrl, isWhopConfigured,
+  whopCheckoutConfigState, whopVariantId,
 } from './config/whop-plans';
 export type {
-  WhopTierConfig, WhopPriceConfig, WhopCountryPriceOverride,
+  WhopTierConfig, WhopPriceConfig, WhopCountryPriceOverride, WhopCheckoutConfigState,
 } from './config/whop-plans';
 export { WHOP_PLANS, getPlanLimits, effectivePlanId, isSubscriptionEntitled } from './config/plan-limits';
 export type { EntitlementSubscription } from './config/plan-limits';

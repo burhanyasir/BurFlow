@@ -4,12 +4,10 @@ import { SectionContainer } from '../../components/ui/SectionContainer';
 import { GlassPanel } from '../../components/ui/GlassPanel';
 import { Seo } from '../../components/seo/Seo';
 
+// Only events the API actually dispatches today. Other event names may be
+// accepted by older webhook configs but are not emitted, so they are not
+// listed here as if they fire.
 const WEBHOOK_EVENTS = [
-  { event: 'conversation.created', description: 'A visitor started a conversation with the widget.' },
-  { event: 'conversation.completed', description: 'A conversation reached a terminal state (resolved, closed, or handed off).' },
-  { event: 'escalation.created', description: 'A visitor requested a human handoff.' },
-  { event: 'unanswered.created', description: 'The agent could not answer a question from the knowledge base.' },
-  { event: 'feedback.received', description: 'A visitor submitted rating or feedback on a response.' },
   { event: 'lead.captured', description: 'A lead was captured from a conversation or form.' },
   { event: 'lead.qualified', description: 'A lead crossed the qualification threshold (intent score, stage, or lead score).' },
 ];
@@ -17,7 +15,7 @@ const WEBHOOK_EVENTS = [
 export default function IntegrationsPage() {
   return (
     <div className="relative min-h-screen bg-obsidian text-white">
-      <Seo title="Integrations" description="Connect BurFlow to your stack — webhooks, the REST API, team access, and embed platforms." path="/docs/integrations" />
+      <Seo title="Integrations" description="Send BurFlow lead events to your stack via generic webhooks — plus the REST API, team access, and embed platforms. No native CRM integrations." path="/docs/integrations" />
       <div className="pt-20 px-4 max-w-4xl mx-auto">
         <nav className="flex items-center gap-2 text-sm text-white/50">
           <Link to="/docs" className="hover:text-white transition-colors">Docs Home</Link>
@@ -29,7 +27,7 @@ export default function IntegrationsPage() {
       <PageHeader
         badge="Connect your stack"
         title="Integrations"
-        description="Push events to your own systems with webhooks, drive conversations and knowledge through the REST API, and invite your team to collaborate."
+        description="Push lead events to your own systems with generic webhooks (point them at Zapier, your CRM endpoint, or your own server), drive conversations and knowledge through the REST API, and invite your team to collaborate. BurFlow has no native HubSpot, Salesforce, Intercom, or Calendly integration."
       />
 
       <SectionContainer containerClassName="max-w-4xl">
@@ -72,7 +70,7 @@ export default function IntegrationsPage() {
         <h2 className="text-2xl font-bold text-white mb-6">Team access</h2>
         <GlassPanel className="p-6 md:p-8">
           <p className="text-sm leading-relaxed text-white/70">
-            Invite teammates from <span className="font-mono text-[#E8A0B4]">Settings → Team Members</span> with Admin, Member, or Viewer roles. Invitations are sent by email and accept via a token link — the invitee does not need an account beforehand.
+            Invite teammates from <span className="font-mono text-[#E8A0B4]">Settings → Team Members</span> with Admin, Support Agent, or Viewer roles. The invitation is emailed to the invitee, and Settings also shows a copyable accept link you can share yourself if the email does not land. The invitee signs in (or signs up) with the invited email, verifies it, then opens the link — no account is needed beforehand.
           </p>
         </GlassPanel>
       </SectionContainer>

@@ -37,7 +37,7 @@ export function generateConversationUI(
       buttons.push(
         { id: 'btn_pricing', label: '💰 View Pricing', action: 'send_text', payload: 'What are your pricing tiers?', variant: 'secondary' },
         { id: 'btn_demo', label: '🎥 See Live Demo', action: 'send_text', payload: 'How do I integrate the widget?', variant: 'outline' },
-        { id: 'btn_trial', label: '🚀 Start Free Trial', action: 'navigate', payload: '/signup', variant: 'primary' }
+        { id: 'btn_trial', label: '🚀 Start Free', action: 'navigate', payload: '/signup', variant: 'primary' }
       );
     }
   }
@@ -74,12 +74,12 @@ export function generateConversationUI(
     if (isBuyingTurn) {
       activeCard = {
         type: 'lead_form',
-        data: { title: 'Launch Your 14-Day Free Trial', microcopy: 'No credit card required • 10-minute setup' }
+        data: { title: 'Start Free', microcopy: 'No credit card required • 10-minute setup' }
       };
     }
 
     buttons.push(
-      { id: 'btn_confirm_trial', label: '✨ Launch 14-Day Free Trial', action: 'navigate', payload: '/signup', variant: 'primary' },
+      { id: 'btn_confirm_trial', label: '✨ Start Free', action: 'navigate', payload: '/signup', variant: 'primary' },
       { id: 'btn_book_onboarding', label: '📅 Book 15-Min Setup Call', action: 'navigate', payload: '/contact', variant: 'secondary' }
     );
   }
@@ -111,7 +111,7 @@ export function generateConversationUI(
     if (!history.some(h => h.includes('sso') || h.includes('security'))) {
       suggestedActions.push({ id: 'sug_sso', label: '🔒 Security & SSO', action: 'send_text', payload: 'Do you support SSO?' });
     }
-    suggestedActions.push({ id: 'sug_trial', label: '🚀 Start Free Trial', action: 'navigate', payload: '/signup', variant: 'primary' });
+    suggestedActions.push({ id: 'sug_trial', label: '🚀 Start Free', action: 'navigate', payload: '/signup', variant: 'primary' });
   }
 
   // Cap buttons to maximum 4-5 options for mobile-first cleanliness

@@ -215,6 +215,23 @@ describe('WhatsApp Business API integration', () => {
       expect(sent.text.body).toBe(pipelineResult.response);
     });
 
+    it('emergency and diagnosis messages bypass the pipeline with a safety reply', async () => {
+      const res = await request('POST', '/api/webhooks/whatsapp',
+        metaPayload({ body: 'I have chest pain, book me an appointment',  }));
+      expect(res.status).toBe(200);
+      expect(executePipelineMock).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
+      expect(sent.text.body).toContain('medical emergency');
+
+      const res2 = await request('POST', '/api/webhooks/whatsapp',
+        metaPayload({ body: 'What medicine should I take for fever?',  }));
+      expect(res2.status).toBe(200);
+      expect(executePipelineMock).not.toHaveBeenCalled();
+      const sent2 = JSON.parse(fetchMock.mock.calls[1][1].body);
+      expect(sent2.text.body).toContain('cannot diagnose');
+    });
+
     it('reuses the same conversation for follow-ups from the same sender', async () => {
       await request('POST', '/api/webhooks/whatsapp', metaPayload({ body: 'First message', from: '19998887777' }));
       await request('POST', '/api/webhooks/whatsapp', metaPayload({ body: 'Second message', from: '19998887777' }));

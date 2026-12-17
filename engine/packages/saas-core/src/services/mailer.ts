@@ -148,7 +148,7 @@ export function renderWelcomeEmail(userName: string, verificationLink: string): 
         <table role="presentation" width="560" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:10px;overflow:hidden;border:1px solid #e5e7eb;">
           <tr>
             <td style="background-color:#6366f1;padding:20px 24px;">
-              <h1 style="margin:0;color:#ffffff;font-size:18px;">Welcome to Conversation Engine 👋</h1>
+              <h1 style="margin:0;color:#ffffff;font-size:18px;">Welcome to BurFlow 👋</h1>
             </td>
           </tr>
           <tr>
@@ -190,7 +190,7 @@ export function renderPasswordResetEmail(resetLink: string): string {
           <tr>
             <td style="padding:24px;">
               <p style="margin:0 0 16px;color:#374151;font-size:14px;line-height:1.5;">We received a request to reset the password for your account.</p>
-              <p style="margin:0 0 24px;color:#374151;font-size:14px;line-height:1.5;">Click the button below to choose a new password. This link expires in 24 hours.</p>
+              <p style="margin:0 0 24px;color:#374151;font-size:14px;line-height:1.5;">Click the button below to choose a new password. This link expires in 1 hour.</p>
               <p style="margin:0 0 24px;font-size:14px;">
                 <a href="${escapeHtml(resetLink)}" style="background-color:#6366f1;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:6px;display:inline-block;font-size:14px;font-weight:600;">Reset Password</a>
               </p>
@@ -233,7 +233,7 @@ export function createNodemailerSmtpTransport(
         ...(config.user ? { auth: { user: config.user, pass: config.pass || '' } } : {}),
       });
       await transporter.sendMail({
-        from: from || config.user || 'noreply@conversationengine.com',
+        from: from || config.user || 'BurFlow <onboarding@resend.dev>',
         to: message.to,
         subject: message.subject,
         html: message.html,
@@ -255,7 +255,7 @@ function loadNodemailer(): NodemailerLike {
 }
 
 export function createResendTransport(config: ResendConfig): MailTransport {
-  const from = config.from || 'Acme <onboarding@resend.dev>';
+  const from = config.from || process.env.EMAIL_FROM || 'BurFlow <onboarding@resend.dev>';
   return {
     async sendEmail(message: MailMessage): Promise<void> {
       const res = await fetch(RESEND_API_URL, {
@@ -271,6 +271,7 @@ export function createResendTransport(config: ResendConfig): MailTransport {
           html: message.html,
           text: message.text,
         }),
+        signal: AbortSignal.timeout(10000),
       });
       if (!res.ok) {
         const detail = (await res.text().catch(() => '')).slice(0, 300);
@@ -352,7 +353,7 @@ export class MailerService {
   ): Promise<void> {
     await this.send({
       to: recipients,
-      subject: opts.subject || 'Welcome to Conversation Engine — verify your email',
+      subject: opts.subject || 'Welcome to BurFlow — verify your email',
       html: renderWelcomeEmail(opts.userName, opts.verificationLink),
       text: [
         `Hi ${opts.userName},`,
@@ -374,7 +375,7 @@ export class MailerService {
       text: [
         'We received a request to reset the password for your account.',
         '',
-        `Reset your password here (expires in 24 hours): ${opts.resetLink}`,
+        `Reset your password here (expires in 1 hour): ${opts.resetLink}`,
         '',
         'If you did not request this, you can safely ignore this email.',
       ].join('\n'),
@@ -390,7 +391,7 @@ export class MailerService {
   static fromEnv(env: NodeJS.ProcessEnv = process.env): MailerService {
     // EMAIL_FROM is the documented sender for all transactional mail
     // (engine/.env.example); the MAILER_/RESEND_ names are legacy aliases.
-    const fromEmail = env.EMAIL_FROM || env.MAILER_FROM_EMAIL || env.RESEND_FROM_EMAIL || 'noreply@conversationengine.com';
+    const fromEmail = env.EMAIL_FROM || env.MAILER_FROM_EMAIL || env.RESEND_FROM_EMAIL || 'BurFlow <onboarding@resend.dev>';
 
     const smtpHost = env.MAILER_SMTP_HOST;
     const smtpPort = env.MAILER_SMTP_PORT ? parseInt(env.MAILER_SMTP_PORT, 10) : NaN;

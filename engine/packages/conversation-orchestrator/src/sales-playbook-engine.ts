@@ -268,9 +268,9 @@ function decideAction(
     pricingStrategy = 'recommend_plan';
     cta = {
       id: 'start-free-trial',
-      label: 'Start Free Trial',
+      label: 'Start Free',
       action: 'send_text',
-      payload: 'Start a free trial',
+      payload: 'How do I get started?',
       variant: 'primary',
     };
     recommendationStrategy = 'recommend_immediately';
@@ -323,9 +323,9 @@ function decideAction(
             }
           : {
               id: 'start-free-trial',
-              label: 'Start Free Trial',
+              label: 'Start Free',
               action: 'send_text',
-              payload: 'Start a free trial',
+              payload: 'How do I get started?',
               variant: 'primary',
             };
         rationale = ['The conversation is still in awareness, so the playbook keeps the experience educational and low pressure.'];
@@ -352,9 +352,9 @@ function decideAction(
             }
           : {
               id: 'start-free-trial',
-              label: 'Start Free Trial',
+              label: 'Start Free',
               action: 'send_text',
-              payload: 'Start a free trial',
+              payload: 'How do I get started?',
               variant: 'primary',
             };
         rationale = ['The user is ready to learn more, so the playbook extends the educational experience before pricing.'];
@@ -400,9 +400,9 @@ function decideAction(
               }
             : {
                 id: 'start-free-trial',
-                label: 'Start Free Trial',
+                label: 'Start Free',
                 action: 'send_text',
-                payload: 'Start a free trial',
+                payload: 'How do I get started?',
                 variant: 'primary',
               };
           rationale = ['Pricing readiness is insufficient, so the playbook preserves an educational path instead of pushing a pricing review.'];

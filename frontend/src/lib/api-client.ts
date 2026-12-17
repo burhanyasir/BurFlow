@@ -98,8 +98,8 @@ class ApiClient {
     return this.request<T>('PATCH', path, body);
   }
 
-  delete<T = ApiResponse>(path: string) {
-    return this.request<T>('DELETE', path);
+  delete<T = ApiResponse>(path: string, body?: unknown) {
+    return this.request<T>('DELETE', path, body);
   }
 
   async uploadFile(path: string, file: File, onProgress?: (pct: number) => void): Promise<ApiResponse> {

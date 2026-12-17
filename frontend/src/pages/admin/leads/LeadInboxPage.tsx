@@ -25,6 +25,7 @@ interface BookingRequest {
   time: string | null;
   service: string | null;
   partySize: number | null;
+  qualification?: Record<string, string | number> | null;
   requestedAt: string;
   decidedAt?: string | null;
   timezone?: string | null;
@@ -269,7 +270,7 @@ export default function LeadInboxPage() {
                 <button className="mt-2 text-sm text-[var(--color-accent-600)] hover:underline" onClick={loadBookings}>Retry</button>
               </div>
             ) : bookings.length === 0 ? (
-              <p className="text-sm text-[var(--color-neutral-500)] py-4 text-center">No booking requests yet. Demo, appointment and table requests will appear here.</p>
+              <p className="text-sm text-[var(--color-neutral-500)] py-4 text-center">No booking requests yet. Demo, appointment, table, viewing and counselling requests will appear here.</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
@@ -296,7 +297,14 @@ export default function LeadInboxPage() {
                             <ContactLinks booking={booking} />
                           </td>
                           <td className="py-3 text-[var(--color-neutral-700)]">{booking.date || '—'}{booking.time ? ` at ${booking.time}` : ''}</td>
-                          <td className="py-3 text-[var(--color-neutral-700)]">{booking.service || '—'}</td>
+                          <td className="py-3 text-[var(--color-neutral-700)]">
+                            <div>{booking.service || '—'}</div>
+                            {booking.qualification && Object.entries(booking.qualification).filter(([k, v]) => v && !(k === 'notes' && v === 'skipped')).length > 0 && (
+                              <div className="text-xs text-[var(--color-neutral-500)]">
+                                {Object.entries(booking.qualification).filter(([k, v]) => v && !(k === 'notes' && v === 'skipped')).map(([k, v]) => `${k}: ${v}`).join(' · ')}
+                              </div>
+                            )}
+                          </td>
                           <td className="py-3 text-[var(--color-neutral-700)]">{booking.partySize ? `Party of ${booking.partySize}` : '—'}</td>
                           <td className="py-3"><Badge variant={badge.variant} size="sm">{badge.label}</Badge></td>
                           <td className="py-3 text-right">

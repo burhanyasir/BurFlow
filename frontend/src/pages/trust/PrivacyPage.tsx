@@ -15,12 +15,16 @@ const sections = [
     body: 'Conversation and lead data are used to deliver replies, show the workspace owner their conversations, leads, and analytics, and operate the service. Website content is used only to answer questions for that customer\'s workspace. Account data is used to run the account, send service email (such as lead alerts and account notices via Resend), and process subscriptions through Whop.',
   },
   {
+    title: 'Visitor Behaviour Signals',
+    body: 'On a customer\'s site, the widget also records coarse, aggregate behaviour signals so the owner can see where visitors need help: page type, the page path (without query strings), dwell and scroll buckets, an allowlisted traffic-source category (such as "google" or "direct" — never the full referring URL), and a one-way hash of an ephemeral per-tab session key. We do not collect names, form values, keystrokes, mouse trails, device fingerprints, or IP addresses for this, owners only ever see aggregates, and collection stops entirely when the visitor\'s browser sends Do Not Track, when the site sets the widget\'s behaviour opt-out, or when the visitor has opted out. These signals are stored with the workspace\'s analytics and deleted with the workspace.',
+  },
+  {
     title: 'Where Data Is Processed',
     body: 'Our website is hosted on Vercel, our API on Render, and our database on Neon (PostgreSQL). Email is sent through Resend and payments through Whop. AI providers process conversation text as described above. These providers may process data in the United States and other countries, so data may be transferred outside your country. The full list is on our subprocessors page.',
   },
   {
     title: 'Data Retention and Deletion',
-    body: 'Workspace data (conversations, leads, knowledge base, configuration) is kept while the workspace is active. Workspace owners can delete their workspace from dashboard settings, and can request deletion of specific data through the contact page; we delete the requested data from our primary systems and it then cycles out of provider backups on their normal schedule. Billing records held by Whop are subject to Whop\'s retention. We do not promise fixed deletion timelines we cannot verify with every provider — contact us and we will confirm what was deleted.',
+    body: 'Workspace data (conversations, leads, knowledge base, configuration, analytics) is kept while the workspace is active; we do not automatically purge it on a fixed schedule, so owners who want data gone should delete it. Workspace owners can delete individual leads and conversations, delete their whole workspace, or delete their entire account (including every workspace they own) from dashboard settings — deletion removes the data from our primary systems, including the knowledge-base index, and it then cycles out of provider backups on their normal schedule. Specific-data deletion can also be requested through the contact page. Billing records held by Whop are subject to Whop\'s retention. We do not promise fixed deletion timelines we cannot verify with every provider — contact us and we will confirm what was deleted.',
   },
   {
     title: 'Cookies and Browser Storage',
@@ -32,11 +36,11 @@ const sections = [
   },
   {
     title: 'Your Choices',
-    body: 'Workspace owners can access and export their conversations and leads from the dashboard, correct account details, and request deletion as described above. Visitors who shared contact details with a business through its widget should contact that business, or us through the contact page, to have those details removed.',
+    body: 'Workspace owners can export their leads and conversations, correct account details, and delete leads, conversations, their workspace, or their whole account as described above. Visitors who shared contact details with a business through its widget should contact that business, or us through the contact page, to have those details removed — the business can delete the lead and conversation from its workspace.',
   },
   {
     title: 'Contact for Privacy Questions',
-    body: 'For privacy-related inquiries, data subject requests, or questions about this policy, contact us through the contact page. Last updated: December 14, 2026.',
+    body: 'For privacy-related inquiries, data subject requests, or questions about this policy, contact us through the contact page. Last updated: December 17, 2026.',
   },
 ];
 

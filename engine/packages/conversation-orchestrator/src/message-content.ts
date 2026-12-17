@@ -42,6 +42,20 @@ export interface NormalizedContent {
 /** Matches MESSAGE_MAX in saas-api validate.ts (visitor message cap). */
 const DEFAULT_MAX_LENGTH = 4000;
 
+/**
+ * Multimodal abuse caps. Text length was capped, but block count and
+ * image payload size were not: a single chat request could carry
+ * thousands of blocks or several multi-MB base64 data URIs (up to the
+ * 10MB body limit), all regex-validated and buffered before the text
+ * was stripped — pure CPU/memory cost burn on a public endpoint, since
+ * images never reach the text pipeline. Legitimate clients send a
+ * handful of blocks and at most a few screenshots.
+ */
+export const MAX_CONTENT_BLOCKS = 16;
+export const MAX_IMAGE_BLOCKS = 4;
+/** ~3MB of image bytes once base64-decoded. */
+export const MAX_IMAGE_DATA_URI_LENGTH = 4_000_000;
+
 export function normalizeMessageContent(
   content: unknown,
   maxLength: number = DEFAULT_MAX_LENGTH,
@@ -66,6 +80,12 @@ export function normalizeToNormalizedContent(
   }
 
   if (Array.isArray(content)) {
+    if (content.length > MAX_CONTENT_BLOCKS) {
+      throw new PayloadValidationError(
+        `Message content has too many blocks (max ${MAX_CONTENT_BLOCKS}).`,
+        'TOO_MANY_BLOCKS',
+      );
+    }
     return checkLength(
       content.reduce<NormalizedContent>(
         (acc, block, index) => mergeBlock(acc, block, index),
@@ -112,7 +132,19 @@ function mergeBlock(
   }
 
   if (type === 'image' || type === 'image_url' || (type === undefined && 'image_url' in b)) {
+    if (acc.imageCount >= MAX_IMAGE_BLOCKS) {
+      throw new PayloadValidationError(
+        `Message content has too many images (max ${MAX_IMAGE_BLOCKS}).`,
+        'TOO_MANY_IMAGES',
+      );
+    }
     const url = extractImageUrl(b, index);
+    if (url.length > MAX_IMAGE_DATA_URI_LENGTH) {
+      throw new PayloadValidationError(
+        'Image payload is too large.',
+        'IMAGE_TOO_LARGE',
+      );
+    }
     const mime = dataUriMimeType(url);
     if (!mime || !ALLOWED_IMAGE_MIME_TYPES.has(mime)) {
       throw new PayloadValidationError(

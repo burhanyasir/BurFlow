@@ -29,7 +29,7 @@ function inferProductsAndServices(industry: string): string[] {
     return ['Product guidance', 'Implementation support'];
   }
   if (normalized.includes('ecom') || normalized.includes('retail') || normalized.includes('commerce')) {
-    return ['Product discovery', 'Checkout support'];
+    return ['Product discovery', 'Shipping & returns guidance'];
   }
   if (normalized.includes('health') || normalized.includes('medical') || normalized.includes('care')) {
     return ['Patient support', 'Consultation guidance'];
@@ -38,7 +38,7 @@ function inferProductsAndServices(industry: string): string[] {
     return ['Case support', 'Consultation guidance'];
   }
   if (normalized.includes('rest') || normalized.includes('hotel') || normalized.includes('food')) {
-    return ['Booking support', 'Service guidance'];
+    return ['Booking requests', 'Service guidance'];
   }
   return ['Core offering', 'Support guidance'];
 }
@@ -105,7 +105,7 @@ export function deriveBusinessIntelligenceSnapshot(params: {
   const salesReadinessScore = Math.min(100, 40 + (hasWidget ? 15 : 0) + (hasFaqs ? 10 : 0) + (hasFiles ? 12 : 0) + (hasConversations ? 8 : 0));
 
   const serviceLabel = productsAndServices[0]?.toLowerCase() || 'service';
-  const welcomeMessage = `Welcome to ${businessName} 👋 I can help you choose the right ${serviceLabel}, compare pricing, answer questions, or book a demo.`;
+  const welcomeMessage = `Welcome to ${businessName} 👋 I can help you choose the right ${serviceLabel}, compare pricing, answer questions, or request a demo.`;
 
   const suggestedQuestions = [
     `View ${productsAndServices[0] || 'Products'}`,

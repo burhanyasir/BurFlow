@@ -56,6 +56,21 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   private static TOP_K = 6;
   /** Corpus cap loaded per tenant for ranking. */
   private static MAX_CORPUS_CHUNKS = 400;
+  /** Cache bounds: chunk entries hold up to MAX_CORPUS_CHUNKS texts each,
+   *  and query-embedding keys are visitor-supplied question text, so none
+   *  of these maps may grow without limit over a long-lived process. */
+  private static MAX_CACHED_TENANTS = 100;
+  private static MAX_QUERY_EMBEDDINGS = 500;
+
+  private setCapped<V>(map: Map<string, V>, key: string, value: V, cap: number): void {
+    map.delete(key); // refresh eviction order
+    map.set(key, value);
+    while (map.size > cap) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
 
   constructor(
     private repo: TopicResponseTemplateRepository,
@@ -90,7 +105,10 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     if (!db) return 0;
     try {
       const row = db.prepare(
-        'SELECT COUNT(*) AS c FROM kb_chunks WHERE tenant_id = ? AND LENGTH(content) > 0',
+        `SELECT COUNT(*) AS c FROM kb_chunks
+         LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
+         WHERE kb_chunks.tenant_id = ? AND LENGTH(kb_chunks.content) > 0
+           AND (kb_documents.id IS NULL OR kb_documents.status != 'deleted')`,
       ).get(tenantId) as any;
       return Number(row?.c || 0);
     } catch {
@@ -109,7 +127,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     if (cached && Date.now() - cached.ts < this.CACHE_TTL) return cached.rows;
     try {
       const rows = this.repo.findByTenant(tenantId) as any[];
-      this.topicCache.set(tenantId, { rows, ts: Date.now() });
+      this.setCapped(this.topicCache, tenantId, { rows, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_CACHED_TENANTS * 5);
       return rows;
     } catch {
       return cached?.rows || [];
@@ -238,7 +256,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     // chunks seconds later, and a cached empty read kept answering
     // "no details" for the full TTL after knowledge arrived.
     if (chunks.length > 0) {
-      this.chunkCache.set(tenantId, { chunks, ts: Date.now() });
+      this.setCapped(this.chunkCache, tenantId, { chunks, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_CACHED_TENANTS);
     }
     return chunks;
   }
@@ -284,7 +302,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       // Portable across SQLite/PostgreSQL: LOWER + LIKE + CASE. Terms are
       // [a-z0-9] after tokenizeForSearch, so no LIKE wildcards to escape.
       const scoreExpr = terms
-        .map(() => "(CASE WHEN LOWER(content) LIKE ? OR LOWER(COALESCE(metadata, '')) LIKE ? THEN 1 ELSE 0 END)")
+        .map(() => "(CASE WHEN LOWER(kb_chunks.content) LIKE ? OR LOWER(COALESCE(kb_chunks.metadata, '')) LIKE ? THEN 1 ELSE 0 END)")
         .join(' + ');
       // Silent-e stems (price/size) must still prefilter-match
       // pricing/sizing in chunk text; ranking then exact-matches
@@ -293,10 +311,15 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
         const needle = t.endsWith('e') && t.length > 3 ? t.slice(0, -1) : t;
         return [`%${needle}%`, `%${needle}%`];
       });
+      // Deleted documents must not resurrect through the prefilter:
+      // the newest-corpus load already excludes them, this query did
+      // not, so a deleted page matching the question came back.
       const rows = db.prepare(
-        `SELECT content, metadata, (${scoreExpr}) AS term_hits FROM kb_chunks
-         WHERE tenant_id = ? AND content IS NOT NULL AND LENGTH(content) > 0
-         ORDER BY term_hits DESC, created_at DESC LIMIT ?`,
+        `SELECT kb_chunks.content, kb_chunks.metadata, (${scoreExpr}) AS term_hits FROM kb_chunks
+         LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
+         WHERE kb_chunks.tenant_id = ? AND kb_chunks.content IS NOT NULL AND LENGTH(kb_chunks.content) > 0
+           AND (kb_documents.id IS NULL OR kb_documents.status != 'deleted')
+         ORDER BY term_hits DESC, kb_chunks.created_at DESC LIMIT ?`,
       ).all(...likeParams, tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS) as Array<{
         content: string; metadata: string | null; term_hits: number;
       }>;
@@ -386,7 +409,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
         console.error('[KnowledgeLookup] Query embedding failed; keyword ranking only:', err);
       }
     }
-    this.queryEmbeddingCache.set(cacheKey, { vector, ts: Date.now() });
+    this.setCapped(this.queryEmbeddingCache, cacheKey, { vector, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_QUERY_EMBEDDINGS);
     return vector;
   }
 

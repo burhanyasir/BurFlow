@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { LeadRepository, TenantRepository, assertPublicUrl, fetchPublicUrl, SsrfBlockedError, WHOP_TIERS, WHOP_TRIAL_DAYS, isWhopConfigured } from '@conversation-engine/saas-core';
+import { LeadRepository, TenantRepository, assertPublicUrl, fetchPublicUrl, SsrfBlockedError, WHOP_TIERS, WHOP_TRIAL_DAYS, isWhopConfigured, whopCheckoutConfigState } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validateRequiredEnum, validationError } from '../middleware/validate';
 import { isDemoSeedAllowed } from '../middleware/auth';
@@ -157,7 +157,7 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
           name: t.name,
           priceMonthly: t.monthly.price,
           priceYearly: t.yearly.price,
-          checkoutConfigured: Boolean(t.monthly.checkoutUrl || t.yearly.checkoutUrl),
+          checkoutConfigured: whopCheckoutConfigState(t.id, 'month') === 'bound' || whopCheckoutConfigState(t.id, 'year') === 'bound',
         })),
       ],
     });
@@ -282,6 +282,8 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
           subject: `New ${source} lead from BurFlow site`,
           text: summary,
           html: `<pre>${summary.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre>`,
+        }).then((sent) => {
+          if (!sent) createContextLogger(logger).error('Sales notification email was not delivered');
         }).catch((err: any) => {
           createContextLogger(logger).error({ err }, 'Sales notification email failed (non-fatal)');
         });

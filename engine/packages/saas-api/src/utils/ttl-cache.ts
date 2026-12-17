@@ -9,7 +9,7 @@ export interface TtlCache<T> {
   clear(): void;
 }
 
-export function createTtlCache<T>(ttlMs: number): TtlCache<T> {
+export function createTtlCache<T>(ttlMs: number, maxEntries = 1000): TtlCache<T> {
   const store = new Map<string, { value: T; expiresAt: number }>();
 
   const sweep = setInterval(() => {
@@ -31,7 +31,16 @@ export function createTtlCache<T>(ttlMs: number): TtlCache<T> {
       return entry.value;
     },
     set(key: string, value: T): void {
+      // Bounded: keys embed tenant/page params, so distinct keys are
+      // caller-controlled and must not grow memory without limit.
+      // Re-insert to refresh eviction order, then evict oldest first.
+      store.delete(key);
       store.set(key, { value, expiresAt: Date.now() + ttlMs });
+      while (store.size > maxEntries) {
+        const oldest = store.keys().next().value;
+        if (oldest === undefined) break;
+        store.delete(oldest);
+      }
     },
     clear(): void {
       store.clear();

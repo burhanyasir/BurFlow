@@ -71,7 +71,7 @@ The agent captures email, company info, and booking details. Qualified leads get
 | Product awareness | Basic FAQ matching | Full product/pricing understanding |
 | Qualification | None or rule-based | AI-driven buying intent detection |
 | Conversation quality | Scripted responses | Natural, grounded dialogue |
-| Demo booking | Usually separate | Built-in calendar integration |
+| Demo booking | Usually separate | Built-in booking requests your team confirms |
 | Setup time | Days to weeks | Under 10 minutes |
 | Pricing awareness | Manual config | Automatic from pricing pages |
 | Objection handling | Generic | Context-aware with proof points |
@@ -109,7 +109,7 @@ Responses should cite sources from your website. This prevents hallucinations an
 The agent should detect high-intent signals (pricing questions, competitor comparisons) and adjust its approach accordingly.
 
 **4. Integration ecosystem**
-Check for native integrations with your CRM (HubSpot, Salesforce), scheduling tools (Calendly), and communication channels (Slack).
+Check how leads reach your CRM and team. BurFlow, for example, sends lead events via generic webhooks (which you can point at Zapier or your own endpoint) and lead alerts to Slack — it does not offer native HubSpot, Salesforce, or Calendly integrations, and booking is a request your team confirms, not a calendar sync.
 
 **5. Pricing model**
 Look for usage-based pricing that scales with your traffic. Avoid per-seat pricing that punishes growth.`,

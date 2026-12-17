@@ -25,7 +25,11 @@ export interface WhopTierConfig {
   countryOverrides?: WhopCountryPriceOverride[];
 }
 
-export const WHOP_TRIAL_DAYS = 14;
+// No trial is offered: new accounts start on the Free plan and paid
+// plans activate only after Whop payment. Kept as an explicit 0 so
+// API consumers render no trial promise. (Whop 'trialing' membership
+// status handling elsewhere stays for provider-side states.)
+export const WHOP_TRIAL_DAYS = 0;
 
 function tier(
   id: string,
@@ -99,6 +103,57 @@ export function getTierCheckoutUrl(id: string, interval: 'month' | 'year'): stri
   return interval === 'year' ? t.yearly.checkoutUrl : t.monthly.checkoutUrl;
 }
 
+/**
+ * Tenant-bound checkout configuration. A checkout is only safe to sell
+ * when the server can create a Whop checkout configuration carrying
+ * the tenant id in metadata: that needs WHOP_API_KEY + WHOP_ACCOUNT_ID
+ * + the tier/interval variant id. Static WHOP_CHECKOUT_* purchase
+ * links are unbound (the purchase can credit no workspace) and never
+ * count as configured checkout.
+ *
+ *  - 'bound':   all pieces present for this tier/interval.
+ *  - 'partial': some Whop config exists but a piece is missing —
+ *               callers must error, never fall back to a static link.
+ *  - 'none':    no Whop config at all — checkout honestly unavailable
+ *               (owner-reviewed plan request is the fallback).
+ */
+export type WhopCheckoutConfigState = 'bound' | 'partial' | 'none';
+
+function envValue(name: string): string {
+  return (process.env[name] || '').trim();
+}
+
+export function whopVariantId(id: string, interval: 'month' | 'year'): string {
+  const tier = getTierById(id);
+  if (!tier) return '';
+  const suffix = interval === 'year' ? 'YEARLY' : 'MONTHLY';
+  return (
+    envValue(`WHOP_PLAN_${tier.envKey}_${suffix}`) ||
+    envValue(`WHOP_VARIANT_${tier.envKey}_${suffix}`) ||
+    (interval === 'year' ? tier.yearly.whopPlanId : tier.monthly.whopPlanId) ||
+    ''
+  );
+}
+
+export function whopCheckoutConfigState(id: string, interval: 'month' | 'year'): WhopCheckoutConfigState {
+  const tier = getTierById(id);
+  if (!tier) return 'none';
+  const apiKey = envValue('WHOP_API_KEY');
+  const accountId = envValue('WHOP_ACCOUNT_ID');
+  const variantId = whopVariantId(id, interval);
+  if (apiKey && accountId && variantId) return 'bound';
+  const suffix = interval === 'year' ? 'YEARLY' : 'MONTHLY';
+  const anyConfig = Boolean(
+    apiKey || accountId || variantId ||
+    envValue(`WHOP_CHECKOUT_${tier.envKey}_${suffix}`) ||
+    (interval === 'year' ? tier.yearly.checkoutUrl : tier.monthly.checkoutUrl),
+  );
+  return anyConfig ? 'partial' : 'none';
+}
+
+/** True only when at least one tier/interval can sell tenant-bound. */
 export function isWhopConfigured(): boolean {
-  return WHOP_TIERS.some((t) => t.monthly.checkoutUrl || t.yearly.checkoutUrl);
+  return WHOP_TIERS.some(
+    (t) => whopCheckoutConfigState(t.id, 'month') === 'bound' || whopCheckoutConfigState(t.id, 'year') === 'bound',
+  );
 }

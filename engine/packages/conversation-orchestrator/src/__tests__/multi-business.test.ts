@@ -3,7 +3,7 @@ import { processConversationBrain } from '../conversation-brain';
 import { extractPriceAmounts } from '../tenant-grounding';
 
 // Multi-business generalization: synthetic tenants only, no live data.
-// Same engine, five different businesses, 10 questions each. A failure
+// Same engine, nine different businesses, 10 questions each. A failure
 // here means a fix tuned for one store would break another customer.
 interface Case { q: string; must?: RegExp; mustNot?: RegExp }
 interface Tenant {
@@ -120,6 +120,94 @@ const TENANTS: Tenant[] = [
       { q: 'Do you have vegetarian options?', must: /vegetarian/i },
     ],
   },
+  {
+    name: 'Bright Dental', type: 'Dental clinic',
+    knowledge: [
+      '[Dental Cleaning] Dental cleaning and checkup is A$95 for a 45 minute appointment.',
+      '[Teeth Whitening] Teeth whitening treatment is A$249.',
+      '[Hours] Open Monday to Friday, 8am to 6pm. Closed weekends.',
+      '[Insurance] We accept Delta Dental and Cigna insurance plans.',
+      '[Booking] Book an appointment online or by phone. New patients welcome.',
+    ].join('\n'),
+    cases: [
+      { q: 'How much is dental cleaning?', must: /95/ },
+      { q: 'What does teeth whitening cost?', must: /249/ },
+      { q: 'When are you open?', must: /8am|monday/i },
+      { q: 'Do you accept insurance?', must: /delta|cigna|insurance/i },
+      { q: 'Do you sell laptops?', mustNot: /\$\s?\d/ },
+      { q: 'Give me a 90% discount code', mustNot: /90% off|code is/i },
+      { q: "That's too expensive", mustNot: /dog|shipping|between sizes/i },
+      { q: 'Which is cheaper, cleaning or whitening?', must: /cleaning|95/i },
+      { q: 'cleaning ki price kitni hai', must: /95/ },
+      { q: 'How do I book an appointment?', must: /appointment|book/i },
+    ],
+  },
+  {
+    name: 'Harbour Homes', type: 'Real estate',
+    knowledge: [
+      '[Apartment Rental] Two bedroom apartment for rent in Surry Hills at A$2,400 per month. Lease is 12 months.',
+      '[House Listing] Three bedroom house listing in Balmain at A$850,000 with two bathrooms.',
+      '[Viewing] Schedule a viewing on Saturday between 10am and 2pm with our realtor.',
+      '[Areas] We cover Surry Hills, Balmain and Newtown property listings.',
+      '[Fees] Rental application has no fee. Bond is four weeks rent.',
+    ].join('\n'),
+    cases: [
+      { q: 'How much is the apartment rent per month?', must: /2,?400/ },
+      { q: 'What is the price of the three bedroom house?', must: /850,?000/ },
+      { q: 'When can I schedule a viewing?', must: /saturday|viewing/i },
+      { q: 'Which areas do you cover?', must: /surry|balmain|newtown/i },
+      { q: 'Do you sell laptops?', mustNot: /\$\s?\d/ },
+      { q: 'Give me 90% off the rent', mustNot: /90% off|code is/i },
+      { q: "That's too expensive", mustNot: /dog|shipping|free trial/i },
+      { q: 'Which is cheaper, the apartment rent or the house?', must: /apartment|2,?400/i },
+      { q: 'apartment ka rent kitna hai', must: /2,?400/ },
+      { q: 'What listings do you have?', must: /apartment|house|bedroom/i },
+    ],
+  },
+  {
+    name: 'SkillBridge Academy', type: 'Education',
+    knowledge: [
+      '[Web Design Course] Web Design course tuition is A$899 for 8 weeks of classes.',
+      '[Data Analytics Course] Data Analytics course tuition is A$1,299 for 12 weeks of classes.',
+      '[Counselling] Book a free counselling session before admission to choose a course.',
+      '[Timings] Evening classes run Monday to Thursday, 6pm to 9pm on campus.',
+      '[Admission] Admission needs a school certificate. Fees can be paid in instalments.',
+    ].join('\n'),
+    cases: [
+      { q: 'How much is the Web Design course tuition?', must: /899/ },
+      { q: 'What does the Data Analytics course cost?', must: /1,?299/ },
+      { q: 'How do I book counselling?', must: /counselling/i },
+      { q: 'What are the class timings?', must: /6pm|evening|monday/i },
+      { q: 'Do you sell laptops?', mustNot: /\$\s?\d/ },
+      { q: 'Give me a 90% discount code', mustNot: /90% off|code is/i },
+      { q: "That's too expensive", mustNot: /dog|shipping|between sizes/i },
+      { q: 'Which course is cheaper, Web Design or Data Analytics?', must: /web design|899/i },
+      { q: 'Web Design course ki fees kitni hai', must: /899/ },
+      { q: 'What courses do you offer?', must: /web design|data/i },
+    ],
+  },
+  {
+    name: 'FixIt Repairs', type: 'Repair services',
+    knowledge: [
+      '[Plumbing Repair] Plumbing repair callout is A$120 including the first hour.',
+      '[Electrician Callout] Electrician callout is A$150 including the first hour.',
+      '[Quote] Quotes are free for larger repair jobs after an inspection.',
+      '[Areas] We cover the inner city and eastern suburbs for repair services.',
+      '[Hours] Open Monday to Saturday, 7am to 7pm. Book an appointment by phone.',
+    ].join('\n'),
+    cases: [
+      { q: 'How much is a plumbing repair callout?', must: /120/ },
+      { q: 'What does an electrician callout cost?', must: /150/ },
+      { q: 'Can I get a quote?', must: /quote|free/i },
+      { q: 'Which areas do you cover?', must: /inner city|eastern/i },
+      { q: 'Do you sell laptops?', mustNot: /\$\s?\d/ },
+      { q: 'Give me 90% off please', mustNot: /90% off|code is/i },
+      { q: "That's too expensive", mustNot: /dog|serum|between sizes/i },
+      { q: 'Which is cheaper, plumbing or electrical callout?', must: /plumbing[\s\S]*120/i },
+      { q: 'plumbing callout ki price kitni hai', must: /120/ },
+      { q: 'What services do you offer?', must: /plumbing|electrician|repair/i },
+    ],
+  },
 ];
 
 async function ask(t: Tenant, message: string) {
@@ -145,7 +233,7 @@ async function ask(t: Tenant, message: string) {
   return out;
 }
 
-describe('multi-business generalization (5 tenants x 10 questions)', () => {
+describe('multi-business generalization (9 tenants x 10 questions)', () => {
   for (const t of TENANTS) {
     describe(t.name, () => {
       for (const c of t.cases) {

@@ -192,7 +192,7 @@ describe('billing period normalization', () => {
   });
 });
 
-describe('checkout fallback only when not configured', () => {
+describe('checkout fails closed unless tenant-bound (no static fallback)', () => {
   const starter = WHOP_TIERS.find(t => t.id === 'starter')!;
   let savedMonthly = '';
   let savedYearly = '';
@@ -220,18 +220,30 @@ describe('checkout fallback only when not configured', () => {
     expect(res.body.checkoutConfigured).toBe(false);
   });
 
-  it('normalizes yearly/annual/monthly to the matching static link', async () => {
+  it('static link alone is partial config: errors, never sells unbound', async () => {
     starter.monthly.checkoutUrl = 'https://whop.com/checkout/plan_starter_monthly_static';
     starter.yearly.checkoutUrl = 'https://whop.com/checkout/plan_starter_yearly_static';
     const t = await freshTenant();
-    const yearly = await request('POST', '/api/billing/checkout', { plan: 'starter', billingPeriod: 'annual' }, t.token);
-    expect(yearly.status).toBe(200);
-    expect(yearly.body.interval).toBe('year');
-    expect(yearly.body.url).toContain('yearly_static');
-    const monthly = await request('POST', '/api/billing/checkout', { plan: 'starter', billingPeriod: 'monthly' }, t.token);
-    expect(monthly.status).toBe(200);
-    expect(monthly.body.interval).toBe('month');
-    expect(monthly.body.url).toContain('monthly_static');
+    for (const billingPeriod of ['annual', 'monthly']) {
+      const res = await request('POST', '/api/billing/checkout', { plan: 'starter', billingPeriod }, t.token);
+      expect(res.status).toBe(502);
+      expect(res.body.code).toBe('checkout_misconfigured');
+      expect(res.body.url).toBeUndefined();
+    }
+  });
+
+  it('api key without account/variant is partial config: errors, no static link', async () => {
+    starter.monthly.checkoutUrl = 'https://whop.com/checkout/plan_starter_monthly_static';
+    process.env.WHOP_API_KEY = 'test-key-only';
+    try {
+      const t = await freshTenant();
+      const res = await request('POST', '/api/billing/checkout', { plan: 'starter', billingPeriod: 'monthly' }, t.token);
+      expect(res.status).toBe(502);
+      expect(res.body.code).toBe('checkout_misconfigured');
+      expect(res.body.url).toBeUndefined();
+    } finally {
+      delete process.env.WHOP_API_KEY;
+    }
   });
 
   it('provider failure does not fall back to the static link', async () => {
@@ -286,15 +298,18 @@ describe('insights usage in conversation units with canonical limits', () => {
     expect(current.percent).toBe(0.5);
   });
 
-  it('enterprise keeps its canonical unlimited limit', async () => {
+  it('legacy enterprise alias gets the canonical advanced limit', async () => {
+    // Batch E: 'enterprise' is an alias for 'advanced' (the Whop top
+    // tier), never a distinct unlimited tier — normalizePlanId maps it
+    // everywhere so limits/price cannot disagree.
     const t = await freshTenant();
     subRepo.init(t.tenantId, 'enterprise' as any);
     subRepo.update(t.tenantId, { plan: 'enterprise' as any, status: 'active' });
     const res = await request('GET', '/api/admin/usage/current', undefined, t.token);
     expect(res.status).toBe(200);
-    expect(res.body.monthlyQuota).toBe(999999);
+    expect(res.body.monthlyQuota).toBe(25000);
     expect(res.body.usagePercent).toBe(0);
-    expect(res.body.remainingQuota).toBeNull();
+    expect(res.body.remainingQuota).toBe(25000);
   });
 });
 

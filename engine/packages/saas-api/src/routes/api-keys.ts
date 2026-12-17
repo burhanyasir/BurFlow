@@ -31,6 +31,7 @@ async function syncKeyToPipeline(tenantId: string, apiKey: string, label: string
       method: 'POST',
       headers,
       body: JSON.stringify({ tenantId, apiKey, label, role }),
+      signal: AbortSignal.timeout(5000),
     });
   } catch { /* pipeline may not be available */ }
 }

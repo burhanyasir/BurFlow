@@ -34,7 +34,7 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
       <h2 className="text-2xl font-bold text-[var(--color-neutral-900)] mb-2">Verify the snippet is on your site</h2>
-      <p className="text-sm text-[var(--color-neutral-500)] mb-8">Confirm the snippet is on your site so your digital sales employee can start qualifying visitors, capturing leads, and booking demos. Continue unlocks only when this is verified — or when you explicitly skip.</p>
+      <p className="text-sm text-[var(--color-neutral-500)] mb-8">Confirm the snippet is on your site so your digital sales employee can start qualifying visitors, capturing leads, and taking demo requests. Continue unlocks only when this is verified — or when you explicitly skip.</p>
 
       <div className="space-y-6">
         <div className="bg-[var(--color-neutral-50)] rounded-xl p-4 border border-[var(--color-neutral-100)]">

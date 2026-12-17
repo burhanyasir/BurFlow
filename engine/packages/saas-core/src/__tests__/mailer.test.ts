@@ -271,3 +271,30 @@ describe('MailerService.fromEnv', () => {
     expect(mailer.transport).toBeDefined();
   });
 });
+
+describe('mailer copy truth', () => {
+  it('password reset copy says 1 hour (the real token TTL), not 24', async () => {
+    expect(renderPasswordResetEmail('https://app.example.com/reset-password?token=x'))
+      .toContain('expires in 1 hour');
+    const transport = new MockSmtpTransport();
+    const mailer = new MailerService({ transport, fromEmail: 'BurFlow <onboarding@resend.dev>' });
+    await mailer.sendPasswordReset('alice@acme.com', { resetLink: 'https://app.example.com/reset-password?token=x' });
+    expect(transport.sent[0].text).toContain('expires in 1 hour');
+    expect(transport.sent[0].text).not.toContain('24 hours');
+  });
+
+  it('welcome copy is BurFlow, not Conversation Engine', async () => {
+    expect(renderWelcomeEmail('Alice', 'https://app.example.com/verify-email?token=x'))
+      .toContain('Welcome to BurFlow');
+    const transport = new MockSmtpTransport();
+    const mailer = new MailerService({ transport, fromEmail: 'BurFlow <onboarding@resend.dev>' });
+    await mailer.sendWelcome('alice@acme.com', { userName: 'Alice', verificationLink: 'https://app.example.com/verify-email?token=x' });
+    expect(transport.sent[0].subject).toContain('BurFlow');
+    expect(transport.sent[0].subject).not.toContain('Conversation Engine');
+  });
+
+  it('default sender is the BurFlow onboarding address, not an unverified domain', () => {
+    expect(MailerService.fromEnv({} as NodeJS.ProcessEnv).fromEmail)
+      .toBe('BurFlow <onboarding@resend.dev>');
+  });
+});
