@@ -1306,6 +1306,15 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
   // An answer that was only dump/leak declines honestly.
   reply = sanitizeComposedAnswer(reply, kb);
   if (!reply) return OUT_OF_KNOWLEDGE_REPLY;
+  // False no-storage claims: a tool-page chunk ("calculated locally in
+  // your browser, never sent to our servers") must never answer a
+  // data-residency/GDPR question for the whole platform. Any reply
+  // claiming data is not stored / never leaves the browser declines
+  // honestly instead — residency is not selectable and chat data is
+  // stored to run the service.
+  if (/data is not stored|not stored on our servers|never sent to our servers|calculated locally in your browser|everything (?:is|stays) (?:calculated )?locally|no data (?:is )?(?:stored|collected|sent)/i.test(reply)) {
+    return OUT_OF_KNOWLEDGE_REPLY;
+  }
   const mentionsBurFlow = /burflow/i.test(reply) && !/burflow/i.test(kb);
   const ungroundedPrice = PLATFORM_PRICE_TOKENS.some((token) =>
     new RegExp(`(?<![A-Za-z])\\${escapeRegExp(token)}(?![\\d.])`).test(reply)
