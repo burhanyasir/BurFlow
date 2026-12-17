@@ -35,6 +35,12 @@ services:
       # --- Database (Neon PostgreSQL) ---
       - key: DATABASE_URL
         sync: false
+      # Async pg pool beside the sync bridge (chat latency). Default-on
+      # in code when DATABASE_URL is present; pinned explicit here so a
+      # blueprint deploy can never silently run sync-only. Set to "0"
+      # to opt out.
+      - key: BURFLOW_ASYNC_DB_POOL
+        value: "1"
 
       # --- Auth / security ---
       - key: JWT_SECRET

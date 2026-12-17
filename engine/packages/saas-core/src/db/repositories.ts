@@ -540,6 +540,17 @@ export class ConversationRepository {
     return { id, tenantId, sessionId, startedAt: now, messageCount: 0, status: 'active', sessionState: 'ai_managed', flagged: false, archived: false, tags: [], notes: [] } as Conversation;
   }
 
+  /** Async-pool mirror of `create`: same INSERT, same no-requery return. */
+  async createAsync(asyncDb: AsyncSqlDatabase, tenantId: string, sessionId: string): Promise<Conversation> {
+    const id = generateId();
+    const now = new Date().toISOString();
+    await asyncDb.run(
+      'INSERT INTO conversations (id, tenant_id, session_id, started_at, status, session_state) VALUES (?, ?, ?, ?, ?, ?)',
+      [id, tenantId, sessionId, now, 'active', 'ai_managed'],
+    );
+    return { id, tenantId, sessionId, startedAt: now, messageCount: 0, status: 'active', sessionState: 'ai_managed', flagged: false, archived: false, tags: [], notes: [] } as Conversation;
+  }
+
   findById(id: string): Conversation | null {
     const row = this.db.prepare('SELECT * FROM conversations WHERE id = ?').get(id) as any;
     return row ? this.mapRow(row) : null;
@@ -548,6 +559,15 @@ export class ConversationRepository {
   findBySession(tenantId: string, sessionId: string): Conversation | null {
     const row = this.db.prepare('SELECT * FROM conversations WHERE tenant_id = ? AND session_id = ?')
       .get(tenantId, sessionId) as any;
+    return row ? this.mapRow(row) : null;
+  }
+
+  /** Async-pool mirror of `findBySession`: same SQL, same mapRow. */
+  async findBySessionAsync(asyncDb: AsyncSqlDatabase, tenantId: string, sessionId: string): Promise<Conversation | null> {
+    const row = await asyncDb.get(
+      'SELECT * FROM conversations WHERE tenant_id = ? AND session_id = ?',
+      [tenantId, sessionId],
+    );
     return row ? this.mapRow(row) : null;
   }
 
@@ -632,6 +652,11 @@ export class ConversationRepository {
 
   incrementMessageCount(id: string): void {
     this.db.prepare('UPDATE conversations SET message_count = message_count + 1 WHERE id = ?').run(id);
+  }
+
+  /** Async-pool mirror of `incrementMessageCount`: same UPDATE. */
+  async incrementMessageCountAsync(asyncDb: AsyncSqlDatabase, id: string): Promise<void> {
+    await asyncDb.run('UPDATE conversations SET message_count = message_count + 1 WHERE id = ?', [id]);
   }
 
   updateStatus(id: string, status: string): Conversation | null {
@@ -776,6 +801,17 @@ export class MessageRepository {
     return { id, conversationId: data.conversationId, tenantId: data.tenantId, role: data.role, content: data.content, sequenceNumber: data.sequenceNumber, tokenCount: data.tokenCount, latencyMs: data.latencyMs, safetyFlags: data.safetyFlags, sender: data.sender, createdAt: now } as Message;
   }
 
+  /** Async-pool mirror of `create`: same INSERT, same no-requery return. */
+  async createAsync(asyncDb: AsyncSqlDatabase, data: { conversationId: string; tenantId: string; role: Message['role']; content: string; sequenceNumber: number; tokenCount?: number; latencyMs?: number; safetyFlags?: string[]; sender?: 'agent' | 'bot'; idempotencyKey?: string }): Promise<Message> {
+    const id = generateId();
+    const now = new Date().toISOString();
+    await asyncDb.run(
+      'INSERT INTO messages (id, conversation_id, tenant_id, role, content, sequence_number, token_count, latency_ms, safety_flags, sender, idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [id, data.conversationId, data.tenantId, data.role, data.content, data.sequenceNumber, data.tokenCount || null, data.latencyMs || null, data.safetyFlags ? JSON.stringify(data.safetyFlags) : null, data.sender || null, data.idempotencyKey || null, now],
+    );
+    return { id, conversationId: data.conversationId, tenantId: data.tenantId, role: data.role, content: data.content, sequenceNumber: data.sequenceNumber, tokenCount: data.tokenCount, latencyMs: data.latencyMs, safetyFlags: data.safetyFlags, sender: data.sender, createdAt: now } as Message;
+  }
+
   findById(id: string): Message | null {
     const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as any;
     return row ? this.mapRow(row) : null;
@@ -821,6 +857,17 @@ export class MessageRepository {
     return rows.map(r => this.mapRow(r));
   }
 
+  /** Async-pool mirror of `listOperatorAfter`: same SQL, same mapRow. */
+  async listOperatorAfterAsync(asyncDb: AsyncSqlDatabase, tenantId: string, sessionId: string, after: number, limit = 50): Promise<Message[]> {
+    const rows = await asyncDb.query(
+      `SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id
+       WHERE c.tenant_id = ? AND c.session_id = ? AND m.sender = 'agent' AND m.sequence_number > ?
+       ORDER BY m.sequence_number ASC LIMIT ?`,
+      [tenantId, sessionId, after, limit],
+    );
+    return rows.map(r => this.mapRow(r));
+  }
+
   listByTenant(tenantId: string, page = 1, limit = 50): { messages: Message[]; total: number } {
     const total = (this.db.prepare('SELECT COUNT(*) as c FROM messages WHERE tenant_id = ?').get(tenantId) as any).c;
     const rows = this.db.prepare(
@@ -857,6 +904,24 @@ export class UsageRepository {
     return this.findById(id)!;
   }
 
+  /** Async-pool mirror of `getOrCreate`: same SELECT/INSERT/requery. */
+  async getOrCreateAsync(asyncDb: AsyncSqlDatabase, tenantId: string, period: string): Promise<UsageRecord> {
+    const existing = await asyncDb.get(
+      'SELECT * FROM usage_records WHERE tenant_id = ? AND period = ?',
+      [tenantId, period],
+    );
+    if (existing) return this.mapRow(existing);
+
+    const id = generateId();
+    const now = new Date().toISOString();
+    await asyncDb.run(
+      'INSERT INTO usage_records (id, tenant_id, period, recorded_at) VALUES (?, ?, ?, ?)',
+      [id, tenantId, period, now],
+    );
+    const row = await asyncDb.get('SELECT * FROM usage_records WHERE id = ?', [id]);
+    return this.mapRow(row);
+  }
+
   findById(id: string): UsageRecord | null {
     const row = this.db.prepare('SELECT * FROM usage_records WHERE id = ?').get(id) as any;
     return row ? this.mapRow(row) : null;
@@ -867,6 +932,13 @@ export class UsageRepository {
   incrementMessages(tenantId: string, period: string, count = 1): void {
     const r = this.db.prepare('UPDATE usage_records SET messages_used = messages_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period);
     if (!r.changes) { this.getOrCreate(tenantId, period); this.db.prepare('UPDATE usage_records SET messages_used = messages_used + ? WHERE tenant_id = ? AND period = ?').run(count, tenantId, period); }
+  }
+
+  /** Async-pool mirror of `incrementMessages`: same UPDATE + create-on-miss. */
+  async incrementMessagesAsync(asyncDb: AsyncSqlDatabase, tenantId: string, period: string, count = 1): Promise<void> {
+    const sql = 'UPDATE usage_records SET messages_used = messages_used + ? WHERE tenant_id = ? AND period = ?';
+    const r = await asyncDb.run(sql, [count, tenantId, period]);
+    if (!r.changes) { await this.getOrCreateAsync(asyncDb, tenantId, period); await asyncDb.run(sql, [count, tenantId, period]); }
   }
 
   incrementTokens(tenantId: string, period: string, count: number): void {
@@ -893,6 +965,14 @@ export class UsageRepository {
     const args = [d.messages || 0, d.tokens || 0, d.costUsd || 0, tenantId, period];
     const r = this.db.prepare(sql).run(...args);
     if (!r.changes) { this.getOrCreate(tenantId, period); this.db.prepare(sql).run(...args); }
+  }
+
+  /** Async-pool mirror of `incrementUsage`: same UPDATE + create-on-miss. */
+  async incrementUsageAsync(asyncDb: AsyncSqlDatabase, tenantId: string, period: string, d: { messages?: number; tokens?: number; costUsd?: number }): Promise<void> {
+    const sql = 'UPDATE usage_records SET messages_used = messages_used + ?, tokens_used = tokens_used + ?, cost_usd = cost_usd + ? WHERE tenant_id = ? AND period = ?';
+    const args = [d.messages || 0, d.tokens || 0, d.costUsd || 0, tenantId, period];
+    const r = await asyncDb.run(sql, args);
+    if (!r.changes) { await this.getOrCreateAsync(asyncDb, tenantId, period); await asyncDb.run(sql, args); }
   }
 
   incrementApiCalls(tenantId: string, period: string, count = 1): void {
@@ -1435,6 +1515,16 @@ export class AnalyticsRepository {
       .run(id, tenantId, event, JSON.stringify(properties), now);
   }
 
+  /** Async-pool mirror of `record`: same INSERT. */
+  async recordAsync(asyncDb: AsyncSqlDatabase, tenantId: string, event: string, properties: Record<string, unknown> = {}): Promise<void> {
+    const id = generateId();
+    const now = new Date().toISOString();
+    await asyncDb.run(
+      'INSERT INTO analytics_events (id, tenant_id, event, properties, occurred_at) VALUES (?, ?, ?, ?, ?)',
+      [id, tenantId, event, JSON.stringify(properties), now],
+    );
+  }
+
   query(tenantId: string, event?: string, from?: string, to?: string, page = 1, limit = 50): { events: AnalyticsEvent[]; total: number } {
     const conditions = ['tenant_id = ?'];
     const params: any[] = [tenantId];
@@ -1784,6 +1874,43 @@ export class UnansweredQuestionRepository {
     const cluster = new UnansweredQuestionClusterRepository(this.db)
       .findOrCreate(data.tenantId, topic, data.question.slice(0, 200), data.confidence);
     return this.create({ ...data, clusterId: cluster.id });
+  }
+
+  /**
+   * Async-pool mirror of `capture`: same topic derivation, same cluster
+   * find-or-create SQL as UnansweredQuestionClusterRepository.findOrCreate
+   * (only the cluster id is needed, so its requery is skipped), then the
+   * same INSERT + requery as `create`.
+   */
+  async captureAsync(asyncDb: AsyncSqlDatabase, data: { tenantId: string; conversationId: string; question: string; confidence: number; retrievalStatus?: string; escalationStatus?: string }): Promise<UnansweredQuestion> {
+    const topic = deriveUnansweredTopic(data.question);
+    const existingCluster = await asyncDb.get(
+      'SELECT * FROM unanswered_question_clusters WHERE tenant_id = ? AND topic = ?',
+      [data.tenantId, topic],
+    );
+    let clusterId: string;
+    if (existingCluster) {
+      await asyncDb.run(
+        'UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (avg_confidence + ?) / 2, last_occurrence_at = ? WHERE id = ?',
+        [data.confidence, new Date().toISOString(), existingCluster.id],
+      );
+      clusterId = existingCluster.id;
+    } else {
+      clusterId = generateId();
+      const now = new Date().toISOString();
+      await asyncDb.run(
+        'INSERT INTO unanswered_question_clusters (id, tenant_id, topic, question_pattern, occurrence_count, avg_confidence, last_occurrence_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [clusterId, data.tenantId, topic, data.question.slice(0, 200), 1, data.confidence, now, now],
+      );
+    }
+    const id = generateId();
+    const now = new Date().toISOString();
+    await asyncDb.run(
+      'INSERT INTO unanswered_questions (id, tenant_id, conversation_id, question, confidence, retrieval_status, escalation_status, cluster_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [id, data.tenantId, data.conversationId, data.question, data.confidence, data.retrievalStatus || 'unanswered', data.escalationStatus || 'none', clusterId, now],
+    );
+    const row = await asyncDb.get('SELECT * FROM unanswered_questions WHERE id = ?', [id]);
+    return this.mapRow(row);
   }
 
   create(data: { tenantId: string; conversationId: string; question: string; confidence: number; retrievalStatus?: string; escalationStatus?: string; clusterId?: string }): UnansweredQuestion {

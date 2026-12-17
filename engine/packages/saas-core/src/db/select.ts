@@ -100,23 +100,30 @@ export function assertSaaSMigrationsApplied(db: SqlDatabase): void {
 }
 
 /**
- * Async pool stage 1 — opt-in via BURFLOW_ASYNC_DB_POOL=1 (or true/yes/on).
+ * Async pool — default ON when DATABASE_URL is present, so production
+ * (PostgreSQL) gets the non-blocking seam without a flag flip; the sync
+ * bridge serialises every query behind one worker and is the chat
+ * latency bottleneck. Opt out explicitly with
+ * BURFLOW_ASYNC_DB_POOL=0/false/no/off. Without DATABASE_URL the pool
+ * stays off unless opted in with BURFLOW_ASYNC_DB_POOL=1/true/yes/on
+ * (local SQLite wrapper); an unrecognised explicit value stays off.
  *
- * Flag OFF (the default) returns null and opens NO extra connections:
- * behaviour is byte-for-byte the sync bridge alone. Flag ON creates the
- * async seam BESIDE the sync primary, against the SAME database:
+ * Disabled returns null and opens NO extra connections: behaviour is
+ * byte-for-byte the sync bridge alone. Enabled creates the async seam
+ * BESIDE the sync primary, against the SAME database:
  *   DATABASE_URL set → PgPoolDatabase (pg.Pool, max from
  *                      BURFLOW_ASYNC_DB_POOL_MAX, default 5, clamped 1–10)
  *   otherwise        → AsyncSqliteDatabase wrapping the sync primary
  *                      (closeUnderlying false — the sync seam owns it)
  *
- * Only flag-gated read-only paths (health readiness, widget config) use
- * it in stage 1; every write still goes through the sync bridge, so no
- * logical transaction ever spans the two seams.
+ * No logical transaction may span the two seams (different connections).
  */
 export function isAsyncDbPoolEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = (env.BURFLOW_ASYNC_DB_POOL || '').trim().toLowerCase();
-  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+  if (raw === '0' || raw === 'false' || raw === 'no' || raw === 'off') return false;
+  if (raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on') return true;
+  if (raw !== '') return false;
+  return Boolean((env.DATABASE_URL || '').trim());
 }
 
 export function asyncDbPoolMax(env: NodeJS.ProcessEnv = process.env): number {
@@ -134,18 +141,23 @@ export interface CreateAsyncDatabaseOptions {
   asyncFactory?: (url: string, max: number) => AsyncSqlDatabase;
 }
 
-/** Returns null when the flag is off — callers keep the sync path. */
+/**
+ * Returns null when disabled — callers keep the sync path. The URL may
+ * come from opts.databaseUrl or env.DATABASE_URL; either one present
+ * turns the pool on by default (see isAsyncDbPoolEnabled).
+ */
 export function createAsyncDatabase(opts: CreateAsyncDatabaseOptions): AsyncSqlDatabase | null {
   const env = opts.env ?? process.env;
-  if (!isAsyncDbPoolEnabled(env)) return null;
+  const databaseUrl = opts.databaseUrl || env.DATABASE_URL || undefined;
+  if (!isAsyncDbPoolEnabled({ ...env, DATABASE_URL: databaseUrl })) return null;
 
-  if (opts.databaseUrl) {
-    if (!/^postgres(ql)?:\/\//.test(opts.databaseUrl)) {
+  if (databaseUrl) {
+    if (!/^postgres(ql)?:\/\//.test(databaseUrl)) {
       throw new Error('DATABASE_URL must be a postgres:// or postgresql:// URL.');
     }
     const max = asyncDbPoolMax(env);
-    if (opts.asyncFactory) return opts.asyncFactory(opts.databaseUrl, max);
-    return new PgPoolDatabase(opts.databaseUrl, { max });
+    if (opts.asyncFactory) return opts.asyncFactory(databaseUrl, max);
+    return new PgPoolDatabase(databaseUrl, { max });
   }
 
   return new AsyncSqliteDatabase(opts.syncDb);

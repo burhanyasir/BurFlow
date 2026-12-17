@@ -8,6 +8,7 @@ import {
   WidgetConfigRepository,
   SubscriptionRepository,
   Lead,
+  type AsyncSqlDatabase,
 } from '@conversation-engine/saas-core';
 import { effectivePlanId } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
@@ -127,11 +128,11 @@ const widgetConfigCache = new Map<string, { wc: any; ts: number }>();
 // Plan + spend-cap reads were 2 sync DB ops before every brain turn.
 // 60s cache; spend cap is monthly, a minute of staleness is harmless.
 const planCostCache = new Map<string, { planId: string; cost: number; ts: number }>();
-function getCachedWidgetConfig(repo: WidgetConfigRepository, tenantId: string): any {
+async function getCachedWidgetConfig(repo: WidgetConfigRepository, tenantId: string, asyncDb?: AsyncSqlDatabase | null): Promise<any> {
   const cached = widgetConfigCache.get(tenantId);
   if (cached && Date.now() - cached.ts < 60_000) return cached.wc;
   try {
-    const wc = repo.get(tenantId);
+    const wc = asyncDb ? await repo.getAsync(asyncDb, tenantId) : repo.get(tenantId);
     widgetConfigCache.set(tenantId, { wc, ts: Date.now() });
     return wc;
   } catch {
@@ -280,7 +281,35 @@ export function createChatRoutes(
   unansweredRepo?: UnansweredQuestionRepository,
   widgetConfigRepo?: WidgetConfigRepository,
   subRepo?: SubscriptionRepository,
+  // Async DB pool (optional): when present, conversation/message/usage/
+  // analytics/unanswered/widget-config ops go through the async repo
+  // variants instead of blocking the event loop on the sync bridge.
+  // Absent/null keeps every path on the sync repos exactly as before.
+  // Lead capture/restore stays sync — LeadRepository has no async
+  // variant yet.
+  asyncDb?: AsyncSqlDatabase | null,
 ): Router {
+  // Async-or-sync repo helpers: one seam so call sites stay identical
+  // in behaviour whichever backend is wired.
+  const findConversationBySession = async (tenantId: string, sessionId: string) =>
+    asyncDb ? conversationRepo.findBySessionAsync(asyncDb, tenantId, sessionId)
+            : conversationRepo.findBySession(tenantId, sessionId);
+  const createConversation = async (tenantId: string, sessionId: string) =>
+    asyncDb ? conversationRepo.createAsync(asyncDb, tenantId, sessionId)
+            : conversationRepo.create(tenantId, sessionId);
+  const incrementMessageCount = async (id: string) => {
+    if (asyncDb) await conversationRepo.incrementMessageCountAsync(asyncDb, id);
+    else conversationRepo.incrementMessageCount(id);
+  };
+  const createMessage = async (data: Parameters<MessageRepository['create']>[0]) =>
+    asyncDb ? messageRepo.createAsync(asyncDb, data) : messageRepo.create(data);
+  const getOrCreateUsage = async (tenantId: string, period: string) =>
+    asyncDb ? usageRepo.getOrCreateAsync(asyncDb, tenantId, period)
+            : usageRepo.getOrCreate(tenantId, period);
+  const incrementUsageMessages = async (tenantId: string, period: string) => {
+    if (asyncDb) await usageRepo.incrementMessagesAsync(asyncDb, tenantId, period);
+    else usageRepo.incrementMessages(tenantId, period);
+  };
   const kb = kbProvider || new DefaultKnowledgeBaseProvider();
   const router = Router();
 
@@ -444,7 +473,11 @@ export function createChatRoutes(
         try {
           const starterOptions = leadOptions.getStarterOptions(tenantId!) || [];
           if (starterOptions.some(option => option.trim() === normalizedText.trim())) {
-            leadOptions.analyticsRepo.record(tenantId!, 'starter_chip_click', { option: normalizedText, sessionId: convSessionId });
+            if (asyncDb) {
+              await leadOptions.analyticsRepo.recordAsync(asyncDb, tenantId!, 'starter_chip_click', { option: normalizedText, sessionId: convSessionId });
+            } else {
+              leadOptions.analyticsRepo.record(tenantId!, 'starter_chip_click', { option: normalizedText, sessionId: convSessionId });
+            }
           }
         } catch (err: any) {
           createContextLogger(logger).error({ err }, 'Starter chip analytics failed');
@@ -458,10 +491,10 @@ export function createChatRoutes(
       let conversation: any = null;
       try {
         conversation = sessionId
-          ? conversationRepo.findBySession(tenantId!, sessionId)
+          ? await findConversationBySession(tenantId!, sessionId)
           : null;
         if (!conversation) {
-          conversation = conversationRepo.create(tenantId!, convSessionId);
+          conversation = await createConversation(tenantId!, convSessionId);
         }
       } catch (err: any) {
         persistenceDegraded = true;
@@ -506,17 +539,17 @@ export function createChatRoutes(
         };
         if (!persistenceDegraded) {
           try {
-            messageRepo.create({
+            await createMessage({
               conversationId: conversation.id, tenantId: tenantId!, role: 'user',
               content: normalizedText, sequenceNumber: conversation.messageCount + 1,
               idempotencyKey: idempotencyKey || undefined,
             });
-            messageRepo.create({
+            await createMessage({
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: crisis.reply, sequenceNumber: conversation.messageCount + 2,
             });
-            conversationRepo.incrementMessageCount(conversation.id);
-            conversationRepo.incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -565,10 +598,10 @@ export function createChatRoutes(
         };
         if (!persistenceDegraded) {
           try {
-            messageRepo.create({ conversationId: conversation.id, tenantId: tenantId!, role: 'user', content: normalizedText, sequenceNumber: conversation.messageCount + 1, idempotencyKey: idempotencyKey || undefined });
-            messageRepo.create({ conversationId: conversation.id, tenantId: tenantId!, role: 'assistant', content: STOP_REPLY, sequenceNumber: conversation.messageCount + 2 });
-            conversationRepo.incrementMessageCount(conversation.id);
-            conversationRepo.incrementMessageCount(conversation.id);
+            await createMessage({ conversationId: conversation.id, tenantId: tenantId!, role: 'user', content: normalizedText, sequenceNumber: conversation.messageCount + 1, idempotencyKey: idempotencyKey || undefined });
+            await createMessage({ conversationId: conversation.id, tenantId: tenantId!, role: 'assistant', content: STOP_REPLY, sequenceNumber: conversation.messageCount + 2 });
+            await incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -602,7 +635,7 @@ export function createChatRoutes(
           // Advanced workspace on the $500 spend cap (and legacy
           // 'enterprise' fell through to the $50 default).
           planId = effectivePlanId(sub);
-          currentCost = usageRepo.getOrCreate(tenantId!, period).costUsd || 0;
+          currentCost = (await getOrCreateUsage(tenantId!, period)).costUsd || 0;
           planCostCache.set(tenantId!, { planId, cost: currentCost, ts: Date.now() });
         } catch { persistenceDegraded = true; }
       }
@@ -619,7 +652,7 @@ export function createChatRoutes(
 
       if (!persistenceDegraded) {
         try {
-          messageRepo.create({
+          await createMessage({
             conversationId: conversation.id,
             tenantId: tenantId!,
             role: 'user',
@@ -722,7 +755,7 @@ export function createChatRoutes(
       let bookingBusinessType: string | undefined;
       if (widgetConfigRepo) {
         try {
-          const wc = getCachedWidgetConfig(widgetConfigRepo, tenantId!);
+          const wc = await getCachedWidgetConfig(widgetConfigRepo, tenantId!, asyncDb);
           const profile: Record<string, unknown> = { ...(wc?.businessProfile || {}) };
           if (wc?.companyName) profile.companyName = wc.companyName;
           if (wc?.allowedDomains?.length) {
@@ -766,12 +799,12 @@ export function createChatRoutes(
         };
         if (!persistenceDegraded) {
           try {
-            messageRepo.create({
+            await createMessage({
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: EMERGENCY_REPLY, sequenceNumber: conversation.messageCount + 2,
             });
-            conversationRepo.incrementMessageCount(conversation.id);
-            conversationRepo.incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -821,12 +854,12 @@ export function createChatRoutes(
         };
         if (!persistenceDegraded) {
           try {
-            messageRepo.create({
+            await createMessage({
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: diagnosisReply, sequenceNumber: conversation.messageCount + 2,
             });
-            conversationRepo.incrementMessageCount(conversation.id);
-            conversationRepo.incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id);
           } catch { /* answer still returned */ }
         }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
@@ -873,15 +906,15 @@ export function createChatRoutes(
         };
         if (!persistenceDegraded) {
           try {
-            messageRepo.create({
+            await createMessage({
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
               content: storeBlockedReply, sequenceNumber: conversation.messageCount + 2,
             });
-            conversationRepo.incrementMessageCount(conversation.id);
-            conversationRepo.incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id);
           } catch { /* answer still returned */ }
         }
-        try { usageRepo.incrementMessages(tenantId!, period); } catch { /* non-critical */ }
+        try { await incrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
         if (stream && !String(req.headers.accept || '').includes('application/json')) {
           res.setHeader('Content-Type', 'text/event-stream');
           res.setHeader('Cache-Control', 'no-cache');
@@ -1031,15 +1064,15 @@ export function createChatRoutes(
 
           if (!persistenceDegraded) {
             try {
-              messageRepo.create({
+              await createMessage({
                 conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
                 content: reply, sequenceNumber: conversation.messageCount + 2,
               });
-              conversationRepo.incrementMessageCount(conversation.id);
-              conversationRepo.incrementMessageCount(conversation.id);
+              await incrementMessageCount(conversation.id);
+              await incrementMessageCount(conversation.id);
             } catch { /* answer still returned */ }
           }
-          try { usageRepo.incrementMessages(tenantId!, period); } catch { /* non-critical */ }
+          try { await incrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
 
           const bookingPayload = {
             response: reply,
@@ -1131,15 +1164,15 @@ export function createChatRoutes(
 
                 if (!persistenceDegraded) {
                   try {
-                    messageRepo.create({
+                    await createMessage({
                       conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
                       content: reply, sequenceNumber: conversation.messageCount + 2,
                     });
-                    conversationRepo.incrementMessageCount(conversation.id);
-                    conversationRepo.incrementMessageCount(conversation.id);
+                    await incrementMessageCount(conversation.id);
+                    await incrementMessageCount(conversation.id);
                   } catch { /* answer still returned */ }
                 }
-                try { usageRepo.incrementMessages(tenantId!, period); } catch { /* non-critical */ }
+                try { await incrementUsageMessages(tenantId!, period); } catch { /* non-critical */ }
 
                 const dbPayload = {
                   response: reply,
@@ -1208,7 +1241,7 @@ export function createChatRoutes(
       let systemPromptHint: string | undefined;
       if (widgetConfigRepo) {
         try {
-          const wc = getCachedWidgetConfig(widgetConfigRepo, tenantId!);
+          const wc = await getCachedWidgetConfig(widgetConfigRepo, tenantId!, asyncDb);
           businessProfile = wc?.businessProfile ? { ...wc.businessProfile } : {};
           // Inject companyName so the brain's no-knowledge prompt can greet by name
           if (wc?.companyName) {
@@ -1335,7 +1368,7 @@ export function createChatRoutes(
 
       // Post-response persistence runs after the visitor's answer is
       // on its way: ~5 sync DB ops used to block every reply.
-      setImmediate(() => {
+      setImmediate(async () => {
        // Post-response bookkeeping must NEVER crash the process: an
        // uncaught throw here hits the uncaughtException shutdown in
        // index.ts and the next visitor gets a Render 502 page.
@@ -1357,13 +1390,15 @@ export function createChatRoutes(
         // add answers from the dashboard. Never fails the chat turn.
         if (pipelineResult.isFallback && unansweredRepo) {
           try {
-            unansweredRepo.capture({
+            const gap = {
               tenantId: tenantId!,
               conversationId: conversation.id,
               question: normalizedText.slice(0, 500),
               confidence: 0.15,
               retrievalStatus: 'unanswered',
-            });
+            };
+            if (asyncDb) await unansweredRepo.captureAsync(asyncDb, gap);
+            else unansweredRepo.capture(gap);
           } catch (err: any) {
             createContextLogger(logger).error({ err }, 'Failed to record unanswered question');
           }
@@ -1373,15 +1408,15 @@ export function createChatRoutes(
 
         if (!persistenceDegraded) {
           try {
-            messageRepo.create({
+            await createMessage({
               conversationId: conversation.id,
               tenantId: tenantId!,
               role: 'assistant',
               content: finalResponse,
               sequenceNumber: conversation.messageCount + 2,
             });
-            conversationRepo.incrementMessageCount(conversation.id);
-            conversationRepo.incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id);
+            await incrementMessageCount(conversation.id);
           } catch (err: any) {
             createContextLogger(logger).error({ err }, 'Assistant message persistence failed — answer still returned');
           }
@@ -1392,9 +1427,15 @@ export function createChatRoutes(
         const estimatedTokens = Math.ceil((normalizedText.length + finalResponse.length) / 4);
         const estimatedCost = estimatedTokens * 0.00004; // ~$0.04 per 1K tokens avg
         try {
-          (usageRepo as any).incrementUsage
-            ? usageRepo.incrementUsage(tenantId!, period, { messages: 1, tokens: estimatedTokens, costUsd: estimatedCost })
-            : (usageRepo.incrementMessages(tenantId!, period), usageRepo.incrementTokens(tenantId!, period, estimatedTokens), usageRepo.incrementCost(tenantId!, period, estimatedCost));
+          if (asyncDb) {
+            await usageRepo.incrementUsageAsync(asyncDb, tenantId!, period, { messages: 1, tokens: estimatedTokens, costUsd: estimatedCost });
+          } else if ((usageRepo as any).incrementUsage) {
+            usageRepo.incrementUsage(tenantId!, period, { messages: 1, tokens: estimatedTokens, costUsd: estimatedCost });
+          } else {
+            usageRepo.incrementMessages(tenantId!, period);
+            usageRepo.incrementTokens(tenantId!, period, estimatedTokens);
+            usageRepo.incrementCost(tenantId!, period, estimatedCost);
+          }
         } catch {} // non-critical — never fail the chat turn
        } catch (err: any) {
         createContextLogger(logger).error({ err, traceId }, 'Post-response chat bookkeeping failed — answer already returned');
@@ -1501,7 +1542,7 @@ export function createChatRoutes(
   // Only agent-sent messages are returned; AI responses arrive synchronously
   // through the POST /stream SSE channel, so nothing is duplicated client-side.
   // `after` is the highest sequence number the client has already rendered.
-  router.get('/history', chatHistoryLimiter, (req: Request, res: Response) => {
+  router.get('/history', chatHistoryLimiter, async (req: Request, res: Response) => {
     const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
     if (!sessionId) {
       return res.status(400).json({ error: 'sessionId query parameter is required' });
@@ -1513,7 +1554,9 @@ export function createChatRoutes(
 
     let operatorMessages: any[] = [];
     try {
-      operatorMessages = messageRepo.listOperatorAfter(req.tenantId!, sessionId, after, 50)
+      operatorMessages = (asyncDb
+        ? await messageRepo.listOperatorAfterAsync(asyncDb, req.tenantId!, sessionId, after, 50)
+        : messageRepo.listOperatorAfter(req.tenantId!, sessionId, after, 50))
         .map(m => ({
           id: m.id,
           conversationId: m.conversationId,
@@ -1535,7 +1578,7 @@ export function createChatRoutes(
   // OPERATOR_MESSAGE, TAKEOVER_ENDED) for this visitor session. The widget
   // subscribes once and renders operator messages / banners instantly instead
   // of waiting for the next poll tick.
-  router.get('/events', (req: Request, res: Response) => {
+  router.get('/events', async (req: Request, res: Response) => {
     const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
     if (!sessionId) {
       return res.status(400).json({ error: 'sessionId query parameter is required' });
@@ -1553,24 +1596,28 @@ export function createChatRoutes(
 
     const closeStream = openSessionEventStream(res, tenantId, sessionId);
     const close = () => { releaseStream(); closeStream(); };
+    req.on('close', close);
+    res.on('close', close);
 
     // If the session is already under human control when the visitor
     // subscribes, push the current state immediately.
     const state = handoff ? handoff.getSessionState(tenantId, sessionId) : 'ai_managed';
     if (state === 'human_takeover') {
-      const conversation = conversationRepo.findBySession(tenantId, sessionId);
-      if (conversation) {
-        writeSseEvent(res, {
-          type: 'TAKEOVER_STARTED',
-          sessionId,
-          conversationId: conversation.id,
-          payload: { agentId: conversation.assignedAgentId },
-        });
+      try {
+        const conversation = await findConversationBySession(tenantId, sessionId);
+        if (conversation && !res.writableEnded) {
+          writeSseEvent(res, {
+            type: 'TAKEOVER_STARTED',
+            sessionId,
+            conversationId: conversation.id,
+            payload: { agentId: conversation.assignedAgentId },
+          });
+        }
+      } catch (err: any) {
+        // Stream stays open; the next takeover event still arrives live.
+        createContextLogger(logger).error({ err }, 'Takeover state lookup failed — stream left open');
       }
     }
-
-    req.on('close', close);
-    res.on('close', close);
   });
 
   router.post('/', requireJsonObject, chatClientLimiter, chatTenantLimiter, (req: Request, res: Response) => handleChatRequest(req, res, false));

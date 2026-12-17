@@ -1,8 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
+  AnalyticsRepository,
   AsyncSqliteDatabase,
+  ConversationRepository,
+  MessageRepository,
   PgPoolDatabase,
   TenantRepository,
+  UnansweredQuestionRepository,
+  UsageRepository,
   UserRepository,
   WidgetConfigRepository,
   asyncDbPoolMax,
@@ -292,16 +297,36 @@ describe('AsyncSqliteDatabase — real SQLite, serialised', () => {
 });
 
 describe('createAsyncDatabase — flag gate', () => {
-  it('flag off returns null and opens nothing', () => {
+  it('no DATABASE_URL and no flag returns null; explicit opt-out wins over DATABASE_URL', () => {
     const sync = createDatabase(':memory:');
     expect(createAsyncDatabase({ syncDb: sync, env: {} })).toBeNull();
+    for (const v of ['0', 'false', 'no', 'off', ' OFF ']) {
+      expect(
+        createAsyncDatabase({
+          syncDb: sync,
+          databaseUrl: 'postgresql://unused',
+          env: { BURFLOW_ASYNC_DB_POOL: v },
+        }),
+      ).toBeNull();
+    }
+    sync.close();
+  });
+
+  it('default ON when DATABASE_URL is present (opts or env), no flag needed', () => {
+    const sync = createDatabase(':memory:');
+    const fakeAsync = new AsyncSqliteDatabase(sync);
+    const seen: string[] = [];
+    const factory = (url: string) => {
+      seen.push(url);
+      return fakeAsync;
+    };
     expect(
-      createAsyncDatabase({
-        syncDb: sync,
-        databaseUrl: 'postgresql://unused',
-        env: { BURFLOW_ASYNC_DB_POOL: '0' },
-      }),
-    ).toBeNull();
+      createAsyncDatabase({ syncDb: sync, databaseUrl: 'postgresql://unused/db', env: {}, asyncFactory: factory }),
+    ).toBe(fakeAsync);
+    expect(
+      createAsyncDatabase({ syncDb: sync, env: { DATABASE_URL: 'postgresql://unused/env-db' }, asyncFactory: factory }),
+    ).toBe(fakeAsync);
+    expect(seen).toEqual(['postgresql://unused/db', 'postgresql://unused/env-db']);
     sync.close();
   });
 
@@ -309,8 +334,16 @@ describe('createAsyncDatabase — flag gate', () => {
     for (const v of ['1', 'true', 'TRUE', 'yes', 'on', ' 1 ']) {
       expect(isAsyncDbPoolEnabled({ BURFLOW_ASYNC_DB_POOL: v })).toBe(true);
     }
-    for (const v of ['', '0', 'false', 'off', 'enabled']) {
+    for (const v of ['', '0', 'false', 'no', 'off', 'enabled']) {
       expect(isAsyncDbPoolEnabled({ BURFLOW_ASYNC_DB_POOL: v })).toBe(false);
+    }
+    // Unset flag + DATABASE_URL → on; opt-outs and junk stay off even then.
+    expect(isAsyncDbPoolEnabled({ DATABASE_URL: 'postgresql://unused' })).toBe(true);
+    expect(isAsyncDbPoolEnabled({ DATABASE_URL: '  ' })).toBe(false);
+    for (const v of ['0', 'false', 'no', 'off', 'enabled']) {
+      expect(
+        isAsyncDbPoolEnabled({ BURFLOW_ASYNC_DB_POOL: v, DATABASE_URL: 'postgresql://unused' }),
+      ).toBe(false);
     }
     expect(asyncDbPoolMax({})).toBe(5);
     expect(asyncDbPoolMax({ BURFLOW_ASYNC_DB_POOL_MAX: '3' })).toBe(3);
@@ -374,6 +407,86 @@ describe('repository async reads — parity with sync', () => {
       tenants.findBySlug(tenant.slug),
     );
     await expect(tenants.findByIdOrSlugAsync(asyncDb, 'missing')).resolves.toBeNull();
+    await asyncDb.close();
+    sync.close();
+  });
+});
+
+describe('chat repository async writes — parity with sync', () => {
+  it('conversation/message/usage/analytics/unanswered async methods match sync behaviour', async () => {
+    const sync = createDatabase(':memory:');
+    const users = new UserRepository(sync);
+    const tenants = new TenantRepository(sync);
+    const conversations = new ConversationRepository(sync);
+    const messages = new MessageRepository(sync);
+    const usage = new UsageRepository(sync);
+    const analytics = new AnalyticsRepository(sync);
+    const unanswered = new UnansweredQuestionRepository(sync);
+    const user = users.create({ email: 'chat@example.com', password: 'secret123', name: 'Chat' });
+    const tenant = tenants.create({ name: 'Chat Pets', ownerId: user.id });
+    const asyncDb = new AsyncSqliteDatabase(sync);
+
+    // Conversation: createAsync + findBySessionAsync + increment.
+    const conv = await conversations.createAsync(asyncDb, tenant.id, 'sess-1');
+    expect(conv).toMatchObject({ tenantId: tenant.id, sessionId: 'sess-1', messageCount: 0, status: 'active' });
+    await expect(conversations.findBySessionAsync(asyncDb, tenant.id, 'sess-1')).resolves.toEqual(
+      conversations.findBySession(tenant.id, 'sess-1'),
+    );
+    await expect(conversations.findBySessionAsync(asyncDb, tenant.id, 'missing')).resolves.toBeNull();
+    await conversations.incrementMessageCountAsync(asyncDb, conv.id);
+    await conversations.incrementMessageCountAsync(asyncDb, conv.id);
+    expect(conversations.findById(conv.id)?.messageCount).toBe(2);
+
+    // Messages: createAsync (visitor + operator) + listOperatorAfterAsync.
+    const visitor = await messages.createAsync(asyncDb, {
+      conversationId: conv.id, tenantId: tenant.id, role: 'user', content: 'price?', sequenceNumber: 1,
+    });
+    expect(messages.findById(visitor.id)?.content).toBe('price?');
+    await messages.createAsync(asyncDb, {
+      conversationId: conv.id, tenantId: tenant.id, role: 'assistant', content: 'operator here',
+      sequenceNumber: 2, sender: 'agent', safetyFlags: ['ok'],
+    });
+    await messages.createAsync(asyncDb, {
+      conversationId: conv.id, tenantId: tenant.id, role: 'assistant', content: 'bot here', sequenceNumber: 3, sender: 'bot',
+    });
+    const operator = await messages.listOperatorAfterAsync(asyncDb, tenant.id, 'sess-1', 0);
+    expect(operator).toEqual(messages.listOperatorAfter(tenant.id, 'sess-1', 0));
+    expect(operator.map((m) => m.content)).toEqual(['operator here']);
+    await expect(messages.listOperatorAfterAsync(asyncDb, tenant.id, 'sess-1', 2)).resolves.toEqual([]);
+
+    // Usage: getOrCreateAsync (create + existing), increments incl. create-on-miss.
+    const created = await usage.getOrCreateAsync(asyncDb, tenant.id, '2026-12');
+    expect(created).toEqual(usage.getOrCreate(tenant.id, '2026-12'));
+    await usage.incrementMessagesAsync(asyncDb, tenant.id, '2026-12', 3);
+    await usage.incrementUsageAsync(asyncDb, tenant.id, '2026-12', { messages: 1, tokens: 10, costUsd: 0.5 });
+    expect(usage.getOrCreate(tenant.id, '2026-12')).toMatchObject({ messagesUsed: 4, tokensUsed: 10, costUsd: 0.5 });
+    await usage.incrementMessagesAsync(asyncDb, tenant.id, '2027-01');
+    await usage.incrementUsageAsync(asyncDb, tenant.id, '2027-02', { messages: 2, tokens: 5 });
+    expect(usage.getOrCreate(tenant.id, '2027-01').messagesUsed).toBe(1);
+    expect(usage.getOrCreate(tenant.id, '2027-02')).toMatchObject({ messagesUsed: 2, tokensUsed: 5 });
+
+    // Analytics: recordAsync lands the same row shape sync query reads.
+    await analytics.recordAsync(asyncDb, tenant.id, 'chat_turn', { ok: true });
+    await analytics.recordAsync(asyncDb, tenant.id, 'chat_turn');
+    const events = analytics.query(tenant.id, 'chat_turn');
+    expect(events.total).toBe(2);
+    expect(events.events.map((e) => e.properties)).toContainEqual({ ok: true });
+
+    // Unanswered: captureAsync creates cluster, second capture reuses + counts it.
+    const first = await unanswered.captureAsync(asyncDb, {
+      tenantId: tenant.id, conversationId: conv.id, question: 'How long is shipping?', confidence: 0.2,
+    });
+    expect(first).toMatchObject({ question: 'How long is shipping?', retrievalStatus: 'unanswered', escalationStatus: 'none' });
+    expect(first.clusterId).toBeTruthy();
+    expect(unanswered.findById(first.id)).toEqual(first);
+    const second = await unanswered.captureAsync(asyncDb, {
+      tenantId: tenant.id, conversationId: conv.id, question: 'Do you deliver on weekends?', confidence: 0.4,
+    });
+    expect(second.clusterId).toBe(first.clusterId);
+    const cluster = sync.prepare('SELECT * FROM unanswered_question_clusters WHERE id = ?').get(first.clusterId) as any;
+    expect(cluster).toMatchObject({ topic: 'shipping', occurrence_count: 2 });
+    expect(cluster.avg_confidence).toBeCloseTo(0.3);
+
     await asyncDb.close();
     sync.close();
   });
