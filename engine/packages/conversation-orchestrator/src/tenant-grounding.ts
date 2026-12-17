@@ -3279,6 +3279,14 @@ export function buildGroundedExtractiveAnswer(
       // "It's A$74.90" for a pack question — no title, no quote.
       if (asksPackQ && !s.unit.context) continue;
       const title = s.unit.context;
+      // SEO page title ("Dog Cooling Vest Australia | Wet, Wring &
+      // Wear | WagBreeze") is a page, not a product record: its
+      // amount (A$139.95 live) is some other listing's price. Skip
+      // it while any real priced unit remains.
+      if (title.includes('|')
+        && scored.some((x) => x !== s && x.priced && !x.unit.context.includes('|'))) {
+        continue;
+      }
       const haystack = `${s.unit.context} ${s.unit.variant || ''} ${s.unit.text}`;
       if (!distinctive.every((t) => termInText(t, haystack))) continue;
       // Variant terms (large/blue) bind to the variant, not the
@@ -3299,7 +3307,7 @@ export function buildGroundedExtractiveAnswer(
       // amounts are another variant's does not answer — try the next.
       const quote = quoteFromUnit(s.unit, quoteTerms, knowledge);
       if (!quote) continue;
-      const name = s.unit.context || '';
+      const name = (s.unit.context || '').replace(/&amp;/gi, '&');
       const composed = name
         ? (language === 'roman-urdu' ? `${name} ki price ${quote.text} hai.`
           : language === 'urdu' ? `${name} کی قیمت ${quote.text} ہے۔`

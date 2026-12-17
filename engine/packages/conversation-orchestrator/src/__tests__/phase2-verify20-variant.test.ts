@@ -193,6 +193,15 @@ describe('phase2 verify20: brain compound/memory (angles 13,17)', () => {
     expect(fixed).toMatch(/Free shipping/);
   });
 
+  it('extractive: SEO page-title amount never headlines compound price', () => {
+    const seo = '[Dog Cooling Vest Australia | Wet, Wring &amp; Wear | WagBreeze] The Dog Cooling Vest Australia | Wet, Wring &amp; Wear | WagBreeze is A$139.95.';
+    const a = buildGroundedExtractiveAnswer(
+      'How much is the cooling vest and is shipping free?', `${seo}\n${KB}`, 'en')!;
+    expect(a).toContain('59.95');
+    expect(a).not.toContain('139.95');
+    expect(a).toMatch(/free/i);
+  });
+
   it('brain: ranked pool single-only + dump pack variant merges for quantity', async () => {
     const ranked = [
       '[Dog Cooling Vest — Wet, Wring & Wear] Product: Dog Cooling Vest — Wet, Wring & Wear',
