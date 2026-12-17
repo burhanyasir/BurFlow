@@ -3390,6 +3390,18 @@ buyingIntentDetected: memory.buyingIntentDetected,
           else allCards.push(card);
         }
         advancedAnswer = buildQuantityAnswer(message, allCards, visitorLanguage, historyTexts, { requirePack: true });
+        if (!advancedAnswer) {
+          // Pack variant may live only as a prose/variant unit, not
+          // a parsed card (live vest: card carried XS/Single only).
+          // Quote the pack unit extractively with a synthetic pack
+          // query instead of declining a priced quantity ask.
+          const retry = buildGroundedExtractiveAnswer(
+            packQuery, `${packKnowledge}\n${groundingKnowledge}`, visitorLanguage);
+          if (retry && /\d+\.\d{2}/.test(retry)
+            && !/\bbundle\b/i.test(retry)) {
+            advancedAnswer = retry;
+          }
+        }
         if (advancedAnswer) groundingKnowledge = `${groundingKnowledge}\n${packKnowledge}`;
       }
     } catch {}
