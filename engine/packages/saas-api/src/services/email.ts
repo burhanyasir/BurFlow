@@ -38,6 +38,10 @@ export function tokenIssuedWithinCooldown(
   return issuedMs <= nowMs && nowMs - issuedMs < cooldownMs;
 }
 
+export function sanitizeEmailSubject(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+}
+
 export class ConsoleEmailProvider implements EmailService {
   async send(payload: EmailPayload): Promise<boolean> {
     // Never log email bodies: auth emails carry live reset/verification

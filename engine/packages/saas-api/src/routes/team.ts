@@ -132,7 +132,13 @@ export function createTeamRoutes(
 
       const existingInvite = invitationRepo.listByTenant(tenantId, 'pending')
         .find(i => i.email.trim().toLowerCase() === email);
-      if (existingInvite) return res.status(409).json({ error: 'Invitation already pending for this user' });
+      if (existingInvite && new Date(existingInvite.expiresAt) > new Date()) {
+        return res.status(409).json({ error: 'Invitation already pending for this user' });
+      }
+      // An expired pending invite is dead (accept rejects it, seats do
+      // not count it) — it must not block re-inviting forever. Cancel
+      // the corpse so list views stop showing it as pending.
+      if (existingInvite) invitationRepo.cancel(existingInvite.id, tenantId);
 
       if (refuseIfOverPlanLimit(res, subRepo, tenantId, 'teamMembers', () => seatsInUse(tenantId, true))) return;
 

@@ -12,9 +12,17 @@ const root = join(here, '..', '..');
 const widgetPkg = join(root, 'engine', 'packages', 'widget');
 const widgetDist = join(widgetPkg, 'dist', 'widget.js');
 const publicDir = join(here, '..', 'public');
+// Every tracked copy of the bundle. These diverged before (dist newer
+// than all public copies, stale sourcemaps) because only the frontend
+// copies were synced; keep the full list here so one sync fixes all.
 const targets = [
   join(publicDir, 'widget', 'widget.js'),
   join(publicDir, 'widget.js'),
+  join(root, 'public', 'widget', 'widget.js'),
+  join(root, 'public', 'widget.js'),
+  join(root, 'engine', 'public', 'widget', 'widget.js'),
+  join(root, 'engine', 'frontend', 'public', 'widget', 'widget.js'),
+  join(root, 'engine', 'frontend', 'public', 'widget.js'),
 ];
 
 const esbuildBin = join(root, 'engine', 'node_modules', 'esbuild', 'bin', 'esbuild');
@@ -28,13 +36,11 @@ try {
   if (!existsSync(widgetDist)) {
     throw new Error('dist/widget.js not found — run the engine build first');
   }
-  mkdirSync(join(publicDir, 'widget'), { recursive: true });
   for (const target of targets) {
+    mkdirSync(dirname(target), { recursive: true });
     copyFileSync(widgetDist, target);
   }
-  console.log(
-    `[widget] copied dist/widget.js → frontend/public/widget.js + frontend/public/widget/widget.js`,
-  );
+  console.log(`[widget] copied dist/widget.js → ${targets.length} tracked copies`);
 } catch (err) {
   console.error('[widget] sync failed:', err.message);
   process.exit(1);

@@ -1,5 +1,5 @@
 import { Resend } from 'resend';
-import { EmailPayload, EmailService } from './email';
+import { EmailPayload, EmailService, sanitizeEmailSubject } from './email';
 import { createLogger } from '@conversation-engine/logger';
 
 const logger = createLogger('saas-api:resend-email');
@@ -32,7 +32,7 @@ export class ResendEmailProvider implements EmailService {
       const { data, error } = await this.resend.emails.send({
         from: this.from,
         to: [payload.to],
-        subject: payload.subject,
+        subject: sanitizeEmailSubject(payload.subject),
         text: payload.text,
         html: payload.html,
       });

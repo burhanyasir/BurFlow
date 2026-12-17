@@ -293,8 +293,8 @@ function RoutesWithAnimation() {
         <Route path="/dashboard/widget" element={<ProtectedRoute><WidgetDashboard /></ProtectedRoute>} />
         <Route path="/dashboard/unanswered" element={<ProtectedRoute><AdminRoute><UnansweredDashboard /></AdminRoute></ProtectedRoute>} />
         <Route path="/dashboard/citations" element={<ProtectedRoute><AdminRoute><CitationDashboard /></AdminRoute></ProtectedRoute>} />
-        <Route path="/dashboard/followups" element={<ProtectedRoute><FollowUpQueuePage /></ProtectedRoute>} />
-        <Route path="/dashboard/autopilot" element={<ProtectedRoute><AutopilotHubPage /></ProtectedRoute>} />
+        <Route path="/dashboard/followups" element={<ProtectedRoute><AdminRoute><FollowUpQueuePage /></AdminRoute></ProtectedRoute>} />
+        <Route path="/dashboard/autopilot" element={<ProtectedRoute><AdminRoute><AutopilotHubPage /></AdminRoute></ProtectedRoute>} />
         <Route path="/dashboard/settings" element={<ProtectedRoute><AdminRoute><SettingsPage /></AdminRoute></ProtectedRoute>} />
         <Route path="/dashboard/onboarding" element={<ProtectedRoute><OnboardingPage /></ProtectedRoute>} />
 

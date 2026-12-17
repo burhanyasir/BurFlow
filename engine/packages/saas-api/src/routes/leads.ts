@@ -16,6 +16,7 @@ import {
   buildIcsCalendar, buildReminders, isValidTimezone, REMINDER_DELIVERY_NOTE,
 } from '../services/booking-calendar';
 import { buildRevenueAttribution, validateRevenueInput } from '../services/revenue-attribution';
+import { validateDateRange } from '../services/date-range';
 import { explainLeadScore } from '../services/lead-scoring';
 
 const logger = createLogger('saas-api:leads');
@@ -313,11 +314,8 @@ export function createLeadRoutes(
     try {
       const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
       const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : undefined;
-      for (const [field, value] of [['startDate', startDate], ['endDate', endDate]] as const) {
-        if (value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-          return res.status(400).json({ error: `${field} must be yyyy-mm-dd`, field });
-        }
-      }
+      const invalid = validateDateRange(startDate, endDate);
+      if (invalid) return res.status(400).json(invalid);
       const CAP = 10000;
       const { leads, total } = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: CAP, maxLimit: CAP });
       res.json(buildRevenueAttribution(leads, collectBookings(req.tenantId!), {

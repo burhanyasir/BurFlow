@@ -2156,7 +2156,7 @@ export class InvitationRepository {
   }
 
   cancel(id: string, tenantId: string): boolean {
-    const result = this.db.prepare('UPDATE invitations SET status = ?, updated_at = ? WHERE id = ? AND tenant_id = ?').run('cancelled', new Date().toISOString(), id, tenantId);
+    const result = this.db.prepare("UPDATE invitations SET status = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND status = 'pending'").run('cancelled', new Date().toISOString(), id, tenantId);
     return result.changes > 0;
   }
 
