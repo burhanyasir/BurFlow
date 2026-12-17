@@ -160,7 +160,13 @@ export class KnowledgePipeline {
         deleted: false,
       }));
 
-      await this.vectorStore.upsert(records);
+      // Keyword-only mode (no embedding provider) and mock providers
+      // produce no storable vectors: publish the snapshot for BM25
+      // retrieval, store nothing in the vector index.
+      const storable = /^mock/i.test(this.embedder.model.trim())
+        ? []
+        : records.filter((r) => r.embedding && r.embedding.length > 0);
+      if (storable.length > 0) await this.vectorStore.upsert(storable);
 
       const snapshot = await this.publisher.publish(
         queueItem.tenantId,
@@ -233,7 +239,13 @@ export class KnowledgePipeline {
         deleted: false,
       }));
 
-      await this.vectorStore.upsert(records);
+      // Keyword-only mode (no embedding provider) and mock providers
+      // produce no storable vectors: publish the snapshot for BM25
+      // retrieval, store nothing in the vector index.
+      const storable = /^mock/i.test(this.embedder.model.trim())
+        ? []
+        : records.filter((r) => r.embedding && r.embedding.length > 0);
+      if (storable.length > 0) await this.vectorStore.upsert(storable);
 
       const snapshot = await this.publisher.publish(
         parsed.tenantId,

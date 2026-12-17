@@ -434,7 +434,7 @@ export default function LandingPage() {
                   </svg>
                 </div>
                 <h3 className="text-sm font-semibold text-[var(--color-neutral-900)] mb-1">Grounding Engine</h3>
-                <p className="text-[11px] text-[var(--color-neutral-500)]">Semantic search + retrieval</p>
+                <p className="text-[11px] text-[var(--color-neutral-500)]">Keyword retrieval; semantic when configured</p>
                 {/* Arrow (desktop) */}
                 <div className="hidden md:block absolute top-1/2 -right-3 -translate-y-1/2 z-10">
                   <svg className="w-6 h-6 text-[var(--color-neutral-300)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

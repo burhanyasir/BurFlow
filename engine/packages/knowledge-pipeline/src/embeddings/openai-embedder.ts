@@ -8,9 +8,11 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
   private apiUrl: string;
   private fetchTimeoutMs: number;
 
-  constructor(apiKey: string, model = 'text-embedding-3-small', fetchTimeoutMs = 30000, apiUrl?: string) {
+  constructor(apiKey: string, model = '', fetchTimeoutMs = 30000, apiUrl?: string) {
     this.apiKey = apiKey;
-    this.model = apiUrl ? 'openai/text-embedding-3-small' : model;
+    // Respect the caller's model (EMBEDDING_MODEL override); only
+    // default the OpenRouter-namespaced name when none was given.
+    this.model = model || (apiUrl ? 'openai/text-embedding-3-small' : 'text-embedding-3-small');
     this.apiUrl = apiUrl || 'https://api.openai.com/v1/embeddings';
     this.fetchTimeoutMs = fetchTimeoutMs;
   }

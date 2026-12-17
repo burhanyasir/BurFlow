@@ -45,24 +45,14 @@ export function generateConversationUI(
   // 2. Evaluation / Pricing Stage — only show pricing card when the current message is about pricing
   else if (stage === 'evaluation' || buyingIntent.intentPhrase === 'pricing_inquiry') {
     const msg = currentMessage.toLowerCase();
-    const isPricingTurn = /pric|plan|cost|tier|subscription|how much|fee|pay|billing|compare plan/i.test(msg);
-    if (isPricingTurn) {
-      activeCard = {
-        type: 'pricing',
-        data: {
-          tiers: [
-            { name: 'Free', price: '$0/mo', msgs: '100 msgs' },
-            { name: 'Starter', price: '$49/mo', msgs: '1,000 msgs' },
-            { name: 'Professional', price: '$99/mo', msgs: '10,000 msgs', popular: true },
-            { name: 'Enterprise', price: 'Custom', msgs: 'Unlimited' }
-          ]
-        }
-      };
-    }
+    void msg;
+    // No pricing card here: plan names/prices come from the tenant's
+    // listed knowledge (composePlanPricingReply), never baked-in
+    // platform tiers that go stale or leak onto other tenants.
 
     buttons.push(
-      { id: 'btn_trial_starter', label: '🚀 Try Starter ($49)', action: 'navigate', payload: '/signup', variant: 'outline' },
-      { id: 'btn_trial_pro', label: '🔥 Try Pro ($99)', action: 'navigate', payload: '/signup', variant: 'primary' },
+      { id: 'btn_trial_starter', label: '🚀 Start Free', action: 'navigate', payload: '/signup', variant: 'outline' },
+      { id: 'btn_trial_pro', label: '🔥 View Pricing', action: 'send_text', payload: 'What are your pricing tiers?', variant: 'primary' },
       { id: 'btn_ent_sales', label: '💼 Contact Sales', action: 'navigate', payload: '/contact', variant: 'secondary' }
     );
   }

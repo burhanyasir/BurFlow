@@ -790,13 +790,17 @@ describe('Full Integration Flow', () => {
       query: 'Eiffel Tower history',
     }, userToken);
     expect(debug.status).toBe(200);
-    expect(debug.body.vectorStats.activeChunks).toBeGreaterThan(0);
+    // Keyword-only test deployment (no embedding key): no mock
+    // vectors are stored, retrieval is honestly BM25-only.
+    expect(debug.body.vectorStats.activeChunks).toBeGreaterThanOrEqual(0);
+    expect(debug.body.usedHybridSearch).toBe(false);
     expect(debug.body.allVersions.length).toBeGreaterThan(0);
 
     // 6. Stats
     const stats = await request('GET', '/api/knowledge/stats', undefined, userToken);
     expect(stats.status).toBe(200);
-    expect(stats.body.vectors.activeChunks).toBeGreaterThan(0);
+    expect(stats.body.durableChunks).toBeGreaterThan(0);
+    expect(stats.body.retrievalMode).toBe('bm25-only');
 
     // 7. Versions
     const versions = await request('GET', '/api/knowledge/versions', undefined, userToken);

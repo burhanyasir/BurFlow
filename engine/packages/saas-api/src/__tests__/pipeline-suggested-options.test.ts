@@ -38,4 +38,28 @@ describe('pipeline suggestedOptions', () => {
     });
     expect(result.suggestedOptions).toEqual(['Book Appointment', 'Emergency Care']);
   });
+
+  it('rapport path calls brain scoring-only (no discarded LLM generation)', async () => {
+    const sessionId = `opt-rapport-${Date.now()}`;
+    let seenInput: any;
+    const result = await executePipeline({
+      message: 'This is ridiculous',
+      sessionId,
+      tenantId: 'dental-tenant',
+      brainFunction: async (input: any) => {
+        seenInput = input;
+        return {
+          responseText: 'discarded generation',
+          suggestedOptions: ['Book Appointment'],
+          quickReplies: [],
+          uiState: { buttons: [], suggestedActions: [] },
+          extractedLead: null,
+        };
+      },
+    });
+    expect(result.isRapportHandled).toBe(true);
+    expect(seenInput.scoringOnly).toBe(true);
+    expect(result.response).not.toBe('discarded generation');
+    stateManager.delete(sessionId, 'dental-tenant');
+  });
 });

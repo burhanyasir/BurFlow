@@ -4,6 +4,8 @@ export { ContentNormalizer } from './normalization/normalizer';
 export { ContentChunker } from './chunking/chunker';
 export { MockEmbeddingProvider } from './embeddings/mock-embedder';
 export { OpenAIEmbeddingProvider } from './embeddings/openai-embedder';
+export { UnavailableEmbeddingProvider, isMockEmbeddingModel } from './embeddings/unavailable-embedder';
+export { createEmbeddingProviderFromEnv, embeddingRetrievalMode } from './embeddings/provider-from-env';
 export { SqliteVectorStore } from './storage/vector-store';
 export { SqliteKnowledgeStore } from './storage/knowledge-store';
 export { KnowledgeRetriever } from './retrieval/retriever';

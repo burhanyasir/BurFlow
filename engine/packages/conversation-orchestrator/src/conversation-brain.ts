@@ -65,6 +65,7 @@ import {
   OUT_OF_KNOWLEDGE_REPLY,
   buildGroundedExtractiveAnswer,
   resolveFollowUpQuery,
+  buildCareRetrievalQuery,
   buildGroundedSystemPrompt,
   isGenericSalesSpeech,
   fallbackSuggestedOptions,
@@ -83,7 +84,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, vagueBestProductReply, featuresReply,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, vagueBestProductReply, featuresReply, composePlanPricingReply,
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
 } from './advanced-sales';
 
@@ -351,6 +352,15 @@ export interface BrainInput {
    * trial" CTAs and button catalog for store- or clinic-appropriate ones.
    */
   businessProfile?: TenantCtaProfile;
+  /**
+   * Scoring-only mode: the caller already produced the visitor-facing
+   * reply deterministically (rapport repair, pipeline-orchestrator
+   * enrichment) and only needs CI scores / plan / starter chips / lead
+   * extraction. The brain must NOT generate: no retrieval, no LLM call,
+   * responseText is returned verbatim. This is the ONE BRAIN rule —
+   * exactly one generation per turn, by exactly one stack.
+   */
+  scoringOnly?: boolean;
 }
 
 /**
@@ -1412,7 +1422,7 @@ function buildCompletedTopicResponse(topic: DiscernedTopic, memory: Conversation
   if (topic === 'pricing' && memory.budget) {
     const budget = parseInt(memory.budget.replace(/[^0-9]/g, ''), 10);
     if (!isNaN(budget) && budget < 100) {
-      return 'Our Starter plan at $49/month covers basic support for small teams — it includes core ticketing, SLA tracking, and team collaboration.';
+      return 'For a small team on that budget, the entry plan is the right starting point — the current plans and prices are listed on the pricing page, and you can start free.';
     }
   }
   if (topic === 'integrations' && memory.currentHelpdesk) {
@@ -2747,6 +2757,49 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const relevantFacts = computeRelevantKnownFacts(memory, strategy, message);
   const newTopics = discernTopics(message);
 
+  if (input.scoringOnly) {
+    // Deterministic scoring/chips only — see BrainInput.scoringOnly.
+    // Starter chips follow the tenant vertical (store tenants get store
+    // options, homepage SaaS gets SaaS starters), never an LLM guess.
+    const starters = fallbackSuggestedOptions(businessProfile);
+    const quickReplies = starters.map((label, i) => ({
+      id: 'starter_' + i, label,
+      action: /^(watch demo|book a demo|start free)$/i.test(label) ? 'navigate' : 'send_text',
+      payload: /^(watch demo|book a demo|start free)$/i.test(label) ? '/signup' : label,
+      variant: i === 0 ? 'primary' : 'secondary', category: 'info', score: 60 - i * 5,
+    })) as any[];
+    memory.turnCount++;
+    memory.turns.push({ turnNumber: memory.turnCount, message, response: responseText, customerIntent: plan.customerIntent, goal: plan.goal, funnelStage: memory.funnelStage, timestamp: Date.now() });
+    memory.lastResponseText = responseText;
+    return {
+      responseText,
+      cta: { primaryCTA: 'none' as CTAType, label: '', link: '', secondaryCTA: undefined, secondaryLabel: undefined, secondaryLink: undefined },
+      quickReplies,
+      uiState: { buttons: [], suggestedActions: quickReplies.map((qr: any) => ({ id: qr.id, label: qr.label, action: qr.action, payload: qr.payload, variant: qr.variant })) } as any,
+      suggestedOptions: starters,
+      productCards: [],
+      citations: [],
+      memory,
+      legacyMemory: {
+        ...legacyMemory,
+        turns: [...legacyMemory.turns, { message, response: responseText, polarity: ciResult.sentiment.polarity, frustration: 0.1, urgency: 0.1, timestamp: Date.now() }],
+        topics: memory.topicsExplained.map(t => t.topic),
+        qualificationState: { ...memory.qualificationCollected },
+        objections: memory.objectionsHandled,
+        persona: ciResult.persona?.persona ?? 'unknown',
+        lastGoal: memory.lastGoal,
+        lastGoalStreak: memory.lastGoalStreak,
+        buyingIntentDetected: memory.buyingIntentDetected,
+      },
+      plan: { customerIntent: plan.customerIntent, funnelStage: plan.funnelStage, conversationStage: plan.conversationStage, buyerRole: plan.buyerRole, goal: plan.goal, topicsToDiscuss: plan.topicsToDiscuss, missingQualification: plan.missingQualification },
+      validation: validateResponse(responseText, message, memory, ciResult),
+      ciResult,
+      orchestratorResult: ciResult as any,
+      strategy,
+      extractedLead: extractLeadDetails(message),
+    };
+  }
+
   // Strategy-first response building — LLM-powered
   let enrichedResponse: string;
   let structuredLeadFields: ExtractedLeadFields | null = null;
@@ -2880,7 +2933,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
 
   // Follow-ups ("How much is the 2-pack?") borrow the previous turn's
   // product terms for retrieval + extractive matching only.
-  const historyTexts = (legacyMemory.turns || []).map((t: any) => t.message).filter(Boolean);
+  const historyTexts = (legacyMemory.turns || []).slice(-8)
+    .map((t: any) => String(t.message || '').slice(0, 1000)).filter(Boolean);
   const effectiveQuery = resolveFollowUpQuery(message, historyTexts);
   const visitorLanguage = detectVisitorLanguage(message, historyTexts);
   const salesIntent = detectSalesIntent(message);
@@ -2959,9 +3013,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // SaaS pricing-plans ask: compose from plan amounts actually in the
   // tenant knowledge, never a stray free-tool chunk (faq.txt $0.00 live).
   if (!declineReply && capability.trialDemo
-    && /\b(pricing|plans?|price|cost)\b/i.test(message)
-    && (() => { const kb = groundingKnowledge + (kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''); return /\$\s?29\b/.test(kb) && /\$\s?49\b/.test(kb) && /\$\s?99\b/.test(kb); })()) {
-    declineReply = 'Here are the plans: Free $0/month, Starter $29/month, Pro $49/month, and Advanced $99/month. Want help choosing, or shall I book a demo?';
+    && /\b(pricing|plans?|price|cost)\b/i.test(message)) {
+    // Composed from plan pairs listed in this tenant's knowledge —
+    // no platform prices baked into the generic brain.
+    declineReply = composePlanPricingReply(
+      groundingKnowledge + (kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''));
   }
 
   // Vague "best product" ask: deterministic per-vertical answer, never
@@ -3260,7 +3316,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     && /\bwash\b/i.test(message) && kbProvider?.getRelevantKnowledge) {
     try {
       const careKnowledge = await Promise.race([
-        kbProvider.getRelevantKnowledge('cooling vest wash care gentle hand wash', tenantId || 'default'),
+        kbProvider.getRelevantKnowledge(buildCareRetrievalQuery(message, historyTexts), tenantId || 'default'),
         new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
       ]);
       if (careKnowledge) {

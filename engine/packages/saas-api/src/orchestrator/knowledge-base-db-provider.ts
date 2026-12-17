@@ -8,8 +8,10 @@ import {
 import { TopicResponseTemplateRepository, sanitizeCrawledContent } from '@conversation-engine/saas-core';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
 import {
+  deserializeEmbedding,
   embeddingProviderFromEnv,
   rankChunks,
+  retrievalMode,
   sliceChunkToBudget,
   tokenizeForSearch,
 } from '../utils/knowledge-indexing';
@@ -25,6 +27,7 @@ export function clearTenantKnowledgeCache(tenantId: string): void {
 }
 
 interface TenantChunk {
+  id?: string;
   content: string;
   title: string;
   sourceUrl: string;
@@ -57,6 +60,8 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   private static TOP_K = 6;
   /** Corpus cap loaded per tenant for ranking. */
   private static MAX_CORPUS_CHUNKS = 400;
+  /** Cap on chunks whose stored vectors are loaded per question. */
+  private static MAX_VECTOR_CHUNKS = 600;
   /** Cache bounds: chunk entries hold up to MAX_CORPUS_CHUNKS texts each,
    *  and query-embedding keys are visitor-supplied question text, so none
    *  of these maps may grow without limit over a long-lived process. */
@@ -189,7 +194,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
         // factual question fell through to a slow LLM decline.
         // Keyword ranking is the live path; vectors are not needed.
         const rows = db.prepare(
-          `SELECT kb_chunks.content, kb_chunks.metadata FROM kb_chunks
+          `SELECT kb_chunks.id, kb_chunks.content, kb_chunks.metadata FROM kb_chunks
            LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
            AND kb_documents.tenant_id = kb_chunks.tenant_id
            WHERE kb_chunks.tenant_id = ? AND kb_chunks.content IS NOT NULL AND LENGTH(kb_chunks.content) > 0
@@ -197,7 +202,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
              ('deleted', 'failed', 'error', 'queued', 'pending', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding'))
            ORDER BY kb_chunks.created_at DESC LIMIT ?`,
         ).all(tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS) as Array<{
-          content: string; metadata: string | null;
+          id: string; content: string; metadata: string | null;
         }>;
         chunks = rows.map((r) => {
           let title = '';
@@ -208,9 +213,12 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
             sourceUrl = meta.sourceUrl || '';
           } catch { /* metadata is best-effort */ }
           return {
+            id: r.id,
             content: sanitizeCrawledContent(r.content),
             title,
             sourceUrl,
+            // Filled by attachEmbeddings() only when a real provider
+            // is configured; content load stays embedding-free.
             embedding: [],
           };
         }).filter((c) => c.content.trim().length > 0);
@@ -238,7 +246,10 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
             content: sanitizeCrawledContent(c.content),
             title: c.title || c.metadata?.title || '',
             sourceUrl: c.metadata?.sourceUrl || c.sourceUrl || '',
-            embedding: Array.isArray(c.embedding) ? c.embedding : [],
+            // Snapshot vectors have no recorded model (legacy rows
+            // may be mock) — never serve them. Durable kb_chunks
+            // embeddings are the only vector source.
+            embedding: [],
           }));
       } catch {
         // Snapshot table absent (PostgreSQL primary, no knowledge db).
@@ -275,7 +286,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     return chunks;
   }
 
-  private mapChunkRows(rows: Array<{ content: string; metadata: string | null }>): TenantChunk[] {
+  private mapChunkRows(rows: Array<{ id?: string; content: string; metadata: string | null }>): TenantChunk[] {
     return rows.map((r) => {
       let title = '';
       let sourceUrl = '';
@@ -284,7 +295,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
         title = meta.title || '';
         sourceUrl = meta.sourceUrl || '';
       } catch { /* metadata is best-effort */ }
-      return { content: sanitizeCrawledContent(r.content), title, sourceUrl, embedding: [] };
+      return { id: r.id, content: sanitizeCrawledContent(r.content), title, sourceUrl, embedding: [] };
     }).filter((c) => c.content.trim().length > 0);
   }
 
@@ -329,7 +340,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       // the newest-corpus load already excludes them, this query did
       // not, so a deleted page matching the question came back.
       const rows = db.prepare(
-        `SELECT kb_chunks.content, kb_chunks.metadata, (${scoreExpr}) AS term_hits FROM kb_chunks
+        `SELECT kb_chunks.id, kb_chunks.content, kb_chunks.metadata, (${scoreExpr}) AS term_hits FROM kb_chunks
          LEFT JOIN kb_documents ON kb_documents.id = kb_chunks.document_id
            AND kb_documents.tenant_id = kb_chunks.tenant_id
          WHERE kb_chunks.tenant_id = ? AND kb_chunks.content IS NOT NULL AND LENGTH(kb_chunks.content) > 0
@@ -390,7 +401,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     const priority = (c: TenantChunk) => {
       const t = `${c.title} ${c.sourceUrl}`.toLowerCase();
       if (/ship|deliver|return|exchange|refund|policy|faq/.test(t)) return 0;
-      if (/product|vest|cooling/.test(t)) return 1;
+      if (/product|item|service|menu|pricing|plan/.test(t)) return 1;
       return 2;
     };
     const ordered = [...chunks].sort((a, b) => priority(a) - priority(b));
@@ -435,10 +446,56 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
    * the tenant has no chunks or nothing is relevant, so the caller can
    * fall back to the capped dump.
    */
+  /**
+   * Load stored embeddings for candidate chunks, tenant-scoped and
+   * batched by id. The content corpus deliberately excludes the
+   * embedding column (one corpus-wide BYTEA select stalled the PG
+   * bridge); 100-row batches keep each bridge op bounded, results
+   * mutate the cached chunk objects so repeat questions reuse them,
+   * and nothing is fetched at all in keyword-only deployments.
+   * Chunks whose metadata records a mock model are never served.
+   */
+  private attachEmbeddings(tenantId: string, chunks: TenantChunk[]): void {
+    if (retrievalMode() !== 'hybrid') return;
+    const db = this.chunkDb;
+    if (!db) return;
+    const missing = chunks
+      .filter((c) => c.id && c.embedding.length === 0)
+      .slice(0, DbKnowledgeBaseProvider.MAX_VECTOR_CHUNKS);
+    if (missing.length === 0) return;
+    const byId = new Map(missing.map((c) => [c.id as string, c]));
+    const ids = [...byId.keys()];
+    for (let i = 0; i < ids.length; i += 100) {
+      const batch = ids.slice(i, i + 100);
+      try {
+        const rows = db.prepare(
+          `SELECT id, embedding, metadata FROM kb_chunks
+           WHERE tenant_id = ? AND embedding IS NOT NULL
+             AND id IN (${batch.map(() => '?').join(', ')})`,
+        ).all(tenantId, ...batch) as Array<{
+          id: string; embedding: Buffer | Uint8Array | null; metadata: string | null;
+        }>;
+        for (const row of rows) {
+          const chunk = byId.get(row.id);
+          if (!chunk) continue;
+          try {
+            const meta = JSON.parse(row.metadata || '{}');
+            if (/^mock/i.test(String(meta.embeddingModel || ''))) continue;
+          } catch { /* metadata best-effort */ }
+          chunk.embedding = deserializeEmbedding(row.embedding);
+        }
+      } catch (err) {
+        console.error(`[KnowledgeLookup] embedding load failed for tenant ${tenantId}; keyword ranking only:`, err);
+        return;
+      }
+    }
+  }
+
   async getRelevantKnowledge(query: string, tenantId: string): Promise<string> {
     const chunks = this.loadRelevantChunks(tenantId, query);
     if (chunks.length === 0) return '';
 
+    this.attachEmbeddings(tenantId, chunks);
     const hasVectors = chunks.some((c) => c.embedding.length > 0);
     const queryEmbedding = hasVectors ? await this.embedQuery(query) : null;
     const ranked = rankChunks(query, chunks, queryEmbedding)
@@ -459,7 +516,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     const text = this.assemble(parts);
     console.log(
       `[KnowledgeLookup] tenant=${tenantId} ranked ${ranked.length}/${chunks.length} chunks ` +
-      `(keyword${queryEmbedding ? '+vector' : ' only'}): ` +
+      `(mode=${queryEmbedding && hasVectors ? 'hybrid' : 'bm25-only'}): ` +
       ranked.map((r) => `[${r.score.toFixed(2)}] ${r.chunk.title || r.chunk.sourceUrl || '(untitled)'}`).join(', '),
     );
     return text;

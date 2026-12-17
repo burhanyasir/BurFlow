@@ -47,7 +47,7 @@ export {
 } from './message-content';
 export type { NormalizedContent } from './message-content';
 export { buttonTelemetry } from './button-telemetry';
-export { INSTRUCTION_HIERARCHY, quarantineUntrusted, wrapVisitorMessage, neutralizeDelimiters, sanitizeProfileField, guardModelOutput, LEAKAGE_FALLBACK_REPLY } from './prompt-guard';
+export { INSTRUCTION_HIERARCHY, quarantineUntrusted, wrapVisitorMessage, neutralizeDelimiters, sanitizeProfileField, guardModelOutput, LEAKAGE_FALLBACK_REPLY, hasInstructionInjection, stripInstructionSentences } from './prompt-guard';
 export type { OutputGuardResult } from './prompt-guard';
 export type { ButtonEvent, ButtonEventType } from './button-telemetry';
 export * from './knowledge-base-provider';

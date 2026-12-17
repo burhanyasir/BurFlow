@@ -222,6 +222,8 @@ export function rankChunks<T extends RankableChunk>(
     docFreq.set(term, docs.filter((d) => d.tf.has(term)).length);
   }
 
+  const fusionActive = !!queryEmbedding && queryEmbedding.length > 0
+    && chunks.some((c) => c.embedding && c.embedding.length === queryEmbedding.length);
   const K1 = 1.2;
   const B = 0.75;
   const N = docs.length;
@@ -253,12 +255,16 @@ export function rankChunks<T extends RankableChunk>(
       else if (namedHits > 0) keywordScore += 2;
       if (/^Product:/m.test(chunk.content)) keywordScore += 1.5;
     }
-    const vectorScore = queryEmbedding && chunk.embedding && chunk.embedding.length > 0
+    const vectorScore = queryEmbedding && chunk.embedding
+      && chunk.embedding.length === queryEmbedding.length
       ? cosineSimilarity(queryEmbedding, chunk.embedding)
       : 0;
     // Keyword score is unbounded; squash it so a strong vector match can
     // still win, while keyword-only deployments keep pure BM25 order.
-    const score = queryEmbedding
+    // Fusion applies only when at least one chunk carries a
+    // dimension-matching vector — a query embedding alone (legacy
+    // unembedded corpus) must not relabel BM25 as hybrid.
+    const score = fusionActive
       ? keywordScore / (keywordScore + 4) + Math.max(0, vectorScore)
       : keywordScore;
     return { chunk, score, keywordScore, vectorScore };
@@ -324,6 +330,8 @@ export interface PersistCrawledPagesOptions {
   embedTexts?: ((texts: string[]) => Promise<number[][]>) | null;
   /** Label recorded in chunk metadata, e.g. 'kb-index-worker'. */
   crawledBy: string;
+  /** Real embedding model label recorded when vectors are stored. */
+  embeddingModel?: string;
   jobId?: string;
 }
 
@@ -823,6 +831,7 @@ export async function persistCrawledPages(
         sourceUrl,
         chunkIndex,
         crawledBy: opts.crawledBy,
+        ...(vector && opts.embeddingModel ? { embeddingModel: opts.embeddingModel } : {}),
         ...(opts.jobId ? { jobId: opts.jobId } : {}),
       });
       return [
@@ -862,7 +871,8 @@ export function embeddingProviderFromEnv(
   const apiUrl = openRouterKey
     ? 'https://openrouter.ai/api/v1/embeddings'
     : 'https://api.openai.com/v1/embeddings';
-  const model = openRouterKey ? 'openai/text-embedding-3-small' : 'text-embedding-3-small';
+  const model = process.env.EMBEDDING_MODEL
+    || (openRouterKey ? 'openai/text-embedding-3-small' : 'text-embedding-3-small');
   return async (texts: string[]) => {
     const results: number[][] = [];
     const BATCH = 64;
@@ -918,4 +928,89 @@ export function purgeTenantKnowledgePipeline(
     }
   }
   return deleted;
+}
+
+/** Model label for the configured provider, or null when keyword-only. */
+export function embeddingModelLabel(explicitKey?: string): string | null {
+  const openRouterKey = process.env.OPENROUTER_API_KEY;
+  if (!openRouterKey && !explicitKey && !process.env.OPENAI_API_KEY) return null;
+  return process.env.EMBEDDING_MODEL
+    || (openRouterKey ? 'openai/text-embedding-3-small' : 'text-embedding-3-small');
+}
+
+/** Honest retrieval mode for the current configuration. */
+export function retrievalMode(explicitKey?: string): 'hybrid' | 'bm25-only' {
+  return embeddingModelLabel(explicitKey) ? 'hybrid' : 'bm25-only';
+}
+
+export interface BackfillEmbeddingsResult {
+  mode: 'hybrid' | 'bm25-only';
+  scanned: number;
+  embedded: number;
+  remaining: number;
+}
+
+/**
+ * Backfill embeddings for kb_chunks stored before a provider was
+ * configured (or after a provider outage at crawl time). Tenant-scoped
+ * when tenantId is given; without a real provider this is an honest
+ * no-op reporting bm25-only — mock vectors are never written. Rows
+ * are claimed by `embedding IS NULL` on update so a concurrent rescan
+ * replacement is never overwritten with a stale vector.
+ */
+export async function backfillChunkEmbeddings(opts: {
+  db: SqlDatabase;
+  tenantId?: string;
+  embedTexts?: ((texts: string[]) => Promise<number[][]>) | null;
+  embeddingModel?: string | null;
+  limit?: number;
+}): Promise<BackfillEmbeddingsResult> {
+  const limit = Math.max(1, Math.min(opts.limit || 500, 5000));
+  const where = opts.tenantId
+    ? 'tenant_id = ? AND embedding IS NULL AND LENGTH(content) > 0'
+    : 'embedding IS NULL AND LENGTH(content) > 0';
+  const params = opts.tenantId ? [opts.tenantId] : [];
+  let remaining = 0;
+  try {
+    const row = opts.db.prepare(
+      `SELECT COUNT(*) AS c FROM kb_chunks WHERE ${where}`,
+    ).get(...params) as any;
+    remaining = Number(row?.c || 0);
+  } catch {
+    return { mode: opts.embedTexts ? 'hybrid' : 'bm25-only', scanned: 0, embedded: 0, remaining: 0 };
+  }
+  if (!opts.embedTexts || remaining === 0) {
+    return { mode: opts.embedTexts ? 'hybrid' : 'bm25-only', scanned: 0, embedded: 0, remaining };
+  }
+  const rows = opts.db.prepare(
+    `SELECT id, tenant_id, content, metadata FROM kb_chunks WHERE ${where} ORDER BY created_at ASC LIMIT ?`,
+  ).all(...params, limit) as Array<{ id: string; tenant_id: string; content: string; metadata: string | null }>;
+  let embedded = 0;
+  const BATCH = 64;
+  for (let i = 0; i < rows.length; i += BATCH) {
+    const batch = rows.slice(i, i + BATCH);
+    let vectors: number[][];
+    try {
+      vectors = await opts.embedTexts(batch.map((r) => r.content));
+    } catch {
+      break; // provider outage: keep what landed, report the rest
+    }
+    for (let j = 0; j < batch.length; j++) {
+      const v = vectors[j];
+      if (!Array.isArray(v) || v.length === 0) continue;
+      let metadata = batch[j].metadata;
+      if (opts.embeddingModel) {
+        try {
+          const meta = JSON.parse(metadata || '{}');
+          meta.embeddingModel = opts.embeddingModel;
+          metadata = JSON.stringify(meta);
+        } catch { /* keep original metadata */ }
+      }
+      const res = opts.db.prepare(
+        'UPDATE kb_chunks SET embedding = ?, metadata = ? WHERE id = ? AND tenant_id = ? AND embedding IS NULL',
+      ).run(serializeEmbedding(v), metadata, batch[j].id, batch[j].tenant_id) as any;
+      if (Number(res?.changes || 0) > 0) embedded++;
+    }
+  }
+  return { mode: 'hybrid', scanned: rows.length, embedded, remaining: remaining - embedded };
 }

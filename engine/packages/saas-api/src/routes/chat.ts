@@ -23,6 +23,7 @@ import {
   canonicalBusinessType,
   resolveCapabilityProfile,
   detectCrisis,
+  guardModelOutput,
 } from '@conversation-engine/conversation-orchestrator';
 import { executePipeline, getState } from '../orchestrator';
 import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
@@ -1115,9 +1116,12 @@ export function createChatRoutes(
               });
             if (records.length) {
               const answered: any = await answerFromSyncedRecords(records, normalizedText, {});
-              const reply = typeof answered === 'string'
+              const rawReply = typeof answered === 'string'
                 ? answered
                 : (answered?.response ?? answered?.answer ?? answered?.text);
+              const reply = typeof rawReply === 'string' && !guardModelOutput(rawReply).blocked
+                ? rawReply
+                : null;
               if (typeof reply === 'string' && reply.trim()) {
                 const suggestedOptions: string[] = Array.isArray(answered?.suggestedOptions)
                   ? answered.suggestedOptions
@@ -1293,6 +1297,20 @@ export function createChatRoutes(
           strategy: 'deadline_fallback',
           latencyMs: Date.now() - startTime,
         });
+      }
+
+      const routeGuard = guardModelOutput(pipelineAnswer);
+      if (routeGuard.blocked) {
+        createContextLogger(logger).warn(
+          { traceId, reason: routeGuard.reason },
+          'Route output guard blocked pipeline reply',
+        );
+        (pipelineResult as any).response = routeGuard.text;
+        (pipelineResult as any).suggestedOptions = [];
+        (pipelineResult as any).quickReplies = [];
+        (pipelineResult as any).productCards = [];
+        (pipelineResult as any).citations = [];
+        (pipelineResult as any).cta = null;
       }
 
       const {

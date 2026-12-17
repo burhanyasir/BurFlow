@@ -357,7 +357,7 @@ const kbIndexWorker = new KbIndexWorker({
   db,
   knowledgeDb,
   embeddingApiKey: process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY,
-  embeddingDimension: parseInt(process.env.EMBEDDING_DIMENSION || '512', 10),
+  embeddingDimension: parseInt(process.env.EMBEDDING_DIMENSION || '1536', 10),
 });
 
 const app = express();
@@ -722,7 +722,7 @@ const knowledgeDeps = {
   db,
   knowledgeDb,
   embeddingApiKey: process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY,
-    embeddingDimension: parseInt(process.env.EMBEDDING_DIMENSION || '512', 10),
+    embeddingDimension: parseInt(process.env.EMBEDDING_DIMENSION || '1536', 10),
   unansweredRepo,
   widgetConfigRepo,
 };

@@ -6,6 +6,7 @@ import { OpenRouterAdapter } from './providers/openrouter';
 import { LocalModelAdapter } from './providers/local';
 import { ResponseCache } from './cache';
 import { Telemetry, estimateCost } from './telemetry';
+import { guardModelOutput } from '@conversation-engine/core-types';
 
 export interface GeneratorConfig {
   cache?: CacheConfig;
@@ -48,8 +49,13 @@ export class ResponseGenerator {
     const model = input.tenantConfig?.model || 'gpt-4o-mini';
     const provider = detectProvider(model);
 
-    // Check cache
-    const cached = this.cache.get(input);
+    // Check cache (re-guarded on read: entries are only written
+    // post-guard, but a cached reply is still visitor-facing text)
+    const cachedRaw = this.cache.get(input);
+    const cachedGuard = cachedRaw ? guardModelOutput(cachedRaw.response || '', input.systemPrompt) : null;
+    const cached = cachedRaw && cachedGuard && !cachedGuard.blocked && cachedGuard.text.trim()
+      ? cachedRaw
+      : null;
     if (cached) {
       this.telemetry.record({
         provider, model, latencyMs: 0, promptTokens: 0, completionTokens: 0,
@@ -77,7 +83,18 @@ export class ResponseGenerator {
       }
 
       try {
-        const output = await adapter.generate(input, config, signal);
+        const rawOutput = await adapter.generate(input, config, signal);
+        // Output guard before cache/return: a prompt-leaking reply
+        // must never be served, and must never be cached for replay.
+        const guarded = guardModelOutput(rawOutput.response || '', input.systemPrompt);
+        const output: GeneratorOutput = guarded.blocked || !guarded.text.trim()
+          ? {
+              ...rawOutput,
+              response: guarded.blocked ? guarded.text : this.fallbackResponse,
+              confidence: Math.min(rawOutput.confidence ?? 0, 0.1),
+              safetyFlags: [...(rawOutput.safetyFlags || []), guarded.blocked ? 'output_guard_blocked' : 'empty_response'],
+            }
+          : rawOutput;
         const latencyMs = Math.round(performance.now() - start);
 
         const usage = output.usage || { promptTokens: 0, completionTokens: 0, totalTokens: 0, provider, model, latencyMs };
@@ -127,17 +144,27 @@ export class ResponseGenerator {
 
     try {
       const stream = adapter.generateStream(input, config, signal);
+      // Buffer-verify-then-stream: raw provider chunks are never
+      // yielded. The full text is output-guarded first; only the
+      // verified text is chunked out, so a leaking/unsafe reply
+      // cannot reach a visitor token-by-token before any check runs.
       let fullContent = '';
-
       for await (const chunk of stream) {
         fullContent += chunk.delta;
-        yield chunk;
       }
+      const guarded = guardModelOutput(fullContent, input.systemPrompt);
+      const verified = guarded.blocked
+        ? guarded.text
+        : (guarded.text.trim() ? guarded.text : this.fallbackResponse);
+      for (let index = 0; index < verified.length; index += 24) {
+        yield { delta: verified.slice(index, index + 24) };
+      }
+      yield { delta: '', finishReason: 'stop' as const };
 
       // After stream completes, yield the full output
       yield {
         type: 'complete' as const,
-        response: fullContent,
+        response: verified,
         cta: { primaryCTA: 'none', label: '', link: '' },
         quickReplies: [],
         confidence: 0.8,

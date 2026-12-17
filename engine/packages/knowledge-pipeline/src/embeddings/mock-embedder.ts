@@ -1,6 +1,9 @@
 import { Chunk, EmbeddingChunk, EmbeddingConfig, DEFAULT_EMBEDDING_CONFIG } from '../types';
 import { EmbeddingProvider } from '../interfaces';
 
+/** TEST-ONLY deterministic fake. Production paths must use
+ * createEmbeddingProviderFromEnv(); the pipeline refuses to store
+ * mock-model vectors and the vector store refuses to serve them. */
 export class MockEmbeddingProvider implements EmbeddingProvider {
   readonly model = 'mock-embedding-model';
   readonly embeddingVersion = '1.0.0';
