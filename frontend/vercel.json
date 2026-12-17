@@ -269,6 +269,22 @@
       "destination": "/index.html"
     },
     {
+      "source": "/refund",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/refund/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/refunds",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/refunds/",
+      "destination": "/index.html"
+    },
+    {
       "source": "/reset-password",
       "destination": "/index.html"
     },
