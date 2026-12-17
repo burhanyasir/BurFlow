@@ -3109,7 +3109,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // cards in exactly those cases so binding/total use typed data.
   const boundPre = bindNamedCards(allCards, effectiveQuery);
   const quantityAsk = parseRequestedQuantity(message);
-  const priceNeedsDump = salesIntent === 'price'
+  // Compound price+shipping intent resolves to 'shipping', but the
+  // price half still needs the priced product card from the dump —
+  // ranked SEO prose quoted A$139.95 for the vest live.
+  const priceNeedsDump = (salesIntent === 'price'
+    || /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat)\b/i.test(message))
     && (boundPre.length === 0 || isComboBundle(boundPre[0].title));
   // Bare pack ask ("the 2-pack?") with no product in message or
   // history needs the full catalogue to disambiguate — ranked
