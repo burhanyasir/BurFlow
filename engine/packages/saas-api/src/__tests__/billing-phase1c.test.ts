@@ -143,6 +143,10 @@ describe('bounded past_due grace (unit)', () => {
     expect(isServableTenant({ id: 't', subscriptionStatus: 'past_due', subscriptionPeriodEnd: old })).toBe(false);
     expect(isServableTenant({ id: 't', subscriptionStatus: 'past_due', subscriptionPeriodEnd: recent })).toBe(true);
     expect(isServableTenant({ id: 't', subscriptionStatus: 'active', subscriptionPeriodEnd: old })).toBe(true);
+    // No period end = no bound to serve inside: fail closed, not forever.
+    expect(isServableTenant({ id: 't', subscriptionStatus: 'past_due', subscriptionPeriodEnd: null })).toBe(false);
+    expect(isServableTenant({ id: 't', subscriptionStatus: 'past_due' })).toBe(false);
+    expect(isServableTenant({ id: 't', subscriptionStatus: 'past_due', subscriptionPeriodEnd: 'not-a-date' })).toBe(false);
   });
 
   it('refund/dispute events classify instead of ignore', () => {
@@ -321,5 +325,103 @@ describe('refund / dispute webhooks', () => {
     expect(res.status).toBe(200);
     expect(subRepo.findByTenant(tenantId)!.plan).toBe('free');
     expect(invoiceRepo.findByPaddleInvoiceId('pay_1c_3')!.status).toBe('refunded');
+  });
+});
+
+describe('20-angle P1s: dispute won, cumulative partials, payment-id attribution', () => {
+  it('dispute won after a lost dispute reactivates the paid plan', async () => {
+    // State from the previous suite: lost dispute revoked pro -> free,
+    // invoice pay_1c_3 refunded, period ends 2027-03-01.
+    expect(subRepo.findByTenant(tenantId)!.plan).toBe('free');
+    const res = await whop({
+      type: 'dispute.updated', timestamp: '2027-02-25T00:00:00.000Z',
+      data: {
+        id: 'dsp_1c', payment_id: 'pay_1c_3', membership_id: 'mem_1c',
+        status: 'won', updated_at: '2027-02-25T00:00:00.000Z',
+        metadata: { tenant_id: tenantId },
+      },
+    });
+    expect(res.status).toBe(200);
+    const sub = subRepo.findByTenant(tenantId)!;
+    expect(sub.plan).toBe('pro');
+    expect(sub.status).toBe('active');
+    expect(sub.currentPeriodEnd).toBe('2027-03-01T00:00:00.000Z');
+    expect(tenantRepo.findById(tenantId)!.plan).toBe('pro');
+    expect(invoiceRepo.findByPaddleInvoiceId('pay_1c_3')!.status).toBe('paid');
+  });
+
+  it('cumulative partial refunds that add up to full revoke', async () => {
+    let res = await whop({
+      type: 'refund.created', timestamp: '2027-02-26T00:00:00.000Z',
+      data: {
+        id: 'ref_cum_1', payment_id: 'pay_1c_3', membership_id: 'mem_1c',
+        status: 'succeeded', amount: { amount: '20.00', currency: 'usd' },
+        updated_at: '2027-02-26T00:00:00.000Z', metadata: { tenant_id: tenantId },
+      },
+    });
+    expect(res.status).toBe(200);
+    expect(subRepo.findByTenant(tenantId)!.plan).toBe('pro');
+    expect(invoiceRepo.findByPaddleInvoiceId('pay_1c_3')!.status).toBe('partially_refunded');
+
+    // Second slice: $20 + $29 = the full $49, though this event alone
+    // is only a partial amount.
+    res = await whop({
+      type: 'refund.created', timestamp: '2027-02-27T00:00:00.000Z',
+      data: {
+        id: 'ref_cum_2', payment_id: 'pay_1c_3', membership_id: 'mem_1c',
+        status: 'succeeded', amount: { amount: '29.00', currency: 'usd' },
+        updated_at: '2027-02-27T00:00:00.000Z', metadata: { tenant_id: tenantId },
+      },
+    });
+    expect(res.status).toBe(200);
+    expect(subRepo.findByTenant(tenantId)!.plan).toBe('free');
+    expect(invoiceRepo.findByPaddleInvoiceId('pay_1c_3')!.status).toBe('refunded');
+  });
+
+  it('refund carrying only a payment_id attributes via the recorded invoice', async () => {
+    let res = await whop(activateEvent('2027-03-05T00:00:00.000Z', '2027-04-01T00:00:00.000Z', 'pay_1c_4'));
+    expect(subRepo.findByTenant(tenantId)!.plan).toBe('pro');
+
+    // No metadata, membership, customer or email — payment_id only.
+    res = await whop({
+      type: 'refund.created', timestamp: '2027-03-10T00:00:00.000Z',
+      data: {
+        id: 'ref_payonly', payment_id: 'pay_1c_4',
+        status: 'succeeded', refunded_amount: { amount: '49.00', currency: 'usd' },
+        updated_at: '2027-03-10T00:00:00.000Z',
+      },
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.deadLetter).toBeUndefined();
+    expect(subRepo.findByTenant(tenantId)!.plan).toBe('free');
+    expect(invoiceRepo.findByPaddleInvoiceId('pay_1c_4')!.status).toBe('refunded');
+  });
+
+  it('payment belonging to another tenant dead-letters instead of revoking this one', async () => {
+    let res = await whop(activateEvent('2027-04-05T00:00:00.000Z', '2027-05-01T00:00:00.000Z', 'pay_1c_5'));
+    expect(subRepo.findByTenant(tenantId)!.plan).toBe('pro');
+
+    const otherTenantId = tenantRepo.create({ name: 'Other Shop', ownerId: userId }).id;
+    subRepo.init(otherTenantId, 'free');
+    invoiceRepo.upsert({
+      tenantId: otherTenantId, paddleInvoiceId: 'pay_other_tenant',
+      subscriptionId: subRepo.findByTenant(otherTenantId)!.id,
+      status: 'paid', amount: 49, currency: 'USD',
+      paidAt: '2027-04-01T00:00:00.000Z',
+      periodStart: '2027-04-01T00:00:00.000Z', periodEnd: '2027-05-01T00:00:00.000Z',
+    } as any);
+
+    res = await whop({
+      type: 'refund.created', timestamp: '2027-04-10T00:00:00.000Z',
+      data: {
+        id: 'ref_mismatch', payment_id: 'pay_other_tenant', membership_id: 'mem_1c',
+        status: 'succeeded', refunded_amount: { amount: '49.00', currency: 'usd' },
+        updated_at: '2027-04-10T00:00:00.000Z', metadata: { tenant_id: tenantId },
+      },
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.deadLetter).toBe(true);
+    expect(subRepo.findByTenant(tenantId)!.plan).toBe('pro');
+    expect(invoiceRepo.findByPaddleInvoiceId('pay_other_tenant')!.status).toBe('paid');
   });
 });

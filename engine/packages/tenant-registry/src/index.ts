@@ -89,6 +89,10 @@ export class SqliteTenantRegistry implements TenantRegistry {
     // Phase 1C: synced SaaS keys carry an expiry; without this column the
     // pipeline copy of an expiring key authenticated forever.
     try { this.db.exec('ALTER TABLE api_keys ADD COLUMN expires_at TEXT'); } catch {}
+    // Revoke-sync: the SaaS key record id, so a delete/rotate on the SaaS
+    // side can revoke exactly this pipeline copy (legacy rows synced
+    // before this column are matched by key prefix instead).
+    try { this.db.exec('ALTER TABLE api_keys ADD COLUMN saas_key_id TEXT'); } catch {}
   }
 
   async lookupTenant(tenantId: string): Promise<TenantRegistryEntry | null> {
@@ -164,7 +168,7 @@ export class SqliteTenantRegistry implements TenantRegistry {
     `).run(tenantId, status);
   }
 
-  seedApiKey(tenantId: string, rawKey: string, label?: string, role: TenantRegistryRole = 'end-user', expiresAt?: string | null): { keyHash: string; salt: string } {
+  seedApiKey(tenantId: string, rawKey: string, label?: string, role: TenantRegistryRole = 'end-user', expiresAt?: string | null, saasKeyId?: string | null): { keyHash: string; salt: string } {
     // Throws on an unparseable expiry instead of seeding a key that
     // would never expire. Re-seeding the same key (sync/rotation) also
     // refreshes its expiry via INSERT OR REPLACE.
@@ -184,13 +188,50 @@ export class SqliteTenantRegistry implements TenantRegistry {
         this.db.prepare('DELETE FROM api_keys WHERE key_hash = ?').run(row.key_hash);
       }
     }
+    // Rotation reuses the SaaS key record id with a new secret: any
+    // prior pipeline row for that record is the superseded secret and
+    // must not keep authenticating beside the new one.
+    if (saasKeyId) {
+      this.db.prepare('DELETE FROM api_keys WHERE tenant_id = ? AND saas_key_id = ?')
+        .run(tenantId, saasKeyId);
+    }
     const salt = randomBytes(16).toString('hex');
     const hash = createHash('sha256').update(salt + rawKey).digest('hex');
     const prefix = rawKey.substring(0, 8);
     this.db.prepare(`
-      INSERT OR REPLACE INTO api_keys (key_hash, key_prefix, salt, tenant_id, role, label, created_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)
-    `).run(hash, prefix, salt, tenantId, role, label ?? null, normalizedExpiry);
+      INSERT OR REPLACE INTO api_keys (key_hash, key_prefix, salt, tenant_id, role, label, created_at, expires_at, saas_key_id)
+      VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?, ?)
+    `).run(hash, prefix, salt, tenantId, role, label ?? null, normalizedExpiry, saasKeyId ?? null);
     return { keyHash: hash, salt };
+  }
+
+  /**
+   * Revoke a synced key (SaaS-side delete/rotate). The SaaS side no
+   * longer holds the raw secret, so the key is identified by its
+   * prefix (SaaS prefixes are 11 chars; this registry stores the
+   * first 8) and, when known, the SaaS key record id. Matching on
+   * both when an id is given means a rotate-revoke for the OLD prefix
+   * cannot kill the newly synced secret under the same record id;
+   * legacy rows without a record id fall back to prefix-only.
+   * Returns how many rows were revoked.
+   */
+  revokeApiKey(tenantId: string, keyPrefix: string, saasKeyId?: string | null): number {
+    const prefix = String(keyPrefix || '').substring(0, 8);
+    if (!tenantId || prefix.length < 8) return 0;
+    const now = new Date().toISOString();
+    if (saasKeyId) {
+      const exact = this.db.prepare(
+        'UPDATE api_keys SET revoked_at = ? WHERE tenant_id = ? AND key_prefix = ? AND saas_key_id = ? AND revoked_at IS NULL'
+      ).run(now, tenantId, prefix, saasKeyId);
+      if (exact.changes > 0) return exact.changes;
+      const legacy = this.db.prepare(
+        'UPDATE api_keys SET revoked_at = ? WHERE tenant_id = ? AND key_prefix = ? AND saas_key_id IS NULL AND revoked_at IS NULL'
+      ).run(now, tenantId, prefix);
+      return legacy.changes;
+    }
+    const result = this.db.prepare(
+      'UPDATE api_keys SET revoked_at = ? WHERE tenant_id = ? AND key_prefix = ? AND revoked_at IS NULL'
+    ).run(now, tenantId, prefix);
+    return result.changes;
   }
 }

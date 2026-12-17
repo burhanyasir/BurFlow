@@ -118,20 +118,14 @@ We built KB optimization tools directly into the BurFlow dashboard — freshness
     slug: 'tenant-isolation',
     title: 'Tenant Isolation: How We Keep Your Data Private',
     category: 'Engineering',
-    excerpt: 'A look at the multi-tenant architecture powering BurFlow — row-level security, encrypted silos, and strict isolation boundaries.',
-    content: `Multi-tenant SaaS platforms face a fundamental challenge: how do you share infrastructure for efficiency while guaranteeing that tenant A never accesses tenant B's data?
+    excerpt: 'How BurFlow separates workspaces in practice: application-layer partitioning on shared infrastructure, and what that does and does not promise.',
+    content: `Multi-tenant SaaS platforms share infrastructure for efficiency, so the important question is how one workspace's data is kept separate from another's. This article describes the model BurFlow actually uses today, including its limits.
 
-Our isolation architecture solves this with three layers.
+Application-layer partitioning. Workspaces share the same application and database infrastructure. Knowledge bases, conversation data, and configuration are partitioned per workspace at the application layer: records carry a workspace (tenant) identifier, authenticated requests are scoped to the workspace they belong to, and team roles limit who can change configuration, knowledge, and billing settings. That is the isolation boundary — it is enforced by our application code and access checks, not by database row-level security policies.
 
-Layer 1 — Row-level security (RLS). Every database query includes a tenant ID filter enforced at the query planner level. Not in application code — in the database itself. Even a misconfigured application cannot leak cross-tenant data because the RLS policy is attached to the table schema.
+What we do not claim. BurFlow does not currently offer dedicated physical isolation, per-workspace encryption keys in a hardware-backed key management system, or immutable audit logs of every data access. The dashboard does record workspace activity such as configuration and API-key changes, but that is not a complete, tamper-proof record of every read. Traffic between browsers, the widget, and our APIs is served over HTTPS, and BurFlow does not currently hold SOC 2 or similar certifications.
 
-Layer 2 — Encrypted tenant silos. Each tenant's knowledge base is encrypted with a unique key stored in a hardware-backed key management system. Inference requests decrypt content in-memory only for the duration of generation, with strict memory fencing.
-
-Layer 3 — Audit logging. Every data access — read, write, or inference — is logged with tenant ID, user ID, resource type, and operation timestamp. Logs are immutable and retained for 12 months. Automated anomaly detection alerts on patterns that suggest cross-tenant access attempts.
-
-Dedicated physical isolation is not currently offered; workspaces share infrastructure with application-layer partitioning.
-
-Questions about the isolation model can be sent through the contact page.`,
+If your requirements call for dedicated infrastructure or a specific certification, ask us through the contact page before relying on BurFlow for that use, and we will confirm plainly what we can and cannot provide.`,
     author: 'Engineering Team',
     authorTitle: 'Engineering Team, BurFlow',
     date: 'June 12, 2026',
