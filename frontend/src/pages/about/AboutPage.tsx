@@ -2,9 +2,9 @@ import { motion } from 'framer-motion';
 import { PageSection } from '../../components/ui/PageSection';
 
 const principles = [
-  { title: 'Factual Integrity', description: 'Answers grounded solely in verified knowledge sources.', icon: 'check' },
-  { title: 'Total Sovereignty', description: 'Your brand, your domain, and your customer data remain yours.', icon: 'shield' },
-  { title: 'Operational Clarity', description: 'Simple onboarding, transparent pricing, and predictable scaling.', icon: 'zap' }
+  { title: 'Factual Integrity', description: 'Answers grounded in the knowledge sources you provide, with honest declines when they do not support an answer.', icon: 'check' },
+  { title: 'Your Data Stays Yours', description: 'Your brand and customer data remain yours; workspaces are partitioned at the application layer.', icon: 'shield' },
+  { title: 'Operational Clarity', description: 'Straightforward onboarding and transparent pricing, with limits stated per plan.', icon: 'zap' }
 ];
 
 const icons: Record<string, React.ReactNode> = {
@@ -17,7 +17,7 @@ export default function AboutPage() {
   return (
     <div>
       <PageSection
-        title="Democratizing Precision AI Support for Modern Businesses."
+        title="Grounded AI Support for Modern Businesses."
         size="lg"
         className="pt-20 md:pt-28"
         containerClassName="max-w-4xl"
@@ -30,7 +30,7 @@ export default function AboutPage() {
         >
           <div className="bg-[var(--color-neutral-0)] shadow-sm border border-[var(--color-neutral-200)] rounded-2xl p-8 md:p-12 mb-12 shadow-sm hover:shadow-md transition-shadow duration-300">
             <p className="text-lg md:text-xl text-[var(--color-neutral-500)] leading-relaxed">
-              BurFlow provides organizations with immediate, automated customer assistance powered exclusively by their proprietary knowledge. We believe customer service automation should be trustworthy, accurate, and completely aligned with your brand identity.
+              BurFlow provides organizations with automated customer assistance grounded in their own knowledge — their site, documents, and policies. We believe customer service automation should be trustworthy, as accurate as its sources allow, and matched to your brand as closely as the widget options permit.
             </p>
           </div>
 

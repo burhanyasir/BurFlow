@@ -53,7 +53,13 @@ const logger = createLogger('saas-api:whop-webhook');
  *      validated against an existing tenant row;
  *   2. prior membership link (subscriptions.paddle_subscription_id);
  *   3. prior customer link (subscriptions.paddle_customer_id);
- *   4. buyer email matched to a workspace owner, then to a team member.
+ *   4. prior payment link (invoices.paddle_invoice_id) — refund/dispute
+ *      events may carry only a payment_id, with no membership, customer
+ *      or email, and used to dead-letter as tenant-unresolved;
+ *   5. buyer email matched to a workspace owner, then to a team member.
+ * A payment_id whose recorded invoice belongs to a different tenant
+ * than the one attribution resolved is a mismatch, not a match: the
+ * event dead-letters instead of revoking the wrong workspace.
  * Anything that cannot be attributed, or whose variant maps to no known
  * tier, is written to billing_events as a dead letter (status
  * 'dead_letter:<reason>') instead of being silently dropped, so a paid
@@ -316,6 +322,10 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
       const byCustomer = deps.subRepo.findByPaddleCustomerId(parsed.customerId);
       if (byCustomer) return { tenantId: byCustomer.tenantId };
     }
+    if (parsed.paymentId) {
+      const byPayment = deps.invoiceRepo.findByPaddleInvoiceId(parsed.paymentId);
+      if (byPayment) return { tenantId: byPayment.tenantId };
+    }
     if (parsed.customerEmail) {
       const user = deps.userRepo.findByEmail(parsed.customerEmail);
       if (user) {
@@ -412,7 +422,14 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
    *   tenant, and only when the refunded payment belongs to the
    *   current period: refunding an old period's payment after a
    *   renewal already paid must not kill the renewed plan. A partial
-   *   refund keeps the plan (Whop keeps the membership valid too).
+   *   refund keeps the plan (Whop keeps the membership valid too) —
+   *   but partials are cumulative: several partial refunds that add
+   *   up to the full payment amount revoke, even when each event
+   *   only carries its own slice.
+   * - A dispute later WON after a lost/prevented dispute already
+   *   revoked the plan reactivates it (the money came back), as long
+   *   as the paid period the payment covered has not ended and no
+   *   newer plan has replaced it.
    * - Pending/processing refunds and open disputes record state but
    *   do not revoke yet; the terminal refund.updated / dispute.updated
    *   does. Failed/cancelled refunds change nothing.
@@ -430,7 +447,50 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
     // record disagrees — trust neither for the invoice row).
     const ownInvoice = invoice && invoice.tenantId === tenantId ? invoice : null;
 
-    const refundedTotal = parsed.refundedAmount ?? parsed.amount;
+    const isPendingEarly = !isDispute && ['pending', 'processing', 'refund_processing'].includes(status);
+    const isFailedEarly = !isDispute && ['failed', 'refund_failed', 'canceled', 'cancelled'].includes(status);
+    // Cumulative refunded total for this payment. Whop may report each
+    // partial refund as its own amount, a running refunded_amount, or
+    // both; taking only this event's amount meant $20 + $29 refunded
+    // on a $49 payment never counted as full. Sum distinct terminal
+    // refund events already processed for the payment (dedupe by
+    // refund id, so refund.created + refund.updated for the same
+    // refund count once), and take the max against any cumulative
+    // refunded_amount figures so neither shape double-counts.
+    let cumulativeRefunded: number | null = parsed.refundedAmount;
+    if (!isDispute && parsed.paymentId && !isFailedEarly) {
+      const thisRefundId = str(data.id);
+      const seenRefundIds = new Set<string>();
+      let priorSum = 0;
+      let priorCumulative: number | null = null;
+      const { events } = deps.eventRepo.listByTenant(tenantId, 1, 500);
+      for (const row of events as any[]) {
+        if (row.status !== 'processed' && row.status !== 'resolved:manual') continue;
+        let prior: ParsedWhopEvent;
+        let priorData: any;
+        try {
+          const priorEvent = JSON.parse(row.payload || '{}');
+          prior = parseWhopEvent(priorEvent);
+          priorData = priorEvent.data || {};
+        } catch { continue; }
+        if (!WHOP_REFUND_EVENTS.has(prior.type) || prior.paymentId !== parsed.paymentId) continue;
+        if (['pending', 'processing', 'refund_processing', 'failed', 'refund_failed', 'canceled', 'cancelled'].includes(prior.status)) continue;
+        const priorRefundId = str(priorData.id);
+        if (priorRefundId && (priorRefundId === thisRefundId || seenRefundIds.has(priorRefundId))) continue;
+        if (priorRefundId) seenRefundIds.add(priorRefundId);
+        if (prior.amount !== null) priorSum += prior.amount;
+        if (prior.refundedAmount !== null) {
+          priorCumulative = priorCumulative === null ? prior.refundedAmount : Math.max(priorCumulative, prior.refundedAmount);
+        }
+      }
+      const thisSlice = isPendingEarly ? 0 : (parsed.amount ?? 0);
+      const summed = priorSum + thisSlice;
+      cumulativeRefunded = Math.max(cumulativeRefunded ?? 0, priorCumulative ?? 0, summed);
+      if (cumulativeRefunded === 0 && parsed.refundedAmount === null && parsed.amount === null) {
+        cumulativeRefunded = null;
+      }
+    }
+    const refundedTotal = isDispute ? (parsed.refundedAmount ?? parsed.amount) : cumulativeRefunded;
     const invoiceAmount = ownInvoice?.amount ?? null;
     const isFull = isDispute
       ? status === 'lost' || status === 'prevented'
@@ -449,9 +509,13 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
 
     if (ownInvoice && !isFailed) {
       const nextStatus = isDispute
-        ? status === 'won' || status === 'warning_closed'
-          ? (ownInvoice.status === 'disputed' ? 'paid' : ownInvoice.status)
-          : isFull ? 'refunded' : 'disputed'
+        ? status === 'won'
+          // Won after a lost dispute marked it refunded: the money is
+          // back, so the invoice reads paid again (reactivation below).
+          ? (['disputed', 'refunded'].includes(ownInvoice.status) ? 'paid' : ownInvoice.status)
+          : status === 'warning_closed'
+            ? (ownInvoice.status === 'disputed' ? 'paid' : ownInvoice.status)
+            : isFull ? 'refunded' : 'disputed'
         : isPending ? 'refund_pending' : isFull ? 'refunded' : 'partially_refunded';
       if (nextStatus !== ownInvoice.status) {
         deps.invoiceRepo.upsert({
@@ -473,6 +537,39 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
         periodStart: sub.currentPeriodStart || new Date().toISOString(),
         periodEnd: sub.currentPeriodEnd || new Date().toISOString(),
       } as any);
+    }
+
+    // Dispute won after revocation: restore the paid plan the lost /
+    // prevented dispute took away. Only when the workspace is still on
+    // free (no newer purchase replaced it), the payment's period has
+    // not ended, the membership still matches the bound one, and the
+    // tier is mappable — never guess a plan or an open-ended period.
+    // `revoke=false` is the stale/out-of-order path: a newer event has
+    // already decided entitlement, so it must not reactivate either.
+    if (isDispute && status === 'won') {
+      if (!revoke || sub.plan !== 'free') return;
+      const boundWon = sub.paddleSubscriptionId || '';
+      if (boundWon && parsed.membershipId && boundWon !== parsed.membershipId) return;
+      const periodEnd = ownInvoice?.periodEnd || sub.currentPeriodEnd || '';
+      const periodEndMs = timeMs(periodEnd);
+      if (periodEndMs === null || periodEndMs <= Date.now()) return;
+      const restoredPlan = findPlanByWhopPlanId(parsed.variantId)
+        || findPlanByWhopPlanId(sub.paddlePriceId || '');
+      if (!restoredPlan) return;
+      deps.subRepo.update(tenantId, {
+        status: 'active', plan: restoredPlan, cancelledAt: null,
+        currentPeriodEnd: periodEnd,
+        ...(ownInvoice?.periodStart ? { currentPeriodStart: ownInvoice.periodStart } : {}),
+        scheduledChangeAction: null, scheduledChangeAt: null,
+      } as any);
+      deps.tenantRepo.update(tenantId, {
+        plan: restoredPlan, subscriptionStatus: 'active', subscriptionPeriodEnd: periodEnd,
+      } as any);
+      createContextLogger(logger).warn(
+        { tenantId, type: parsed.type, paymentId: parsed.paymentId, plan: restoredPlan },
+        'Whop dispute won — paid plan reactivated',
+      );
+      return;
     }
 
     if (!revoke || isFailed || isPending || disputeOpen || !isFull) return;
@@ -544,6 +641,18 @@ export function createWhopWebhookRoutes(deps: WhopWebhookDeps, opts: { webhookSe
         return res.json({ received: true, ignored: resolution.reason, deadLetter: true });
       }
       const tenantId = resolution.tenantId;
+
+      // Payment/tenant mismatch: attribution (metadata/membership/email)
+      // resolved one workspace, but the payment this event is about was
+      // recorded for another. Trust neither — dead-letter rather than
+      // refund/revoke/dispute-reactivate the wrong workspace.
+      if (parsed.paymentId && action !== 'activate') {
+        const paymentInvoice = deps.invoiceRepo.findByPaddleInvoiceId(parsed.paymentId);
+        if (paymentInvoice && paymentInvoice.tenantId !== tenantId) {
+          deadLetter(eventId, type, 'payment-tenant-mismatch', tenantId, event);
+          return res.json({ received: true, ignored: 'payment-tenant-mismatch', deadLetter: true });
+        }
+      }
 
       if (action === 'unknown') {
         deadLetter(eventId, type, 'membership-status-unknown', tenantId, event);

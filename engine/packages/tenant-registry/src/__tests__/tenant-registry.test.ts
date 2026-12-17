@@ -58,3 +58,50 @@ describe('SqliteTenantRegistry', () => {
     expect(health.status).toBe('healthy');
   });
 });
+
+describe('revokeApiKey (revoke-sync)', () => {
+  let registry: SqliteTenantRegistry;
+  const DB2 = '__test_tenant_registry_revoke.db';
+  beforeAll(() => {
+    if (existsSync(DB2)) unlinkSync(DB2);
+    registry = new SqliteTenantRegistry(DB2);
+    registry.seedTenant('tenant-revoke', 'active');
+  });
+  afterAll(() => {
+    registry.close();
+    if (existsSync(DB2)) unlinkSync(DB2);
+  });
+
+  it('revokes by SaaS 11-char prefix + key id; key no longer validates', async () => {
+    const raw = 'sk_Revokeme1234567890abcdef';
+    registry.seedApiKey('tenant-revoke', raw, 'synced', 'end-user', null, 'key-id-1');
+    expect(await registry.validateApiKey(raw)).not.toBeNull();
+    // SaaS prefix is 11 chars, registry stores 8.
+    expect(registry.revokeApiKey('tenant-revoke', raw.slice(0, 11), 'key-id-1')).toBe(1);
+    expect(await registry.validateApiKey(raw)).toBeNull();
+  });
+
+  it('rotate: old prefix revoke does not kill the new secret under the same key id', async () => {
+    const oldRaw = 'sk_Oldsecret1234567890abcde';
+    const newRaw = 'sk_Newsecret1234567890abcde';
+    registry.seedApiKey('tenant-revoke', oldRaw, 'rot', 'end-user', null, 'key-id-2');
+    expect(registry.revokeApiKey('tenant-revoke', oldRaw.slice(0, 11), 'key-id-2')).toBe(1);
+    registry.seedApiKey('tenant-revoke', newRaw, 'rot', 'end-user', null, 'key-id-2');
+    expect(await registry.validateApiKey(oldRaw)).toBeNull();
+    expect(await registry.validateApiKey(newRaw)).not.toBeNull();
+    // Re-syncing under the same key id supersedes the previous secret.
+    const thirdRaw = 'sk_Thirdsecret1234567890ab';
+    registry.seedApiKey('tenant-revoke', thirdRaw, 'rot', 'end-user', null, 'key-id-2');
+    expect(await registry.validateApiKey(newRaw)).toBeNull();
+    expect(await registry.validateApiKey(thirdRaw)).not.toBeNull();
+  });
+
+  it('legacy rows without a key id revoke by prefix; wrong tenant revokes nothing', async () => {
+    const raw = 'sk_Legacykey1234567890abcd';
+    registry.seedApiKey('tenant-revoke', raw, 'legacy');
+    expect(registry.revokeApiKey('tenant-other', raw.slice(0, 11), 'key-id-x')).toBe(0);
+    expect(await registry.validateApiKey(raw)).not.toBeNull();
+    expect(registry.revokeApiKey('tenant-revoke', raw.slice(0, 11), 'key-id-x')).toBe(1);
+    expect(await registry.validateApiKey(raw)).toBeNull();
+  });
+});

@@ -2,12 +2,12 @@ import { motion } from 'framer-motion';
 import { PageSection } from '../../components/ui/PageSection';
 
 const features = [
-  { title: 'Knowledge-Aware Intelligence', description: 'Answers are ground-referenced strictly against your verified documentation, file uploads, and web content. Zero guesswork, zero off-topic responses.', icon: 'brain' },
-  { title: '10-Minute Embed Deployment', description: 'Integration requires zero complex engineering. Copy a single snippet into your site header to go live immediately.', icon: 'zap' },
-  { title: 'Pure White-Label Architecture', description: 'Maintain total brand integrity. Customize colors, logos, typography, widget positioning, and custom domain endpoints effortlessly.', icon: 'eye' },
-  { title: 'Multi-Tenant Workspace Control', description: 'Manage multiple client environments or brand portfolios from a unified dashboard with granular team roles and access controls.', icon: 'layers' },
-  { title: 'Real-Time Analytics & Operational Insights', description: 'Track conversation volume, token usage, user query trends, and knowledge coverage in real time.', icon: 'chart' },
-  { title: 'Data Sovereignty & Security', description: 'Your data remains entirely yours. Enterprise-grade isolation ensures customer information is never trained into public models.', icon: 'shield' }
+  { title: 'Knowledge-Aware Answers', description: 'Answers are grounded in your documentation, file uploads, and web content, with verification and honest declines designed to reduce unsupported or off-topic responses. Grounding lowers the risk of invented answers; it does not eliminate it.', icon: 'brain' },
+  { title: 'Embed With a Snippet', description: 'Add a single snippet to your site to embed the widget. Most sites can do this in minutes, depending on how your site is built and who can edit it.', icon: 'zap' },
+  { title: 'Brand-Matched Widget', description: 'Customize widget colors, logo, wording, and positioning from the dashboard so it fits your site\'s look.', icon: 'eye' },
+  { title: 'Multi-Workspace Control', description: 'Manage multiple client environments or brand portfolios from one dashboard, with team roles that limit who can change configuration, knowledge, and billing.', icon: 'layers' },
+  { title: 'Analytics & Operational Insights', description: 'Review conversation volume, usage, common visitor questions, and knowledge coverage in the dashboard.', icon: 'chart' },
+  { title: 'Your Data, Partitioned Per Workspace', description: 'Knowledge bases, conversations, and configuration are partitioned per workspace at the application layer on shared infrastructure. We do not train public models on your customer data.', icon: 'shield' }
 ];
 
 const icons: Record<string, React.ReactNode> = {
@@ -23,7 +23,7 @@ export default function FeaturesPage() {
   return (
     <div>
       <PageSection
-        title="Enterprise AI Infrastructure Built for Uncompromising Brands."
+        title="AI Customer Assistance Grounded in Your Own Content."
         size="lg"
         className="pt-20 md:pt-28"
       >

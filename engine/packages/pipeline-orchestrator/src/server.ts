@@ -689,7 +689,7 @@ app.post('/api/internal/sync-key', express.json(), async (req, res) => {
       return res.status(401).json({ error: auth.reason });
     }
 
-    const { tenantId, apiKey, label, role, expiresAt } = req.body;
+    const { tenantId, apiKey, label, role, expiresAt, keyId } = req.body;
     if (!tenantId || !apiKey) {
       return res.status(400).json({ error: 'tenantId and apiKey are required' });
     }
@@ -700,11 +700,36 @@ app.post('/api/internal/sync-key', express.json(), async (req, res) => {
       return res.status(400).json({ error: 'expiresAt must be a valid date/time' });
     }
     tenantRegistry.seedTenant(tenantId, 'active');
-    tenantRegistry.seedApiKey(tenantId, apiKey, label || 'synced', role || 'end-user', expiresAt ?? null);
+    tenantRegistry.seedApiKey(tenantId, apiKey, label || 'synced', role || 'end-user', expiresAt ?? null,
+      typeof keyId === 'string' && keyId ? keyId : null);
     res.json({ success: true });
   } catch (err: any) {
     logger.error({ err }, 'Failed to sync API key');
     res.status(500).json({ error: 'Sync failed' });
+  }
+});
+
+// Internal endpoint for SaaS API to revoke a synced API key in the
+// pipeline registry (key deleted or rotated on the SaaS side). Without
+// this, the pipeline copy of a deleted/rotated-away secret kept
+// authenticating after the SaaS side had revoked it.
+app.post('/api/internal/revoke-key', express.json(), async (req, res) => {
+  try {
+    const auth = requireInternalAuth(req);
+    if (!auth.ok) {
+      return res.status(401).json({ error: auth.reason });
+    }
+    const { tenantId, keyPrefix, keyId } = req.body || {};
+    if (!tenantId || typeof keyPrefix !== 'string' || keyPrefix.length < 8) {
+      return res.status(400).json({ error: 'tenantId and keyPrefix (at least 8 chars) are required' });
+    }
+    const revoked = tenantRegistry.revokeApiKey(
+      tenantId, keyPrefix, typeof keyId === 'string' && keyId ? keyId : null,
+    );
+    res.json({ success: true, revoked });
+  } catch (err: any) {
+    logger.error({ err }, 'Failed to revoke API key');
+    res.status(500).json({ error: 'Revoke failed' });
   }
 });
 

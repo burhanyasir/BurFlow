@@ -263,3 +263,53 @@ describe('refresh rotation is atomic and single-use', () => {
     expect(res.status).toBe(401);
   });
 });
+
+describe('API-key pipeline revoke-sync on delete/rotate', () => {
+  it('create syncs with key id, rotate revokes old prefix, delete revokes', async () => {
+    const calls: Array<{ url: string; body: any }> = [];
+    const originalFetch = global.fetch;
+    process.env.PIPELINE_URL = 'http://pipeline.test';
+    process.env.INTERNAL_SYNC_KEY = 'sync-test-key';
+    global.fetch = (async (url: any, init: any) => {
+      calls.push({ url: String(url), body: JSON.parse(init.body) });
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
+    }) as any;
+    const settle = () => new Promise((r) => setTimeout(r, 30));
+    try {
+      const token = generateToken(
+        { sub: userId, email: 'auth1c@test.com', name: 'Auth1C', tenantId, role: 'owner' }, JWT_SECRET,
+      );
+      const auth = { Authorization: `Bearer ${token}` };
+      const created = await request('POST', '/api/api-keys', { label: 'revoke-sync' }, auth);
+      expect(created.status).toBe(201);
+      const keyId = created.body.apiKey.id;
+      const oldPrefix = created.body.apiKey.keyPrefix;
+      await settle();
+      const sync = calls.find((c) => c.url.endsWith('/api/internal/sync-key'));
+      expect(sync?.body.keyId).toBe(keyId);
+      expect(sync?.body.tenantId).toBe(tenantId);
+
+      calls.length = 0;
+      const rotated = await request('PUT', `/api/api-keys/${keyId}/rotate`, undefined, auth);
+      expect(rotated.status).toBe(200);
+      expect(rotated.body.keyPrefix).not.toBe(oldPrefix);
+      await settle();
+      const revokeOld = calls.find((c) => c.url.endsWith('/api/internal/revoke-key'));
+      expect(revokeOld?.body).toMatchObject({ tenantId, keyPrefix: oldPrefix, keyId });
+      const syncNew = calls.find((c) => c.url.endsWith('/api/internal/sync-key'));
+      expect(syncNew?.body.keyId).toBe(keyId);
+      expect(syncNew?.body.apiKey).toBe(rotated.body.key);
+
+      calls.length = 0;
+      const deleted = await request('DELETE', `/api/api-keys/${keyId}`, undefined, auth);
+      expect(deleted.status).toBe(200);
+      await settle();
+      const revokeDeleted = calls.find((c) => c.url.endsWith('/api/internal/revoke-key'));
+      expect(revokeDeleted?.body).toMatchObject({ tenantId, keyPrefix: rotated.body.keyPrefix, keyId });
+    } finally {
+      global.fetch = originalFetch;
+      delete process.env.PIPELINE_URL;
+      delete process.env.INTERNAL_SYNC_KEY;
+    }
+  });
+});

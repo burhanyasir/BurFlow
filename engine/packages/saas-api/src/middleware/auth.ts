@@ -75,7 +75,7 @@ type TenantLike = {
   id: string;
   slug?: string;
   subscriptionStatus?: string;
-  subscriptionPeriodEnd?: string;
+  subscriptionPeriodEnd?: string | null;
 };
 
 /** Statuses that may still serve public widget traffic. */
@@ -89,12 +89,15 @@ export function isServableTenant(tenant: TenantLike, now: Date = new Date()): bo
   // past_due grace is bounded (Phase 1C, same bound as entitlement):
   // once the period end + grace has passed, the widget stops serving
   // even if Whop's terminal membership.updated never arrived. A
-  // missing/unparseable period end is a data gap, not proof of
-  // non-payment — quota/billing still bound entitlement from the
-  // subscription row in that case.
-  if (tenant.subscriptionStatus === 'past_due' && tenant.subscriptionPeriodEnd) {
-    const end = new Date(tenant.subscriptionPeriodEnd).getTime();
-    if (Number.isFinite(end) && now.getTime() >= end + PAST_DUE_GRACE_DAYS * 86400000) return false;
+  // missing/unparseable period end gives no bound to serve inside, so
+  // it fails closed too — otherwise a past_due row with a null period
+  // end served paid widget traffic forever while entitlement (which
+  // already treats an unbound past_due row as free) said otherwise.
+  if (tenant.subscriptionStatus === 'past_due') {
+    const end = tenant.subscriptionPeriodEnd
+      ? new Date(tenant.subscriptionPeriodEnd).getTime()
+      : NaN;
+    if (!Number.isFinite(end) || now.getTime() >= end + PAST_DUE_GRACE_DAYS * 86400000) return false;
   }
   return true;
 }
