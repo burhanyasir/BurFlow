@@ -238,7 +238,7 @@ export default function UnansweredDashboard() {
         </div>
 
         {loading ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
             {Array.from({ length: 4 }).map((_, i) => (
               <Card key={i} padding="md"><div className="h-24 bg-[var(--color-neutral-50)] animate-pulse rounded" /></Card>
             ))}
@@ -246,7 +246,7 @@ export default function UnansweredDashboard() {
         ) : (
           <>
             {/* Stats Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
               <Card variant="elevated" padding="md">
                 <CardContent>
                   <p className="text-xs text-[var(--color-neutral-500)]">Total Unanswered</p>

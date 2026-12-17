@@ -15,6 +15,8 @@ import {
   LogOut,
   MessageCircle,
   MessageSquare,
+  MoreHorizontal,
+  X,
   Quote,
   Rocket,
   Search,
@@ -93,7 +95,7 @@ function ActionInboxBell() {
         aria-expanded={open}
         title="Action inbox"
         onClick={() => setOpen((o) => !o)}
-        className="relative grid size-10 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground"
+        className="relative grid size-11 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground sm:size-10"
       >
         <Bell className="size-4" />
         {total > 0 && (
@@ -220,6 +222,8 @@ export function DashShell({
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const { user, logout } = useAuth();
 
   const [billingLoaded, setBillingLoaded] = useState(false);
@@ -249,7 +253,23 @@ export function DashShell({
     // upgrade completed on the billing page.
   }, [pathname]);
 
+  useEffect(() => { setMoreOpen(false); setMobileSearchOpen(false); }, [pathname]);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMoreOpen(false); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [moreOpen]);
+
   const visibleNav = [...NAV, ...NAV_MORE].filter((n) => !n.admin || isAdmin(user));
+  // Mobile bottom bar: 4 primary destinations + More. The old bar squeezed
+  // all 10-16 destinations into a sideways scroll with clipped labels.
+  const primaryPaths = ['/dashboard', '/dashboard/conversations', '/dashboard/analytics', '/dashboard/leads'];
+  const primaryNav = primaryPaths
+    .map((path) => visibleNav.find((n) => n.to === path))
+    .filter((n): n is DashNavItem => Boolean(n));
+  const overflowNav = visibleNav.filter((n) => !primaryNav.includes(n));
+  const overflowActive = overflowNav.some((n) => isActive(n, pathname));
   const mainNav = visibleNav.filter((n) => !n.admin);
   const moreNav = visibleNav.filter((n) => n.admin);
   const planName = billing?.planName || (billingLoaded ? 'Plan unavailable' : '…');
@@ -286,7 +306,7 @@ export function DashShell({
   };
 
   return (
-    <div className="flex min-h-screen w-full bg-background text-foreground">
+    <div className="dash-shell flex min-h-screen w-full bg-background text-foreground">
       <a href="#main-content" className="skip-link">Skip to main content</a>
       {/* ─── Sidebar (desktop) ─────────────────────────────────── */}
       <aside
@@ -387,7 +407,7 @@ export function DashShell({
 
       {/* ─── Content column ────────────────────────────────────── */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-hairline bg-background/85 px-4 backdrop-blur-md md:px-8">
+        <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-hairline bg-background/85 px-4 backdrop-blur-md sm:h-16 sm:gap-3 md:px-8">
           <div className="md:hidden">
             <Link to="/" aria-label="BurFlow home">
               <Logo />
@@ -404,43 +424,128 @@ export function DashShell({
               className="h-10 w-full rounded-full border border-hairline bg-surface pl-9 pr-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
             />
           </div>
+          <button
+            aria-label="Search conversations"
+            aria-expanded={mobileSearchOpen}
+            onClick={() => setMobileSearchOpen((o) => !o)}
+            className="ml-auto grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground sm:hidden"
+          >
+            <Search className="size-4" />
+          </button>
           <ActionInboxBell />
           <button
             aria-label="Log out"
             onClick={logout}
-            className="grid size-10 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground md:hidden"
+            className="grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground sm:size-10 md:hidden"
           >
             <LogOut className="size-4" />
           </button>
         </header>
+        {mobileSearchOpen && (
+          <div className="border-b border-hairline bg-background/95 px-4 py-2.5 backdrop-blur-md sm:hidden">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <input
+                autoFocus
+                aria-label="Search conversations"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && search.trim()) navigate(`/dashboard/conversations?q=${encodeURIComponent(search.trim())}`); }}
+                placeholder="Search conversations…"
+                className="h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-4 text-base outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
+              />
+            </div>
+          </div>
+        )}
 
         <main
           id="main-content"
           tabIndex={-1}
-          className={`flex-1 px-4 py-8 md:px-8 md:py-10 ${
+          className={`dash-main min-w-0 flex-1 px-4 py-5 sm:px-6 sm:py-8 md:px-8 md:py-10 ${
             className ? className.replace('p-0', 'p-0') : ''
           }`}
         >
           <div className="mx-auto w-full max-w-6xl">{children}</div>
         </main>
 
-        {/* ─── Mobile bottom nav ───────────────────────────────── */}
-        <nav className="sticky bottom-0 z-30 flex items-center gap-1 overflow-x-auto border-t border-hairline bg-background/95 px-2 py-2 backdrop-blur md:hidden">
-          {visibleNav.map((item) => {
+        {/* ─── Mobile bottom nav: 4 primary + More sheet ────────── */}
+        {moreOpen && (
+          <>
+            <button
+              aria-label="Close menu"
+              onClick={() => setMoreOpen(false)}
+              className="fixed inset-0 z-40 bg-black/40 md:hidden"
+            />
+            <div
+              role="dialog"
+              aria-modal="false"
+              aria-label="All dashboard sections"
+              className="fixed inset-x-0 bottom-0 z-50 rounded-t-3xl border-t border-hairline bg-surface px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 shadow-lift md:hidden"
+            >
+              <div className="mb-2 flex items-center justify-between">
+                <p className="text-sm font-semibold">All sections</p>
+                <button
+                  aria-label="Close menu"
+                  onClick={() => setMoreOpen(false)}
+                  className="grid size-11 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
+                >
+                  <X className="size-5" />
+                </button>
+              </div>
+              <div className="grid max-h-[60dvh] grid-cols-3 gap-2 overflow-y-auto pb-2">
+                {overflowNav.map((item) => {
+                  const active = isActive(item, pathname);
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      aria-current={active ? 'page' : undefined}
+                      className={`flex min-h-[68px] flex-col items-center justify-center gap-1.5 rounded-2xl px-2 py-3 text-center text-[11px] font-medium leading-tight ${
+                        active ? 'bg-accent text-accent-foreground' : 'bg-surface-2/60 text-muted-foreground'
+                      }`}
+                    >
+                      <item.icon className={`size-5 ${active ? 'text-primary' : ''}`} />
+                      {item.label}
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
+          </>
+        )}
+        <nav
+          aria-label="Dashboard"
+          className="sticky bottom-0 z-30 grid grid-cols-5 border-t border-hairline bg-background/95 px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+        >
+          {primaryNav.map((item) => {
             const active = isActive(item, pathname);
+            const shortLabel = item.to === '/dashboard/conversations' ? 'Chats' : item.label;
             return (
               <Link
                 key={item.to}
                 to={item.to}
-                className={`flex shrink-0 flex-col items-center gap-1 rounded-lg px-3 py-1.5 text-[10px] font-medium ${
+                aria-current={active ? 'page' : undefined}
+                className={`flex min-h-[56px] min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-[11px] font-medium ${
                   active ? 'text-primary' : 'text-muted-foreground'
                 }`}
               >
-                <item.icon className="size-4" />
-                {item.label}
+                <item.icon className="size-5 shrink-0" />
+                <span className="max-w-full truncate">{shortLabel}</span>
               </Link>
             );
           })}
+          <button
+            aria-label="More dashboard sections"
+            aria-haspopup="dialog"
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen((o) => !o)}
+            className={`flex min-h-[56px] min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-[11px] font-medium ${
+              overflowActive || moreOpen ? 'text-primary' : 'text-muted-foreground'
+            }`}
+          >
+            <MoreHorizontal className="size-5 shrink-0" />
+            <span className="max-w-full truncate">More</span>
+          </button>
         </nav>
       </div>
     </div>

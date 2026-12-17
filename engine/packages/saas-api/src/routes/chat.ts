@@ -21,12 +21,14 @@ import {
   normalizeMessageContent,
   PayloadValidationError,
   canonicalBusinessType,
+  resolveCapabilityProfile,
 } from '@conversation-engine/conversation-orchestrator';
 import { executePipeline, getState } from '../orchestrator';
 import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
-import { advanceBooking, bookingSummary, BookingDraft, detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY } from '../services/booking';
+import { advanceBooking, bookingSummary, bookingKindForBusinessType, bookingCtaLabel, bookingCardLabel, BookingDraft, detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, DIAGNOSIS_REPLY_NO_BOOKING } from '../services/booking';
+import { seedBookingCrm } from '../services/lead-crm';
 import { isValidTimezone } from '../services/booking-calendar';
 import { randomUUID } from 'crypto';
 import { detectDbQuestion, answerFromSyncedRecords } from '../services/db-connector';
@@ -548,6 +550,25 @@ export function createChatRoutes(
       }
 
 
+      // Tenant booking type, resolved once for the safety intercepts
+      // and the booking flow. Canonical type (one precedence
+      // everywhere): reading businessType first let a stale "salon"
+      // alias open the appointment flow on an ecommerce tenant. Pet
+      // services keep their booking distinction — canonical 'pet'
+      // alone is a store (no bookings), but grooming/training/
+      // walking tenants book appointments.
+      let bookingBusinessType: string | undefined;
+      if (widgetConfigRepo) {
+        try {
+          const wc = getCachedWidgetConfig(widgetConfigRepo, tenantId!);
+          const profile = wc?.businessProfile || {};
+          const capability = resolveCapabilityProfile(profile);
+          bookingBusinessType = capability.vertical === 'pet' && capability.booking
+            ? 'pet services'
+            : canonicalBusinessType(profile) || undefined;
+        } catch { /* booking kind falls back to the message wording */ }
+      }
+
       // ─── Emergency intercept ───────────────────────────────
       // Before booking and before the answer pipeline: never collect
       // booking fields from, or sell to, a visitor in an emergency.
@@ -600,8 +621,15 @@ export function createChatRoutes(
       // never collect a diagnosis request as a booking service. Any
       // in-progress booking draft is left intact to continue after.
       if (detectDiagnosisRequest(normalizedText)) {
+        // Appointment offer/chip only where this tenant actually
+        // takes appointments (or type unknown); a store/SaaS/
+        // restaurant tenant must not open a clinic flow here.
+        const mappedDiagnosisKind = bookingKindForBusinessType(bookingBusinessType);
+        const canBookAppointment = mappedDiagnosisKind === undefined || mappedDiagnosisKind === 'appointment';
+        const diagnosisReply = canBookAppointment ? DIAGNOSIS_REPLY : DIAGNOSIS_REPLY_NO_BOOKING;
+        const diagnosisOptions = canBookAppointment ? ['Book an appointment'] : [];
         const diagnosisPayload = {
-          response: DIAGNOSIS_REPLY,
+          response: diagnosisReply,
           sessionId: convSessionId,
           conversationId: conversation.id,
           strategy: 'diagnosis_redirect',
@@ -612,17 +640,17 @@ export function createChatRoutes(
           composition: {},
           policy: {},
           latencyMs: Date.now() - startTime,
-          quickReplies: ['Book an appointment'],
+          quickReplies: diagnosisOptions,
           uiState: { state: 'safety' },
           cta: null,
-          suggestedOptions: ['Book an appointment'],
+          suggestedOptions: diagnosisOptions,
           productCards: [],
         };
         if (!persistenceDegraded) {
           try {
             messageRepo.create({
               conversationId: conversation.id, tenantId: tenantId!, role: 'assistant',
-              content: DIAGNOSIS_REPLY, sequenceNumber: conversation.messageCount + 2,
+              content: diagnosisReply, sequenceNumber: conversation.messageCount + 2,
             });
             conversationRepo.incrementMessageCount(conversation.id);
             conversationRepo.incrementMessageCount(conversation.id);
@@ -634,9 +662,9 @@ export function createChatRoutes(
           res.setHeader('Connection', 'keep-alive');
           res.setHeader('X-Accel-Buffering', 'no');
           res.flushHeaders?.();
-          writeSseEvent(res, { type: 'token', content: DIAGNOSIS_REPLY });
+          writeSseEvent(res, { type: 'token', content: diagnosisReply });
           writeSseEvent(res, { type: 'ui_state', ...diagnosisPayload });
-          writeSseEvent(res, { type: 'complete', fullContent: DIAGNOSIS_REPLY, turnId: convSessionId, suggestedOptions: diagnosisPayload.suggestedOptions });
+          writeSseEvent(res, { type: 'complete', fullContent: diagnosisReply, turnId: convSessionId, suggestedOptions: diagnosisPayload.suggestedOptions });
           writeSseEvent(res, { type: 'done', finishReason: 'stop' });
           return res.end();
         }
@@ -650,16 +678,7 @@ export function createChatRoutes(
       // and service, then store a tenant-scoped booking lead. It is a
       // request for the team to confirm, never a confirmed booking.
       {
-        let businessType: string | undefined;
-        if (widgetConfigRepo) {
-          try {
-            const wc = getCachedWidgetConfig(widgetConfigRepo, tenantId!);
-            // Canonical type (one precedence everywhere): reading
-            // businessType first let a stale "salon" alias open the
-            // appointment booking flow on an ecommerce tenant.
-            businessType = canonicalBusinessType(wc?.businessProfile || {}) || undefined;
-          } catch { /* booking kind falls back to the message wording */ }
-        }
+        const businessType = bookingBusinessType;
         let existingDraft = getBookingDraft(tenantId!, convSessionId);
         if (!existingDraft && leadOptions?.leadRepo) {
           try {
@@ -694,7 +713,11 @@ export function createChatRoutes(
           // must be stored before we tell the visitor it was sent.
           if (!turn.cancelled && (draft.name || draft.contact)) {
             try {
-              const prior = leadOptions?.leadRepo?.findBySession(tenantId!, convSessionId);
+              // Prior by session, else by email: the repo merges a
+              // returning visitor by email, and seeding CRM from an
+              // empty prior would clobber that lead's team state.
+              const prior = leadOptions?.leadRepo?.findBySession(tenantId!, convSessionId)
+                || (draft.email ? leadOptions?.leadRepo?.findByEmail(tenantId!, draft.email) : null);
               const priorRequests: any[] = Array.isArray((prior?.metadata as any)?.bookingRequests)
                 ? (prior!.metadata as any).bookingRequests : [];
               // Double-submit / re-booking the identical slot minutes
@@ -711,7 +734,13 @@ export function createChatRoutes(
               const bookingRequests = turn.complete && !duplicateRequest
                 && !priorRequests.some((r: any) => r?.id === draft.id)
                 ? [...priorRequests, draft] : priorRequests;
-              const metadata = { booking: duplicateOf || draft, bookingRequests, message: bookingSummary(draft) };
+              const metadata: Record<string, unknown> = { booking: duplicateOf || draft, bookingRequests, message: bookingSummary(draft) };
+              // CRM seeding on a completed (non-duplicate) request:
+              // stage/tags/follow-up/activity, merge-only over any
+              // team state already on the lead.
+              if (turn.complete && !duplicateRequest) {
+                metadata.crm = seedBookingCrm((prior?.metadata as any) || null, draft);
+              }
               if (leadOptions?.leadService) {
                 const result = leadOptions.leadService.upsertLead({
                   tenantId: tenantId!, sessionId: convSessionId, conversationId: conversation.id,
@@ -800,11 +829,18 @@ export function createChatRoutes(
             latencyMs: Date.now() - startTime,
             quickReplies: turn.suggestedOptions,
             uiState: { state: 'booking', awaiting: draft.awaiting || null },
-            cta: null,
+            // Per-vertical CTA/card labels: a clinic turn never
+            // carries a SaaS demo CTA and vice versa. No link —
+            // the request is collected in-chat, not navigated to.
+            cta: !turn.cancelled && bookingCtaLabel(draft.kind)
+              ? { primaryCTA: draft.kind, label: bookingCtaLabel(draft.kind), link: '' }
+              : null,
             suggestedOptions: turn.suggestedOptions,
             productCards: [],
             booking: {
               id: draft.id, kind: draft.kind || null,
+              label: bookingCardLabel(draft.kind),
+              ctaLabel: turn.cancelled ? null : bookingCtaLabel(draft.kind),
               status: turn.cancelled ? 'cancelled' : draft.status,
               awaiting: draft.awaiting || null,
               name: draft.name || null, contact: draft.contact || null,

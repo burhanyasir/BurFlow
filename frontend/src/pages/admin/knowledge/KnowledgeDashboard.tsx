@@ -286,7 +286,7 @@ export default function KnowledgeDashboard() {
     return (
       <DashboardLayout sidebarItems={NAV_ITEMS} onNavigate={(item) => item.href && navigate(item.href)} workspaceName={workspaceName} userName={user?.name} userEmail={user?.email} onLogout={logout} onSettings={() => navigate('/dashboard/settings')}>
         <div className="space-y-6">
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             {[0, 1, 2, 3].map(i => (
               <div key={i} className="h-36 animate-pulse rounded-2xl border border-hairline bg-surface" />
             ))}
@@ -433,7 +433,7 @@ export default function KnowledgeDashboard() {
 
         {/* Key metrics */}
         {monitoring && (
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <StatCard
               icon={<CheckCircle2 className="size-4" />}
               label="Indexed documents"

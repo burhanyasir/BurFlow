@@ -668,37 +668,37 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const isBusy = (key: string) => actionLoading === key;
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
+    <div className="dash-shell min-h-screen bg-background text-foreground">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
 
       {/* Header */}
       <header className="sticky top-0 z-40 border-b border-hairline bg-background/80 backdrop-blur-xl">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-6">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3 sm:h-16 sm:flex-nowrap sm:px-6 sm:py-0">
           <div className="flex items-center gap-3">
             <div className="flex size-9 items-center justify-center rounded-xl border border-warning-300/30 bg-warning-300/10">
               <Crown className="size-5 text-warning-300" />
             </div>
             <div>
-              <h1 className="font-display text-lg font-bold tracking-tight">Owner Control Panel</h1>
-              <p className="text-xs text-muted-foreground">Welcome back, {user.name}</p>
+              <h1 className="font-display text-base font-bold tracking-tight sm:text-lg">Owner Control Panel</h1>
+              <p className="hidden text-xs text-muted-foreground sm:block">Welcome back, {user.name}</p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               onClick={() => setView('tenants')}
-              className={cn('flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition', view === 'tenants' ? 'bg-surface-2 text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground')}
+              className={cn('flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium transition', view === 'tenants' ? 'bg-surface-2 text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground')}
             >
               <Building2 className="size-3.5" /> Tenants
             </button>
             <button
               onClick={() => setView('inbox')}
-              className={cn('flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition', view === 'inbox' ? 'bg-surface-2 text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground')}
+              className={cn('flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium transition', view === 'inbox' ? 'bg-surface-2 text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground')}
             >
               <Inbox className="size-3.5" /> Inbox
             </button>
             <a
               href="/owner/signups"
-              className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
+              className="flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
             >
               <Users className="size-3.5" /> Signups
             </a>
@@ -721,7 +721,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-6 px-6 py-8">
+      <main className="dash-main mx-auto max-w-7xl space-y-4 px-4 py-5 sm:space-y-6 sm:px-6 sm:py-8">
         {view === 'inbox' ? (
           <OwnerInbox />
         ) : (
@@ -729,7 +729,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
         {/* Loading */}
         {loading && (
           <div className="animate-pulse space-y-6">
-            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
               {[0, 1, 2, 3].map((i) => (
                 <div key={i} className="h-28 rounded-2xl border border-hairline bg-surface" />
               ))}
@@ -756,7 +756,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
         {/* Platform Stats */}
         {platformStats && !loading && (
           <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <StatTile icon={<Building2 className="size-4" />} label="Total Tenants" value={platformStats.totalTenants.toLocaleString()} sub={platformStats.planDistribution ? Object.entries(platformStats.planDistribution).map(([k, v]) => `${k} ${v}`).join(' · ') : undefined} />
             <StatTile icon={<CreditCard className="size-4" />} label="MRR (modelled, active plans)" value={formatCurrency(platformStats.mrr)} sub={`list price, not collected revenue · ${platformStats.activeSubscriptions} active · ${platformStats.trialSubscriptions} trial${platformStats.pastDueSubscriptions ? ` · ${platformStats.pastDueSubscriptions} past due` : ''}`} />
             <StatTile icon={<MessageSquare className="size-4" />} label="Conversations" value={platformStats.totalConversations.toLocaleString()} sub={`${platformStats.conversations7d ?? 0} last 7d · ${platformStats.activeConversations ?? 0} active now`} />
@@ -1362,7 +1362,7 @@ function TenantDetailPanel({ detail, loading }: { detail: TenantDetail | null; l
             <h4 className="mb-3 flex items-center gap-2 text-sm font-semibold">
               <TrendingUp className="size-4 text-primary" /> Stats
             </h4>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               {[
                 { icon: <MessageSquare className="size-4" />, label: "Total Convos", value: stats.totalConversations },
                 { icon: <MessageSquare className="size-4" />, label: "Active Convos", value: stats.activeConversations },

@@ -13,6 +13,8 @@
  * disqualified leads never appear (same exclusion as the follow-up queue).
  */
 
+import { bookingCardLabel } from './booking';
+
 export type ActionKind = 'handoff' | 'booking' | 'unanswered' | 'followup';
 
 export interface ActionItem {
@@ -160,7 +162,7 @@ export function getActionInbox(
         id: `booking:${lead.id}:${booking.id || 'request'}`,
         kind: 'booking',
         priority: 'high',
-        title: `Booking request — ${who}`,
+        title: `${bookingCardLabel(booking.kind)} — ${who}`,
         detail: bookingDetail(booking),
         href: '/dashboard/followups',
         createdAt: String(booking.createdAt || lead.created_at),

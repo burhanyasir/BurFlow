@@ -42,7 +42,8 @@ describe('booking intent detection', () => {
     expect(detectBookingIntent('I would like to book please', 'SaaS software')).toEqual({ kind: 'demo' });
     expect(detectBookingIntent('I would like to book please', 'Dental clinic')).toEqual({ kind: 'appointment' });
     expect(detectBookingIntent('I would like to book please', 'Restaurant')).toEqual({ kind: 'table' });
-    expect(detectBookingIntent('I would like to book please', 'E-commerce store')).toEqual({ kind: undefined });
+    // Store verticals map to no booking kind at all (1726 batch B).
+    expect(detectBookingIntent('I would like to book please', 'E-commerce store')).toBeNull();
   });
 
   it('does not hijack questions about booking or unrelated questions', () => {
@@ -226,6 +227,15 @@ describe('booking API', () => {
     expect(lead?.tenantId).toBe(tenantA);
     expect((lead?.metadata as any)?.booking).toMatchObject({ kind: 'demo', status: 'requested', name: 'Ayesha Khan' });
     expect((lead?.metadata as any)?.bookingRequests).toHaveLength(1);
+    // CRM seeded on booking (1726 batch B): qualified, tagged,
+    // follow-up due, activity logged — no team edit needed.
+    const crm = (lead?.metadata as any)?.crm;
+    expect(crm.stage).toBe('qualified');
+    expect(crm.tags).toEqual(expect.arrayContaining(['booking', 'booking-demo']));
+    expect(crm.nextFollowUpAt).toBeTruthy();
+    expect(crm.activity.at(-1).detail).toContain('awaiting team confirmation');
+    expect(res.body.booking).toMatchObject({ label: 'Demo request', ctaLabel: 'Book a demo' });
+    expect(res.body.cta).toMatchObject({ label: 'Book a demo' });
 
     const list = await request('GET', '/api/leads/bookings', undefined, tokenA);
     expect(list.status).toBe(200);

@@ -134,7 +134,7 @@ export default function AutopilotHubPage() {
       {error && <div role="alert" className="mb-4 rounded-2xl border border-red-500/40 px-4 py-3 text-sm text-red-500">{error}</div>}
       {notice && <div className="mb-4 rounded-2xl border border-emerald-500/40 px-4 py-3 text-sm text-emerald-600">{notice}</div>}
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <StatCard icon={<AlarmClock className="size-4" />} label="SLA breached" value={String(sla.breached ?? 0)} hint={`Target: first reply in ${data?.config?.sla?.firstResponseMinutes ?? 15} min`} />
         <StatCard icon={<Timer className="size-4" />} label="At risk / waiting" value={`${sla.atRisk ?? 0} / ${sla.waiting ?? 0}`} hint={`${sla.unassignedWaiting ?? 0} waiting unassigned`} />
         <StatCard icon={<Radio className="size-4" />} label="Avg first response" value={sla.avgFirstResponseMinutes == null ? '—' : `${sla.avgFirstResponseMinutes} min`} hint={sla.firstResponseWithinTargetPct == null ? 'No measured replies yet' : `${sla.firstResponseWithinTargetPct}% within target`} />

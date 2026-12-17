@@ -410,11 +410,11 @@ function RoiCentrePanel() {
         </p>
       ) : data ? (
         <>
-          <div className="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="mt-5 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             {data.currencies.map(c => (
               <div key={c.currency} className="rounded-xl border border-hairline bg-surface-2/60 p-4">
                 <p className="text-xs font-medium text-muted-foreground">Assisted revenue ({c.currency})</p>
-                <p className="mt-1 text-2xl font-bold tabular-nums">{money(c.assistedRevenue, c.currency)}</p>
+                <p className="mt-1 text-xl font-bold tabular-nums sm:text-2xl">{money(c.assistedRevenue, c.currency)}</p>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {c.recordedDeals} recorded {c.recordedDeals === 1 ? 'deal' : 'deals'} \u00b7 avg {money(c.averageDeal, c.currency)} \u00b7 largest {money(c.largestDeal, c.currency)}
                 </p>
@@ -422,7 +422,7 @@ function RoiCentrePanel() {
             ))}
             <div className="rounded-xl border border-hairline bg-surface-2/60 p-4">
               <p className="text-xs font-medium text-muted-foreground">Coverage</p>
-              <p className="mt-1 text-2xl font-bold tabular-nums">
+              <p className="mt-1 text-xl font-bold tabular-nums sm:text-2xl">
                 {data.funnel.revenueCoveragePct != null ? `${data.funnel.revenueCoveragePct}%` : '\u2014'}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
@@ -431,7 +431,7 @@ function RoiCentrePanel() {
             </div>
             <div className="rounded-xl border border-hairline bg-surface-2/60 p-4">
               <p className="text-xs font-medium text-muted-foreground">Bookings</p>
-              <p className="mt-1 text-2xl font-bold tabular-nums">{data.funnel.bookings.confirmed} confirmed</p>
+              <p className="mt-1 text-xl font-bold tabular-nums sm:text-2xl">{data.funnel.bookings.confirmed} confirmed</p>
               <p className="mt-1 text-xs text-muted-foreground">
                 {data.funnel.bookings.requested} awaiting decision \u00b7 {data.funnel.bookings.declined} declined
                 {data.funnel.bookingConfirmPct != null ? ` \u00b7 ${data.funnel.bookingConfirmPct}% of decided` : ''}
@@ -506,7 +506,7 @@ export default function AnalyticsDashboard() {
     return (
       <DashboardLayout {...layoutProps}>
         <div className="space-y-6">
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             {[0, 1, 2, 3].map(i => (
               <div key={i} className="h-36 animate-pulse rounded-2xl border border-hairline bg-surface" />
             ))}
@@ -540,7 +540,7 @@ export default function AnalyticsDashboard() {
         title="Analytics"
         sub="Intelligence metrics for your sales agent conversations."
         actions={
-          <div className="inline-flex flex-wrap items-center gap-1 rounded-full border border-hairline bg-surface p-1" role="group" aria-label="Visitor funnel range">
+          <div className="grid w-full grid-cols-2 gap-1 rounded-3xl border border-hairline bg-surface p-1 sm:inline-flex sm:w-auto sm:flex-wrap sm:items-center sm:rounded-full" role="group" aria-label="Visitor funnel range">
             {DATE_RANGES.map(r => (
               <button
                 key={r}
@@ -602,7 +602,7 @@ export default function AnalyticsDashboard() {
       ) : (
         <div className="space-y-6">
           {/* Key metrics */}
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <StatCard
               icon={<MessageSquare className="size-4" />}
               label="Conversations"
@@ -654,7 +654,7 @@ export default function AnalyticsDashboard() {
                 </div>
                 <div className="mt-1.5 flex gap-1.5">
                   {dailyVolume.map((d, i) => (
-                    <span key={i} className="flex-1 text-center text-[10px] text-muted-foreground">{d.date}</span>
+                    <span key={i} className="min-w-0 flex-1 truncate text-center text-[10px] text-muted-foreground">{d.date}</span>
                   ))}
                 </div>
               </div>

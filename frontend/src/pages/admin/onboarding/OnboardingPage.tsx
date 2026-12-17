@@ -160,7 +160,7 @@ export function OnboardingPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--color-neutral-50)]">
+    <div className="dash-shell min-h-screen bg-[var(--color-neutral-50)]">
       <div className="sticky top-0 z-10 bg-white border-b border-[var(--color-neutral-100)]">
         <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -178,7 +178,7 @@ export function OnboardingPage() {
         </div>
       </div>
 
-      <div className="max-w-5xl mx-auto px-4 py-6">
+      <div className="dash-main max-w-5xl mx-auto px-4 py-4 sm:py-6">
         <div className="flex gap-6">
           {state.data.currentStep < 9 && (
             <aside className="hidden lg:block w-56 shrink-0">
@@ -215,14 +215,14 @@ export function OnboardingPage() {
           )}
 
           <main className="flex-1 min-w-0">
-            <div className="bg-white rounded-2xl border border-[var(--color-neutral-100)] p-6 shadow-sm">
+            <div className="bg-white rounded-2xl border border-[var(--color-neutral-100)] p-4 shadow-sm sm:p-6">
               {currentStepInfo && currentStepInfo.id !== 'welcome' && currentStepInfo.id !== 'success' && (
                 <HelpPanel stepId={currentStepInfo.id} />
               )}
               {renderStep()}
 
               {!isFirstStep && !isLastStep && (
-                <div className="flex items-center justify-between mt-8 pt-6 border-t border-[var(--color-neutral-100)]">
+                <div className="flex flex-wrap items-center justify-between gap-3 mt-6 pt-5 sm:mt-8 sm:pt-6 border-t border-[var(--color-neutral-100)]">
                   <Button variant="secondary" onClick={state.prevStep}>
                     ← Back
                   </Button>
