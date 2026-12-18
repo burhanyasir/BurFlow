@@ -113,6 +113,17 @@ describe('two vests: deeper live KB shapes (unit, exact asks)', () => {
     });
   }
 
+  it('spelled quantity never binds an unrelated "Two ..." title (live digit-vs-word split)', () => {
+    const kb = [
+      vest('Dog Cooling Vest — Wet, Wring & Wear'), HARNESS, OTHERS,
+      '[Two Total Care Kit] Product: Two Total Care Kit\nPrice: AUD 49.95',
+    ].join('\n');
+    const cards = extractProductCards(kb, 96);
+    const a = buildQuantityAnswer('two vests total?', cards, 'en', [],
+      { requirePack: true })!;
+    expect(a).toContain('A$99.95 in total');
+  });
+
   it('named harness still totals the harness pack on the thin-first shape', () => {
     const cards = extractProductCards(SHAPES['thin SEO record first'], 96);
     const a = buildQuantityAnswer('two vest harnesses total?', cards, 'en', [])!;
