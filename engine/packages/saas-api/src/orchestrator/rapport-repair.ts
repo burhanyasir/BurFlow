@@ -5,6 +5,7 @@ import {
   SMALL_TALK_PATTERNS,
   GRATITUDE_PATTERNS,
   RAPPORT_GREETING_EXTRA,
+  FILLER_PATTERNS,
 } from '@conversation-engine/conversation-orchestrator';
 
 interface RapportResult {
@@ -79,7 +80,11 @@ function matchesAny(message: string, patterns: RegExp[]): boolean {
 function isPureGreeting(message: string): boolean {
   const lower = message.trim().toLowerCase();
   if (GREETING_PATTERNS.test(lower) || RAPPORT_GREETING_EXTRA.test(lower)) {
-    if (message.split(/\s+/).length > 3 && hasBusinessIntent(message)) return false;
+    // A greeting carrying a real question ("hi, vest price?") must
+    // reach the brain — only short, question-free greetings are pure.
+    if (hasBusinessIntent(message)) return false;
+    if (/\b(price|cost|shipping|delivery|size|order|buy|book|demo|trial|plan|product|vest|refund|return)\b/i.test(lower)) return false;
+    if (message.split(/\s+/).length > 8) return false;
     return true;
   }
   return false;
@@ -180,7 +185,11 @@ export function processRapportRepair(message: string, state: OrchestratorState):
     };
   }
 
-  if (isPureGreeting(message) && state.turnCount === 0) {
+  // Pure greeting on ANY turn: passing later-turn greetings to the
+  // brain sent them into retrieval/LLM, where a bare "hi"/"yo" could
+  // dump catalogue chunks or time out into 'temporarily unavailable'
+  // (live 2026-12-18) while chips answered instantly.
+  if (isPureGreeting(message)) {
     return {
       handled: true,
       strategy: 'greeting',
@@ -189,10 +198,6 @@ export function processRapportRepair(message: string, state: OrchestratorState):
     };
   }
 
-  if (isPureGreeting(message) && state.turnCount > 0) {
-    // Pass through to brain instead of returning canned response
-    return { handled: false, strategy: 'greeting', mood: mood || 'neutral', response: '' };
-  }
 
   if (matchesAny(message, CONFUSION_PATTERNS) && state.turnCount > 0) {
     return {
@@ -201,6 +206,26 @@ export function processRapportRepair(message: string, state: OrchestratorState):
       mood: 'confused',
       response: getConfusionResponse(),
     };
+  }
+
+  // Whole-message filler ("Well", "hmm", "ok"): no question to
+  // answer, so never retrieval — "well" matched "pairs well" inside
+  // catalogue copy and dumped product chunks (live WagBreeze).
+  // Affirmations (yes/ok/sure) mid-conversation can confirm a
+  // booking/order step in the brain, so those only short-circuit
+  // as an opener; pure discourse markers short-circuit any turn.
+  if (FILLER_PATTERNS.test(message.trim())) {
+    const affirmation = /^(?:ok(?:ay)?|alright|yeah|yep|yes|nope|no|sure|cool|great|nice)[\s.!?]*$/i.test(message.trim());
+    if (!affirmation || state.turnCount === 0) {
+      return {
+        handled: true,
+        strategy: 'greeting',
+        mood: 'positive',
+        response: state.turnCount === 0
+          ? "Hi! Great to meet you. What can I help you with today?"
+          : "I'm here — what would you like to know? Ask me about a product, its price, or shipping and I'll get you the details.",
+      };
+    }
   }
 
   if (matchesAny(message, HUMOR_PATTERNS) && !hasBusinessIntent(message)) {

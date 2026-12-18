@@ -315,12 +315,13 @@ function priceRoleAt(text: string, index: number, end: number): PriceRole {
   const clause = (before.split(/[.!?\n|;]/).pop() || '')
     .replace(/(a\$|us\$|nz\$|ca\$|hk\$|\$|€|£|₹|rs\.?|aud|usd|eur|gbp|pkr|inr|nzd|cad|hkd)\s*$/, '');
   const after = text.slice(end, end + 24).toLowerCase();
-  if (/^\s*(off\b|discount\b|saving\b|savings\b)/.test(after)) return 'saving';
+  // Roman Urdu saving follows the amount: "$19.95 ki bachat hai".
+  if (/^\s*(off\b|discount\b|saving\b|savings\b|ki bachat\b|bachat\b)/.test(after)) return 'saving';
   if (/^\s*(\+|or more\b|and over\b|minimum\b)/.test(after)) return 'threshold';
   if (/^\s*(was|were)\b[^.]{0,20}\b(old|previous|original)\b/.test(after)) return 'was';
   const markers: Array<[PriceRole, RegExp]> = [
     ['was', /\b(compare[- ]at(?: price)?|was|rrp|original(?:ly)?(?: price)?|previously|down from|reduced from|list price|retail price|old price)\b/g],
-    ['saving', /\b(sav(?:e|es|ing|ings)|discount of)\b/g],
+    ['saving', /\b(sav(?:e|es|ing|ings)|discount of|bachat)\b/g],
     ['threshold', /\b(free shipping|shipping|delivery|orders?|spend|spending|minimum|min\.?|threshold|qualifying|eligible|checkout)\b[^,]{0,28}\b(over|above|at least|of)\b|\b(over|above|under|below|at least|more than|less than)\s*$/g],
     // "down from A$89.95" is a was-price, not a from-price.
     ['from', /\b(starting at|starts at|as low as)\s*$|(?<!\bdown\s+)(?<!\breduced\s+)\bfrom\s*$/g],
@@ -1402,12 +1403,32 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
         }
       }
     }
+    // Quantity total with the multiplication shown: "would be
+    // $119.90 in total (2 x $59.95)" derives from a listed single
+    // price. The explicit "(n x amount)" shape is required — a
+    // bare multiple of any kb price would pre-approve invented
+    // totals, and the source amount must itself be a listed
+    // current price in a compatible currency.
+    const derivedQuantityTotal = (claim: PriceMention): boolean => {
+      for (const mult of verifyReply.matchAll(/(\d{1,2})\s*[×x]\s*(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)/gi)) {
+        const n = parseInt(mult[1], 10);
+        const source = parseFloat(mult[2].replace(/,/g, ''));
+        if (n < 2 || n > 10 || !(source > 0)) continue;
+        if ((n * source).toFixed(2) !== claim.amount) continue;
+        const sourceAmount = source.toFixed(2);
+        if (kbMentions.some((m) => m.amount === sourceAmount
+          && (m.role === 'current' || m.role === 'from')
+          && currencyOk(claim, effective(m)))) return true;
+      }
+      return false;
+    };
     const grounded = (claim: PriceMention): boolean =>
       kbMentions.some((m) => m.amount === claim.amount
         && roleOk(claim.role, m.role)
         && currencyOk(claim, effective(m)))
       || (claim.role === 'saving' && derived.some((d) =>
-        d.amount === claim.amount && currencyOk(claim, d.currency)));
+        d.amount === claim.amount && currencyOk(claim, d.currency)))
+      || derivedQuantityTotal(claim);
     if (claimed.some((claim) => !grounded(claim))) {
       return OUT_OF_KNOWLEDGE_REPLY;
     }
@@ -2426,6 +2447,11 @@ const STOP_WORDS = new Set([
   'nahi', 'acha', 'theek', 'wala', 'wali', 'karna', 'chahta', 'chahti',
   'aur', 'kab', 'milegi', 'milega', 'apne', 'liye', 'iski', 'uska', 'kutta',
   'kutte', 'billi', 'pohnchega', 'bhi', 'se', 'par', 'ko', 'ka', 'ki', 'ke',
+  // Discourse markers / fillers — never content terms. "Well" matched
+  // "pairs well" inside catalogue copy and dumped product chunks at
+  // the visitor (live WagBreeze 2026-12-18).
+  'well', 'hmm', 'umm', 'erm', 'okay', 'alright', 'yeah', 'yep', 'sure',
+  'cool', 'great', 'nice', 'wow', 'hello', 'hey', 'thanks', 'thank',
 ]);
 
 // Question-intent synonyms: the words knowledge sentences use to answer.
@@ -2784,6 +2810,10 @@ export function buildGroundedExtractiveAnswer(
       }
     }
   }
+  // No content terms = no question ("Well", "hmm", "ok"): never quote
+  // chunks on a filler word match — the caller answers conversationally
+  // or declines honestly instead of dumping catalogue copy.
+  if (!internal && contentTerms(message).length === 0) return null;
   const units = knowledgeUnits(knowledge || '');
   if (units.length === 0) return null;
 
@@ -3164,13 +3194,42 @@ export function buildGroundedExtractiveAnswer(
       || /\b(arrive|delivered|delivery)\b[^?]{0,40}\b(by|before)\b[^?]{0,30}\b(christmas|december|\d)/i.test(message)
       || /\bbefore christmas\b/i.test(message);
     const kbGuarantees = /\b(guarantee[ds]?|guaranteed delivery|delivery guarantee)\b/i.test(knowledge);
-    if (facts.length > 0 || guaranteeAsk) {
+    // Named-destination scope: "Do you deliver to Karachi?" matched
+    // no NZ/US/international keyword, so the Australia-wide free
+    // shipping block answered as if it covered Karachi. A named
+    // place outside the evidenced scope gets an honest scope line
+    // first; a place the knowledge itself lists, an Australian
+    // place, or listed worldwide/international shipping does not.
+    const destMatch = message.match(/\b(?:deliver|ship|send|post|dispatch)(?:s|ed|ing)?\s+(?:to|in)\s+(?:the\s+)?([A-Za-z][A-Za-z'’-]*(\s+[A-Z][A-Za-z'’-]*)*)/)
+      || message.match(/^\s*([A-Z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:mein|main)\b[^?]*\b(deliver|delivery|ship|bhej)/i);
+    const AU_PLACES = new Set(['australia', 'australian', 'sydney', 'melbourne',
+      'brisbane', 'perth', 'adelaide', 'canberra', 'hobart', 'darwin',
+      'newcastle', 'wollongong', 'geelong', 'cairns', 'townsville',
+      'gold coast', 'sunshine coast', 'nsw', 'vic', 'qld', 'wa', 'sa',
+      'tas', 'act', 'nt', 'victoria', 'queensland', 'tasmania']);
+    const NON_PLACES = new Set(['me', 'my', 'home', 'the', 'this', 'that',
+      'it', 'us', 'you', 'customers', 'customer', 'checkout', 'door',
+      'address', 'store', 'shop', 'office', 'work', 'school', 'all',
+      'anywhere', 'everywhere', 'here', 'there']);
+    const destination = destMatch ? destMatch[1].trim() : null;
+    const destinationOutsideScope = !!destination
+      && !NON_PLACES.has(destination.toLowerCase())
+      && !AU_PLACES.has(destination.toLowerCase())
+      && !new RegExp(`\\b${destination.replace(/[^A-Za-z' -]/g, '')}\\b`, 'i').test(knowledge)
+      && !/\b(worldwide|international(ly)?)\b[^.]{0,40}\b(ship|shipping|deliver|delivery)\b|\b(ship|shipping|deliver\w*)\b[^.]{0,40}\b(worldwide|internationally|overseas)\b/i.test(knowledge);
+    const australiaScopeEarly = (freeFact.scope && /australia/i.test(freeFact.scope))
+      || /\b(ship|shipping|deliver\w*)\b[^.]{0,40}\b(within australia|australia-wide|in australia)\b/i.test(knowledge)
+      || /\bfree (shipping|delivery)\b[^.]{0,40}\baustralia/i.test(knowledge);
+    if (facts.length > 0 || guaranteeAsk || (destinationOutsideScope && australiaScopeEarly)) {
       const priceLine = priceLineFor();
       if (language === 'roman-urdu') {
         // Fully Roman Urdu: translate the known fact shapes, keep the
         // exact numbers from the chunks, never leak English sentences.
         const parts: string[] = [];
         if (priceLine) parts.push(priceLine);
+        if (destinationOutsideScope && australiaScopeEarly && destination) {
+          parts.push(`${destination} delivery mere paas listed nahi hai — free shipping sirf Australia ke liye listed hai, is liye main ${destination} delivery ka wada nahi kar sakta.`);
+        }
         if (guaranteeAsk && !kbGuarantees) {
           parts.push('Main delivery ki date ki guarantee nahi de sakta — jo timeframe listed hai woh ye hai.');
         }
@@ -3196,7 +3255,9 @@ export function buildGroundedExtractiveAnswer(
       const australiaScope = (freeFact.scope && /australia/i.test(freeFact.scope))
         || /\b(ship|shipping|deliver\w*)\b[^.]{0,40}\b(within australia|australia-wide|in australia)\b/i.test(knowledge)
         || /\bfree (shipping|delivery)\b[^.]{0,40}\baustralia/i.test(knowledge);
-      const scopeLine = askedOutsideScope && australiaScope
+      const scopeLine = destinationOutsideScope && australiaScope && destination
+        ? `I don't have delivery to ${destination} listed here — free shipping is listed for Australia only, so I can't promise delivery to ${destination}.`
+        : askedOutsideScope && australiaScope
         && !/\b(new zealand|united states|international|worldwide)\b/i.test(knowledge)
         ? `Free shipping is listed for Australia only — I don't have free shipping to New Zealand or the US listed here, so I can't promise it there.`
         : null;

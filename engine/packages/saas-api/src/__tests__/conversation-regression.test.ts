@@ -29,10 +29,10 @@ describe('Greetings', () => {
   it('NOT with 2+ business words',()=>{expect(processRapportRepair('Hi I need help with pricing',createInitialState(sid(),tenant,policy)).handled).toBe(false);});
   it('NOT "Hi, my account is broken" (1 biz word)',()=>{expect(processRapportRepair('Hi, my account is broken',createInitialState(sid(),tenant,policy)).handled).toBe(true);});
   it('NOT "Hey, do you have support for Slack?" (1 biz word)',()=>{expect(processRapportRepair('Hey, do you have support for Slack?',createInitialState(sid(),tenant,policy)).handled).toBe(true);});
-  it('greeting on turn>0 passes through to brain',()=>{const c=createInitialState(sid(),tenant,policy);c.turnCount=3;const r=processRapportRepair('Hi again',c);expect(r.handled).toBe(false);});
+  it('greeting on turn>0 answered by rapport (Gate A: brain retrieval dumped chunks on bare greetings)',()=>{const c=createInitialState(sid(),tenant,policy);c.turnCount=3;const r=processRapportRepair('Hi again',c);expect(r.handled).toBe(true);expect(r.response).not.toMatch(/unavailable/i);});
 });
 
-  it('"how are you" on turn>0 passes through to brain',()=>{const c=createInitialState(sid(),tenant,policy);c.turnCount=2;const r=processRapportRepair('How are you?',c);expect(r.handled).toBe(false);});
+  it('"how are you" on turn>0 answered by rapport (Gate A free-text parity)',()=>{const c=createInitialState(sid(),tenant,policy);c.turnCount=2;const r=processRapportRepair('How are you?',c);expect(r.handled).toBe(true);});
   it('"how are you" on turn=0 still handled by rapport',()=>{const c=createInitialState(sid(),tenant,policy);const r=processRapportRepair('How are you?',c);expect(r.handled).toBe(true);});
 // ═══════════════════════════════════ 2. SMALL TALK — 15 ═══════════════════════════════════
 describe('Small talk',()=>{
@@ -62,7 +62,7 @@ describe('Frustration',()=>{
 describe('Confusion',()=>{
   const C=['What?','Huh?','Hmm',"I don't understand",'This does not make sense','Can you explain that differently?','What do you mean?','I am not sure I follow','Sorry, I am confused','Rephrase that please','Can you clarify?','Wait, I am lost'];
   it.each(C)('"%s"→repair_confusion when turn>0',(m)=>{const c=createInitialState(sid(),tenant,policy);c.turnCount=2;const r=processRapportRepair(m,c);expect(r.handled).toBe(true);expect(r.strategy).toBe('repair_confusion');});
-  it('NOT on turn 0',()=>{expect(processRapportRepair('Hmm',createInitialState(sid(),tenant,policy)).handled).toBe(false);});
+  it('Hmm on turn 0 is a filler opener, not confusion (Gate A)',()=>{const r=processRapportRepair('Hmm',createInitialState(sid(),tenant,policy));expect(r.handled).toBe(true);expect(r.strategy).toBe('greeting');});
   it('NOT "What do you charge?"',()=>{const c=createInitialState(sid(),tenant,policy);c.turnCount=1;expect(processRapportRepair('What do you charge?',c).handled).toBe(false);});
   it('clarification response',()=>{const c=createInitialState(sid(),tenant,policy);c.turnCount=2;expect(processRapportRepair("I don't understand",c).response).toMatch(/clarify|explain|differently|part/i);});
 });
@@ -568,11 +568,11 @@ describe('Knowledge base provider', () => {
 
 // ═══════════════════════════════════ 47. REGRESSION LOCKS — 3 ════════════════════
 describe('Regression locks', () => {
-  it('"how are you?" at turnCount=2 passes through rapport to brain (not canned greeting)', () => {
+  it('"how are you?" at turnCount=2 answered by rapport (Gate A free-text parity, no retrieval dump)', () => {
     const c = createInitialState(sid(), tenant, policy);
     c.turnCount = 2;
     const r = processRapportRepair('How are you?', c);
-    expect(r.handled).toBe(false);
+    expect(r.handled).toBe(true);
   });
 
   it('"makes sense" at turnCount=2 gets appreciative mood from rapport, confirming intent from brain', () => {

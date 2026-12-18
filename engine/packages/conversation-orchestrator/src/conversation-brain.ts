@@ -90,6 +90,9 @@ import {
   singleVariantPrice, mergeProductCard, packSizeOfCard,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
+import {
+  buildCapabilityAnswer, buildSaasObjectionAnswer, buildStorePackSavingFallback,
+} from './capability-sales';
 
 function detectSentimentPolarity(message: string): number {
   const lower = message.toLowerCase();
@@ -2518,10 +2521,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
     };
   }
 
-  const greeting = /^(hi|hello|hey|howdy|greetings|good morning|good afternoon|good evening|heya|sup)$/i.test(message.trim());
+  // Greeting variants + whole-message fillers ("yo", "hiii", "well",
+  // "Hi!") — narrow regex sent these into retrieval, which dumped
+  // catalogue chunks on filler word matches (live 2026-12-18).
+  const greeting = /^(hi+|hello+|hey+|howdy|greetings|good morning|good afternoon|good evening|heya|hiya|hallo|hola|sup|yo+|wassup|sala+a*m|assalamu?\s?alaikum|aoa|well|hmm+|ok(?:ay)?|alright)[\s.!?]*$/i.test(message.trim());
   if (greeting && memory.turnCount > 0) {
     const greetingResponse = handleMidConversationGreeting(memory);
     if (greetingResponse) {
+      // "ok/okay/alright" mid-conversation confirms what was just
+      // said (mirrors the short-reply branch); it is not small talk.
+      const gIntent: CustomerIntent = /^(ok(?:ay)?|alright)[\s.!?]*$/i.test(message.trim())
+        ? 'confirming' : 'small_talk';
       const gCta = {
         primaryCTA: 'none' as CTAType,
         label: '',
@@ -2534,7 +2544,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       updateTrustFromSentiment(memory, ciResult.sentiment.polarity);
       memory.turnCount++;
       memory.conversationScore = Math.min(100, (memory.conversationScore || 0) + 1);
-      memory.turns.push({ turnNumber: memory.turnCount, message, response: greetingResponse, customerIntent: 'small_talk', goal: 'none', funnelStage: memory.funnelStage, timestamp: Date.now() });
+      memory.turns.push({ turnNumber: memory.turnCount, message, response: greetingResponse, customerIntent: gIntent, goal: 'none', funnelStage: memory.funnelStage, timestamp: Date.now() });
       memory.lastResponseText = greetingResponse;
       const updatedLegacy: ConversationIntelligenceMemory = {
         ...legacyMemory,
@@ -2546,7 +2556,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       };
       return {
         responseText: greetingResponse, cta: gCta, quickReplies: [], uiState: { buttons: [], suggestedActions: [] },
-        memory, legacyMemory: updatedLegacy, plan: { customerIntent: 'small_talk', funnelStage: memory.funnelStage, conversationStage: memory.currentStage || 'greeting', buyerRole: memory.buyerRole || 'unknown', goal: 'none', topicsToDiscuss: [], missingQualification: [] },
+        memory, legacyMemory: updatedLegacy, plan: { customerIntent: gIntent, funnelStage: memory.funnelStage, conversationStage: memory.currentStage || 'greeting', buyerRole: memory.buyerRole || 'unknown', goal: 'none', topicsToDiscuss: [], missingQualification: [] },
         validation: { valid: true, issues: [] }, ciResult, orchestratorResult: ciResult as any,
         extractedLead: extractLeadDetails(message),
         suggestedOptions: [],
@@ -3025,6 +3035,31 @@ buyingIntentDetected: memory.buyingIntentDetected,
     } catch {}
   }
 
+  // Typed capability / plan-fit / channel / SaaS-objection answers
+  // (P-1/P-3/P-4/P-5): parsed from this tenant's full knowledge dump,
+  // not ranked chunks — live, capability asks got generic declines and
+  // the seats answer in the dump lost a length heuristic against the
+  // ranked-chunk decline. Safety replies keep precedence; a capability
+  // answer replaces a decline only when the tenant's own listed facts
+  // evidence it. Unlisted sub-parts stay specific declines inside the
+  // composed answer (extra-seat price, multi-website rule).
+  if (tenantOwnKnowledge && capability.trialDemo
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const dump = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
+      const kbAll = dump && dump !== groundingKnowledge
+        ? `${groundingKnowledge}\n${dump}` : groundingKnowledge;
+      const capabilityAnswer = buildCapabilityAnswer(message, kbAll, visitorLanguage)
+        || buildSaasObjectionAnswer(message, kbAll, visitorLanguage, historyTexts);
+      if (capabilityAnswer) {
+        declineReply = capabilityAnswer;
+        // Verifier grounds numbers against groundingKnowledge; the
+        // plan records came from the dump, so it joins the corpus.
+        groundingKnowledge = kbAll;
+      }
+    } catch {}
+  }
+
   // Memory recall: "what size did I say / what is my dog called"
   // answers from facts THIS visitor stated in bounded history —
   // never the size list, never a decline, never invented facts.
@@ -3138,13 +3173,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Cards from ranked chunks first; ranked top-K often carries the
   // price sentence without the labelled record, so merge dump cards
   // (same cached corpus) or no card ever renders live.
-  let allCards = tenantOwnKnowledge ? extractProductCards(groundingKnowledge, 8) : [];
+  const quantityAsk = parseRequestedQuantity(message);
+  // Quantity asks bind against the full catalogue: an 8-card cap on
+  // a dump grounding truncated the named product's pack variant
+  // out of the pool live ("two vests total?" deflected).
+  let allCards = tenantOwnKnowledge
+    ? extractProductCards(groundingKnowledge, quantityAsk ? 96 : 8) : [];
   // Ranked pool can headline a combo bundle for a named standalone
   // product (bandana → vest+bandana bundle) or miss the pack record
   // for a quantity ask ("buy two vests" → no cards live). Merge dump
   // cards in exactly those cases so binding/total use typed data.
   const boundPre = bindNamedCards(allCards, effectiveQuery);
-  const quantityAsk = parseRequestedQuantity(message);
   // Compound price+shipping intent resolves to 'shipping', but the
   // price half still needs the priced product card from the dump —
   // ranked SEO prose quoted A$139.95 for the vest live.
@@ -3162,19 +3201,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const barePackAsk = !!quantityAsk
     && message.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
       .filter((w) => w.length > 2
-        && !/^(how|much|what|price|cost|pack|bundle|the|for|please|total)$/.test(w)).length === 0
+        && !/^(how|much|what|price|cost|pack|bundle|the|for|please|total|those|these|them|that|this|ones|same)$/.test(w)).length === 0
     && historyTexts.length === 0;
-  // Quantity ask needs the dump when the BOUND product's pack form
-  // is missing from the ranked pool — another product's pack title
-  // (bandana) in the pool does not satisfy a vest quantity ask,
-  // and the vest pack variant lives in the dump record.
-  const boundPackMissing = !!quantityAsk && boundPre.length > 0
-    && !allCards.some((c) => packSizeOfCard(c) === quantityAsk
-      && c.title.toLowerCase().split('—')[0].trim()
-        === boundPre[0].title.toLowerCase().split('—')[0].trim());
-  const quantityNeedsDump = !!quantityAsk
-    && (barePackAsk || boundPackMissing
-      || !allCards.some((c) => packSizeOfCard(c) === quantityAsk));
+  // Every quantity ask merges dump cards: the named product's pack
+  // form is often a variant living only in the dump record, and
+  // the old gates missed it live — "two vests total?" bound no
+  // card at the bindNamedCards ratio bar (boundPackMissing needed
+  // a bound card) while another product's pack title (bandana)
+  // satisfied the any-pack check, so the dump never merged and
+  // the priced ask deflected. The dump is already loaded for
+  // quantity asks by the early-deterministic check above.
+  const quantityNeedsDump = !!quantityAsk;
   // Bundle ask: the bundle card must render even when ranked chunks
   // carried only its prose record (eval Q6, no card live).
   const bundleNeedsDump = /\b(bundle|combo)\b/i.test(message)
@@ -3494,6 +3531,15 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
+  // Retrieval returned nothing (race loss / no provider): the
+  // quantity x listed-single total is still grounded and beats a
+  // generic deflection on a priced ask. The pack form was already
+  // sought in ranked + dump + targeted retrieval above, so this
+  // only fires when no pack is evidenced anywhere reachable.
+  if (tenantOwnKnowledge && quantityAsk && !advancedAnswer) {
+    advancedAnswer = buildQuantityAnswer(
+      message, allCards, visitorLanguage, historyTexts);
+  }
   // Faulty/damaged answer missing the remedy: retry the dump so
   // refund-or-replacement is stated, not contact details alone.
   if (tenantOwnKnowledge && /\b(faulty|damaged|broken|defective)\b/i.test(message)
@@ -3552,6 +3598,28 @@ buyingIntentDetected: memory.buyingIntentDetected,
         }
         const retry = buildObjectionAnswer(message, dump, merged, visitorLanguage, historyTexts);
         if (retry && !/do not have a discount|koi discount/i.test(retry)) { advancedAnswer = retry; groundingKnowledge = dump; }
+      }
+    } catch {}
+  }
+  // Store objection still missing the pack saving (card pool missed
+  // the variant live): the same-product 2-pack saving may be listed
+  // as KB text in the dump. Append it to the value facts already
+  // composed; never replace a real saving, never invent one.
+  if (salesIntent === 'objection' && tenantOwnKnowledge && !capability.trialDemo
+    && advancedAnswer && !/2-pack|bachat|saving/i.test(advancedAnswer)
+    && kbProvider?.getBusinessKnowledge) {
+    try {
+      const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+      const packSaving = dump
+        ? buildStorePackSavingFallback(message, dump, visitorLanguage, historyTexts)
+        : null;
+      if (packSaving) {
+        const savingSentence = packSaving.replace(/^Fair point\.\s*/i, '')
+          .replace(/^Samajh sakta hoon\.\s*/i, '');
+        advancedAnswer = /do not have a discount|koi discount/i.test(advancedAnswer)
+          ? packSaving
+          : `${advancedAnswer} ${savingSentence}`;
+        groundingKnowledge = `${groundingKnowledge}\n${dump}`;
       }
     } catch {}
   }
@@ -3637,7 +3705,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
       message, history: historyTexts, cards: allCards,
       knowledge: groundingKnowledge, language: visitorLanguage,
       capability, storeUrl: profileUrl,
-    });    if (orderFlow) {
+    });
+    // A vague-best per-vertical reply yields only to real cards. The
+    // non-store catalogue decline (no cards) must not clobber it —
+    // that answered a restaurant "best product?" with SaaS wording.
+    if (orderFlow && vagueBestDecline && !orderFlow.cards.length) {
+      orderFlow = null;
+    }
+    if (orderFlow) {
       advancedAnswer = orderFlow.reply;
       if (vagueBestDecline) { declineReply = null; vagueBestDecline = false; }
     }

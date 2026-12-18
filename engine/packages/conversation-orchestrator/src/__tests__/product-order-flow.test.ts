@@ -120,11 +120,26 @@ describe('buildProductOrderFlow — no URL is never a dead end', () => {
 
 describe('buildProductOrderFlow — vertical gating / no hijack', () => {
   it('SaaS never gets a shopping path', () => {
-    for (const m of ['buy this', 'order karna hai', 'best product', 'show me your products']) {
+    // Order intent: no flow at all. Catalogue asks: since gatea, an
+    // explicit honest decline (live homepage "Best sellers?" dumped a
+    // free-tool chunk when this returned null) — but never cards,
+    // never order state, never shopping wording.
+    for (const m of ['buy this', 'order karna hai']) {
       expect(buildProductOrderFlow({
         message: m, cards: extractProductCards(KB_URL, 12), knowledge: KB_URL,
         capability: { vertical: 'saas', trialDemo: true, kind: 'saas' },
       }), m).toBeNull();
+    }
+    for (const m of ['best product', 'show me your products']) {
+      const f = buildProductOrderFlow({
+        message: m, cards: extractProductCards(KB_URL, 12), knowledge: KB_URL,
+        capability: { vertical: 'saas', trialDemo: true, kind: 'saas' },
+      });
+      expect(f, m).not.toBeNull();
+      expect(f!.cards, m).toEqual([]);
+      expect(f!.orderContext, m).toBeNull();
+      expect(f!.reply, m).toMatch(/no product catalogue or best-seller list listed/i);
+      expect(f!.reply, m).not.toMatch(/order link|add to cart|checkout/i);
     }
   });
   it('clinic/services/restaurant never get a shopping path', () => {
