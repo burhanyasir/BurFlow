@@ -1,13 +1,10 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Card, CardContent, CardHeader, CardTitle } from '../../../components/ui/Card';
-import { Badge } from '../../../components/ui/Badge';
-import { Button } from '../../../components/ui/Button';
-import { Progress } from '../../../components/ui/Progress';
-import { AppLayout } from '../../../layouts/AppLayout';
+import { AlertTriangle, CheckCircle2, Gauge, HelpCircle, Lightbulb, RefreshCw, Sparkles, Tags } from 'lucide-react';
+import { DashboardLayout } from '../../../components/dashboard';
+import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { useToast } from '../../../components/ui/Toast';
 import { fetchWithAuth } from '../../../lib/api-client';
-import type { SidebarItem } from '../../../layouts/Sidebar';
 
 interface UnansweredStats {
   totalUnanswered: number;
@@ -60,6 +57,14 @@ function normalizeSuggestion(s: any): Suggestion {
 }
 
 type PeriodFilter = 'today' | 'week' | 'month' | undefined;
+type Section = 'stats' | 'clusters' | 'questions' | 'suggestions';
+
+const PERIODS: { key: PeriodFilter; label: string }[] = [
+  { key: 'today', label: 'Today' },
+  { key: 'week', label: 'Week' },
+  { key: 'month', label: 'Month' },
+  { key: undefined, label: 'All' },
+];
 
 function formatDate(dateStr: string): string {
   return new Date(dateStr).toLocaleDateString('en-US', {
@@ -70,21 +75,71 @@ function formatDate(dateStr: string): string {
   });
 }
 
-const NAV_ITEMS: SidebarItem[] = [
-  { label: 'Dashboard', href: '/dashboard', active: false },
-  { label: 'Conversations', href: '/dashboard/conversations', active: false },
-  { label: 'Analytics', href: '/dashboard/analytics', active: false },
-  { label: 'Knowledge', href: '/dashboard/knowledge', active: false },
-  { label: 'Widget', href: '/dashboard/widget', active: false },
-  { label: 'Billing', href: '/dashboard/billing', active: false },
-  { label: 'Onboarding', href: '/dashboard/onboarding', active: false },
-  { label: 'Unanswered', href: '/dashboard/unanswered', active: true },
-];
+function SectionError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="flex flex-col items-center gap-3 rounded-2xl border border-error-300/40 bg-error-300/10 px-4 py-6 text-center">
+      <AlertTriangle className="size-5 text-error-500" aria-hidden />
+      <p className="text-sm text-foreground">{message}</p>
+      <DashButton variant="ghost" onClick={onRetry}>
+        <RefreshCw className="size-4" /> Retry
+      </DashButton>
+    </div>
+  );
+}
 
-function FrequencyBadge({ count }: { count: number }) {
-  if (count >= 20) return <Badge variant="error" size="sm">High</Badge>;
-  if (count >= 10) return <Badge variant="warning" size="sm">Medium</Badge>;
-  return <Badge variant="neutral" size="sm">Low</Badge>;
+function Chip({ label, tone }: { label: string; tone: 'success' | 'warning' | 'error' | 'neutral' }) {
+  const styles = {
+    success: 'bg-ember-soft',
+    warning: 'bg-warning-300/25',
+    error: 'bg-error-300/25',
+    neutral: 'bg-surface-2',
+  }[tone];
+  const dot = {
+    success: 'bg-success',
+    warning: 'bg-warning-500',
+    error: 'bg-error-500',
+    neutral: 'bg-muted-foreground',
+  }[tone];
+  return (
+    <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold capitalize text-foreground ${styles}`}>
+      <span className={`size-2 rounded-full ${dot}`} aria-hidden />
+      {label}
+    </span>
+  );
+}
+
+function FrequencyChip({ count }: { count: number }) {
+  if (count >= 20) return <Chip label="High" tone="error" />;
+  if (count >= 10) return <Chip label="Medium" tone="warning" />;
+  return <Chip label="Low" tone="neutral" />;
+}
+
+function confidenceTone(value: number): 'success' | 'warning' | 'error' {
+  if (value >= 70) return 'success';
+  if (value >= 40) return 'warning';
+  return 'error';
+}
+
+function confidenceTextClass(value: number): string {
+  const tone = confidenceTone(value);
+  return tone === 'success' ? 'text-success-500' : tone === 'warning' ? 'text-warning-600' : 'text-error-500';
+}
+
+function Meter({ value, label }: { value: number; label: string }) {
+  const tone = confidenceTone(value);
+  const barClass = tone === 'success' ? 'bg-success' : tone === 'warning' ? 'bg-warning-500' : 'bg-error-500';
+  return (
+    <div
+      className="h-1.5 overflow-hidden rounded-full bg-surface-2"
+      role="progressbar"
+      aria-valuenow={Math.round(Math.min(Math.max(value, 0), 100))}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-label={label}
+    >
+      <div className={`h-full rounded-full transition-all duration-500 ${barClass}`} style={{ width: `${Math.min(Math.max(value, 0), 100)}%` }} />
+    </div>
+  );
 }
 
 export default function UnansweredDashboard() {
@@ -97,72 +152,77 @@ export default function UnansweredDashboard() {
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [loading, setLoading] = useState(true);
   const [generatingSuggestions, setGeneratingSuggestions] = useState(false);
-
-  const buildPeriod = useCallback((p: PeriodFilter): string => p || '', []);
+  const [errors, setErrors] = useState<Partial<Record<Section, string>>>({});
 
   const loadData = useCallback(async () => {
     setLoading(true);
-    const since = buildPeriod(period);
-    const params = since ? `?period=${since}` : '';
-    try {
-      const [statsRes, clustersRes, questionsRes, suggestionsRes] = await Promise.allSettled([
-        fetchWithAuth(`/api/admin/unanswered/stats${params}`),
-        fetchWithAuth(`/api/admin/unanswered/clusters${params}`),
-        fetchWithAuth(`/api/admin/unanswered${params}`),
-        fetchWithAuth('/api/admin/knowledge/suggestions'),
-      ]);
-      if (statsRes.status === 'fulfilled') {
-        const data = await statsRes.value.json();
-        if (statsRes.value.ok) setStats({
-          // Still-open gaps only; resolved rows are not "unanswered".
-          totalUnanswered: data.unresolvedCount ?? data.totalUnanswered ?? 0,
-          trend: 0,
-          mostRequestedTopic: data.mostRequestedTopic || '',
-          mostRequestedTopicCount: data.mostRequestedTopicCount ?? 0,
-          resolutionRate: data.resolutionRate ?? 0,
-          // API confidence is 0-1; UI renders percent.
-          averageConfidence: Math.round((data.avgConfidence ?? data.averageConfidence ?? 0) * ((data.avgConfidence ?? 1) <= 1 ? 100 : 1)),
-          period: period || 'all',
-        });
-        else addToast('Failed to load unanswered stats', 'error');
-      } else addToast('Failed to load unanswered stats', 'error');
-      if (clustersRes.status === 'fulfilled') {
-        const data = await clustersRes.value.json();
-        if (clustersRes.value.ok) setClusters((data.clusters || data).map((c: any) => ({
-          ...c,
-          averageConfidence: Math.round((c.avgConfidence ?? c.averageConfidence ?? 0) * ((c.avgConfidence ?? 1) <= 1 ? 100 : 1)),
-        })));
-        else addToast('Failed to load clusters', 'error');
-      } else addToast('Failed to load clusters', 'error');
-      if (questionsRes.status === 'fulfilled') {
-        const data = await questionsRes.value.json();
-        if (questionsRes.value.ok) setQuestions((data.questions || data).map((q: any) => ({
-          id: q.id,
-          question: q.question,
-          confidence: Math.round((q.confidence ?? 0) * ((q.confidence ?? 1) <= 1 ? 100 : 1)),
-          status: q.resolvedAt ? 'resolved' : 'open',
-          escalated: q.escalationStatus === 'escalated',
-          createdAt: q.createdAt,
-          clusterTopic: q.clusterTopic,
-        })));
-        else addToast('Failed to load unanswered questions', 'error');
-      } else addToast('Failed to load unanswered questions', 'error');
-      if (suggestionsRes.status === 'fulfilled') {
-        const data = await suggestionsRes.value.json();
-        if (suggestionsRes.value.ok) setSuggestions((data.suggestions || data).map(normalizeSuggestion));
-      }
-    } catch {
-      addToast('Failed to load unanswered dashboard data', 'error');
-    } finally {
-      setLoading(false);
+    const params = period ? `?period=${period}` : '';
+    const [statsRes, clustersRes, questionsRes, suggestionsRes] = await Promise.allSettled([
+      fetchWithAuth(`/api/admin/unanswered/stats${params}`),
+      fetchWithAuth(`/api/admin/unanswered/clusters${params}`),
+      fetchWithAuth(`/api/admin/unanswered${params}`),
+      fetchWithAuth('/api/admin/knowledge/suggestions'),
+    ]);
+    const nextErrors: Partial<Record<Section, string>> = {};
+
+    if (statsRes.status === 'fulfilled' && statsRes.value.ok) {
+      const data = await statsRes.value.json();
+      setStats({
+        // Still-open gaps only; resolved rows are not "unanswered".
+        totalUnanswered: data.unresolvedCount ?? data.totalUnanswered ?? 0,
+        trend: 0,
+        mostRequestedTopic: data.mostRequestedTopic || '',
+        mostRequestedTopicCount: data.mostRequestedTopicCount ?? 0,
+        resolutionRate: data.resolutionRate ?? 0,
+        // API confidence is 0-1; UI renders percent.
+        averageConfidence: Math.round((data.avgConfidence ?? data.averageConfidence ?? 0) * ((data.avgConfidence ?? 1) <= 1 ? 100 : 1)),
+        period: period || 'all',
+      });
+    } else {
+      setStats(null);
+      nextErrors.stats = 'Unanswered stats could not be loaded, so these figures are unavailable — not zero.';
     }
-  }, [period, buildPeriod, addToast]);
+
+    if (clustersRes.status === 'fulfilled' && clustersRes.value.ok) {
+      const data = await clustersRes.value.json();
+      setClusters((data.clusters || data).map((c: any) => ({
+        ...c,
+        averageConfidence: Math.round((c.avgConfidence ?? c.averageConfidence ?? 0) * ((c.avgConfidence ?? 1) <= 1 ? 100 : 1)),
+      })));
+    } else {
+      setClusters([]);
+      nextErrors.clusters = 'Question clusters could not be loaded.';
+    }
+
+    if (questionsRes.status === 'fulfilled' && questionsRes.value.ok) {
+      const data = await questionsRes.value.json();
+      setQuestions((data.questions || data).map((q: any) => ({
+        id: q.id,
+        question: q.question,
+        confidence: Math.round((q.confidence ?? 0) * ((q.confidence ?? 1) <= 1 ? 100 : 1)),
+        status: q.resolvedAt ? 'resolved' : 'open',
+        escalated: q.escalationStatus === 'escalated',
+        createdAt: q.createdAt,
+        clusterTopic: q.clusterTopic,
+      })));
+    } else {
+      setQuestions([]);
+      nextErrors.questions = 'Unanswered questions could not be loaded.';
+    }
+
+    if (suggestionsRes.status === 'fulfilled' && suggestionsRes.value.ok) {
+      const data = await suggestionsRes.value.json();
+      setSuggestions((data.suggestions || data).map(normalizeSuggestion));
+    } else {
+      setSuggestions([]);
+      nextErrors.suggestions = 'Knowledge suggestions could not be loaded.';
+    }
+
+    setErrors(nextErrors);
+    setLoading(false);
+  }, [period]);
 
   useEffect(() => { loadData(); }, [loadData]);
-
-  const handleNavigate = (item: SidebarItem) => {
-    if (item.href) navigate(item.href);
-  };
 
   const handleResolve = async (id: string) => {
     try {
@@ -183,6 +243,7 @@ export default function UnansweredDashboard() {
       const data = await res.json();
       const generated = (Array.isArray(data) ? data : data.suggestions || []).map(normalizeSuggestion);
       if (generated.length) setSuggestions(prev => [...generated, ...prev]);
+      setErrors(prev => ({ ...prev, suggestions: undefined }));
       addToast(generated.length ? 'Suggestions generated' : 'No new suggestions — no question clusters yet', generated.length ? 'success' : 'info');
     } catch {
       addToast('Failed to generate suggestions', 'error');
@@ -215,211 +276,258 @@ export default function UnansweredDashboard() {
 
   const sortedClusters = [...clusters].sort((a, b) => b.occurrenceCount - a.occurrenceCount);
   const sortedSuggestions = [...suggestions].filter(s => s.status === 'pending').sort((a, b) => b.impactScore - a.impactScore);
+  const allClear = !loading && !errors.stats && !errors.questions
+    && questions.length === 0 && (stats?.totalUnanswered ?? 0) === 0;
 
   return (
-    <AppLayout sidebarItems={NAV_ITEMS} onNavigate={handleNavigate} workspaceName="Conversation Engine">
-      <div className="space-y-6">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <h1 className="text-xl font-bold text-[var(--color-neutral-900)]">Unanswered Questions</h1>
-          <div className="flex gap-2">
-            {(['today', 'week', 'month'] as const).map(p => (
-              <Button
-                key={p}
-                size="sm"
-                variant={period === p ? 'primary' : 'secondary'}
-                onClick={() => setPeriod(prev => prev === p ? undefined : p)}
+    <DashboardLayout>
+      <PageHead
+        title="Unanswered questions"
+        sub="Questions your sales agent could not answer from the knowledge base — each one is content worth adding."
+        actions={
+          <div
+            className="grid w-full grid-cols-4 gap-1 rounded-full border border-hairline bg-surface p-1 sm:inline-flex sm:w-auto"
+            role="group"
+            aria-label="Period"
+          >
+            {PERIODS.map(({ key, label }) => (
+              <button
+                key={label}
+                type="button"
+                aria-pressed={period === key}
+                onClick={() => setPeriod(key)}
+                className={`min-h-11 rounded-full px-3 text-xs transition sm:px-4 ${
+                  period === key
+                    ? 'bg-ember-soft font-semibold text-foreground'
+                    : 'font-medium text-muted-foreground hover:text-foreground'
+                }`}
               >
-                {p.charAt(0).toUpperCase() + p.slice(1)}
-              </Button>
+                {label}
+              </button>
             ))}
-            <Button size="sm" variant={period === undefined ? 'primary' : 'secondary'} onClick={() => setPeriod(undefined)}>All</Button>
           </div>
+        }
+      />
+
+      {loading ? (
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4" aria-label="Loading unanswered questions">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="h-36 animate-pulse rounded-2xl border border-hairline bg-surface" />
+          ))}
         </div>
-
-        {loading ? (
-          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <Card key={i} padding="md"><div className="h-24 bg-[var(--color-neutral-50)] animate-pulse rounded" /></Card>
-            ))}
-          </div>
-        ) : (
-          <>
-            {/* Stats Cards */}
-            <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-              <Card variant="elevated" padding="md">
-                <CardContent>
-                  <p className="text-xs text-[var(--color-neutral-500)]">Total Unanswered</p>
-                  <p className="text-2xl font-bold text-[var(--color-neutral-900)] mt-1">{stats?.totalUnanswered ?? 0}</p>
-                  <p className="text-xs mt-1 text-[var(--color-neutral-400)]">In selected period</p>
-                </CardContent>
-              </Card>
-              <Card variant="elevated" padding="md">
-                <CardContent>
-                  <p className="text-xs text-[var(--color-neutral-500)]">Most Requested Topic</p>
-                  <p className="text-lg font-bold text-[var(--color-neutral-900)] mt-1 truncate">{stats?.mostRequestedTopic || '—'}</p>
-                  {stats?.mostRequestedTopicCount ? (
-                    <p className="text-xs text-[var(--color-neutral-400)] mt-1">{stats.mostRequestedTopicCount} occurrences</p>
-                  ) : (
-                    <p className="text-xs text-[var(--color-neutral-400)] mt-1">No data</p>
-                  )}
-                </CardContent>
-              </Card>
-              <Card variant="elevated" padding="md">
-                <CardContent>
-                  <p className="text-xs text-[var(--color-neutral-500)]">Resolution Rate</p>
-                  <p className={`text-2xl font-bold mt-1 ${(stats?.resolutionRate ?? 0) >= 70 ? 'text-[var(--color-success-600)]' : (stats?.resolutionRate ?? 0) >= 40 ? 'text-[var(--color-warning-600)]' : 'text-[var(--color-error-600)]'}`}>
-                    {stats ? `${Math.round(stats.resolutionRate)}%` : '—'}
-                  </p>
-                  <Progress value={stats?.resolutionRate ?? 0} variant={(stats?.resolutionRate ?? 0) >= 70 ? 'success' : (stats?.resolutionRate ?? 0) >= 40 ? 'warning' : 'danger'} size="sm" className="mt-2" showLabel />
-                </CardContent>
-              </Card>
-              <Card variant="elevated" padding="md">
-                <CardContent>
-                  <p className="text-xs text-[var(--color-neutral-500)]">Average Confidence</p>
-                  <p className={`text-2xl font-bold mt-1 ${(stats?.averageConfidence ?? 0) >= 70 ? 'text-[var(--color-success-600)]' : (stats?.averageConfidence ?? 0) >= 40 ? 'text-[var(--color-warning-600)]' : 'text-[var(--color-error-600)]'}`}>
-                    {stats ? `${Math.round(stats.averageConfidence)}%` : '—'}
-                  </p>
-                  <Progress value={stats?.averageConfidence ?? 0} variant={(stats?.averageConfidence ?? 0) >= 70 ? 'success' : (stats?.averageConfidence ?? 0) >= 40 ? 'warning' : 'danger'} size="sm" className="mt-2" showLabel />
-                </CardContent>
-              </Card>
+      ) : (
+        <div className="space-y-6">
+          {errors.stats ? (
+            <SectionError message={errors.stats} onRetry={loadData} />
+          ) : (
+            <div className="grid grid-cols-2 gap-3 tabular-nums sm:gap-4 lg:grid-cols-4">
+              <StatCard
+                icon={<HelpCircle className="size-4" />}
+                label="Total unanswered"
+                value={String(stats?.totalUnanswered ?? '—')}
+                hint="In selected period"
+              />
+              <StatCard
+                icon={<Tags className="size-4" />}
+                label="Most requested topic"
+                value={stats?.mostRequestedTopic || '—'}
+                hint={stats?.mostRequestedTopicCount ? `${stats.mostRequestedTopicCount} occurrences` : 'No data yet'}
+              />
+              <StatCard
+                icon={<CheckCircle2 className="size-4" />}
+                label="Resolution rate"
+                value={stats ? `${Math.round(stats.resolutionRate)}%` : '—'}
+                hint="Share of gaps since resolved"
+              />
+              <StatCard
+                icon={<Gauge className="size-4" />}
+                label="Average confidence"
+                value={stats ? `${Math.round(stats.averageConfidence)}%` : '—'}
+                hint="Match score on unanswered questions"
+              />
             </div>
+          )}
 
-            {/* Clusters Section */}
-            <Card variant="elevated" padding="md">
-              <CardHeader>
-                <CardTitle>Question Clusters</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {sortedClusters.length === 0 ? (
-                  <div className="py-6 text-center text-sm text-[var(--color-neutral-400)]">
-                    <p>No unanswered question clusters found</p>
-                    <p className="text-xs mt-1">Clusters will appear here when questions with similar topics go unanswered.</p>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {sortedClusters.map((cluster, i) => (
-                      <Card key={i} variant="bordered" padding="md" className="hover:bg-[var(--color-neutral-50)] transition-colors">
-                        <CardContent className="space-y-2">
+          {allClear ? (
+            <EmptyState
+              icon={<CheckCircle2 className="size-6" />}
+              title="Nothing unanswered"
+              body="Your sales agent answered everything visitors asked in this period. New gaps will appear here as soon as a question has no good match in your knowledge base."
+              actions={
+                <DashButton variant="ghost" onClick={() => navigate('/dashboard/knowledge')}>
+                  Review knowledge base
+                </DashButton>
+              }
+            />
+          ) : (
+            <>
+              <Panel>
+                <h2 className="text-lg font-bold tracking-tight">Question clusters</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Similar unanswered questions grouped by topic — fix the biggest cluster first.
+                </p>
+                <div className="mt-5">
+                  {errors.clusters ? (
+                    <SectionError message={errors.clusters} onRetry={loadData} />
+                  ) : sortedClusters.length === 0 ? (
+                    <p className="py-6 text-center text-sm text-muted-foreground">
+                      No unanswered question clusters in this period.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-2 lg:grid-cols-3">
+                      {sortedClusters.map((cluster, i) => (
+                        <article key={i} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
                           <div className="flex items-center justify-between gap-2">
-                            <p className="text-sm font-semibold text-[var(--color-neutral-900)] truncate">{cluster.topic}</p>
-                            <FrequencyBadge count={cluster.occurrenceCount} />
+                            <p className="min-w-0 truncate text-sm font-semibold">{cluster.topic}</p>
+                            <FrequencyChip count={cluster.occurrenceCount} />
                           </div>
-                          <p className="text-xs text-[var(--color-neutral-500)] italic">"{cluster.questionPattern}"</p>
-                          <div className="flex items-center justify-between text-xs text-[var(--color-neutral-500)] pt-1 border-t border-[var(--color-neutral-100)]">
+                          <p className="mt-1.5 text-xs italic text-muted-foreground">“{cluster.questionPattern}”</p>
+                          <div className="mt-3 flex items-center justify-between gap-2 border-t border-hairline pt-3 text-xs tabular-nums text-muted-foreground">
                             <span>{cluster.occurrenceCount} occurrences</span>
-                            <span>Avg conf: {Math.round(cluster.averageConfidence)}%</span>
+                            <span>Avg conf {Math.round(cluster.averageConfidence)}%</span>
                             <span>{cluster.resolutionCount} resolved</span>
                           </div>
-                          <Progress value={cluster.averageConfidence} variant={cluster.averageConfidence >= 70 ? 'success' : cluster.averageConfidence >= 40 ? 'warning' : 'danger'} size="sm" />
-                        </CardContent>
-                      </Card>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-
-            {/* Questions Table */}
-            <Card variant="elevated" padding="md">
-              <CardHeader>
-                <CardTitle>Unanswered Questions</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {questions.length === 0 ? (
-                  <div className="py-6 text-center text-sm text-[var(--color-neutral-400)]">
-                    <p>No unanswered questions</p>
-                    <p className="text-xs mt-1">All questions have been answered or resolved.</p>
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead>
-                        <tr className="border-b border-[var(--color-neutral-200)]">
-                          <th className="text-left py-3 px-2 text-xs font-semibold text-[var(--color-neutral-500)] uppercase tracking-wider">Question</th>
-                          <th className="text-left py-3 px-2 text-xs font-semibold text-[var(--color-neutral-500)] uppercase tracking-wider">Confidence</th>
-                          <th className="text-left py-3 px-2 text-xs font-semibold text-[var(--color-neutral-500)] uppercase tracking-wider">Status</th>
-                          <th className="text-left py-3 px-2 text-xs font-semibold text-[var(--color-neutral-500)] uppercase tracking-wider">Escalation</th>
-                          <th className="text-left py-3 px-2 text-xs font-semibold text-[var(--color-neutral-500)] uppercase tracking-wider">Created</th>
-                          <th className="text-left py-3 px-2 text-xs font-semibold text-[var(--color-neutral-500)] uppercase tracking-wider">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {questions.map(q => (
-                          <tr key={q.id} className="border-b border-[var(--color-neutral-100)] hover:bg-[var(--color-neutral-50)] transition-colors">
-                            <td className="py-3 px-2">
-                              <p className="text-sm text-[var(--color-neutral-900)] max-w-[280px] truncate" title={q.question}>{q.question}</p>
-                              {q.clusterTopic && <p className="text-xs text-[var(--color-neutral-400)] mt-0.5">{q.clusterTopic}</p>}
-                            </td>
-                            <td className="py-3 px-2">
-                              <span className={`text-sm font-medium ${q.confidence >= 70 ? 'text-[var(--color-success-600)]' : q.confidence >= 40 ? 'text-[var(--color-warning-600)]' : 'text-[var(--color-error-600)]'}`}>
-                                {Math.round(q.confidence)}%
-                              </span>
-                            </td>
-                            <td className="py-3 px-2">
-                              <Badge variant={q.status === 'resolved' ? 'success' : q.status === 'reviewing' ? 'warning' : 'neutral'} size="sm">
-                                {q.status}
-                              </Badge>
-                            </td>
-                            <td className="py-3 px-2">
-                              {q.escalated ? <Badge variant="error" size="sm">Escalated</Badge> : <span className="text-xs text-[var(--color-neutral-400)]">—</span>}
-                            </td>
-                            <td className="py-3 px-2 text-sm text-[var(--color-neutral-500)] whitespace-nowrap">{formatDate(q.createdAt)}</td>
-                            <td className="py-3 px-2">
-                              {q.status !== 'resolved' && (
-                                <Button size="sm" variant="secondary" onClick={() => handleResolve(q.id)}>Resolve</Button>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-
-            {/* Knowledge Suggestions Section */}
-            <Card variant="elevated" padding="md">
-              <CardHeader>
-                <CardTitle>Knowledge Suggestions</CardTitle>
-                <Button size="sm" variant="secondary" loading={generatingSuggestions} onClick={handleGenerateSuggestions}>Generate Suggestions</Button>
-              </CardHeader>
-              <CardContent>
-                {sortedSuggestions.length === 0 && suggestions.length === 0 ? (
-                  <div className="py-6 text-center text-sm text-[var(--color-neutral-400)]">
-                    <p>No suggestions yet</p>
-                    <p className="text-xs mt-1">Generate suggestions from unanswered questions to improve your knowledge base.</p>
-                  </div>
-                ) : sortedSuggestions.length === 0 && suggestions.some(s => s.status !== 'pending') ? (
-                  <div className="py-6 text-center text-sm text-[var(--color-neutral-400)]">
-                    <p>All suggestions have been reviewed</p>
-                    <p className="text-xs mt-1">Generate new suggestions to find more knowledge gaps.</p>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {sortedSuggestions.map(s => (
-                      <div key={s.id} className="flex items-start justify-between gap-4 p-4 rounded-lg border border-[var(--color-neutral-200)] hover:bg-[var(--color-neutral-50)] transition-colors">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 mb-1">
-                            <p className="text-sm font-medium text-[var(--color-neutral-900)]">{s.question}</p>
-                            <Badge variant="primary" size="sm">Impact score: {s.impactScore.toFixed(1)}</Badge>
+                          <div className="mt-2">
+                            <Meter value={cluster.averageConfidence} label={`Average confidence for ${cluster.topic}`} />
                           </div>
-                          <p className="text-xs text-[var(--color-neutral-500)] line-clamp-2">{s.answer}</p>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <Button size="sm" variant="ghost" onClick={() => handleDismissSuggestion(s.id)}>Dismiss</Button>
-                          <Button size="sm" variant="primary" onClick={() => handleApplySuggestion(s.id)}>Apply</Button>
-                        </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </Panel>
+
+              <Panel>
+                <h2 className="text-lg font-bold tracking-tight">Unanswered questions</h2>
+                <div className="mt-5">
+                  {errors.questions ? (
+                    <SectionError message={errors.questions} onRetry={loadData} />
+                  ) : questions.length === 0 ? (
+                    <p className="py-6 text-center text-sm text-muted-foreground">
+                      No unanswered questions in this period.
+                    </p>
+                  ) : (
+                    <>
+                      <ul className="space-y-3 md:hidden">
+                        {questions.map((q) => (
+                          <li key={q.id} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
+                            <p className="break-words text-sm font-medium">{q.question}</p>
+                            {q.clusterTopic && <p className="mt-0.5 text-xs text-muted-foreground">{q.clusterTopic}</p>}
+                            <div className="mt-3 flex flex-wrap items-center gap-2">
+                              <Chip label={q.status} tone={q.status === 'resolved' ? 'success' : q.status === 'reviewing' ? 'warning' : 'neutral'} />
+                              {q.escalated && <Chip label="Escalated" tone="error" />}
+                              <span className={`text-xs font-semibold tabular-nums ${confidenceTextClass(q.confidence)}`}>
+                                {Math.round(q.confidence)}% confidence
+                              </span>
+                              <span className="text-xs tabular-nums text-muted-foreground">{formatDate(q.createdAt)}</span>
+                            </div>
+                            {q.status !== 'resolved' && (
+                              <DashButton variant="ghost" className="mt-3 w-full" onClick={() => handleResolve(q.id)}>
+                                Resolve
+                              </DashButton>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="hidden overflow-x-auto md:block">
+                        <table className="w-full text-sm">
+                          <caption className="sr-only">Unanswered visitor questions with confidence, status and escalation state</caption>
+                          <thead>
+                            <tr className="border-b border-hairline">
+                              <th scope="col" className="px-2 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Question</th>
+                              <th scope="col" className="px-2 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Confidence</th>
+                              <th scope="col" className="px-2 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Status</th>
+                              <th scope="col" className="px-2 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Escalation</th>
+                              <th scope="col" className="px-2 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Created</th>
+                              <th scope="col" className="px-2 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {questions.map((q) => (
+                              <tr key={q.id} className="border-b border-hairline/60 transition-colors hover:bg-surface-2/60">
+                                <td className="px-2 py-3">
+                                  <p className="max-w-[280px] truncate text-sm" title={q.question}>{q.question}</p>
+                                  {q.clusterTopic && <p className="mt-0.5 text-xs text-muted-foreground">{q.clusterTopic}</p>}
+                                </td>
+                                <td className={`px-2 py-3 text-sm font-medium tabular-nums ${confidenceTextClass(q.confidence)}`}>
+                                  {Math.round(q.confidence)}%
+                                </td>
+                                <td className="px-2 py-3">
+                                  <Chip label={q.status} tone={q.status === 'resolved' ? 'success' : q.status === 'reviewing' ? 'warning' : 'neutral'} />
+                                </td>
+                                <td className="px-2 py-3">
+                                  {q.escalated ? <Chip label="Escalated" tone="error" /> : <span className="text-xs text-muted-foreground">—</span>}
+                                </td>
+                                <td className="whitespace-nowrap px-2 py-3 text-sm tabular-nums text-muted-foreground">{formatDate(q.createdAt)}</td>
+                                <td className="px-2 py-3">
+                                  {q.status !== 'resolved' && (
+                                    <DashButton variant="ghost" onClick={() => handleResolve(q.id)}>
+                                      Resolve
+                                    </DashButton>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </>
-        )}
-      </div>
-    </AppLayout>
+                    </>
+                  )}
+                </div>
+              </Panel>
+            </>
+          )}
+
+          <Panel>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold tracking-tight">Knowledge suggestions</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Content drafted from unanswered clusters, ranked by impact.
+                </p>
+              </div>
+              <DashButton variant="ghost" onClick={handleGenerateSuggestions} disabled={generatingSuggestions}>
+                <Sparkles className="size-4" /> {generatingSuggestions ? 'Generating…' : 'Generate suggestions'}
+              </DashButton>
+            </div>
+            <div className="mt-5">
+              {errors.suggestions ? (
+                <SectionError message={errors.suggestions} onRetry={loadData} />
+              ) : sortedSuggestions.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-hairline px-4 py-8 text-center">
+                  <Lightbulb className="mx-auto size-5 text-muted-foreground" aria-hidden />
+                  <p className="mt-2 text-sm font-medium">
+                    {suggestions.length === 0 ? 'No suggestions yet' : 'All suggestions have been reviewed'}
+                  </p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Generate suggestions from unanswered questions to improve your knowledge base.
+                  </p>
+                </div>
+              ) : (
+                <ul className="space-y-3">
+                  {sortedSuggestions.map((s) => (
+                    <li key={s.id} className="flex flex-col gap-3 rounded-2xl border border-hairline bg-surface-2/60 p-4 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                      <div className="min-w-0 flex-1">
+                        <div className="mb-1 flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-medium">{s.question}</p>
+                          <span className="inline-flex shrink-0 rounded-full bg-ember-soft px-2.5 py-0.5 text-xs font-semibold tabular-nums">
+                            Impact score: {s.impactScore.toFixed(1)}
+                          </span>
+                        </div>
+                        <p className="line-clamp-2 text-xs text-muted-foreground">{s.answer}</p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <DashButton variant="ghost" onClick={() => handleDismissSuggestion(s.id)}>Dismiss</DashButton>
+                        <DashButton onClick={() => handleApplySuggestion(s.id)}>Apply</DashButton>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </Panel>
+        </div>
+      )}
+    </DashboardLayout>
   );
 }

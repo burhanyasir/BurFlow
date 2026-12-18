@@ -2,7 +2,6 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
-import { useAuth } from '../../../lib/auth-context';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
@@ -11,16 +10,6 @@ import { WebsiteScannerModal } from '../../../components/dashboard/knowledge/Web
 import { KbGapConvertModal } from '../../../components/dashboard/knowledge/KbGapConvertModal';
 import { KnowledgeTesterPanel } from '../../../components/dashboard/knowledge/KnowledgeTesterPanel';
 import type { WebsiteScan, UnansweredGap } from '../../../components/dashboard/knowledge/types';
-
-const NAV_ITEMS = [
-  { label: 'Dashboard', href: '/dashboard' },
-  { label: 'Conversations', href: '/dashboard/conversations' },
-  { label: 'Analytics', href: '/dashboard/analytics' },
-  { label: 'Knowledge', href: '/dashboard/knowledge' },
-  { label: 'Widget', href: '/dashboard/widget' },
-  { label: 'Billing', href: '/dashboard/billing' },
-  { label: 'Onboarding', href: '/dashboard/onboarding' },
-];
 
 // Shape returned by GET /api/admin/knowledge/documents (KbDocument rows).
 // It has id/filename/sourceUrl — there is no documentId/title/originalName,
@@ -102,8 +91,44 @@ function scanStatusStyle(status: WebsiteScan['status']) {
   }
 }
 
+const STATUS_LABELS: Record<string, string> = {
+  published: 'Published',
+  completed: 'Published',
+  pending: 'Pending',
+  queued: 'Queued',
+  processing: 'Processing',
+  parsing: 'Reading file',
+  normalizing: 'Preparing',
+  chunking: 'Splitting into chunks',
+  embedding: 'Indexing',
+  crawling: 'Crawling',
+  failed: 'Failed',
+};
+
+function humaniseStatus(status: string): string {
+  return STATUS_LABELS[status] || status.replace(/[_-]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+}
+
+function humaniseSource(sourceType: string): string {
+  if (sourceType === 'url' || sourceType === 'website') return 'Website';
+  if (sourceType === 'file' || sourceType === 'upload') return 'Upload';
+  return sourceType.replace(/[_-]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+}
+
+function SectionError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="flex flex-col items-center gap-3 rounded-2xl border border-error-300/40 bg-error-300/10 px-4 py-6 text-center">
+      <AlertTriangle className="size-5 text-error-500" aria-hidden />
+      <p className="text-sm text-foreground">{message}</p>
+      <DashButton variant="ghost" onClick={onRetry}>
+        <RefreshCw className="size-4" /> Retry
+      </DashButton>
+    </div>
+  );
+}
+
 export default function KnowledgeDashboard() {
-  const navigate = useNavigate(); const { user, tenant, logout } = useAuth(); const { addToast } = useToast();
+  const navigate = useNavigate(); const { addToast } = useToast();
   const [searchParams] = useSearchParams();
   const scanUrlParam = searchParams.get('url') || '';
   const [docs, setDocs] = useState<KnowledgeDoc[]>([]); const [total, setTotal] = useState(0);
@@ -119,43 +144,76 @@ export default function KnowledgeDashboard() {
   useEffect(() => {
     if (scanUrlParam) setScanModalOpen(true);
   }, [scanUrlParam]);
+  const [docsError, setDocsError] = useState<string | null>(null);
+  const [monitoringError, setMonitoringError] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [gapsError, setGapsError] = useState<string | null>(null);
+  const [searchInput, setSearchInput] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [gaps, setGaps] = useState<UnansweredGap[]>([]);
   const [gapsLoading, setGapsLoading] = useState(false);
   const [convertGap, setConvertGap] = useState<UnansweredGap | null>(null);
-  const pageSize = 20; const workspaceName = tenant?.name || 'Conversation Engine';
+  const pageSize = 20;
 
   const loadDocs = useCallback(async () => {
     setLoading(true); try {
       const params = new URLSearchParams({ limit: String(pageSize), offset: String(page * pageSize) });
       if (searchQuery) params.set('q', searchQuery); if (activeFilter !== 'all') params.set('status', activeFilter);
-      const res = await fetchWithAuth(`/api/admin/knowledge/documents?${params}`); const data = await res.json();
+      const res = await fetchWithAuth(`/api/admin/knowledge/documents?${params}`);
+      if (!res.ok) throw new Error(`Documents request failed (${res.status})`);
+      const data = await res.json();
       setDocs((data.documents || []).map((d: KnowledgeDoc) => d.status === 'completed' ? { ...d, status: 'published' } : d)); setTotal(data.total || 0);
-    } catch { addToast('Failed to load documents', 'error'); } finally { setLoading(false); }
-  }, [page, searchQuery, activeFilter, addToast]);
+      setDocsError(null);
+    } catch {
+      setDocsError('Documents could not be loaded — this is a loading failure, not an empty knowledge base.');
+    } finally { setLoading(false); }
+  }, [page, searchQuery, activeFilter]);
 
   const loadMonitoring = useCallback(async () => {
     try {
-      const [monRes] = await Promise.all([fetchWithAuth('/api/admin/knowledge/monitoring')]);
-      if (monRes.ok) setMonitoring(await monRes.json());
-    } catch { /* silent */ }
+      const monRes = await fetchWithAuth('/api/admin/knowledge/monitoring');
+      if (!monRes.ok) throw new Error(`Monitoring request failed (${monRes.status})`);
+      setMonitoring(await monRes.json());
+      setMonitoringError(null);
+    } catch {
+      setMonitoringError('Knowledge totals could not be loaded, so the summary figures are unavailable — not zero.');
+    }
   }, []);
 
   const loadScanStatus = useCallback(async () => {
     try {
       const res = await fetchWithAuth('/api/knowledge/scan/status');
-      if (!res.ok) return;
+      if (!res.ok) {
+        // A 4xx here can simply mean no scan exists yet; only server
+        // failures are worth surfacing as an error.
+        if (res.status >= 500) setScanError('Website scan status could not be loaded.');
+        return;
+      }
       const data = await res.json();
       setLatestScan(data.scan || null);
-    } catch { /* silent */ }
+      setScanError(null);
+    } catch {
+      setScanError('Website scan status could not be loaded.');
+    }
   }, []);
 
   const loadGaps = useCallback(async () => {
     setGapsLoading(true);
     try {
       const res = await fetchWithAuth('/api/admin/unanswered?resolved=false');
-      if (res.ok) setGaps(await res.json());
-    } catch { /* silent */ } finally { setGapsLoading(false); }
+      if (!res.ok) throw new Error(`Unanswered request failed (${res.status})`);
+      setGaps(await res.json());
+      setGapsError(null);
+    } catch {
+      setGapsError('Unanswered questions could not be loaded — this does not mean there are none.');
+    } finally { setGapsLoading(false); }
   }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => { setSearchQuery(searchInput); setPage(0); }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   useEffect(() => { loadDocs(); }, [loadDocs]); useEffect(() => { loadMonitoring(); }, [loadMonitoring]); useEffect(() => { loadScanStatus(); }, [loadScanStatus]); useEffect(() => { loadGaps(); }, [loadGaps]);
 
@@ -206,7 +264,7 @@ export default function KnowledgeDashboard() {
     try {
       const res = await fetchWithAuth(`/api/admin/knowledge/documents/${documentId}`, { method: 'DELETE' });
       if (!res.ok) throw new Error(`Delete failed (${res.status})`);
-      addToast('Document deleted', 'success'); loadDocs(); loadMonitoring();
+      addToast('Document deleted', 'success'); setConfirmDeleteId(null); loadDocs(); loadMonitoring();
     } catch { addToast('Failed to delete document', 'error'); }
   };
 
@@ -232,7 +290,7 @@ export default function KnowledgeDashboard() {
     try {
       const results = await Promise.all(ids.map(id => fetchWithAuth(`/api/admin/knowledge/documents/${id}`, { method: 'DELETE' })));
       if (results.some(r => !r.ok)) throw new Error('Some deletes failed');
-      addToast(`${ids.length} deleted`, 'success'); setSelectedDocs(new Set()); loadDocs(); loadMonitoring();
+      addToast(`${ids.length} deleted`, 'success'); setSelectedDocs(new Set()); setConfirmBulkDelete(false); loadDocs(); loadMonitoring();
     }
     catch { addToast('Failed to delete some documents', 'error'); }
   };
@@ -284,7 +342,7 @@ export default function KnowledgeDashboard() {
 
   if (loading && !monitoring) {
     return (
-      <DashboardLayout sidebarItems={NAV_ITEMS} onNavigate={(item) => item.href && navigate(item.href)} workspaceName={workspaceName} userName={user?.name} userEmail={user?.email} onLogout={logout} onSettings={() => navigate('/dashboard/settings')}>
+      <DashboardLayout>
         <div className="space-y-6">
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             {[0, 1, 2, 3].map(i => (
@@ -298,7 +356,7 @@ export default function KnowledgeDashboard() {
   }
 
   return (
-    <DashboardLayout sidebarItems={NAV_ITEMS} onNavigate={(item) => item.href && navigate(item.href)} workspaceName={workspaceName} userName={user?.name} userEmail={user?.email} onLogout={logout} onSettings={() => navigate('/dashboard/settings')}>
+    <DashboardLayout>
       <div className="space-y-6">
         <PageHead
           title="Knowledge base"
@@ -317,6 +375,204 @@ export default function KnowledgeDashboard() {
             </>
           }
         />
+
+        {monitoringError && !monitoring && (
+          <SectionError message={monitoringError} onRetry={loadMonitoring} />
+        )}
+        {scanError && !latestScan && (
+          <SectionError message={scanError} onRetry={loadScanStatus} />
+        )}
+
+        {/* Key metrics */}
+        {monitoring && (
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+            <StatCard
+              icon={<CheckCircle2 className="size-4" />}
+              label="Indexed documents"
+              value={String(monitoring.indexedDocuments)}
+              hint={`${Math.round((monitoring.indexedDocuments / Math.max(monitoring.totalDocuments, 1)) * 100)}% of all documents`}
+            />
+            <StatCard
+              icon={<FileText className="size-4" />}
+              label="Total documents"
+              value={String(monitoring.totalDocuments)}
+              hint={`${websiteCount} from website crawls`}
+            />
+            <StatCard
+              icon={<AlertTriangle className="size-4" />}
+              label="Failed documents"
+              value={String(monitoring.failedDocuments)}
+              hint={`${processingCount} still in queue`}
+            />
+            <StatCard
+              icon={<BookOpen className="size-4" />}
+              label="Knowledge chunks"
+              value={String(monitoring.totalChunks)}
+              hint="Chunks indexed for retrieval"
+            />
+          </div>
+        )}
+
+        {/* Empty state */}
+        {!loading && !docsError && docs.length === 0 && total === 0 && !searchQuery && activeFilter === 'all' && (!monitoring || monitoring.totalDocuments === 0) && (
+          <EmptyState
+            icon={<FileText className="size-6" />}
+            title="Upload your first document"
+            body="Add PDFs, text files, or connect a website. Your sales agent learns from these to answer customer questions accurately."
+            actions={
+              <>
+                <DashButton onClick={() => navigate('/dashboard/onboarding')}>
+                  <Upload className="size-4" /> Add documents
+                </DashButton>
+                <DashButton variant="ghost" onClick={() => setScanModalOpen(true)}>
+                  <Globe className="size-4" /> Crawl a website
+                </DashButton>
+              </>
+            }
+          />
+        )}
+
+        {/* Documents list */}
+        {(docsError || docs.length > 0 || total > 0 || searchQuery || activeFilter !== 'all' || (monitoring && monitoring.totalDocuments > 0)) && (
+          <Panel>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <h2 className="text-lg font-bold tracking-tight">Documents</h2>
+                <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={selectedDocs.size === docs.length && docs.length > 0}
+                    onChange={toggleSelectAll}
+                    className="size-4 rounded border-hairline bg-transparent text-primary focus:ring-primary/30"
+                    aria-label="Select all"
+                  />
+                  Select all
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="relative">
+                  <label htmlFor="knowledge-search" className="sr-only">Search documents</label>
+                  <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+                  <input
+                    id="knowledge-search"
+                    type="search"
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    placeholder="Search documents…"
+                    className="h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-3 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary/30 sm:w-56"
+                  />
+                </div>
+                <div className="flex items-center gap-1" role="tablist">
+                  {FILTER_TABS.map(tab => (
+                    <button
+                      key={tab.key}
+                      role="tab"
+                      aria-selected={activeFilter === tab.key}
+                      onClick={() => { setActiveFilter(tab.key); setPage(0); }}
+                      className={cn(
+                        'min-h-11 rounded-full px-3 py-1.5 text-xs font-semibold transition',
+                        activeFilter === tab.key ? 'bg-ember-soft text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground',
+                      )}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 space-y-2">
+              {loading ? (
+                [0, 1, 2].map(i => (
+                  <div key={i} className="h-16 animate-pulse rounded-xl border border-hairline bg-surface-2/60" />
+                ))
+              ) : docsError ? (
+                <SectionError message={docsError} onRetry={loadDocs} />
+              ) : filteredDocs.length === 0 ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">No documents match your search.</p>
+              ) : (
+                filteredDocs.map(doc => {
+                  const s = docStatusStyle(doc.status);
+                  return (
+                    <div key={doc.id} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedDocs.has(doc.id)}
+                        onChange={() => toggleSelectDoc(doc.id)}
+                        className="size-4 shrink-0 rounded border-hairline bg-transparent text-primary focus:ring-primary/30"
+                        aria-label={`Select ${docTitle(doc)}`}
+                      />
+                      <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-ember-soft text-primary">
+                        <FileText className="size-4" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium">{docTitle(doc)}</p>
+                        <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                          {humaniseSource(doc.sourceType)} · {doc.chunkCount} chunks · {formatDate(doc.updatedAt)}
+                        </p>
+                      </div>
+                      <StatusChip label={humaniseStatus(doc.status)} chipClass={s.chipClass} dotClass={s.dotClass} />
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {doc.status === 'failed' && confirmDeleteId !== doc.id && (
+                          <button
+                            type="button"
+                            onClick={() => handleRetry(doc.id)}
+                            className="grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground"
+                            aria-label={`Retry indexing ${docTitle(doc)}`}
+                          >
+                            <RefreshCw className="size-4" />
+                          </button>
+                        )}
+                        {confirmDeleteId === doc.id ? (
+                          <>
+                            <span className="text-xs text-muted-foreground">Delete?</span>
+                            <DashButton onClick={() => handleDelete(doc.id)}>Yes, delete</DashButton>
+                            <DashButton variant="ghost" onClick={() => setConfirmDeleteId(null)}>Cancel</DashButton>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(doc.id)}
+                            className="grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:border-error-300/40 hover:text-error-500"
+                            aria-label={`Delete ${docTitle(doc)}`}
+                          >
+                            <Trash2 className="size-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {totalPages > 1 && (
+              <div className="mt-5 flex items-center justify-between border-t border-hairline pt-4">
+                <p className="text-xs text-muted-foreground">
+                  {page * pageSize + 1}–{Math.min((page + 1) * pageSize, total)} of {total}
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setPage(p => Math.max(0, p - 1))}
+                    disabled={page === 0}
+                    className="grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground disabled:opacity-40"
+                    aria-label="Previous page"
+                  >
+                    <ChevronLeft className="size-4" />
+                  </button>
+                  <button
+                    onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
+                    disabled={page >= totalPages - 1}
+                    className="grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground disabled:opacity-40"
+                    aria-label="Next page"
+                  >
+                    <ChevronRight className="size-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </Panel>
+        )}
 
         {/* Website scan status */}
         {latestScan && (
@@ -337,11 +593,11 @@ export default function KnowledgeDashboard() {
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <StatusChip label={latestScan.status} {...scanStatusStyle(latestScan.status)} />
+                  <StatusChip label={humaniseStatus(latestScan.status)} {...scanStatusStyle(latestScan.status)} />
                   <select
                     value={latestScan.schedule}
                     onChange={(e) => handleScheduleChange(e.target.value as WebsiteScan['schedule'])}
-                    className="rounded-full border border-hairline bg-surface px-3 py-1.5 text-xs text-foreground outline-none transition focus:border-primary/40"
+                    className="min-h-11 rounded-full border border-hairline bg-surface px-3 py-1.5 text-xs text-foreground outline-none transition focus:border-primary/40 focus:ring-2 focus:ring-primary/30"
                     aria-label="Scan schedule"
                   >
                     <option value="manual">Manual</option>
@@ -350,7 +606,7 @@ export default function KnowledgeDashboard() {
                   </select>
                   <button
                     onClick={loadScanStatus}
-                    className="grid size-8 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground"
+                    className="grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground"
                     aria-label="Refresh scan status"
                   >
                     <RefreshCw className={cn('size-3.5', scanActive && 'animate-spin')} />
@@ -431,36 +687,6 @@ export default function KnowledgeDashboard() {
           </div>
         )}
 
-        {/* Key metrics */}
-        {monitoring && (
-          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-            <StatCard
-              icon={<CheckCircle2 className="size-4" />}
-              label="Indexed documents"
-              value={String(monitoring.indexedDocuments)}
-              hint={`${Math.round((monitoring.indexedDocuments / Math.max(monitoring.totalDocuments, 1)) * 100)}% of all documents`}
-            />
-            <StatCard
-              icon={<FileText className="size-4" />}
-              label="Total documents"
-              value={String(monitoring.totalDocuments)}
-              hint={`${websiteCount} from website crawls`}
-            />
-            <StatCard
-              icon={<AlertTriangle className="size-4" />}
-              label="Failed documents"
-              value={String(monitoring.failedDocuments)}
-              hint={`${processingCount} still in queue`}
-            />
-            <StatCard
-              icon={<BookOpen className="size-4" />}
-              label="Knowledge chunks"
-              value={String(monitoring.totalChunks)}
-              hint="Chunks indexed for retrieval"
-            />
-          </div>
-        )}
-
         {/* Unanswered questions / KB gaps */}
         <Panel>
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -487,6 +713,8 @@ export default function KnowledgeDashboard() {
               [0, 1, 2].map(i => (
                 <div key={i} className="h-16 animate-pulse rounded-xl border border-hairline bg-surface-2/60" />
               ))
+            ) : gapsError ? (
+              <SectionError message={gapsError} onRetry={loadGaps} />
             ) : gapGroups.length === 0 ? (
               <div className="rounded-xl border border-dashed border-hairline px-4 py-8 text-center">
                 <HelpCircle className="mx-auto size-5 text-muted-foreground" />
@@ -518,25 +746,6 @@ export default function KnowledgeDashboard() {
 
         <KnowledgeTesterPanel />
 
-        {/* Empty state */}
-        {!loading && monitoring && monitoring.totalDocuments === 0 && (
-          <EmptyState
-            icon={<FileText className="size-6" />}
-            title="Upload your first document"
-            body="Add PDFs, text files, or connect a website. Your sales agent learns from these to answer customer questions accurately."
-            actions={
-              <>
-                <DashButton onClick={() => navigate('/dashboard/onboarding')}>
-                  <Upload className="size-4" /> Add documents
-                </DashButton>
-                <DashButton variant="ghost" onClick={() => setScanModalOpen(true)}>
-                  <Globe className="size-4" /> Crawl a website
-                </DashButton>
-              </>
-            }
-          />
-        )}
-
         {/* Processing queue */}
         {monitoring && processingDocs.length > 0 && (
           <Panel>
@@ -546,7 +755,7 @@ export default function KnowledgeDashboard() {
             </div>
             <button
               onClick={() => setProcessingExpanded(p => !p)}
-              className="mt-2 flex items-center gap-1.5 text-sm font-medium text-foreground"
+              className="mt-2 flex min-h-11 items-center gap-1.5 text-sm font-medium text-foreground"
               aria-expanded={processingExpanded}
             >
               <ChevronRight className={cn('size-4 text-muted-foreground transition-transform', processingExpanded && 'rotate-90')} />
@@ -563,137 +772,10 @@ export default function KnowledgeDashboard() {
                         <p className="truncate text-sm">{docTitle(doc)}</p>
                         {doc.chunkCount > 0 && <p className="mt-0.5 text-xs text-muted-foreground">{doc.chunkCount} chunks</p>}
                       </div>
-                      <StatusChip label={doc.status} chipClass={s.chipClass} dotClass={s.dotClass} />
+                      <StatusChip label={humaniseStatus(doc.status)} chipClass={s.chipClass} dotClass={s.dotClass} />
                     </div>
                   );
                 })}
-              </div>
-            )}
-          </Panel>
-        )}
-
-        {/* Documents list */}
-        {monitoring && monitoring.totalDocuments > 0 && (
-          <Panel>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <h2 className="text-lg font-bold tracking-tight">Documents</h2>
-                <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
-                  <input
-                    type="checkbox"
-                    checked={selectedDocs.size === docs.length && docs.length > 0}
-                    onChange={toggleSelectAll}
-                    className="size-4 rounded border-hairline bg-transparent text-primary focus:ring-primary/30"
-                    aria-label="Select all"
-                  />
-                  Select all
-                </label>
-              </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                  <input
-                    value={searchQuery}
-                    onChange={(e) => { setSearchQuery(e.target.value); setPage(0); }}
-                    placeholder="Search documents…"
-                    className="h-9 w-full rounded-full border border-hairline bg-surface pl-9 pr-3 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow sm:w-56"
-                  />
-                </div>
-                <div className="flex items-center gap-1" role="tablist">
-                  {FILTER_TABS.map(tab => (
-                    <button
-                      key={tab.key}
-                      role="tab"
-                      aria-selected={activeFilter === tab.key}
-                      onClick={() => { setActiveFilter(tab.key); setPage(0); }}
-                      className={cn(
-                        'rounded-full px-3 py-1.5 text-xs font-semibold transition',
-                        activeFilter === tab.key ? 'bg-ember-soft text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground',
-                      )}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-5 space-y-2">
-              {loading ? (
-                [0, 1, 2].map(i => (
-                  <div key={i} className="h-16 animate-pulse rounded-xl border border-hairline bg-surface-2/60" />
-                ))
-              ) : filteredDocs.length === 0 ? (
-                <p className="py-8 text-center text-sm text-muted-foreground">No documents match your search.</p>
-              ) : (
-                filteredDocs.map(doc => {
-                  const s = docStatusStyle(doc.status);
-                  return (
-                    <div key={doc.id} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
-                      <input
-                        type="checkbox"
-                        checked={selectedDocs.has(doc.id)}
-                        onChange={() => toggleSelectDoc(doc.id)}
-                        className="size-4 shrink-0 rounded border-hairline bg-transparent text-primary focus:ring-primary/30"
-                        aria-label={`Select ${docTitle(doc)}`}
-                      />
-                      <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-ember-soft text-primary">
-                        <FileText className="size-4" />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium">{docTitle(doc)}</p>
-                        <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                          {doc.sourceType} · {doc.chunkCount} chunks · {formatDate(doc.updatedAt)}
-                        </p>
-                      </div>
-                      <StatusChip label={doc.status} chipClass={s.chipClass} dotClass={s.dotClass} />
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {doc.status === 'failed' && (
-                          <button
-                            onClick={() => handleRetry(doc.id)}
-                            className="grid size-8 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground"
-                            aria-label="Retry"
-                          >
-                            <RefreshCw className="size-3.5" />
-                          </button>
-                        )}
-                        <button
-                          onClick={() => handleDelete(doc.id)}
-                          className="grid size-8 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:border-error-300/40 hover:text-error-500"
-                          aria-label="Delete"
-                        >
-                          <Trash2 className="size-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            {totalPages > 1 && (
-              <div className="mt-5 flex items-center justify-between border-t border-hairline pt-4">
-                <p className="text-xs text-muted-foreground">
-                  {page * pageSize + 1}–{Math.min((page + 1) * pageSize, total)} of {total}
-                </p>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => setPage(p => Math.max(0, p - 1))}
-                    disabled={page === 0}
-                    className="grid size-8 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground disabled:opacity-40"
-                    aria-label="Previous page"
-                  >
-                    <ChevronLeft className="size-4" />
-                  </button>
-                  <button
-                    onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
-                    disabled={page >= totalPages - 1}
-                    className="grid size-8 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground disabled:opacity-40"
-                    aria-label="Next page"
-                  >
-                    <ChevronRight className="size-4" />
-                  </button>
-                </div>
               </div>
             )}
           </Panel>
@@ -705,13 +787,27 @@ export default function KnowledgeDashboard() {
             <span className="text-sm font-medium">
               {selectedDocs.size} document{selectedDocs.size !== 1 ? 's' : ''} selected
             </span>
-            <div className="flex items-center gap-2">
-              <DashButton variant="ghost" onClick={() => setSelectedDocs(new Set())}>
-                Cancel
-              </DashButton>
-              <DashButton onClick={handleBulkDelete}>
-                <Trash2 className="size-4" /> Delete selected
-              </DashButton>
+            <div className="flex flex-wrap items-center gap-2">
+              {confirmBulkDelete ? (
+                <>
+                  <span className="text-xs text-muted-foreground">Delete {selectedDocs.size} document{selectedDocs.size !== 1 ? 's' : ''}?</span>
+                  <DashButton onClick={handleBulkDelete}>
+                    <Trash2 className="size-4" /> Yes, delete
+                  </DashButton>
+                  <DashButton variant="ghost" onClick={() => setConfirmBulkDelete(false)}>
+                    Keep
+                  </DashButton>
+                </>
+              ) : (
+                <>
+                  <DashButton variant="ghost" onClick={() => setSelectedDocs(new Set())}>
+                    Cancel
+                  </DashButton>
+                  <DashButton onClick={() => setConfirmBulkDelete(true)}>
+                    <Trash2 className="size-4" /> Delete selected
+                  </DashButton>
+                </>
+              )}
             </div>
           </div>
         )}

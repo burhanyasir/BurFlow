@@ -1,23 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Card, CardContent, CardHeader, CardTitle } from '../../../components/ui/Card';
-import { Badge } from '../../../components/ui/Badge';
-import { Progress } from '../../../components/ui/Progress';
-import { AppLayout } from '../../../layouts/AppLayout';
-import { useToast } from '../../../components/ui/Toast';
+import { AlertTriangle, FileText, Gauge, Quote, RefreshCw } from 'lucide-react';
+import { DashboardLayout } from '../../../components/dashboard';
+import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
-import type { SidebarItem } from '../../../layouts/Sidebar';
-
-const NAV_ITEMS: SidebarItem[] = [
-  { label: 'Dashboard', href: '/dashboard' },
-  { label: 'Conversations', href: '/dashboard/conversations' },
-  { label: 'Analytics', href: '/dashboard/analytics' },
-  { label: 'Knowledge', href: '/dashboard/knowledge' },
-  { label: 'Widget', href: '/dashboard/widget' },
-  { label: 'Billing', href: '/dashboard/billing' },
-  { label: 'Onboarding', href: '/dashboard/onboarding' },
-  { label: 'Citations', href: '/dashboard/citations', active: true },
-];
 
 interface OverviewData {
   totalCitations: number;
@@ -38,8 +23,12 @@ interface TopDocument {
   lastCited: string;
 }
 
-const CONFIDENCE_LABELS = ['low', 'medium', 'high'];
-const CONFIDENCE_TEXT: Record<string,string> = { low: 'Low (<30%)', medium: 'Medium (30-70%)', high: 'High (>70%)' };
+type Section = 'overview' | 'distribution' | 'documents';
+
+const CONFIDENCE_LABELS = ['low', 'medium', 'high'] as const;
+const CONFIDENCE_TEXT: Record<string, string> = { low: 'Low (<30%)', medium: 'Medium (30–70%)', high: 'High (>70%)' };
+const CONFIDENCE_BAR: Record<string, string> = { low: 'bg-error-500', medium: 'bg-warning-500', high: 'bg-success' };
+const CONFIDENCE_DOT: Record<string, string> = { low: 'bg-error-500', medium: 'bg-warning-500', high: 'bg-success' };
 const pct = (v: number) => Math.round((v ?? 0) * ((v ?? 1) <= 1 ? 100 : 1));
 
 function formatDate(iso: string): string {
@@ -47,180 +36,266 @@ function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function confidenceVariant(pct: number): 'danger' | 'warning' | 'success' {
-  if (pct < 40) return 'danger';
-  if (pct < 70) return 'warning';
-  return 'success';
+function confidenceTextClass(value: number): string {
+  if (value < 40) return 'text-error-500';
+  if (value < 70) return 'text-warning-600';
+  return 'text-success-500';
+}
+
+function SectionError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="flex flex-col items-center gap-3 rounded-2xl border border-error-300/40 bg-error-300/10 px-4 py-6 text-center">
+      <AlertTriangle className="size-5 text-error-500" aria-hidden />
+      <p className="text-sm text-foreground">{message}</p>
+      <DashButton variant="ghost" onClick={onRetry}>
+        <RefreshCw className="size-4" /> Retry
+      </DashButton>
+    </div>
+  );
 }
 
 export default function CitationDashboard() {
-  const navigate = useNavigate();
-  const { addToast } = useToast();
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [distribution, setDistribution] = useState<ConfidenceBucket[]>([]);
   const [topDocs, setTopDocs] = useState<TopDocument[]>([]);
   const [loading, setLoading] = useState(true);
+  const [errors, setErrors] = useState<Partial<Record<Section, string>>>({});
 
   const loadData = useCallback(async () => {
     setLoading(true);
-    try {
-      const [overviewRes, distRes, docsRes] = await Promise.allSettled([
-        fetchWithAuth('/api/admin/citations/overview'),
-        fetchWithAuth('/api/admin/citations/confidence-distribution'),
-        fetchWithAuth('/api/admin/citations/top-documents'),
-      ]);
+    const [overviewRes, distRes, docsRes] = await Promise.allSettled([
+      fetchWithAuth('/api/admin/citations/overview'),
+      fetchWithAuth('/api/admin/citations/confidence-distribution'),
+      fetchWithAuth('/api/admin/citations/top-documents'),
+    ]);
+    const nextErrors: Partial<Record<Section, string>> = {};
 
-      if (overviewRes.status === 'fulfilled') {
-        if (overviewRes.value.ok) setOverview(await overviewRes.value.json());
-        else addToast('Failed to load citation overview', 'error');
-      } else addToast('Citation overview request failed', 'error');
-
-      if (distRes.status === 'fulfilled') {
-        if (distRes.value.ok) {
-          const body = await distRes.value.json();
-          setDistribution(body.distribution || []);
-        } else addToast('Failed to load confidence distribution', 'error');
-      } else addToast('Confidence distribution request failed', 'error');
-
-      if (docsRes.status === 'fulfilled') {
-        if (docsRes.value.ok) {
-          const body = await docsRes.value.json();
-          const sorted = (body.documents || []).sort((a: TopDocument, b: TopDocument) => b.citationCount - a.citationCount);
-          setTopDocs(sorted);
-        } else addToast('Failed to load top cited documents', 'error');
-      } else addToast('Top documents request failed', 'error');
-    } catch {
-      addToast('Citation dashboard data load failed', 'error');
-    } finally {
-      setLoading(false);
+    if (overviewRes.status === 'fulfilled' && overviewRes.value.ok) {
+      setOverview(await overviewRes.value.json());
+    } else {
+      setOverview(null);
+      nextErrors.overview = 'Citation overview could not be loaded, so these totals are unavailable — not zero.';
     }
-  }, [addToast]);
+
+    if (distRes.status === 'fulfilled' && distRes.value.ok) {
+      const body = await distRes.value.json();
+      setDistribution(body.distribution || []);
+    } else {
+      setDistribution([]);
+      nextErrors.distribution = 'The confidence distribution could not be loaded.';
+    }
+
+    if (docsRes.status === 'fulfilled' && docsRes.value.ok) {
+      const body = await docsRes.value.json();
+      const sorted = (body.documents || []).sort((a: TopDocument, b: TopDocument) => b.citationCount - a.citationCount);
+      setTopDocs(sorted);
+    } else {
+      setTopDocs([]);
+      nextErrors.documents = 'Top cited documents could not be loaded.';
+    }
+
+    setErrors(nextErrors);
+    setLoading(false);
+  }, []);
 
   useEffect(() => { loadData(); }, [loadData]);
 
-  const handleNavigate = (item: SidebarItem) => {
-    if (item.href) navigate(item.href);
-  };
+  const avgConfidence = overview ? pct(overview.averageConfidence ?? 0) : null;
+  const distributionTotal = distribution.reduce((sum, b) => sum + (b.count ?? 0), 0);
+  const allEmpty = !loading && !errors.overview && !errors.distribution && !errors.documents
+    && (overview?.totalCitations ?? 0) === 0 && distribution.length === 0 && topDocs.length === 0;
 
   return (
-    <AppLayout sidebarItems={NAV_ITEMS} onNavigate={handleNavigate} workspaceName="Conversation Engine">
+    <DashboardLayout>
+      <PageHead
+        title="Citations"
+        sub="Which knowledge sources your sales agent actually quoted, and how confident those matches were."
+        actions={
+          <DashButton variant="ghost" onClick={loadData} disabled={loading}>
+            <RefreshCw className={`size-4 ${loading ? 'animate-spin' : ''}`} /> Refresh
+          </DashButton>
+        }
+      />
+
       <div className="space-y-6">
         {loading ? (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {Array.from({ length: 3 }).map((_, i) => (
-              <Card key={i} padding="md"><div className="h-24 bg-[var(--color-neutral-50)] animate-pulse rounded" /></Card>
+          <div className="grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-3" aria-label="Loading citations">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="h-36 animate-pulse rounded-2xl border border-hairline bg-surface" />
             ))}
           </div>
+        ) : allEmpty ? (
+          <EmptyState
+            icon={<Quote className="size-6" />}
+            title="No citations yet"
+            body="When your sales agent answers from your knowledge base, the sources it quoted and their match confidence will appear here."
+            actions={
+              <DashButton variant="ghost" onClick={loadData}>
+                <RefreshCw className="size-4" /> Refresh
+              </DashButton>
+            }
+          />
         ) : (
           <>
-            {/* Section 1: Overview Stats */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <Card variant="elevated" padding="md">
-                <CardContent>
-                  <p className="text-xs text-[var(--color-neutral-500)] uppercase tracking-wider font-medium">Total Citations Cited</p>
-                  <p className="text-2xl font-bold text-[var(--color-neutral-900)] mt-1">{overview?.totalCitations ?? 0}</p>
-                  <p className="text-xs text-[var(--color-neutral-400)] mt-1">Across all conversations</p>
-                </CardContent>
-              </Card>
-              <Card variant="elevated" padding="md">
-                <CardContent>
-                  <p className="text-xs text-[var(--color-neutral-500)] uppercase tracking-wider font-medium">Unique Documents Referenced</p>
-                  <p className="text-2xl font-bold text-[var(--color-neutral-900)] mt-1">{overview?.uniqueDocuments ?? 0}</p>
-                  <p className="text-xs text-[var(--color-neutral-400)] mt-1">Knowledge sources cited</p>
-                </CardContent>
-              </Card>
-              <Card variant="elevated" padding="md">
-                <CardContent>
-                  <p className="text-xs text-[var(--color-neutral-500)] uppercase tracking-wider font-medium">Average Citation Confidence</p>
-                  <p className="text-2xl font-bold text-[var(--color-neutral-900)] mt-1">{pct(overview?.averageConfidence ?? 0)}%</p>
-                  <Progress value={pct(overview?.averageConfidence ?? 0)} variant={confidenceVariant(pct(overview?.averageConfidence ?? 0))} size="sm" showLabel className="mt-2" />
-                </CardContent>
-              </Card>
-            </div>
+            {errors.overview ? (
+              <SectionError message={errors.overview} onRetry={loadData} />
+            ) : (
+              <div className="grid grid-cols-1 gap-3 tabular-nums sm:gap-4 md:grid-cols-3">
+                <StatCard
+                  icon={<Quote className="size-4" />}
+                  label="Total citations"
+                  value={String(overview?.totalCitations ?? '—')}
+                  hint="Across all conversations"
+                />
+                <StatCard
+                  icon={<FileText className="size-4" />}
+                  label="Unique documents referenced"
+                  value={String(overview?.uniqueDocuments ?? '—')}
+                  hint="Knowledge sources cited"
+                />
+                <StatCard
+                  icon={<Gauge className="size-4" />}
+                  label="Average citation confidence"
+                  value={avgConfidence === null ? '—' : `${avgConfidence}%`}
+                  hint={avgConfidence === null ? 'Not measured yet' : 'Mean match score of cited passages'}
+                />
+              </div>
+            )}
 
-            {/* Section 2: Confidence Distribution */}
-            <Card variant="elevated" padding="md">
-              <CardHeader>
-                <CardTitle>Confidence Distribution</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {distribution.length === 0 ? (
-                  <div className="py-6 text-center text-sm text-[var(--color-neutral-400)]">
-                    <p>No citation data available</p>
-                    <p className="text-xs mt-1">Distribution will appear once citations are recorded.</p>
-                  </div>
+            <Panel>
+              <h2 className="text-lg font-bold tracking-tight">Confidence distribution</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                How strongly the cited passages matched the questions they answered. A large low-confidence
+                share usually means the knowledge base is missing content visitors ask about.
+              </p>
+              <div className="mt-5">
+                {errors.distribution ? (
+                  <SectionError message={errors.distribution} onRetry={loadData} />
+                ) : distribution.length === 0 || distributionTotal === 0 ? (
+                  <p className="py-6 text-center text-sm text-muted-foreground">
+                    No citation data yet — the distribution appears once citations are recorded.
+                  </p>
                 ) : (
-                  <div className="space-y-3">
-                    {CONFIDENCE_LABELS.map(label => {
-                      const bucket = distribution.find(d => d.range === label);
-                      const count = bucket?.count ?? 0;
-                      const pct = bucket?.percentage ?? 0;
-                      return (
-                        <div key={label}>
-                          <div className="flex items-center justify-between text-sm mb-1">
-                            <span className="font-medium text-[var(--color-neutral-700)]">{CONFIDENCE_TEXT[label]}</span>
-                            <span className="text-[var(--color-neutral-500)]">{count} documents ({pct}%)</span>
-                          </div>
-                          <Progress
-                            value={pct}
-                            max={100}
-                            variant={label === 'low' ? 'danger' : label === 'medium' ? 'warning' : 'success'}
-                            size="md"
+                  <>
+                    <div
+                      className="flex h-4 w-full overflow-hidden rounded-full bg-surface-2"
+                      role="img"
+                      aria-label={CONFIDENCE_LABELS.map((label) => {
+                        const bucket = distribution.find((d) => d.range === label);
+                        return `${CONFIDENCE_TEXT[label]}: ${bucket?.percentage ?? 0}%`;
+                      }).join(', ')}
+                    >
+                      {CONFIDENCE_LABELS.map((label) => {
+                        const bucket = distribution.find((d) => d.range === label);
+                        const share = bucket?.percentage ?? 0;
+                        if (share <= 0) return null;
+                        return (
+                          <div
+                            key={label}
+                            className={`h-full ${CONFIDENCE_BAR[label]} transition-all duration-500`}
+                            style={{ width: `${share}%` }}
                           />
-                        </div>
-                      );
-                    })}
-                  </div>
+                        );
+                      })}
+                    </div>
+                    <ul className="mt-4 space-y-2">
+                      {CONFIDENCE_LABELS.map((label) => {
+                        const bucket = distribution.find((d) => d.range === label);
+                        const count = bucket?.count ?? 0;
+                        const share = bucket?.percentage ?? 0;
+                        return (
+                          <li key={label} className="flex items-center justify-between gap-3 text-sm">
+                            <span className="flex items-center gap-2 font-medium">
+                              <span className={`size-2.5 shrink-0 rounded-full ${CONFIDENCE_DOT[label]}`} aria-hidden />
+                              {CONFIDENCE_TEXT[label]}
+                            </span>
+                            <span className="tabular-nums text-muted-foreground">
+                              {count} {count === 1 ? 'document' : 'documents'} · {share}%
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </>
                 )}
-              </CardContent>
-            </Card>
+              </div>
+            </Panel>
 
-            {/* Section 3: Top Cited Documents */}
-            <Card variant="elevated" padding="md">
-              <CardHeader>
-                <CardTitle>Top Cited Documents</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {topDocs.length === 0 ? (
-                  <div className="py-6 text-center text-sm text-[var(--color-neutral-400)]">
-                    <p>No documents cited yet</p>
-                    <p className="text-xs mt-1">Documents will appear here as citations are recorded in conversations.</p>
-                  </div>
+            <Panel>
+              <h2 className="text-lg font-bold tracking-tight">Top cited documents</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                The sources your sales agent leans on most. Keep these accurate and up to date first.
+              </p>
+              <div className="mt-5">
+                {errors.documents ? (
+                  <SectionError message={errors.documents} onRetry={loadData} />
+                ) : topDocs.length === 0 ? (
+                  <p className="py-6 text-center text-sm text-muted-foreground">
+                    No documents cited yet — they will appear here as citations are recorded in conversations.
+                  </p>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead>
-                        <tr className="border-b border-[var(--color-neutral-200)]">
-                          <th className="text-left py-2 pr-4 font-medium text-[var(--color-neutral-500)]">Document</th>
-                          <th className="text-right py-2 px-4 font-medium text-[var(--color-neutral-500)]">Citations</th>
-                          <th className="text-right py-2 px-4 font-medium text-[var(--color-neutral-500)]">Avg Confidence</th>
-                          <th className="text-right py-2 pl-4 font-medium text-[var(--color-neutral-500)]">Last Cited</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {topDocs.map((doc, i) => (
-                          <tr key={i} className="border-b border-[var(--color-neutral-100)] hover:bg-[var(--color-neutral-50)] transition-colors">
-                            <td className="py-3 pr-4 font-medium text-[var(--color-neutral-900)]">{doc.documentName || 'Deleted document'}</td>
-                            <td className="py-3 px-4 text-right">
-                              <Badge variant="primary" size="sm">{doc.citationCount}</Badge>
-                            </td>
-                            <td className="py-3 px-4 text-right">
-                              <span className={`font-semibold ${confidenceVariant(pct(doc.avgConfidence)) === 'danger' ? 'text-[var(--color-error-600)]' : confidenceVariant(pct(doc.avgConfidence)) === 'warning' ? 'text-[var(--color-warning-600)]' : 'text-[var(--color-success-600)]'}`}>
+                  <>
+                    {/* Mobile cards */}
+                    <ul className="space-y-3 md:hidden">
+                      {topDocs.map((doc, i) => (
+                        <li key={i} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
+                          <p className="break-words text-sm font-semibold">{doc.documentName || 'Deleted document'}</p>
+                          <dl className="mt-3 grid grid-cols-3 gap-2 text-center">
+                            <div>
+                              <dt className="text-[11px] uppercase tracking-wider text-muted-foreground">Citations</dt>
+                              <dd className="mt-0.5 text-sm font-bold tabular-nums">{doc.citationCount}</dd>
+                            </div>
+                            <div>
+                              <dt className="text-[11px] uppercase tracking-wider text-muted-foreground">Avg confidence</dt>
+                              <dd className={`mt-0.5 text-sm font-bold tabular-nums ${confidenceTextClass(pct(doc.avgConfidence))}`}>
                                 {pct(doc.avgConfidence)}%
-                              </span>
-                            </td>
-                            <td className="py-3 pl-4 text-right text-[var(--color-neutral-500)]">{formatDate(doc.lastCited)}</td>
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-[11px] uppercase tracking-wider text-muted-foreground">Last cited</dt>
+                              <dd className="mt-0.5 text-sm tabular-nums text-muted-foreground">{formatDate(doc.lastCited)}</dd>
+                            </div>
+                          </dl>
+                        </li>
+                      ))}
+                    </ul>
+                    {/* Table on wider screens */}
+                    <div className="hidden overflow-x-auto md:block">
+                      <table className="w-full text-sm">
+                        <caption className="sr-only">Documents ranked by how often they were cited, with average match confidence and last cited date</caption>
+                        <thead>
+                          <tr className="border-b border-hairline">
+                            <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Document</th>
+                            <th scope="col" className="px-4 py-2 text-right font-medium text-muted-foreground">Citations</th>
+                            <th scope="col" className="px-4 py-2 text-right font-medium text-muted-foreground">Avg confidence</th>
+                            <th scope="col" className="py-2 pl-4 text-right font-medium text-muted-foreground">Last cited</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody>
+                          {topDocs.map((doc, i) => (
+                            <tr key={i} className="border-b border-hairline/60 transition-colors hover:bg-surface-2/60">
+                              <td className="py-3 pr-4 font-medium">{doc.documentName || 'Deleted document'}</td>
+                              <td className="px-4 py-3 text-right">
+                                <span className="inline-flex min-w-8 justify-center rounded-full bg-ember-soft px-2 py-0.5 text-xs font-semibold tabular-nums">
+                                  {doc.citationCount}
+                                </span>
+                              </td>
+                              <td className={`px-4 py-3 text-right font-semibold tabular-nums ${confidenceTextClass(pct(doc.avgConfidence))}`}>
+                                {pct(doc.avgConfidence)}%
+                              </td>
+                              <td className="py-3 pl-4 text-right tabular-nums text-muted-foreground">{formatDate(doc.lastCited)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
                 )}
-              </CardContent>
-            </Card>
+              </div>
+            </Panel>
           </>
         )}
       </div>
-    </AppLayout>
+    </DashboardLayout>
   );
 }

@@ -1,10 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Card, CardContent, CardHeader, CardTitle } from '../../../components/ui/Card';
-import { Badge } from '../../../components/ui/Badge';
-import { Button } from '../../../components/ui/Button';
-import { AppLayout } from '../../../layouts/AppLayout';
-import type { SidebarItem } from '../../../layouts/Sidebar';
+import { AlertTriangle, Database, RefreshCw } from 'lucide-react';
+import { DashboardLayout } from '../../../components/dashboard';
+import { PageHead, DashButton, Panel, EmptyState } from '../../../components/dash/ui';
 import { apiClient } from '../../../lib/api-client';
 
 // API contract (backend): apiClient prefixes paths with API_BASE, which
@@ -45,20 +42,33 @@ interface TestResult {
   message?: string;
 }
 
-const NAV_ITEMS: SidebarItem[] = [
-  { label: 'Dashboard', href: '/dashboard' },
-  { label: 'Leads', href: '/dashboard/leads' },
-  { label: 'Follow-ups', href: '/dashboard/followups' },
-  { label: 'Conversations', href: '/dashboard/conversations' },
-  { label: 'Analytics', href: '/dashboard/analytics' },
-  { label: 'Knowledge', href: '/dashboard/knowledge' },
-  { label: 'Data sources', href: '/dashboard/data-sources', active: true },
-  { label: 'Onboarding', href: '/dashboard/onboarding' },
-];
-
 const inputClass =
-  'w-full rounded-lg border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-3 py-2 text-sm text-[var(--color-neutral-800)] outline-none focus:border-[var(--color-accent-600)] disabled:opacity-50';
-const labelClass = 'block text-sm font-medium text-[var(--color-neutral-700)] mb-1';
+  'min-h-11 w-full rounded-2xl border border-hairline bg-surface px-4 py-2.5 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary/30 disabled:opacity-50';
+const labelClass = 'mb-1.5 block text-sm font-medium text-foreground';
+const hintClass = 'mt-1.5 text-xs text-muted-foreground';
+
+function Chip({ label, tone }: { label: string; tone: 'success' | 'warning' | 'error' | 'info' | 'neutral' }) {
+  const styles = {
+    success: 'bg-ember-soft',
+    warning: 'bg-warning-300/25',
+    error: 'bg-error-300/25',
+    info: 'bg-info-300/25',
+    neutral: 'bg-surface-2',
+  }[tone];
+  const dot = {
+    success: 'bg-success',
+    warning: 'bg-warning-500',
+    error: 'bg-error-500',
+    info: 'bg-info-500',
+    neutral: 'bg-muted-foreground',
+  }[tone];
+  return (
+    <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold text-foreground ${styles}`}>
+      <span className={`size-2 rounded-full ${dot}`} aria-hidden />
+      {label}
+    </span>
+  );
+}
 
 function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
@@ -77,19 +87,23 @@ function formatWhen(iso: string | null): string {
   });
 }
 
-function statusBadge(source: DataSource) {
+function statusChip(source: DataSource) {
   const status = (source.lastSyncStatus || '').toLowerCase();
-  if (!status) return <Badge variant="neutral" size="sm">Never synced</Badge>;
+  if (!status) return <Chip label="Never synced" tone="neutral" />;
   if (['success', 'ok', 'completed', 'complete', 'synced'].includes(status)) {
-    return <Badge variant="success" size="sm">Synced</Badge>;
+    return <Chip label="Synced" tone="success" />;
   }
   if (['error', 'failed', 'failure'].includes(status)) {
-    return <Badge variant="error" size="sm">Sync failed</Badge>;
+    return <Chip label="Sync failed" tone="error" />;
   }
   if (['running', 'syncing', 'pending', 'in_progress'].includes(status)) {
-    return <Badge variant="warning" size="sm">Syncing…</Badge>;
+    return <Chip label="Syncing…" tone="warning" />;
   }
-  return <Badge variant="info" size="sm">{source.lastSyncStatus}</Badge>;
+  return <Chip label={source.lastSyncStatus ?? status} tone="info" />;
+}
+
+function dialectLabel(dialect: string): string {
+  return dialect === 'postgres' ? 'Postgres' : dialect === 'mysql' ? 'MySQL' : dialect;
 }
 
 /** Parse "table: col1, col2" lines into the allowlist payload. */
@@ -121,7 +135,6 @@ function parseAllowlist(text: string): { allowlist: AllowlistEntry[]; error?: st
 }
 
 export default function DataSourcesPage() {
-  const navigate = useNavigate();
   const [sources, setSources] = useState<DataSource[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -156,9 +169,6 @@ export default function DataSourcesPage() {
 
   useEffect(() => { load(); }, [load]);
 
-  const handleNavigate = (item: SidebarItem) => {
-    if (item.href) navigate(item.href);
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -249,258 +259,278 @@ export default function DataSourcesPage() {
   const isBusy = (source: DataSource, action: string) => busyAction === `${source.id}:${action}`;
   const anyBusy = (source: DataSource) => busyAction?.startsWith(`${source.id}:`) ?? false;
 
-  return (
-    <AppLayout sidebarItems={NAV_ITEMS} onNavigate={handleNavigate} workspaceName="Conversation Engine">
-      <div className="space-y-6">
+  const formPanel = (
+    <Panel>
+      <h2 className="text-lg font-bold tracking-tight">Add a database</h2>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Only the tables and columns you allowlist are ever read.
+      </p>
+      <form onSubmit={handleSubmit} className="mt-5 max-w-2xl space-y-4" noValidate>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="ds-name" className={labelClass}>Name</label>
+            <input
+              id="ds-name"
+              className={inputClass}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Store inventory"
+              disabled={submitting}
+            />
+          </div>
+          <div>
+            <label htmlFor="ds-dialect" className={labelClass}>Database type</label>
+            <select
+              id="ds-dialect"
+              className={inputClass}
+              value={dialect}
+              onChange={(e) => setDialect(e.target.value as 'postgres' | 'mysql')}
+              disabled={submitting}
+            >
+              <option value="postgres">Postgres</option>
+              <option value="mysql">MySQL</option>
+            </select>
+          </div>
+        </div>
+
         <div>
-          <h1 className="text-xl font-bold text-[var(--color-neutral-900)]">Data sources</h1>
-          <p className="text-sm text-[var(--color-neutral-500)] mt-1">
-            Connect a Postgres or MySQL database so your agent can answer from your own records.
-            Only the tables and columns you allowlist are ever read.
+          <label htmlFor="ds-connection" className={labelClass}>Connection string</label>
+          <input
+            id="ds-connection"
+            type="password"
+            autoComplete="off"
+            aria-describedby="ds-connection-hint"
+            className={inputClass}
+            value={connectionString}
+            onChange={(e) => setConnectionString(e.target.value)}
+            placeholder={dialect === 'postgres'
+              ? 'postgres://user:password@host:5432/database'
+              : 'mysql://user:password@host:3306/database'}
+            disabled={submitting}
+          />
+          <p id="ds-connection-hint" className={hintClass}>
+            Stored encrypted, never shown again. Use a read-only database user if you can.
           </p>
         </div>
 
-        <Card>
-          <CardHeader><CardTitle>Connected databases</CardTitle></CardHeader>
-          <CardContent>
-            {loading ? (
-              <div className="space-y-3" aria-label="Loading data sources">
-                {Array.from({ length: 3 }).map((_, i) => (
-                  <div key={i} className="h-16 bg-[var(--color-neutral-50)] animate-pulse rounded-lg" />
-                ))}
-              </div>
-            ) : loadError ? (
-              <div className="py-6 text-center">
-                <p className="text-sm text-[var(--color-error-500)]">{loadError}</p>
-                <Button variant="secondary" size="sm" className="mt-3" onClick={load}>Try again</Button>
-              </div>
-            ) : sources.length === 0 ? (
-              <p className="text-sm text-[var(--color-neutral-500)] py-8 text-center">
-                No databases connected yet. Add your first one below.
-              </p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-[var(--color-neutral-200)]">
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Source</th>
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Tables</th>
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Sync</th>
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Last sync</th>
-                      <th className="text-right py-2 font-medium text-[var(--color-neutral-500)]">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {sources.map((source) => (
-                      <tr key={source.id} className="border-b border-[var(--color-neutral-100)] align-top">
-                        <td className="py-3 pr-4 text-[var(--color-neutral-800)]">
-                          <div className="flex items-center gap-2">
-                            <span className="font-medium">{source.name}</span>
-                            <Badge variant="info" size="sm">
-                              {source.dialect === 'postgres' ? 'Postgres' : source.dialect === 'mysql' ? 'MySQL' : source.dialect}
-                            </Badge>
-                          </div>
-                          <div className="text-xs text-[var(--color-neutral-500)] mt-0.5">
-                            {[source.host, source.database].filter(Boolean).join(' / ') || '—'}
-                          </div>
-                        </td>
-                        <td className="py-3 pr-4 text-[var(--color-neutral-700)]">
-                          {(source.allowlist || []).length === 0 ? (
-                            <span className="text-[var(--color-neutral-400)]">—</span>
-                          ) : (
-                            <ul className="space-y-0.5">
-                              {source.allowlist.map((entry) => (
-                                <li key={entry.table} className="text-xs">
-                                  <span className="font-mono font-medium">{entry.table}</span>
-                                  <span className="text-[var(--color-neutral-500)]">: {entry.columns.join(', ')}</span>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </td>
-                        <td className="py-3 pr-4 text-[var(--color-neutral-700)] whitespace-nowrap">
-                          Every {source.syncIntervalMinutes} min
-                        </td>
-                        <td className="py-3 pr-4 text-[var(--color-neutral-700)]">
-                          <div className="flex items-center gap-2 whitespace-nowrap">
-                            {statusBadge(source)}
-                            <span className="text-xs text-[var(--color-neutral-500)]">{formatWhen(source.lastSyncAt)}</span>
-                          </div>
-                          {source.lastSyncError && (
-                            <p className="text-xs text-[var(--color-error-500)] mt-1 max-w-xs break-words">
-                              {source.lastSyncError}
-                            </p>
-                          )}
-                          {actionMessage[source.id] && (
-                            <p
-                              role="status"
-                              className={`text-xs mt-1 max-w-xs break-words ${
-                                actionMessage[source.id].ok
-                                  ? 'text-[var(--color-success-500)]'
-                                  : 'text-[var(--color-error-500)]'
-                              }`}
-                            >
-                              {actionMessage[source.id].text}
-                            </p>
-                          )}
-                        </td>
-                        <td className="py-3 text-right">
-                          {confirmDeleteId === source.id ? (
-                            <div className="flex gap-1 justify-end items-center">
-                              <span className="text-xs text-[var(--color-neutral-500)] mr-1">Delete?</span>
-                              <Button
-                                variant="danger"
-                                size="sm"
-                                loading={isBusy(source, 'delete')}
-                                disabled={anyBusy(source)}
-                                onClick={() => handleDelete(source)}
-                              >
-                                Yes, delete
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                disabled={anyBusy(source)}
-                                onClick={() => setConfirmDeleteId(null)}
-                              >
-                                Cancel
-                              </Button>
-                            </div>
-                          ) : (
-                            <div className="flex gap-1 justify-end">
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                loading={isBusy(source, 'test')}
-                                disabled={anyBusy(source)}
-                                onClick={() => handleTest(source)}
-                              >
-                                Test connection
-                              </Button>
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                loading={isBusy(source, 'sync')}
-                                disabled={anyBusy(source)}
-                                onClick={() => handleSync(source)}
-                              >
-                                Sync now
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                disabled={anyBusy(source)}
-                                onClick={() => setConfirmDeleteId(source.id)}
-                              >
-                                Delete
-                              </Button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+        <div>
+          <label htmlFor="ds-allowlist" className={labelClass}>Tables and columns to sync</label>
+          <textarea
+            id="ds-allowlist"
+            aria-describedby="ds-allowlist-hint"
+            className={`${inputClass} font-mono`}
+            rows={4}
+            value={allowlistText}
+            onChange={(e) => setAllowlistText(e.target.value)}
+            placeholder={'products: id, name, price, stock\norders: id, status, total'}
+            disabled={submitting}
+          />
+          <p id="ds-allowlist-hint" className={hintClass}>
+            One table per line, in the format <span className="font-mono">table: col1, col2</span>.
+            Only these columns are read — leave out anything sensitive.
+          </p>
+        </div>
 
-        <Card>
-          <CardHeader><CardTitle>Add a database</CardTitle></CardHeader>
-          <CardContent>
-            <form onSubmit={handleSubmit} className="space-y-4 max-w-2xl" noValidate>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="ds-name" className={labelClass}>Name</label>
-                  <input
-                    id="ds-name"
-                    className={inputClass}
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Store inventory"
-                    disabled={submitting}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="ds-dialect" className={labelClass}>Database type</label>
-                  <select
-                    id="ds-dialect"
-                    className={inputClass}
-                    value={dialect}
-                    onChange={(e) => setDialect(e.target.value as 'postgres' | 'mysql')}
-                    disabled={submitting}
-                  >
-                    <option value="postgres">Postgres</option>
-                    <option value="mysql">MySQL</option>
-                  </select>
-                </div>
-              </div>
+        <div className="max-w-xs">
+          <label htmlFor="ds-interval" className={labelClass}>Sync every (minutes)</label>
+          <input
+            id="ds-interval"
+            type="number"
+            min={1}
+            step={1}
+            className={`${inputClass} tabular-nums`}
+            value={syncInterval}
+            onChange={(e) => setSyncInterval(e.target.value)}
+            disabled={submitting}
+          />
+        </div>
 
-              <div>
-                <label htmlFor="ds-connection" className={labelClass}>Connection string</label>
-                <input
-                  id="ds-connection"
-                  type="password"
-                  autoComplete="off"
-                  className={inputClass}
-                  value={connectionString}
-                  onChange={(e) => setConnectionString(e.target.value)}
-                  placeholder={dialect === 'postgres'
-                    ? 'postgres://user:password@host:5432/database'
-                    : 'mysql://user:password@host:3306/database'}
-                  disabled={submitting}
-                />
-                <p className="text-xs text-[var(--color-neutral-500)] mt-1">
-                  Stored encrypted, never shown again. Use a read-only database user if you can.
-                </p>
-              </div>
+        {formError && (
+          <p role="alert" className="rounded-2xl border border-error-300/40 bg-error-300/10 px-4 py-3 text-sm text-foreground">{formError}</p>
+        )}
+        {formSuccess && (
+          <p role="status" className="rounded-2xl border border-hairline bg-ember-soft px-4 py-3 text-sm text-foreground">{formSuccess}</p>
+        )}
 
-              <div>
-                <label htmlFor="ds-allowlist" className={labelClass}>Tables and columns to sync</label>
-                <textarea
-                  id="ds-allowlist"
-                  className={`${inputClass} font-mono`}
-                  rows={4}
-                  value={allowlistText}
-                  onChange={(e) => setAllowlistText(e.target.value)}
-                  placeholder={'products: id, name, price, stock\norders: id, status, total'}
-                  disabled={submitting}
-                />
-                <p className="text-xs text-[var(--color-neutral-500)] mt-1">
-                  One table per line, in the format <span className="font-mono">table: col1, col2</span>.
-                  Only these columns are read — leave out anything sensitive.
-                </p>
-              </div>
+        <DashButton type="submit" disabled={submitting}>
+          {submitting ? 'Adding…' : 'Add data source'}
+        </DashButton>
+      </form>
+    </Panel>
+  );
 
-              <div className="max-w-xs">
-                <label htmlFor="ds-interval" className={labelClass}>Sync every (minutes)</label>
-                <input
-                  id="ds-interval"
-                  type="number"
-                  min={1}
-                  step={1}
-                  className={inputClass}
-                  value={syncInterval}
-                  onChange={(e) => setSyncInterval(e.target.value)}
-                  disabled={submitting}
-                />
-              </div>
-
-              {formError && (
-                <p role="alert" className="text-sm text-[var(--color-error-500)]">{formError}</p>
-              )}
-              {formSuccess && (
-                <p role="status" className="text-sm text-[var(--color-success-500)]">{formSuccess}</p>
-              )}
-
-              <Button type="submit" loading={submitting} disabled={submitting}>
-                {submitting ? 'Adding…' : 'Add data source'}
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
+  const sourceActions = (source: DataSource) => (
+    confirmDeleteId === source.id ? (
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs text-muted-foreground">Delete this source?</span>
+        <DashButton disabled={anyBusy(source)} onClick={() => handleDelete(source)}>
+          {isBusy(source, 'delete') ? 'Deleting…' : 'Yes, delete'}
+        </DashButton>
+        <DashButton variant="ghost" disabled={anyBusy(source)} onClick={() => setConfirmDeleteId(null)}>
+          Cancel
+        </DashButton>
       </div>
-    </AppLayout>
+    ) : (
+      <div className="flex flex-wrap gap-2">
+        <DashButton variant="ghost" disabled={anyBusy(source)} onClick={() => handleTest(source)}>
+          {isBusy(source, 'test') ? 'Testing…' : 'Test connection'}
+        </DashButton>
+        <DashButton variant="ghost" disabled={anyBusy(source)} onClick={() => handleSync(source)}>
+          {isBusy(source, 'sync') ? 'Syncing…' : 'Sync now'}
+        </DashButton>
+        <DashButton variant="ghost" disabled={anyBusy(source)} onClick={() => setConfirmDeleteId(source.id)}>
+          Delete
+        </DashButton>
+      </div>
+    )
+  );
+
+  const sourceMeta = (source: DataSource, showTables = true) => (
+    <>
+      {showTables && (source.allowlist || []).length > 0 && (
+        <ul className="space-y-0.5">
+          {source.allowlist.map((entry) => (
+            <li key={entry.table} className="break-words text-xs">
+              <span className="font-mono font-medium">{entry.table}</span>
+              <span className="text-muted-foreground">: {entry.columns.join(', ')}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {source.lastSyncError && (
+        <p className="mt-1 max-w-xs break-words text-xs text-error-500">{source.lastSyncError}</p>
+      )}
+      {actionMessage[source.id] && (
+        <p
+          role="status"
+          className={`mt-1 max-w-xs break-words text-xs ${actionMessage[source.id].ok ? 'text-success-500' : 'text-error-500'}`}
+        >
+          {actionMessage[source.id].text}
+        </p>
+      )}
+    </>
+  );
+
+  const listPanel = (
+    <Panel>
+      <h2 className="text-lg font-bold tracking-tight">Connected databases</h2>
+      <div className="mt-5">
+        {loading ? (
+          <div className="space-y-3" aria-label="Loading data sources">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="h-16 animate-pulse rounded-2xl border border-hairline bg-surface-2/60" />
+            ))}
+          </div>
+        ) : loadError ? (
+          <div role="alert" className="flex flex-col items-center gap-3 rounded-2xl border border-error-300/40 bg-error-300/10 px-4 py-6 text-center">
+            <AlertTriangle className="size-5 text-error-500" aria-hidden />
+            <p className="text-sm text-foreground">{loadError}</p>
+            <DashButton variant="ghost" onClick={load}>
+              <RefreshCw className="size-4" /> Retry
+            </DashButton>
+          </div>
+        ) : sources.length === 0 ? (
+          <EmptyState
+            icon={<Database className="size-6" />}
+            title="No databases connected yet"
+            body="Connect Postgres or MySQL above and your sales agent can answer from your own records — stock, orders, bookings — using only the columns you allowlist."
+          />
+        ) : (
+          <>
+            <ul className="space-y-3 lg:hidden">
+              {sources.map((source) => (
+                <li key={source.id} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="min-w-0 break-words text-sm font-semibold">{source.name}</p>
+                    <Chip label={dialectLabel(source.dialect)} tone="info" />
+                    {statusChip(source)}
+                  </div>
+                  <p className="mt-1 break-words text-xs text-muted-foreground">
+                    {[source.host, source.database].filter(Boolean).join(' / ') || '—'}
+                  </p>
+                  <p className="mt-2 text-xs tabular-nums text-muted-foreground">
+                    Syncs every {source.syncIntervalMinutes} min · last sync {formatWhen(source.lastSyncAt)}
+                  </p>
+                  <div className="mt-2">{sourceMeta(source)}</div>
+                  <div className="mt-3">{sourceActions(source)}</div>
+                </li>
+              ))}
+            </ul>
+            <div className="hidden overflow-x-auto lg:block">
+              <table className="w-full text-sm">
+                <caption className="sr-only">Connected databases with allowlisted tables, sync schedule and last sync status</caption>
+                <thead>
+                  <tr className="border-b border-hairline">
+                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Source</th>
+                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Tables</th>
+                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Sync</th>
+                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Last sync</th>
+                    <th scope="col" className="py-2 text-right font-medium text-muted-foreground">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sources.map((source) => (
+                    <tr key={source.id} className="border-b border-hairline/60 align-top transition-colors hover:bg-surface-2/60">
+                      <td className="py-3 pr-4">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium">{source.name}</span>
+                          <Chip label={dialectLabel(source.dialect)} tone="info" />
+                        </div>
+                        <div className="mt-0.5 break-words text-xs text-muted-foreground">
+                          {[source.host, source.database].filter(Boolean).join(' / ') || '—'}
+                        </div>
+                      </td>
+                      <td className="py-3 pr-4">
+                        {(source.allowlist || []).length === 0 ? (
+                          <span className="text-muted-foreground">—</span>
+                        ) : (
+                          <ul className="space-y-0.5">
+                            {source.allowlist.map((entry) => (
+                              <li key={entry.table} className="break-words text-xs">
+                                <span className="font-mono font-medium">{entry.table}</span>
+                                <span className="text-muted-foreground">: {entry.columns.join(', ')}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap py-3 pr-4 tabular-nums text-muted-foreground">
+                        Every {source.syncIntervalMinutes} min
+                      </td>
+                      <td className="py-3 pr-4">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {statusChip(source)}
+                          <span className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">{formatWhen(source.lastSyncAt)}</span>
+                        </div>
+                        {sourceMeta(source, false)}
+                      </td>
+                      <td className="py-3">
+                        <div className="flex justify-end">{sourceActions(source)}</div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </div>
+    </Panel>
+  );
+
+  // With nothing connected, the add form is the whole job — lead with it
+  // instead of an empty list. Once sources exist, the list comes first.
+  const formFirst = !loading && !loadError && sources.length === 0;
+
+  return (
+    <DashboardLayout>
+      <PageHead
+        title="Data sources"
+        sub="Connect a Postgres or MySQL database so your sales agent can answer from your own records."
+      />
+      <div className="space-y-6">
+        {formFirst ? (<>{formPanel}{listPanel}</>) : (<>{listPanel}{formPanel}</>)}
+      </div>
+    </DashboardLayout>
   );
 }

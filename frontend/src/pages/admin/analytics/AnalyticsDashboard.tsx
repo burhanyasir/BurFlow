@@ -1,24 +1,12 @@
 import { useState, useMemo, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
-import type { NavItem } from '../../../components/dashboard';
-import { useAuth } from '../../../lib/auth-context';
 import { useAnalytics, useSessions, useVisitorFunnel } from '../../../hooks/useConversationIntelligence';
 import { funnelLabel } from '../../../types/conversation-intelligence';
 import { cn } from '../../../utils/cn';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { BarChart3, MessageSquare, CheckCircle2, Target, ArrowRight, AlertTriangle, RefreshCw, MousePointerClick, Wallet } from 'lucide-react';
 import { apiClient } from '../../../lib/api-client';
-
-const NAV_ITEMS: NavItem[] = [
-  { label: 'Dashboard', href: '/dashboard' },
-  { label: 'Conversations', href: '/dashboard/conversations' },
-  { label: 'Analytics', href: '/dashboard/analytics', active: true },
-  { label: 'Knowledge', href: '/dashboard/knowledge' },
-  { label: 'Widget', href: '/dashboard/widget' },
-  { label: 'Billing', href: '/dashboard/billing' },
-  { label: 'Onboarding', href: '/dashboard/onboarding' },
-];
 
 const FUNNEL_LABELS: Record<string, string> = {
   page_view: 'Page views',
@@ -88,11 +76,11 @@ function JourneyList({ title, rows, empty }: {
 
 function DeltaBadge({ pct, delta, days }: { pct: number | null; delta: number; days: number }) {
   if (delta === 0) {
-    return <span className="text-xs text-muted-foreground">No change vs previous {days} days</span>;
+    return <span className="text-xs tabular-nums text-muted-foreground">No change vs previous {days} days</span>;
   }
   const up = delta > 0;
   return (
-    <span className={`text-xs font-semibold ${up ? 'text-emerald-600' : 'text-red-600'}`}>
+    <span className={`text-xs font-semibold tabular-nums ${up ? 'text-success-500' : 'text-error-500'}`}>
       {up ? '▲' : '▼'} {pct != null ? `${Math.abs(pct)}%` : `${up ? '+' : ''}${delta}`}
       {' '}vs previous {days} days
     </span>
@@ -100,7 +88,7 @@ function DeltaBadge({ pct, delta, days }: { pct: number | null; delta: number; d
 }
 
 function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean }) {
-  const { data, loading, error } = useVisitorFunnel(days, compare);
+  const { data, loading, error, reload } = useVisitorFunnel(days, compare);
   const stages = data?.stages || [];
   const maxSessions = Math.max(...stages.map((s) => s.sessions), 1);
   const hasData = stages.some((s) => s.events > 0);
@@ -117,7 +105,13 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
       {loading ? (
         <div className="mt-5 h-40 animate-pulse rounded-2xl border border-hairline bg-surface" />
       ) : error ? (
-        <p className="py-6 text-center text-sm text-muted-foreground">Visitor funnel unavailable right now.</p>
+        <div role="alert" className="mt-5 flex flex-col items-center gap-3 rounded-2xl border border-error-300/40 bg-error-300/10 px-4 py-6 text-center">
+          <AlertTriangle className="size-5 text-error-500" aria-hidden />
+          <p className="text-sm text-foreground">Visitor funnel could not be loaded — this is a loading failure, not zero traffic.</p>
+          <DashButton variant="ghost" onClick={reload}>
+            <RefreshCw className="size-4" /> Retry
+          </DashButton>
+        </div>
       ) : !hasData ? (
         <p className="py-6 text-center text-sm text-muted-foreground">
           No visitor behavior yet. Once the widget is live on your site, page, product and cart
@@ -231,7 +225,7 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
           <div className="mt-5 grid gap-4 sm:grid-cols-2">
             <div className="rounded-xl border border-hairline bg-surface-2/60 p-4">
               <p className="text-sm font-semibold">Proactive help</p>
-              <p className="mt-1 text-sm text-muted-foreground">
+              <p className="mt-1 text-sm tabular-nums text-muted-foreground">
                 Shown {data!.proactive.shown} {'\u00b7'} clicked {data!.proactive.clicked} {'\u00b7'} dismissed {data!.proactive.dismissed}
                 {data!.proactive.clickRatePct != null ? ` \u00b7 ${data!.proactive.clickRatePct}% click rate` : ''}
               </p>
@@ -400,7 +394,7 @@ function RoiCentrePanel() {
       ) : error ? (
         <div role="alert" className="py-6 text-center">
           <p className="text-sm text-muted-foreground">Revenue attribution unavailable: {error}</p>
-          <button className="mt-2 text-sm font-medium hover:underline" onClick={load}>Retry</button>
+          <DashButton variant="ghost" className="mt-3" onClick={load}><RefreshCw className="size-4" /> Retry</DashButton>
         </div>
       ) : data && data.currencies.length === 0 ? (
         <p className="py-6 text-center text-sm text-muted-foreground">
@@ -464,10 +458,9 @@ function RoiCentrePanel() {
 }
 
 export default function AnalyticsDashboard() {
-  const navigate = useNavigate(); const { user, tenant, logout } = useAuth();
+  const navigate = useNavigate();
   const { data, loading, error, reload } = useAnalytics(15000);
   const { data: sessionsData } = useSessions(200, 0, 15000);
-  const workspaceName = tenant?.name || 'Conversation Engine';
   // This range drives the visitor funnel, sequential funnel and the
   // previous-period comparison; the panels below use the most recent
   // sessions the API returns, so it is labelled as such and offers no
@@ -492,19 +485,10 @@ export default function AnalyticsDashboard() {
   }, [sessions]);
   const maxVolume = Math.max(...dailyVolume.map(d => d.value), 1);
 
-  const layoutProps = {
-    sidebarItems: NAV_ITEMS,
-    onNavigate: (item: NavItem) => item.href && navigate(item.href),
-    workspaceName,
-    userName: user?.name,
-    userEmail: user?.email,
-    onLogout: logout,
-    onSettings: () => navigate('/dashboard/settings'),
-  };
 
   if (loading) {
     return (
-      <DashboardLayout {...layoutProps}>
+      <DashboardLayout>
         <div className="space-y-6">
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             {[0, 1, 2, 3].map(i => (
@@ -519,7 +503,7 @@ export default function AnalyticsDashboard() {
 
   if (error) {
     return (
-      <DashboardLayout {...layoutProps}>
+      <DashboardLayout>
         <PageHead title="Analytics" sub="Intelligence metrics for your sales agent conversations." />
         <Panel className="text-center">
           <AlertTriangle className="mx-auto h-8 w-8 text-muted-foreground" />
@@ -535,7 +519,7 @@ export default function AnalyticsDashboard() {
   }
 
   return (
-    <DashboardLayout {...layoutProps}>
+    <DashboardLayout>
       <PageHead
         title="Analytics"
         sub="Intelligence metrics for your sales agent conversations."
@@ -544,9 +528,11 @@ export default function AnalyticsDashboard() {
             {DATE_RANGES.map(r => (
               <button
                 key={r}
+                type="button"
+                aria-pressed={dateRange === r}
                 onClick={() => setDateRange(r)}
                 className={cn(
-                  'rounded-full px-3 py-1 text-xs transition',
+                  'min-h-11 rounded-full px-3 py-1 text-xs transition',
                   dateRange === r
                     ? 'inline-flex items-center gap-1 bg-ember-soft px-3 py-1 text-xs font-semibold'
                     : 'font-medium text-muted-foreground hover:text-foreground',
@@ -556,10 +542,11 @@ export default function AnalyticsDashboard() {
               </button>
             ))}
             <button
+              type="button"
               onClick={() => setCompare((c) => !c)}
               aria-pressed={compare}
               className={cn(
-                'rounded-full px-3 py-1 text-xs transition',
+                'min-h-11 rounded-full px-3 py-1 text-xs transition',
                 compare
                   ? 'inline-flex items-center gap-1 bg-ember-soft px-3 py-1 text-xs font-semibold'
                   : 'font-medium text-muted-foreground hover:text-foreground',
@@ -570,6 +557,34 @@ export default function AnalyticsDashboard() {
           </div>
         }
       />
+
+      {/* Key metrics */}
+      <div className="mb-6 grid grid-cols-2 gap-3 tabular-nums sm:gap-4 xl:grid-cols-4">
+        <StatCard
+          icon={<MessageSquare className="size-4" />}
+          label="Conversations"
+          value={String(sessionsData?.total ?? sessions.length)}
+          hint={intelSessions.length > 0 ? `${intelSessions.length} of the ${sessions.length} most recent have intelligence` : `Most recent ${sessions.length} loaded`}
+        />
+        <StatCard
+          icon={<CheckCircle2 className="size-4" />}
+          label="Avg Confidence"
+          value={avgConfidence === null ? '—' : `${avgConfidence}%`}
+          hint={avgConfidence === null ? 'Not measured yet' : 'Across measured sessions'}
+        />
+        <StatCard
+          icon={<Target className="size-4" />}
+          label="Qualification Rate"
+          value={data?.qualificationCompletionRate != null ? `${data.qualificationCompletionRate}%` : '\u2014'}
+          hint="Lead captured or 3+ turns"
+        />
+        <StatCard
+          icon={<ArrowRight className="size-4" />}
+          label="Handoff Rate"
+          value={data?.handoffRate != null ? `${data.handoffRate}%` : '\u2014'}
+          hint="Transferred to human agents"
+        />
+      </div>
 
       <div className="mb-6">
         <RoiCentrePanel />
@@ -601,34 +616,6 @@ export default function AnalyticsDashboard() {
         />
       ) : (
         <div className="space-y-6">
-          {/* Key metrics */}
-          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-            <StatCard
-              icon={<MessageSquare className="size-4" />}
-              label="Conversations"
-              value={String(sessionsData?.total ?? sessions.length)}
-              hint={intelSessions.length > 0 ? `${intelSessions.length} of the ${sessions.length} most recent have intelligence` : `Most recent ${sessions.length} loaded`}
-            />
-            <StatCard
-              icon={<CheckCircle2 className="size-4" />}
-              label="Avg Confidence"
-              value={avgConfidence === null ? '—' : `${avgConfidence}%`}
-              hint={avgConfidence === null ? 'Not measured yet' : 'Across measured sessions'}
-            />
-            <StatCard
-              icon={<Target className="size-4" />}
-              label="Qualification Rate"
-              value={data?.qualificationCompletionRate != null ? `${data.qualificationCompletionRate}%` : '\u2014'}
-              hint="Lead captured or 3+ turns"
-            />
-            <StatCard
-              icon={<ArrowRight className="size-4" />}
-              label="Handoff Rate"
-              value={data?.handoffRate != null ? `${data.handoffRate}%` : '\u2014'}
-              hint="Transferred to human agents"
-            />
-          </div>
-
           {/* Daily trend */}
           <Panel>
             <div className="flex items-center justify-between">
