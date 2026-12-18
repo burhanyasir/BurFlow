@@ -32,10 +32,10 @@ function ChecklistItem({ done, label, desc }: { done: boolean; label: string; de
 
 const QUICK_LINKS = [
   { label: 'Dashboard', path: '/dashboard', icon: 'grid' },
-  { label: 'Sales Knowledge', path: '/dashboard/knowledge', icon: 'book' },
+  { label: 'Business info', path: '/dashboard/knowledge', icon: 'book' },
   { label: 'Analytics', path: '/dashboard/analytics', icon: 'chart' },
   { label: 'Conversations', path: '/dashboard/conversations', icon: 'message' },
-  { label: 'Sales Agent Widget', path: '/dashboard/widget', icon: 'code' },
+  { label: 'Chat on your website', path: '/dashboard/widget', icon: 'code' },
   { label: 'Billing', path: '/dashboard/billing', icon: 'credit-card' },
 ];
 
@@ -75,13 +75,13 @@ export function Step9Success({ data, onComplete, onReset }: Props) {
 
 
   const checklist = [
-    { done: !!data.workspace.tenantId, label: 'Workspace Created', desc: `${data.workspace.name} — ${data.workspace.website}` },
-    { done: data.knowledge.files.length > 0 || data.knowledge.websites.length > 0 || !!data.knowledge.faqs.trim(), label: 'Knowledge Added', desc: `${data.knowledge.files.length} files, ${data.knowledge.websites.length} websites, ${data.knowledge.faqs ? 'FAQs' : 'no FAQs'}` },
-    { done: data.processing.completedIds.length > 0, label: 'Sales Knowledge Indexed', desc: data.processing.sourceIds.length > 0 ? `${data.processing.completedIds.length} of ${data.processing.sourceIds.length} sources ready` : 'No sources indexed yet — import your website or documents' },
-    { done: data.completedSteps.includes(4), label: 'Sales Agent Customized', desc: `${data.custom.primaryColor} · ${data.custom.position === 'right' || data.custom.position === 'bottom-right' ? 'Bottom Right' : 'Bottom Left'}` },
-    { done: !!data.embed.snippet, label: 'Embed Code Generated', desc: data.embed.snippet ? 'Snippet ready to place on your website' : 'Not generated yet — create it in the embed step or dashboard' },
-    { done: data.embed.widgetVerified, label: 'Installation Verified', desc: data.embed.widgetVerified ? 'Snippet found on your site' : data.embed.verifySkipped ? 'Skipped — not verified yet, verify from the dashboard' : 'Not yet verified — you can verify later' },
-    { done: data.testMessages.length > 0, label: 'AI Sales Agent Tested', desc: `${data.testMessages.filter(m => m.role === 'user').length} test messages sent` },
+    { done: !!data.workspace.tenantId, label: 'Your business set up', desc: `${data.workspace.name} — ${data.workspace.website}` },
+    { done: data.knowledge.files.length > 0 || data.knowledge.websites.length > 0 || !!data.knowledge.faqs.trim(), label: 'Business info added', desc: `${data.knowledge.files.length} files, ${data.knowledge.websites.length} websites, ${data.knowledge.faqs ? 'FAQs' : 'no FAQs'}` },
+    { done: data.processing.completedIds.length > 0, label: 'Business info ready', desc: data.processing.sourceIds.length > 0 ? `${data.processing.completedIds.length} of ${data.processing.sourceIds.length} sources ready` : 'No business info ready yet — import your website or documents' },
+    { done: data.completedSteps.includes(4), label: 'Look and greeting set', desc: `${data.custom.primaryColor} · ${data.custom.position === 'right' || data.custom.position === 'bottom-right' ? 'Bottom Right' : 'Bottom Left'}` },
+    { done: !!data.embed.snippet, label: 'Install code ready', desc: data.embed.snippet ? 'Install code ready to add to your website' : 'Not ready yet — get it in the Install step or dashboard' },
+    { done: data.embed.widgetVerified, label: "Checked live on your site", desc: data.embed.widgetVerified ? 'Install code found on your site' : data.embed.verifySkipped ? 'Skipped — not checked yet, check from the dashboard' : 'Not checked yet — you can check later' },
+    { done: data.testMessages.length > 0, label: 'Tried it out', desc: `${data.testMessages.filter(m => m.role === 'user').length} test messages sent` },
   ];
 
   return (
@@ -93,21 +93,21 @@ export function Step9Success({ data, onComplete, onReset }: Props) {
           </svg>
         </div>
         <h1 className="text-3xl font-bold text-foreground mb-2">
-          {data.embed.widgetVerified ? 'Your snippet is verified on your site.' : 'Your sales agent workspace is set up.'}
+          {data.embed.widgetVerified ? "Your chat is live on your site." : 'Your agent is set up.'}
         </h1>
         <p className="text-base text-muted-foreground">
           {data.embed.widgetVerified
-            ? 'We found the snippet in your page HTML. Open your site once to confirm the launcher bubble appears — then your digital sales employee can qualify visitors, recommend the right offer, and capture leads around the clock.'
+            ? 'We found the install code on your page. Open your site once to confirm the chat button appears — then your agent can answer visitors, recommend the right offer, and capture leads around the clock.'
             : data.processing.completedIds.length > 0
-              ? 'Your sales knowledge is indexed. Publish the snippet and verify the install to put your digital sales employee in front of visitors.'
-              : 'Next: import your website so the agent learns your offer, then publish the snippet and verify it on your site. Nothing is claimed live until it actually is.'}
+              ? 'Your business info is ready. Publish the install code and check it\'s live to put your agent in front of visitors.'
+              : 'Next: import your website so your agent learns your offer, then publish the install code and check it on your site. Nothing is claimed live until it actually is.'}
         </p>
       </div>
 
       <div className="bg-ember-soft rounded-xl border border-hairline p-6 mb-8">
         <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between mb-5">
           <div>
-            <p className="text-xs uppercase tracking-[0.24em] text-primary">Sales intelligence snapshot</p>
+            <p className="text-xs uppercase tracking-[0.24em] text-primary">Your agent at a glance</p>
             <h3 className="text-lg font-semibold text-foreground mt-1">{businessProfile.businessName}</h3>
             <p className="text-sm text-muted-foreground mt-1">{businessProfile.industry} • {businessProfile.productsAndServices.join(' • ')}</p>
           </div>

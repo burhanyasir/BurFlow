@@ -53,10 +53,10 @@ export function Step8FirstChat({ agentId, messages, businessProfile, onSend }: P
   if (!agentId) {
     return (
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
-        <h2 className="text-2xl font-bold text-foreground mb-2">Test Your AI Sales Agent</h2>
+        <h2 className="text-2xl font-bold text-foreground mb-2">Try it out</h2>
         <p className="text-sm text-muted-foreground mb-8">Complete the earlier steps first to enable the chat test.</p>
         <div className="bg-warning-300/20 border border-warning-500/30 rounded-xl p-6 text-center">
-          <p className="text-sm text-warning-600">Please set up your workspace and install the widget first, then return here to test.</p>
+          <p className="text-sm text-warning-600">Please set up your business and install the chat first, then return here to try it.</p>
         </div>
       </motion.div>
     );
@@ -64,7 +64,7 @@ export function Step8FirstChat({ agentId, messages, businessProfile, onSend }: P
 
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
-      <h2 className="text-2xl font-bold text-foreground mb-2">Try a real sales conversation</h2>
+      <h2 className="text-2xl font-bold text-foreground mb-2">Try it: ask like a customer</h2>
       <p className="text-sm text-muted-foreground mb-6">Send a test message and see how the agent recommends products, answers pricing questions, and helps visitors take the next step.</p>
 
       {messages.length === 0 && (
@@ -145,7 +145,7 @@ export function Step8FirstChat({ agentId, messages, businessProfile, onSend }: P
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5" /></svg>
             </Button>
           </div>
-          <p className="text-xs text-muted-foreground mt-2 text-center">Responses come from your live AI sales agent using your knowledge sources.</p>
+          <p className="text-xs text-muted-foreground mt-2 text-center">Answers come from your live agent using your business info.</p>
         </div>
       </div>
     </motion.div>

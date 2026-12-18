@@ -15,7 +15,8 @@ import { useAuth } from '../../../lib/auth-context';
 import { cn } from '../../../utils/cn';
 import { safeHexColor, safeImageUrl } from '../../../lib/branding-safe';
 import {
-  SETTINGS_TABS, DEFAULT_SETTINGS_TAB, isKnownSettingsTabParam,
+  SETTINGS_TABS_IN_DISPLAY_ORDER, SETTINGS_TAB_GROUPS, SETTINGS_TAB_LABELS,
+  DEFAULT_SETTINGS_TAB, isKnownSettingsTabParam,
   parseSettingsTab, settingsTabSlug, type SettingsTab,
 } from './settings-tabs';
 import {
@@ -23,7 +24,8 @@ import {
   saveDisplayPreferences, updateDisplayPreference, type DisplayPreferences,
 } from '../../../lib/display-preferences';
 
-const TABS = SETTINGS_TABS;
+// Shown (and arrow-keyed) in owner order; tab ids/routes are unchanged.
+const TABS = SETTINGS_TABS_IN_DISPLAY_ORDER;
 
 // Semantic-token card (bg-surface / text-foreground / border-hairline) used
 // across every settings section instead of the old hard-coded dark glass.
@@ -212,31 +214,43 @@ export default function SettingsPage() {
   return (
     <DashboardLayout>
       <div className="mx-auto max-w-6xl">
-        <PageHead title="Settings" sub="Workspace, branding, team, API keys, webhooks, billing and security for your AI sales agent." />
+        <PageHead title="Settings" sub="Your business details, appearance, team, notifications, billing and security — with advanced tools at the end if you ever need them." />
 
         <div className="overflow-x-auto mb-8 -mx-4 md:-mx-0 px-4 md:px-0">
           <div className="flex gap-1 min-w-max border-b border-hairline pb-px" role="tablist" aria-label="Settings sections">
-            {TABS.map((tab, index) => (
-              <button
-                key={tab}
-                ref={el => { tabRefs.current[index] = el; }}
-                role="tab"
-                id={`settings-tab-${settingsTabSlug(tab)}`}
-                aria-controls="settings-tabpanel"
-                aria-selected={activeTab === tab}
-                tabIndex={activeTab === tab ? 0 : -1}
-                onKeyDown={e => onTabKeyDown(e, index)}
-                onClick={() => setActiveTab(tab)}
-                className={cn(
-                  'min-h-11 px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-colors rounded-t-lg',
-                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2',
-                  activeTab === tab
-                    ? 'text-foreground border-b-2 border-primary'
-                    : 'text-muted-foreground hover:text-foreground/85 hover:bg-surface-2/60'
+            {SETTINGS_TAB_GROUPS.map((group) => (
+              <div key={group.label ?? 'everyday'} className="flex items-end gap-1">
+                {group.label && (
+                  <span aria-hidden="true" className="mb-2.5 ml-3 mr-1 border-l border-hairline pl-4 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    {group.label}
+                  </span>
                 )}
-              >
-                {tab}
-              </button>
+                {group.tabs.map((tab) => {
+                  const index = TABS.indexOf(tab);
+                  return (
+                    <button
+                      key={tab}
+                      ref={el => { tabRefs.current[index] = el; }}
+                      role="tab"
+                      id={`settings-tab-${settingsTabSlug(tab)}`}
+                      aria-controls="settings-tabpanel"
+                      aria-selected={activeTab === tab}
+                      tabIndex={activeTab === tab ? 0 : -1}
+                      onKeyDown={e => onTabKeyDown(e, index)}
+                      onClick={() => setActiveTab(tab)}
+                      className={cn(
+                        'min-h-11 px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-colors rounded-t-lg',
+                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2',
+                        activeTab === tab
+                          ? 'text-foreground border-b-2 border-primary'
+                          : 'text-muted-foreground hover:text-foreground/85 hover:bg-surface-2/60'
+                      )}
+                    >
+                      {SETTINGS_TAB_LABELS[tab]}
+                    </button>
+                  );
+                })}
+              </div>
             ))}
           </div>
         </div>
@@ -281,7 +295,7 @@ function WorkspaceSection() {
         if (typeof t.settings.timezone === 'string') setTimezone(t.settings.timezone);
         if (typeof t.settings.language === 'string') setLanguage(t.settings.language);
       })
-      .catch(() => { if (!cancelled) { setLoadFailed(true); addToast('Failed to load workspace settings', 'error'); } })
+      .catch(() => { if (!cancelled) { setLoadFailed(true); addToast('Failed to load your business details', 'error'); } })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [tenant?.id, addToast]);
@@ -291,9 +305,9 @@ function WorkspaceSection() {
     setSaving(true);
     try {
       await saveMergedSettings(tenant.id, () => ({ timezone, language }), workspaceName.trim());
-      addToast('Workspace settings saved', 'success');
+      addToast('Business details saved', 'success');
     } catch {
-      addToast('Failed to save workspace settings', 'error');
+      addToast('Failed to save business details', 'error');
     } finally {
       setSaving(false);
     }
@@ -302,16 +316,16 @@ function WorkspaceSection() {
   return (
     <SettingsCard padding="lg">
       <SettingsCardHeader>
-        <SettingsCardTitle>Workspace Settings</SettingsCardTitle>
+        <SettingsCardTitle>Your business</SettingsCardTitle>
       </SettingsCardHeader>
       <SettingsCardContent>
         {loading ? (
           <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
         ) : (
         <div className="space-y-5 max-w-xl">
-          <Input label="Workspace Name" value={workspaceName} onChange={e => setWorkspaceName(e.target.value)} />
+          <Input label="Business name" value={workspaceName} onChange={e => setWorkspaceName(e.target.value)} />
           <div>
-            <label htmlFor="settings-workspace-slug" className="text-sm font-medium text-foreground">Workspace Slug</label>
+            <label htmlFor="settings-workspace-slug" className="text-sm font-medium text-foreground">Business ID (used in your install code)</label>
             <p id="settings-workspace-slug" className="mt-1.5 flex min-h-11 items-center break-all rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-muted-foreground">
               {workspaceSlug || '—'}
             </p>
@@ -379,7 +393,7 @@ function BrandingSection() {
   return (
     <SettingsCard padding="lg">
       <SettingsCardHeader>
-        <SettingsCardTitle>Branding</SettingsCardTitle>
+        <SettingsCardTitle>Appearance</SettingsCardTitle>
       </SettingsCardHeader>
       <SettingsCardContent>
         {loading ? (
@@ -497,7 +511,7 @@ function TeamMembersSection() {
   if (loading) {
     return (
       <SettingsCard padding="lg">
-        <SettingsCardHeader><SettingsCardTitle>Team Members</SettingsCardTitle></SettingsCardHeader>
+        <SettingsCardHeader><SettingsCardTitle>Team</SettingsCardTitle></SettingsCardHeader>
         <SettingsCardContent><div className="space-y-3">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-12" />)}</div></SettingsCardContent>
       </SettingsCard>
     );
@@ -506,7 +520,7 @@ function TeamMembersSection() {
   return (
     <SettingsCard padding="lg">
       <SettingsCardHeader>
-        <SettingsCardTitle>Team Members</SettingsCardTitle>
+        <SettingsCardTitle>Team</SettingsCardTitle>
         <Button size="sm" onClick={() => setShowInvite(!showInvite)}>
           {showInvite ? 'Cancel' : 'Invite Member'}
         </Button>
@@ -1187,7 +1201,7 @@ function SecuritySection() {
 
   return (
     <SettingsCard padding="lg">
-      <SettingsCardHeader><SettingsCardTitle>Security Settings</SettingsCardTitle></SettingsCardHeader>
+      <SettingsCardHeader><SettingsCardTitle>Security</SettingsCardTitle></SettingsCardHeader>
       <SettingsCardContent>
         <div className="space-y-6 max-w-xl">
           <div>
@@ -1263,7 +1277,7 @@ function NotificationsSection() {
 
   return (
     <SettingsCard padding="lg">
-      <SettingsCardHeader><SettingsCardTitle>Notification Preferences</SettingsCardTitle></SettingsCardHeader>
+      <SettingsCardHeader><SettingsCardTitle>Notifications</SettingsCardTitle></SettingsCardHeader>
       <SettingsCardContent>
         {loading ? (
           <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>

@@ -97,14 +97,14 @@ export function Step4Processing({ knowledge, processing, onCheckStatus }: Props)
 
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
-      <h2 className="text-2xl font-bold text-foreground mb-2">Preparing your sales intelligence</h2>
-      <p className="text-sm text-muted-foreground mb-4">BurFlow is building a knowledge graph from your website and documents so the widget can recommend products, answer pricing questions, and take demo requests your team confirms.</p>
+      <h2 className="text-2xl font-bold text-foreground mb-2">Preparing your agent</h2>
+      <p className="text-sm text-muted-foreground mb-4">BurFlow is learning from your website and documents so your agent can recommend products, answer pricing questions, and take demo requests your team confirms.</p>
       <div className="mb-6 rounded-2xl border border-hairline bg-surface-2 p-4 text-sm text-muted-foreground">
         <p className="font-semibold text-foreground mb-2">What we’re doing now</p>
         <ul className="space-y-2 list-disc list-inside">
           <li>Scanning website content and product pages</li>
           <li>Extracting pricing, services, and customer intent</li>
-          <li>Indexing knowledge so answers stay grounded and accurate</li>
+          <li>Organising your business info so answers stay accurate</li>
         </ul>
       </div>
 
@@ -118,9 +118,9 @@ export function Step4Processing({ knowledge, processing, onCheckStatus }: Props)
               <path strokeLinecap="round" strokeLinejoin="round" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
               <path strokeLinecap="round" strokeLinejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
-            Start Processing
+            Start preparing
           </button>
-          <p className="text-xs text-muted-foreground mt-3">Click to begin indexing your knowledge sources.</p>
+          <p className="text-xs text-muted-foreground mt-3">Click to start preparing your business info.</p>
         </div>
       )}
 
@@ -128,7 +128,7 @@ export function Step4Processing({ knowledge, processing, onCheckStatus }: Props)
         <div className="space-y-6">
           <div className="flex items-center justify-between">
             <span className="text-sm text-muted-foreground">
-              {allReady ? 'All sources processed' : `Processing… ${Math.floor(elapsed / 60)}:${(elapsed % 60).toString().padStart(2, '0')} elapsed`}
+              {allReady ? 'All business info ready' : `Preparing… ${Math.floor(elapsed / 60)}:${(elapsed % 60).toString().padStart(2, '0')} elapsed`}
             </span>
             {!allReady && (
               <button onClick={poll} disabled={checking} className="text-xs text-primary hover:text-primary">
@@ -174,19 +174,19 @@ export function Step4Processing({ knowledge, processing, onCheckStatus }: Props)
           {showTerminalFailure && (
             <div className="p-4 rounded-xl bg-error-300/20 border border-error-500/30">
               <p className="text-sm font-semibold text-error-500">
-                {timedOut ? 'Processing timed out' : 'Processing failed'}
+                {timedOut ? 'Preparing took too long' : 'Preparing failed'}
               </p>
               <p className="text-xs text-error-500 mt-1">
                 {timedOut
-                  ? 'The crawl took longer than expected. Try again from the Knowledge step — Continue stays blocked until at least one source is indexed, so your agent is never launched with no knowledge.'
-                  : 'All sources failed to process. Re-add or re-crawl them from the Knowledge step — Continue stays blocked until at least one source is indexed.'}
+                  ? 'The crawl took longer than expected. Try again from the Business info step — Continue stays blocked until at least some business info is ready, so your agent never starts with nothing to answer from.'
+                  : 'All sources failed to process. Re-add them from the Business info step — Continue stays blocked until at least some business info is ready.'}
               </p>
             </div>
           )}
 
           {allReady && (
             <div className="p-4 rounded-xl bg-success-300/20 border border-success-500/30 text-center">
-              <p className="text-sm font-semibold text-success-500">✓ All content indexed and ready</p>
+              <p className="text-sm font-semibold text-success-500">✓ Your business info is ready</p>
               <p className="text-xs text-success-500 mt-1">Your AI sales agent can now answer questions from {knowledge.files.length} file(s), {knowledge.websites.length} website(s), and {knowledge.faqs ? 'FAQs' : 'no FAQs'}.</p>
             </div>
           )}

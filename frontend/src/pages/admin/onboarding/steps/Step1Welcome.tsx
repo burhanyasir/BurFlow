@@ -1,12 +1,12 @@
 import { motion } from 'framer-motion';
 
 const OVERVIEW = [
-  { num: 1, title: 'Create Workspace', desc: 'Set up your BurFlow workspace', time: '1 min' },
-  { num: 2, title: 'Scan Website', desc: 'Start with your website as the primary knowledge source', time: '3 min' },
+  { num: 1, title: 'Your business', desc: 'Tell BurFlow about your business', time: '1 min' },
+  { num: 2, title: 'Business info', desc: 'Start with your website as the main source', time: '3 min' },
   { num: 3, title: 'Optional Documents', desc: 'Add supporting files only when you need extra depth', time: '2 min' },
-  { num: 4, title: 'Customize Widget', desc: 'Tune the agent’s look and sales prompts', time: '2 min' },
-  { num: 5, title: 'Install & Verify', desc: 'Place the widget on your site', time: '2 min' },
-  { num: 6, title: 'Test & Go Live', desc: 'Try a sales conversation and launch', time: '1 min' },
+  { num: 4, title: 'Make it yours', desc: 'Choose the look and greeting', time: '2 min' },
+  { num: 5, title: "Install & check it's live", desc: 'Put the chat on your website', time: '2 min' },
+  { num: 6, title: 'Try it & go live', desc: 'Ask it a question like a customer would', time: '1 min' },
 ];
 
 export function Step1Welcome({ onStart }: { onStart: () => void }) {
@@ -27,7 +27,7 @@ export function Step1Welcome({ onStart }: { onStart: () => void }) {
           {[
             ['Start with your website', 'BurFlow learns your products, pricing, and services from your public pages first.'],
             ['Add support context', 'Optional documents help improve answers when you want deeper coverage.'],
-            ['Go live with confidence', 'Customize the widget and verify it before you launch.'],
+            ['Go live with confidence', "Make the chat yours and check it's live before you launch."],
           ].map(([title, desc]) => (
             <div key={title} className="rounded-xl bg-surface p-3 border border-hairline">
               <p className="text-sm font-semibold text-foreground">{title}</p>

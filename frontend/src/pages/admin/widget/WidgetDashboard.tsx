@@ -7,7 +7,7 @@ import { apiClient } from '../../../lib/api-client';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
 import { PageHead, DashButton, Panel, EmptyState } from '../../../components/dash/ui';
-import { Palette, Code, Copy, Check, Send, Trash2 } from 'lucide-react';
+import { Palette, Code, Copy, Check, Mail, Send, Trash2 } from 'lucide-react';
 import { buildWidgetSnippet } from '../../../lib/widget-snippet';
 import { safeHexColor } from '../../../lib/branding-safe';
 
@@ -40,6 +40,55 @@ const isValidHex = (v: string) => HEX_RE.test(v.trim());
 
 const TABS = [{ id: 'vanilla', label: 'HTML' }, { id: 'react', label: 'React' }, { id: 'wordpress', label: 'WordPress' }, { id: 'shopify', label: 'Shopify' }, { id: 'webflow', label: 'Webflow' }] as const;
 const DEFAULT_SNIPPET = buildWidgetSnippet('vanilla', { tenantId: 'YOUR_TENANT_SLUG' });
+// Plain install steps per platform. Only generic, always-true guidance:
+// where site-wide code goes on each platform, never a promise about a
+// specific theme, plan, or plugin.
+const INSTALL_STEPS: Record<string, { title: string; steps: string[] }> = {
+  shopify: {
+    title: 'Adding it in Shopify',
+    steps: [
+      'Copy the install code above.',
+      'In Shopify, go to Online Store, then Themes.',
+      'On your live theme, open the ... menu and choose Edit code.',
+      'Open theme.liquid, paste the code just before </body>, then Save.',
+      'Open your store and check the chat button appears.',
+    ],
+  },
+  wordpress: {
+    title: 'Adding it in WordPress',
+    steps: [
+      'Copy the install code above.',
+      'In WordPress, open the area your site uses for site-wide footer code (many sites use a header-and-footer code plugin, or the theme settings).',
+      'Paste the code in the footer area so it loads on every page, then save.',
+      'Open your website and check the chat button appears.',
+    ],
+  },
+  webflow: {
+    title: 'Adding it in Webflow',
+    steps: [
+      'Copy the install code above.',
+      'In Webflow, open Site settings, then Custom code (available on plans that allow custom code).',
+      'Paste the code into the Footer code area and save.',
+      'Publish your site, then open it and check the chat button appears.',
+    ],
+  },
+  react: {
+    title: 'Adding it to your app',
+    steps: [
+      'Copy the install code above.',
+      "Paste it just before </body> in your app's main HTML file (often index.html), or in your root layout so it loads on every page.",
+      'Deploy, then open your site and check the chat button appears.',
+    ],
+  },
+  vanilla: {
+    title: 'Adding it to your website',
+    steps: [
+      'Copy the install code above.',
+      'Paste it just before the closing </body> tag on every page, or in the site-wide footer code area if your website builder has one.',
+      'Save or publish, then open your website and check the chat button appears.',
+    ],
+  },
+};
 
 export default function WidgetDashboard() {
   const navigate = useNavigate(); const { user, tenant, logout } = useAuth(); const { addToast } = useToast();
@@ -69,6 +118,14 @@ export default function WidgetDashboard() {
   const [detectedPrimaryColor, setDetectedPrimaryColor] = useState<string | null>(null);
   const [detectedHeaderBg, setDetectedHeaderBg] = useState<string | null>(null);
   const snippet = agentId ? buildWidgetSnippet(activeTab, { tenantId: agentId, primaryColor, position }) : DEFAULT_SNIPPET;
+  const installSteps = INSTALL_STEPS[activeTab] || INSTALL_STEPS.vanilla;
+  const installPlatformLabel = TABS.find(t => t.id === activeTab)?.label || 'HTML';
+  // No backend needed: hand the owner a ready-to-send email for whoever
+  // looks after their website. The install code carries only the public
+  // workspace slug, the same code published on their site.
+  const installEmailHref = `mailto:?subject=${encodeURIComponent('Please add BurFlow chat to our website')}&body=${encodeURIComponent(
+    `Hi,\n\nPlease add BurFlow chat to our website. Paste this install code so it loads on every page (${installPlatformLabel}):\n\n${snippet}\n\nSteps:\n${installSteps.steps.map((step, i) => `${i + 1}. ${step}`).join('\n')}\n\nThanks!`,
+  )}`;
 
   const loadConfig = useCallback(async () => {
     setConfigLoaded(false);
@@ -106,7 +163,7 @@ export default function WidgetDashboard() {
       }
     } catch {
       setLoadFailed(true);
-      addToast('Failed to load widget config', 'error');
+      addToast('Failed to load your chat settings', 'error');
     } finally { setConfigLoaded(true); }
   }, [addToast, tenant?.id, tenant?.slug]);
 
@@ -146,7 +203,7 @@ export default function WidgetDashboard() {
       return;
     }
     if (loadFailed || !configLoaded) {
-      addToast('Widget settings did not load — retry before saving so your saved config is not overwritten', 'error');
+      addToast('Your chat settings did not load — retry before saving so your saved settings are not overwritten', 'error');
       return;
     }
     setSaving(true); try {
@@ -166,8 +223,8 @@ export default function WidgetDashboard() {
         autoDetectTheme,
       });
       setSavedSnapshot(currentSnapshot);
-      addToast('Widget settings saved', 'success');
-    } catch { addToast('Failed to save widget settings', 'error'); } finally { setSaving(false); }
+      addToast('Chat settings saved', 'success');
+    } catch { addToast('Failed to save chat settings', 'error'); } finally { setSaving(false); }
   };
 
   const addQuestion = () => { const q = questionInput.trim(); if (q && !suggestedQuestions.includes(q)) { setSuggestedQuestions([...suggestedQuestions, q]); setQuestionInput(''); } };
@@ -177,16 +234,16 @@ export default function WidgetDashboard() {
       {loadFailed && configLoaded ? (
         <EmptyState
           icon={<Palette className="size-6" />}
-          title="Couldn't load widget settings"
-          body="Your saved widget settings were not changed. Editing is paused until they load, so the defaults on this page can never overwrite your real configuration."
+          title="Couldn't load your chat settings"
+          body="Your saved chat settings were not changed. Editing is paused until they load, so the defaults on this page can never overwrite your real settings."
           actions={<DashButton onClick={loadConfig}>Retry</DashButton>}
         />
       ) : !agentId && configLoaded ? (
         <EmptyState
           icon={<Palette className="size-6" />}
-          title="No workspace configured"
-          body="Create a workspace first to set up your BurFlow widget."
-          actions={<DashButton onClick={() => navigate('/dashboard/onboarding')}>Go to Onboarding</DashButton>}
+          title="Set up your business first"
+          body="Set up your business first, then you can put BurFlow chat on your website."
+          actions={<DashButton onClick={() => navigate('/dashboard/onboarding')}>Go to setup guide</DashButton>}
         />
       ) : !configLoaded ? (
         <div className="space-y-6">
@@ -201,23 +258,87 @@ export default function WidgetDashboard() {
       ) : (
         <div className="space-y-6">
           <PageHead
-            title="Widget settings"
-            sub="Customize the look and behavior of your chat widget, then embed it on your site."
+            title="Chat on your website"
+            sub="Put BurFlow on your website first, then make the chat look and sound like your business."
             actions={<DashButton onClick={handleSave} disabled={saving || !hexFieldsValid}>{saving ? 'Saving…' : isDirty ? 'Save changes •' : 'Save changes'}</DashButton>}
           />
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">
-              Workspace: {agentId}
+              {workspaceName}
             </span>
-            <span className="text-sm text-muted-foreground">Agent: <span className="font-medium text-foreground">{agentId}</span></span>
-            <span className="text-sm text-muted-foreground">Theme: <span className="font-medium" style={{ color: primaryColor }}>{primaryColor}</span></span>
+            <span className="text-sm text-muted-foreground">Chat colour: <span className="font-medium" style={{ color: primaryColor }}>{primaryColor}</span></span>
           </div>
+
+          <Panel>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold tracking-tight">Put BurFlow on your website</h2>
+                <p className="mt-1 text-sm text-muted-foreground">Add this install code to your website once and the chat appears for every visitor. First pick how your website is built:</p>
+              </div>
+              <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold"><Code className="size-3" /> {TABS.find(t => t.id === activeTab)?.label || 'HTML'}</span>
+            </div>
+            <div className="mt-6 flex gap-1 overflow-x-auto pb-1">
+              {TABS.map(tab => (
+                <button key={tab.id} type="button" aria-pressed={activeTab === tab.id} onClick={() => setActiveTab(tab.id)} className={cn('inline-flex min-h-11 items-center gap-1 whitespace-nowrap rounded-full px-3.5 py-1 text-sm font-semibold transition', activeTab === tab.id ? 'bg-ember-soft text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground')}>
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div className="mt-4 rounded-xl bg-surface-2 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <span className="truncate font-mono text-xs text-muted-foreground">{TABS.find(t => t.id === activeTab)?.label || 'HTML'}</span>
+                <DashButton
+                  variant="ghost"
+                  onClick={async () => {
+                    if (!snippet) return;
+                    try {
+                      await navigator.clipboard.writeText(snippet);
+                    } catch {
+                      const ta = document.createElement('textarea');
+                      ta.value = snippet;
+                      ta.style.position = 'fixed';
+                      ta.style.opacity = '0';
+                      document.body.appendChild(ta);
+                      ta.select();
+                      try { document.execCommand('copy'); } catch { /* clipboard unavailable */ }
+                      document.body.removeChild(ta);
+                    }
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 2000);
+                  }}
+                  className="h-9 shrink-0 px-4 text-xs"
+                >
+                  {copied ? <><Check className="size-3.5" /> Copied!</> : <><Copy className="size-3.5" /> Copy install code</>}
+                </DashButton>
+              </div>
+              <pre className="mt-3 overflow-x-auto font-mono text-xs leading-relaxed text-foreground/80"><code>{snippet || 'Your install code will appear here once your business is set up.'}</code></pre>
+            </div>
+
+            <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
+                <h3 className="text-sm font-semibold">{installSteps.title}</h3>
+                <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-sm text-muted-foreground">
+                  {installSteps.steps.map(step => <li key={step}>{step}</li>)}
+                </ol>
+              </div>
+              <div className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
+                <h3 className="text-sm font-semibold">Someone else looks after your website?</h3>
+                <p className="mt-2 text-sm text-muted-foreground">Send them the install code and these steps in one email — no need to copy anything yourself.</p>
+                <a
+                  href={installEmailHref}
+                  className="mt-3 inline-flex min-h-11 items-center gap-2 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground transition hover:bg-surface-2"
+                >
+                  <Mail className="size-4" /> Email this to my web person
+                </a>
+              </div>
+            </div>
+          </Panel>
 
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">Widget appearance</h2>
-              <p className="mt-1 text-sm text-muted-foreground">Pick a brand color and position for the launcher.</p>
+              <h2 className="text-lg font-bold tracking-tight">Appearance</h2>
+              <p className="mt-1 text-sm text-muted-foreground">Pick a brand colour and where the chat button sits.</p>
               <div className="mt-6 space-y-5">
                 <div>
                   <span id="widget-primary-color-label" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Primary color</span>
@@ -295,13 +416,13 @@ export default function WidgetDashboard() {
             </Panel>
 
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">Widget theme & branding</h2>
-              <p className="mt-1 text-sm text-muted-foreground">Control how the widget matches your website's brand colors.</p>
+              <h2 className="text-lg font-bold tracking-tight">Colours and branding</h2>
+              <p className="mt-1 text-sm text-muted-foreground">Control how the chat matches your website's brand colours.</p>
               <div className="mt-6 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-hairline bg-surface-2/60 p-4">
                   <div className="min-w-0">
                     <p className="text-sm font-semibold">Auto-detect theme from my website</p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">Extract primary and header colors automatically from your site.</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">BurFlow reads your main and header colours from your site automatically.</p>
                   </div>
                   <button
                     role="switch"
@@ -385,8 +506,8 @@ export default function WidgetDashboard() {
             </Panel>
 
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">Widget preview</h2>
-              <p className="mt-1 text-sm text-muted-foreground">Appearance preview only — this mock reflects your saved color, position, greeting and starter questions, but it is not the live widget and cannot send messages. Test the real widget on your site after installing the snippet.</p>
+              <h2 className="text-lg font-bold tracking-tight">Preview</h2>
+              <p className="mt-1 text-sm text-muted-foreground">Preview only — this picture reflects your colour, position, greeting and starter questions, but it is not the live chat and cannot send messages. Try the real chat on your site after adding the install code.</p>
               <div className="relative mt-6 h-[380px] overflow-hidden rounded-2xl border border-hairline bg-surface-2/60">
                 <div className={cn('absolute bottom-4 transition-all z-10', position === 'right' ? 'right-4' : 'left-4')}>
                   <div className="w-full max-w-[260px] overflow-hidden rounded-2xl border border-hairline bg-surface shadow-soft">
@@ -415,54 +536,9 @@ export default function WidgetDashboard() {
             </Panel>
           </div>
 
-          <Panel>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-lg font-bold tracking-tight">Embed</h2>
-                <p className="mt-1 text-sm text-muted-foreground">Copy the snippet for your platform to add the widget to your site.</p>
-              </div>
-              <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold"><Code className="size-3" /> {TABS.find(t => t.id === activeTab)?.label || 'HTML'}</span>
-            </div>
-            <div className="mt-6 flex gap-1 overflow-x-auto pb-1">
-              {TABS.map(tab => (
-                <button key={tab.id} type="button" aria-pressed={activeTab === tab.id} onClick={() => setActiveTab(tab.id)} className={cn('inline-flex min-h-11 items-center gap-1 whitespace-nowrap rounded-full px-3.5 py-1 text-sm font-semibold transition', activeTab === tab.id ? 'bg-ember-soft text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground')}>
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-            <div className="mt-4 rounded-xl bg-surface-2 p-4">
-              <div className="flex items-center justify-between gap-3">
-                <span className="truncate font-mono text-xs text-muted-foreground">{TABS.find(t => t.id === activeTab)?.label || 'HTML'}</span>
-                <DashButton
-                  variant="ghost"
-                  onClick={async () => {
-                    if (!snippet) return;
-                    try {
-                      await navigator.clipboard.writeText(snippet);
-                    } catch {
-                      const ta = document.createElement('textarea');
-                      ta.value = snippet;
-                      ta.style.position = 'fixed';
-                      ta.style.opacity = '0';
-                      document.body.appendChild(ta);
-                      ta.select();
-                      try { document.execCommand('copy'); } catch { /* clipboard unavailable */ }
-                      document.body.removeChild(ta);
-                    }
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 2000);
-                  }}
-                  className="h-9 shrink-0 px-4 text-xs"
-                >
-                  {copied ? <><Check className="size-3.5" /> Copied!</> : <><Copy className="size-3.5" /> Copy</>}
-                </DashButton>
-              </div>
-              <pre className="mt-3 overflow-x-auto font-mono text-xs leading-relaxed text-foreground/80"><code>{snippet || 'Generate widget token first'}</code></pre>
-            </div>
-          </Panel>
 
           <Panel>
-            <h2 className="text-lg font-bold tracking-tight">Configuration</h2>
+            <h2 className="text-lg font-bold tracking-tight">Greeting and starter questions</h2>
             <p className="mt-1 text-sm text-muted-foreground">Tune the greeting, launcher text, and starter questions shown to visitors.</p>
             <div className="mt-6 space-y-5">
               <div>
@@ -528,7 +604,7 @@ export default function WidgetDashboard() {
           {isDirty && (
             <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-hairline bg-surface p-4 shadow-lift" role="status">
               <p className="text-sm font-medium text-foreground">
-                Unsaved widget changes
+                Unsaved chat changes
                 {!hexFieldsValid && <span className="block text-xs font-normal text-error-500">Fix the invalid hex colour before saving.</span>}
               </p>
               <div className="flex flex-wrap gap-2">

@@ -117,7 +117,7 @@ export function Step3Knowledge({
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
       <h2 className="text-2xl font-bold text-foreground mb-2">Train your sales agent on your website</h2>
-      <p className="text-sm text-muted-foreground mb-8">Your website is the sales intelligence foundation — products, pricing, proof. Import it first, then layer documents only where you want deeper answers.</p>
+      <p className="text-sm text-muted-foreground mb-8">Your website is the foundation your agent learns from — products, pricing, proof. Import it first, then layer documents only where you want deeper answers.</p>
       {(workspaceWebsite || workspaceIndustry) && (
         <div className="mb-8 rounded-xl border border-hairline bg-ember-soft p-4">
           <p className="text-xs font-semibold uppercase tracking-wide text-primary">Carried over from your workspace</p>

@@ -25,7 +25,7 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
       await onVerify(siteUrl);
       setAttempts(a => a + 1);
     } catch (err: any) {
-      setError(err.message || 'Verification failed. Make sure the snippet is installed on your website.');
+      setError(err.message || "Check failed. Make sure the install code is on your website.");
     } finally {
       setVerifying(false);
     }
@@ -33,12 +33,12 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
 
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
-      <h2 className="text-2xl font-bold text-foreground mb-2">Verify the snippet is on your site</h2>
-      <p className="text-sm text-muted-foreground mb-8">Confirm the snippet is on your site so your digital sales employee can start qualifying visitors, capturing leads, and taking demo requests. Continue unlocks only when this is verified — or when you explicitly skip.</p>
+      <h2 className="text-2xl font-bold text-foreground mb-2">Check it's live on your site</h2>
+      <p className="text-sm text-muted-foreground mb-8">Confirm the install code is on your site so your agent can start answering visitors, capturing leads, and taking demo requests. Continue unlocks only when this check passes — or when you explicitly skip.</p>
 
       <div className="space-y-6">
         <div className="bg-surface-2 rounded-xl p-4 border border-hairline">
-          <h4 className="text-sm font-semibold text-foreground mb-2">Before verifying</h4>
+          <h4 className="text-sm font-semibold text-foreground mb-2">Before you check</h4>
           <ul className="space-y-2 text-xs text-muted-foreground">
             <li className="flex items-start gap-2">
               <svg className="w-4 h-4 text-primary shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg>
@@ -46,7 +46,7 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
             </li>
             <li className="flex items-start gap-2">
               <svg className="w-4 h-4 text-primary shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg>
-              Open your website in a new tab and check the widget appears
+              Open your website in a new tab and check the chat button appears
             </li>
             <li className="flex items-start gap-2">
               <svg className="w-4 h-4 text-primary shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg>
@@ -57,7 +57,7 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
 
         <div className="rounded-xl border border-hairline p-6">
           <label className="block text-sm font-medium text-foreground mb-1.5" htmlFor="verify-site-url">
-            Website where you installed the snippet
+            Website where you added the install code
           </label>
           <input
             id="verify-site-url"
@@ -67,7 +67,7 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
             className="w-full rounded-lg border border-hairline px-3 py-2 text-sm mb-4 outline-none focus:border-primary"
           />
           <p className="text-xs text-muted-foreground mb-4">
-            We fetch this page and check its HTML contains the BurFlow widget script with your tenant slug. That proves the snippet is published on the page — please also open the site and confirm the launcher bubble actually appears, since theme scripts or consent blockers can still stop it rendering.
+            We fetch this page and check it contains your BurFlow install code. That proves the code is published on the page — please also open the site and confirm the chat button actually appears, since theme scripts or consent blockers can still stop it showing.
           </p>
           <div className="flex items-center gap-4">
             <Button onClick={handleVerify} disabled={verifying || verified} size="lg" className="flex-1">
@@ -76,7 +76,7 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
                   <Progress value={-1} size="sm" className="w-5" />
                   Checking…
                 </span>
-              ) : verified ? 'Snippet verified ✓' : 'Verify Installation'}
+              ) : verified ? "It's live ✓" : "Check it's live"}
             </Button>
           </div>
 
@@ -89,8 +89,8 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
                   </svg>
                 </div>
                 <div>
-                  <p className="text-sm font-semibold text-success-500">Snippet found on your page</p>
-                  <p className="text-xs text-success-500 mt-0.5">We fetched your page and found the BurFlow snippet with your tenant slug in its HTML. Open the site once to confirm the launcher bubble appears for visitors.</p>
+                  <p className="text-sm font-semibold text-success-500">Install code found on your page</p>
+                  <p className="text-xs text-success-500 mt-0.5">We fetched your page and found your BurFlow install code. Open the site once to confirm the chat button appears for visitors.</p>
                 </div>
               </div>
             </motion.div>
@@ -99,12 +99,12 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
           {!verified && attempts > 0 && !verifying && (
             <div className="mt-4 p-3 rounded-lg bg-warning-300/20 border border-warning-500/30">
               <p className="text-sm text-warning-600">
-                Widget not found yet. This could mean:
+                Chat not found yet. This could mean:
               </p>
               <ul className="text-xs text-warning-600 mt-1 space-y-1">
-                <li>• The snippet hasn't been added to your site yet</li>
+                <li>• The install code hasn't been added to your site yet</li>
                 <li>• Your site is cached and needs a hard refresh</li>
-                <li>• The snippet was modified or has a syntax error</li>
+                <li>• The install code was changed or has a mistake in it</li>
                 <li>• If you deployed recently, wait 1-2 minutes and try again</li>
               </ul>
             </div>
@@ -113,7 +113,7 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
           {error && (
             <div className="mt-4 p-3 rounded-lg bg-error-300/20 border border-error-500/30 text-sm text-error-500">
               {error}
-              <p className="text-xs mt-1">If the problem persists, check that your website is publicly accessible and the snippet is correctly placed before the &lt;/body&gt; tag.</p>
+              <p className="text-xs mt-1">If the problem persists, check that your website is publicly accessible and the install code is correctly placed before the &lt;/body&gt; tag.</p>
             </div>
           )}
         </div>
@@ -122,11 +122,11 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
           <div className="rounded-xl border border-dashed border-hairline p-4">
             {skipped ? (
               <p className="text-sm text-muted-foreground">
-                Skipped for now — your install is <span className="font-semibold">not verified yet</span>. You can continue and verify later from the dashboard once the snippet is published.
+                Skipped for now — your install is <span className="font-semibold">not checked yet</span>. You can continue and check later from the dashboard once the install code is published.
               </p>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="text-sm text-muted-foreground">Not ready to publish the snippet yet?</p>
+                <p className="text-sm text-muted-foreground">Not ready to publish the install code yet?</p>
                 <Button variant="secondary" size="sm" onClick={onSkip}>
                   Skip for now — I&apos;ll install it later
                 </Button>
@@ -138,7 +138,7 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
         {snippet && !verified && (
           <details className="rounded-xl border border-hairline">
             <summary className="px-4 py-3 text-sm font-medium text-foreground cursor-pointer hover:bg-surface-2">
-              Show embed code
+              Show install code
             </summary>
             <pre className="p-4 text-xs text-muted-foreground bg-surface-2 overflow-x-auto border-t border-hairline"><code>{snippet}</code></pre>
           </details>

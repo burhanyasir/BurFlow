@@ -36,3 +36,41 @@ export function isKnownSettingsTabParam(param: string | null | undefined): boole
   const normalized = param.trim().toLowerCase().replace(/[\s_]+/g, '-');
   return SETTINGS_TABS.some((tab) => settingsTabSlug(tab) === normalized);
 }
+
+/**
+ * Owner-facing tab labels and visual grouping. Display only: tab ids,
+ * slugs, and ?tab= routes above are unchanged, so existing links and
+ * handlers keep working. Everyday settings come first; developer tools
+ * sit under "Advanced".
+ */
+export const SETTINGS_TAB_LABELS: Record<SettingsTab, string> = {
+  'Workspace': 'Your business',
+  'Branding': 'Appearance',
+  'Team Members': 'Team',
+  'Notifications': 'Notifications',
+  'Billing': 'Billing',
+  'Security': 'Security',
+  'Accessibility': 'Accessibility',
+  'API Keys': 'API keys',
+  'Webhooks': 'Webhooks',
+  'Audit Logs': 'Audit logs',
+  'Danger Zone': 'Danger zone',
+};
+
+export const SETTINGS_TAB_GROUPS: ReadonlyArray<{
+  label: string | null;
+  tabs: readonly SettingsTab[];
+}> = [
+  {
+    label: null,
+    tabs: ['Workspace', 'Branding', 'Team Members', 'Notifications', 'Billing', 'Security', 'Accessibility'],
+  },
+  {
+    label: 'Advanced',
+    tabs: ['API Keys', 'Webhooks', 'Audit Logs', 'Danger Zone'],
+  },
+];
+
+/** Tabs in the order they are shown (and reached by arrow keys). */
+export const SETTINGS_TABS_IN_DISPLAY_ORDER: readonly SettingsTab[] =
+  SETTINGS_TAB_GROUPS.flatMap((group) => group.tabs);

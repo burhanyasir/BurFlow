@@ -19,11 +19,11 @@ function HelpPanel({ stepId }: { stepId: string }) {
   const tips: Record<string, string> = {
     welcome: 'Deploy your autonomous AI sales agent: teach it your website once, and it qualifies, answers, and captures leads around the clock.',
     workspace: 'Your workspace is your digital sales employee\'s home base — brand, offers, industry, and the website it learns from.',
-    knowledge: 'Feed the sales intelligence system your website first — products, pricing, and proof. Documents add depth when you want it.',
+    knowledge: 'Give your agent your website first — products, pricing, and proof. Documents add depth when you want it.',
     processing: 'BurFlow is building its sales knowledge from your sources — what to recommend, how to qualify, and when to capture the lead.',
     customize: 'Dress your digital sales employee in your brand and point visitors toward the right next step.',
-    embed: 'One snippet puts your autonomous sales agent on every page of your site.',
-    verify: 'Prove the snippet is live on your site — or explicitly skip and verify later. No fake green ticks.',
+    embed: 'One install code puts your agent on every page of your site.',
+    verify: "Check the install code is live on your site — or explicitly skip and check later. No fake green ticks.",
     'first-chat': 'Put your sales agent through a real buying question — discovery, qualification, and handoff.',
     success: 'Review exactly what is live, what is still pending, and where your sales agent goes to work next.',
   };
@@ -34,7 +34,7 @@ function HelpPanel({ stepId }: { stepId: string }) {
         <HelpCircle aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-primary" />
         <div className="min-w-0">
           <p className="text-sm font-semibold text-foreground">Need help?</p>
-          <p className="mt-1 text-sm text-muted-foreground">{tips[stepId] || 'Follow the steps below to set up your widget.'}</p>
+          <p className="mt-1 text-sm text-muted-foreground">{tips[stepId] || 'Follow the steps below to set up your chat.'}</p>
         </div>
       </div>
     </div>
