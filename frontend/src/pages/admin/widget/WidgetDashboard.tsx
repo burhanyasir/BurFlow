@@ -35,6 +35,9 @@ function rgbToHex(r: number, g: number, b: number): string {
   const ch = (v: number) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
   return `#${ch(r)}${ch(g)}${ch(b)}`;
 }
+const HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+const isValidHex = (v: string) => HEX_RE.test(v.trim());
+
 const TABS = [{ id: 'vanilla', label: 'HTML' }, { id: 'react', label: 'React' }, { id: 'wordpress', label: 'WordPress' }, { id: 'shopify', label: 'Shopify' }, { id: 'webflow', label: 'Webflow' }] as const;
 const DEFAULT_SNIPPET = buildWidgetSnippet('vanilla', { tenantId: 'YOUR_TENANT_SLUG' });
 
@@ -58,6 +61,7 @@ export default function WidgetDashboard() {
   const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
   const [businessProfile, setBusinessProfile] = useState<Record<string, unknown> | null>(null);
   const [customPrimaryColor, setCustomPrimaryColor] = useState('#006248');
   const [customHeaderBg, setCustomHeaderBg] = useState('#006248');
@@ -69,6 +73,7 @@ export default function WidgetDashboard() {
   const loadConfig = useCallback(async () => {
     setConfigLoaded(false);
     setLoadFailed(false);
+    setSavedSnapshot(null);
     try {
       const tenantRes = await apiClient.get<{ tenants: Array<{ id: string; slug: string }> }>('/tenants');
       const ts = tenantRes.tenants || [];
@@ -107,7 +112,39 @@ export default function WidgetDashboard() {
 
   useEffect(() => { loadConfig(); }, [loadConfig]);
 
+  const currentSnapshot = JSON.stringify({
+    primaryColor, position, welcomeMessage, placeholder, suggestedQuestions,
+    autoOpen, autoOpenDelay, customPrimaryColor, customHeaderBg, autoDetectTheme,
+  });
+  const hexFieldsValid = isValidHex(primaryColor) && isValidHex(customPrimaryColor) && isValidHex(customHeaderBg);
+  const isDirty = savedSnapshot !== null && currentSnapshot !== savedSnapshot;
+
+  // Capture the loaded config once, so edits can be flagged as unsaved.
+  useEffect(() => {
+    if (configLoaded && agentId && savedSnapshot === null) setSavedSnapshot(currentSnapshot);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configLoaded, agentId, savedSnapshot]);
+
+  const discardChanges = () => {
+    if (!savedSnapshot) return;
+    const saved = JSON.parse(savedSnapshot);
+    setPrimaryColor(saved.primaryColor);
+    setPosition(saved.position);
+    setWelcomeMessage(saved.welcomeMessage);
+    setPlaceholder(saved.placeholder);
+    setSuggestedQuestions(saved.suggestedQuestions);
+    setAutoOpen(saved.autoOpen);
+    setAutoOpenDelay(saved.autoOpenDelay);
+    setCustomPrimaryColor(saved.customPrimaryColor);
+    setCustomHeaderBg(saved.customHeaderBg);
+    setAutoDetectTheme(saved.autoDetectTheme);
+  };
+
   const handleSave = async () => {
+    if (!hexFieldsValid) {
+      addToast('Fix the highlighted hex colour first — use #RGB or #RRGGBB (for example #006248)', 'error');
+      return;
+    }
     if (loadFailed || !configLoaded) {
       addToast('Widget settings did not load — retry before saving so your saved config is not overwritten', 'error');
       return;
@@ -128,6 +165,7 @@ export default function WidgetDashboard() {
         customHeaderBg,
         autoDetectTheme,
       });
+      setSavedSnapshot(currentSnapshot);
       addToast('Widget settings saved', 'success');
     } catch { addToast('Failed to save widget settings', 'error'); } finally { setSaving(false); }
   };
@@ -165,7 +203,7 @@ export default function WidgetDashboard() {
           <PageHead
             title="Widget settings"
             sub="Customize the look and behavior of your chat widget, then embed it on your site."
-            actions={<DashButton onClick={handleSave}>{saving ? 'Saving\u2026' : 'Save changes'}</DashButton>}
+            actions={<DashButton onClick={handleSave} disabled={saving || !hexFieldsValid}>{saving ? 'Saving…' : isDirty ? 'Save changes •' : 'Save changes'}</DashButton>}
           />
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -182,11 +220,13 @@ export default function WidgetDashboard() {
               <p className="mt-1 text-sm text-muted-foreground">Pick a brand color and position for the launcher.</p>
               <div className="mt-6 space-y-5">
                 <div>
-                  <label className="mb-2 block text-xs uppercase tracking-wider text-muted-foreground">Primary color</label>
-                  <div className="flex flex-wrap gap-2.5">
+                  <span id="widget-primary-color-label" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Primary color</span>
+                  <div className="flex flex-wrap gap-2.5" role="group" aria-labelledby="widget-primary-color-label">
                     {COLOR_PRESETS.map(c => (
                       <button
                         key={c}
+                        type="button"
+                        aria-pressed={primaryColor.toLowerCase() === c.toLowerCase()}
                         onClick={() => setPrimaryColor(c)}
                         className={cn('size-9 rounded-full transition-all', primaryColor.toLowerCase() === c.toLowerCase() ? 'scale-110 ring-2 ring-foreground ring-offset-2 ring-offset-surface' : 'ring-1 ring-hairline')}
                         style={{ backgroundColor: c }}
@@ -203,17 +243,23 @@ export default function WidgetDashboard() {
                       aria-label="Pick any color"
                       title="Pick any color"
                     />
+                    <label htmlFor="widget-primary-hex" className="sr-only">Primary colour hex value</label>
                     <input
+                      id="widget-primary-hex"
                       value={primaryColor}
                       onChange={e => setPrimaryColor(e.target.value)}
-                      className="h-10 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40"
-                      aria-label="Hex color"
+                      aria-invalid={!isValidHex(primaryColor)}
+                      aria-describedby="widget-primary-hex-hint"
+                      className={`h-11 min-w-0 flex-1 rounded-full border bg-surface px-4 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40 ${isValidHex(primaryColor) ? 'border-hairline' : 'border-error-500'}`}
                     />
                   </div>
+                  <p id="widget-primary-hex-hint" role={isValidHex(primaryColor) ? undefined : 'alert'} className={`mt-1.5 text-xs ${isValidHex(primaryColor) ? 'text-muted-foreground' : 'font-medium text-error-500'}`}>
+                    {isValidHex(primaryColor) ? 'Hex format: #RGB or #RRGGBB, for example #006248.' : 'Enter a valid hex colour — #RGB or #RRGGBB, for example #006248.'}
+                  </p>
                   <div className="mt-4 rounded-2xl border border-hairline bg-surface-2/60 p-4">
                     <div className="flex items-center justify-between">
                       <p className="text-xs font-semibold text-muted-foreground">Mix your own color</p>
-                      <span className="rounded-full bg-surface px-2.5 py-0.5 font-mono text-[11px] tabular-nums" style={{ color: primaryColor }}>{rgbToHex(hexToRgb(primaryColor).r, hexToRgb(primaryColor).g, hexToRgb(primaryColor).b)}</span>
+                      <span className="rounded-full bg-surface px-2.5 py-0.5 font-mono text-xs tabular-nums" style={{ color: primaryColor }}>{rgbToHex(hexToRgb(primaryColor).r, hexToRgb(primaryColor).g, hexToRgb(primaryColor).b)}</span>
                     </div>
                     {(['R', 'G', 'B'] as const).map((channel, i) => {
                       const value = [hexToRgb(primaryColor).r, hexToRgb(primaryColor).g, hexToRgb(primaryColor).b][i];
@@ -233,15 +279,15 @@ export default function WidgetDashboard() {
                             className="flex-1 accent-[var(--color-primary)]"
                             aria-label={`${channel} channel`}
                           />
-                          <span className="w-8 shrink-0 text-right font-mono text-[11px] tabular-nums text-muted-foreground">{value}</span>
+                          <span className="w-8 shrink-0 text-right font-mono text-xs tabular-nums text-muted-foreground">{value}</span>
                         </label>
                       );
                     })}
                   </div>
                 </div>
                 <div>
-                  <label className="mb-2 block text-xs uppercase tracking-wider text-muted-foreground">Launcher position</label>
-                  <select value={position} onChange={e => setPosition(e.target.value as 'right' | 'left')} className="h-10 w-full rounded-full border border-hairline bg-surface px-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40" aria-label="Widget position">
+                  <label htmlFor="widget-position" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Launcher position</label>
+                  <select id="widget-position" value={position} onChange={e => setPosition(e.target.value as 'right' | 'left')} className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground outline-none transition focus:border-primary/40">
                     <option value="right">Right</option><option value="left">Left</option>
                   </select>
                 </div>
@@ -285,7 +331,7 @@ export default function WidgetDashboard() {
                 )}
 
                 <div>
-                  <label className="mb-2 block text-xs uppercase tracking-wider text-muted-foreground">Custom primary color</label>
+                  <label htmlFor="widget-custom-primary-hex" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Custom primary color</label>
                   <div className="flex items-center gap-3">
                     <input
                       type="color"
@@ -295,16 +341,21 @@ export default function WidgetDashboard() {
                       aria-label="Custom primary color"
                     />
                     <input
+                      id="widget-custom-primary-hex"
                       value={customPrimaryColor}
                       onChange={e => setCustomPrimaryColor(e.target.value)}
-                      className="h-10 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40"
-                      aria-label="Custom primary color hex"
+                      aria-invalid={!isValidHex(customPrimaryColor)}
+                      aria-describedby="widget-custom-primary-hex-hint"
+                      className={`h-11 min-w-0 flex-1 rounded-full border bg-surface px-4 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40 ${isValidHex(customPrimaryColor) ? 'border-hairline' : 'border-error-500'}`}
                     />
                   </div>
+                  <p id="widget-custom-primary-hex-hint" role={isValidHex(customPrimaryColor) ? undefined : 'alert'} className={`mt-1.5 text-xs ${isValidHex(customPrimaryColor) ? 'text-muted-foreground' : 'font-medium text-error-500'}`}>
+                    {isValidHex(customPrimaryColor) ? 'Hex format: #RGB or #RRGGBB.' : 'Enter a valid hex colour — #RGB or #RRGGBB.'}
+                  </p>
                 </div>
 
                 <div>
-                  <label className="mb-2 block text-xs uppercase tracking-wider text-muted-foreground">Custom header background</label>
+                  <label htmlFor="widget-custom-header-hex" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Custom header background</label>
                   <div className="flex items-center gap-3">
                     <input
                       type="color"
@@ -314,12 +365,17 @@ export default function WidgetDashboard() {
                       aria-label="Custom header background"
                     />
                     <input
+                      id="widget-custom-header-hex"
                       value={customHeaderBg}
                       onChange={e => setCustomHeaderBg(e.target.value)}
-                      className="h-10 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40"
-                      aria-label="Custom header background hex"
+                      aria-invalid={!isValidHex(customHeaderBg)}
+                      aria-describedby="widget-custom-header-hex-hint"
+                      className={`h-11 min-w-0 flex-1 rounded-full border bg-surface px-4 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40 ${isValidHex(customHeaderBg) ? 'border-hairline' : 'border-error-500'}`}
                     />
                   </div>
+                  <p id="widget-custom-header-hex-hint" role={isValidHex(customHeaderBg) ? undefined : 'alert'} className={`mt-1.5 text-xs ${isValidHex(customHeaderBg) ? 'text-muted-foreground' : 'font-medium text-error-500'}`}>
+                    {isValidHex(customHeaderBg) ? 'Hex format: #RGB or #RRGGBB.' : 'Enter a valid hex colour — #RGB or #RRGGBB.'}
+                  </p>
                 </div>
 
                 <p className="rounded-2xl border border-hairline bg-surface-2/60 p-3 text-xs text-muted-foreground">
@@ -369,7 +425,7 @@ export default function WidgetDashboard() {
             </div>
             <div className="mt-6 flex gap-1 overflow-x-auto pb-1">
               {TABS.map(tab => (
-                <button key={tab.id} onClick={() => setActiveTab(tab.id)} className={cn('inline-flex items-center gap-1 whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold transition', activeTab === tab.id ? 'bg-ember-soft text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground')}>
+                <button key={tab.id} type="button" aria-pressed={activeTab === tab.id} onClick={() => setActiveTab(tab.id)} className={cn('inline-flex min-h-11 items-center gap-1 whitespace-nowrap rounded-full px-3.5 py-1 text-sm font-semibold transition', activeTab === tab.id ? 'bg-ember-soft text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground')}>
                   {tab.label}
                 </button>
               ))}
@@ -410,12 +466,12 @@ export default function WidgetDashboard() {
             <p className="mt-1 text-sm text-muted-foreground">Tune the greeting, launcher text, and starter questions shown to visitors.</p>
             <div className="mt-6 space-y-5">
               <div>
-                <label className="mb-2 block text-xs uppercase tracking-wider text-muted-foreground">Greeting message</label>
-                <textarea rows={2} value={welcomeMessage} onChange={e => setWelcomeMessage(e.target.value)} className="w-full rounded-2xl border border-hairline bg-surface px-4 py-3 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40" />
+                <label htmlFor="widget-greeting" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Greeting message</label>
+                <textarea id="widget-greeting" rows={2} value={welcomeMessage} onChange={e => setWelcomeMessage(e.target.value)} className="w-full rounded-2xl border border-hairline bg-surface px-4 py-3 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40" />
               </div>
               <div>
-                <label className="mb-2 block text-xs uppercase tracking-wider text-muted-foreground">Launcher text</label>
-                <input value={placeholder} onChange={e => setPlaceholder(e.target.value)} className="h-10 w-full rounded-full border border-hairline bg-surface px-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40" />
+                <label htmlFor="widget-launcher-text" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Launcher text</label>
+                <input id="widget-launcher-text" value={placeholder} onChange={e => setPlaceholder(e.target.value)} className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40" />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-hairline bg-surface-2/60 p-4">
                 <div className="min-w-0">
@@ -434,23 +490,23 @@ export default function WidgetDashboard() {
               </div>
               {autoOpen && (
                 <div>
-                  <label className="mb-2 block text-xs uppercase tracking-wider text-muted-foreground">Auto-open delay (seconds)</label>
+                  <label htmlFor="widget-auto-open-delay" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Auto-open delay (seconds)</label>
                   <input
                     type="number"
                     min={0}
                     max={60}
                     value={autoOpenDelay}
                     onChange={e => setAutoOpenDelay(Math.max(0, Math.min(60, Number(e.target.value) || 0)))}
-                    className="h-10 w-full rounded-full border border-hairline bg-surface px-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40"
-                    aria-label="Auto-open delay seconds"
+                    id="widget-auto-open-delay"
+                    className="min-h-11 w-full rounded-full border border-hairline bg-surface px-4 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40"
                   />
                   <p className="mt-1.5 text-xs text-muted-foreground">Between 0 and 60 seconds after page load.</p>
                 </div>
               )}
               <div>
-                <label className="mb-2 block text-xs uppercase tracking-wider text-muted-foreground">Starter questions</label>
+                <label htmlFor="widget-starter-question" className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">Starter questions</label>
                 <div className="flex gap-2">
-                  <input placeholder="Type a question" value={questionInput} onChange={e => setQuestionInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') addQuestion(); }} className="h-10 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40" aria-label="New question" />
+                  <input id="widget-starter-question" placeholder="Type a question" value={questionInput} onChange={e => setQuestionInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') addQuestion(); }} className="min-h-11 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40" />
                   <DashButton variant="ghost" onClick={addQuestion} className="h-10 shrink-0 px-4 text-xs">Add</DashButton>
                 </div>
                 {suggestedQuestions.length > 0 && (
@@ -468,6 +524,19 @@ export default function WidgetDashboard() {
               </div>
             </div>
           </Panel>
+
+          {isDirty && (
+            <div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-hairline bg-surface p-4 shadow-lift" role="status">
+              <p className="text-sm font-medium text-foreground">
+                Unsaved widget changes
+                {!hexFieldsValid && <span className="block text-xs font-normal text-error-500">Fix the invalid hex colour before saving.</span>}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <DashButton variant="ghost" onClick={discardChanges} disabled={saving}>Discard</DashButton>
+                <DashButton onClick={handleSave} disabled={saving || !hexFieldsValid}>{saving ? 'Saving…' : 'Save changes'}</DashButton>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </DashboardLayout>

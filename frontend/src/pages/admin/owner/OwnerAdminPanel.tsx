@@ -285,7 +285,7 @@ function StatTile({ icon, label, value, sub }: { icon: React.ReactNode; label: s
       <div className="min-w-0">
         <p className="font-display text-xl font-bold tabular-nums">{value}</p>
         <p className="text-xs text-muted-foreground">{label}</p>
-        {sub && <p className="mt-0.5 truncate text-[11px] text-muted-foreground/70">{sub}</p>}
+        {sub && <p className="mt-0.5 truncate text-xs text-muted-foreground/70">{sub}</p>}
       </div>
     </div>
   );
@@ -807,7 +807,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                   {(platformStats.recentLeads || []).map((l) => (
                     <li key={l.id} className="flex items-center justify-between gap-3 text-xs">
                       <span className="min-w-0"><span className="block truncate font-medium text-foreground">{l.name || l.email || l.phone || 'Lead'}</span><span className="text-muted-foreground">{l.tenantName || 'Unknown tenant'} · {formatDate(l.createdAt)}</span></span>
-                      <span className="shrink-0 rounded-full border border-hairline px-2 py-0.5 text-[11px] text-muted-foreground">{l.buyingIntent} · {l.leadScore}</span>
+                      <span className="shrink-0 rounded-full border border-hairline px-2 py-0.5 text-xs text-muted-foreground">{l.buyingIntent} · {l.leadScore}</span>
                     </li>
                   ))}
                 </ul>
@@ -820,7 +820,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                   {(platformStats.recentConversations || []).map((c) => (
                     <li key={c.id} className="flex items-center justify-between gap-3 text-xs">
                       <span className="min-w-0"><span className="block truncate font-medium text-foreground">{c.lastMessage || 'Conversation'}</span><span className="text-muted-foreground">{c.tenantName || 'Unknown tenant'} · {formatDate(c.startedAt)}</span></span>
-                      <span className="shrink-0 rounded-full border border-hairline px-2 py-0.5 text-[11px] text-muted-foreground">{c.status} · {c.messageCount} msgs</span>
+                      <span className="shrink-0 rounded-full border border-hairline px-2 py-0.5 text-xs text-muted-foreground">{c.status} · {c.messageCount} msgs</span>
                     </li>
                   ))}
                 </ul>
@@ -859,10 +859,10 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
                         <p className="text-sm font-medium truncate">{req.user_email}</p>
-                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${req.status === 'pending' ? 'bg-warning-300/20 text-warning-300' : req.status === 'approved' ? 'bg-success-300/20 text-success-300' : 'bg-error-300/20 text-error-300'}`}>{req.status}</span>
+                        <span className={`rounded-full px-2 py-0.5 text-xs font-bold uppercase ${req.status === 'pending' ? 'bg-warning-300/20 text-warning-300' : req.status === 'approved' ? 'bg-success-300/20 text-success-300' : 'bg-error-300/20 text-error-300'}`}>{req.status}</span>
                       </div>
                       <p className="text-xs text-muted-foreground mt-0.5">Requesting <strong className="text-foreground">{req.requested_plan}</strong> plan {req.user_name ? `· ${req.user_name}` : ''} {req.billing_period ? `· ${req.billing_period}` : ''}</p>
-                      <p className="text-[10px] text-muted-foreground/60 mt-0.5">{req.created_at ? new Date(req.created_at).toLocaleString() : ''}</p>
+                      <p className="text-xs text-muted-foreground/60 mt-0.5">{req.created_at ? new Date(req.created_at).toLocaleString() : ''}</p>
                     </div>
                     {req.status === 'pending' && (
                       <div className="flex gap-2 ml-4">
@@ -882,15 +882,17 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <label htmlFor="owner-tenant-search" className="sr-only">Search tenants by name, email, or ID</label>
               <input
-                type="text"
+                id="owner-tenant-search"
+                type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search tenants by name, email, or ID..."
                 className="h-12 w-full rounded-xl border border-hairline bg-surface-2 pl-11 pr-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
               />
               {search && (
-                <button onClick={() => setSearch("")} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                <button type="button" aria-label="Clear tenant search" onClick={() => setSearch("")} className="absolute right-1 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:text-foreground">
                   <X className="size-4" />
                 </button>
               )}
@@ -925,41 +927,45 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             <h3 className="mb-4 font-display text-lg font-bold tracking-tight">Create New Tenant</h3>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">Tenant Name</label>
+                <label htmlFor="owner-create-tenant-name" className="text-xs font-medium text-muted-foreground">Tenant Name</label>
                 <input
+                  id="owner-create-tenant-name"
                   type="text"
                   value={addTenantName}
                   onChange={(e) => setAddTenantName(e.target.value)}
                   placeholder="Acme Corp"
-                  className="h-10 w-full rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="min-h-11 w-full rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">Owner Email</label>
+                <label htmlFor="owner-create-owner-email" className="text-xs font-medium text-muted-foreground">Owner Email</label>
                 <input
+                  id="owner-create-owner-email"
                   type="email"
                   value={addTenantEmail}
                   onChange={(e) => setAddTenantEmail(e.target.value)}
                   placeholder="admin@acme.com"
-                  className="h-10 w-full rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="min-h-11 w-full rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">Password</label>
+                <label htmlFor="owner-create-tenant-password" className="text-xs font-medium text-muted-foreground">Password</label>
                 <input
+                  id="owner-create-tenant-password"
                   type="password"
                   value={addTenantPassword}
                   onChange={(e) => setAddTenantPassword(e.target.value)}
                   placeholder="Strong password"
-                  className="h-10 w-full rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="min-h-11 w-full rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">Plan</label>
+                <label htmlFor="owner-create-tenant-plan" className="text-xs font-medium text-muted-foreground">Plan</label>
                 <select
+                  id="owner-create-tenant-plan"
                   value={addTenantPlan}
                   onChange={(e) => setAddTenantPlan(e.target.value as PlanId)}
-                  className="h-10 w-full rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="min-h-11 w-full rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-foreground transition focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                 >
                   {PLAN_OPTIONS.map((p) => (
                     <option key={p.id} value={p.id}>{p.label}</option>
@@ -1014,10 +1020,10 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                           >
                             {t.name}
                           </button>
-                          <span className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium", planBadgeClasses(t.plan))}>
+                          <span className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium", planBadgeClasses(t.plan))}>
                             {t.plan}
                           </span>
-                          <span className={cn("inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium", statusBadgeClasses(t.subscriptionStatus))}>
+                          <span className={cn("inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium", statusBadgeClasses(t.subscriptionStatus))}>
                             <span className="size-1 rounded-full bg-current" />
                             {t.subscriptionStatus}
                           </span>
@@ -1109,6 +1115,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                           type="number"
                           value={extendDays[t.id] || ""}
                           onChange={(e) => setExtendDays((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                          aria-label={`Extend trial days for ${t.name}`}
                           placeholder="Days"
                           className="h-8 w-20 rounded-lg border border-hairline bg-surface-2 px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                           min="1"
@@ -1128,6 +1135,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                             type="text"
                             value={renameValue[t.id] || ""}
                             onChange={(e) => setRenameValue((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                            aria-label={`New name for ${t.name}`}
                             placeholder="New name"
                             className="h-8 w-36 rounded-lg border border-hairline bg-surface-2 px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                             autoFocus
@@ -1374,7 +1382,7 @@ function TenantDetailPanel({ detail, loading }: { detail: TenantDetail | null; l
                 <div key={label} className="rounded-xl border border-hairline bg-surface p-3 text-center">
                   <span className="mb-1 flex justify-center text-muted-foreground">{icon}</span>
                   <p className="font-display text-lg font-bold tabular-nums">{value.toLocaleString()}</p>
-                  <p className="text-[10px] uppercase tracking-wider text-muted-foreground">{label}</p>
+                  <p className="text-xs uppercase tracking-wider text-muted-foreground">{label}</p>
                 </div>
               ))}
             </div>
@@ -1445,7 +1453,7 @@ export default function OwnerAdminPanel() {
 
   if (checking) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#0a0a0f]">
+      <div className="flex min-h-screen items-center justify-center bg-background text-foreground">
         <div className="text-center">
           <div className="mx-auto mb-4 size-8 animate-spin rounded-full border-2 border-hairline border-t-warning-300" />
           <p className="text-sm text-muted-foreground">Verifying access...</p>

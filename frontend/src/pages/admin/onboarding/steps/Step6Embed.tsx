@@ -94,10 +94,10 @@ export function Step6Embed({ agentId, widgetToken, primaryColor, onGenerateToken
   if (!agentId || agentId.startsWith('local-')) {
     return (
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-2xl mx-auto py-4">
-        <h2 className="text-2xl font-bold text-[var(--color-neutral-900)] mb-2">Embed Code</h2>
-        <p className="text-sm text-[var(--color-neutral-500)] mb-8">First create your workspace to generate the embed code.</p>
-        <div className="bg-[var(--color-warning-50)] border border-[var(--color-warning-100)] rounded-xl p-6 text-center">
-          <p className="text-sm text-[var(--color-warning-700)]">Please complete the Workspace step first, then return here to get your embed code.</p>
+        <h2 className="text-2xl font-bold text-foreground mb-2">Embed Code</h2>
+        <p className="text-sm text-muted-foreground mb-8">First create your workspace to generate the embed code.</p>
+        <div className="bg-warning-300/20 border border-warning-500/30 rounded-xl p-6 text-center">
+          <p className="text-sm text-warning-600">Please complete the Workspace step first, then return here to get your embed code.</p>
         </div>
       </motion.div>
     );
@@ -105,8 +105,8 @@ export function Step6Embed({ agentId, widgetToken, primaryColor, onGenerateToken
 
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-2xl mx-auto py-4">
-      <h2 className="text-2xl font-bold text-[var(--color-neutral-900)] mb-2">Install on Your Website</h2>
-      <p className="text-sm text-[var(--color-neutral-500)] mb-8">Add the BurFlow widget to your website with a single snippet of code. Choose your platform below.</p>
+      <h2 className="text-2xl font-bold text-foreground mb-2">Install on Your Website</h2>
+      <p className="text-sm text-muted-foreground mb-8">Add the BurFlow widget to your website with a single snippet of code. Choose your platform below.</p>
 
 
       <>
@@ -115,28 +115,29 @@ export function Step6Embed({ agentId, widgetToken, primaryColor, onGenerateToken
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`px-4 py-2 text-sm font-medium rounded-lg whitespace-nowrap transition-colors ${activeTab === tab.id ? 'bg-[var(--color-accent-600)] text-white' : 'bg-[var(--color-neutral-100)] text-[var(--color-neutral-600)] hover:bg-[var(--color-neutral-200)]'}`}
+                aria-pressed={activeTab === tab.id}
+                className={`inline-flex min-h-11 items-center whitespace-nowrap rounded-full px-4 py-2 text-sm font-medium transition-colors ${activeTab === tab.id ? 'bg-primary text-primary-foreground' : 'bg-surface-2 text-muted-foreground hover:text-foreground'}`}
               >
                 {tab.label}
               </button>
             ))}
           </div>
 
-          <div className="rounded-xl border border-[var(--color-neutral-200)] overflow-hidden bg-[#1a1a2e] mb-6">
-            <div className="flex items-center justify-between px-4 py-2 bg-[#16162a] border-b border-[#2a2a4a]">
-              <span className="text-xs text-[var(--color-neutral-400)]">{activeTab === 'vanilla' ? 'HTML' : activeTab === 'react' ? 'TSX' : 'Code'}</span>
+          <div className="rounded-xl border border-hairline overflow-hidden bg-surface-2 mb-6">
+            <div className="flex items-center justify-between px-4 py-2 bg-surface border-b border-hairline">
+              <span className="text-xs text-muted-foreground">{activeTab === 'vanilla' ? 'HTML' : activeTab === 'react' ? 'TSX' : 'Code'}</span>
               <div className="flex items-center gap-2">
                 <Button size="sm" variant="secondary" onClick={handleCopy}>
                   {copied ? 'Copied!' : 'Copy'}
                 </Button>
               </div>
             </div>
-            <pre className="p-4 text-sm text-[#e4e4f0] overflow-x-auto"><code>{displaySnippet}</code></pre>
+            <pre className="p-4 text-sm text-foreground overflow-x-auto"><code>{displaySnippet}</code></pre>
           </div>
 
-          <div className="rounded-xl border border-[var(--color-neutral-200)] bg-white p-4 mb-6">
+          <div className="rounded-xl border border-hairline bg-surface p-4 mb-6">
             <div className="flex items-center justify-between mb-3">
-              <h4 className="text-sm font-semibold text-[var(--color-neutral-700)]">Live Preview</h4>
+              <h4 className="text-sm font-semibold text-foreground">Live Preview</h4>
               {previewActive ? (
                 <Button size="sm" variant="ghost" onClick={stopPreview}>Hide preview</Button>
               ) : (
@@ -146,21 +147,21 @@ export function Step6Embed({ agentId, widgetToken, primaryColor, onGenerateToken
               )}
             </div>
             {previewActive && (
-              <p className="text-xs text-[var(--color-neutral-500)]">
+              <p className="text-xs text-muted-foreground">
                 The bubble at the bottom-right of this page is your live widget — it loads the real {agentId} tenant
                 config. Open it to test questions against your knowledge base before installing.
               </p>
             )}
             {previewError && (
-              <p className="mt-2 text-xs text-[var(--color-error-600)]">{previewError}</p>
+              <p className="mt-2 text-xs text-error-500">{previewError}</p>
             )}
           </div>
 
-          <div className="bg-[var(--color-neutral-50)] rounded-xl p-4 border border-[var(--color-neutral-100)]">
-            <h4 className="text-sm font-semibold text-[var(--color-neutral-700)] mb-2">Installation Instructions</h4>
-            <ol className="space-y-2 text-xs text-[var(--color-neutral-500)] list-decimal list-inside">
+          <div className="bg-surface-2 rounded-xl p-4 border border-hairline">
+            <h4 className="text-sm font-semibold text-foreground mb-2">Installation Instructions</h4>
+            <ol className="space-y-2 text-xs text-muted-foreground list-decimal list-inside">
               <li>Copy the code snippet above</li>
-              <li>Paste it just before the closing <code className="text-[var(--color-accent-600)] bg-[var(--color-accent-50)] px-1 rounded">&lt;/body&gt;</code> tag on your website</li>
+              <li>Paste it just before the closing <code className="text-primary bg-ember-soft px-1 rounded">&lt;/body&gt;</code> tag on your website</li>
               <li>Save your changes and reload your website</li>
               <li>Return to the next step to verify the installation</li>
             </ol>
