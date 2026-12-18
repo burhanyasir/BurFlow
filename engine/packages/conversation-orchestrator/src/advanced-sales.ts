@@ -1375,8 +1375,11 @@ export function storeScopeReply(
   if (capability.trialDemo || capability.vertical === 'saas' || !capability.ordering) return null;
   const m = (message || '').trim().toLowerCase();
   const funnelChip = /^(view pricing|see features|start free|pricing plans|view pricing plans|free trial|sign ?up)[?.!]*$/.test(m);
-  const capabilityAsk = /\b(what integrations do you support|integrations?|api access|rest api|webhooks?)\b/.test(m)
-    && /\b(support|supports|do you|have|offer|connect|available)\b/.test(m);
+  const capabilityAsk = (/\b(what integrations do you support|integrations?|api access|rest api|webhooks?)\b/.test(m)
+    && /\b(support|supports|do you|have|offer|connect|available)\b/.test(m))
+    // Bare chip wording ("integrations") has no support verb; live it
+    // fell through to a privacy-policy chunk dump (2026-12-18).
+    || /^(integrations?|api|api access|webhooks?)[?.!]*$/.test(m);
   if (!funnelChip && !capabilityAsk) return null;
   return 'This is a store, so there are no software plans, trials or integrations to set up here. '
     + 'I can help with products, prices, sizes, shipping and returns — tell me what you are looking for and I will point you to the right option.';
@@ -1403,7 +1406,14 @@ export function dealsReply(
   if (!dealsAsk) return null;
   const kb = knowledge || '';
   const saleName = kb.match(/\b(Christmas|Boxing Day|Black Friday|Cyber Monday|EOFY|Summer|Winter|Spring|Autumn|Fall|New Year|Easter|Mother'?s Day|Father'?s Day)\s+Sale\b/i)?.[0];
-  const saleEnd = kb.match(/\bsale ends?\b[^.\n]{0,60}/i)?.[0]?.trim();
+  // Chunk text runs sale copy straight into the next page (live:
+  // "...11:59pm AEDT Privacy polic"), so cut the sale-end phrase at
+  // a timezone / time, or before policy-page wording.
+  const saleEndRaw = kb.match(/\bsale ends?\b[^.\n]{0,60}/i)?.[0]?.trim();
+  const saleEnd = saleEndRaw
+    ?.replace(/\s+(privacy|terms|policy|policies|shipping policy|returns?)\b.*$/i, '')
+    .replace(/(\b(?:AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT)\b).*$/i, '$1')
+    .trim();
   const freeShipping = /\bfree shipping\b/i.test(kb);
   // Sale prices: lines carrying a price beside was/compare-at/sale
   // wording, quoted verbatim-ish (name + current price only).

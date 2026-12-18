@@ -315,6 +315,31 @@ export const STORE_BOOKING_BLOCKED_OPTIONS = [
   'Shipping & delivery',
   'Returns & exchange',
 ];
+/**
+ * Explicit table-reservation request on a tenant that is not a
+ * restaurant (live homepage 2026-12-18: "book a table for two"
+ * opened the SaaS demo flow with service "two"). A table noun is
+ * unambiguous — never remap it into another vertical's flow.
+ */
+export function mismatchedBookingBlockedReply(
+  message: string,
+  businessType?: string,
+): string | null {
+  const kind = bookingKindForBusinessType(businessType);
+  if (!kind || kind === 'none' || kind === 'table') return null;
+  const text = ` ${(message || '').trim().toLowerCase()} `;
+  if (!/\b(book|reserve|reservation|table for)\b[^.?!]*\btable\b|\breserve a table\b/.test(text)) return null;
+  if (!detectBookingIntent(message, undefined)) return null;
+  const offer = kind === 'demo'
+    ? 'I can help with pricing, features, or booking a demo instead.'
+    : kind === 'appointment'
+      ? 'I can help with services or booking an appointment instead.'
+      : kind === 'viewing'
+        ? 'I can help with listings or scheduling a viewing instead.'
+        : 'I can help with courses or booking counselling instead.';
+  return `Table reservations aren't taken here — this isn't a restaurant, so I can't reserve a table for you. ${offer}`;
+}
+
 export function storeBookingBlockedReply(
   message: string,
   businessType?: string,

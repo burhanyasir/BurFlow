@@ -133,7 +133,7 @@ describe('homepage widget bugs 2026-12-17', () => {
     expect(userRow.querySelector('.cw-msg-time')).toBeTruthy();
     const styles = Array.from(document.head.querySelectorAll('style')).map((s) => s.textContent).join('\n');
     expect(styles).toContain('.cw-handoff { flex-shrink:1');
-    expect(styles).toContain('max-height:45%');
+    expect(styles).toContain('max-height:min(38%,300px)');
   });
   it('placeholders are vertical-aware across tenants (pet store / clinic / SaaS)', () => {
     const cases = [

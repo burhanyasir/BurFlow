@@ -36,6 +36,8 @@ export type TranslationKey =
   | 'handoff.success'
   | 'handoff.error'
   | 'handoff.network_error'
+  | 'handoff.close'
+  | 'handoff.dismiss'
   | 'takeover.banner_title'
   | 'takeover.banner_desc'
   | 'typing.thinking'
@@ -196,6 +198,8 @@ const en: Record<string, string> = {
   'handoff.success': '✓ Request sent. The team has your details and will reach out shortly.',
   'handoff.error': 'Something went wrong. Please try again.',
   'handoff.network_error': 'Network error. Please try again.',
+  'handoff.close': 'Close follow-up form',
+  'handoff.dismiss': 'No thanks, continue chatting',
   'takeover.banner_title': 'Human agent joined',
   'takeover.banner_desc': 'A real person is now assisting this conversation. Replies will come from them shortly.',
   'typing.thinking': ' Thinking…',
