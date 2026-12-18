@@ -344,6 +344,7 @@ export interface FunnelComparison {
 export interface VisitorFunnel {
   days: number;
   totalSessions?: number;
+  dailySessions?: { date: string; sessions: number; pageViews: number }[];
   stages: VisitorFunnelStage[];
   sequentialFunnel?: SequentialFunnelStage[];
   sequentialTruncated?: boolean;

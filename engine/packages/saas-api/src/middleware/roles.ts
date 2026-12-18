@@ -25,7 +25,10 @@ export const STAFF_OR_ABOVE = ['owner', 'admin', 'support_agent'] as const;
 export const OWNER_ONLY = ['owner'] as const;
 
 function isOwnerPanelUser(user: any): boolean {
-  return !!user && user.role === 'owner' && user.panel === 'owner';
+  const ownerEmail = process.env.OWNER_EMAIL;
+  return !!user && user.role === 'owner' && user.panel === 'owner'
+    && !!ownerEmail && typeof user.email === 'string'
+    && user.email.toLowerCase() === ownerEmail.toLowerCase();
 }
 
 /**

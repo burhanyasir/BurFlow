@@ -1,0 +1,222 @@
+import { useNavigate } from 'react-router-dom';
+import { ArrowRight, RefreshCw } from 'lucide-react';
+import { Panel, PanelHead, DashButton } from './ui';
+import { DayBars, HBar } from './charts';
+import { useVisitorFunnel, type VisitorFunnel } from '../../hooks/useConversationIntelligence';
+import { showsBooking, type BusinessKind } from '../../lib/business-kind';
+
+/**
+ * Visitor behaviour — the core product, first-class on Home + Results.
+ * Who came, how many, from where, which pages, how long they stayed,
+ * and how far they got (cart/checkout for a store, booking for a
+ * service). Aggregate only: no individual visitor records exist.
+ * Every number is real recorded data; cart/checkout come from widget
+ * page/button detection, "bought" is recorded sales only — there is
+ * no store order feed, and the UI says so instead of guessing.
+ */
+
+const SOURCE_LABELS: Record<string, string> = {
+  direct: 'Typed the address / bookmark',
+  google: 'Google', bing: 'Bing', duckduckgo: 'DuckDuckGo',
+  facebook: 'Facebook', instagram: 'Instagram', tiktok: 'TikTok',
+  youtube: 'YouTube', x: 'X (Twitter)', linkedin: 'LinkedIn',
+  whatsapp: 'WhatsApp', email: 'Email', newsletter: 'Newsletter',
+  search: 'Search', social: 'Social media', campaign: 'Campaign link',
+  referral: 'Another website', unknown: 'Not recorded',
+};
+
+const DWELL_LABELS: Record<string, string> = {
+  '<10s': 'Under 10 seconds', '10-30s': '10–30 seconds',
+  '30-60s': '30–60 seconds', '60-180s': '1–3 minutes', '180s+': 'Over 3 minutes',
+};
+
+function pageLabel(path: string): string {
+  if (!path || path === '/') return 'Home page';
+  return path;
+}
+
+function Bars({ rows, empty }: {
+  rows: { label: string; value: number; display?: string }[];
+  empty: string;
+}) {
+  if (rows.length === 0) {
+    return <p className="py-4 text-sm text-muted-foreground">{empty}</p>;
+  }
+  const max = Math.max(...rows.map((r) => r.value), 1);
+  return (
+    <div className="space-y-3">
+      {rows.map((row, i) => (
+        <HBar key={`${row.label}-${i}`} label={row.label} value={row.value}
+          max={max} muted={i > 0} display={row.display ?? String(row.value)} />
+      ))}
+    </div>
+  );
+}
+
+function funnelRows(v: VisitorFunnel, kind: BusinessKind) {
+  const booking = showsBooking(kind);
+  const store = kind === 'store';
+  const stage = (type: string) => v.stages.find((s) => s.type === type)?.sessions ?? 0;
+  const recorded = (type: string) =>
+    v.engagementFunnel?.stages.find((s) => s.type === type)?.count ?? 0;
+  const rows: { label: string; value: number; note?: string }[] = [
+    { label: 'Visited your website', value: stage('page_view') || v.totalSessions || 0 },
+  ];
+  if (store) {
+    const seq = (type: string) => v.sequentialFunnel?.find((s) => s.type === type)?.sessions;
+    rows.push(
+      { label: 'Looked at a product', value: seq('product_view') ?? stage('product_view') },
+      { label: 'Added to cart', value: seq('add_to_cart') ?? stage('add_to_cart') },
+      { label: 'Reached checkout', value: seq('checkout_view') ?? stage('checkout_view') },
+    );
+  }
+  rows.push(
+    { label: 'Opened the chat', value: stage('widget_open') },
+    { label: 'Sent a message', value: stage('message_sent') },
+    { label: store ? 'Left their details / signed up' : 'Shared their details', value: recorded('lead'), note: 'recorded' },
+  );
+  if (booking) {
+    rows.push({ label: kind === 'saas' ? 'Asked for a demo' : 'Asked to book', value: recorded('booking'), note: 'recorded' });
+  }
+  rows.push({ label: 'Bought (sale recorded)', value: recorded('purchase'), note: 'recorded' });
+  return rows;
+}
+
+export default function VisitorInsights({ kind, compact = false }: {
+  kind: BusinessKind;
+  compact?: boolean;
+}) {
+  const navigate = useNavigate();
+  const visitor = useVisitorFunnel(30, true);
+  const v = visitor.data;
+  const store = kind === 'store';
+
+  if (visitor.loading) {
+    return <div className="h-64 animate-pulse rounded-3xl border border-hairline bg-surface" aria-label="Loading visitor activity" />;
+  }
+  if (visitor.error || !v) {
+    return (
+      <Panel>
+        <PanelHead title="Your visitors" sub="Visitor activity could not be loaded — this is a loading failure, not zero traffic." className="mb-0" />
+        <DashButton variant="ghost" className="mt-4" onClick={visitor.reload}>
+          <RefreshCw className="size-4" /> Retry
+        </DashButton>
+      </Panel>
+    );
+  }
+
+  const total = v.totalSessions ?? 0;
+  const prev = v.comparison?.previous.totalSessions;
+  const daily = (v.dailySessions || []).slice(-14);
+  const funnel = funnelRows(v, kind);
+  const funnelMax = Math.max(...funnel.map((r) => r.value), 1);
+  const sources = (v.sources || []).filter((s) => s.sessions > 0).slice(0, 6)
+    .map((s) => ({
+      label: SOURCE_LABELS[s.source] || s.source,
+      value: s.sessions,
+      display: s.sharePct != null ? `${s.sessions} · ${s.sharePct}%` : String(s.sessions),
+    }));
+  const entry = (v.entryPages || []).slice(0, 5)
+    .map((p) => ({ label: pageLabel(p.path), value: p.sessions }));
+  const top = (v.topPaths || []).slice(0, 5)
+    .map((p) => ({ label: pageLabel(p.path), value: p.views, display: `${p.views} views` }));
+  const exit = (v.exitPages || []).slice(0, 5)
+    .map((p) => ({ label: pageLabel(p.path), value: p.sessions }));
+  const dwell = (v.dwellBuckets || []).filter((d) => d.exits > 0)
+    .map((d) => ({
+      label: DWELL_LABELS[d.bucket] || d.bucket,
+      value: d.exits,
+      display: d.sharePct != null ? `${d.exits} · ${d.sharePct}%` : String(d.exits),
+    }));
+  const journeys = (v.topJourneys || []).slice(0, 4)
+    .map((j) => ({ label: j.journey, value: j.sessions }));
+
+  return (
+    <Panel>
+      <PanelHead
+        title={total > 0 ? `${total.toLocaleString()} visits in the last 30 days` : 'Your visitors'}
+        sub={prev != null && total > 0
+          ? `${prev.toLocaleString()} in the 30 days before · totals only, no individual visitor records`
+          : 'Who came, from where, which pages, how long they stayed — totals only, no individual records'}
+        actions={compact ? (
+          <DashButton variant="ghost" size="sm" onClick={() => navigate('/dashboard/analytics')}>
+            Full visitor report <ArrowRight className="size-3.5" />
+          </DashButton>
+        ) : undefined}
+        className="mb-0"
+      />
+
+      {total === 0 ? (
+        <p className="mt-5 text-sm text-muted-foreground">
+          No visits recorded yet. Once chat is live on your website, every visit,
+          its source, pages and time on page will show here automatically.
+        </p>
+      ) : (
+        <div className="mt-6 space-y-8">
+          {daily.some((d) => d.sessions > 0) && (
+            <div>
+              <h3 className="mb-3 text-sm font-bold">Visitors each day</h3>
+              <DayBars
+                data={daily.map((d) => d.sessions)}
+                labels={daily.map((d, i) => (i === daily.length - 1 ? 'Today' : d.date.slice(8)))}
+                height={compact ? 130 : 170}
+                emptyText="No visits in the last 14 days."
+              />
+            </div>
+          )}
+
+          <div>
+            <h3 className="mb-1 text-sm font-bold">
+              {store ? 'How far visitors got — visit to cart to bought' : 'How far visitors got'}
+            </h3>
+            <p className="mb-3 text-xs text-muted-foreground">
+              {store
+                ? 'Cart and checkout are detected on your store pages. “Bought” counts sales recorded in BurFlow — there is no store order feed yet, so real orders may be higher.'
+                : '“Recorded” steps are counted from your leads in the same 30 days.'}
+            </p>
+            <div className="space-y-3">
+              {funnel.map((row, i) => (
+                <HBar key={row.label} label={row.label} value={row.value} max={funnelMax}
+                  muted={i > 0}
+                  display={funnel[0].value > 0 && i > 0
+                    ? `${row.value} · ${Math.round((row.value / funnel[0].value) * 100)}%`
+                    : String(row.value)} />
+              ))}
+            </div>
+          </div>
+
+          <div className="grid gap-8 md:grid-cols-2">
+            <div>
+              <h3 className="mb-3 text-sm font-bold">Where visitors came from</h3>
+              <Bars rows={sources} empty="Source not recorded yet." />
+            </div>
+            <div>
+              <h3 className="mb-3 text-sm font-bold">How long they stayed on a page</h3>
+              <Bars rows={dwell} empty="Time on page not measured yet." />
+            </div>
+            <div>
+              <h3 className="mb-3 text-sm font-bold">First page they landed on</h3>
+              <Bars rows={entry} empty="No entry pages recorded yet." />
+            </div>
+            <div>
+              <h3 className="mb-3 text-sm font-bold">Most viewed pages</h3>
+              <Bars rows={top} empty="No page views recorded yet." />
+            </div>
+            {!compact && (
+              <>
+                <div>
+                  <h3 className="mb-3 text-sm font-bold">Last page before leaving</h3>
+                  <Bars rows={exit} empty="No exits recorded yet." />
+                </div>
+                <div>
+                  <h3 className="mb-3 text-sm font-bold">Common journeys</h3>
+                  <Bars rows={journeys} empty="No journeys recorded yet." />
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </Panel>
+  );
+}

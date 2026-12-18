@@ -8,6 +8,7 @@ import { BigNumber, DayBars, HBar, Donut, UsageBar, TrendChip } from '../../../c
 import { useBusinessKind, showsBooking } from '../../../lib/business-kind';
 import { apiClient } from '../../../lib/api-client';
 import { BarChart3, AlertTriangle, RefreshCw } from 'lucide-react';
+import VisitorInsights from '../../../components/dash/VisitorInsights';
 
 /**
  * Results — one calm page, visual first.
@@ -280,6 +281,9 @@ export default function AnalyticsDashboard() {
               )}
             </BigNumber>
           </div>
+
+          {/* Visitors first — core product */}
+          <VisitorInsights kind={kind} />
 
           {/* Main chart */}
           <Section

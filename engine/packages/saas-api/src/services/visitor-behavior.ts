@@ -447,6 +447,9 @@ export interface VisitorFunnelSummary {
     leadingVariant: ProactiveVariant | null;
     minShownForLeader: number;
   };
+  /** Distinct visitor sessions + page views per UTC day, oldest first,
+   *  zero-filled for every day in the window (visitors chart). */
+  dailySessions: { date: string; sessions: number; pageViews: number }[];
   privacyNote: string;
 }
 
@@ -853,9 +856,36 @@ export function getVisitorFunnelSummary(
       ? (statA.clickRatePct > statB.clickRatePct ? 'a' : 'b')
       : null;
 
+  // Visitors per day (UTC): distinct hashed sessions + page views.
+  // occurred_at is ISO TEXT on both dialects, so substr is portable.
+  const dailyRows = db
+    .prepare(
+      `SELECT substr(occurred_at, 1, 10) AS day,
+              COUNT(DISTINCT ${sessionExpr}) AS sessions,
+              SUM(CASE WHEN event = 'visitor_page_view' THEN 1 ELSE 0 END) AS page_views
+       FROM analytics_events
+       WHERE tenant_id = ? AND event LIKE 'visitor_%' AND occurred_at >= ?
+       GROUP BY day ORDER BY day ASC`,
+    )
+    .all(tenantId, since) as any[];
+  const dailyByDate = new Map<string, { sessions: number; pageViews: number }>();
+  for (const row of dailyRows) {
+    dailyByDate.set(String(row.day), {
+      sessions: Number(row.sessions) || 0,
+      pageViews: Number(row.page_views) || 0,
+    });
+  }
+  const dailySessions = [...Array(windowDays)].map((_, i) => {
+    const date = new Date(now.getTime() - (windowDays - 1 - i) * 86_400_000)
+      .toISOString().slice(0, 10);
+    const counts = dailyByDate.get(date) || { sessions: 0, pageViews: 0 };
+    return { date, ...counts };
+  });
+
   return {
     days: windowDays,
     totalSessions,
+    dailySessions,
     stages,
     sequentialFunnel,
     sequentialTruncated,

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { cn } from '../../../utils/cn';
 import { useTheme } from '../../../theme/ThemeProvider';
 import OwnerInbox from './OwnerInbox';
+import OwnerPowers from './OwnerPowers';
 import { BigNumber, DayBars, Donut, HBar, UsageBar } from '../../../components/dash/charts';
 import { API_BASE } from '../../../lib/api-client';
 import {
@@ -177,7 +178,7 @@ interface TenantDetail {
   };
   usage: {
     currentMonth: number;
-    history: { date: string; conversations: number; messages: number }[];
+    history: { period: string; messagesUsed: number; tokensUsed?: number; costUsd?: number }[];
   };
   stats: {
     totalConversations: number;
@@ -871,6 +872,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           </section>
         )}
 
+        {!loading && <OwnerPowers tenants={tenants} notify={addToast} />}
+
         {/* Subscription Requests */}
         {!loading && (
           <div id="owner-plan-requests" className="scroll-mt-24 rounded-2xl border border-hairline bg-surface p-5 sm:p-6">
@@ -1527,10 +1530,10 @@ function TenantDetailPanel({ detail, loading }: { detail: TenantDetail | null; l
               </div>
               {detail.usage.history.length > 0 && (
                 <div className="mt-5">
-                  <p className="mb-3 text-sm font-medium">Customer chats per day</p>
+                  <p className="mb-3 text-sm font-medium">Messages used per month</p>
                   <DayBars
-                    data={detail.usage.history.slice(-14).map((h) => h.conversations)}
-                    labels={detail.usage.history.slice(-14).map((h) => new Date(h.date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }))}
+                    data={detail.usage.history.slice(-12).map((h) => h.messagesUsed)}
+                    labels={detail.usage.history.slice(-12).map((h) => h.period)}
                     height={120}
                     emptyText="No customer chats in this period."
                   />

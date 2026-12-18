@@ -20,6 +20,7 @@ import { useOnboarding } from '../../../hooks/useOnboarding';
 import { useBusinessKind, showsBooking, customersLabel, type BusinessKind } from '../../../lib/business-kind';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { rateOrNull, coverageOrNull, countOrNull } from './dashboardMetrics';
+import VisitorInsights from '../../../components/dash/VisitorInsights';
 
 /**
  * Owner home, kept to what can be read in five seconds:
@@ -420,6 +421,9 @@ export default function DashboardPage() {
               </BigNumber>
             )}
           </div>
+
+          {/* ── Visitors: the core product, first-class ── */}
+          <VisitorInsights kind={kind} compact />
 
           {/* ── One main chart ── */}
           <Panel>

@@ -13,6 +13,7 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { validateUUID } from '../middleware/validate';
 import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
 import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
+import { getVisitorFunnelSummary } from '../services/visitor-behavior';
 
 const logger = createLogger('saas-api:owner-admin');
 
@@ -197,8 +198,8 @@ export function createOwnerAdminRoutes(
           subscriptionPeriodEnd: tenant.subscriptionPeriodEnd,
           customDomain: tenant.customDomain,
           notificationEmail: tenant.notificationEmail,
-          createdAt: (tenant as any).created_at,
-          updatedAt: (tenant as any).updated_at,
+          createdAt: (tenant as any).createdAt || (tenant as any).created_at || null,
+          updatedAt: (tenant as any).updatedAt || (tenant as any).updated_at || null,
         },
         owner: owner ? { id: owner.id, email: owner.email, name: owner.name, emailVerified: owner.emailVerified } : null,
         subscription: sub ? {
@@ -238,6 +239,43 @@ export function createOwnerAdminRoutes(
       createContextLogger(logger).error({ err }, 'Owner tenant detail failed');
       res.status(500).json({ error: 'Failed to get tenant details' });
     }
+  });
+
+  // ─── TENANT VISITOR BEHAVIOUR (owner view of any business) ───
+  router.get('/tenants/:tenantId/visitors', ownerOnly, (req: Request, res: Response) => {
+    try {
+      const uuidErr = validateUUID(req.params.tenantId, 'tenantId');
+      if (uuidErr) return res.status(400).json({ error: uuidErr.message, field: uuidErr.field });
+      if (!tenantRepo.findById(req.params.tenantId)) {
+        return res.status(404).json({ error: 'Tenant not found' });
+      }
+      const days = Number(req.query.days);
+      return res.json(getVisitorFunnelSummary(
+        db, req.params.tenantId, Number.isFinite(days) ? days : 30, new Date(), { compare: true },
+      ));
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner tenant visitors failed');
+      return res.status(500).json({ error: 'Failed to load visitor activity' });
+    }
+  });
+
+  // ─── PLATFORM HEALTH (owner) ───
+  router.get('/platform-health', ownerOnly, (_req: Request, res: Response) => {
+    const count = (sql: string): number | null => {
+      try { return Number((db.prepare(sql).get() as any)?.c) || 0; } catch { return null; }
+    };
+    const since24h = new Date(Date.now() - 86_400_000).toISOString();
+    res.json({
+      generatedAt: new Date().toISOString(),
+      businesses: count('SELECT COUNT(*) AS c FROM tenants'),
+      users: count('SELECT COUNT(*) AS c FROM users'),
+      chats24h: count(`SELECT COUNT(*) AS c FROM conversations WHERE created_at >= '${since24h}'`),
+      visitorEvents24h: count(`SELECT COUNT(*) AS c FROM analytics_events WHERE event LIKE 'visitor_%' AND occurred_at >= '${since24h}'`),
+      failedDocuments: count("SELECT COUNT(*) AS c FROM kb_documents WHERE status = 'failed'"),
+      unmatchedBilling: count("SELECT COUNT(*) AS c FROM billing_events WHERE status LIKE 'dead_letter:%'"),
+      pastDue: count("SELECT COUNT(*) AS c FROM subscriptions WHERE status = 'past_due'"),
+      checkoutConfigured: Boolean(process.env.WHOP_API_KEY && process.env.WHOP_ACCOUNT_ID),
+    });
   });
 
   // ─── UPDATE PLAN ─────────────────────────────────────────────────────
