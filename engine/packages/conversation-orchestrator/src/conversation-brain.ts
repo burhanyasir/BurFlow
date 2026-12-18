@@ -3913,23 +3913,27 @@ buyingIntentDetected: memory.buyingIntentDetected,
     }
     // well + vest sibling headline still standing
     if (fastFactualAnswer
-      && ['harness', 'bandana', 'hammock', 'fountain', 'bottle', 'cleaner']
+      && (['harness', 'bandana', 'hammock', 'fountain', 'bottle', 'cleaner']
         .some((f) => new RegExp(`\\b${f}\\b`, 'i').test(fastFactualAnswer!)
-          && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))) {
+          && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))
+        || (/\bvest\b/i.test(message) && /\b(price|cost|how much)\b/i.test(message)
+          && !fastFactualAnswer.includes(textPriceFor(['cooling', 'vest'], corpus) || '\u0000')))) {
       const terms = message.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
         .filter((w) => w.length > 2
           && !/^(well|how|much|what|price|cost|the|for|and|please|total|want|need|dog|cat|pet)$/.test(w))
         .map((w) => w.replace(/s$/, ''));
       const price = terms.length ? textPriceFor(terms, corpus) : null;
       if (price) {
+        const exactTitle = corpus.match(/Product:\s*([^|\n]*cooling vest[^|\n]*)/i)?.[1]?.trim();
         fastFactualAnswer = visitorLanguage === 'roman-urdu'
-          ? `${terms.join(' ')} ki price ${price} hai.`
-          : `The ${terms.join(' ')} is ${price}.`;
+          ? `${exactTitle || terms.join(' ')} ki price ${price} hai.`
+          : `The ${exactTitle || terms.join(' ')} is ${price}.`;
         groundingKnowledge = corpus;
       }
     }
     // comparison / pet-heat still unanswered
     if ((salesIntent === 'comparison'
+        || /\b(kutta|kutte|billi)\b/i.test(message)
         || !advancedAnswer || /Which other product should I compare/i.test(advancedAnswer))
       && (!declineReply || /listed nahi hai|don't have that in the details/i.test(declineReply))) {
       if (salesIntent === 'comparison' && /\b(vs\.?|versus)\b/i.test(message)) {
@@ -3953,9 +3957,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
         && !/\b(price|cost|how much|qeemat|keemat|kitna|kitne|kitni|shipping|order|buy|size)\b/i.test(message)) {
         const price = textPriceFor(['cooling', 'vest'], corpus);
         if (price) {
+          const exactTitle = corpus.match(/Product:\s*([^|\n]*cooling vest[^|\n]*)/i)?.[1]?.trim() || 'cooling vest';
           advancedAnswer = visitorLanguage === 'roman-urdu'
-            ? `Garmi mein pet ke liye yahan listed option cooling vest hai — ${price}. Size ke liye pet ka weight (kg) aur chest ka measure bata dein, main sahi size confirm kar dunga.`
-            : `For a pet in the heat, the listed option here is the cooling vest — ${price}. Tell me your pet's weight (kg) and chest measurement and I will confirm the right size.`;
+            ? `Garmi mein pet ke liye yahan listed option ${exactTitle} hai — ${price}. Size ke liye pet ka weight (kg) aur chest ka measure bata dein, main sahi size confirm kar dunga.`
+            : `For a pet in the heat, the listed option here is the ${exactTitle} — ${price}. Tell me your pet's weight (kg) and chest measurement and I will confirm the right size.`;
           groundingKnowledge = corpus;
           declineReply = null;
         }
