@@ -28,7 +28,10 @@ export const DEMO_TENANT_IDS = new Set([
  * admin routes.
  */
 function isOwnerPanelUser(user: any): boolean {
-  return !!user && user.role === 'owner' && user.panel === 'owner';
+  const ownerEmail = process.env.OWNER_EMAIL;
+  return !!user && user.role === 'owner' && user.panel === 'owner'
+    && !!ownerEmail && typeof user.email === 'string'
+    && user.email.toLowerCase() === ownerEmail.toLowerCase();
 }
 
 export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTenants?: boolean }) {

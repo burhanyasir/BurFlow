@@ -8,6 +8,7 @@ import {
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { parsePagination, requireJsonObject, validationError, validateRequiredString, validateRequiredEnum, validateUUID } from '../middleware/validate';
+import { adminOrOwner } from '../middleware/roles';
 import { createTtlCache } from '../utils/ttl-cache';
 import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
 import { buildSessionSummary, aggregateAnalytics, computeConversationIntel, buildLeadSummary, buildFollowUpSummary, isFollowUpExcluded } from '../services/conversation-intel';
@@ -118,17 +119,10 @@ export function createAdminRoutes(
 ): Router {
   const router = Router();
 
-  const adminOnly = (req: Request, res: Response, next: Function) => {
-    // Verify the user is the actual owner of this tenant, not just any user with role='owner'
-    if (!req.user?.sub || !req.tenantId) {
-      return res.status(403).json({ error: 'Admin access required' });
-    }
-    const tenant = tenantRepo.findById(req.tenantId);
-    if (!tenant || tenant.ownerId !== req.user.sub) {
-      return res.status(403).json({ error: 'Admin access required' });
-    }
-    next();
-  };
+  // Workspace owner OR admin (DB role wins). Previously tenant-owner
+  // only, which 403'd invited admins on Home/Results/Knowledge/Leads
+  // even though the UI shows those pages to admins.
+  const adminOnly = adminOrOwner(tenantRepo);
 
   // Cross-tenant platform operations (listing every tenant, activating any
   // tenant's plan) are NOT workspace-admin actions: every fresh signup owns
