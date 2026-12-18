@@ -102,6 +102,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   private inflightLoads = new Map<string, Promise<TenantChunk[]>>();
   /** Negative cache: empty/failed load retry suppression (ms ts). */
   private emptyLoadAt = new Map<string, number>();
+  private lastLoadFailed = new Set<string>();
   private static NEGATIVE_TTL = 10_000;
   private CACHE_TTL = 600_000;
   /** Hard cap on knowledge text injected into the LLM prompt (~2-3k tokens). */
@@ -404,7 +405,10 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     }
     const load = this.loadTenantChunksAsyncInner(tenantId)
       .then((chunks) => {
-        if (chunks.length === 0) this.emptyLoadAt.set(tenantId, Date.now());
+        // A failed/timed-out load is not an empty tenant: never
+        // negative-cache it, or one slow query poisons the next
+        // 10s of priced asks with an empty dump.
+        if (chunks.length === 0 && !this.lastLoadFailed.has(tenantId)) this.emptyLoadAt.set(tenantId, Date.now());
         else this.emptyLoadAt.delete(tenantId);
         return chunks;
       })
@@ -431,12 +435,14 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       // load separately in attachEmbeddingsAsync, capped per question.
       const rows = await asyncDb.query(CORPUS_SQL, [
         tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS,
-      ], { timeoutMs: 900 });
+      ], { timeoutMs: 2_500 });
       chunks = this.mapChunkRows(rows);
     } catch (err) {
       loadFailed = true;
       console.error(`[KnowledgeLookup] kb_chunks load error for tenant ${tenantId}:`, err);
     }
+    if (loadFailed) this.lastLoadFailed.add(tenantId);
+    else this.lastLoadFailed.delete(tenantId);
 
     if (chunks.length === 0) {
       // Fallback: pipeline snapshots, same SQL via the pool. In prod
