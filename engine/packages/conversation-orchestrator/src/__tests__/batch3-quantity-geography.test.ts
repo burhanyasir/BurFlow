@@ -264,6 +264,9 @@ describe('batch3 delivery geography scope', () => {
     expect(a).toContain('99.95');
     expect(a).not.toContain('119.90');
     expect(a).not.toContain('24.95');
+    const h = await ask('two vest harnesses total?', [], provider(RANKED, proseDump));
+    expect(h).toContain('119.90');
+    expect(h).not.toContain('99.95');
   });
   it('extractProductCards dump pool carries the vest pack variant', () => {
     const cards = extractProductCards(DUMP, 96);

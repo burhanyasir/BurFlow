@@ -3031,7 +3031,7 @@ export function ensureQuantityTotal(
   if (deterministic && ['harness', 'bandana', 'hammock', 'fountain',
     'bottle', 'cleaner', 'sprinkler', 'mat'].some((f) =>
     new RegExp(`\\b${f}\\b`, 'i').test(deterministic!)
-    && !new RegExp(`\\b${f}\\b`, 'i').test(message))) {
+    && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))) {
     deterministic = null;
   }
   const totalOf = (text: string): string | null => {
