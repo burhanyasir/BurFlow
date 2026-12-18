@@ -4353,9 +4353,9 @@ buyingIntentDetected: memory.buyingIntentDetected,
         kbProvider.getRelevantKnowledge(packQuery, tenantId || 'default'),
         new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
       ]);
-      if (packKnowledge) {
+      {
         const mergedCards = [...allCards];
-        for (const card of extractProductCards(packKnowledge, 24)) {
+        for (const card of extractProductCards(packKnowledge || '', 24)) {
           const existing = mergedCards.find(
             (c) => c.title.toLowerCase() === card.title.toLowerCase());
           if (existing) mergeProductCard(existing, card);
