@@ -1329,6 +1329,7 @@ export function featuresReply(
     /^(see|view|show( me)?|explore|list)?\s*(the |your |key )?features?[?.!]*$/.test(m)
     || /\b(what|which|show me|see|list|tell me about)\b[^?]*\bfeatures?\b/.test(m)
     || /\bwhat (does it do|do you offer|services do you offer|is included)\b/.test(m)
+    || (capability.trialDemo && /\bwhat does (the |this |your )?widget do\b/.test(m))
     || /^(what do you offer|view services|our services|see services)[?.!]*$/.test(m);
   if (!asksFeatures) return null;
   const vertical = capability.trialDemo ? 'saas' : (capability.vertical || 'generic');
@@ -1395,8 +1396,13 @@ export function burflowProductKnowledge(knowledge: string, identity = ''): strin
   // Identity (company/domain) naming BurFlow, or the homepage KB's
   // own signature (BurFlow beside its Starter/Pro plan prices). A
   // customer tenant merely mentioning BurFlow never qualifies.
+  // An explicit non-BurFlow identity (customer tenant profile) wins
+  // over the KB signature: a customer whose pages mention BurFlow
+  // beside Starter/Pro prices must never hear BurFlow's own facts.
+  // The signature fallback is only for surfaces with no identity.
   const isBurFlow = /\bburflow\b/i.test(identity || '')
-    || (/\bburflow\b/i.test(kb) && /\bStarter\b[^$\n]{0,24}\$\s?29\b/i.test(kb)
+    || (!(identity || '').trim()
+      && /\bburflow\b/i.test(kb) && /\bStarter\b[^$\n]{0,24}\$\s?29\b/i.test(kb)
       && /\bPro\b[^$\n]{0,24}\$\s?49\b/i.test(kb));
   return isBurFlow ? BURFLOW_PRODUCT_KNOWLEDGE : '';
 }
@@ -1472,7 +1478,10 @@ export function saasCapabilityReply(
   }
 
   // Human takeover / handoff (+ support hours honesty).
-  const asksTakeover = /\b(human takeover|take over (the |a )?(chat|conversation)|human (agent|takeover|handoff)|live agent|hand ?off to (a )?human|talk to a human|human (can|to) (take|reply|join))\b/.test(m);
+  // Bare short form included ("Can a human take over?"): requiring
+  // an object after "take over" missed the exact live ask while the
+  // long form ("take over a conversation") answered.
+  const asksTakeover = /\b(human takeover|human take ?over|take ?over|human (agent|takeover|handoff)|live agent|hand ?off( to (a )?human)?|talk to a human|real person|human (can|to) (take|reply|join))\b/.test(m);
   const asksSupportHours = /\bsupport hours?\b|\bwhen is support (available|open)\b/.test(m);
   if (asksTakeover) {
     if (isBurFlow || /\b(human takeover|take over (the |a )?(chat|conversation)|human handoff|handoff to (a )?human)\b/i.test(kb)) {
@@ -1556,6 +1565,23 @@ export function saasCapabilityReply(
     } else {
       parts.push(say("I don't have those channels listed here, so I won't promise them. The website widget is what I can confirm from the information here.",
         'Mere paas ye channels listed nahi hain, is liye wada nahi karunga.'));
+    }
+  }
+
+  // What the widget does ("What does the widget do?"): no layer
+  // owned this intent, so the homepage deflected generically live.
+  // Setup/install asks keep their own flows.
+  if (/\b(what does (the |this |your )?widget do|what is (the |this )?widget|how does (the |this |your )?widget work|widget (features?|do|does|work))\b/.test(m)
+    && !/\b(install|add|embed|set ?up|integrate)\b[^?]{0,30}\bwidget\b/.test(m)) {
+    if (isBurFlow) {
+      parts.push(say('The widget is the chat agent on your website: you embed it with a single snippet, it scans your website to learn your offer, answers visitors from your own knowledge with verified answers and honest declines instead of invented facts, captures and qualifies leads, books demos, and hands conversations to your team when a person is needed.',
+        'Widget aap ki website par chat agent hai: ek snippet se embed hota hai, website scan karke aap ki offer seekhta hai, visitors ko verified jawab deta hai, leads capture/qualify karta hai, demo book karta hai aur zaroorat par team ko handoff kar deta hai.'));
+    } else if (/\b(widget|snippet|embed)\b/i.test(kb)) {
+      parts.push(say('The widget is the chat agent visitors use on the website — it answers their questions from the information here and can capture their details for the team. I can connect you with the team for the exact setup on your site.',
+        'Widget website par chat agent hai jo visitors ke sawalon ke jawab yahan ki information se deta hai.'));
+    } else {
+      parts.push(say("I don't have widget details listed here, so I won't guess what it does. I can connect you with the team to confirm how it works on a website.",
+        'Mere paas widget ki tafseel listed nahi hai, is liye andaza nahi lagaunga.'));
     }
   }
 
@@ -2540,6 +2566,12 @@ function currencyOf(price?: string): string {
   return m ? m[0] : '$';
 }
 
+/** Light plural stem: vests->vest, harnesses->harness, boxes->box. */
+function stemTerm(w: string): string {
+  return /(?:sses|shes|ches|xes|zes)$/.test(w) ? w.slice(0, -2)
+    : /ss$/.test(w) ? w : w.replace(/s$/, '');
+}
+
 /** Binding for quantity asks: "buy two vests" names the product by
  *  one noun only, below bindNamedCards' ratio bar. A distinctive
  *  title-term hit on a non-combo card is enough here. */
@@ -2548,12 +2580,12 @@ function bindForQuantity(cards: ProductCard[], text: string): ProductCard[] {
   if (bound.length) return bound;
   const terms = new Set((text || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
     .split(/\s+/).filter((w) => w.length > 2)
-    .map((w) => w.replace(/s$/, '')));
+    .map(stemTerm));
   const scored = cards
     .filter((c) => c.price && !isComboBundle(c.title))
     .map((card, index) => ({
       card, index,
-      hits: titleTerms(card.title).filter((t) => terms.has(t.replace(/s$/, ''))).length,
+      hits: titleTerms(card.title).filter((t) => terms.has(stemTerm(t))).length,
     }))
     .filter((s) => s.hits >= 1)
     .sort((a, b) => b.hits - a.hits
@@ -2561,9 +2593,24 @@ function bindForQuantity(cards: ProductCard[], text: string): ProductCard[] {
   if (scored.length === 0) return [];
   // A shared category word ("cooling") tying across different base
   // products is ambiguous — decline rather than total the wrong one.
-  const topBases = new Set(scored.filter((s) => s.hits === scored[0].hits)
-    .map((s) => baseProductTitle(s.card.title)));
-  if (topBases.size > 1) return [];
+  // But a named HEAD noun breaks the tie: "two vests" is the Dog
+  // Cooling Vest (vest is its head noun), not the Dog Cooling Vest
+  // Harness (vest only modifies harness) — live, that tie nulled
+  // the quantity answer and the priced ask deflected generically,
+  // while the Roman Urdu form was rescued by the extractive path.
+  const top = scored.filter((s) => s.hits === scored[0].hits);
+  const topBases = new Set(top.map((s) => baseProductTitle(s.card.title)));
+  if (topBases.size > 1) {
+    const headBases = new Set(top.filter((s) => {
+      const baseTerms = titleTerms(baseProductTitle(s.card.title));
+      const head = baseTerms[baseTerms.length - 1];
+      return head && terms.has(stemTerm(head));
+    }).map((s) => baseProductTitle(s.card.title)));
+    if (headBases.size !== 1) return [];
+    const [winner] = headBases;
+    return scored.filter((s) => baseProductTitle(s.card.title) === winner)
+      .map((s) => s.card);
+  }
   return scored.map((s) => s.card);
 }
 
@@ -2615,7 +2662,7 @@ export function buildQuantityAnswer(
     message.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
       .filter((w) => w.length > 2 && !namingStop.has(w)
         && !/^\d+$/.test(w))
-      .map((w) => w.replace(/s$/, '')),
+      .map(stemTerm),
   ));
   if (bound.length === 0 && namedTerms.length === 0) {
     for (const h of [...(history || [])].reverse()) {

@@ -90,6 +90,7 @@ import {
   singleVariantPrice, mergeProductCard, packSizeOfCard,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
+import { FILLER_PATTERNS } from './patterns';
 import {
   buildCapabilityAnswer, buildSaasObjectionAnswer, buildStorePackSavingFallback,
 } from './capability-sales';
@@ -2964,6 +2965,25 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const effectiveQuery = resolveFollowUpQuery(message, historyTexts);
   const visitorLanguage = detectVisitorLanguage(message, historyTexts);
   const salesIntent = detectSalesIntent(message);
+  // Brain-level filler/greeting backstop: rapport normally answers
+  // these before the brain, but every brain caller (WhatsApp,
+  // pipeline-orchestrator, evaluator, scoring turns) must be safe —
+  // live "Well" reached retrieval/LLM and dumped the catalogue chunk
+  // containing "pairs well". Whole-message discourse markers carry
+  // no question, so they never reach retrieval answers or the LLM.
+  // Affirmations (ok/yes/sure) mid-conversation can confirm a
+  // booking/order step, so those only short-circuit as an opener.
+  const fillerAffirmation = /^(?:ok(?:ay)?|alright|yeah|yep|yes|nope|no|sure|cool|great|nice)[\s.!?]*$/i.test(message.trim());
+  // Pure greetings stay with rapport/planner (goal chips); the
+  // brain backstop covers whole-message fillers only.
+  const fillerReply = FILLER_PATTERNS.test(message.trim())
+      && (!fillerAffirmation || historyTexts.length === 0)
+    ? (visitorLanguage === 'roman-urdu'
+      ? 'Ji, main yahan hoon — aap kya janna chahte hain?'
+      : historyTexts.length === 0
+        ? 'Hi! Great to meet you. What can I help you with today?'
+        : "I'm here — what would you like to know?")
+    : null;
 
   // Retrieve tenant knowledge up front: the LLM prompt needs it, and so
   // does the extractive fallback if every provider fails. Bounded:
@@ -3026,11 +3046,15 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Effective query carries the previous turn's product terms, so a
   // pronoun follow-up ("can I wash it?" after the vest) is not
   // mistaken for a fresh ambiguous question.
-  let declineReply = clinicSafetyReply(message, visitorLanguage)
+  let declineReply = fillerReply
+    || clinicSafetyReply(message, visitorLanguage)
     || capabilityReply
     || (tenantOwnKnowledge
       ? deterministicDecline(effectiveQuery, groundingKnowledge, visitorLanguage) : null);
-  if (declineReply && !capabilityReply && kbProvider?.getBusinessKnowledge) {
+  // Filler/greeting reply is not a decline the dump can overturn:
+  // deterministicDecline('Well', dump) is null, which nulled it and
+  // sent the turn back to retrieval/LLM chunk dump live.
+  if (declineReply && !fillerReply && !capabilityReply && kbProvider?.getBusinessKnowledge) {
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump) {
@@ -3068,8 +3092,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
     && !clinicSafetyReply(message, visitorLanguage)) {
     try {
       const dump = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
-      const kbAll = dump && dump !== groundingKnowledge
-        ? `${groundingKnowledge}\n${dump}` : groundingKnowledge;
+      const supplement = burflowProductKnowledge(
+        `${groundingKnowledge}\n${dump}`,
+        `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`);
+      const kbAll = `${dump && dump !== groundingKnowledge
+        ? `${groundingKnowledge}\n${dump}` : groundingKnowledge}${supplement ? `\n${supplement}` : ''}`;
       const capabilityAnswer = buildCapabilityAnswer(message, kbAll, visitorLanguage)
         || buildSaasObjectionAnswer(message, kbAll, visitorLanguage, historyTexts);
       if (capabilityAnswer) {
@@ -4163,7 +4190,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // store declined despite a valid order next step).
   const isOrderFlowReply = !!orderFlow
     && enrichedResponse.startsWith(orderFlow.reply.slice(0, 40));
-  if (tenantOwnKnowledge && !isOrderFlowReply) {
+  // Filler backstop reply is deterministic with no claims — the
+  // verifier replaced the fresh greeting with the generic decline.
+  const isFillerReply = !!fillerReply && enrichedResponse === fillerReply;
+  if (tenantOwnKnowledge && !isOrderFlowReply && !isFillerReply) {
     const preVerifyResponse = enrichedResponse;
     enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
     if (enrichedResponse === OUT_OF_KNOWLEDGE_REPLY && preVerifyResponse !== OUT_OF_KNOWLEDGE_REPLY) {
@@ -4241,7 +4271,7 @@ funnelStage: ciResult.funnelStage,
     buttonCTR: Object.fromEntries(Object.entries(telemetrySnapshot.byButton).map(([buttonId, record]) => [buttonId, record.ctr])),
   };
 
-  if (!isOrderFlowReply) enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
+  if (!isOrderFlowReply && !isFillerReply) enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
   // Natural qualification on buying intent: one question, once.
   const qualify = tenantOwnBusiness && !declineReply && !orderFlow
     ? qualificationPrompt(message, historyTexts, visitorLanguage, capability) : null;
