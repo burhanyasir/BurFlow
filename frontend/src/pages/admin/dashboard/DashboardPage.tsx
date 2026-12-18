@@ -1,34 +1,29 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Activity,
   ArrowRight,
   BookOpen,
+  CalendarCheck,
   CheckCircle2,
-  Heart,
+  Clock,
+  HelpCircle,
   MessageSquare,
   Rocket,
-  Star,
   Target,
   TrendingUp,
-  Upload,
-  Zap,
+  UserRound,
+  Users,
 } from 'lucide-react';
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, PanelHead, StatCard, EmptyState, ErrorBanner, Chip, Skeleton } from '../../../components/dash/ui';
 import { useAuth } from '../../../lib/auth-context';
-import { useSessions, useAnalytics } from '../../../hooks/useConversationIntelligence';
+import { useSessions, useAnalytics, fetchActionInbox, type ActionInbox, type ActionKind } from '../../../hooks/useConversationIntelligence';
+import { isAdmin } from '../../../lib/rbac';
+import { funnelLabel } from '../../../types/conversation-intelligence';
 import { useOnboarding } from '../../../hooks/useOnboarding';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { cn } from '../../../utils/cn';
-import { rateOrNull, coverageOrNull, healthScoreOrNull, countOrNull } from './dashboardMetrics';
-
-function formatDate(value?: string) {
-  if (!value) return 'Not set yet';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'Not set yet';
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-}
+import { rateOrNull, coverageOrNull, countOrNull } from './dashboardMetrics';
 
 interface KnowledgeSource {
   name: string;
@@ -89,7 +84,7 @@ function BarChart({ data, label, max, height = 120 }: { data: number[]; label: s
 
 function ProgressIndicators({ data, days }: { data: Array<number | null>; days: string[] }) {
   return (
-    <div className="space-y-2.5" aria-label="Confidence trend per day">
+    <div className="space-y-2.5" aria-label="How sure answers were, per day">
       {data.map((val, i) => (
         <div key={i} className="flex items-center gap-2.5">
           <span className="w-8 shrink-0 text-[11px] text-muted-foreground">{days[i].slice(0, 3)}</span>
@@ -100,7 +95,7 @@ function ProgressIndicators({ data, days }: { data: Array<number | null>; days: 
                 val === null ? 'bg-surface-2' : val >= 70 ? 'bg-success' : val >= 40 ? 'bg-warning-500' : 'bg-error-500',
               )}
               style={{ width: `${val ?? 0}%` }}
-              aria-label={val === null ? `${days[i].slice(0, 3)}: confidence not measured` : `${days[i].slice(0, 3)}: ${val}% confidence`}
+              aria-label={val === null ? `${days[i].slice(0, 3)}: not measured` : `${days[i].slice(0, 3)}: ${val}%`}
             />
           </div>
           <span className="w-8 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">{val === null ? '—' : `${val}%`}</span>
@@ -162,6 +157,18 @@ export default function DashboardPage() {
   const { data: sessionsData, loading: sessionsLoading, error: sessionsError, reload: reloadSessions } = useSessions(200, 0);
   const { progress, dashboard, loading: onboardingLoading, error: onboardingError, refresh: refreshOnboarding } = useOnboarding();
 
+  const [inbox, setInbox] = useState<ActionInbox | null>(null);
+  const [inboxError, setInboxError] = useState(false);
+  const loadInbox = useCallback(async () => {
+    try {
+      setInbox(await fetchActionInbox(20));
+      setInboxError(false);
+    } catch {
+      setInboxError(true);
+    }
+  }, []);
+  useEffect(() => { loadInbox(); }, [loadInbox]);
+
   const [monitoring, setMonitoring] = useState<any>(null);
   const [subscription, setSubscription] = useState<any>(null);
   const [externalError, setExternalError] = useState<string | null>(null);
@@ -215,16 +222,6 @@ export default function DashboardPage() {
   const totalDocs = countOrNull(monitoring?.totalDocuments);
   const knowledgeCoverage = coverageOrNull(indexedDocs, totalDocs);
 
-  // Composite of MEASURED components only, renormalised to 100. The old
-  // formula granted a free 20 points with no documents and always scored
-  // confidence as 0, so the ring was neither earned nor comparable.
-  const healthScore = useMemo(() => healthScoreOrNull([
-    { value: knowledgeCoverage, weight: 40 },
-    { value: avgConfidence, weight: 30 },
-    { value: resolutionRate, weight: 20 },
-    { value: totalSessions > 0 ? Math.min(totalSessions / 100, 1) * 100 : null, weight: 10 },
-  ]), [knowledgeCoverage, avgConfidence, resolutionRate, totalSessions]);
-
   const usageThisMonth = subscription?.conversationsUsed ?? null;
   const usageLimit = subscription?.conversationsLimit ?? null;
   const workspaceName = subscription?.companyName || subscription?.workspaceName || tenant?.name || 'Workspace';
@@ -246,10 +243,10 @@ export default function DashboardPage() {
     }
     const sources: KnowledgeSource[] = [];
     if (indexedDocs !== null && indexedDocs > 0) {
-      sources.push({ name: `${indexedDocs} indexed documents`, status: 'indexed' });
+      sources.push({ name: `${indexedDocs} document${indexedDocs === 1 ? '' : 's'} ready`, status: 'indexed' });
     }
     if (monitoring?.failedDocuments > 0) {
-      sources.push({ name: `${monitoring.failedDocuments} failed documents`, status: 'failed' });
+      sources.push({ name: `${monitoring.failedDocuments} document${monitoring.failedDocuments === 1 ? '' : 's'} could not be read`, status: 'failed' });
     }
     return sources;
   }, [monitoring, indexedDocs, sessions]);
@@ -265,12 +262,37 @@ export default function DashboardPage() {
     return sorted.map(([topic, count]) => ({ topic, count, percentage: Math.round((count / total) * 100) }));
   }, [sessions]);
 
+  // What needs the owner comes first, then setup/quality suggestions.
+  // The panel always says something honest — it never renders blank.
   const recommendations: Recommendation[] = useMemo(() => {
     const items: Recommendation[] = [];
+    if (inbox) {
+      const c = inbox.counts;
+      if (c.booking > 0) items.push({
+        id: 'attention-booking',
+        message: `${c.booking} booking request${c.booking === 1 ? '' : 's'} waiting — review and confirm`,
+        href: '/dashboard/leads', severity: 'error',
+      });
+      if (c.handoff > 0) items.push({
+        id: 'attention-handoff',
+        message: `${c.handoff} customer${c.handoff === 1 ? ' is' : 's are'} waiting to talk to a person`,
+        href: '/agent', severity: 'error',
+      });
+      if (c.unanswered > 0 && isAdmin(user)) items.push({
+        id: 'attention-unanswered',
+        message: `${c.unanswered} question${c.unanswered === 1 ? '' : 's'} your agent couldn't answer — add the answer so it knows next time`,
+        href: '/dashboard/unanswered', severity: 'warning',
+      });
+      if (c.followup > 0 && isAdmin(user)) items.push({
+        id: 'attention-followup',
+        message: `${c.followup} follow-up${c.followup === 1 ? '' : 's'} due with interested customers`,
+        href: '/dashboard/followups', severity: 'warning',
+      });
+    }
     if (totalDocs !== null && totalDocs < 3) {
       items.push({
         id: 'upload-docs',
-        message: `Upload ${3 - totalDocs} more document${3 - totalDocs > 1 ? 's' : ''} to improve knowledge base`,
+        message: `Add ${3 - totalDocs} more document${3 - totalDocs > 1 ? 's' : ''} about your business so answers stay accurate`,
         href: '/dashboard/knowledge',
         severity: 'info',
       });
@@ -278,7 +300,7 @@ export default function DashboardPage() {
     if (knowledgeCoverage !== null && knowledgeCoverage < 50) {
       items.push({
         id: 'coverage-low',
-        message: 'Knowledge coverage is below 50% — review failed or missing documents',
+        message: 'Less than half your business info is ready to use — check for documents that could not be read',
         href: '/dashboard/knowledge',
         severity: 'warning',
       });
@@ -286,74 +308,189 @@ export default function DashboardPage() {
     if (avgConfidence !== null && avgConfidence > 0 && avgConfidence < 60) {
       items.push({
         id: 'low-confidence',
-        message: 'Low confidence detected — add more knowledge sources to improve answers',
-        href: '/dashboard/analytics',
+        message: 'Recent answers look unsure — adding more business info usually fixes this',
+        href: '/dashboard/knowledge',
         severity: 'warning',
       });
     }
-    if (dashboard?.firstUnansweredQuestion) {
+    if (dashboard?.firstUnansweredQuestion && !items.some((i) => i.id === 'attention-unanswered')) {
       items.push({
         id: 'unanswered',
-        message: `Customers asking about "${dashboard.firstUnansweredQuestion}" — add a knowledge source`,
+        message: `Customers are asking about "${dashboard.firstUnansweredQuestion}" — add that answer to your business info`,
         href: '/dashboard/unanswered',
         severity: 'error',
       });
     }
-    if (items.length === 0 && totalSessions > 0 && !analyticsError && !sessionsError && !onboardingError && !externalError) {
-      items.push({
-        id: 'all-clear',
-        message: 'No issues flagged from the data loaded — no recommendations at this time',
-        href: '/dashboard',
-        severity: 'info',
-      });
+    if (items.length === 0) {
+      const loadFailed = inboxError || analyticsError || sessionsError || onboardingError || externalError;
+      items.push(loadFailed
+        ? {
+            id: 'incomplete',
+            message: 'Some data could not be loaded, so this list may be incomplete — try refreshing',
+            href: '/dashboard',
+            severity: 'warning',
+          }
+        : {
+            id: 'all-clear',
+            message: 'Nothing needs fixing right now. New leads, bookings and questions will show up here.',
+            href: '/dashboard/leads',
+            severity: 'info',
+          });
     }
     return items;
-  }, [totalDocs, knowledgeCoverage, avgConfidence, dashboard, totalSessions, analyticsError, sessionsError, onboardingError, externalError]);
+  }, [inbox, inboxError, user, totalDocs, knowledgeCoverage, avgConfidence, dashboard, analyticsError, sessionsError, onboardingError, externalError]);
 
   const hasData = totalSessions > 0 || (totalDocs !== null && totalDocs > 0);
 
   const businessProfile = progress?.businessProfile as Record<string, any> | undefined;
   const businessProfileSummary = useMemo(() => {
-    const industry = (businessProfile?.industry as string) || progress?.businessType || 'your market';
     const companyName = (businessProfile?.businessName as string) || workspaceName;
-    const knowledgeLabel = totalDocs === null
-      ? 'knowledge source counts unavailable right now'
+    const infoLabel = totalDocs === null
+      ? 'business info counts are unavailable right now'
       : totalDocs > 0
-        ? `${indexedDocs ?? '—'} of ${totalDocs} source${totalDocs === 1 ? '' : 's'} indexed`
-        : 'no knowledge sources uploaded yet';
-    const widgetLabel = dashboard?.widgetInstalled ? 'installed and ready to engage visitors' : 'pending installation';
+        ? `${indexedDocs ?? '—'} of ${totalDocs} document${totalDocs === 1 ? '' : 's'} of business info ready`
+        : 'no business info added yet';
+    const websiteLabel = dashboard?.widgetInstalled ? 'chat is live on your website' : 'chat is not on your website yet';
     const conversationLabel = totalSessions > 0
-      ? `${totalSessions} conversations captured`
-      : 'waiting for the first visitor conversation';
-    return `${companyName} is set up for ${industry}. ${knowledgeLabel}, the widget is ${widgetLabel}, and ${conversationLabel}.`;
-  }, [dashboard?.widgetInstalled, businessProfile?.businessName, businessProfile?.industry, progress?.businessType, totalDocs, indexedDocs, totalSessions, workspaceName]);
+      ? `${totalSessions} customer chat${totalSessions === 1 ? '' : 's'} so far`
+      : 'waiting for the first customer chat';
+    return `${companyName}: ${infoLabel}, ${websiteLabel}, and ${conversationLabel}.`;
+  }, [dashboard?.widgetInstalled, businessProfile?.businessName, totalDocs, indexedDocs, totalSessions, workspaceName]);
 
   const recommendedNextAction = useMemo(() => {
-    if (!dashboard?.widgetInstalled) return 'Install the widget to start turning visitors into real conversations.';
-    if (totalSessions === 0) return 'Let the widget engage a few visitors first, then review the first real questions it handles.';
-    return 'Review the newest conversations and strengthen the knowledge base around the topics visitors ask about most.';
+    if (!dashboard?.widgetInstalled) return {
+      text: 'Put chat on your website so visitors can talk to your agent and leave their details.',
+      button: 'Put chat on your website',
+      href: '/dashboard/widget',
+    };
+    if (totalSessions === 0) return {
+      text: 'Chat is live on your website. Share your website link so customers start using it — their chats, leads and bookings will appear here.',
+      button: 'Check chat on your website',
+      href: '/dashboard/widget',
+    };
+    return {
+      text: 'Look over the newest customer chats and add answers for the questions people ask most.',
+      button: 'See customer chats',
+      href: '/dashboard/conversations',
+    };
   }, [dashboard?.widgetInstalled, totalSessions]);
 
   const isOnboardingComplete = progress?.onboardingStatus === 'completed';
+  const setupStepsDone = ((totalDocs ?? 0) > 0 ? 1 : 0) + (dashboard?.widgetInstalled ? 1 : 0) + (totalSessions > 0 ? 1 : 0);
+  // Hide once the owner has done their part (business info added + chat on
+  // the website). The first customer chat is not in their control, so it
+  // must not keep "Finish setup" on screen forever. Unknown doc counts
+  // (null) never hide the panel.
+  const setupComplete = totalDocs !== null && totalDocs > 0 && !!dashboard?.widgetInstalled;
+
+  // Needs-your-attention tiles: exact per-kind counts from the same
+  // action inbox as the shell bell. Admin-only pages are only linked for
+  // users who can open them (same rule as the nav).
+  const allAttentionTiles: Array<{ kind: ActionKind; label: string; href: string; icon: React.ReactNode; adminOnly?: boolean }> = [
+    { kind: 'handoff', label: 'Waiting for you', href: '/agent', icon: <UserRound className="size-4" /> },
+    { kind: 'booking', label: 'Booking requests', href: '/dashboard/leads', icon: <CalendarCheck className="size-4" /> },
+    { kind: 'unanswered', label: "Questions it couldn't answer", href: '/dashboard/unanswered', icon: <HelpCircle className="size-4" />, adminOnly: true },
+    { kind: 'followup', label: 'Follow-ups due', href: '/dashboard/followups', icon: <Clock className="size-4" />, adminOnly: true },
+  ];
+  const attentionTiles = allAttentionTiles.filter((t) => !t.adminOnly || isAdmin(user));
+  const attentionTotal = inbox ? attentionTiles.reduce((sum, t) => sum + inbox.counts[t.kind], 0) : null;
+
+  const groundedRate = dashboard?.groundedAnswerRate != null
+    ? Math.min(100, Math.round(dashboard.groundedAnswerRate))
+    : null;
+  const usageUnlimited = usageLimit !== null && usageLimit >= 999999;
+  const confidenceMeasured = dailyConfidence.some((v) => v !== null);
 
   const welcomeName = subscription?.contactName || user?.name?.split(' ')[0];
+
+  const finishSetupPanel = setupComplete ? null : (
+    <Panel>
+      <PanelHead
+        title="Finish setup"
+        sub="Two things only you can do — then your agent can start bringing in customers."
+        actions={
+          <Chip tone="primary">
+            <Rocket className="size-3.5" /> {isOnboardingComplete ? 'Guide complete' : `${setupStepsDone} of 3 done`}
+          </Chip>
+        }
+      />
+      <div className="grid gap-3 sm:grid-cols-3">
+        <SetupStep done={(totalDocs ?? 0) > 0} label="Add your business info" to="/dashboard/knowledge" onNavigate={navigate} index={0} />
+        <SetupStep done={!!dashboard?.widgetInstalled} label="Put chat on your website" to="/dashboard/widget" onNavigate={navigate} index={1} />
+        <SetupStep done={totalSessions > 0} label="Share your website link" to="/dashboard/widget" onNavigate={navigate} index={2} />
+      </div>
+      <p className="mt-4 text-sm leading-6 text-muted-foreground">{businessProfileSummary}</p>
+    </Panel>
+  );
 
   return (
     <DashboardLayout>
       <PageHead
         title={welcomeName ? `Welcome back, ${welcomeName}` : 'Welcome back'}
-        sub={workspaceName}
+        sub={`${workspaceName} — what your customers need, and how your agent is doing`}
         actions={
           <>
             <Chip tone="primary">
               {planName ? `${planTrial ? 'Trial' : planName} plan` : 'Plan unavailable'}
             </Chip>
-            <DashButton onClick={() => navigate('/dashboard/widget')}>
-              <Zap className="size-4" /> Open widget
+            <DashButton onClick={() => navigate('/dashboard/leads')}>
+              <Users className="size-4" /> Leads &amp; bookings
             </DashButton>
           </>
         }
       />
+
+      {/* ── Needs your attention: first thing on the page ── */}
+      <Panel className="mb-6">
+        <PanelHead
+          title="Needs your attention"
+          sub={
+            inboxError && !inbox
+              ? 'Could not check what needs you right now.'
+              : !inbox
+                ? 'Checking what needs you…'
+                : attentionTotal === 0
+                  ? 'All caught up — nothing needs you right now.'
+                  : `${attentionTotal} item${attentionTotal === 1 ? '' : 's'} waiting for you.`
+          }
+          actions={inboxError ? (
+            <DashButton variant="ghost" onClick={loadInbox}>Retry</DashButton>
+          ) : undefined}
+          className="mb-0"
+        />
+        {inbox ? (
+          <div className="mt-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
+            {attentionTiles.map((tile) => {
+              const count = inbox.counts[tile.kind];
+              return (
+                <button
+                  key={tile.kind}
+                  type="button"
+                  onClick={() => navigate(tile.href)}
+                  aria-label={`${tile.label}: ${count}`}
+                  className="rounded-2xl border border-hairline bg-surface-2/60 p-4 text-left transition hover:-translate-y-px hover:shadow-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                    <span className={count > 0 ? 'text-primary' : ''}>{tile.icon}</span>
+                    {tile.label}
+                  </span>
+                  <span className="mt-2 block font-display text-3xl font-bold tabular-nums">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : inboxError ? (
+          <p className="mt-3 text-sm text-muted-foreground">
+            We could not load your waiting customers, bookings and questions. Nothing is shown as zero — please retry.
+          </p>
+        ) : (
+          <div className="mt-4 grid grid-cols-2 gap-3 xl:grid-cols-4" aria-label="Loading what needs your attention">
+            {[0, 1, 2, 3].map((i) => (
+              <Skeleton key={i} className="h-24 rounded-2xl border border-hairline" />
+            ))}
+          </div>
+        )}
+      </Panel>
 
       {(analyticsError || sessionsError || onboardingError || externalError) && !isBusy && (
         <ErrorBanner
@@ -370,96 +507,93 @@ export default function DashboardPage() {
           ))}
         </div>
       ) : !hasData ? (
-        <EmptyState
-          icon={<MessageSquare className="size-6" />}
-          title="Welcome to your Dashboard"
-          body="Start by uploading knowledge sources and installing the widget. Your analytics and metrics will appear here once you have conversations."
-          actions={
-            <>
-              <DashButton onClick={() => navigate(recommendedNextAction.startsWith('Install') ? '/dashboard/widget' : '/dashboard/knowledge')}>
-                <Upload className="size-4" /> Upload documents
-              </DashButton>
-              <DashButton variant="ghost" onClick={() => navigate('/dashboard/widget')}>
-                Install widget
-              </DashButton>
-            </>
-          }
-        />
+        <div className="space-y-6">
+          {finishSetupPanel}
+          <EmptyState
+            icon={<MessageSquare className="size-6" />}
+            title="Your results will appear here"
+            body="Once chat is on your website and customers start using it, you will see their chats, leads and bookings here. Start with the next setup step below."
+            actions={
+              <>
+                <DashButton onClick={() => navigate(recommendedNextAction.href)}>
+                  {recommendedNextAction.button}
+                </DashButton>
+                <DashButton variant="ghost" onClick={() => navigate('/dashboard/onboarding')}>
+                  Open setup guide
+                </DashButton>
+              </>
+            }
+          />
+        </div>
       ) : (
         <div className="space-y-6">
-          {/* ── AI Health + usage strip ── */}
-          <Panel className="flex flex-col gap-4 sm:gap-6 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex items-center gap-4">
-              <span className="grid size-12 place-items-center rounded-2xl bg-ember-soft text-primary">
-                <Activity className="size-6" />
-              </span>
-              <div>
-                <p className="text-xs uppercase tracking-wider text-muted-foreground">AI Health score</p>
-                <div className="mt-1.5 flex items-center gap-3">
-                  <div className="h-2 w-40 overflow-hidden rounded-full bg-surface-2">
-                    <div
-                      className={cn(
-                        'h-full rounded-full transition-all duration-500',
-                        healthScore === null ? 'bg-surface-2' : healthScore >= 70 ? 'bg-success' : healthScore >= 40 ? 'bg-warning-500' : 'bg-error-500',
-                      )}
-                      style={{ width: `${healthScore ?? 0}%` }}
-                    />
-                  </div>
-                  <span className="font-display text-2xl font-bold tabular-nums">{healthScore ?? '—'}</span>
-                </div>
-              </div>
-            </div>
-            <div className="grid w-full grid-cols-3 gap-3 sm:flex sm:w-auto sm:items-center sm:gap-6">
-              <div>
-                <p className="text-xs uppercase tracking-wider text-muted-foreground">Usage this month</p>
-                <p className="mt-1 font-display text-lg font-bold tabular-nums">
-                  {usageThisMonth === null || usageLimit === null
-                    ? '—'
-                    : <>{usageThisMonth} <span className="font-normal text-muted-foreground">/ {usageLimit}</span></>}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs uppercase tracking-wider text-muted-foreground">Grounded answers</p>
-                <p className="mt-1 font-display text-lg font-bold tabular-nums">
-                  {dashboard?.groundedAnswerRate != null ? `${Math.min(100, Math.round(dashboard.groundedAnswerRate))}%` : '—'}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs uppercase tracking-wider text-muted-foreground">Last update</p>
-                <p className="mt-1 font-display text-lg font-bold">{formatDate(progress?.updatedAt)}</p>
-              </div>
-            </div>
-          </Panel>
+          {finishSetupPanel}
 
-          {/* ── Key metrics ── */}
+          {/* ── Plain results ── */}
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <StatCard
               icon={<MessageSquare className="size-4" />}
               onClick={() => navigate('/dashboard/conversations')}
-              label="Conversations"
+              label="Customer chats"
               value={totalSessions.toLocaleString()}
               hint="All time"
+              help="Chats your agent has handled for visitors."
             />
             <StatCard
               icon={<Target className="size-4" />}
-              onClick={() => navigate('/dashboard/analytics')}
-              label="Qualification rate"
+              onClick={() => navigate('/dashboard/leads')}
+              label="Chats that became leads"
               value={resolutionRate === null ? '—' : `${resolutionRate}%`}
-              hint={resolutionRate === null ? 'Not loaded yet' : 'Lead captured or 3+ turns'}
+              hint={resolutionRate === null ? 'Not loaded yet' : 'Of all customer chats'}
+              help="Share of chats where a lead was captured or the conversation went past a quick hello."
             />
-            <StatCard
-              icon={<TrendingUp className="size-4" />}
-              onClick={() => navigate('/dashboard/analytics')}
-              label="Avg confidence"
-              value={avgConfidence === null ? '—' : `${avgConfidence}%`}
-              hint={avgConfidence === null ? 'Not measured yet' : 'Across measured sessions'}
-            />
+            {groundedRate !== null && (
+              <StatCard
+                icon={<BookOpen className="size-4" />}
+                onClick={() => navigate('/dashboard/knowledge')}
+                label="Answers from your info"
+                value={`${groundedRate}%`}
+                hint="Of measured answers"
+                help="Answers your agent based on the business info you gave it, instead of guessing."
+              />
+            )}
             <StatCard
               icon={<BookOpen className="size-4" />}
               onClick={() => navigate('/dashboard/knowledge')}
-              label="Knowledge coverage"
+              label="Business info added"
               value={knowledgeCoverage === null ? '—' : `${knowledgeCoverage}%`}
-              hint={totalDocs === null ? 'Document counts unavailable' : `${indexedDocs ?? '—'} of ${totalDocs} documents indexed`}
+              hint={totalDocs === null ? 'Document counts unavailable' : `${indexedDocs ?? '—'} of ${totalDocs} documents ready to use`}
+              help="How much of the info you added your agent can already use in answers."
+            />
+            {avgConfidence !== null && (
+              <StatCard
+                icon={<TrendingUp className="size-4" />}
+                onClick={() => navigate('/dashboard/analytics')}
+                label="How sure answers were"
+                value={`${avgConfidence}%`}
+                hint="Average across measured chats"
+                help="Higher means answers matched your business info more closely."
+              />
+            )}
+            <StatCard
+              icon={<Users className="size-4" />}
+              onClick={() => navigate('/dashboard/billing')}
+              label="Conversations used this month"
+              value={
+                usageThisMonth === null || usageLimit === null
+                  ? '—'
+                  : usageUnlimited
+                    ? `${usageThisMonth}`
+                    : `${usageThisMonth} of ${usageLimit}`
+              }
+              hint={
+                usageThisMonth === null || usageLimit === null
+                  ? 'Usage unavailable right now'
+                  : usageUnlimited
+                    ? 'Your plan has no monthly limit'
+                    : `Your plan includes ${usageLimit} a month`
+              }
+              help="Customer conversations counted against your plan this month."
             />
           </div>
 
@@ -467,36 +601,18 @@ export default function DashboardPage() {
           <Panel>
             <p className="text-xs uppercase tracking-wider text-muted-foreground">Recommended next move</p>
             <div className="mt-2 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <p className="max-w-xl text-sm leading-7 text-foreground/85">{recommendedNextAction}</p>
-              <DashButton onClick={() => navigate(recommendedNextAction.startsWith('Install') ? '/dashboard/widget' : '/dashboard/knowledge')}>
-                {recommendedNextAction.startsWith('Install') ? 'Install widget' : 'Go to knowledge'}
+              <p className="max-w-xl text-sm leading-7 text-foreground/85">{recommendedNextAction.text}</p>
+              <DashButton onClick={() => navigate(recommendedNextAction.href)}>
+                {recommendedNextAction.button}
                 <ArrowRight className="size-4" />
               </DashButton>
             </div>
           </Panel>
 
-          {/* ── Finish setup ── */}
+          {/* ── Recommendations (attention items first, never blank) ── */}
           <Panel>
             <PanelHead
-              title="Finish setup"
-              actions={
-                <Chip tone="primary">
-                  <Rocket className="size-3.5" /> {isOnboardingComplete ? 'Complete' : `${Math.min(3, ((totalDocs ?? 0) > 0 ? 1 : 0) + (dashboard?.widgetInstalled ? 1 : 0) + (totalSessions > 0 ? 1 : 0))} of 3 done`}
-                </Chip>
-              }
-            />
-            <div className="grid gap-3 sm:grid-cols-3">
-              <SetupStep done={(totalDocs ?? 0) > 0} label="Upload knowledge sources" to="/dashboard/knowledge" onNavigate={navigate} index={0} />
-              <SetupStep done={!!dashboard?.widgetInstalled} label="Install the widget" to="/dashboard/widget" onNavigate={navigate} index={1} />
-              <SetupStep done={totalSessions > 0} label="First visitor conversation" to="/dashboard/conversations" onNavigate={navigate} index={2} />
-            </div>
-            <p className="mt-4 text-sm leading-6 text-muted-foreground">{businessProfileSummary}</p>
-          </Panel>
-
-          {/* ── Recommendations ── */}
-          <Panel>
-            <PanelHead
-              title="Today's recommendations"
+              title="What to do next"
               actions={<Chip tone="primary"><span className="tabular-nums">{recommendations.length}</span></Chip>}
             />
             <div className="grid gap-2.5">
@@ -506,16 +622,16 @@ export default function DashboardPage() {
             </div>
           </Panel>
 
-          {/* ── Charts ── */}
-          <div className="grid gap-4 xl:grid-cols-3">
+          {/* ── Charts + detail panels ── */}
+          <div className="grid gap-4 lg:grid-cols-2">
             <Panel>
               <PanelHead
-                title="Conversations — last 7 days"
-                sub={totalSessions > sessions.length ? `Based on the latest ${sessions.length} of ${totalSessions} conversations.` : undefined}
+                title="Customer chats — last 7 days"
+                sub={totalSessions > sessions.length ? `Based on the latest ${sessions.length} of ${totalSessions} chats.` : undefined}
                 className="mb-0"
               />
               <div className="mt-6">
-                <BarChart data={dailyCounts} label="Conversations per day" max={maxDailyCount} height={160} />
+                <BarChart data={dailyCounts} label="Customer chats per day" max={maxDailyCount} height={160} />
                 <div className="mt-2 flex justify-between">
                   {last7Days.map((day, i) => (
                     <span key={i} className="text-[10px] text-muted-foreground">{day.slice(0, 3)}</span>
@@ -523,41 +639,22 @@ export default function DashboardPage() {
                 </div>
               </div>
             </Panel>
-            <Panel>
-              <PanelHead title="Confidence trend — last 7 days" className="mb-0" />
-              <div className="mt-6">
-                <ProgressIndicators data={dailyConfidence} days={last7Days} />
-              </div>
-            </Panel>
-            <Panel>
-              <PanelHead title="Business intelligence" className="mb-0" />
-              <div className="mt-4 space-y-3 text-sm">
-                <div>
-                  <p className="text-xs uppercase tracking-wider text-muted-foreground">Sales opportunity</p>
-                  <p className="mt-1 leading-6 text-foreground/85">{businessProfile?.recommendedNextAction || 'No sales-opportunity recommendation has been recorded yet. Review recent conversations to see what visitors ask about most.'}</p>
+            {confidenceMeasured && (
+              <Panel>
+                <PanelHead title="How sure answers were — last 7 days" className="mb-0" />
+                <div className="mt-6">
+                  <ProgressIndicators data={dailyConfidence} days={last7Days} />
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-2.5 py-1 text-xs font-medium">
-                    <Heart className="size-3 text-primary" /> Trust building
-                  </span>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-2.5 py-1 text-xs font-medium">
-                    <Star className="size-3 text-primary" /> Conversion focus
-                  </span>
-                </div>
-              </div>
-            </Panel>
-          </div>
-
-          {/* ── Knowledge sources + topics ── */}
-          <div className="grid gap-4 lg:grid-cols-2">
+              </Panel>
+            )}
             <Panel>
               <PanelHead
-                title="Top knowledge sources"
+                title="Business info your agent uses most"
                 actions={<Chip tone="primary"><span className="tabular-nums">{knowledgeSources.length} sources</span></Chip>}
                 className="mb-0"
               />
               {knowledgeSources.length === 0 ? (
-                <p className="mt-6 text-sm text-muted-foreground">{totalDocs === null ? 'Knowledge sources unavailable right now' : 'No knowledge sources indexed yet'}</p>
+                <p className="mt-6 text-sm text-muted-foreground">{totalDocs === null ? 'Business info unavailable right now' : 'No business info ready yet'}</p>
               ) : (
                 <div className="mt-4 space-y-2">
                   {knowledgeSources.map((source, i) => (
@@ -577,7 +674,9 @@ export default function DashboardPage() {
                         <span className="truncate text-sm">{source.name}</span>
                       </div>
                       <span className="ml-3 shrink-0 text-xs tabular-nums text-muted-foreground">
-                        {source.citationCount === undefined ? source.status : `${source.citationCount} citation${source.citationCount !== 1 ? 's' : ''}`}
+                        {source.citationCount === undefined
+                          ? source.status === 'indexed' ? 'Ready' : source.status === 'failed' ? 'Could not be read' : 'Preparing'
+                          : `used in ${source.citationCount} answer${source.citationCount !== 1 ? 's' : ''}`}
                       </span>
                     </div>
                   ))}
@@ -585,19 +684,19 @@ export default function DashboardPage() {
               )}
               {totalDocs !== null && totalDocs > 0 && (
                 <div className="mt-4 flex items-center justify-between border-t border-hairline pt-4 text-xs text-muted-foreground">
-                  <span>{indexedDocs ?? '—'} of {totalDocs} documents indexed</span>
-                  <span>{knowledgeCoverage === null ? 'Coverage unavailable' : `${knowledgeCoverage}% coverage`}</span>
+                  <span>{indexedDocs ?? '—'} of {totalDocs} documents ready</span>
+                  <span>{knowledgeCoverage === null ? 'Share ready unavailable' : `${knowledgeCoverage}% ready to use`}</span>
                 </div>
               )}
             </Panel>
             <Panel>
               <PanelHead
-                title="Conversation stages"
-                actions={<Chip tone="primary"><span className="tabular-nums">{topTopics.length} stages · recent {sessions.length}</span></Chip>}
+                title="Where customer chats got to"
+                actions={<Chip tone="primary"><span className="tabular-nums">latest {sessions.length} chats</span></Chip>}
                 className="mb-0"
               />
               {topTopics.length === 0 ? (
-                <p className="mt-6 text-sm text-muted-foreground">No conversation data yet</p>
+                <p className="mt-6 text-sm text-muted-foreground">No customer chats yet</p>
               ) : (
                 <div className="mt-4 space-y-2">
                   {topTopics.map((topic, i) => (
@@ -614,8 +713,8 @@ export default function DashboardPage() {
                           {i + 1}
                         </span>
                         <div className="min-w-0">
-                          <p className="truncate text-sm">{topic.topic}</p>
-                          <p className="text-[11px] text-muted-foreground">{topic.count} conversation{topic.count !== 1 ? 's' : ''}</p>
+                          <p className="truncate text-sm">{funnelLabel(topic.topic)}</p>
+                          <p className="text-[11px] text-muted-foreground">{topic.count} chat{topic.count !== 1 ? 's' : ''}</p>
                         </div>
                       </div>
                       <div className="ml-3 flex shrink-0 items-center gap-2">

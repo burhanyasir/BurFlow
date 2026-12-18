@@ -210,6 +210,7 @@ export function StatCard({
   label,
   value,
   hint,
+  help,
   onClick,
   ariaLabel,
 }: {
@@ -217,6 +218,8 @@ export function StatCard({
   label: string;
   value: string;
   hint?: string;
+  /** One plain sentence saying what this number means for the owner. */
+  help?: string;
   onClick?: () => void;
   ariaLabel?: string;
 }) {
@@ -228,6 +231,7 @@ export function StatCard({
       <p className="mt-3 break-words font-display text-2xl font-bold tabular-nums tracking-tight sm:mt-4 sm:text-3xl">{value}</p>
       <p className="mt-1 text-[13px] leading-snug text-muted-foreground sm:text-sm">{label}</p>
       {hint ? <p className="mt-2 text-xs text-muted-foreground/80">{hint}</p> : null}
+      {help ? <p className="mt-1 text-[11px] leading-snug text-muted-foreground/70">{help}</p> : null}
     </>
   );
   const base =
