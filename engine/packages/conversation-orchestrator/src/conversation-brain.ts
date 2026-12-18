@@ -89,7 +89,7 @@ import {
   ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, featuresReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
-  singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent,
+  singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply,
   isIntentChangeToPricing,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
@@ -2987,13 +2987,15 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Normalize only unambiguous intent words, routing copy only —
   // the original message stays for history/memory.
   const typoFix = (s: string) => s.replace(
-    /\b(prce|pric|prcie|prcing|pricng|shiping|shippng|shippping|delivry|delievery|retunrs|exchnage|availble|stok)\b/gi,
+    /\b(prce|pric|prcie|prcing|pricng|shiping|shippng|shippping|delivry|delievery|delivary|retunrs|retrun|exchnage|exchang|availble|stok|bandna|colur|discout|coupn)\b/gi,
     (w) => ({
       prce: 'price', pric: 'price', prcie: 'price', prcing: 'pricing',
       pricng: 'pricing', shiping: 'shipping', shippng: 'shipping',
       shippping: 'shipping', delivry: 'delivery', delievery: 'delivery',
       retunrs: 'returns', exchnage: 'exchange', availble: 'available',
-      stok: 'stock',
+      stok: 'stock', delivary: 'delivery', retrun: 'return',
+      exchang: 'exchange', bandna: 'bandana', colur: 'colour',
+      discout: 'discount', coupn: 'coupon',
     } as Record<string, string>)[w.toLowerCase()] || w);
   const routingMessage = typoFix(negatedIntent.negated ? negatedIntent.residual : message);
   // Intent change to pricing ("actually just pricing" escaping a
@@ -3117,7 +3119,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
     || clinicSafetyReply(message, visitorLanguage)
     || capabilityReply
     || (tenantOwnKnowledge
-      ? deterministicDecline(effectiveQuery, groundingKnowledge, visitorLanguage) : null);
+      ? deterministicDecline(effectiveQuery, groundingKnowledge, visitorLanguage,
+        capability.trialDemo ? 'saas' : capability.vertical) : null);
   // Filler/greeting reply is not a decline the dump can overturn:
   // deterministicDecline('Well', dump) is null, which nulled it and
   // sent the turn back to retrieval/LLM chunk dump live.
@@ -3125,7 +3128,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump) {
-        const dumpReply = deterministicDecline(effectiveQuery, dump, visitorLanguage);
+        const dumpReply = deterministicDecline(effectiveQuery, dump, visitorLanguage,
+          capability.trialDemo ? 'saas' : capability.vertical);
         // Dump carries the fact ranked chunks missed: let the
         // grounded path quote it. Dump carries a fuller deterministic
         // answer (contact channels, shipping ranges): prefer it.
@@ -3253,7 +3257,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
   }
 
   const groundedFallback = (): string =>
-    buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage) || OUT_OF_KNOWLEDGE_REPLY;
+    buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage)
+      || outOfKnowledgeReply(visitorLanguage, capability.trialDemo ? 'saas' : capability.vertical);
 
   // Fast factual path: a price/shipping/exchange/stock question that the
   // tenant's own chunks answer extractively never waits on an LLM. This
@@ -3361,7 +3366,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
         if (!groundingKnowledge) groundingKnowledge = dump;
         // Headline/total may quote a dump-only price; the verifier
         // grounds numbers against groundingKnowledge, so it joins.
-        else if (priceNeedsDump || quantityNeedsDump || bundleNeedsDump || productOrderTurn) {
+        else if (priceNeedsDump || quantityNeedsDump || bundleNeedsDump || productOrderTurn
+          // Comparison/objection quote dump-card prices; without the
+          // dump in the verifier corpus the grounded comparison was
+          // replaced by the generic decline ("vest vs bandana").
+          || salesIntent === 'comparison' || salesIntent === 'objection') {
           groundingKnowledge = `${groundingKnowledge}\n${dump}`;
         }
       }
@@ -3410,6 +3419,32 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
+  // Sibling headline guard ("well, how much is the cooling vest?"
+  // headlined the Harness at its compare-at A$84.95 live): when the
+  // extractive headline names a sibling form the visitor never
+  // asked for, replace it with the bound standalone card's own
+  // single price from the merged pool.
+  if (fastFactualAnswer && tenantOwnKnowledge
+    && ['harness', 'bandana', 'hammock', 'fountain', 'bottle', 'cleaner']
+      .some((f) => new RegExp(`\\b${f}\\b`, 'i').test(fastFactualAnswer!)
+        && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))) {
+    const namedTerms = message.toLowerCase().replace(/[^a-z ]/g, ' ')
+      .split(/\s+/).filter((w) => w.length > 2
+        && !/^(well|how|much|what|price|cost|the|for|and|please|total|want|need|dog|cat|pet)$/.test(w))
+      .map((w) => w.replace(/s$/, ''));
+    const card = allCards.find((c) => c.price && !isComboBundle(c.title)
+      && !['harness', 'bandana', 'hammock', 'fountain', 'bottle', 'cleaner']
+        .some((f) => new RegExp(`\\b${f}\\b`, 'i').test(c.title)
+          && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))
+      && namedTerms.length > 0
+      && namedTerms.every((t) => termInText(t, c.title)));
+    if (card) {
+      const price = singleVariantPrice(card) || card.price;
+      fastFactualAnswer = visitorLanguage === 'roman-urdu'
+        ? `${card.title} ki price ${price} hai.`
+        : `The ${card.title} is ${price}.`;
+    }
+  }
   // Comparison/objection need a priced card pool. Ranked chunks for
   // "cheapest product" live returned a competitor blog page and the
   // dump load can stall on the sync bridge, leaving <2 priced cards
@@ -3422,6 +3457,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
     && (salesIntent === 'comparison' || salesIntent === 'objection')
     && (allCards.filter((c) => c.price).length < 2
       || (salesIntent === 'comparison' && !genericCheapest && boundCards.length < 2)
+      // "vest vs bandana": bundle+bandana bound (2) while the vest
+      // single was missing from the pool, so no per-side retrieval
+      // ran and the bundle template answered. A vs ask needs two
+      // distinct non-bundle sides bound.
+      || (salesIntent === 'comparison' && /\b(vs\.?|versus)\b/i.test(message)
+        && boundCards.filter((c) => !isComboBundle(c.title)).length < 2)
       || (salesIntent === 'objection' && (boundCards.length === 0
         || !allCards.some((c) => c.compareAtPrice || /2[- ]?pack|bundle/i.test(c.title)))))) {
     try {
@@ -3430,7 +3471,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       // One retrieval per named product: a combined "vest hammock
       // price" query live returned prose guides, not product records.
       const segments = effectiveQuery.split(/\b(?:and|vs\.?|versus|or)\b/i)
-        .map((seg) => cleanTerms(seg)).filter((terms) => terms.length >= 2);
+        .map((seg) => cleanTerms(seg)).filter((terms) => terms.length >= 1);
       const cardQueries = salesIntent === 'comparison' && segments.length >= 2
         ? segments.slice(0, 3).map((terms) => `${terms.join(' ')} price`)
         : [boundCards[0] ? `${boundCards[0].title} price`
@@ -3647,7 +3688,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
         new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
       ]);
       if (careKnowledge) {
-        const retry = deterministicDecline(effectiveQuery, careKnowledge, visitorLanguage);
+        const retry = deterministicDecline(effectiveQuery, careKnowledge, visitorLanguage,
+          capability.trialDemo ? 'saas' : capability.vertical);
         if (retry && !/^which item/i.test(retry)) {
           declineReply = retry;
           groundingKnowledge = `${groundingKnowledge}\n${careKnowledge}`;
@@ -3698,6 +3740,21 @@ buyingIntentDetected: memory.buyingIntentDetected,
         if (advancedAnswer) groundingKnowledge = `${groundingKnowledge}\n${packKnowledge}`;
       }
     } catch {}
+  }
+  // Pet-heat need turn ("mera kutta garmi mein hai"): grounded
+  // cooling recommendation from priced cards, never the generic
+  // decline. On a tenant with no cooling card (SaaS homepage) the
+  // vertical decline wording answers instead.
+  if (tenantOwnKnowledge && !advancedAnswer && !fillerReply) {
+    const heatReply = buildPetHeatReply(message, allCards, visitorLanguage);
+    if (heatReply) {
+      advancedAnswer = heatReply;
+      declineReply = null;
+    } else if (/\b(kutta|kutte|billi)\b/i.test(message)
+      && /\b(garmi|garam)\b/i.test(message)
+      && capability.trialDemo) {
+      declineReply = outOfKnowledgeReply(visitorLanguage, 'saas');
+    }
   }
   // Quantity precedence parity (language routing): the Roman Urdu
   // form ("do vest kitne ke?") is rescued by the factual extractive
