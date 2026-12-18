@@ -30,43 +30,109 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
   let completeCalled = false;
   let fallbackTried = false;
 
-  // Free-text turns go through the full LLM pipeline and can exceed the
-  // stream ceiling while chip questions (fast deterministic answers)
-  // succeed — live 2026-12-18 every typed question showed 'temporarily
-  // unavailable'. A stream failure is therefore not final: retry once
-  // through the plain JSON chat endpoint before surfacing an error.
-  const fail = async (errorMsg: string): Promise<void> => {
-    if (completeCalled) return;
-    if (fallbackTried || signal?.aborted) { onError(errorMsg); return; }
-    fallbackTried = true;
+  const sleep = (ms: number): Promise<void> => new Promise((resolve) => {
+    if (signal?.aborted) { resolve(); return; }
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
+
+  // Expired/invalid widget token: exchange a fresh public token for
+  // this tenant and retry with it. Without this, stream and fallback
+  // fail identically with 401 and the visitor sees 'temporarily
+  // unavailable' for a question the server answers deterministically
+  // (live WagBreeze 2026-12-18, "book a demo").
+  const refreshToken = async (): Promise<boolean> => {
+    if (!tenantId) return false;
     try {
-      const fbController = new AbortController();
-      const fbTimer = setTimeout(() => fbController.abort(), 25_000);
-      const onOuter = () => fbController.abort();
-      if (signal) signal.addEventListener('abort', onOuter, { once: true });
-      let res: Response;
-      try {
-        res = await fetch(`${apiUrl}/api/chat`, {
-          method: 'POST',
-          headers: { ...headers, Accept: 'application/json' },
-          body: JSON.stringify(body),
-          signal: fbController.signal,
-        });
-      } finally {
-        clearTimeout(fbTimer);
-        if (signal) signal.removeEventListener('abort', onOuter);
-      }
-      if (!res?.ok) throw new Error(`HTTP ${res?.status}`);
+      const res = await fetch(
+        `${apiUrl}/api/widget/public-token?tenantId=${encodeURIComponent(tenantId)}`,
+        { signal },
+      );
+      if (!res?.ok) return false;
       const data = await res.json();
-      if (!data?.response) throw new Error('Empty response from server');
+      if (!data?.token) return false;
+      headers['x-widget-token'] = data.token;
+      options.onTokenRefreshed?.(data.token);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  type JsonAttempt = { ok: true } | { ok: false; status?: number };
+  const jsonAttempt = async (): Promise<JsonAttempt> => {
+    const fbController = new AbortController();
+    const fbTimer = setTimeout(() => fbController.abort(), 20_000);
+    const onOuter = () => fbController.abort();
+    if (signal) signal.addEventListener('abort', onOuter, { once: true });
+    try {
+      const res = await fetch(`${apiUrl}/api/chat`, {
+        method: 'POST',
+        headers: { ...headers, Accept: 'application/json' },
+        body: JSON.stringify(body),
+        signal: fbController.signal,
+      });
+      if (!res?.ok) return { ok: false, status: res?.status };
+      const data = await res.json();
+      if (!data?.response) return { ok: false };
       if (data.humanTakeover) options.onHumanTakeover?.();
       if (options.onUiState) {
         options.onUiState(data.uiState, data.cta, data.suggestedOptions, data.quickReplies, data.productCards, data.citations);
       }
       if (!completeCalled) { completeCalled = true; onComplete(data.response, data.turnId || ''); }
+      return { ok: true };
     } catch {
-      if (!signal?.aborted) onError(errorMsg);
+      return { ok: false };
+    } finally {
+      clearTimeout(fbTimer);
+      if (signal) signal.removeEventListener('abort', onOuter);
     }
+  };
+
+  // Retry ladder: a stream failure is never final on first sight.
+  // 401/403 -> refresh token once, retry. 429/5xx/network/timeout ->
+  // backoff JSON retries (1.5s, then 4s) so a restart/rate window
+  // does not swallow both attempts. Same idempotency key throughout,
+  // so no attempt can double-persist the visitor message. Worst-case
+  // settle ~25s stream + 1.5 + 20 + 4 + 20 = ~71s; the chat-ui
+  // watchdog (90s) outlasts it even under mobile timer throttling.
+  const fail = async (errorMsg: string, status?: number): Promise<void> => {
+    if (completeCalled) return;
+    if (fallbackTried || signal?.aborted) { onError(errorMsg); return; }
+    fallbackTried = true;
+    let lastStatus = status;
+    if (lastStatus === 401 || lastStatus === 403) {
+      if (await refreshToken()) {
+        const attempt = await jsonAttempt();
+        if (attempt.ok || signal?.aborted) return;
+        lastStatus = attempt.status;
+        if (lastStatus === 401 || lastStatus === 403) { onError(errorMsg); return; }
+      } else {
+        onError(errorMsg);
+        return;
+      }
+    } else {
+      await sleep(1_500);
+      if (signal?.aborted) return;
+      let attempt = await jsonAttempt();
+      if (attempt.ok || signal?.aborted) return;
+      lastStatus = attempt.status;
+      if (lastStatus === 401 || lastStatus === 403) {
+        if (await refreshToken()) {
+          attempt = await jsonAttempt();
+          if (attempt.ok || signal?.aborted) return;
+          lastStatus = attempt.status;
+        }
+      }
+    }
+    const retryable = lastStatus === undefined || lastStatus === 429 || lastStatus >= 500;
+    if (retryable && !signal?.aborted) {
+      await sleep(4_000);
+      if (signal?.aborted) return;
+      const attempt = await jsonAttempt();
+      if (attempt.ok || signal?.aborted) return;
+    }
+    if (!signal?.aborted) onError(errorMsg);
   };
 
   // Hard 25s ceiling for the stream attempt: a hung server must fall
@@ -118,7 +184,7 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
     } catch {}
     console.error('[BurFlow Widget] HTTP error:', errorMsg, 'status:', response.status);
     cleanupTimeout();
-    await fail(errorMsg);
+    await fail(errorMsg, response.status);
     return;
   }
 

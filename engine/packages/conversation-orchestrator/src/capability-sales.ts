@@ -382,6 +382,30 @@ export function buildCapabilityAnswer(
       `${parts.join(' ')}${tail}`);
   }
 
+  // What the product does: a suggested chip on the homepage that
+  // generic-declined live (2026-12-18). Same evidence gate as the
+  // widget answer below; composed only from listed capabilities.
+  if (/^\s*(what does (your|the|this) product do|what is (your|the|this) product|what does it do|what do you (do|offer)|tell me about (your|the) product)\s*[?.!]*$/.test(m)) {
+    const scan = /\bscans? your website\b|\blearns? your (offers?|products?|services?|website)\b/i.test(kb);
+    const snippet = /\b(widget snippet|single snippet|embed)\b/i.test(kb);
+    const grounded = /\b(grounded|verified answers?|honest declines?)\b/i.test(kb);
+    const leads = /\b(captures? leads?|lead capture|qualif\w+)\b/i.test(kb);
+    const booking = /\b(books? demos?|demo booking|booking requests?|book a demo)\b/i.test(kb);
+    if (scan || snippet || hasPlans) {
+      const bits = [
+        scan ? 'scans your website to learn your products, pricing and policies' : '',
+        snippet ? 'runs on your site as a chat widget you embed with one snippet' : 'runs on your website',
+        grounded ? 'answers visitors only from your own knowledge, with honest declines instead of invented facts' : 'answers visitor questions from your own content',
+        leads ? 'captures and qualifies leads for your team' : '',
+        booking ? 'takes demo and appointment booking requests' : '',
+      ].filter(Boolean);
+      return say(language,
+        `It is an AI sales agent for your website: it ${bits.join(', ')}. Want pricing, or shall I book a demo so you can see it on your own site?`,
+        `Ye aap ki website ke liye AI sales agent hai: ye ${bits.join(', ')}.`);
+    }
+    return null;
+  }
+
   // What the widget does (evidence-gated on widget/snippet/scan
   // wording in the tenant knowledge or the BurFlow supplement).
   if (/\b(what does (the |this |your )?widget do|what is (the |this )?widget|how does (the |this |your )?widget work)\b/.test(m)) {

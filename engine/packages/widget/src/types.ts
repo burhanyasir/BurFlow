@@ -100,6 +100,9 @@ export interface StreamClientOptions {
   onComplete: (fullContent: string, turnId: string) => void;
   onUiState?: (uiState: ConversationUIState | undefined, cta?: Record<string, unknown>, suggestedOptions?: string[], quickReplies?: SmartButton[], productCards?: any[], citations?: any[]) => void;
   onHumanTakeover?: () => void;
+  /** Called when a 401/403 forced a public-token refresh mid-send,
+   *  so the widget config keeps the fresh token for later turns. */
+  onTokenRefreshed?: (token: string) => void;
   onError: (error: string) => void;
   signal?: AbortSignal;
 }

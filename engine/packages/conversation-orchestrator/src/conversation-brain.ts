@@ -84,7 +84,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, vagueBestProductReply, featuresReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, vagueBestProductReply, featuresReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard,
@@ -3126,6 +3126,18 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // never the size list, never a decline, never invented facts.
   const statedRecall = buildStatedFactsRecall(message, historyTexts, visitorLanguage);
   if (statedRecall) declineReply = statedRecall;
+
+  // Store scope + deals (live WagBreeze 2026-12-18): SaaS-funnel
+  // wording and integrations asks on a store got generic declines /
+  // privacy-policy chunk dumps, and the Deals chip declined while a
+  // Christmas Sale was live. Deterministic scope/sale answers win
+  // over a generic decline; safety/filler replies keep precedence.
+  if (!fillerReply && !clinicSafetyReply(message, visitorLanguage)) {
+    const scopeOrDeals = storeScopeReply(message, capability)
+      || dealsReply(message, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`);
+    if (scopeOrDeals) declineReply = scopeOrDeals;
+  }
 
   // Signup intent on a SaaS tenant: deterministic next step, never a
   // random free-tool chunk that happens to contain the word "free"

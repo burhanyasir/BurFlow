@@ -18,13 +18,18 @@ describe('streamChat hang protection', () => {
       apiUrl: 'https://example.test', tenantId: 't1', message: 'How much is the dog cooling vest?',
       onToken: vi.fn(), onDone: vi.fn(), onComplete: vi.fn(), onError,
     } as any);
+    // Ladder: 25s stream + 1.5s backoff + 20s JSON + 4s backoff + 20s JSON.
     await vi.advanceTimersByTimeAsync(25_000);
-    await vi.advanceTimersByTimeAsync(25_000);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await vi.advanceTimersByTimeAsync(4_000);
+    await vi.advanceTimersByTimeAsync(20_000);
     await done;
     expect(onError).toHaveBeenCalledWith('Response timed out');
   });
 
   it('empty complete event with failing fallback surfaces an error, not an empty bubble', async () => {
+    vi.useFakeTimers();
     const encoder = new TextEncoder();
     const body = new ReadableStream({
       start(controller) {
@@ -38,10 +43,12 @@ describe('streamChat hang protection', () => {
       json: async () => ({}),
     }) as any;
     const onError = vi.fn(); const onComplete = vi.fn();
-    await streamChat({
+    const done = streamChat({
       apiUrl: 'https://example.test', tenantId: 't1', message: 'price?',
       onToken: vi.fn(), onDone: vi.fn(), onComplete, onError,
     } as any);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await done;
     expect(onComplete).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledWith('Empty response from server');
   });
