@@ -189,6 +189,66 @@ describe('batch3 delivery geography scope', () => {
     const a = buildGroundedExtractiveAnswer('Can you deliver to me?', RANKED)!;
     expect(a).not.toMatch(/don't have delivery/i);
   });
+  it('Roman Urdu "Karachi tak delivery hai?" gets the RU scope line first', () => {
+    const a = buildGroundedExtractiveAnswer('Karachi tak delivery hai?', RANKED, 'roman-urdu')!;
+    expect(a).toMatch(/Karachi delivery mere paas listed nahi hai/);
+    expect(a).toMatch(/sirf Australia/);
+    expect(a.indexOf('Karachi')).toBeLessThan(a.indexOf('shipping free'));
+  });
+  it('brain: "Karachi tak delivery hai?" never implies Karachi delivery', async () => {
+    const a = await ask('Karachi tak delivery hai?');
+    expect(a).toMatch(/listed nahi hai/);
+    expect(a).not.toMatch(/tracking milti hai/);
+  });
+  it('Roman Urdu variants scope: lowercase, Lahore mein, Pakistan no-postposition', () => {
+    for (const q of ['karachi tak delivery hai?', 'Lahore mein delivery hoti hai?',
+      'Pakistan delivery hoti hai?']) {
+      const a = buildGroundedExtractiveAnswer(q, RANKED, 'roman-urdu')!;
+      expect(a, q).toMatch(/listed nahi hai/);
+    }
+  });
+  it('Australian place in Roman Urdu gets no scope decline', () => {
+    const a = buildGroundedExtractiveAnswer('Sydney tak delivery hai?', RANKED, 'roman-urdu')!;
+    expect(a).not.toMatch(/listed nahi hai/);
+    expect(a).toMatch(/free/i);
+  });
+  it('"kal tak delivery hai?" is a deadline, not a place scope decline', () => {
+    const a = buildGroundedExtractiveAnswer('kal tak delivery hai?', RANKED, 'roman-urdu')!;
+    expect(a).not.toMatch(/listed nahi hai/);
+  });
+  it('bare tracking mention never promises tracking; promised tracking does', () => {
+    const bare = `${RANKED}\n[Help — WagBreeze Australia] If your tracking has not updated, contact us.`;
+    const a = buildGroundedExtractiveAnswer('Karachi tak delivery hai?', bare, 'roman-urdu')!;
+    expect(a).not.toMatch(/tracking milti hai/);
+    // Promised tracking may be stated for an in-scope destination;
+    // a scope-declined destination never gets a tracking implication.
+    const promised = RANKED.replace('after dispatch.',
+      'after dispatch. Tracking is provided once your order is dispatched.');
+    const b = buildGroundedExtractiveAnswer('Karachi tak delivery hai?', promised, 'roman-urdu')!;
+    expect(b).toMatch(/listed nahi hai/);
+    expect(b).not.toMatch(/tracking milti hai/);
+    const splitKb = [
+      '[Shipping Policy] Free shipping Australia-wide.',
+      'Orders are usually dispatched within 1-3 business days.',
+      'Estimated delivery is 7-17 days after dispatch.',
+      'Tracking is provided once your order is dispatched.',
+    ].join('\n');
+    const c = buildGroundedExtractiveAnswer('Sydney tak delivery hai?', splitKb, 'roman-urdu')!;
+    expect(c).toMatch(/tracking milti hai/);
+    const bareSplit = splitKb.replace('Tracking is provided once your order is dispatched.',
+      'If your tracking has not updated, contact us.');
+    const d = buildGroundedExtractiveAnswer('Sydney tak delivery hai?', bareSplit, 'roman-urdu')!;
+    expect(d).not.toMatch(/tracking milti hai/);
+  });
+  it('brain: English quantity variants all surface the A$99.95 pack total', async () => {
+    for (const q of ['two vests total?', 'total for two vests?',
+      '2 vests price?', 'What if I buy two vests?']) {
+      const a = await ask(q);
+      expect(a, q).toContain('99.95');
+      expect(a, q).not.toContain('24.95');
+      expect(a, q).not.toMatch(/don't have that in the details/i);
+    }
+  });
   it('extractProductCards dump pool carries the vest pack variant', () => {
     const cards = extractProductCards(DUMP, 96);
     const vest = cards.find((c) => /Dog Cooling Vest/.test(c.title))!;
