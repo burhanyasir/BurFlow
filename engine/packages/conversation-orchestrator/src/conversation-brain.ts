@@ -3579,6 +3579,57 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
+  // Quantity precedence parity (language routing): the Roman Urdu
+  // form ("do vest kitne ke?") is rescued by the factual extractive
+  // path (kitne is a factual intent), but the English form ("two
+  // vests total?") had no rescue — when the card binder missed the
+  // live KB shape, the derived singles total was verifier-declined
+  // and the priced ask deflected generically, every time. Before
+  // any derived-total fallback, quote the listed pack form
+  // extractively with a synthetic pack query over ranked + dump.
+  // Pack-form guard is load-bearing: a bare single price must
+  // never be quoted as the quantity total, and a sibling pack
+  // (harness/bandana) must never answer a vest ask.
+  if (tenantOwnKnowledge && quantityAsk
+    && (!advancedAnswer || !/\d+\.\d{2}/.test(advancedAnswer)
+      || !new RegExp(`\\b${quantityAsk}[- ]?pack\\b`, 'i').test(advancedAnswer))) {
+    try {
+      const namedTerms = Array.from(new Set(
+        `${message} ${historyTexts.join(' ')}`.toLowerCase()
+          .replace(/[^a-z ]/g, ' ').split(/\s+/)
+          .filter((w) => w.length > 2
+            && !/^(what|buy|two|three|four|five|six|seven|eight|nine|ten|dogs|dog|cat|cats|for|and|the|how|much|price|cost|want|need|total|please|get|pack|kitne|kitna|kitni|qeemat|keemat|hai|hain|chahiye|mujhe|liye|do|teen|char|paanch|panch)$/.test(w))
+          .map((w) => w.replace(/s$/, ''))));
+      const dump = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
+      const corpus = dump && !groundingKnowledge.includes(dump)
+        ? `${groundingKnowledge}\n${dump}` : groundingKnowledge;
+      const packQuery = namedTerms.length
+        ? `${namedTerms.join(' ')} ${quantityAsk}-pack price`
+        : `${quantityAsk}-pack price`;
+      const retry = buildGroundedExtractiveAnswer(packQuery, corpus, visitorLanguage);
+      const siblingForms = ['harness', 'bandana', 'hammock', 'fountain',
+        'bottle', 'cleaner', 'sprinkler', 'mat'];
+      if (retry && /\d+\.\d{2}/.test(retry)
+        && new RegExp(`\\b${quantityAsk}[- ]?pack\\b`, 'i').test(retry)
+        && !/\b(bundle|combo)\b/i.test(retry)
+        && (namedTerms.length === 0
+          || namedTerms.some((t) => new RegExp(`\\b${t}`, 'i').test(retry)))
+        && !siblingForms.some((f) => new RegExp(`\\b${f}\\b`, 'i').test(retry)
+          && !new RegExp(`\\b${f}\\b`, 'i').test(message))) {
+        advancedAnswer = retry;
+        groundingKnowledge = corpus;
+      }
+    } catch {}
+  }
+  // A grounded quantity answer beats a generic decline (same rule
+  // as the bare-pack path): declineReply precedence answered
+  // "two vests total?" with a deflection while a priced total sat
+  // in advancedAnswer. Safety replies keep precedence.
+  if (quantityAsk && advancedAnswer && declineReply
+    && !fillerReply && !capabilityReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    declineReply = null;
+  }
   // Retrieval returned nothing (race loss / no provider): the
   // quantity x listed-single total is still grounded and beats a
   // generic deflection on a priced ask. The pack form was already
@@ -3587,6 +3638,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
   if (tenantOwnKnowledge && quantityAsk && !advancedAnswer) {
     advancedAnswer = buildQuantityAnswer(
       message, allCards, visitorLanguage, historyTexts);
+    if (advancedAnswer && declineReply && !fillerReply && !capabilityReply
+      && !clinicSafetyReply(message, visitorLanguage)) {
+      declineReply = null;
+    }
   }
   // Faulty/damaged answer missing the remedy: retry the dump so
   // refund-or-replacement is stated, not contact details alone.

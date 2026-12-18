@@ -2329,7 +2329,7 @@ export function deterministicDecline(
       delivery ? `estimated delivery is ${delivery[1]} after dispatch` : '',
     ].filter(Boolean).join(', and ');
     return say(
-      `I can't give an exact arrival date — delivery timing is an estimate, not a guarantee.${facts ? ` What is listed is: ${facts}.` : ''}${/\btracking\b/i.test(kb) ? ' Tracking is provided once your order is on its way.' : ''}`,
+      `I can't give an exact arrival date — delivery timing is an estimate, not a guarantee.${facts ? ` What is listed is: ${facts}.` : ''}${/\btracking (is )?(provided|included)\b|\btracking number\b|\btrack your order\b|\bwith tracking\b/i.test(kb) ? ' Tracking is provided once your order is on its way.' : ''}`,
       `Main exact arrival date nahi de sakta — delivery time andaza hai, guarantee nahi.${facts ? ` Listed timeframe ye hai: ${facts}.` : ''}`);
   }
   // Payment: checkout facts only. Return-postage lines contain the
@@ -3200,8 +3200,16 @@ export function buildGroundedExtractiveAnswer(
     // place outside the evidenced scope gets an honest scope line
     // first; a place the knowledge itself lists, an Australian
     // place, or listed worldwide/international shipping does not.
+    // Roman Urdu postpositions carry the destination too:
+    // "Karachi tak delivery hai?", "Lahore mein delivery hoti
+    // hai?", "Pakistan delivery hoti hai?" — the mein-only shape
+    // missed tak/no-postposition asks live, so the generic
+    // free-shipping copy answered as if it covered Karachi while
+    // the English form scoped honestly. Lowercase places count.
     const destMatch = message.match(/\b(?:deliver|ship|send|post|dispatch)(?:s|ed|ing)?\s+(?:to|in)\s+(?:the\s+)?([A-Za-z][A-Za-z'’-]*(\s+[A-Z][A-Za-z'’-]*)*)/)
-      || message.match(/^\s*([A-Z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:mein|main)\b[^?]*\b(deliver|delivery|ship|bhej)/i);
+      || message.match(/^\s*([A-Za-z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:tak|mein|main|ko)\b[^?]*\b(deliver\w*|delivery|ship\w*|bhej\w*|pohnch\w*)/i)
+      || message.match(/\b(?:deliver\w*|delivery|ship\w*|bhej\w*)\b[^?]{0,30}?\b([A-Za-z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:tak|mein|main|ko)\b/i)
+      || message.match(/^\s*([A-Za-z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:delivery|deliver\w*|shipping|ship\w*)\b[^?]*\b(hoti|hota|hai|hain|milegi|milega|bhej\w*)\b/i);
     const AU_PLACES = new Set(['australia', 'australian', 'sydney', 'melbourne',
       'brisbane', 'perth', 'adelaide', 'canberra', 'hobart', 'darwin',
       'newcastle', 'wollongong', 'geelong', 'cairns', 'townsville',
@@ -3210,7 +3218,13 @@ export function buildGroundedExtractiveAnswer(
     const NON_PLACES = new Set(['me', 'my', 'home', 'the', 'this', 'that',
       'it', 'us', 'you', 'customers', 'customer', 'checkout', 'door',
       'address', 'store', 'shop', 'office', 'work', 'school', 'all',
-      'anywhere', 'everywhere', 'here', 'there']);
+      'anywhere', 'everywhere', 'here', 'there',
+      // "tak" is also a deadline ("kal tak delivery hai?" = by
+      // tomorrow), and sentence-start shipping words are not
+      // places ("delivery tak kitne din?", "free delivery hai?").
+      'kal', 'aaj', 'parso', 'sham', 'subah', 'kab', 'kitne', 'kitna',
+      'delivery', 'deliver', 'shipping', 'ship', 'free', 'express',
+      'same', 'cash', 'order', 'parcel', 'package']);
     const destination = destMatch ? destMatch[1].trim() : null;
     const destinationOutsideScope = !!destination
       && !NON_PLACES.has(destination.toLowerCase())
@@ -3220,6 +3234,11 @@ export function buildGroundedExtractiveAnswer(
     const australiaScopeEarly = (freeFact.scope && /australia/i.test(freeFact.scope))
       || /\b(ship|shipping|deliver\w*)\b[^.]{0,40}\b(within australia|australia-wide|in australia)\b/i.test(knowledge)
       || /\bfree (shipping|delivery)\b[^.]{0,40}\baustralia/i.test(knowledge);
+    // Tracking is promised only when the knowledge promises it —
+    // a bare "tracking" mention (FAQ/help chunk) appended
+    // "tracking milti hai" live with no evidence behind it.
+    const trackingPromised = /\btracking (is )?(provided|included)\b|\btracking number\b|\btrack your order\b|\bwith tracking\b/i
+      .test(knowledge);
     if (facts.length > 0 || guaranteeAsk || (destinationOutsideScope && australiaScopeEarly)) {
       const priceLine = priceLineFor();
       if (language === 'roman-urdu') {
@@ -3240,7 +3259,8 @@ export function buildGroundedExtractiveAnswer(
           : /weeks/i.test(t || '') ? 'haftay' : 'din';
         if (dispatch && range(dispatch)) parts.push(`Order aam tor par ${range(dispatch)} ${unitOf(dispatch)} mein dispatch ho jata hai.`);
         if (delivery && range(delivery)) {
-          const tracking = /\btracking\b/i.test(knowledge) ? ', aur tracking milti hai' : '';
+          const tracking = trackingPromised && !destinationOutsideScope
+            ? ', aur tracking milti hai' : '';
           parts.push(`Dispatch ke baad delivery ka andaza ${range(delivery)} ${unitOf(delivery)} hai${tracking}.`);
         }
         if (parts.length > (priceLine ? 1 : 0)) return parts.join(' ');
@@ -3261,7 +3281,7 @@ export function buildGroundedExtractiveAnswer(
         && !/\b(new zealand|united states|international|worldwide)\b/i.test(knowledge)
         ? `Free shipping is listed for Australia only — I don't have free shipping to New Zealand or the US listed here, so I can't promise it there.`
         : null;
-      const trackingLine = /\btracking\b/i.test(knowledge)
+      const trackingLine = trackingPromised && !destinationOutsideScope
         && !facts.join(' ').match(/\btracking\b/i)
         && /\b(how long|delivery|arrive|when)\b/i.test(message)
         ? 'Tracking is provided once your order is on its way.'
