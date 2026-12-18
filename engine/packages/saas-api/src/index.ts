@@ -374,6 +374,15 @@ app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY, NODE_ENV));
 // requestId "unknown" because this ran after the parsers).
 app.use(requestContextMiddleware);
 
+// Permissions-Policy is the one standard hardening header helmet does not
+// emit. The API needs no camera/microphone/geolocation/payment/USB access;
+// denying them costs the widget and chat surfaces nothing (they are fetch
+// endpoints, and checkout/sign-in happen via top-level redirects).
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()');
+  next();
+});
+
 // Response timing/logging also runs from the start so early failures
 // (parse errors, 429s, 404s) are logged and counted, not just routed
 // requests.
