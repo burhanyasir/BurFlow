@@ -46,6 +46,37 @@ function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
   });
 }
 
+// Plain words for raw statuses, and waiting items first (oldest waiting
+// first, so nobody sits unanswered while newer items jump the queue).
+function humanise(value: string | null | undefined): string {
+  if (!value) return '—';
+  const words = String(value).replace(/[_-]+/g, ' ').trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : '—';
+}
+
+function ticketStatusLabel(status: string): string {
+  if (status === 'open') return 'Waiting for you';
+  if (status === 'replied') return 'You replied';
+  if (status === 'closed') return 'Closed';
+  return humanise(status);
+}
+
+function paymentStatusLabel(status: string): string {
+  if (status === 'pending') return 'Waiting for you';
+  if (status === 'approved') return 'Approved';
+  if (status === 'rejected') return 'Rejected';
+  return humanise(status);
+}
+
+function planLabel(plan: string | null | undefined): string {
+  return humanise(plan);
+}
+
+const timeOf = (value: string | null | undefined) => {
+  const t = value ? new Date(value).getTime() : NaN;
+  return Number.isNaN(t) ? 0 : t;
+};
+
 export default function OwnerInbox() {
   const [tab, setTab] = useState<InboxTab>('tickets');
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
@@ -79,9 +110,9 @@ export default function OwnerInbox() {
     if (paymentsRes.status === 'fulfilled') setPayments(paymentsRes.value.payments || []);
     // Surface partial failures instead of silently showing empty lists.
     const failed = [
-      ticketsRes.status === 'rejected' ? 'support tickets' : null,
-      chatRes.status === 'rejected' ? 'sales agent conversations' : null,
-      paymentsRes.status === 'rejected' ? 'payments' : null,
+      ticketsRes.status === 'rejected' ? 'support messages' : null,
+      chatRes.status === 'rejected' ? 'customer chats' : null,
+      paymentsRes.status === 'rejected' ? 'payment proofs' : null,
     ].filter(Boolean);
     setError(failed.length ? `Could not load ${failed.join(', ')}. Lists shown may be incomplete — retry before acting.` : null);
     setLoading(false);
@@ -98,7 +129,7 @@ export default function OwnerInbox() {
       const res = await ownerFetch<{ messages: SupportMessage[] }>(`/tickets/${ticket.id}`);
       setTicketMessages(res.messages || []);
     } catch (err: any) {
-      setError(err?.message || 'Could not load this ticket thread. Retry before replying.');
+      setError(err?.message || 'Could not load this support conversation. Retry before replying.');
     }
   };
 
@@ -117,14 +148,14 @@ export default function OwnerInbox() {
   };
 
   const closeTicket = async (ticket: SupportTicket) => {
-    if (!window.confirm(`Close the support ticket "${ticket.subject}" from ${ticket.user_email}?`)) return;
+    if (!window.confirm(`Close the support conversation "${ticket.subject}" from ${ticket.user_email}? They can still email you.`)) return;
     setActionBusy('close');
     try {
       await ownerFetch(`/tickets/${ticket.id}/close`, { method: 'POST' });
       await loadInbox();
       if (selectedTicket?.id === ticket.id) setSelectedTicket(null);
     } catch (err: any) {
-      setError(err?.message || 'Could not close this ticket.');
+      setError(err?.message || 'Could not close this support conversation.');
     } finally { setActionBusy(null); }
   };
 
@@ -137,7 +168,7 @@ export default function OwnerInbox() {
       const res = await ownerFetch<{ messages: ChatMessage[] }>(`/agent-conversations/${conv.id}/messages`);
       setConvMessages(res.messages || []);
     } catch (err: any) {
-      setError(err?.message || 'Could not load this conversation. Retry before replying.');
+      setError(err?.message || 'Could not load this customer chat. Retry before replying.');
     }
   };
 
@@ -155,32 +186,40 @@ export default function OwnerInbox() {
   };
 
   const approvePayment = async (payment: PaymentConfirmation) => {
-    if (!window.confirm(`Approve ${payment.amount} ${payment.currency} from ${payment.user_email} and activate the ${payment.requested_plan} plan?`)) return;
+    if (!window.confirm(`Approve ${payment.amount} ${payment.currency} from ${payment.user_email} and start their ${planLabel(payment.requested_plan)} plan?`)) return;
     setActionBusy('approve');
     try {
       await ownerFetch(`/payments/${payment.id}/approve`, { method: 'POST', body: JSON.stringify({ notes: 'Approved via inbox' }) });
       await loadInbox();
       setSelectedPayment(null);
     } catch (err: any) {
-      setError(err?.message || 'Approval failed — the payment is still pending. Check before retrying.');
+      setError(err?.message || 'Approval failed — this payment is still waiting for you. Check before retrying.');
     } finally { setActionBusy(null); }
   };
 
   const rejectPayment = async (payment: PaymentConfirmation) => {
-    if (!window.confirm(`Reject the ${payment.amount} ${payment.currency} ${payment.requested_plan} payment from ${payment.user_email}? The plan will not be activated.`)) return;
+    if (!window.confirm(`Reject the ${payment.amount} ${payment.currency} ${planLabel(payment.requested_plan)} payment from ${payment.user_email}? Their plan will not start.`)) return;
     setActionBusy('reject');
     try {
       await ownerFetch(`/payments/${payment.id}/reject`, { method: 'POST', body: JSON.stringify({ reason: 'Rejected' }) });
       await loadInbox();
       setSelectedPayment(null);
     } catch (err: any) {
-      setError(err?.message || 'Rejection failed — the payment is still pending.');
+      setError(err?.message || 'Rejection failed — this payment is still waiting for you.');
     } finally { setActionBusy(null); }
   };
 
   const fmtDate = (d: string | null) => d ? new Date(d).toLocaleString() : '—';
   const openTickets = tickets.filter(t => t.status === 'open').length;
   const pendingPayments = payments.filter(p => p.status === 'pending').length;
+  const ticketRank = (t: SupportTicket) => t.status === 'open' ? 0 : t.status === 'replied' ? 1 : 2;
+  const sortedTickets = [...tickets].sort((a, b) =>
+    ticketRank(a) - ticketRank(b) ||
+    (ticketRank(a) === 0 ? timeOf(a.updated_at) - timeOf(b.updated_at) : timeOf(b.updated_at) - timeOf(a.updated_at)));
+  const sortedPayments = [...payments].sort((a, b) =>
+    (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1) ||
+    (a.status === 'pending' ? timeOf(a.created_at) - timeOf(b.created_at) : timeOf(b.created_at) - timeOf(a.created_at)));
+  const sortedConvs = [...chatConvs].sort((a, b) => timeOf(b.last_message_at) - timeOf(a.last_message_at));
   const hasSelection = !!(selectedTicket || selectedConv || selectedPayment);
   const clearSelection = () => { setSelectedTicket(null); setSelectedConv(null); setSelectedPayment(null); };
   const backButton = (
@@ -205,14 +244,24 @@ export default function OwnerInbox() {
       {/* Sidebar / list: full width on mobile until an item is opened */}
       <div className={cn('shrink-0 overflow-y-auto border-hairline md:w-72 md:border-r', hasSelection ? 'hidden md:block' : 'w-full')}>
         <div className="p-4">
-          <h2 className="font-display text-sm font-bold tracking-tight mb-3 flex items-center gap-2">
-            <Inbox className="size-4 text-warning-300" /> Inbox
+          <h2 className="font-display text-base font-bold tracking-tight flex items-center gap-2">
+            <Inbox className="size-4 text-warning-300" /> Needs your reply
           </h2>
+          <p className="mb-3 mt-1 text-xs leading-relaxed text-muted-foreground">
+            Support messages, customer chats and payment proofs. Anything waiting for you is listed first, oldest first.
+          </p>
+          {!loading && !error && (
+            <p className="mb-3 rounded-xl border border-hairline bg-surface-2 px-3 py-2 text-xs leading-relaxed text-foreground">
+              {openTickets + pendingPayments === 0
+                ? 'All clear — nothing is waiting for you here.'
+                : `${openTickets} support ${openTickets === 1 ? 'message' : 'messages'} and ${pendingPayments} payment ${pendingPayments === 1 ? 'proof' : 'proofs'} waiting for you.`}
+            </p>
+          )}
           <div className="space-y-1">
             {([
-              { key: 'tickets' as InboxTab, label: 'Support Tickets', icon: <MessageSquare className="size-3.5" />, badge: openTickets },
-              { key: 'conversations' as InboxTab, label: 'Sales Agent Conversations', icon: <Mail className="size-3.5" />, badge: null },
-              { key: 'payments' as InboxTab, label: 'Payments', icon: <CreditCard className="size-3.5" />, badge: pendingPayments },
+              { key: 'tickets' as InboxTab, label: 'Support messages', icon: <MessageSquare className="size-3.5" />, badge: openTickets },
+              { key: 'conversations' as InboxTab, label: 'Customer chats', icon: <Mail className="size-3.5" />, badge: null },
+              { key: 'payments' as InboxTab, label: 'Payment proofs to check', icon: <CreditCard className="size-3.5" />, badge: pendingPayments },
             ]).map(item => (
               <button
                 key={item.key}
@@ -226,7 +275,7 @@ export default function OwnerInbox() {
                 {item.icon}
                 <span className="flex-1 text-left">{item.label}</span>
                 {item.badge !== null && item.badge > 0 && (
-                  <span className="rounded-full bg-warning-300/20 px-1.5 py-0.5 text-xs font-bold text-warning-300">{item.badge}</span>
+                  <span aria-label={`${item.badge} waiting for you`} title={`${item.badge} waiting for you`} className="rounded-full bg-warning-300/20 px-1.5 py-0.5 text-xs font-bold text-warning-300">{item.badge}</span>
                 )}
               </button>
             ))}
@@ -238,39 +287,61 @@ export default function OwnerInbox() {
           {loading ? (
             <div className="flex items-center justify-center py-8"><Loader2 className="size-4 animate-spin text-muted-foreground" /></div>
           ) : tab === 'tickets' ? (
-            tickets.length === 0 ? <p className="p-4 text-xs text-muted-foreground text-center">No tickets</p> :
-            tickets.map(t => (
+            sortedTickets.length === 0 ? (
+              <div className="p-4 text-center">
+                <p className="text-sm font-medium text-foreground">No support messages.</p>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">When a customer asks BurFlow for help, their message appears here, waiting ones first.</p>
+                {pendingPayments > 0
+                  ? <button type="button" onClick={() => setTab('payments')} className="mt-3 inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Check {pendingPayments} waiting payment {pendingPayments === 1 ? 'proof' : 'proofs'}</button>
+                  : <button type="button" onClick={loadInbox} className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold"><RefreshCw className="size-4" /> Refresh</button>}
+              </div>
+            ) :
+            sortedTickets.map(t => (
               <button key={t.id} aria-current={selectedTicket?.id === t.id || undefined} onClick={() => openTicket(t)} className={cn('w-full border-b border-hairline px-4 py-3 text-left transition hover:bg-surface-2', selectedTicket?.id === t.id && 'bg-surface-2')}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium min-w-0 flex-1 truncate">{t.user_email}</span>
-                  <span className={cn('rounded-full px-1.5 py-0.5 text-xs font-bold uppercase', t.status === 'open' ? 'bg-warning-300/20 text-warning-300' : t.status === 'replied' ? 'bg-info-300/20 text-info-300' : 'bg-surface-2 text-muted-foreground')}>{t.status}</span>
+                  <span className={cn('rounded-full px-1.5 py-0.5 text-xs font-bold', t.status === 'open' ? 'bg-warning-300/20 text-warning-300' : t.status === 'replied' ? 'bg-info-300/20 text-info-300' : 'bg-surface-2 text-muted-foreground')}>{ticketStatusLabel(t.status)}</span>
                 </div>
                 <p className="text-xs text-muted-foreground mt-0.5 truncate">{t.subject}</p>
-                <p className="text-xs text-muted-foreground/60 mt-0.5">{fmtDate(t.updated_at)}</p>
+                <p className="text-xs text-muted-foreground/60 mt-0.5">{t.status === 'open' ? 'Waiting since' : 'Last update'} {fmtDate(t.updated_at)}</p>
               </button>
             ))
           ) : tab === 'conversations' ? (
-            chatConvs.length === 0 ? <p className="p-4 text-xs text-muted-foreground text-center">No conversations</p> :
-            chatConvs.map(c => (
+            sortedConvs.length === 0 ? (
+              <div className="p-4 text-center">
+                <p className="text-sm font-medium text-foreground">No customer chats yet.</p>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">When a visitor talks to a business agent on its website, the chat appears here so you can read it or reply yourself.</p>
+                <button type="button" onClick={loadInbox} className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold"><RefreshCw className="size-4" /> Refresh</button>
+              </div>
+            ) :
+            sortedConvs.map(c => (
               <button key={c.id} aria-current={selectedConv?.id === c.id || undefined} onClick={() => openConversation(c)} className={cn('w-full border-b border-hairline px-4 py-3 text-left transition hover:bg-surface-2', selectedConv?.id === c.id && 'bg-surface-2')}>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium min-w-0 flex-1 truncate">{c.tenant_name || c.session_id.slice(0, 8)}</span>
-                  <span className="text-xs text-muted-foreground">{c.message_count} msgs</span>
+                  <span className="text-sm font-medium min-w-0 flex-1 truncate">{c.tenant_name || 'Customer chat'}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{c.message_count} {c.message_count === 1 ? 'message' : 'messages'}</span>
                 </div>
                 <p className="text-xs text-muted-foreground mt-0.5 truncate">{c.last_message || 'No messages yet'}</p>
-                <p className="text-xs text-muted-foreground/60 mt-0.5">{fmtDate(c.last_message_at)}</p>
+                <p className="text-xs text-muted-foreground/60 mt-0.5">{c.status ? `${humanise(c.status)} · ` : ''}Last message {fmtDate(c.last_message_at)}</p>
               </button>
             ))
           ) : (
-            payments.length === 0 ? <p className="p-4 text-xs text-muted-foreground text-center">No payments</p> :
-            payments.map(p => (
+            sortedPayments.length === 0 ? (
+              <div className="p-4 text-center">
+                <p className="text-sm font-medium text-foreground">No payment proofs.</p>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">When someone pays outside the normal checkout and sends proof, it appears here for you to approve or reject.</p>
+                {openTickets > 0
+                  ? <button type="button" onClick={() => setTab('tickets')} className="mt-3 inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Read {openTickets} waiting support {openTickets === 1 ? 'message' : 'messages'}</button>
+                  : <button type="button" onClick={loadInbox} className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold"><RefreshCw className="size-4" /> Refresh</button>}
+              </div>
+            ) :
+            sortedPayments.map(p => (
               <button key={p.id} aria-current={selectedPayment?.id === p.id || undefined} onClick={() => { setSelectedPayment(p); setSelectedTicket(null); setSelectedConv(null); }} className={cn('w-full border-b border-hairline px-4 py-3 text-left transition hover:bg-surface-2', selectedPayment?.id === p.id && 'bg-surface-2')}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-medium min-w-0 flex-1 truncate">{p.user_email}</span>
-                  <span className={cn('rounded-full px-1.5 py-0.5 text-xs font-bold uppercase', p.status === 'pending' ? 'bg-warning-300/20 text-warning-300' : p.status === 'approved' ? 'bg-success-300/20 text-success-300' : 'bg-error-300/20 text-error-300')}>{p.status}</span>
+                  <span className={cn('rounded-full px-1.5 py-0.5 text-xs font-bold', p.status === 'pending' ? 'bg-warning-300/20 text-warning-300' : p.status === 'approved' ? 'bg-success-300/20 text-success-300' : 'bg-error-300/20 text-error-300')}>{paymentStatusLabel(p.status)}</span>
                 </div>
-                <p className="text-xs text-muted-foreground mt-0.5 capitalize">{p.requested_plan} plan &middot; {p.amount} {p.currency}</p>
-                <p className="text-xs text-muted-foreground/60 mt-0.5">{fmtDate(p.created_at)}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">{planLabel(p.requested_plan)} plan &middot; {p.amount} {p.currency}</p>
+                <p className="text-xs text-muted-foreground/60 mt-0.5">{p.status === 'pending' ? 'Waiting since' : 'Sent'} {fmtDate(p.created_at)}</p>
               </button>
             ))
           )}
@@ -283,11 +354,11 @@ export default function OwnerInbox() {
           <div className="flex h-full items-center justify-center">
             <div className="text-center">
               <Inbox className="mx-auto mb-3 size-8 text-muted-foreground/40" />
-              <p className="text-sm text-muted-foreground">Select a conversation from the sidebar</p>
+              <p className="text-sm font-medium text-foreground">Pick an item on the left to open it.</p>
               <p className="mt-1 text-xs text-muted-foreground/60">
-                {tab === 'tickets' && 'View support tickets from dashboard users'}
-                {tab === 'conversations' && 'Read sales agent conversations from the landing page'}
-                {tab === 'payments' && 'Review payment confirmations and activate plans'}
+                {tab === 'tickets' && (openTickets > 0 ? `${openTickets} support ${openTickets === 1 ? 'message is' : 'messages are'} waiting for your reply.` : 'Support messages from your customers appear here.')}
+                {tab === 'conversations' && 'Read what visitors said to a business agent, and reply yourself if needed.'}
+                {tab === 'payments' && (pendingPayments > 0 ? `${pendingPayments} payment ${pendingPayments === 1 ? 'proof needs' : 'proofs need'} your decision.` : 'Check payment proof here, then approve to start the plan or reject it.')}
               </p>
             </div>
           </div>
@@ -298,48 +369,51 @@ export default function OwnerInbox() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
                   <h3 className="break-words text-base font-bold">Payment from {selectedPayment.user_email}</h3>
-                  <p className="text-xs text-muted-foreground">{selectedPayment.requested_plan} plan &middot; {selectedPayment.amount} {selectedPayment.currency} &middot; {['year', 'yearly', 'annual'].includes(selectedPayment.billing_period) ? 'yearly' : 'monthly'}</p>
+                  <p className="text-xs text-muted-foreground">{planLabel(selectedPayment.requested_plan)} plan &middot; {selectedPayment.amount} {selectedPayment.currency} &middot; paid {['year', 'yearly', 'annual'].includes(selectedPayment.billing_period) ? 'yearly' : 'monthly'}</p>
                 </div>
-                <span className={cn('rounded-full px-2.5 py-1 text-xs font-bold uppercase', selectedPayment.status === 'pending' ? 'bg-warning-300/20 text-warning-300' : selectedPayment.status === 'approved' ? 'bg-success-300/20 text-success-300' : 'bg-error-300/20 text-error-300')}>{selectedPayment.status}</span>
+                <span className={cn('rounded-full px-2.5 py-1 text-xs font-bold', selectedPayment.status === 'pending' ? 'bg-warning-300/20 text-warning-300' : selectedPayment.status === 'approved' ? 'bg-success-300/20 text-success-300' : 'bg-error-300/20 text-error-300')}>{paymentStatusLabel(selectedPayment.status)}</span>
               </div>
             </div>
             <div className="flex-1 overflow-y-auto px-4 py-6 space-y-6 sm:px-6">
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="rounded-xl border border-hairline bg-surface-2 p-4 space-y-2">
-                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Bank Account</p>
+                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Account they paid into</p>
                   <p className="break-all font-mono text-lg font-bold">{selectedPayment.wallet_account}</p>
                 </div>
                 <div className="rounded-xl border border-hairline bg-surface-2 p-4 space-y-2">
-                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Submitted</p>
+                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Proof sent on</p>
                   <p className="text-sm">{fmtDate(selectedPayment.created_at)}</p>
                 </div>
               </div>
 
               {selectedPayment.screenshot_url ? (
                 <div className="space-y-2">
-                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Payment Screenshot</p>
+                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Payment proof they sent</p>
                   <div className="rounded-xl border border-hairline overflow-hidden">
-                    <img src={selectedPayment.screenshot_url} alt="Payment screenshot" className="w-full max-h-[500px] object-contain bg-black/20" />
+                    <img src={selectedPayment.screenshot_url} alt="Payment proof sent by the customer" className="w-full max-h-[500px] object-contain bg-black/20" />
                   </div>
                 </div>
               ) : (
                 <div className="rounded-xl border border-dashed border-hairline bg-surface-2 p-6 text-center">
-                  <p className="text-sm text-muted-foreground">No screenshot uploaded</p>
-                  <p className="text-xs text-muted-foreground/60 mt-1">The user hasn't uploaded a payment screenshot yet.</p>
+                  <p className="text-sm font-medium text-foreground">No payment proof was sent.</p>
+                  <p className="text-xs text-muted-foreground/60 mt-1">Check the amount and account above before approving — there is no picture to check against.</p>
                 </div>
               )}
 
               {selectedPayment.status === 'pending' && (
+                <>
+                <p className="text-sm text-muted-foreground">Next step: check the proof matches the amount and account, then approve to start their plan — or reject it.</p>
                 <div className="flex flex-wrap gap-3">
                   <button type="button" onClick={() => approvePayment(selectedPayment)} disabled={actionBusy !== null} aria-busy={actionBusy === 'approve'} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-success-300/25 px-5 py-2.5 text-sm font-semibold text-success-500 transition hover:bg-success-300/40 disabled:cursor-not-allowed disabled:opacity-60">
                     {actionBusy === 'approve' ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle className="size-4" />}
-                    {actionBusy === 'approve' ? 'Approving…' : 'Approve & Activate Plan'}
+                    {actionBusy === 'approve' ? 'Approving…' : 'Approve & start their plan'}
                   </button>
                   <button type="button" onClick={() => rejectPayment(selectedPayment)} disabled={actionBusy !== null} aria-busy={actionBusy === 'reject'} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-error-300/25 px-5 py-2.5 text-sm font-semibold text-error-500 transition hover:bg-error-300/40 disabled:cursor-not-allowed disabled:opacity-60">
                     {actionBusy === 'reject' ? <Loader2 className="size-4 animate-spin" /> : <XCircle className="size-4" />}
-                    {actionBusy === 'reject' ? 'Rejecting…' : 'Reject'}
+                    {actionBusy === 'reject' ? 'Rejecting…' : 'Reject payment'}
                   </button>
                 </div>
+                </>
               )}
             </div>
           </div>
@@ -358,7 +432,7 @@ export default function OwnerInbox() {
                   </a>
                   <button type="button" onClick={() => closeTicket(selectedTicket)} disabled={actionBusy !== null} aria-busy={actionBusy === 'close'} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-hairline bg-surface-2 px-3 py-1.5 text-sm text-muted-foreground transition hover:bg-surface disabled:cursor-not-allowed disabled:opacity-60">
                     {actionBusy === 'close' ? <Loader2 className="size-4 animate-spin" /> : <XCircle className="size-4" />}
-                    {actionBusy === 'close' ? 'Closing…' : 'Close'}
+                    {actionBusy === 'close' ? 'Closing…' : 'Close conversation'}
                   </button>
                 </div>
               </div>
@@ -394,20 +468,20 @@ export default function OwnerInbox() {
           <div className="flex h-full flex-col">
             <div className="border-b border-hairline px-4 py-4 sm:px-6">
               {backButton}
-              <h3 className="break-words text-base font-bold">{selectedConv.tenant_name || 'Sales Agent'}</h3>
-              <p className="text-xs text-muted-foreground">Session: {selectedConv.session_id.slice(0, 12)}... &middot; {selectedConv.message_count} messages</p>
+              <h3 className="break-words text-base font-bold">{selectedConv.tenant_name || 'Customer chat'}</h3>
+              <p className="text-xs text-muted-foreground">{selectedConv.message_count} {selectedConv.message_count === 1 ? 'message' : 'messages'} &middot; started {fmtDate(selectedConv.started_at)}{selectedConv.status ? ` &middot; ${humanise(selectedConv.status)}` : ''}</p>
             </div>
             <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3 sm:px-6">
               {convMessages.map(m => (
                 <div key={m.id} className={cn('max-w-[92%] sm:max-w-[80%] rounded-2xl px-4 py-3', m.role === 'user' ? 'bg-surface-2 border border-hairline' : m.sender === 'agent' ? 'ml-auto bg-warning-300/10 border border-warning-300/20' : 'ml-auto bg-primary/10 border border-primary/20')}>
-                  <p className="text-xs font-medium mb-1">{m.role === 'user' ? 'Visitor' : m.sender === 'agent' ? 'Agent (Human)' : 'Sales Agent'}</p>
+                  <p className="text-xs font-medium mb-1">{m.role === 'user' ? 'Customer' : m.sender === 'agent' ? 'You (human reply)' : 'BurFlow agent'}</p>
                   <p className="text-sm whitespace-pre-wrap">{m.content}</p>
                   <p className="text-xs text-muted-foreground/60 mt-1">{fmtDate(m.created_at)}</p>
                 </div>
               ))}
             </div>
             <div className="border-t border-hairline px-4 py-3 sm:px-6">
-              <label htmlFor="owner-conv-reply" className="mb-1.5 block text-sm font-medium text-foreground">Reply as human agent</label>
+              <label htmlFor="owner-conv-reply" className="mb-1.5 block text-sm font-medium text-foreground">Reply yourself — the customer sees a human reply</label>
               <div className="flex items-end gap-2">
                 <textarea
                   id="owner-conv-reply"
@@ -415,7 +489,7 @@ export default function OwnerInbox() {
                   value={convReply}
                   onChange={e => setConvReply(e.target.value)}
                   onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendConvReply(); } }}
-                  placeholder="Reply as human agent… (Enter to send, Shift+Enter for a new line)"
+                  placeholder="Write your reply… (Enter to send, Shift+Enter for a new line)"
                   className="min-w-0 flex-1 resize-y rounded-xl border border-hairline bg-surface-2 px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                 />
                 <button type="button" onClick={sendConvReply} disabled={sendingConvReply || !convReply.trim()} aria-busy={sendingConvReply} className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground transition hover:bg-primary/90 disabled:opacity-50">

@@ -5,7 +5,7 @@ import { PageHead, Panel, StatCard, DashButton } from '../../../components/dash/
 import { useAuth } from '../../../lib/auth-context';
 import { useToast } from '../../../components/ui/Toast';
 import { API_BASE } from '../../../lib/api-client';
-import { Users, Calendar, Globe, TrendingUp, Search, ChevronLeft, ChevronRight, RefreshCw, ExternalLink, X, AlertTriangle } from 'lucide-react';
+import { Users, Calendar, Globe, TrendingUp, Search, ChevronLeft, ChevronRight, RefreshCw, ExternalLink, X, AlertTriangle, Mail } from 'lucide-react';
 
 function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('owner_token');
@@ -22,10 +22,10 @@ const NAV_ITEMS = [
   { label: 'Dashboard', href: '/dashboard' },
   { label: 'Conversations', href: '/dashboard/conversations' },
   { label: 'Analytics', href: '/dashboard/analytics' },
-  { label: 'Knowledge', href: '/dashboard/knowledge' },
-  { label: 'Widget', href: '/dashboard/widget' },
+  { label: 'Business info', href: '/dashboard/knowledge' },
+  { label: 'Website chat', href: '/dashboard/widget' },
   { label: 'Billing', href: '/dashboard/billing' },
-  { label: 'Owner', href: '/owner' },
+  { label: 'Owner panel', href: '/owner' },
 ];
 
 interface SignupItem {
@@ -36,6 +36,7 @@ interface SignupItem {
   website: string;
   createdAt: string;
   scanned: boolean | null;
+  plan?: string | null;
 }
 
 interface SignupStats {
@@ -92,8 +93,8 @@ export default function SignupDashboard() {
       setStatsError(null);
     } catch (err: any) {
       // Never render a failed load as zero signups.
-      setStatsError(err?.message || 'Failed to load signup stats');
-      addToast('Failed to load signup stats', 'error');
+      setStatsError(err?.message || 'Signup numbers could not be loaded');
+      addToast('Signup numbers could not be loaded', 'error');
     } finally {
       setStatsLoading(false);
     }
@@ -108,8 +109,8 @@ export default function SignupDashboard() {
       setPageData(data);
       setListError(null);
     } catch (err: any) {
-      setListError(err?.message || 'Failed to load signups');
-      addToast('Failed to load signups', 'error');
+      setListError(err?.message || 'The signup list could not be loaded');
+      addToast('The signup list could not be loaded', 'error');
     } finally {
       setLoading(false);
     }
@@ -129,6 +130,13 @@ export default function SignupDashboard() {
 
 
   const items = pageData?.items || [];
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const isToday = (item: SignupItem) => item.createdAt?.slice(0, 10) === todayKey;
+  const stageLabel = (item: SignupItem) => isToday(item) ? 'New today' : 'Signed up earlier';
+  const planAtSignup = (item: SignupItem) => item.plan
+    ? `${item.plan.charAt(0).toUpperCase() + item.plan.slice(1)} plan at signup`
+    : null;
+  const noWebsiteOnPage = items.filter((item) => !item.website).length;
   const total = pageData?.total || 0;
   const totalPages = pageData?.totalPages || 1;
 
@@ -144,8 +152,8 @@ export default function SignupDashboard() {
     >
       <div className="space-y-6">
         <PageHead
-          title="Signup Dashboard"
-          sub="Monitor new owner registrations, website scan status, and conversion metrics."
+          title="New signups"
+          sub="People who created a BurFlow account, newest first. There is no approval step here — they already have accounts. Use their website and email to follow up."
           actions={
             <DashButton variant="ghost" onClick={handleRefresh}>
               <RefreshCw className="size-4" /> Refresh
@@ -157,46 +165,85 @@ export default function SignupDashboard() {
           <div role="alert" className="flex flex-wrap items-center gap-3 rounded-2xl border border-error-500/40 bg-error-300/20 px-4 py-3">
             <AlertTriangle className="size-5 shrink-0 text-error-500" />
             <p className="min-w-0 flex-1 text-sm text-foreground">
-              {statsError && <>Signup stats could not be loaded ({statsError}). </>}
+              {statsError && <>Signup numbers could not be loaded ({statsError}). </>}
               {listError && <>The signup list could not be loaded ({listError}). </>}
-              Figures below are not shown as zero.
+              Missing numbers are shown as a dash, never as zero.
             </p>
             <DashButton variant="ghost" onClick={handleRefresh}><RefreshCw className="size-4" /> Retry</DashButton>
           </div>
+        )}
+
+        {/* Needs your attention — from the numbers/list already loaded */}
+        {!statsLoading && !loading && (
+          <section aria-labelledby="signup-attention-heading" className="rounded-2xl border border-warning-300/30 bg-warning-300/5 p-5">
+            <h2 id="signup-attention-heading" className="text-lg font-bold tracking-tight">Needs your attention</h2>
+            {statsError || listError ? (
+              <p className="mt-2 text-sm text-muted-foreground">We could not finish checking new signups, so this is not an all-clear. Use Retry above, then look again.</p>
+            ) : stats && stats.today === 0 && noWebsiteOnPage === 0 ? (
+              <p className="mt-2 text-sm text-muted-foreground">All clear — nobody signed up today, and everyone on this page gave a website.</p>
+            ) : (
+              <ul className="mt-3 space-y-3">
+                {!!stats && stats.today > 0 && (
+                  <li className="flex flex-wrap items-center gap-3 rounded-xl border border-hairline bg-surface px-4 py-3">
+                    <span className="grid size-10 shrink-0 place-items-center rounded-full bg-warning-300/20 text-base font-bold tabular-nums text-warning-300">{stats.today}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-semibold text-foreground">{stats.today} {stats.today === 1 ? 'person' : 'people'} signed up today</span>
+                      <span className="block text-xs leading-relaxed text-muted-foreground">They are at the top of the list below, marked “New today”.</span>
+                    </span>
+                    <a href="#signup-list" className="inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">See the list</a>
+                  </li>
+                )}
+                {noWebsiteOnPage > 0 && (
+                  <li className="flex flex-wrap items-center gap-3 rounded-xl border border-hairline bg-surface px-4 py-3">
+                    <span className="grid size-10 shrink-0 place-items-center rounded-full bg-warning-300/20 text-base font-bold tabular-nums text-warning-300">{noWebsiteOnPage}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-semibold text-foreground">{noWebsiteOnPage} on this page gave no website</span>
+                      <span className="block text-xs leading-relaxed text-muted-foreground">Without a website there is nothing for BurFlow to learn from yet. Email them and ask for their website link.</span>
+                    </span>
+                    <a href="#signup-list" className="inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">See who they are</a>
+                  </li>
+                )}
+              </ul>
+            )}
+          </section>
         )}
 
         {/* Metric cards */}
         <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
           <StatCard
             icon={<Users className="size-4" />}
-            label="Total Registrations"
+            label="All signups ever"
             value={statsLoading || statsError || !stats ? '—' : String(stats.total)}
-            hint="All-time signups"
+            hint="Every account created, from the start"
           />
           <StatCard
             icon={<Calendar className="size-4" />}
-            label="Today's Signups"
+            label="Signed up today"
             value={statsLoading || statsError || !stats ? '—' : String(stats.today)}
-            hint="Registered today"
+            hint="New accounts today — these people may need a welcome follow-up"
           />
           <StatCard
             icon={<Globe className="size-4" />}
-            label="Widget colour detected"
+            label="Brand colour found"
             value={statsLoading || statsError || !stats ? '—' : String(stats.scannedWebsites)}
-            hint="Workspaces with a detected brand colour"
+            hint="Businesses where BurFlow found a brand colour from their website (all businesses, not only these signups)"
           />
           <StatCard
             icon={<TrendingUp className="size-4" />}
-            label="Colour-detected ratio"
+            label="Share with colour found"
             value={statsLoading || statsError || !stats ? '—' : `${stats.conversionRate}%`}
-            hint="Detected-colour workspaces vs signups"
+            hint="Colour-found businesses compared with all signups — a rough guide only, not sales"
           />
         </div>
 
         {/* Signups table */}
         <Panel>
+          <div id="signup-list" className="scroll-mt-24">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-lg font-bold tracking-tight">Recent Signups</h2>
+            <div>
+              <h2 className="text-lg font-bold tracking-tight">Latest signups</h2>
+              <p className="mt-1 text-sm text-muted-foreground">“New today” means they signed up today. Next step is on every row: open their website, or email them.</p>
+            </div>
             <div className="relative w-full sm:w-auto">
               <label htmlFor="signup-search" className="sr-only">Search signups by name, email, or company</label>
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -226,7 +273,13 @@ export default function SignupDashboard() {
                 <DashButton variant="ghost" className="mt-3" onClick={loadSignups}><RefreshCw className="size-4" /> Retry</DashButton>
               </div>
             ) : items.length === 0 ? (
-              <p className="rounded-2xl border border-dashed border-hairline p-4 text-center text-sm text-muted-foreground">No signups found{search ? ' matching your search.' : '.'}</p>
+              <div className="rounded-2xl border border-dashed border-hairline p-4 text-center">
+                <p className="text-sm font-medium text-foreground">{search ? 'No signups match your search.' : 'No signups yet.'}</p>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{search ? 'Try a different name, email or business, or clear the search.' : 'When someone creates a BurFlow account, they appear here, newest first.'}</p>
+                {search
+                  ? <DashButton variant="ghost" className="mt-3" onClick={() => handleSearchChange('')}>Clear search</DashButton>
+                  : <a href="/owner" className="mt-3 inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Go to owner panel</a>}
+              </div>
             ) : items.map((item) => (
               <article key={item.id} className="rounded-2xl border border-hairline bg-surface-2/50 p-4">
                 <div className="flex items-start justify-between gap-3">
@@ -236,27 +289,39 @@ export default function SignupDashboard() {
                   </div>
                   <span className="shrink-0 text-xs text-muted-foreground">{formatRelativeTime(item.createdAt)}</span>
                 </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${isToday(item) ? 'bg-warning-300/20 text-warning-300' : 'bg-surface text-muted-foreground'}`}>{stageLabel(item)}</span>
+                  <span className="rounded-full bg-surface px-2 py-0.5 text-xs font-medium text-muted-foreground">{item.website ? 'Website given' : 'No website given'}</span>
+                  {planAtSignup(item) && <span className="rounded-full bg-surface px-2 py-0.5 text-xs font-medium text-muted-foreground">{planAtSignup(item)}</span>}
+                </div>
                 {item.company && <p className="mt-2 text-sm text-foreground">{item.company}</p>}
-                <p className="mt-1 text-xs text-muted-foreground">{item.website ? 'Website given' : 'No website'}</p>
-                {item.website && (
-                  <a href={item.website} target="_blank" rel="noopener noreferrer" className="mt-2 inline-flex min-h-11 items-center gap-1 break-all text-sm font-medium text-primary hover:underline">
-                    {item.website.replace(/^https?:\/\//, '').replace(/\/$/, '')} <ExternalLink className="size-3.5 shrink-0" />
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                  {item.website ? 'Next step: open their website to see the business, then follow up by email if needed.' : 'Next step: email them and ask for their website link so BurFlow can learn about their business.'}
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {item.website && (
+                    <a href={item.website} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-1 break-all rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">
+                      Open website <ExternalLink className="size-3.5 shrink-0" />
+                    </a>
+                  )}
+                  <a href={`mailto:${item.email}`} className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground">
+                    <Mail className="size-4" /> Email them
                   </a>
-                )}
+                </div>
               </article>
             ))}
           </div>
 
           <div className="mt-5 hidden overflow-x-auto sm:block">
-            <table className="w-full min-w-[640px] text-left text-sm" aria-label="Recent signups">
+            <table className="w-full min-w-[640px] text-left text-sm" aria-label="Latest signups">
               <thead>
                 <tr className="border-b border-hairline text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  <th scope="col" className="pb-3 pr-4">Name</th>
+                  <th scope="col" className="pb-3 pr-4">Person</th>
                   <th scope="col" className="pb-3 pr-4">Email</th>
-                  <th scope="col" className="hidden pb-3 pr-4 md:table-cell">Company / Website</th>
-                  <th scope="col" className="hidden pb-3 pr-4 sm:table-cell">Signed Up</th>
-                  <th scope="col" className="pb-3 pr-4">Status</th>
-                  <th scope="col" className="pb-3 text-right">Actions</th>
+                  <th scope="col" className="hidden pb-3 pr-4 md:table-cell">Business / website</th>
+                  <th scope="col" className="hidden pb-3 pr-4 sm:table-cell">Signed up</th>
+                  <th scope="col" className="pb-3 pr-4">Where they are</th>
+                  <th scope="col" className="pb-3 text-right">Next step</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-hairline">
@@ -280,8 +345,11 @@ export default function SignupDashboard() {
                 ) : items.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-sm text-muted-foreground">
-                      No signups found{search ? ' matching your search.' : '.'}
-                      {search && <span className="mt-3 block"><DashButton variant="ghost" onClick={() => handleSearchChange('')}>Clear search</DashButton></span>}
+                      <p className="font-medium text-foreground">{search ? 'No signups match your search.' : 'No signups yet.'}</p>
+                      <p className="mt-1 text-xs">{search ? 'Try a different name, email or business, or clear the search.' : 'When someone creates a BurFlow account, they appear here, newest first.'}</p>
+                      {search
+                        ? <span className="mt-3 block"><DashButton variant="ghost" onClick={() => handleSearchChange('')}>Clear search</DashButton></span>
+                        : <a href="/owner" className="mt-3 inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">Go to owner panel</a>}
                     </td>
                   </tr>
                 ) : (
@@ -312,22 +380,28 @@ export default function SignupDashboard() {
                         <span className="text-muted-foreground">{formatRelativeTime(item.createdAt)}</span>
                       </td>
                       <td className="py-3 pr-4">
-                        <span className="text-xs text-muted-foreground">{item.website ? 'Website given' : 'No website'}</span>
+                        <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${isToday(item) ? 'bg-warning-300/20 text-warning-300' : 'bg-surface-2 text-muted-foreground'}`}>{stageLabel(item)}</span>
+                        <span className="mt-1 block text-xs text-muted-foreground">{item.website ? 'Website given' : 'No website given'}{planAtSignup(item) ? ` · ${planAtSignup(item)}` : ''}</span>
                       </td>
                       <td className="py-3 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
                           {item.website && (
                             <a
                               href={item.website}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="grid size-11 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground"
-                              title="View Website"
-                              aria-label="View website"
+                              className="inline-flex min-h-11 items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-3 text-xs font-semibold text-primary transition hover:bg-primary/20"
                             >
-                              <ExternalLink className="size-3.5" />
+                              Open website <ExternalLink className="size-3.5" />
                             </a>
                           )}
+                          <a
+                            href={`mailto:${item.email}`}
+                            className="inline-flex min-h-11 items-center gap-1 rounded-full border border-hairline bg-surface px-3 text-xs font-semibold text-foreground transition hover:bg-surface-2"
+                            title={item.website ? 'Email this person' : 'Email them and ask for their website link'}
+                          >
+                            <Mail className="size-3.5" /> {item.website ? 'Email them' : 'Email for website'}
+                          </a>
                         </div>
                       </td>
                     </tr>
@@ -366,6 +440,7 @@ export default function SignupDashboard() {
               </div>
             </div>
           )}
+          </div>
         </Panel>
       </div>
     </DashboardLayout>
