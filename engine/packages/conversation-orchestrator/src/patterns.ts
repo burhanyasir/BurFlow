@@ -1,7 +1,19 @@
 // Canonical pattern definitions — single source of truth
 // All modules MUST import from here; no inline regex duplicates allowed.
 
-export const GREETING_PATTERNS = /^(?:hi|hello|hey|howdy|greetings|welcome|salam|assalamu alaikum|aoa|good morning|good afternoon|good evening|good day|yo|sup|heya|nice to meet you)\b/i;
+// Elongated spellings (hiii, heyyy, helloo, yooo) and common variants
+// (hiya, hallo, hola, salaam, assalamualaikum, wassup) are greetings
+// too — live 2026-12-18 typed variants fell through to retrieval and
+// dumped catalogue chunks or showed 'temporarily unavailable' while
+// chip questions worked. Free-text must have chip parity.
+export const GREETING_PATTERNS = /^(?:hi+|hello+|hey+|howdy|greetings|welcome|sala+a*m|assalamu?\s?alaikum|aoa|good morning|good afternoon|good evening|good day|yo+|sup|heya|hiya|hallo|hola|wassup|what'?s up|nice to meet you)\b/i;
+
+// Whole-message discourse markers / fillers ("Well", "hmm", "ok").
+// These carry no question: routing them to retrieval matched words
+// inside catalogue copy ("pairs well") and dumped product chunks at
+// the visitor (live WagBreeze 2026-12-18). Anchored to the whole
+// message so "well, what is the price?" still answers the question.
+export const FILLER_PATTERNS = /^(?:well|hmm+|um+|uh+|erm|so|right|ok(?:ay)?|alright|yeah|yep|yes|nope|no|sure|cool|great|nice|wow|oh|ah|huh|test|testing|hello\?|anyone there|are you there)[\s.!?]*$/i;
 
 // Extended greeting patterns used by rapport-repair's isPureGreeting
 // to also classify "how are you" variants as greetings (for pass-through routing).

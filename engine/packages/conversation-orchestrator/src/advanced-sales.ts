@@ -2486,7 +2486,15 @@ const QTY_WORDS: Record<string, number> = {
   two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
   nine: 9, ten: 10, pair: 2,
 };
+// Roman Urdu numerals ("do vest kitne ke?"). Several collide with
+// English words (do, teen, char), so they only parse beside a Roman
+// Urdu price/buying marker — "do you deliver?" is never a quantity.
+const QTY_WORDS_RU: Record<string, number> = {
+  do: 2, teen: 3, char: 4, panch: 5, paanch: 5, chhe: 6, chay: 6,
+  saat: 7, aath: 8, nau: 9, das: 10,
+};
 const QTY_NAMES = ['', '', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+const QTY_NAMES_RU = ['', '', 'do', 'teen', 'char', 'paanch', 'chhe', 'saat', 'aath', 'nau', 'das'];
 // Nouns a quantity can precede that are not products being bought.
 const QTY_NON_PRODUCT = /^(sizes?|days?|weeks?|months?|years?|kg|cm|colou?rs?|options?|products?|dogs?|cats?|pets?|homes?|times?|items? in (the )?cart)$/i;
 
@@ -2510,6 +2518,20 @@ export function parseRequestedQuantity(message: string): number | null {
   // "what if I buy 2?"
   const bare = m.match(/\b(?:buy|get|order|take|for)\s+(two|three|four|five|six|[2-9]|10)\b/);
   if (bare) return QTY_WORDS[bare[1]] || parseInt(bare[1], 10);
+  // Roman Urdu quantity, gated on a Roman Urdu price/buying marker
+  // so English collisions never parse: "do vest kitne ke?" (2),
+  // "teen bandana chahiye" (3), "do ke kitne hain?" (2). The noun
+  // slot must not be a verb/function word ("do kar dein" is not 2).
+  if (/\b(kitna|kitne|kitni|qeemat|keemat|qimat|daam|chahiye|chaiye|mujhe|batao|bata|hain|hai)\b/.test(m)) {
+    const ruNames = Object.keys(QTY_WORDS_RU).join('|');
+    const ruWord = m.match(new RegExp(`\\b(${ruNames})\\s+([a-z][a-z-]*)\\b`));
+    if (ruWord && !QTY_NON_PRODUCT.test(ruWord[2])
+      && !/^(kar|karo|dein|dena|batao|bata|hai|hain|chahiye|chaiye|din|haftay|mahine|saal|kilo|you|your|the|this|that|it|we|i)$/.test(ruWord[2])) {
+      return QTY_WORDS_RU[ruWord[1]];
+    }
+    const ruBare = m.match(new RegExp(`\\b(${ruNames})\\s+(?:ke|ka|ki|kitne|kitna|kitni|chahiye|chaiye)\\b`));
+    if (ruBare) return QTY_WORDS_RU[ruBare[1]];
+  }
   return null;
 }
 
@@ -2579,6 +2601,15 @@ export function buildQuantityAnswer(
     'qeemat', 'keemat', 'qimat', 'kitna', 'kitne', 'kitni', 'hai',
     'hain', 'chahiye', 'mujhe', 'liye', 'iska', 'uska',
     'want', 'need', 'would', 'like', 'looking',
+    // Pronouns name no product: "How much for 2 of those?" must
+    // borrow the product from history, not treat "those" as a
+    // named product that blocks history binding (live deflection).
+    'those', 'these', 'them', 'that', 'this', 'ones', 'same',
+    // Roman Urdu numerals/function words are quantity/intent, not
+    // product names ("teen vest kitne ke" names only the vest).
+    'teen', 'char', 'panch', 'paanch', 'chhe', 'chay', 'saat',
+    'aath', 'nau', 'das', 'walay', 'wale', 'wala', 'bhi', 'aur',
+    'mein', 'par',
   ]);
   const namedTerms = Array.from(new Set(
     message.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
@@ -2632,7 +2663,11 @@ export function buildQuantityAnswer(
       .find((x) => x.vp)
     : undefined;
   const qtyWord = QTY_NAMES[qty] || String(qty);
-  const capQty = qtyWord[0].toUpperCase() + qtyWord.slice(1);
+  // Language-matched quantity word: a Roman Urdu ask ("do vest
+  // kitne ke?") gets "Do ka total …", not "Two ka total …".
+  const qtyWordLocal = language === 'roman-urdu'
+    ? (QTY_NAMES_RU[qty] || String(qty)) : qtyWord;
+  const capQty = qtyWordLocal[0].toUpperCase() + qtyWordLocal.slice(1);
 
   if (pack?.price || variantPack?.vp) {
     const packPrice = pack?.price || variantPack!.vp!.price;
@@ -2651,11 +2686,14 @@ export function buildQuantityAnswer(
     // single price is the Single variant, never a range headline.
     const singlePrice = single ? singleVariantPrice(single) : null;
     const singleValue = singlePrice ? moneyValue(singlePrice) : null;
-    const saving = qty === 2 && singleValue !== null && singleValue * qty > total
-      ? `, saving ${cur}${(singleValue * qty - total).toFixed(2)} versus buying ${qtyWord} singles`
-      : '';
+    const savingAmount = qty === 2 && singleValue !== null && singleValue * qty > total
+      ? `${cur}${(singleValue * qty - total).toFixed(2)}` : null;
+    const saving = savingAmount
+      ? `, saving ${savingAmount} versus buying ${qtyWord} singles` : '';
     if (language === 'roman-urdu') {
-      return `${capQty} ka total ${totalText} hai — ye ${packTitle} hai${saving ? saving.replace('saving', 'bachat').replace('versus buying', 'ke muqablay mein').replace('singles', 'alag lene se') : ''}.`;
+      const savingRu = savingAmount
+        ? `, ${qtyWordLocal} alag lene se ${savingAmount} ki bachat hai` : '';
+      return `${capQty} ka total ${totalText} hai — ye ${packTitle} hai${savingRu}.`;
     }
     return `${capQty} would be ${totalText} in total — that's the ${packTitle}${saving}.`;
   }
@@ -3028,7 +3066,9 @@ export interface OrderContext {
 export interface ProductOrderFlow {
   reply: string;
   cards: ProductCard[];
-  orderContext: OrderContext;
+  // Null when the reply is a non-store catalogue decline: no shopping
+  // state may leak onto a SaaS/clinic/restaurant conversation.
+  orderContext: OrderContext | null;
 }
 
 const STORE_VERTICALS = new Set(['pet', 'beauty', 'home', 'ecommerce']);
@@ -3116,11 +3156,47 @@ export function buildProductOrderFlow(input: {
   storeUrl?: string;
 }): ProductOrderFlow | null {
   const cap = input.capability || {};
-  // Store verticals only: a SaaS/clinic/restaurant/education tenant
-  // must never get shopping cards or an order path from this builder.
-  if (!cap.ordering || !cap.vertical || !STORE_VERTICALS.has(cap.vertical)) return null;
   const message = input.message || '';
   const ru = input.language === 'roman-urdu';
+  // Store verticals only: a SaaS/clinic/restaurant/education tenant
+  // must never get shopping cards or an order path from this builder.
+  // But a catalogue/best-sellers ask there still needs a deterministic
+  // answer: falling through to retrieval answered the BurFlow
+  // homepage "Best sellers?" with a free-tool chunk ("AI Prompt
+  // Generator.", live 2026-12-18). Specific honest decline + redirect,
+  // no invented ranking, no chunk dump.
+  if (!cap.ordering || !cap.vertical || !STORE_VERTICALS.has(cap.vertical)) {
+    if (isCatalogueAsk(message)) {
+      // Redirect in the tenant's own vertical language: a restaurant
+      // visitor must never be offered "plans, pricing, or features".
+      const redirectEn = cap.vertical === 'restaurant'
+        ? 'the menu or a dish'
+        : cap.vertical === 'clinic' || cap.vertical === 'services'
+          ? 'a service or an appointment'
+          : cap.vertical === 'education'
+            ? 'a course'
+            : cap.vertical === 'real-estate'
+              ? 'a listing'
+              : 'plans, pricing, or features';
+      const redirectRu = cap.vertical === 'restaurant'
+        ? 'menu ya koi dish'
+        : cap.vertical === 'clinic' || cap.vertical === 'services'
+          ? 'koi service ya appointment'
+          : cap.vertical === 'education'
+            ? 'koi course'
+            : cap.vertical === 'real-estate'
+              ? 'koi listing'
+              : 'plans, pricing ya features';
+      return {
+        reply: ru
+          ? `Yahan koi product catalogue ya best-seller list listed nahi hai, is liye main koi ranking andaze se nahi banaunga. Bata dein aap kya dhoond rahe hain — ${redirectRu} — main sahi option ki taraf guide kar dunga.`
+          : `There's no product catalogue or best-seller list listed here, so I won't invent a ranking. Tell me what you're looking for — ${redirectEn} — and I'll point you to the right option.`,
+        cards: [],
+        orderContext: null,
+      };
+    }
+    return null;
+  }
   const order = isOrderIntent(message);
   const catalogueAsk = isCatalogueAsk(message);
   const salesIntent = detectSalesIntent(message);
@@ -3227,9 +3303,16 @@ export function buildProductOrderFlow(input: {
         : 'Is it for a dog or a cat, and what do you need it for (cooling, travel, feeding)? Tell me and I will point you to the right one.')
       : (ru ? 'Aap kis cheez ke liye dekh rahe hain — koi size, budget ya use zehen mein hai? Bata dein, main sahi product ki taraf guide kar dunga.'
         : 'What are you shopping for — any size, budget or use in mind? Tell me and I will point you to the right one.');
+    // A best-sellers ask gets ranking honesty first: the catalogue
+    // carries no sales ranking, so never imply these are best sellers.
+    const rankingAsk = /\b(best[- ]?sellers?|best[- ]selling|most popular|top selling)\b/i.test(message);
     const reply = (ru
-      ? `Catalogue mein se ye options hain:\n${lines}\n`
-      : `From the catalogue, start with these:\n${lines}\n`)
+      ? (rankingAsk
+        ? `Yahan best-seller ranking listed nahi hai, is liye main andaza nahi lagaunga — catalogue mein se ye options hain:\n${lines}\n`
+        : `Catalogue mein se ye options hain:\n${lines}\n`)
+      : (rankingAsk
+        ? `I don't have a best-seller ranking listed here, so I won't invent one — from the catalogue, start with these:\n${lines}\n`
+        : `From the catalogue, start with these:\n${lines}\n`))
       + (firstUrl
         ? (ru ? `${shown[0].title} yahan dekh sakte hain: ${firstUrl}. ` : `You can view the ${shown[0].title} here: ${firstUrl}. `)
         : `${leadAsk(shown[0].title)} `)

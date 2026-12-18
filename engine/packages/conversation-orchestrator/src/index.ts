@@ -40,6 +40,11 @@ export {
 export type { CapabilityProfile, Vertical } from './tenant-grounding';
 export { isToolPageChunk, queryAsksAboutTool, filterToolPageKnowledge } from './tool-chunks';
 export {
+  parsePlanTable, recommendPlanFit, buildCapabilityAnswer,
+  buildSaasObjectionAnswer, buildStorePackSavingFallback,
+} from './capability-sales';
+export type { PlanRecord, CapabilityLanguage } from './capability-sales';
+export {
   normalizeMessageContent,
   normalizeToNormalizedContent,
   PayloadValidationError,
