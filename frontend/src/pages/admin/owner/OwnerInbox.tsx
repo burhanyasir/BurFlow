@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { cn } from '../../../utils/cn';
 import { API_BASE } from '../../../lib/api-client';
+import { HBar } from '../../../components/dash/charts';
 import {
   Inbox, MessageSquare, CreditCard, Send, CheckCircle, XCircle,
   Mail, Loader2, ArrowLeft, AlertTriangle, RefreshCw,
@@ -247,15 +248,15 @@ export default function OwnerInbox() {
           <h2 className="font-display text-base font-bold tracking-tight flex items-center gap-2">
             <Inbox className="size-4 text-warning-300" /> Needs your reply
           </h2>
-          <p className="mb-3 mt-1 text-xs leading-relaxed text-muted-foreground">
-            Support messages, customer chats and payment proofs. Anything waiting for you is listed first, oldest first.
-          </p>
           {!loading && !error && (
-            <p className="mb-3 rounded-xl border border-hairline bg-surface-2 px-3 py-2 text-xs leading-relaxed text-foreground">
-              {openTickets + pendingPayments === 0
-                ? 'All clear — nothing is waiting for you here.'
-                : `${openTickets} support ${openTickets === 1 ? 'message' : 'messages'} and ${pendingPayments} payment ${pendingPayments === 1 ? 'proof' : 'proofs'} waiting for you.`}
-            </p>
+            openTickets + pendingPayments === 0 ? (
+              <p className="mb-3 mt-2 rounded-xl border border-hairline bg-surface-2 px-3 py-2 text-xs text-foreground">All clear — nothing is waiting for you here.</p>
+            ) : (
+              <div className="mb-4 mt-3 space-y-2.5" aria-label="Waiting items">
+                <HBar label="Support waiting" value={openTickets} max={Math.max(openTickets, pendingPayments, 1)} />
+                <HBar label="Payments waiting" value={pendingPayments} max={Math.max(openTickets, pendingPayments, 1)} muted />
+              </div>
+            )
           )}
           <div className="space-y-1">
             {([

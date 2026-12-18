@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
-import { PageHead, Panel, StatCard, DashButton } from '../../../components/dash/ui';
+import { PageHead, Panel, DashButton } from '../../../components/dash/ui';
+import { BigNumber, DayBars } from '../../../components/dash/charts';
 import { useAuth } from '../../../lib/auth-context';
 import { useToast } from '../../../components/ui/Toast';
 import { API_BASE } from '../../../lib/api-client';
-import { Users, Calendar, Globe, TrendingUp, Search, ChevronLeft, ChevronRight, RefreshCw, ExternalLink, X, AlertTriangle, Mail } from 'lucide-react';
+import { Search, ChevronLeft, ChevronRight, RefreshCw, ExternalLink, X, AlertTriangle, Mail } from 'lucide-react';
 
 function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem('owner_token');
@@ -139,6 +140,17 @@ export default function SignupDashboard() {
   const noWebsiteOnPage = items.filter((item) => !item.website).length;
   const total = pageData?.total || 0;
   const totalPages = pageData?.totalPages || 1;
+  const signupDays = Array.from({ length: 14 }, (_, i) => {
+    const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (13 - i));
+    const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+    return {
+      label: d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }),
+      count: items.filter((item) => {
+        const c = new Date(item.createdAt);
+        return !Number.isNaN(c.getTime()) && `${c.getFullYear()}-${c.getMonth()}-${c.getDate()}` === key;
+      }).length,
+    };
+  });
 
   return (
     <DashboardLayout
@@ -153,7 +165,7 @@ export default function SignupDashboard() {
       <div className="space-y-6">
         <PageHead
           title="New signups"
-          sub="People who created a BurFlow account, newest first. There is no approval step here — they already have accounts. Use their website and email to follow up."
+          sub="People who created a BurFlow account, newest first."
           actions={
             <DashButton variant="ghost" onClick={handleRefresh}>
               <RefreshCw className="size-4" /> Refresh
@@ -173,68 +185,48 @@ export default function SignupDashboard() {
           </div>
         )}
 
-        {/* Needs your attention — from the numbers/list already loaded */}
-        {!statsLoading && !loading && (
-          <section aria-labelledby="signup-attention-heading" className="rounded-2xl border border-warning-300/30 bg-warning-300/5 p-5">
+        {/* Needs your attention — only when something is waiting */}
+        {!statsLoading && !loading && !statsError && !listError && ((stats?.today ?? 0) > 0 || noWebsiteOnPage > 0) && (
+          <section aria-labelledby="signup-attention-heading" className="rounded-3xl border border-warning-300/30 bg-warning-300/5 p-5">
             <h2 id="signup-attention-heading" className="text-lg font-bold tracking-tight">Needs your attention</h2>
-            {statsError || listError ? (
-              <p className="mt-2 text-sm text-muted-foreground">We could not finish checking new signups, so this is not an all-clear. Use Retry above, then look again.</p>
-            ) : stats && stats.today === 0 && noWebsiteOnPage === 0 ? (
-              <p className="mt-2 text-sm text-muted-foreground">All clear — nobody signed up today, and everyone on this page gave a website.</p>
-            ) : (
-              <ul className="mt-3 space-y-3">
-                {!!stats && stats.today > 0 && (
-                  <li className="flex flex-wrap items-center gap-3 rounded-xl border border-hairline bg-surface px-4 py-3">
-                    <span className="grid size-10 shrink-0 place-items-center rounded-full bg-warning-300/20 text-base font-bold tabular-nums text-warning-300">{stats.today}</span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-semibold text-foreground">{stats.today} {stats.today === 1 ? 'person' : 'people'} signed up today</span>
-                      <span className="block text-xs leading-relaxed text-muted-foreground">They are at the top of the list below, marked “New today”.</span>
-                    </span>
-                    <a href="#signup-list" className="inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">See the list</a>
-                  </li>
-                )}
-                {noWebsiteOnPage > 0 && (
-                  <li className="flex flex-wrap items-center gap-3 rounded-xl border border-hairline bg-surface px-4 py-3">
-                    <span className="grid size-10 shrink-0 place-items-center rounded-full bg-warning-300/20 text-base font-bold tabular-nums text-warning-300">{noWebsiteOnPage}</span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-semibold text-foreground">{noWebsiteOnPage} on this page gave no website</span>
-                      <span className="block text-xs leading-relaxed text-muted-foreground">Without a website there is nothing for BurFlow to learn from yet. Email them and ask for their website link.</span>
-                    </span>
-                    <a href="#signup-list" className="inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">See who they are</a>
-                  </li>
-                )}
-              </ul>
-            )}
+            <ul className="mt-3 space-y-3">
+              {!!stats && stats.today > 0 && (
+                <li className="flex flex-wrap items-center gap-3 rounded-2xl border border-hairline bg-surface px-4 py-3">
+                  <span className="grid size-10 shrink-0 place-items-center rounded-full bg-warning-300/20 text-base font-bold tabular-nums text-warning-300">{stats.today}</span>
+                  <span className="min-w-0 flex-1 text-sm font-semibold text-foreground">{stats.today} {stats.today === 1 ? 'person' : 'people'} signed up today</span>
+                  <a href="#signup-list" className="inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">See the list</a>
+                </li>
+              )}
+              {noWebsiteOnPage > 0 && (
+                <li className="flex flex-wrap items-center gap-3 rounded-2xl border border-hairline bg-surface px-4 py-3">
+                  <span className="grid size-10 shrink-0 place-items-center rounded-full bg-warning-300/20 text-base font-bold tabular-nums text-warning-300">{noWebsiteOnPage}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold text-foreground">{noWebsiteOnPage} on this page gave no website</span>
+                    <span className="block text-xs text-muted-foreground">Email them and ask for their website link.</span>
+                  </span>
+                  <a href="#signup-list" className="inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">See who they are</a>
+                </li>
+              )}
+            </ul>
           </section>
         )}
 
-        {/* Metric cards */}
-        <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-          <StatCard
-            icon={<Users className="size-4" />}
-            label="All signups ever"
-            value={statsLoading || statsError || !stats ? '—' : String(stats.total)}
-            hint="Every account created, from the start"
-          />
-          <StatCard
-            icon={<Calendar className="size-4" />}
-            label="Signed up today"
-            value={statsLoading || statsError || !stats ? '—' : String(stats.today)}
-            hint="New accounts today — these people may need a welcome follow-up"
-          />
-          <StatCard
-            icon={<Globe className="size-4" />}
-            label="Brand colour found"
-            value={statsLoading || statsError || !stats ? '—' : String(stats.scannedWebsites)}
-            hint="Businesses where BurFlow found a brand colour from their website (all businesses, not only these signups)"
-          />
-          <StatCard
-            icon={<TrendingUp className="size-4" />}
-            label="Share with colour found"
-            value={statsLoading || statsError || !stats ? '—' : `${stats.conversionRate}%`}
-            hint="Colour-found businesses compared with all signups — a rough guide only, not sales"
-          />
+        {/* Headline numbers — a failed load shows a dash, never zero */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
+          <BigNumber label="All signups ever" value={statsLoading || statsError || !stats ? '—' : stats.total.toLocaleString()} />
+          <BigNumber label="Signed up today" value={statsLoading || statsError || !stats ? '—' : stats.today.toLocaleString()} />
+          <BigNumber label="Brand colour found" value={statsLoading || statsError || !stats ? '—' : stats.scannedWebsites.toLocaleString()}>
+            <p className="mt-1.5 text-xs text-muted-foreground">{statsLoading || statsError || !stats ? 'Could not load — retry above.' : `${stats.conversionRate}% of all signups (rough guide, not sales)`}</p>
+          </BigNumber>
         </div>
+
+        {!listError && items.length > 0 && (
+          <section className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6" aria-label="Signups per day">
+            <h2 className="text-base font-bold tracking-tight">Signups per day</h2>
+            <p className="mb-4 mt-0.5 text-xs text-muted-foreground">Last 14 days, from the {items.length} signups on this page{search ? ' matching your search' : ''}.</p>
+            <DayBars data={signupDays.map((d) => d.count)} labels={signupDays.map((d) => d.label)} emptyText="No signups on this page in the last 14 days." />
+          </section>
+        )}
 
         {/* Signups table */}
         <Panel>
@@ -242,7 +234,7 @@ export default function SignupDashboard() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-lg font-bold tracking-tight">Latest signups</h2>
-              <p className="mt-1 text-sm text-muted-foreground">“New today” means they signed up today. Next step is on every row: open their website, or email them.</p>
+              <p className="mt-1 text-sm text-muted-foreground">Open their website, or email them.</p>
             </div>
             <div className="relative w-full sm:w-auto">
               <label htmlFor="signup-search" className="sr-only">Search signups by name, email, or company</label>

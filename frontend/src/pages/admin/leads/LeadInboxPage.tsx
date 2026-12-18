@@ -9,6 +9,7 @@ import { fetchLeads, updateLeadCrm } from '../../../hooks/useConversationIntelli
 import { statusVariant, qualificationVariant } from '../../../types/conversation-intelligence';
 import type { LeadSummary } from '../../../types/conversation-intelligence';
 import { apiClient } from '../../../lib/api-client';
+import { useBusinessKind, showsBooking, customersLabel } from '../../../lib/business-kind';
 import {
   canReschedule, validateReschedule, reschedulePayload,
   rescheduleOutcomeMessage, todayLocalIso,
@@ -206,6 +207,9 @@ function RescheduleForm({ booking, busy, date, time, error, onDate, onTime, onSa
 
 export default function LeadInboxPage() {
   const navigate = useNavigate();
+  const { kind } = useBusinessKind();
+  const bookingVisible = showsBooking(kind);
+  const isStore = kind === 'store';
   const [leads, setLeads] = useState<LeadSummary[]>([]);
   const [bookings, setBookings] = useState<BookingRequest[]>([]);
   const [total, setTotal] = useState(0);
@@ -387,8 +391,10 @@ export default function LeadInboxPage() {
     <DashboardLayout>
       <div className="space-y-6">
         <PageHead
-          title="Leads"
-          sub={`${total} lead${total === 1 ? '' : 's'}${qualifiedTotal !== null ? ` · ${qualifiedTotal} ready to contact` : ''} — booking requests and follow-ups in one place.`}
+          title={customersLabel(kind)}
+          sub={isStore
+            ? `${total} customer${total === 1 ? '' : 's'} left their details${qualifiedTotal !== null ? ` · ${qualifiedTotal} ready to contact` : ''} — use these for offers and follow-ups.`
+            : `${total} lead${total === 1 ? '' : 's'}${qualifiedTotal !== null ? ` · ${qualifiedTotal} ready to contact` : ''}${bookingVisible ? ' — booking requests and follow-ups in one place.' : ''}`}
         />
 
 
@@ -403,6 +409,7 @@ export default function LeadInboxPage() {
           </div>
         )}
 
+        {bookingVisible && (
         <Panel>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-lg font-bold tracking-tight">Booking requests</h2>
@@ -577,6 +584,7 @@ export default function LeadInboxPage() {
             )}
             </div>
         </Panel>
+        )}
 
         <Panel>
           <h2 className="text-lg font-bold tracking-tight">Record a sale</h2>
@@ -629,7 +637,7 @@ export default function LeadInboxPage() {
         </Panel>
 
         <Panel>
-          <h2 className="text-lg font-bold tracking-tight">Leads</h2>
+          <h2 className="text-lg font-bold tracking-tight">{isStore ? 'Customers who left their details' : 'Leads'}</h2>
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-2 text-sm text-muted-foreground">
               Stage
