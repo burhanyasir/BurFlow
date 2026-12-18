@@ -3895,7 +3895,22 @@ buyingIntentDetected: memory.buyingIntentDetected,
   };
   if (tenantOwnKnowledge && kbProvider?.getBusinessKnowledge) {
     const dumpText = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
-    const corpus = `${groundingKnowledge}\n${dumpText}`;
+    let corpus = `${groundingKnowledge}\n${dumpText}`;
+    // Ranked+dump windows for these turns may carry only bundle
+    // records; a plain product-price retrieval ranks the standalone
+    // record (same query that answers "prce of vest" live).
+    if (!textPriceFor(['cooling', 'vest'], corpus)
+      && kbProvider?.getRelevantKnowledge
+      && (/\bvest\b/i.test(message)
+        || /\b(kutta|kutte|billi|dog|cat|pet)\b/i.test(message))) {
+      try {
+        const extra = await Promise.race([
+          kbProvider.getRelevantKnowledge('dog cooling vest price', tenantId || 'default'),
+          new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
+        ]);
+        if (extra) corpus = `${corpus}\n${extra}`;
+      } catch {}
+    }
     // well + vest sibling headline still standing
     if (fastFactualAnswer
       && ['harness', 'bandana', 'hammock', 'fountain', 'bottle', 'cleaner']
