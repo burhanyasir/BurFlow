@@ -85,8 +85,8 @@ import {
   relevantProductCards, extractCitations, dynamicChips,
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
-  isComboBundle, isWrongSizeAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, vagueBestProductReply, featuresReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
+  isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, featuresReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent,
@@ -3485,6 +3485,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // Wrong-size follow-up ("And if the size is wrong?") is an
     // exchange question: policy terms, never the size list.
     isWrongSizeAsk(routingMessage) ? buildWrongSizeExchangeAnswer(groundingKnowledge, visitorLanguage)
+    // General return-policy ask: complete terms composed from the
+    // tenant's parsed policy facts, never a partial chunk quote
+    // with page chrome (live 2026-12-18).
+    : isReturnPolicyAsk(routingMessage) ? buildReturnPolicyAnswer(groundingKnowledge, visitorLanguage)
     // Quantity/pack ask ("What if I buy two vests?"): deterministic
     // total-first answer from typed pack data, never a model
     // per-unit pitch with no total.
@@ -3502,6 +3506,18 @@ buyingIntentDetected: memory.buyingIntentDetected,
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump) {
         advancedAnswer = buildWrongSizeExchangeAnswer(dump, visitorLanguage);
+        if (advancedAnswer) groundingKnowledge = `${groundingKnowledge}\n${dump}`;
+      }
+    } catch {}
+  }
+  // Same for the general return-policy ask: policy terms may sit
+  // outside the ranked chunks; retry against the dump.
+  if (!advancedAnswer && tenantOwnKnowledge && isReturnPolicyAsk(routingMessage)
+    && kbProvider?.getBusinessKnowledge) {
+    try {
+      const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+      if (dump) {
+        advancedAnswer = buildReturnPolicyAnswer(dump, visitorLanguage);
         if (advancedAnswer) groundingKnowledge = `${groundingKnowledge}\n${dump}`;
       }
     } catch {}

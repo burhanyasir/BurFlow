@@ -3520,6 +3520,90 @@ export function buildWrongSizeExchangeAnswer(
   return null;
 }
 
+/**
+ * Complete return-policy answer composed only from facts parsed
+ * out of the tenant's own policy sentences — exchange window, who
+ * pays return postage, replacement terms, faulty/damaged handling
+ * (photo proof, refund/replacement), change-of-mind stance. The
+ * extractive path dropped the postage sentence and quoted page
+ * chrome live (2026-12-18); composing from parsed facts keeps
+ * every listed term and no furniture. Null when the tenant lists
+ * no return facts at all (a SaaS tenant never gets store terms).
+ */
+export function buildReturnPolicyAnswer(
+  knowledge: string,
+  language: VisitorLanguage = 'en',
+): string | null {
+  const kb = knowledge || '';
+  const exchangeDays = kb.match(
+    /exchange[^.!?]{0,80}?within\s+(\d+)\s*(?:business\s+)?days/i)
+    || kb.match(/(\d+)[- ]day[^.!?]{0,30}?exchange/i)
+    || kb.match(/wrong size[^.!?]{0,80}?(\d+)\s*days/i);
+  const refundDays = !exchangeDays
+    ? kb.match(/refund[^.!?]{0,60}?within\s+(\d+)\s*(?:business\s+)?days/i)
+      || kb.match(/(\d+)[- ]day[^.!?]{0,30}?(?:refund|money[- ]back)/i)
+    : null;
+  const customerPaysPostage =
+    /\b(you pay|customer pays?|buyer pays?|at your (?:own )?cost)\b[^.!?]{0,40}\b(return )?(postage|shipping)\b/i.test(kb)
+    || /\b(return postage|return shipping)\b[^.!?]{0,30}\b(your|customer'?s) (cost|responsibility)\b/i.test(kb);
+  const freeReturnPostage =
+    /\bfree (?:returns?|return postage|return shipping)\b/i.test(kb)
+    || /\bwe (?:cover|pay)\b[^.!?]{0,30}\breturn (?:postage|shipping)\b/i.test(kb);
+  const replacementFree =
+    /\breplacement\b[^.!?]{0,40}\bfree(?: of charge)?\b/i.test(kb)
+    || /\bsend the replacement free\b/i.test(kb);
+  const faulty = /\b(faulty|damaged|defective)\b/i.test(kb)
+    && /\b(refund|replacement|replace|exchange)\b/i.test(kb);
+  const faultyPhoto = faulty
+    && /\b(faulty|damaged|defective)\b[^.!?]{0,120}\bphoto\b/i.test(kb)
+    || /\bphoto\b[^.!?]{0,80}\b(faulty|damaged|defective)\b/i.test(kb);
+  const faultyRefund = faulty && /\bfaulty|damaged|defective\b[^.!?]{0,160}\brefund\b/i.test(kb);
+  const noChangeOfMind =
+    /\b(?:do not|don'?t|no)\b[^.!?]{0,40}\bchange[- ]of[- ]mind refunds?\b/i.test(kb);
+  if (!exchangeDays && !refundDays && !faulty) return null;
+
+  if (language === 'roman-urdu') {
+    const parts: string[] = [];
+    if (exchangeDays) {
+      parts.push(`Size ghalat ho jaye to delivery ke ${exchangeDays[1]} din ke andar exchange ho jata hai`
+        + `${customerPaysPostage ? ', lekin return postage aap ko khud dena hota hai' : ''}`
+        + `${replacementFree ? ', aur replacement bilkul free bheja jata hai' : ''}.`);
+    } else if (refundDays) {
+      parts.push(`Refund ${refundDays[1]} din ke andar manga ja sakta hai.`);
+    }
+    if (faulty) {
+      parts.push(`Item faulty ya damaged aaye to ${faultyPhoto ? 'photo bhej dein, ' : ''}`
+        + `${faultyRefund ? 'refund ya replacement' : 'replacement'} mil jata hai.`);
+    }
+    return parts.length ? parts.join(' ') : null;
+  }
+
+  const parts: string[] = [];
+  if (exchangeDays) {
+    parts.push(`If you ordered the wrong size, you can request an exchange within ${exchangeDays[1]} days of delivery.`);
+    if (customerPaysPostage) {
+      parts.push(`You pay the return postage${replacementFree ? ', and we will send the replacement free of charge' : ''}.`);
+    } else if (freeReturnPostage) {
+      parts.push('Return postage is free.');
+      if (replacementFree) parts.push('We will send the replacement free of charge.');
+    } else if (replacementFree) {
+      parts.push('We will send the replacement free of charge.');
+    }
+  } else if (refundDays) {
+    parts.push(`Refunds can be requested within ${refundDays[1]} days.`);
+  }
+  if (faulty) {
+    parts.push(`If your item arrives faulty or damaged, ${faultyPhoto ? 'send us a photo and ' : ''}`
+      + `we will offer a ${faultyRefund ? 'refund or replacement' : 'replacement'}.`);
+  }
+  if (noChangeOfMind) {
+    parts.push('We do not offer change-of-mind refunds, except as required by Australian consumer law.'
+      .replace('Australian consumer law',
+        /australian consumer law/i.test(kb) ? 'Australian consumer law' : 'applicable consumer law'));
+  }
+  return parts.length ? parts.join(' ') : null;
+}
+
 
 // ─── Deterministic product / order path ─────────────────────────────
 // Product and order intent previously had no deterministic branch:
