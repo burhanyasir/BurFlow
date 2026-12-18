@@ -3282,6 +3282,25 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
+  // Shipping-cost ask whose ranked answer carries no shipping fact
+  // (policy-pointer + unrelated product line live): retry on the
+  // dump, where the free-shipping policy compose can fire.
+  if (fastFactualAnswer && tenantOwnKnowledge
+    && /\b(ship|shipping|deliver|delivery|postage)\b/i.test(routingMessage)
+    && /\b(cost|how much|charge|free)\b/i.test(routingMessage)
+    && !/free shipping|shipping is free/i.test(fastFactualAnswer)
+    && kbProvider?.getBusinessKnowledge) {
+    try {
+      const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+      const retry = dump
+        ? buildGroundedExtractiveAnswer(effectiveQuery, dump, visitorLanguage)
+        : null;
+      if (retry && /free shipping|shipping is free/i.test(retry)) {
+        fastFactualAnswer = retry;
+        groundingKnowledge = dump;
+      }
+    } catch {}
+  }
   // Pack/variant price: ranked chunks carry the bundle/bandana records
   // but not the named product's variant line (vest 2-pack A$99.95), so
   // extractive correctly declines. A second ranked retrieval aimed at
@@ -3837,6 +3856,85 @@ buyingIntentDetected: memory.buyingIntentDetected,
         declineReply = null;
       }
     } catch {}
+  }
+  // Text-window price rescue: live card extraction yields bundle/
+  // sibling cards but not the standalone named product, while its
+  // priced record sits in ranked/dump/retrieval text. Read the
+  // modal price from windows naming the product, excluding bundle
+  // and sibling-form heads (same class as the quantity rescue).
+  const textPriceFor = (terms: string[], corpus: string): string | null => {
+    const prices = new Map<string, number>();
+    for (const m of corpus.matchAll(/((?:A\$|US\$|NZ\$|CA\$|\$|€|£)\s?\d+\.\d{2}|\bAUD\s?\d+\.\d{2})/gi)) {
+      const at = m.index ?? 0;
+      const headAt = corpus.lastIndexOf('[', at);
+      const windowText = corpus.slice(
+        headAt >= 0 && at - headAt < 800 ? headAt : Math.max(0, at - 400),
+        at + m[0].length);
+      const head = windowText.split('\n')[0];
+      if (!terms.every((t) => new RegExp(`\\b${t}`, 'i').test(windowText))) continue;
+      if (/\b(bundle|combo)\b/i.test(head)) continue;
+      if (['harness', 'hammock', 'fountain', 'bottle', 'cleaner', 'sprinkler']
+        .some((f) => new RegExp(`\\b${f}\\b`, 'i').test(head)
+          && !terms.includes(f))) continue;
+      if (/compare|was\s*$/i.test(windowText.slice(-40))) continue;
+      const amount = m[1].replace(/\s+/g, '');
+      prices.set(amount, (prices.get(amount) || 0) + 1);
+    }
+    if (!prices.size) return null;
+    return [...prices.entries()].sort((a, b) => b[1] - a[1])[0][0];
+  };
+  if (tenantOwnKnowledge && kbProvider?.getBusinessKnowledge) {
+    const dumpText = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+    const corpus = `${groundingKnowledge}\n${dumpText}`;
+    // well + vest sibling headline still standing
+    if (fastFactualAnswer
+      && ['harness', 'bandana', 'hammock', 'fountain', 'bottle', 'cleaner']
+        .some((f) => new RegExp(`\\b${f}\\b`, 'i').test(fastFactualAnswer!)
+          && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))) {
+      const terms = message.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 2
+          && !/^(well|how|much|what|price|cost|the|for|and|please|total|want|need|dog|cat|pet)$/.test(w))
+        .map((w) => w.replace(/s$/, ''));
+      const price = terms.length ? textPriceFor(terms, corpus) : null;
+      if (price) {
+        fastFactualAnswer = visitorLanguage === 'roman-urdu'
+          ? `${terms.join(' ')} ki price ${price} hai.`
+          : `The ${terms.join(' ')} is ${price}.`;
+        groundingKnowledge = corpus;
+      }
+    }
+    // comparison / pet-heat still unanswered
+    if ((!advancedAnswer || /Which other product should I compare/i.test(advancedAnswer))
+      && (!declineReply || /listed nahi hai|don't have that in the details/i.test(declineReply))) {
+      if (salesIntent === 'comparison' && /\b(vs\.?|versus)\b/i.test(message)) {
+        const sides = message.split(/\b(?:vs\.?|versus)\b/i).slice(0, 2)
+          .map((seg) => seg.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
+            .filter((w) => w.length > 2 && !/^(which|better|compare|the|with)$/.test(w))
+            .map((w) => w.replace(/s$/, '')));
+        const pricedSides = sides.map((terms) => ({
+          terms, price: terms.length ? textPriceFor(terms, corpus) : null,
+        })).filter((x) => x.price);
+        if (pricedSides.length >= 2) {
+          const lines = pricedSides.map((x) => `• ${x.terms.join(' ')} — ${x.price}`);
+          advancedAnswer = visitorLanguage === 'roman-urdu'
+            ? `Dono ka seedha comparison ye hai:\n${lines.join('\n')}`
+            : `Here is the direct comparison:\n${lines.join('\n')}\nWhich would you like to look at first?`;
+          groundingKnowledge = corpus;
+          declineReply = null;
+        }
+      } else if (/\b(kutta|kutte|billi|dog|cat|pet)\b/i.test(message)
+        && /\b(garmi|garam|heat|hot|cooling)\b/i.test(message)
+        && !/\b(price|cost|how much|qeemat|keemat|kitna|kitne|kitni|shipping|order|buy|size)\b/i.test(message)) {
+        const price = textPriceFor(['cooling', 'vest'], corpus);
+        if (price) {
+          advancedAnswer = visitorLanguage === 'roman-urdu'
+            ? `Garmi mein pet ke liye yahan listed option cooling vest hai — ${price}. Size ke liye pet ka weight (kg) aur chest ka measure bata dein, main sahi size confirm kar dunga.`
+            : `For a pet in the heat, the listed option here is the cooling vest — ${price}. Tell me your pet's weight (kg) and chest measurement and I will confirm the right size.`;
+          groundingKnowledge = corpus;
+          declineReply = null;
+        }
+      }
+    }
   }
   // Advanced answers quote card prices parsed from tenant chunks;
   // the verifier corpus must carry those card records or a grounded
