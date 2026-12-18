@@ -682,13 +682,13 @@ export function useOnboardingState() {
 
 export const STEPS = [
   { id: 'welcome', label: 'Welcome', time: '30 sec', step: 0 },
-  { id: 'workspace', label: 'Workspace', time: '1 min', step: 1 },
-  { id: 'knowledge', label: 'Knowledge', time: '3 min', step: 2 },
-  { id: 'processing', label: 'Processing', time: '2 min', step: 3 },
-  { id: 'customize', label: 'Customize', time: '2 min', step: 4 },
-  { id: 'embed', label: 'Embed Code', time: '1 min', step: 5 },
-  { id: 'verify', label: 'Verify', time: '1 min', step: 6 },
-  { id: 'first-chat', label: 'First Chat', time: '1 min', step: 7 },
+  { id: 'workspace', label: 'Your business', time: '1 min', step: 1 },
+  { id: 'knowledge', label: 'Business info', time: '3 min', step: 2 },
+  { id: 'processing', label: 'Preparing', time: '2 min', step: 3 },
+  { id: 'customize', label: 'Make it yours', time: '2 min', step: 4 },
+  { id: 'embed', label: 'Install', time: '1 min', step: 5 },
+  { id: 'verify', label: "Check it's live", time: '1 min', step: 6 },
+  { id: 'first-chat', label: 'Try it', time: '1 min', step: 7 },
   { id: 'success', label: 'Done!', time: '', step: 8 },
 ];
 

@@ -42,7 +42,7 @@ export function Step5Customize({ data, businessProfile, onChange }: Props) {
 
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-3xl mx-auto py-4">
-      <h2 className="text-2xl font-bold text-foreground mb-2">Customize the visitor experience</h2>
+      <h2 className="text-2xl font-bold text-foreground mb-2">Make it yours</h2>
       <p className="text-sm text-muted-foreground mb-8">Pick a look and messaging that makes visitors feel confident, and steer them toward products, pricing, and demo requests.</p>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
@@ -72,7 +72,7 @@ export function Step5Customize({ data, businessProfile, onChange }: Props) {
 
           <div>
             <Select
-              label="Widget Position"
+              label="Chat button position"
               options={WIDGET_POSITIONS.map(p => ({ value: p.value, label: p.label }))}
               value={data.position}
               onChange={e => onChange('position', e.target.value)}

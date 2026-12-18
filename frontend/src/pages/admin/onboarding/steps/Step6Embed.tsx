@@ -94,10 +94,10 @@ export function Step6Embed({ agentId, widgetToken, primaryColor, onGenerateToken
   if (!agentId || agentId.startsWith('local-')) {
     return (
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-2xl mx-auto py-4">
-        <h2 className="text-2xl font-bold text-foreground mb-2">Embed Code</h2>
-        <p className="text-sm text-muted-foreground mb-8">First create your workspace to generate the embed code.</p>
+        <h2 className="text-2xl font-bold text-foreground mb-2">Install on your website</h2>
+        <p className="text-sm text-muted-foreground mb-8">First tell BurFlow about your business to get your install code.</p>
         <div className="bg-warning-300/20 border border-warning-500/30 rounded-xl p-6 text-center">
-          <p className="text-sm text-warning-600">Please complete the Workspace step first, then return here to get your embed code.</p>
+          <p className="text-sm text-warning-600">Please complete the Your business step first, then return here to get your install code.</p>
         </div>
       </motion.div>
     );
@@ -105,8 +105,8 @@ export function Step6Embed({ agentId, widgetToken, primaryColor, onGenerateToken
 
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-2xl mx-auto py-4">
-      <h2 className="text-2xl font-bold text-foreground mb-2">Install on Your Website</h2>
-      <p className="text-sm text-muted-foreground mb-8">Add the BurFlow widget to your website with a single snippet of code. Choose your platform below.</p>
+      <h2 className="text-2xl font-bold text-foreground mb-2">Install on your website</h2>
+      <p className="text-sm text-muted-foreground mb-8">Add BurFlow chat to your website with one install code. Choose how your website is built below.</p>
 
 
       <>
@@ -148,8 +148,7 @@ export function Step6Embed({ agentId, widgetToken, primaryColor, onGenerateToken
             </div>
             {previewActive && (
               <p className="text-xs text-muted-foreground">
-                The bubble at the bottom-right of this page is your live widget — it loads the real {agentId} tenant
-                config. Open it to test questions against your knowledge base before installing.
+                The bubble at the bottom-right of this page is your live chat. Open it to test questions against your business info before installing.
               </p>
             )}
             {previewError && (
@@ -158,12 +157,12 @@ export function Step6Embed({ agentId, widgetToken, primaryColor, onGenerateToken
           </div>
 
           <div className="bg-surface-2 rounded-xl p-4 border border-hairline">
-            <h4 className="text-sm font-semibold text-foreground mb-2">Installation Instructions</h4>
+            <h4 className="text-sm font-semibold text-foreground mb-2">How to install</h4>
             <ol className="space-y-2 text-xs text-muted-foreground list-decimal list-inside">
-              <li>Copy the code snippet above</li>
+              <li>Copy the install code above</li>
               <li>Paste it just before the closing <code className="text-primary bg-ember-soft px-1 rounded">&lt;/body&gt;</code> tag on your website</li>
               <li>Save your changes and reload your website</li>
-              <li>Return to the next step to verify the installation</li>
+              <li>Return to the next step to check it's live</li>
             </ol>
           </div>
       </>
