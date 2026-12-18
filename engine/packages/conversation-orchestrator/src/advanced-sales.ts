@@ -814,7 +814,7 @@ export function detectSalesIntent(message: string): SalesIntent {
   if (/\b(ship|shipping|deliver|delivery|postage|dispatch|arrive)\b/.test(m)) return 'shipping';
   if (/\b(sizes?|sizing|fit|measure|weight|kg|chest|breed)\b/.test(m)) return 'size';
   if (/\b(stock|available|availability|in stock)\b/.test(m)) return 'stock';
-  if (/\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat)\b/.test(m)) return 'price';
+  if (/\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat|total|altogether|combined)\b/.test(m)) return 'price';
   if (/\b(product|vest|hammock|fountain|toy|bandana|mat|bottle)\b/.test(m)) return 'product';
   return 'general';
 }
@@ -2736,7 +2736,12 @@ function bindForQuantity(
   // single price agrees.
   const packPrices = new Set(offers.map((o) => o.pack).filter(Boolean));
   const singlePrices = new Set(offers.map((o) => o.single).filter(Boolean));
-  const sameOffer = packPrices.size === 1 && singlePrices.size <= 1;
+  // Same evidenced pack total across head bases is one offer for
+  // the quantity total even when a thin duplicate's single price
+  // differs (SEO record) — that differing single blocked the
+  // priced total live while the pack price agreed everywhere.
+  const sameOffer = packPrices.size === 1
+    && offers.every((o) => o.pack !== null);
   if (!sameOffer) return [];
   const winner = headBases
     .map((base, i) => ({

@@ -2852,6 +2852,19 @@ buyingIntentDetected: memory.buyingIntentDetected,
   {
     const tenantIdForCheck = tenantId || 'default';
     let hasKnowledge = false;
+    // Warm tenant KB through the async pool first (bounded): the
+    // sync hasOwnKnowledge/getBusinessKnowledge calls below used to
+    // hit the blocking sync DB bridge on cold/expired cache — one
+    // stalled bridge op froze the event loop ~9s and priced asks
+    // inherited it. After warm-up they are cache hits.
+    if (kbProvider?.ensureWarm) {
+      try {
+        await Promise.race([
+          kbProvider.ensureWarm(tenantIdForCheck),
+          new Promise<void>((resolve) => setTimeout(resolve, 900)),
+        ]);
+      } catch {}
+    }
     // 0. Providers that can tell tenant-own knowledge apart from generic
     // templates are the sole authority: a tenant whose site was never
     // indexed must hit the zero-knowledge path, not answer from generic
@@ -3180,7 +3193,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // is both faster (milliseconds, no provider budget) and more exact
   // (verbatim price/policy) than a model paraphrase — and it cannot be
   // talked into a handoff template by a slow or cautious provider.
-  const FACTUAL_INTENT_RE = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat|ship|shipping|deliver|delivery|postage|exchange|return|refund|faulty|damaged|cheapest|discount|coupon|stock|available|availability|sell|selling|policy|features?|included|warranty|ingredients|hours|open|pay|payment|checkout|contact|phone|colou?rs?|sizes?|wash|bundle|under|suitable|stay cool)\b/i;
+  const FACTUAL_INTENT_RE = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat|ship|shipping|deliver|delivery|postage|exchange|return|refund|faulty|damaged|cheapest|discount|coupon|total|altogether|combined|stock|available|availability|sell|selling|policy|features?|included|warranty|ingredients|hours|open|pay|payment|checkout|contact|phone|colou?rs?|sizes?|wash|bundle|under|suitable|stay cool)\b/i;
   let fastFactualAnswer = tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)
     ? buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage)
     : null;
@@ -3910,7 +3923,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     enrichedResponse = advancedAnswer;
   } else if (fastFactualAnswer) {
     enrichedResponse = fastFactualAnswer;
-  } else if (tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)) {
+  } else if (tenantOwnKnowledge && (FACTUAL_INTENT_RE.test(message) || quantityAsk)) {
     // Generic price question with no product named and no product in
     // context: ask which product — never quote an arbitrary amount
     // (a store visitor was answered "It's $29.00" live).
@@ -3938,7 +3951,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
       let crawledKnowledge = groundingKnowledge;
       if (!crawledKnowledge && kbProvider?.getRelevantKnowledge) {
         try {
-          crawledKnowledge = await kbProvider.getRelevantKnowledge(input.message, tenantIdForLLM);
+          crawledKnowledge = await Promise.race([
+            kbProvider.getRelevantKnowledge(input.message, tenantIdForLLM),
+            new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
+          ]);
         } catch (err) {
           console.error(`[Brain] getRelevantKnowledge failed for tenant ${tenantIdForLLM}:`, err);
         }
@@ -4337,7 +4353,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // deflected live while "buy two vests" answered — ranked
   // retrieval for the total phrasing missed the vest record).
   if (tenantOwnKnowledge && quantityAsk
-    && enrichedResponse.trim() === OUT_OF_KNOWLEDGE_REPLY
+    && !/\d+\.\d{2}/.test(enrichedResponse)
     && kbProvider?.getRelevantKnowledge) {
     try {
       const naming = `${message} ${historyTexts.join(' ')}`.toLowerCase()

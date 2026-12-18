@@ -98,6 +98,11 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   /** Query-specific relevance-prefiltered corpora, keyed tenant+terms. */
   private relevantChunkCache = new Map<string, { chunks: TenantChunk[]; ts: number }>();
   private dumpCache = new Map<string, { text: string; ts: number }>();
+  /** Single-flight async corpus loads per tenant (stampede guard). */
+  private inflightLoads = new Map<string, Promise<TenantChunk[]>>();
+  /** Negative cache: empty/failed load retry suppression (ms ts). */
+  private emptyLoadAt = new Map<string, number>();
+  private static NEGATIVE_TTL = 10_000;
   private CACHE_TTL = 600_000;
   /** Hard cap on knowledge text injected into the LLM prompt (~2-3k tokens). */
   private static KNOWLEDGE_CHAR_BUDGET = 10_000;
@@ -149,6 +154,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     this.chunkCache.delete(tenantId);
     this.topicCache.delete(tenantId);
     this.dumpCache.delete(tenantId);
+    this.emptyLoadAt.delete(tenantId);
     for (const key of this.relevantChunkCache.keys()) {
       if (key.startsWith(`${tenantId}\n`)) this.relevantChunkCache.delete(key);
     }
@@ -177,7 +183,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   private async ownChunkCountAsync(tenantId: string): Promise<number> {
     if (!this.asyncDb) return 0;
     try {
-      const rows = await this.asyncDb.query(OWN_CHUNK_COUNT_SQL, [tenantId]);
+      const rows = await this.asyncDb.query(OWN_CHUNK_COUNT_SQL, [tenantId], { timeoutMs: 700 });
       return Number(rows[0]?.c || 0);
     } catch {
       return 0;
@@ -204,6 +210,17 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
 
   hasOwnKnowledge(tenantId: string): boolean {
     const cachedChunks = this.chunkCache.get(tenantId);
+    // Async pool present: sync getters are cache-only. The brain
+    // warms via ensureWarm() first; falling through to the sync
+    // bridge here froze the event loop on cold cache (watchdog +
+    // worker respawn ~9s) and every concurrent turn inherited it.
+    if (this.asyncDb) {
+      if (cachedChunks && cachedChunks.chunks.length > 0) return true;
+      const dump = this.dumpCache.get(tenantId);
+      if (dump && dump.text) return true;
+      const topics = this.topicCache.get(tenantId);
+      return !!(topics && topics.rows.length > 0);
+    }
     // TTL-checked: an expired entry trusted forever kept reporting
     // own knowledge after every source was deleted.
     if (cachedChunks && cachedChunks.chunks.length > 0
@@ -365,7 +382,38 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
    * getBusinessKnowledge and hasOwnKnowledge hit cache afterwards.
    * Caller gates on asyncDb being present.
    */
-  private async loadTenantChunksAsync(tenantId: string): Promise<TenantChunk[]> {
+  /** Warm corpus+dump caches via the async pool (single-flight). */
+  async ensureWarm(tenantId: string): Promise<void> {
+    if (!this.asyncDb) return;
+    const cached = this.chunkCache.get(tenantId);
+    if (cached && cached.chunks.length > 0
+      && Date.now() - cached.ts < this.CACHE_TTL) {
+      this.warmDumpCache(tenantId, cached.chunks);
+      return;
+    }
+    await this.loadTenantChunksAsync(tenantId);
+  }
+
+  private loadTenantChunksAsync(tenantId: string): Promise<TenantChunk[]> {
+    const inflight = this.inflightLoads.get(tenantId);
+    if (inflight) return inflight;
+    const emptyAt = this.emptyLoadAt.get(tenantId);
+    if (emptyAt && Date.now() - emptyAt < DbKnowledgeBaseProvider.NEGATIVE_TTL) {
+      const cached = this.chunkCache.get(tenantId);
+      return Promise.resolve(cached?.chunks || []);
+    }
+    const load = this.loadTenantChunksAsyncInner(tenantId)
+      .then((chunks) => {
+        if (chunks.length === 0) this.emptyLoadAt.set(tenantId, Date.now());
+        else this.emptyLoadAt.delete(tenantId);
+        return chunks;
+      })
+      .finally(() => { this.inflightLoads.delete(tenantId); });
+    this.inflightLoads.set(tenantId, load);
+    return load;
+  }
+
+  private async loadTenantChunksAsyncInner(tenantId: string): Promise<TenantChunk[]> {
     const cached = this.chunkCache.get(tenantId);
     if (cached && Date.now() - cached.ts < this.CACHE_TTL) {
       // Corpus already warm (possibly via the sync path) — make sure
@@ -383,7 +431,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       // load separately in attachEmbeddingsAsync, capped per question.
       const rows = await asyncDb.query(CORPUS_SQL, [
         tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS,
-      ]);
+      ], { timeoutMs: 900 });
       chunks = this.mapChunkRows(rows);
     } catch (err) {
       loadFailed = true;
@@ -396,7 +444,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       // primary, so this read misses/throws there and is caught —
       // kb_chunks on the primary is the durable source either way.
       try {
-        const rows = await asyncDb.query(SNAPSHOT_SQL, [tenantId]);
+        const rows = await asyncDb.query(SNAPSHOT_SQL, [tenantId], { timeoutMs: 700 });
         chunks = this.mapSnapshotRows(rows);
       } catch {
         // Snapshot table absent on the primary db.
@@ -464,7 +512,13 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     base: TenantChunk[],
   ): TenantChunk[] {
     const relevant = this.mapChunkRows(rows.filter((r) => Number(r.term_hits) > 0));
-    if (relevant.length === 0) return base;
+    if (relevant.length === 0) {
+      // Cache the miss too: uncached empty prefilters re-ran the
+      // LIKE scan on every repeat question.
+      if (this.relevantChunkCache.size >= 200) this.relevantChunkCache.clear();
+      this.relevantChunkCache.set(cacheKey, { chunks: base, ts: Date.now() });
+      return base;
+    }
     const seen = new Set<string>();
     const merged: TenantChunk[] = [];
     for (const chunk of [...relevant, ...base]) {
@@ -511,6 +565,10 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
    */
   private async loadRelevantChunksAsync(tenantId: string, query: string): Promise<TenantChunk[]> {
     const base = await this.loadTenantChunksAsync(tenantId);
+    // Whole corpus already in hand (below the cap): the LIKE
+    // prefilter scan can only return chunks we already rank
+    // in-process — it was a tenant scan per distinct question.
+    if (base.length < DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS) return base;
     const terms = this.relevantTerms(query);
     const asyncDb = this.asyncDb;
     if (!asyncDb || terms.length === 0) return base;
@@ -523,7 +581,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       const { scoreExpr, likeParams } = this.relevantPrefilter(terms);
       const rows = await asyncDb.query(relevantChunksSql(scoreExpr), [
         ...likeParams, tenantId, DbKnowledgeBaseProvider.MAX_CORPUS_CHUNKS,
-      ]);
+      ], { timeoutMs: 700 });
       return this.mergeRelevantChunks(cacheKey, rows, base);
     } catch (err) {
       console.error(`[KnowledgeLookup] relevance prefilter failed for tenant ${tenantId}; newest corpus only:`, err);
@@ -556,6 +614,18 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   getBusinessKnowledge(tenantId: string): string {
     const cachedDump = this.dumpCache.get(tenantId);
     if (cachedDump && Date.now() - cachedDump.ts < this.CACHE_TTL) return cachedDump.text;
+    if (this.asyncDb) {
+      // Cache-only (see hasOwnKnowledge): stale dump beats a sync
+      // bridge stall; ensureWarm refreshes it asynchronously.
+      if (cachedDump?.text) return cachedDump.text;
+      const cachedChunks = this.chunkCache.get(tenantId);
+      if (cachedChunks && cachedChunks.chunks.length > 0) {
+        const text = this.buildDump(cachedChunks.chunks);
+        this.setCapped(this.dumpCache, tenantId, { text, ts: Date.now() }, DbKnowledgeBaseProvider.MAX_CACHED_TENANTS);
+        return text;
+      }
+      return '';
+    }
     const chunks = this.loadTenantChunks(tenantId);
     if (chunks.length === 0) return '';
     const text = this.buildDump(chunks);
@@ -711,7 +781,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     for (let i = 0; i < ids.length; i += 100) {
       const batch = ids.slice(i, i + 100);
       try {
-        const rows = await asyncDb.query(embeddingsSql(batch.length), [tenantId, ...batch]);
+        const rows = await asyncDb.query(embeddingsSql(batch.length), [tenantId, ...batch], { timeoutMs: 400 });
         this.applyEmbeddingRows(byId, rows);
       } catch (err) {
         console.error(`[KnowledgeLookup] embedding load failed for tenant ${tenantId}; keyword ranking only:`, err);
