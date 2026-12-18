@@ -29,10 +29,23 @@ function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
 interface Health {
   businesses: number | null; users: number | null; chats24h: number | null;
-  visitorEvents24h: number | null; failedDocuments: number | null;
+  visitorEvents24h: number | null; signups24h?: number | null; leads24h?: number | null;
+  failedDocuments: number | null;
   unmatchedBilling: number | null; pastDue: number | null;
   checkoutConfigured: boolean;
 }
+
+interface UsageItem {
+  tenantId: string; name: string; plan: string; subscriptionStatus: string;
+  chatsThisMonth: number; chatLimit: number; percentUsed: number | null;
+}
+
+const PLAN_OPTIONS = [
+  { id: 'free', label: 'Free' },
+  { id: 'starter', label: 'Starter' },
+  { id: 'pro', label: 'Pro' },
+  { id: 'advanced', label: 'Advanced' },
+];
 
 interface Unmatched {
   id: string; eventType: string; reason: string; customerEmail: string;
@@ -48,6 +61,10 @@ export default function OwnerPowers({ tenants, notify }: {
   const [health, setHealth] = useState<Health | null>(null);
   const [healthError, setHealthError] = useState(false);
   const [unmatched, setUnmatched] = useState<Unmatched[] | null>(null);
+  const [unmatchedError, setUnmatchedError] = useState(false);
+  const [usage, setUsage] = useState<UsageItem[] | null>(null);
+  const [usageError, setUsageError] = useState(false);
+  const [usagePlan, setUsagePlan] = useState<Record<string, string>>({});
   const [resolveTenant, setResolveTenant] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [visitorTenant, setVisitorTenant] = useState('');
@@ -55,13 +72,18 @@ export default function OwnerPowers({ tenants, notify }: {
   const [visitorsError, setVisitorsError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const [h, u] = await Promise.allSettled([
+    const [h, u, us] = await Promise.allSettled([
       ownerFetch<Health>('/platform-health'),
       ownerFetch<{ items: Unmatched[] }>('/billing/unmatched'),
+      ownerFetch<{ items: UsageItem[] }>('/usage?limit=8'),
     ]);
     if (h.status === 'fulfilled') { setHealth(h.value); setHealthError(false); }
     else setHealthError(true);
-    if (u.status === 'fulfilled') setUnmatched(u.value.items || []);
+    // A failed load must not look like "no payments waiting".
+    if (u.status === 'fulfilled') { setUnmatched(u.value.items || []); setUnmatchedError(false); }
+    else setUnmatchedError(true);
+    if (us.status === 'fulfilled') { setUsage(us.value.items || []); setUsageError(false); }
+    else setUsageError(true);
   }, []);
   useEffect(() => { load(); }, [load]);
 
@@ -78,6 +100,22 @@ export default function OwnerPowers({ tenants, notify }: {
       await load();
     } catch (err: any) {
       notify(err.message || 'Could not apply this payment', 'error');
+    } finally { setBusy(null); }
+  };
+
+  const applyPlan = async (item: UsageItem) => {
+    const plan = usagePlan[item.tenantId];
+    if (!plan || plan === item.plan) { notify('Choose a different plan first', 'error'); return; }
+    if (!window.confirm(`Move ${item.name} to the ${plan} plan now? Their limits change straight away.`)) return;
+    setBusy(`plan-${item.tenantId}`);
+    try {
+      await ownerFetch(`/tenants/${item.tenantId}/plan`, {
+        method: 'POST', body: JSON.stringify({ plan }),
+      });
+      notify(`${item.name} is now on the ${plan} plan`, 'success');
+      await load();
+    } catch (err: any) {
+      notify(err.message || 'Plan could not be changed', 'error');
     } finally { setBusy(null); }
   };
 
@@ -127,6 +165,8 @@ export default function OwnerPowers({ tenants, notify }: {
             ['Users', num(health.users)],
             ['Chats · 24h', num(health.chats24h)],
             ['Visitor events · 24h', num(health.visitorEvents24h)],
+            ['New signups · 24h', num(health.signups24h)],
+            ['New leads · 24h', num(health.leads24h)],
             ['Failed files', num(health.failedDocuments)],
             ['Payment overdue', num(health.pastDue)],
             ['Unmatched payments', num(health.unmatchedBilling)],
@@ -173,6 +213,16 @@ export default function OwnerPowers({ tenants, notify }: {
                 <HBar key={row.label} label={row.label} value={row.value} max={funnelMax} muted={i > 0} />
               ))}
             </div>
+            {(visitors.topPaths || []).filter((t: any) => t.views > 0).length > 0 && (
+              <div className="space-y-3">
+                <h4 className="text-sm font-bold">Pages they opened most</h4>
+                {visitors.topPaths.filter((t: any) => t.views > 0).slice(0, 5).map((t: any, i: number) => (
+                  <HBar key={`${t.path}-${t.pageType}`} label={t.path} value={t.views}
+                    max={Math.max(...visitors.topPaths.map((x: any) => x.views), 1)} muted={i > 0}
+                    display={`${t.views} views · ${t.sessions} visits`} />
+                ))}
+              </div>
+            )}
             {(visitors.sources || []).filter((s: any) => s.sessions > 0).length > 0 && (
               <div className="space-y-3">
                 <h4 className="text-sm font-bold">Where they came from</h4>
@@ -187,7 +237,55 @@ export default function OwnerPowers({ tenants, notify }: {
         )}
       </div>
 
+      {/* Usage — closest to their chat limit first, with plan override */}
+      <div className="mt-8">
+        <h3 className="text-sm font-bold">Usage — closest to their limit</h3>
+        {usageError ? (
+          <p className="mt-3 text-sm text-muted-foreground">
+            Usage could not be loaded — not shown as zero.{' '}
+            <button type="button" onClick={load} className="font-semibold text-primary hover:underline">Retry</button>
+          </p>
+        ) : usage === null ? (
+          <div className="mt-3 h-16 animate-pulse rounded-2xl bg-surface-2" aria-label="Loading usage" />
+        ) : usage.length === 0 ? (
+          <p className="mt-3 text-sm text-muted-foreground">No businesses yet, so there is no usage to show.</p>
+        ) : (
+          <div className="mt-3 space-y-3">
+            {usage.map((item) => (
+              <div key={item.tenantId} className="flex flex-wrap items-center gap-3 rounded-2xl bg-surface-2 p-4">
+                <div className="min-w-0 flex-1 text-sm">
+                  <p className="font-semibold">{item.name} · {item.plan} plan</p>
+                  <p className="text-muted-foreground">
+                    {item.chatsThisMonth.toLocaleString()} of {item.chatLimit.toLocaleString()} chats this month
+                    {item.percentUsed != null ? ` (${item.percentUsed}%)` : ''}
+                    {(item.percentUsed ?? 0) >= 100 ? ' — over the limit' : (item.percentUsed ?? 0) >= 80 ? ' — close to the limit' : ''}
+                  </p>
+                </div>
+                <select
+                  value={usagePlan[item.tenantId] || item.plan}
+                  onChange={(e) => setUsagePlan((prev) => ({ ...prev, [item.tenantId]: e.target.value }))}
+                  aria-label={`New plan for ${item.name}`}
+                  className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm"
+                >
+                  {PLAN_OPTIONS.map((pl) => <option key={pl.id} value={pl.id}>{pl.label}</option>)}
+                </select>
+                <button type="button" disabled={busy === `plan-${item.tenantId}`} onClick={() => applyPlan(item)}
+                  className="min-h-11 rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary disabled:opacity-50">
+                  {busy === `plan-${item.tenantId}` ? 'Changing…' : 'Change plan'}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Unmatched billing */}
+      {unmatchedError && (
+        <p className="mt-8 text-sm text-muted-foreground">
+          Payments needing matching could not be loaded — that does not mean none are waiting.{' '}
+          <button type="button" onClick={load} className="font-semibold text-primary hover:underline">Retry</button>
+        </p>
+      )}
       {unmatched && unmatched.length > 0 && (
         <div className="mt-8">
           <h3 className="text-sm font-bold">Payments that need matching ({unmatched.length})</h3>

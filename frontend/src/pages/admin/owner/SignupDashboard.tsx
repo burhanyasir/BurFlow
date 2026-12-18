@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, Panel, DashButton } from '../../../components/dash/ui';
@@ -38,6 +38,11 @@ interface SignupItem {
   createdAt: string;
   scanned: boolean | null;
   plan?: string | null;
+  emailVerified?: boolean | null;
+  tenantId?: string | null;
+  tenantName?: string | null;
+  currentPlan?: string | null;
+  subscriptionStatus?: string | null;
 }
 
 interface SignupStats {
@@ -84,7 +89,6 @@ export default function SignupDashboard() {
   const [statsLoading, setStatsLoading] = useState(true);
   const [statsError, setStatsError] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadStats = useCallback(async () => {
     setStatsLoading(true);
@@ -123,8 +127,6 @@ export default function SignupDashboard() {
   const handleSearchChange = (value: string) => {
     setSearch(value);
     setPage(1);
-    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
-    searchTimerRef.current = setTimeout(() => {}, 300);
   };
 
   const handleRefresh = () => { loadStats(); loadSignups(); };
@@ -137,6 +139,10 @@ export default function SignupDashboard() {
   const planAtSignup = (item: SignupItem) => item.plan
     ? `${item.plan.charAt(0).toUpperCase() + item.plan.slice(1)} plan at signup`
     : null;
+  const currentState = (item: SignupItem) => item.tenantId
+    ? `${item.tenantName || 'Business'} · ${item.currentPlan ? item.currentPlan.charAt(0).toUpperCase() + item.currentPlan.slice(1) : 'Free'} plan now${item.subscriptionStatus ? ` · ${item.subscriptionStatus.replace(/_/g, ' ')}` : ''}`
+    : 'Business not found (may have been deleted)';
+  const manageHref = (item: SignupItem) => `/owner?search=${encodeURIComponent(item.email)}`;
   const noWebsiteOnPage = items.filter((item) => !item.website).length;
   const total = pageData?.total || 0;
   const totalPages = pageData?.totalPages || 1;
@@ -288,6 +294,9 @@ export default function SignupDashboard() {
                 </div>
                 {item.company && <p className="mt-2 text-sm text-foreground">{item.company}</p>}
                 <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                  {currentState(item)}{item.emailVerified === false ? ' · email not verified yet' : item.emailVerified ? ' · email verified' : ''}
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                   {item.website ? 'Next step: open their website to see the business, then follow up by email if needed.' : 'Next step: email them and ask for their website link so BurFlow can learn about their business.'}
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
@@ -299,6 +308,11 @@ export default function SignupDashboard() {
                   <a href={`mailto:${item.email}`} className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground">
                     <Mail className="size-4" /> Email them
                   </a>
+                  {item.tenantId && (
+                    <a href={manageHref(item)} className="inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">
+                      Manage business
+                    </a>
+                  )}
                 </div>
               </article>
             ))}
@@ -374,6 +388,7 @@ export default function SignupDashboard() {
                       <td className="py-3 pr-4">
                         <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${isToday(item) ? 'bg-warning-300/20 text-warning-300' : 'bg-surface-2 text-muted-foreground'}`}>{stageLabel(item)}</span>
                         <span className="mt-1 block text-xs text-muted-foreground">{item.website ? 'Website given' : 'No website given'}{planAtSignup(item) ? ` · ${planAtSignup(item)}` : ''}</span>
+                        <span className="mt-1 block text-xs text-muted-foreground">{currentState(item)}{item.emailVerified === false ? ' · email not verified yet' : ''}</span>
                       </td>
                       <td className="py-3 text-right">
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -394,6 +409,14 @@ export default function SignupDashboard() {
                           >
                             <Mail className="size-3.5" /> {item.website ? 'Email them' : 'Email for website'}
                           </a>
+                          {item.tenantId && (
+                            <a
+                              href={manageHref(item)}
+                              className="inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-3 text-xs font-semibold text-primary transition hover:bg-primary/20"
+                            >
+                              Manage business
+                            </a>
+                          )}
                         </div>
                       </td>
                     </tr>

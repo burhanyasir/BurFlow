@@ -72,7 +72,10 @@ beforeAll(() => {
   subRepo.update(paid.id, { plan: 'pro', status: 'active' });
   tenantRepo.update(paid.id, { plan: 'pro', subscriptionStatus: 'active' });
 
-  ownerToken = jwt.sign({ sub: 'o', email: OWNER_EMAIL, name: 'Owner', role: 'owner', panel: 'owner' }, JWT_SECRET, { algorithm: 'HS256' });
+  // Real owner login tokens carry the owner user's id + token version;
+  // ownerOnly revocation-checks both, so mint the same shape here.
+  const ownerUser = userRepo.create({ email: OWNER_EMAIL, password: 'password123', name: 'Owner' });
+  ownerToken = jwt.sign({ sub: ownerUser.id, email: OWNER_EMAIL, name: 'Owner', role: 'owner', panel: 'owner', tv: ownerUser.tokenVersion ?? 0 }, JWT_SECRET, { algorithm: 'HS256' });
   customerToken = jwt.sign({ sub: user.id, email: 'shop@test.com', role: 'owner', tenantId: tenant.id }, JWT_SECRET, { algorithm: 'HS256' });
 });
 

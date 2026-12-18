@@ -418,7 +418,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const [platformStats, setPlatformStats] = useState<PlatformStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState('');
+  // Deep link from Signups ("Manage business") lands pre-filtered.
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get('search') || '');
   const [planFilter, setPlanFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [sortBy, setSortBy] = useState('newest');
@@ -541,6 +542,9 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
 
   const handlePlanChange = (tenantId: string, plan: PlanId) => {
     setShowPlanDropdown(null);
+    const tenant = tenants.find((t) => t.id === tenantId);
+    if (tenant && tenant.plan === plan) return;
+    if (!window.confirm(`Move ${tenant?.name || 'this business'} to the ${planLabel(plan)} plan now? Their limits change straight away.`)) return;
     runAction(tenantId, `plan-${tenantId}`, () =>
       ownerFetch(`/tenants/${tenantId}/plan`, { method: 'POST', body: JSON.stringify({ plan }) }),
       `Plan changed to ${planLabel(plan)}`,
@@ -549,6 +553,9 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
 
   const handleStatusChange = (tenantId: string, status: SubStatus) => {
     setShowStatusDropdown(null);
+    const tenant = tenants.find((t) => t.id === tenantId);
+    if (tenant && tenant.subscriptionStatus === status) return;
+    if (!window.confirm(`Set ${tenant?.name || 'this business'} to "${statusLabel(status)}" now?`)) return;
     runAction(tenantId, `status-${tenantId}`, () =>
       ownerFetch(`/tenants/${tenantId}/status`, { method: 'POST', body: JSON.stringify({ status }) }),
       `Payment state changed to ${statusLabel(status)}`,
@@ -577,6 +584,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   };
 
   const handleReactivate = (tenantId: string) => {
+    const tenant = tenants.find((t) => t.id === tenantId);
+    if (!window.confirm(`Restart the plan for ${tenant?.name || 'this business'} for 30 days?`)) return;
     runAction(tenantId, `reactivate-${tenantId}`, () =>
       ownerFetch(`/tenants/${tenantId}/reactivate`, { method: 'POST' }),
       'Subscription reactivated',
@@ -1532,8 +1541,8 @@ function TenantDetailPanel({ detail, loading }: { detail: TenantDetail | null; l
                 <div className="mt-5">
                   <p className="mb-3 text-sm font-medium">Messages used per month</p>
                   <DayBars
-                    data={detail.usage.history.slice(-12).map((h) => h.messagesUsed)}
-                    labels={detail.usage.history.slice(-12).map((h) => h.period)}
+                    data={[...detail.usage.history].slice(0, 12).reverse().map((h) => h.messagesUsed)}
+                    labels={[...detail.usage.history].slice(0, 12).reverse().map((h) => h.period)}
                     height={120}
                     emptyText="No customer chats in this period."
                   />

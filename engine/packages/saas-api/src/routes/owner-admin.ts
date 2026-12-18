@@ -5,7 +5,7 @@ import {
   UsageRepository, KnowledgeBaseRepository, KbDocumentRepository,
   ApiKeyRepository, AnalyticsRepository, SubscriptionRepository,
   MessageRepository, LeadRepository, HandoffRequestRepository,
-  TeamMemberRepository, findPlanByWhopPlanId, normalizePlanId, effectivePlanId,
+  TeamMemberRepository, findPlanByWhopPlanId, normalizePlanId, effectivePlanId, getPlanLimits,
   PAST_DUE_GRACE_DAYS, PAST_DUE_GRACE_ACTION,
 } from '@conversation-engine/saas-core';
 import { parseWhopEvent, whopEventAction } from './whop-webhooks';
@@ -261,21 +261,60 @@ export function createOwnerAdminRoutes(
 
   // ─── PLATFORM HEALTH (owner) ───
   router.get('/platform-health', ownerOnly, (_req: Request, res: Response) => {
-    const count = (sql: string): number | null => {
-      try { return Number((db.prepare(sql).get() as any)?.c) || 0; } catch { return null; }
+    const count = (sql: string, ...params: any[]): number | null => {
+      try { return Number((db.prepare(sql).get(...params) as any)?.c) || 0; } catch { return null; }
     };
     const since24h = new Date(Date.now() - 86_400_000).toISOString();
     res.json({
       generatedAt: new Date().toISOString(),
       businesses: count('SELECT COUNT(*) AS c FROM tenants'),
       users: count('SELECT COUNT(*) AS c FROM users'),
-      chats24h: count(`SELECT COUNT(*) AS c FROM conversations WHERE created_at >= '${since24h}'`),
-      visitorEvents24h: count(`SELECT COUNT(*) AS c FROM analytics_events WHERE event LIKE 'visitor_%' AND occurred_at >= '${since24h}'`),
+      // conversations has started_at, not created_at: the old query
+      // always errored and this stat rendered as a dash forever.
+      chats24h: count('SELECT COUNT(*) AS c FROM conversations WHERE started_at >= ?', since24h),
+      visitorEvents24h: count("SELECT COUNT(*) AS c FROM analytics_events WHERE event LIKE 'visitor_%' AND occurred_at >= ?", since24h),
+      signups24h: count('SELECT COUNT(*) AS c FROM signup_events WHERE created_at >= ?', since24h),
+      leads24h: count('SELECT COUNT(*) AS c FROM leads WHERE created_at >= ?', since24h),
       failedDocuments: count("SELECT COUNT(*) AS c FROM kb_documents WHERE status = 'failed'"),
       unmatchedBilling: count("SELECT COUNT(*) AS c FROM billing_events WHERE status LIKE 'dead_letter:%'"),
       pastDue: count("SELECT COUNT(*) AS c FROM subscriptions WHERE status = 'past_due'"),
       checkoutConfigured: Boolean(process.env.WHOP_API_KEY && process.env.WHOP_ACCOUNT_ID),
     });
+  });
+
+  // ─── USAGE ACROSS BUSINESSES (owner) ───
+  // Chats this month against each plan limit, closest to the limit
+  // first, so the owner can spot who needs a plan change before their
+  // agent stops answering. Same count the quota guard enforces.
+  router.get('/usage', ownerOnly, (req: Request, res: Response) => {
+    try {
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+      const tenants = tenantRepo.list(1, 1000).tenants;
+      const items = tenants.map((tenant: any) => {
+        const sub = subRepo.findByTenant(tenant.id);
+        const plan = normalizePlanId(sub?.plan || tenant.plan || 'free');
+        const used = usageRepo.getCurrentMonthConversations(tenant.id);
+        const cap = getPlanLimits(effectivePlanId(sub)).conversations;
+        return {
+          tenantId: tenant.id,
+          name: tenant.name || 'Unknown',
+          plan,
+          subscriptionStatus: sub?.status || tenant.subscriptionStatus || 'none',
+          chatsThisMonth: used,
+          chatLimit: cap,
+          percentUsed: cap > 0 ? Math.round((used / cap) * 1000) / 10 : null,
+        };
+      }).sort((a: any, b: any) => (b.percentUsed ?? -1) - (a.percentUsed ?? -1));
+      res.json({
+        items: items.slice(0, limit),
+        total: items.length,
+        nearLimit: items.filter((i: any) => (i.percentUsed ?? 0) >= 80).length,
+        overLimit: items.filter((i: any) => (i.percentUsed ?? 0) >= 100).length,
+      });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner usage list failed');
+      res.status(500).json({ error: 'Failed to load usage' });
+    }
   });
 
   // ─── UPDATE PLAN ─────────────────────────────────────────────────────
@@ -539,7 +578,24 @@ export function createOwnerAdminRoutes(
       const limit = parseInt(req.query.limit as string) || 20;
       const search = (req.query.search as string) || undefined;
       const result = signupEventRepo.list({ page, limit, search });
-      res.json(result);
+      // Link each signup to the business it became, so the owner can
+      // act (plan, status, manage) instead of only emailing. A signup
+      // whose user/business is gone stays null, never guessed.
+      const items = (result.items || []).map((item: any) => {
+        const user = item.userId ? userRepo.findById(item.userId)
+          : (item.email ? userRepo.findByEmail(item.email) : null);
+        const tenant = user ? tenantRepo.findByOwner(user.id)[0] : undefined;
+        const sub = tenant ? subRepo.findByTenant(tenant.id) : null;
+        return {
+          ...item,
+          emailVerified: user ? Boolean(user.emailVerified) : null,
+          tenantId: tenant?.id || null,
+          tenantName: tenant?.name || null,
+          currentPlan: tenant ? normalizePlanId(sub?.plan || tenant.plan || 'free') : null,
+          subscriptionStatus: tenant ? (sub?.status || tenant.subscriptionStatus || 'none') : null,
+        };
+      });
+      res.json({ ...result, items });
     } catch (err: any) {
       // Table may not exist yet on PostgreSQL — return empty result instead of 500
       const page = parseInt(req.query.page as string) || 1;
@@ -707,17 +763,6 @@ export function createOwnerAdminRoutes(
   });
 
   return router;
-}
-
-function getPlanLimits(plan: string) {
-  const normalizedPlan = normalizePlanId(plan);
-  const limits: Record<string, { conversations: number; documents: number; knowledgeBases: number; teamMembers: number }> = {
-    free: { conversations: 100, documents: 5, knowledgeBases: 1, teamMembers: 1 },
-    starter: { conversations: 3000, documents: 50, knowledgeBases: 5, teamMembers: 5 },
-    pro: { conversations: 10000, documents: 200, knowledgeBases: 20, teamMembers: 20 },
-    advanced: { conversations: 25000, documents: 1000, knowledgeBases: 50, teamMembers: 50 },
-  };
-  return limits[normalizedPlan] || limits.free;
 }
 
 function getPlanPrice(plan: string): number {
