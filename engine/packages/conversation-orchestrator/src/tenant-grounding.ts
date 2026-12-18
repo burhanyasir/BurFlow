@@ -14,7 +14,7 @@ export const OUT_OF_KNOWLEDGE_REPLY =
 export function outOfKnowledgeReply(language?: string, vertical?: string): string {
   // Store language ("products or policies") must not leak onto a
   // SaaS tenant, and SaaS language must not leak onto a store.
-  if (vertical === 'saas' && (!language || language === 'english')) {
+  if (vertical === 'saas' && (!language || language === 'english' || language === 'en')) {
     return "I don't have that in the details listed here, so I won't guess. Ask me about plans, pricing or features — or I can connect you with the team if you'd like.";
   }
   switch (language) {
@@ -2322,9 +2322,14 @@ export function deterministicDecline(
   // such product (live homepage 2026-12-18: "dog cooling vest
   // price?" got a SaaS plan dump). Decline the product, never
   // answer with unrelated plans.
+  // Evidence must match the real record shapes: "Product: Dog
+  // Cooling Vest …\nPrice: AUD 59.95", bare "Price: 59.95", and
+  // bandana (previously ask-list only, so bandana price asks
+  // declined unconditionally). Window crosses newlines but not a
+  // sentence end, so an unrelated later price cannot evidence it.
   if (/\b(cooling vest|dog vest|cat hammock|water fountain|cooling mat|bandana)\b/.test(m)
-    && /\b(price|cost|how much|kitne|rate)\b/.test(m)
-    && !/\b(cooling vest|dog vest|cat hammock|water fountain|cooling mat)\b[^.\n]{0,80}(A\$|US\$|\$)\s?\d/i.test(kb)) {
+    && /\b(price|cost|how much|kitne|kitni|qeemat|keemat|rate)\b/.test(m)
+    && !/\b(cooling vest|dog vest|cat hammock|water fountain|cooling mat|bandana)\b[^.]{0,120}?(?:\b(?:AUD|USD)\s?\d|(?:A\$|US\$|\$)\s?\d|\bprice:?\s?\d)/i.test(kb)) {
     return say(
       "I don't have that product or its price listed here, so I won't invent one. Ask me about what's listed here, or I can connect you with the team.",
       'Mere paas ye product ya iski price listed nahi hai, is liye main andaza nahi lagaunga. Yahan listed cheezon ke baray mein poochein ya team se connect kar dunga.');

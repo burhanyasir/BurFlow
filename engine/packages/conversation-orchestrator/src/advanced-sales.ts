@@ -1443,7 +1443,11 @@ export function featuresReply(
     || /\bwhat (does it do|do you offer|services do you offer|is included)\b/.test(m)
     || (capability.trialDemo && /\bwhat does (the |this |your )?widget do\b/.test(m))
     || /^(what do you offer|view services|our services|see services|services?|what services( do you offer)?|tell me about your services|your services)[?.!]*$/.test(m)
-    || /\b(what|which|show me|list|tell me about)\b[^?]*\bservices?\b/.test(m);
+    || /\b(what|which|show me|list|tell me about)\b[^?]*\bservices?\b/.test(m)
+    || /\bwhat can (you|it|this) do\b/.test(m)
+    || /\bhow does (it|this) (work|learn)\b/.test(m)
+    || /\b(chota|chhota|small) business\b/.test(m)
+    || /\bye kaam karega\b/.test(m);
   if (!asksFeatures) return null;
   // A store sells products, not services: bare "services?" must not
   // quote the legal chunk that merely contains the word.
@@ -2231,6 +2235,41 @@ export function buildComparisonAnswer(
       return true;
     });
   })();
+  // "vest vs bandana": each side names one product, but the bundle
+  // card contains both words and out-binds the singles, so the
+  // answer quoted the bundle and asked for a product already named
+  // (2026-12-18 hunt). Bind each side separately first.
+  const vsSides = message.split(/\b(?:vs\.?|versus)\b/i);
+  if (!cheapestAsk && vsSides.length >= 2) {
+    const sideCards: ProductCard[] = [];
+    for (const side of vsSides.slice(0, 2)) {
+      const boundSide = dedupeCards(bindNamedCards(priced, side))
+        .filter((c) => wantsForm || !isComboBundle(c.title));
+      let pick = boundSide.find((c) => !sideCards.includes(c));
+      if (!pick) {
+        // One-word side ("vest"): title-term ratio filters drop the
+        // single; fall back to the shortest non-bundle title that
+        // carries a side word.
+        const words = side.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
+          .filter((w) => w.length > 2 && !/^(which|better|compare|the|and|with)$/.test(w));
+        pick = priced
+          .filter((c) => (wantsForm || !isComboBundle(c.title))
+            && !sideCards.includes(c)
+            && words.some((w) => new RegExp(`\\b${w}s?\\b`, 'i').test(c.title)))
+          .sort((a, b) => a.title.length - b.title.length)[0];
+      }
+      if (pick) sideCards.push(pick);
+    }
+    if (sideCards.length >= 2) {
+      const lines = sideCards.map((c) => `• ${c.title} — ${c.price}`);
+      const values = sideCards.map((c) => moneyMonthlyValue(c.price))
+        .filter((v): v is number => v !== null);
+      const cheapestSide = sideCards[values.indexOf(Math.min(...values))];
+      return language === 'roman-urdu'
+        ? `Dono ka seedha comparison ye hai:\n${lines.join('\n')}\nKam price ${cheapestSide.title} ki hai (${cheapestSide.price}).`
+        : `Here is the direct comparison:\n${lines.join('\n')}\nThe ${cheapestSide.title} is the lower-priced of the two at ${cheapestSide.price}. Which would you like to look at first?`;
+    }
+  }
   let pool: ProductCard[];
   if (cheapestAsk) {
     // A named type ("cheapest vest") narrows the pool; a bare

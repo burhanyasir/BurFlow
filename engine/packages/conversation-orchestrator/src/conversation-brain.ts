@@ -2982,14 +2982,34 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // tell me vest price"): route on the residual ask, never the
   // negated clause. Original message stays for history/memory.
   const negatedIntent = parseNegatedIntent(message);
-  const routingMessage = negatedIntent.negated ? negatedIntent.residual : message;
+  // One-letter typos on headline intents ("prce of vest", "shiping
+  // cost?") declined live while the homepage fuzzy-matched pricing.
+  // Normalize only unambiguous intent words, routing copy only —
+  // the original message stays for history/memory.
+  const typoFix = (s: string) => s.replace(
+    /\b(prce|pric|prcie|prcing|pricng|shiping|shippng|shippping|delivry|delievery|retunrs|exchnage|availble|stok)\b/gi,
+    (w) => ({
+      prce: 'price', pric: 'price', prcie: 'price', prcing: 'pricing',
+      pricng: 'pricing', shiping: 'shipping', shippng: 'shipping',
+      shippping: 'shipping', delivry: 'delivery', delievery: 'delivery',
+      retunrs: 'returns', exchnage: 'exchange', availble: 'available',
+      stok: 'stock',
+    } as Record<string, string>)[w.toLowerCase()] || w);
+  const routingMessage = typoFix(negatedIntent.negated ? negatedIntent.residual : message);
   // Intent change to pricing ("actually just pricing" escaping a
   // demo booking) suppresses the demo re-offer exactly like
   // explicit negation — live the pricing reply still ended
   // "shall I book a demo?" (2026-12-18).
   const suppressDemoOffer = negatedIntent.negated
     || isIntentChangeToPricing(message, historyTexts);
-  const effectiveQuery = resolveFollowUpQuery(routingMessage, historyTexts);
+  const effectiveQuery = (() => {
+    const base = resolveFollowUpQuery(routingMessage, historyTexts);
+    // Roman Urdu -> English retrieval synonyms: KB is English, so
+    // "mera kutta garmi mein hai" retrieved nothing and declined.
+    const syn: Record<string,string> = { kutta:'dog', kutte:'dog', billi:'cat', garmi:'cooling heat summer', dhona:'wash care', dhulai:'wash care', size:'size measurement chest', qeemat:'price', keemat:'price', kitna:'price how much', kitne:'price how much', delivery:'shipping delivery', wapas:'return exchange', kharab:'faulty damaged', rang:'colour color' };
+    const extra = base.toLowerCase().split(/[^a-z]+/).map(w=>syn[w]).filter(Boolean);
+    return extra.length ? `${base} ${[...new Set(extra)].join(' ')}` : base;
+  })();
   const visitorLanguage = detectVisitorLanguage(message, historyTexts);
   const salesIntent = detectSalesIntent(routingMessage);
   // Brain-level filler/greeting backstop: rapport normally answers
@@ -3014,7 +3034,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
         ? 'Hi! Great to meet you. What can I help you with today?'
         : "Of course — what else would you like to know?")
     : null;
-  const fillerReply = ackReply || (FILLER_PATTERNS.test(message.trim())
+  // Emoji/punctuation-only ("👋", "...") is a greeting, not a
+  // question — it got the generic decline live (2026-12-18 hunt).
+  const symbolOnly = message.trim().length > 0
+    && !/[\p{L}\p{N}]/u.test(message.trim());
+  const fillerReply = ackReply || ((symbolOnly || FILLER_PATTERNS.test(message.trim()))
       && (!fillerAffirmation || historyTexts.length === 0)
     ? (visitorLanguage === 'roman-urdu'
       ? 'Ji, main yahan hoon — aap kya janna chahte hain?'
@@ -3081,6 +3105,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const capabilityReply = capabilityKnowledge
     ? saasCapabilityReply(effectiveQuery, capability, capabilityKnowledge, visitorLanguage)
     : null;
+  // The verifier must judge a capability answer against the corpus
+  // it was composed from (dump + supplement), not the thin ranked
+  // chunk — otherwise a good Intercom-comparison answer was
+  // replaced with the generic decline (2026-12-18 audit).
+  if (capabilityReply) groundingKnowledge = capabilityKnowledge;
   // Effective query carries the previous turn's product terms, so a
   // pronoun follow-up ("can I wash it?" after the vest) is not
   // mistaken for a fresh ambiguous question.
@@ -3496,6 +3525,30 @@ buyingIntentDetected: memory.buyingIntentDetected,
         for (const card of extractProductCards(priceKnowledge, 8)) {
           if (!seen.has(card.title.toLowerCase())) { allCards.push(card); seen.add(card.title.toLowerCase()); }
         }
+      }
+    } catch {}
+  }
+  // Symmetric multi-intent: ranked chunks carried the price half
+  // only, so the shipping half was dropped (price+shipping ask
+  // answered price alone). Retrieve shipping and append — both
+  // halves must be answered whichever half ranked first.
+  if (fastFactualAnswer && tenantOwnKnowledge
+    && /\b(price|cost|qeemat|keemat|qimat|daam|kitna|kitne|kitni)\b/i.test(message)
+    && /\b(ship|shipping|deliver|delivery|postage)\b/i.test(message)
+    && /\d+\.\d{2}/.test(fastFactualAnswer)
+    && !/\b(shipping|delivery|dispatch)\b/i.test(fastFactualAnswer)
+    && kbProvider?.getRelevantKnowledge) {
+    try {
+      const shipKnowledge = await Promise.race([
+        kbProvider.getRelevantKnowledge('shipping delivery dispatch', tenantId || 'default'),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
+      ]);
+      const shipLine = shipKnowledge
+        ? buildGroundedExtractiveAnswer('How much is shipping and how long does delivery take?', shipKnowledge, visitorLanguage)
+        : null;
+      if (shipLine && /\b(shipping|delivery)\b/i.test(shipLine)) {
+        fastFactualAnswer = `${fastFactualAnswer} ${shipLine}`;
+        groundingKnowledge = `${groundingKnowledge}\n${shipKnowledge}`;
       }
     } catch {}
   }

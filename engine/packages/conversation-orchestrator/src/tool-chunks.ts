@@ -57,6 +57,12 @@ export function filterToolPageKnowledge(knowledge: string, message: string): str
   const kept: string[] = [];
   let inToolChunk = false;
   for (const line of kb.split('\n')) {
+    // Industries demo mock ("SaaS demo: Business includes 25 seats;
+    // additional seats bill monthly at $12 each") is illustrative
+    // copy, never a plan record — it leaked into the seats answer
+    // as "Business: 25 team members" (2026-12-18 audit).
+    if (/\bdemo\b[^.\n]{0,80}\b(seats?|team members?)\b/i.test(line)
+      && /\b(additional|extra)\s+seats?\b|\$\s?\d+\s*(each|per seat)/i.test(line)) continue;
     const labelMatch = line.match(/^\[([^\]]{1,200})\]\s*(.*)$/);
     if (labelMatch) {
       inToolChunk = isToolPageChunk(labelMatch[1], labelMatch[2]);
