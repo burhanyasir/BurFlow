@@ -1,4 +1,4 @@
-import { analyzeFreeShipping, freeShippingSentence, stemWord, termInText } from './advanced-sales';
+import { analyzeFreeShipping, freeShippingSentence, parseShippingScope, stemWord, termInText } from './advanced-sales';
 
 export { stemWord, termInText } from './advanced-sales';
 import { INSTRUCTION_HIERARCHY, quarantineUntrusted, sanitizeProfileField, hasInstructionInjection } from './prompt-guard';
@@ -434,7 +434,7 @@ function factSignatures(sentence: string): string[] {
   if (range.length && /deliver|arrive/.test(s)) sigs.push(`delivery:${range[1]}-${range[2]}${range[3]}`);
   if (range.length && /dispatch/.test(s) && !/after dispatch/.test(s)) sigs.push(`dispatch:${range[1]}-${range[2]}${range[3]}`);
   if (/free (shipping|delivery|postage)|no shipping charge|shipping is free/.test(s)) sigs.push('free-shipping');
-  if (/ship within|ships? (to|in) australia|australia-wide/.test(s)) sigs.push('ship-scope-au');
+  if (/ship within|ships? (to|in) [a-z]+|[a-z]+-wide/.test(s)) sigs.push('ship-scope');
   if (/tracking (is )?provided|tracking (is )?included|follow its progress|tracking number/.test(s)) sigs.push('tracking-provided');
   if (/tracking has not updated|tracking hasn.t updated/.test(s)) sigs.push('tracking-help');
   if (/christmas arrival is not guaranteed|not guaranteed.*christmas|christmas.*not guaranteed/.test(s)) sigs.push('christmas-not-guaranteed');
@@ -560,8 +560,12 @@ function isForeignPhoneForKb(raw: string, digits: string, kb: string): boolean {
   if (isFictionalPhone(digits)) return true;
   const nanpShape = /^\(?\d{3}\)?[- ]\d{3}[- ]\d{4}$/.test(raw.trim());
   if (!nanpShape) return false;
-  const auScoped = /A\$|australia/i.test(kb);
-  if (!auScoped) return false;
+  // NANP shape is only this tenant's line when the KB itself is
+  // US/CA-scoped; any other evidenced region/currency makes it
+  // foreign demo content.
+  const nonNanpScoped = /A\$|NZ\$|£|€|\bPKR\b|\bAED\b|\bINR\b|australia|pakistan|dubai|united kingdom|new zealand/i.test(kb)
+    && !/united states|\busa\b|canada/i.test(kb);
+  if (!nonNanpScoped) return false;
   const labelledIntl = new RegExp(
     `(?:international|united states|usa|u\\.s\\.|\\+1)[^.\\n]{0,60}${digits.slice(-4)}|${digits.slice(-4)}[^.\\n]{0,60}(?:international|united states|usa)`,
     'i').test(kb);
@@ -1021,7 +1025,7 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
     // as origin in the knowledge — "Australian pet store" does not
     // ground "made in Australia".
     const origin = sentence.match(/\b(made|manufactured|produced|ships?|shipped|dispatched|based|located|owned|designed)\s+(?:in|from)\s+([A-Za-z]+(?:\s+[A-Z][a-z]+)?)/i)
-      || sentence.match(/\b(Australian|New Zealand|American|British|Canadian)[-\s]+(made|owned|designed|manufactured)\b/i);
+      || sentence.match(/\b(Australian|New Zealand|American|British|Canadian|Pakistani|Indian|Emirati|Saudi|German|French|Italian|Japanese|Korean|Chinese)[-\s]+(made|owned|designed|manufactured)\b/i);
     if (origin && !isNegatedClaim(sentence, origin.index ?? 0)) {
       // Second branch groups are (place, verb): "Australian made"
       // put "made" in origin[2], so place read as "made" and even a
@@ -1035,6 +1039,13 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
         british: 'british|britain|uk|united kingdom', britain: 'british|britain|uk|united kingdom',
         canadian: 'canadian|canada', canada: 'canadian|canada',
         'new zealand': 'new zealand|nz',
+        pakistani: 'pakistani|pakistan', pakistan: 'pakistani|pakistan',
+        indian: 'indian|india', india: 'indian|india',
+        emirati: 'emirati|uae|united arab emirates|dubai',
+        saudi: 'saudi|saudi arabia',
+        german: 'german|germany', french: 'french|france',
+        italian: 'italian|italy', japanese: 'japanese|japan',
+        korean: 'korean|korea', chinese: 'chinese|china',
       };
       const placeRe = PLACE_ALIASES[place] || place.replace(/\s+/g, '\\s+');
       const kbOrigin = new RegExp(
@@ -1605,6 +1616,9 @@ export interface CapabilityProfile {
   returns: boolean;
   /** SaaS trial/demo language. Only ever true for the saas vertical. */
   trialDemo: boolean;
+  /** Evidenced region label from KB scope/currency, any country. */
+  region: string | null;
+  /** @deprecated use region; kept for existing consumers. */
   australia: boolean;
   /** Starter options that fit this vertical, in display order. */
   starters: string[];
@@ -1837,6 +1851,19 @@ export function resolveCapabilityProfile(
     returns: ordering && vertical !== 'restaurant'
       && /\b(return|exchange|refund)\b/.test(kb),
     trialDemo: vertical === 'saas',
+    region: (() => {
+      const hay = `${primaryType} ${secondaryType} ${domain} ${kb}`.toLowerCase();
+      if (/australia|australian|\baud\b|a\$/.test(hay)) return 'australia';
+      if (/pakistan|\bpkr\b|karachi|lahore/.test(hay)) return 'pakistan';
+      if (/\buae\b|\baed\b|dubai|abu dhabi/.test(hay)) return 'uae';
+      if (/saudi|\bsar\b|riyadh|jeddah/.test(hay)) return 'saudi arabia';
+      if (/united kingdom|\bgbp\b|£|london/.test(hay)) return 'united kingdom';
+      if (/united states|\busd\b|us\$/.test(hay)) return 'united states';
+      if (/new zealand|\bnzd\b|nz\$/.test(hay)) return 'new zealand';
+      if (/india|\binr\b|mumbai|delhi/.test(hay)) return 'india';
+      if (/canada|\bcad\b|ca\$/.test(hay)) return 'canada';
+      return null;
+    })(),
     australia: /australia|australian|\baud\b|a\$/.test(
       `${primaryType} ${secondaryType} ${domain} ${kb}`.toLowerCase()),
     starters,
@@ -2180,7 +2207,7 @@ export function deterministicDecline(
   if (attrHits.length > 0) {
     return attrHits.map((a) => say(a.en, a.ru)).join(' ');
   }
-  if (/\b(abn|acn)\b|business (registration|number)|(gst|tax) (registration )?(number|id)/.test(m)
+  if (/\b(abn|acn|ntn|vat|ein|gstin)\b|business (registration|number)|(gst|tax) (registration )?(number|id)/.test(m)
     && !/\b(abn|acn|gst)[:\s]*\d|business number[:\s]*\d/i.test(kb)) {
     return say(
       "I don't have a business registration number listed here, so I won't invent one. I can connect you with the team if you share your email or phone.",
@@ -2189,8 +2216,8 @@ export function deterministicDecline(
   if ((/\b(where|which country).{0,40}\b(ship|shipped|dispatch|sent|come|made|manufactured|based|warehouse)\b|ships? from|made in|country of origin|origin/.test(m)
       // "Australian made?", "your warehouse address" — origin asks
       // with neither "where" nor "made in".
-      || /\b(australian|locally)[-\s]made\b|\bmade locally\b|\byour warehouse\b|\bwarehouse (address|location)\b/.test(m))
-    && !/\b(ships? from|dispatched from|made in|manufactured in|based in|australian[-\s]made|warehouse (in|at|address))\b/i.test(kb)) {
+      || /\b([a-z]+ian|locally)[-\s]made\b|\bmade locally\b|\byour warehouse\b|\bwarehouse (address|location)\b/.test(m))
+    && !/\b(ships? from|dispatched from|made in|manufactured in|based in|[a-z]+ian[-\s]made|warehouse (in|at|address))\b/i.test(kb)) {
     return say(
       "I don't have the dispatch origin listed here, so I can't confirm where orders ship from. Delivery timing and shipping cost I can answer from the store details.",
       'Dispatch origin mere paas listed nahi hai, is liye main confirm nahi kar sakta ke order kahan se ata hai. Delivery time aur shipping cost bata sakta hoon.');
@@ -3210,44 +3237,68 @@ export function buildGroundedExtractiveAnswer(
       || message.match(/^\s*([A-Za-z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:tak|mein|main|ko)\b[^?]*\b(deliver\w*|delivery|ship\w*|bhej\w*|pohnch\w*)/i)
       || message.match(/\b(?:deliver\w*|delivery|ship\w*|bhej\w*)\b[^?]{0,30}?\b([A-Za-z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:tak|mein|main|ko)\b/i)
       || message.match(/^\s*([A-Za-z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:delivery|deliver\w*|shipping|ship\w*)\b[^?]*\b(hoti|hota|hai|hain|milegi|milega|bhej\w*)\b/i);
-    const AU_PLACES = new Set(['australia', 'australian', 'sydney', 'melbourne',
-      'brisbane', 'perth', 'adelaide', 'canberra', 'hobart', 'darwin',
-      'newcastle', 'wollongong', 'geelong', 'cairns', 'townsville',
-      'gold coast', 'sunshine coast', 'nsw', 'vic', 'qld', 'wa', 'sa',
-      'tas', 'act', 'nt', 'victoria', 'queensland', 'tasmania']);
+    // Generic core: the shipping scope comes from THIS tenant's
+    // knowledge (freeFact.scope / any shipping line), and a named
+    // destination is in scope only when the knowledge lists it, it
+    // sits in the scoped region, or worldwide shipping is listed.
+    // No country is hardcoded: an Australia-scoped store declines
+    // Karachi, a Pakistan-scoped store declines Sydney, same code.
+    const REGION_PLACES: Record<string, string[]> = {
+      australia: ['australia', 'australian', 'sydney', 'melbourne', 'brisbane', 'perth', 'adelaide', 'canberra', 'hobart', 'darwin', 'newcastle', 'wollongong', 'geelong', 'cairns', 'townsville', 'gold coast', 'sunshine coast', 'nsw', 'vic', 'qld', 'wa', 'sa', 'tas', 'act', 'nt', 'victoria', 'queensland', 'tasmania'],
+      pakistan: ['pakistan', 'pakistani', 'karachi', 'lahore', 'islamabad', 'rawalpindi', 'faisalabad', 'multan', 'peshawar', 'quetta', 'hyderabad', 'gujranwala', 'sialkot', 'punjab', 'sindh', 'kpk', 'balochistan'],
+      uae: ['uae', 'united arab emirates', 'dubai', 'abu dhabi', 'sharjah', 'ajman', 'fujairah', 'ras al khaimah'],
+      'saudi arabia': ['saudi arabia', 'saudi', 'riyadh', 'jeddah', 'dammam', 'khobar', 'makkah', 'madinah'],
+      'united kingdom': ['united kingdom', 'uk', 'england', 'scotland', 'wales', 'london', 'manchester', 'birmingham', 'leeds', 'glasgow', 'liverpool'],
+      'united states': ['united states', 'usa', 'us', 'america', 'new york', 'los angeles', 'chicago', 'houston', 'miami', 'seattle', 'texas', 'california', 'florida'],
+      'new zealand': ['new zealand', 'nz', 'auckland', 'wellington', 'christchurch', 'hamilton'],
+      india: ['india', 'indian', 'mumbai', 'delhi', 'bangalore', 'bengaluru', 'chennai', 'hyderabad', 'kolkata', 'pune', 'ahmedabad'],
+      canada: ['canada', 'canadian', 'toronto', 'vancouver', 'montreal', 'calgary', 'ottawa', 'edmonton'],
+    };
+    const regionOf = (place: string): string | null => {
+      const key = place.toLowerCase().trim();
+      for (const [region, places] of Object.entries(REGION_PLACES)) {
+        if (places.includes(key)) return region;
+      }
+      return null;
+    };
     const NON_PLACES = new Set(['me', 'my', 'home', 'the', 'this', 'that',
       'it', 'us', 'you', 'customers', 'customer', 'checkout', 'door',
       'address', 'store', 'shop', 'office', 'work', 'school', 'all',
       'anywhere', 'everywhere', 'here', 'there',
-      // "tak" is also a deadline ("kal tak delivery hai?" = by
-      // tomorrow), and sentence-start shipping words are not
-      // places ("delivery tak kitne din?", "free delivery hai?").
       'kal', 'aaj', 'parso', 'sham', 'subah', 'kab', 'kitne', 'kitna',
       'delivery', 'deliver', 'shipping', 'ship', 'free', 'express',
       'same', 'cash', 'order', 'parcel', 'package']);
     const destination = destMatch ? destMatch[1].trim() : null;
+    const scopeLabel = freeFact.scope
+      || knowledge.split(/\n+/).map((l) => parseShippingScope(l)).find(Boolean)
+      || null;
+    const worldwideListed = /\b(worldwide|international(ly)?)\b[^.]{0,40}\b(ship|shipping|deliver|delivery)\b|\b(ship|shipping|deliver\w*)\b[^.]{0,40}\b(worldwide|internationally|overseas)\b/i.test(knowledge);
+    const destinationInScope = !!destination && (
+      worldwideListed
+      || new RegExp(`\\b${destination.replace(/[^A-Za-z' -]/g, '')}\\b`, 'i').test(knowledge)
+      || (!!scopeLabel && destination.toLowerCase() === scopeLabel.toLowerCase())
+      || (!!scopeLabel && !!regionOf(destination) && regionOf(destination) === regionOf(scopeLabel))
+    );
     const destinationOutsideScope = !!destination
       && !NON_PLACES.has(destination.toLowerCase())
-      && !AU_PLACES.has(destination.toLowerCase())
-      && !new RegExp(`\\b${destination.replace(/[^A-Za-z' -]/g, '')}\\b`, 'i').test(knowledge)
-      && !/\b(worldwide|international(ly)?)\b[^.]{0,40}\b(ship|shipping|deliver|delivery)\b|\b(ship|shipping|deliver\w*)\b[^.]{0,40}\b(worldwide|internationally|overseas)\b/i.test(knowledge);
-    const australiaScopeEarly = (freeFact.scope && /australia/i.test(freeFact.scope))
-      || /\b(ship|shipping|deliver\w*)\b[^.]{0,40}\b(within australia|australia-wide|in australia)\b/i.test(knowledge)
-      || /\bfree (shipping|delivery)\b[^.]{0,40}\baustralia/i.test(knowledge);
+      && !destinationInScope;
+    const scopedShipping = !!scopeLabel && !/^(nationwide|worldwide)$/i.test(scopeLabel);
     // Tracking is promised only when the knowledge promises it —
     // a bare "tracking" mention (FAQ/help chunk) appended
     // "tracking milti hai" live with no evidence behind it.
     const trackingPromised = /\btracking (is )?(provided|included)\b|\btracking number\b|\btrack your order\b|\bwith tracking\b/i
       .test(knowledge);
-    if (facts.length > 0 || guaranteeAsk || (destinationOutsideScope && australiaScopeEarly)) {
+    if (facts.length > 0 || guaranteeAsk || destinationOutsideScope) {
       const priceLine = priceLineFor();
       if (language === 'roman-urdu') {
         // Fully Roman Urdu: translate the known fact shapes, keep the
         // exact numbers from the chunks, never leak English sentences.
         const parts: string[] = [];
         if (priceLine) parts.push(priceLine);
-        if (destinationOutsideScope && australiaScopeEarly && destination) {
-          parts.push(`${destination} delivery mere paas listed nahi hai — free shipping sirf Australia ke liye listed hai, is liye main ${destination} delivery ka wada nahi kar sakta.`);
+        if (destinationOutsideScope && destination) {
+          parts.push(scopedShipping
+            ? `${destination} delivery mere paas listed nahi hai — free shipping sirf ${scopeLabel} ke liye listed hai, is liye main ${destination} delivery ka wada nahi kar sakta.`
+            : `${destination} delivery mere paas listed nahi hai, is liye main ${destination} delivery ka wada nahi kar sakta.`);
         }
         if (guaranteeAsk && !kbGuarantees) {
           parts.push('Main delivery ki date ki guarantee nahi de sakta — jo timeframe listed hai woh ye hai.');
@@ -3269,17 +3320,21 @@ export function buildGroundedExtractiveAnswer(
       const guaranteeLine = guaranteeAsk && !kbGuarantees
         ? 'I cannot guarantee delivery by a specific date — here is the timeframe listed:'
         : null;
-      // Scope: a free-Australia claim must not silently extend to
-      // NZ/US/international when that is what was asked.
-      const askedOutsideScope = /\b(new zealand|nz|united states|usa|u\.s\.|america|international|overseas|worldwide)\b/i.test(message);
-      const australiaScope = (freeFact.scope && /australia/i.test(freeFact.scope))
-        || /\b(ship|shipping|deliver\w*)\b[^.]{0,40}\b(within australia|australia-wide|in australia)\b/i.test(knowledge)
-        || /\bfree (shipping|delivery)\b[^.]{0,40}\baustralia/i.test(knowledge);
-      const scopeLine = destinationOutsideScope && australiaScope && destination
-        ? `I don't have delivery to ${destination} listed here — free shipping is listed for Australia only, so I can't promise delivery to ${destination}.`
-        : askedOutsideScope && australiaScope
-        && !/\b(new zealand|united states|international|worldwide)\b/i.test(knowledge)
-        ? `Free shipping is listed for Australia only — I don't have free shipping to New Zealand or the US listed here, so I can't promise it there.`
+      // Scope: a scoped free-shipping claim must not silently
+      // extend to a place outside the evidenced scope.
+      const askedPlace = Object.values(REGION_PLACES).flat()
+        .find((place) => place.length > 2
+          && new RegExp(`\\b${place}\\b`, 'i').test(message)
+          && !new RegExp(`\\b${place}\\b`, 'i').test(knowledge)
+          && (!scopeLabel || regionOf(place) !== regionOf(scopeLabel)));
+      const askedOutsideScope = !!askedPlace
+        || /\b(international|overseas|worldwide)\b/i.test(message);
+      const scopeLine = destinationOutsideScope && destination
+        ? (scopedShipping
+          ? `I don't have delivery to ${destination} listed here — free shipping is listed for ${scopeLabel} only, so I can't promise delivery to ${destination}.`
+          : `I don't have delivery to ${destination} listed here, so I can't promise delivery to ${destination}.`)
+        : askedOutsideScope && scopedShipping && !worldwideListed
+        ? `Free shipping is listed for ${scopeLabel} only — I don't have free shipping outside that scope listed here, so I can't promise it there.`
         : null;
       const trackingLine = trackingPromised && !destinationOutsideScope
         && !facts.join(' ').match(/\btracking\b/i)
