@@ -1442,8 +1442,14 @@ export function featuresReply(
     || /\b(what|which|show me|see|list|tell me about)\b[^?]*\bfeatures?\b/.test(m)
     || /\bwhat (does it do|do you offer|services do you offer|is included)\b/.test(m)
     || (capability.trialDemo && /\bwhat does (the |this |your )?widget do\b/.test(m))
-    || /^(what do you offer|view services|our services|see services)[?.!]*$/.test(m);
+    || /^(what do you offer|view services|our services|see services|services?|what services( do you offer)?|tell me about your services|your services)[?.!]*$/.test(m)
+    || /\b(what|which|show me|list|tell me about)\b[^?]*\bservices?\b/.test(m);
   if (!asksFeatures) return null;
+  // A store sells products, not services: bare "services?" must not
+  // quote the legal chunk that merely contains the word.
+  if (capability.ordering && !capability.trialDemo) {
+    return 'We sell products here rather than services — tell me what you are looking for and I will point you to the right option, with its price, sizes, shipping and returns.';
+  }
   const vertical = capability.trialDemo ? 'saas' : (capability.vertical || 'generic');
   const kb = filterToolPageKnowledge(knowledge || '', message);
   const lexicon = FEATURE_LEXICON[vertical] || [];

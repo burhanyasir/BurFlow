@@ -3003,14 +3003,25 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const fillerAffirmation = /^(?:ok(?:ay)?|alright|yeah|yep|yes|nope|no|sure|cool|great|nice)[\s.!?]*$/i.test(message.trim());
   // Pure greetings stay with rapport/planner (goal chips); the
   // brain backstop covers whole-message fillers only.
-  const fillerReply = FILLER_PATTERNS.test(message.trim())
+  // Acknowledgements/thanks are conversation, not questions: they
+  // continue the thread in every position (live "ok" after pricing
+  // and "thanks" both got the generic decline). Yes/no mid-thread
+  // can confirm a step, so those stay with their flows.
+  const ackReply = /^(?:ok(?:ay)?|alright|cool|great|nice|perfect|got it|understood|sounds good|thanks?(?: you)?(?: so much)?|thank you|shukriya|theek hai|acha|accha|hmm+|wow)[\s.!?]*$/i.test(message.trim())
+    ? (visitorLanguage === 'roman-urdu'
+      ? 'Ji bilkul — aur kuch janna hai to bata dein, main yahan hoon.'
+      : historyTexts.length === 0
+        ? 'Hi! Great to meet you. What can I help you with today?'
+        : "Of course — what else would you like to know?")
+    : null;
+  const fillerReply = ackReply || (FILLER_PATTERNS.test(message.trim())
       && (!fillerAffirmation || historyTexts.length === 0)
     ? (visitorLanguage === 'roman-urdu'
       ? 'Ji, main yahan hoon — aap kya janna chahte hain?'
       : historyTexts.length === 0
         ? 'Hi! Great to meet you. What can I help you with today?'
         : "I'm here — what would you like to know?")
-    : null;
+    : null);
 
   // Retrieve tenant knowledge up front: the LLM prompt needs it, and so
   // does the extractive fallback if every provider fails. Bounded:
@@ -3966,7 +3977,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
     enrichedResponse = advancedAnswer;
   } else if (fastFactualAnswer) {
     enrichedResponse = fastFactualAnswer;
-  } else if (tenantOwnKnowledge && (FACTUAL_INTENT_RE.test(routingMessage) || quantityAsk)) {
+  } else if (tenantOwnKnowledge && (FACTUAL_INTENT_RE.test(routingMessage) || quantityAsk)
+    && /\b(price|cost|how much)\b/i.test(message) && effectiveQuery === message
+    && message.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
+      .filter((w) => w.length > 2 && !/^(how|much|does|what|price|cost|charge|fee|the|this|that|for|please|tell)$/.test(w)).length === 0) {
     // Generic price question with no product named and no product in
     // context: ask which product — never quote an arbitrary amount
     // (a store visitor was answered "It's $29.00" live).
@@ -4640,7 +4654,7 @@ funnelStage: ciResult.funnelStage,
   // checks above keep the English sentinel; only the shipped
   // text localizes).
   if (enrichedResponse === OUT_OF_KNOWLEDGE_REPLY) {
-    enrichedResponse = outOfKnowledgeReply(visitorLanguage);
+    enrichedResponse = outOfKnowledgeReply(visitorLanguage, capability.trialDemo ? 'saas' : capability.vertical);
   }
 
   return {
