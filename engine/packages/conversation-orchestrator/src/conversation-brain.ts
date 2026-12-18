@@ -4331,6 +4331,52 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Filler backstop reply is deterministic with no claims — the
   // verifier replaced the fresh greeting with the generic decline.
   const isFillerReply = !!fillerReply && enrichedResponse === fillerReply;
+  // Last quantity rescue: a priced quantity ask must never end in
+  // the generic deflection when a targeted pack retrieval can
+  // surface the named product's pack record ("two vests total?"
+  // deflected live while "buy two vests" answered — ranked
+  // retrieval for the total phrasing missed the vest record).
+  if (tenantOwnKnowledge && quantityAsk
+    && enrichedResponse.trim() === OUT_OF_KNOWLEDGE_REPLY
+    && kbProvider?.getRelevantKnowledge) {
+    try {
+      const naming = `${message} ${historyTexts.join(' ')}`.toLowerCase()
+        .replace(/[^a-z ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 2
+          && !/^(what|buy|two|three|four|five|six|seven|eight|nine|ten|dogs|dog|cat|cats|for|and|the|how|much|price|cost|want|need|total|please|get|pack|altogether|combined|are|is|kitne|kitna|kitni|qeemat|keemat|hai|hain|chahiye|mujhe|liye|do|teen|char|paanch|panch)$/.test(w))
+        .map((w) => /(?:sses|shes|ches|xes|zes)$/.test(w) ? w.slice(0, -2)
+          : /ss$/.test(w) ? w : w.replace(/s$/, ''));
+      const packQuery = naming.length
+        ? `${Array.from(new Set(naming)).join(' ')} ${quantityAsk}-pack price`
+        : `${quantityAsk}-pack price`;
+      const packKnowledge = await Promise.race([
+        kbProvider.getRelevantKnowledge(packQuery, tenantId || 'default'),
+        new Promise<string>((resolve) => setTimeout(() => resolve(''), 3_500)),
+      ]);
+      if (packKnowledge) {
+        const mergedCards = [...allCards];
+        for (const card of extractProductCards(packKnowledge, 24)) {
+          const existing = mergedCards.find(
+            (c) => c.title.toLowerCase() === card.title.toLowerCase());
+          if (existing) mergeProductCard(existing, card);
+          else mergedCards.push(card);
+        }
+        const rescued = buildQuantityAnswer(
+          message, mergedCards, visitorLanguage, historyTexts,
+          { requirePack: true });
+        if (rescued && !['harness', 'bandana', 'hammock', 'fountain',
+          'bottle', 'cleaner', 'sprinkler', 'mat'].some((f) =>
+          new RegExp(`\\b${f}\\b`, 'i').test(rescued)
+          && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))) {
+          enrichedResponse = rescued;
+          declineReply = null;
+          groundingKnowledge = `${groundingKnowledge}\n${packKnowledge}`;
+          allCards = mergedCards;
+          turnCards = relevantProductCards(allCards, effectiveQuery, enrichedResponse);
+        }
+      }
+    } catch {}
+  }
   if (tenantOwnKnowledge && !isOrderFlowReply && !isFillerReply) {
     const preVerifyResponse = enrichedResponse;
     enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
