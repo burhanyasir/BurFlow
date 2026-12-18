@@ -55,7 +55,7 @@ export function DashboardTable<T>({
   onRetry, emptyState, errorState, skeleton, rowKey, className, ...props
 }: DashboardTableProps<T>) {
   return (
-    <div className={cn('overflow-hidden rounded-2xl border border-hairline', className)} {...props}>
+    <div className={cn('overflow-hidden rounded-2xl border border-hairline bg-surface shadow-soft', className)} {...props}>
       {loading ? (
         skeleton || <TableSkeleton columns={columns.length} />
       ) : error ? (
@@ -64,7 +64,7 @@ export function DashboardTable<T>({
             <p className="mb-1 text-sm font-medium text-foreground">Failed to load data</p>
             <p className="mb-4 text-xs text-muted-foreground">{error}</p>
             {onRetry && (
-              <button onClick={onRetry} className="rounded-lg border border-hairline px-3 py-1.5 text-xs text-foreground transition hover:bg-white/[0.04]">
+              <button onClick={onRetry} className="rounded-lg border border-hairline px-3 py-1.5 text-xs text-foreground transition hover:bg-surface-2">
                 Retry
               </button>
             )}
@@ -80,7 +80,7 @@ export function DashboardTable<T>({
         <div className="overflow-x-auto">
           <table className="w-full">
             <thead>
-              <tr className="border-b border-hairline">
+              <tr className="border-b border-hairline bg-surface-2/50">
                 {columns.map((col) => (
                   <th
                     key={col.key}
@@ -91,6 +91,8 @@ export function DashboardTable<T>({
                       col.headerClassName,
                     )}
                     onClick={() => col.sortable && onSort?.(col.key)}
+                  tabIndex={col.sortable ? 0 : undefined}
+                  onKeyDown={col.sortable ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSort?.(col.key); } } : undefined}
                     aria-sort={sortKey === col.key ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
                   >
                     <span className="inline-flex items-center">
@@ -108,7 +110,7 @@ export function DashboardTable<T>({
                   onClick={() => onRowClick?.(item, i)}
                   className={cn(
                     'transition',
-                    onRowClick ? 'cursor-pointer hover:bg-white/[0.02]' : '',
+                    onRowClick ? 'cursor-pointer hover:bg-surface-2/70' : '',
                   )}
                 >
                   {columns.map((col) => (

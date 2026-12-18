@@ -21,7 +21,7 @@ export interface DashboardKpiSectionProps extends HTMLAttributes<HTMLDivElement>
 
 function KpiCardSkeleton() {
   return (
-    <div className="glass rounded-2xl p-5 space-y-3">
+    <div className="rounded-2xl border border-hairline bg-surface p-5 shadow-soft space-y-3">
       <div className="skeleton h-9 w-9 rounded-xl" />
       <div className="skeleton h-8 w-24" />
       <div className="skeleton h-3 w-20" />
@@ -42,9 +42,9 @@ export function DashboardKpiSection({ metrics, columns = 4, loading, className, 
     <DashboardMetricGrid columns={columns} className={className} {...props}>
       {metrics.map((m) => {
         const variantStyles = {
-          default: 'bg-wine/[0.1] text-wine',
+          default: 'bg-ember-soft text-primary',
           success: 'bg-success/[0.1] text-success',
-          warning: 'bg-warning/[0.1] text-warning',
+          warning: 'bg-warning/[0.14] text-warning-600',
           error: 'bg-destructive/[0.1] text-destructive',
         };
         const TrendIcon = m.trend?.direction === 'up' ? TrendingUp : m.trend?.direction === 'down' ? TrendingDown : Minus;
@@ -53,13 +53,14 @@ export function DashboardKpiSection({ metrics, columns = 4, loading, className, 
           : m.trend?.direction === 'down'
           ? 'text-destructive'
           : 'text-muted-foreground';
+        const CardTag = m.onClick ? 'button' : 'div';
         return (
-          <div
+          <CardTag
             key={m.id}
-            onClick={m.onClick}
+            {...(m.onClick ? { type: 'button' as const, onClick: m.onClick, 'aria-label': m.label } : {})}
             className={cn(
-              'glass rounded-2xl p-5 transition duration-300',
-              m.onClick && 'cursor-pointer hover:-translate-y-0.5 hover:border-border-strong',
+              'w-full rounded-2xl border border-hairline bg-surface p-5 text-left shadow-soft transition duration-200',
+              m.onClick && 'cursor-pointer hover:-translate-y-0.5 hover:border-border-strong hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
             )}
           >
             <div className="flex items-start justify-between">
@@ -74,7 +75,7 @@ export function DashboardKpiSection({ metrics, columns = 4, loading, className, 
             </div>
             <p className="mt-3 text-2xl font-bold text-foreground tabular-nums">{m.value}</p>
             <p className="mt-0.5 text-xs text-muted-foreground">{m.label}</p>
-          </div>
+          </CardTag>
         );
       })}
     </DashboardMetricGrid>

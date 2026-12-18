@@ -15,7 +15,7 @@ const colClasses = {
 
 export function DashboardMetricGrid({ columns = 4, children, className, ...props }: DashboardMetricGridProps) {
   return (
-    <div className={cn('grid grid-cols-1 gap-3', colClasses[columns], className)} {...props}>
+    <div className={cn('grid grid-cols-1 gap-3 sm:gap-4', colClasses[columns], className)} {...props}>
       {children}
     </div>
   );

@@ -1,5 +1,4 @@
 import { type ReactNode } from 'react';
-import { cn } from '../../utils/cn';
 import { DashShell } from '../dash/shell';
 import type { NavItem } from './DashboardSidebar';
 
@@ -30,10 +29,14 @@ export function DashboardLayout({
 }: DashboardLayoutProps) {
   return (
     <DashShell className={className}>
-      <div className={cn('flex w-full', rightRail ? 'flex-row' : 'flex-col')}>
-        <div className="min-w-0 flex-1">{children}</div>
-        {rightRail}
-      </div>
+      {rightRail ? (
+        <div className="flex w-full min-w-0 flex-row gap-6">
+          <div className="min-w-0 flex-1">{children}</div>
+          {rightRail}
+        </div>
+      ) : (
+        children
+      )}
     </DashShell>
   );
 }

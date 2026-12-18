@@ -39,7 +39,7 @@ export function DashboardConversationChartSection({
               style={{
                 height: `${(d.value / max) * 100}%`,
                 minHeight: d.value > 0 ? '4px' : '0',
-                background: barColor || 'linear-gradient(180deg, var(--wine), oklch(0.42 0.15 15 / 0.5))',
+                background: barColor || 'linear-gradient(180deg, var(--primary), color-mix(in oklab, var(--primary) 45%, transparent))',
               }}
               aria-label={`${days[i]}: ${d.value}`}
             />

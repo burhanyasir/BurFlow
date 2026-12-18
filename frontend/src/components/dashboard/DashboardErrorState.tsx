@@ -1,6 +1,7 @@
 import { type HTMLAttributes } from 'react';
 import { cn } from '../../utils/cn';
 import { AlertCircle, RefreshCw } from 'lucide-react';
+import { DashButton } from '../dash/ui';
 
 export interface DashboardErrorStateProps extends HTMLAttributes<HTMLDivElement> {
   message?: string;
@@ -15,9 +16,9 @@ export function DashboardErrorState({ message = 'Something went wrong', onRetry,
         <AlertCircle className="h-5 w-5 shrink-0 text-destructive" />
         <p className="flex-1 text-sm text-foreground/80">{message}</p>
         {onRetry && (
-          <button onClick={onRetry} className="shrink-0 rounded-lg border border-hairline px-2.5 py-1 text-xs transition hover:bg-white/[0.04]" aria-label="Retry">
-            <RefreshCw className="h-3.5 w-3.5" />
-          </button>
+          <DashButton variant="secondary" size="sm" onClick={onRetry} ariaLabel="Retry">
+            <RefreshCw className="h-3.5 w-3.5" /> Retry
+          </DashButton>
         )}
       </div>
     );
@@ -29,9 +30,9 @@ export function DashboardErrorState({ message = 'Something went wrong', onRetry,
       <h3 className="mb-1 text-base font-medium text-foreground">Failed to load</h3>
       <p className="mb-6 max-w-sm text-sm text-muted-foreground">{message}</p>
       {onRetry && (
-        <button onClick={onRetry} className="btn-wine inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium">
+        <DashButton onClick={onRetry}>
           <RefreshCw className="h-4 w-4" /> Try again
-        </button>
+        </DashButton>
       )}
     </div>
   );

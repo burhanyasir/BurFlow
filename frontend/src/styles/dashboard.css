@@ -3,6 +3,11 @@
    Tailwind v3 emits utilities that reference these CSS variables;
    the `.dark` class (toggled by ThemeProvider) swaps the palette. */
 
+/* Anchors the @layer components alias block below (Tailwind v3
+   requires the directive in the same file). Emits nothing itself;
+   layer order vs utilities is set by reset.css, imported first. */
+@tailwind components;
+
 :root {
   --radius: 0.5rem;
 
@@ -30,8 +35,19 @@
   --destructive: oklch(0.577 0.245 27.325);
   --destructive-foreground: oklch(0.984 0.003 247.858);
   --border: oklch(0.9 0.018 168);
+  --border-strong: oklch(0.8 0.03 168);
   --input: oklch(0.9 0.018 168);
   --ring: oklch(0.44 0.09 167);
+
+  /* Legacy alias tokens: older components reference wine/gold/
+     warning/error/info (including var(--wine) inline). They resolve
+     onto the current green/amber palette so nothing renders unstyled. */
+  --wine: var(--primary);
+  --wine-foreground: var(--primary-foreground);
+  --gold: oklch(0.58 0.11 78);
+  --warning: oklch(0.58 0.11 78);
+  --error: oklch(0.55 0.19 27);
+  --info: oklch(0.52 0.1 245);
 
   --shadow-soft:
     0 1px 2px oklch(0.24 0.05 168 / 0.05),
@@ -49,58 +65,78 @@
   --chart-4: oklch(0.828 0.189 84.429);
   --chart-5: oklch(0.769 0.188 70.08);
 
-  --sidebar: oklch(0.984 0.003 247.858);
-  --sidebar-foreground: oklch(0.129 0.042 264.695);
-  --sidebar-primary: oklch(0.208 0.042 265.755);
-  --sidebar-primary-foreground: oklch(0.984 0.003 247.858);
-  --sidebar-accent: oklch(0.968 0.007 247.896);
-  --sidebar-accent-foreground: oklch(0.208 0.042 265.755);
-  --sidebar-border: oklch(0.929 0.013 255.508);
-  --sidebar-ring: oklch(0.704 0.04 256.788);
+  --sidebar: oklch(0.984 0.008 167);
+  --sidebar-foreground: oklch(0.24 0.045 168);
+  --sidebar-primary: oklch(0.44 0.09 167);
+  --sidebar-primary-foreground: oklch(0.99 0.006 165);
+  --sidebar-accent: oklch(0.955 0.03 167);
+  --sidebar-accent-foreground: oklch(0.36 0.08 167);
+  --sidebar-border: oklch(0.9 0.018 168);
+  --sidebar-ring: oklch(0.44 0.09 167);
 }
 
 .dark {
-  --background: oklch(0.129 0.042 264.695);
-  --foreground: oklch(0.984 0.003 247.858);
-  --ink: oklch(0.984 0.003 247.858);
-  --surface: oklch(0.208 0.042 265.755);
-  --surface-2: oklch(0.279 0.041 260.031);
+  /* Re-hued onto the brand green family (167) — the previous palette
+     was blue-slate (247-265) and clashed with the light theme. */
+  --background: oklch(0.155 0.028 167);
+  --foreground: oklch(0.96 0.012 165);
+  --ink: oklch(0.96 0.012 165);
+  --surface: oklch(0.205 0.033 167);
+  --surface-2: oklch(0.26 0.035 167);
   --hairline: oklch(1 0 0 / 10%);
-  --ember: oklch(0.929 0.013 255.508);
-  --ember-soft: oklch(0.279 0.041 260.031);
-  --success: oklch(0.696 0.17 162.48);
-  --card: oklch(0.208 0.042 265.755);
-  --card-foreground: oklch(0.984 0.003 247.858);
-  --popover: oklch(0.208 0.042 265.755);
-  --popover-foreground: oklch(0.984 0.003 247.858);
-  --primary: oklch(0.929 0.013 255.508);
-  --primary-foreground: oklch(0.208 0.042 265.755);
-  --secondary: oklch(0.279 0.041 260.031);
-  --secondary-foreground: oklch(0.984 0.003 247.858);
-  --muted: oklch(0.279 0.041 260.031);
-  --muted-foreground: oklch(0.704 0.04 256.788);
-  --accent: oklch(0.279 0.041 260.031);
-  --accent-foreground: oklch(0.984 0.003 247.858);
-  --destructive: oklch(0.704 0.191 22.216);
-  --destructive-foreground: oklch(0.984 0.003 247.858);
+  --ember: oklch(0.78 0.11 167);
+  --ember-soft: oklch(0.28 0.05 167);
+  --success: oklch(0.72 0.13 162);
+  --card: oklch(0.205 0.033 167);
+  --card-foreground: oklch(0.96 0.012 165);
+  --popover: oklch(0.215 0.033 167);
+  --popover-foreground: oklch(0.96 0.012 165);
+  --primary: oklch(0.72 0.12 167);
+  --primary-foreground: oklch(0.17 0.04 167);
+  --secondary: oklch(0.26 0.035 167);
+  --secondary-foreground: oklch(0.96 0.012 165);
+  --muted: oklch(0.26 0.035 167);
+  --muted-foreground: oklch(0.74 0.03 167);
+  --accent: oklch(0.28 0.05 167);
+  --accent-foreground: oklch(0.92 0.03 165);
+  --destructive: oklch(0.7 0.18 24);
+  --destructive-foreground: oklch(0.98 0.01 165);
   --border: oklch(1 0 0 / 10%);
+  --border-strong: oklch(1 0 0 / 22%);
   --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.551 0.027 264.364);
+  --ring: oklch(0.72 0.12 167);
 
-  --chart-1: oklch(0.488 0.243 264.376);
+  --wine: var(--primary);
+  --wine-foreground: var(--primary-foreground);
+  --gold: oklch(0.78 0.11 82);
+  --warning: oklch(0.78 0.11 82);
+  --error: oklch(0.72 0.16 24);
+  --info: oklch(0.74 0.09 240);
+
+  --shadow-soft:
+    0 1px 2px oklch(0.08 0.03 167 / 0.4),
+    0 12px 32px -16px oklch(0.08 0.03 167 / 0.55);
+  --shadow-lift:
+    0 2px 4px oklch(0.08 0.03 167 / 0.45),
+    0 28px 60px -24px oklch(0.08 0.03 167 / 0.65);
+  --shadow-glow:
+    0 0 0 1px color-mix(in oklab, var(--primary) 22%, transparent),
+    0 24px 70px -30px color-mix(in oklab, var(--primary) 55%, transparent);
+
+  --chart-1: oklch(0.72 0.12 167);
   --chart-2: oklch(0.696 0.17 162.48);
-  --chart-3: oklch(0.769 0.188 70.08);
-  --chart-4: oklch(0.627 0.265 303.9);
-  --chart-5: oklch(0.645 0.246 16.439);
+  --chart-3: oklch(0.72 0.09 220);
+  --chart-4: oklch(0.78 0.11 82);
+  --chart-5: oklch(0.7 0.16 24);
 
-  --sidebar: oklch(0.208 0.042 265.755);
-  --sidebar-foreground: oklch(0.984 0.003 247.858);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.984 0.003 247.858);
-  --sidebar-accent: oklch(0.279 0.041 260.031);
-  --sidebar-accent-foreground: oklch(0.984 0.003 247.858);
+  --sidebar: oklch(0.185 0.03 167);
+  --sidebar-foreground: oklch(0.96 0.012 165);
+  --sidebar-primary: oklch(0.72 0.12 167);
+  --sidebar-primary-foreground: oklch(0.17 0.04 167);
+  --sidebar-accent: oklch(0.28 0.05 167);
+  --sidebar-accent-foreground: oklch(0.92 0.03 165);
   --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.551 0.027 264.364);
+  --sidebar-ring: oklch(0.72 0.12 167);
 }
 
 body {
@@ -191,6 +227,107 @@ h1, h2, h3, h4 {
 }
 
 .marquee-track { animation: marquee 32s linear infinite; }
+
+/* ── Keyboard focus ─────────────────────────────────────────────
+   One visible ring for every interactive element. Components may
+   add their own ring on top; nothing may remove this without a
+   replacement. The strong-focus preference in accessibility.css
+   still overrides with a heavier outline. */
+:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--ring) 75%, transparent);
+  outline-offset: 2px;
+}
+
+/* ── Legacy alias layer ─────────────────────────────────────────
+   Older dashboard/landing components use glass / skeleton /
+   btn-wine / wine-gradient classes that were never defined, so
+   those surfaces rendered borderless and transparent. These
+   aliases map them onto the current token system. Selectors are
+   wrapped in :where() (zero specificity) so Tailwind utilities
+   (bg-*, rounded-*, p-*) on the same element still win even
+   though this file is imported after the utilities. */
+@layer components {
+  :where(.glass, .glass-card, .glass-panel-luxury) {
+    background-color: color-mix(in oklab, var(--surface) 82%, transparent);
+    border: 1px solid var(--hairline);
+    box-shadow: var(--shadow-soft);
+    backdrop-filter: blur(14px) saturate(1.4);
+    -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  }
+  :where(.glass-card, .glass-panel-luxury) {
+    border-radius: 1rem;
+  }
+  :where(.glass-strong) {
+    background-color: color-mix(in oklab, var(--surface) 94%, transparent);
+    border: 1px solid var(--hairline);
+    box-shadow: var(--shadow-lift);
+    backdrop-filter: blur(18px) saturate(1.4);
+    -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  }
+  :where(.glass-card-interactive) {
+    background-color: color-mix(in oklab, var(--surface) 82%, transparent);
+    border: 1px solid var(--hairline);
+    border-radius: 1rem;
+    box-shadow: var(--shadow-soft);
+    backdrop-filter: blur(14px) saturate(1.4);
+    -webkit-backdrop-filter: blur(14px) saturate(1.4);
+    transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+  }
+  :where(.glass-card-interactive):hover {
+    transform: translateY(-2px);
+    border-color: var(--border-strong);
+    box-shadow: var(--shadow-lift);
+  }
+
+  :where(.skeleton) {
+    border-radius: 0.5rem;
+    background-color: var(--surface-2);
+    animation: skeleton-pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes skeleton-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
+  }
+
+  :where(.wine-gradient) {
+    background-image: linear-gradient(
+      135deg,
+      color-mix(in oklab, var(--primary) 82%, white),
+      var(--primary) 55%,
+      color-mix(in oklab, var(--primary) 78%, black)
+    );
+    color: var(--primary-foreground);
+  }
+
+  :where(.btn-wine) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    font-weight: 600;
+    color: var(--primary-foreground);
+    background-image: linear-gradient(
+      135deg,
+      color-mix(in oklab, var(--primary) 88%, white),
+      var(--primary) 60%,
+      color-mix(in oklab, var(--primary) 82%, black)
+    );
+    box-shadow: var(--shadow-soft);
+    transition: transform 0.2s ease, box-shadow 0.2s ease, filter 0.2s ease;
+  }
+  :where(.btn-wine):hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-lift);
+    filter: brightness(1.05);
+  }
+  :where(.btn-wine):active:not(:disabled) {
+    transform: translateY(0);
+  }
+  :where(.btn-wine):disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+}
 
 /* ── Dashboard mobile decongestion (≤767px) ─────────────────────
    Class-level layer scoped to the dashboard shell (.dash-shell /

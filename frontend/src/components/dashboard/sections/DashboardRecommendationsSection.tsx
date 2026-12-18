@@ -18,7 +18,7 @@ export interface DashboardRecommendationsSectionProps extends HTMLAttributes<HTM
 }
 
 const severityMeta = {
-  info: { icon: Lightbulb, border: 'border-border', bg: 'bg-white/[0.02]', dot: 'bg-wine' },
+  info: { icon: Lightbulb, border: 'border-border', bg: 'bg-surface-2/50', dot: 'bg-primary' },
   warning: { icon: AlertCircle, border: 'border-warning/20', bg: 'bg-warning/[0.04]', dot: 'bg-warning' },
   error: { icon: AlertCircle, border: 'border-destructive/20', bg: 'bg-destructive/[0.04]', dot: 'bg-destructive' },
 };
@@ -40,7 +40,7 @@ export function DashboardRecommendationsSection({ recommendations, loading, empt
                 onClick={r.onClick}
                 className={cn(
                   'group flex items-center gap-3 rounded-xl border p-3 transition cursor-pointer',
-                  meta.border, meta.bg, 'hover:bg-white/[0.04]',
+                  meta.border, meta.bg, 'hover:bg-surface-2',
                 )}
               >
                 <span className={cn('h-2 w-2 shrink-0 rounded-full', meta.dot)} />

@@ -13,11 +13,11 @@ export interface BadgeProps {
 
 const variantStyles: Record<BadgeVariant, string> = {
   success: 'bg-success/[0.12] text-success border border-success/20',
-  warning: 'bg-warning/[0.12] text-warning border border-warning/20',
+  warning: 'bg-warning/[0.14] text-warning-600 border border-warning/30',
   error: 'bg-destructive/[0.12] text-destructive border border-destructive/20',
-  info: 'bg-wine/[0.12] text-wine border border-wine/20',
-  neutral: 'bg-white/[0.06] text-muted-foreground border border-hairline',
-  premium: 'bg-wine/[0.15] text-wine border border-wine/25',
+  info: 'bg-info/[0.12] text-info border border-info/25',
+  neutral: 'bg-surface-2 text-muted-foreground border border-hairline',
+  premium: 'bg-ember-soft text-foreground border border-primary/25',
 };
 
 const sizeStyles = {

@@ -33,8 +33,8 @@ function SidebarUserMenu({ userName, userEmail, onLogout, onSettings }: {
   const [open, setOpen] = useState(false);
   return (
     <div className="relative">
-      <button onClick={() => setOpen(!open)} className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition hover:bg-white/[0.04]">
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg wine-gradient text-[11px] font-semibold text-white">
+      <button onClick={() => setOpen(!open)} className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition hover:bg-surface-2">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary text-[11px] font-semibold text-primary-foreground">
           {userName ? userName.charAt(0).toUpperCase() : 'U'}
         </div>
         <div className="min-w-0 flex-1">
@@ -46,11 +46,11 @@ function SidebarUserMenu({ userName, userEmail, onLogout, onSettings }: {
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute bottom-full left-0 right-0 z-50 mb-1 overflow-hidden rounded-xl border border-hairline glass-strong">
-            <button onClick={() => { setOpen(false); onSettings?.(); }} className="flex w-full items-center gap-2.5 px-3 py-2.5 text-sm text-foreground/80 transition hover:bg-white/[0.04]">
+          <div className="absolute bottom-full left-0 right-0 z-50 mb-1 overflow-hidden rounded-xl border border-hairline bg-surface shadow-lift">
+            <button onClick={() => { setOpen(false); onSettings?.(); }} className="flex w-full items-center gap-2.5 px-3 py-2.5 text-sm text-foreground/80 transition hover:bg-surface-2">
               <Settings className="h-4 w-4 text-muted-foreground" /> Settings
             </button>
-            <button onClick={() => { setOpen(false); onLogout?.(); }} className="flex w-full items-center gap-2.5 px-3 py-2.5 text-sm text-foreground/80 transition hover:bg-white/[0.04]">
+            <button onClick={() => { setOpen(false); onLogout?.(); }} className="flex w-full items-center gap-2.5 px-3 py-2.5 text-sm text-foreground/80 transition hover:bg-surface-2">
               <LogOut className="h-4 w-4 text-muted-foreground" /> Sign out
             </button>
           </div>
@@ -72,14 +72,14 @@ export function DashboardSidebar({
     <>
       <button
         onClick={() => setCollapsed(false)}
-        className="fixed bottom-4 left-4 z-40 flex h-10 w-10 items-center justify-center rounded-full wine-gradient text-white shadow-lg lg:hidden"
+        className="fixed bottom-4 left-4 z-40 flex h-10 w-10 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lift lg:hidden"
         aria-label="Open sidebar"
       >
         <Sparkles className="h-5 w-5" />
       </button>
 
       <aside className={cn(
-        'flex flex-col border-r border-hairline bg-background transition-all duration-300',
+        'flex flex-col border-r border-hairline bg-surface transition-all duration-300',
         collapsed ? 'w-[4.5rem]' : 'w-64',
         'hidden lg:flex',
         className,
@@ -88,18 +88,18 @@ export function DashboardSidebar({
         <div className="flex items-center justify-between border-b border-hairline px-4 py-4">
           {!collapsed && (
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg wine-gradient text-xs font-semibold text-white">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary text-xs font-semibold text-primary-foreground">
                 {workspaceName ? workspaceName.charAt(0).toUpperCase() : 'A'}
               </div>
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium text-foreground">{workspaceName || 'Workspace'}</div>
-                {planName && <div className="text-[10px] uppercase tracking-wider text-gold">{planName}</div>}
+                {planName && <div className="text-[10px] font-semibold uppercase tracking-wider text-primary">{planName}</div>}
               </div>
             </div>
           )}
           <button
             onClick={() => setCollapsed(!collapsed)}
-            className="hidden shrink-0 rounded-lg p-1.5 text-muted-foreground transition hover:bg-white/[0.04] hover:text-foreground lg:flex"
+            className="hidden shrink-0 rounded-lg p-1.5 text-muted-foreground transition hover:bg-surface-2 hover:text-foreground lg:flex"
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
             <ChevronLeft className={cn('h-4 w-4 transition', collapsed && 'rotate-180')} />
@@ -114,11 +114,15 @@ export function DashboardSidebar({
               <button
                 key={i}
                 onClick={() => onNavigate?.(item)}
+                aria-label={collapsed ? item.label : undefined}
+                title={item.label}
+                aria-current={isActive ? 'page' : undefined}
                 className={cn(
-                  'flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition text-left',
+                  'relative flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  collapsed && 'justify-center px-0',
                   isActive
-                    ? 'wine-gradient text-white shadow-sm'
-                    : 'text-muted-foreground hover:bg-white/[0.04] hover:text-foreground',
+                    ? 'bg-accent font-semibold text-accent-foreground shadow-soft'
+                    : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground',
                 )}
               >
               {item.icon && <span className="flex h-5 w-5 shrink-0 items-center justify-center">{item.icon}</span>}
@@ -126,7 +130,7 @@ export function DashboardSidebar({
               {!collapsed && item.badge && (
                 <span className={cn(
                   'inline-flex h-5 items-center rounded-full px-1.5 text-[10px] font-medium',
-                  isActive ? 'bg-white/20 text-white' : 'bg-white/[0.06] text-muted-foreground',
+                  isActive ? 'bg-primary text-primary-foreground' : 'bg-surface-2 text-muted-foreground',
                 )}>
                   {item.badge}
                 </span>
@@ -141,7 +145,7 @@ export function DashboardSidebar({
           <div className="border-t border-hairline px-2 pt-1 pb-0.5">
             <button
               onClick={() => onNavigate?.({ label: 'Support', href: '/dashboard/billing' })}
-              className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-muted-foreground transition hover:bg-white/[0.04] hover:text-foreground"
+              className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
             >
               <span className="flex h-5 w-5 shrink-0 items-center justify-center"><LifeBuoy className="h-4 w-4" /></span>
               <span className="flex-1 truncate">Support</span>
@@ -156,9 +160,9 @@ export function DashboardSidebar({
               <span className="text-muted-foreground">{usageLabel || 'Usage'}</span>
               <span className="text-muted-foreground">{usagePercent}%</span>
             </div>
-            <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+            <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
               <div
-                className="h-full rounded-full wine-gradient transition-all duration-500"
+                className="h-full rounded-full bg-primary transition-all duration-500"
                 style={{ width: `${Math.min(usagePercent, 100)}%` }}
               />
             </div>
@@ -168,7 +172,7 @@ export function DashboardSidebar({
         {/* Upgrade CTA */}
         {!collapsed && onUpgrade && (
           <div className="border-t border-hairline px-3 py-3">
-            <button onClick={onUpgrade} className="w-full rounded-xl border border-gold/30 bg-gold/[0.06] px-3 py-2.5 text-center text-xs font-medium text-gold transition hover:bg-gold/[0.12]">
+            <button onClick={onUpgrade} className="w-full rounded-xl border border-primary/30 bg-ember-soft px-3 py-2.5 text-center text-xs font-semibold text-foreground transition hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               Upgrade plan
             </button>
           </div>
@@ -185,19 +189,19 @@ export function DashboardSidebar({
         <>
           <div className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm lg:hidden" onClick={() => setCollapsed(true)} />
           <aside className={cn(
-            'fixed left-0 top-0 bottom-0 z-50 flex w-72 flex-col border-r border-hairline bg-background shadow-2xl lg:hidden',
+            'fixed left-0 top-0 bottom-0 z-50 flex w-72 flex-col border-r border-hairline bg-surface shadow-lift lg:hidden',
           )}>
             <div className="flex items-center justify-between border-b border-hairline px-4 py-4">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg wine-gradient text-xs font-semibold text-white">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-xs font-semibold text-primary-foreground">
                   {workspaceName ? workspaceName.charAt(0).toUpperCase() : 'A'}
                 </div>
                 <div>
                   <div className="text-sm font-medium text-foreground">{workspaceName || 'Workspace'}</div>
-                  {planName && <div className="text-[10px] uppercase tracking-wider text-gold">{planName}</div>}
+                  {planName && <div className="text-[10px] font-semibold uppercase tracking-wider text-primary">{planName}</div>}
                 </div>
               </div>
-              <button onClick={() => setCollapsed(true)} className="rounded-lg p-1.5 text-muted-foreground hover:bg-white/[0.04]">
+              <button onClick={() => setCollapsed(true)} className="rounded-lg p-1.5 text-muted-foreground hover:bg-surface-2">
                 <ChevronLeft className="h-4 w-4" />
               </button>
             </div>
@@ -208,13 +212,13 @@ export function DashboardSidebar({
                   onClick={() => { onNavigate?.(item); setCollapsed(true); }}
                   className={cn(
                     'flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition text-left',
-                    getIsActive(item) ? 'wine-gradient text-white' : 'text-muted-foreground hover:bg-white/[0.04] hover:text-foreground',
+                    getIsActive(item) ? 'bg-accent font-semibold text-accent-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground',
                   )}
                 >
                   {item.icon && <span className="flex h-5 w-5 shrink-0 items-center justify-center">{item.icon}</span>}
                   <span className="flex-1 truncate">{item.label}</span>
                   {item.badge && (
-                    <span className={cn('inline-flex h-5 items-center rounded-full px-1.5 text-[10px] font-medium', getIsActive(item) ? 'bg-white/20 text-white' : 'bg-white/[0.06]')}>
+                    <span className={cn('inline-flex h-5 items-center rounded-full px-1.5 text-[10px] font-medium', getIsActive(item) ? 'bg-primary text-primary-foreground' : 'bg-surface-2')}>
                       {item.badge}
                     </span>
                   )}
@@ -224,7 +228,7 @@ export function DashboardSidebar({
             <div className="border-t border-hairline px-2 pt-1 pb-0.5">
               <button
                 onClick={() => { onNavigate?.({ label: 'Support', href: '/dashboard/billing' }); setCollapsed(true); }}
-                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-muted-foreground transition hover:bg-white/[0.04] hover:text-foreground"
+                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
               >
                 <span className="flex h-5 w-5 shrink-0 items-center justify-center"><LifeBuoy className="h-4 w-4" /></span>
                 <span className="flex-1 truncate">Support</span>

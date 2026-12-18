@@ -40,7 +40,7 @@ export function DashboardPagination({
   return (
     <div className={cn('flex flex-wrap items-center justify-between gap-3', className)}>
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <span>{startItem}–{endItem} of {total}</span>
+        <span className="tabular-nums">{startItem}–{endItem} of {total}</span>
         {onPageSizeChange && (
           <select
             value={pageSize}
@@ -59,7 +59,7 @@ export function DashboardPagination({
         <button
           onClick={() => onPageChange(page - 1)}
           disabled={page <= 1}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-white/[0.04] hover:text-foreground disabled:pointer-events-none disabled:opacity-30"
+          className="inline-flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30"
           aria-label="Previous page"
         >
           <ChevronLeft className="h-4 w-4" />
@@ -73,10 +73,10 @@ export function DashboardPagination({
               key={p}
               onClick={() => onPageChange(p)}
               className={cn(
-                'inline-flex h-8 w-8 items-center justify-center rounded-lg text-xs transition',
+                'inline-flex h-9 min-w-9 items-center justify-center rounded-full px-2 text-xs tabular-nums transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                 p === page
-                  ? 'wine-gradient text-white'
-                  : 'text-muted-foreground hover:bg-white/[0.04] hover:text-foreground',
+                  ? 'bg-primary font-semibold text-primary-foreground shadow-soft'
+                  : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground',
               )}
               aria-label={`Page ${p}`}
               aria-current={p === page ? 'page' : undefined}
@@ -89,7 +89,7 @@ export function DashboardPagination({
         <button
           onClick={() => onPageChange(page + 1)}
           disabled={page >= totalPages}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-white/[0.04] hover:text-foreground disabled:pointer-events-none disabled:opacity-30"
+          className="inline-flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30"
           aria-label="Next page"
         >
           <ChevronRight className="h-4 w-4" />

@@ -35,21 +35,22 @@ export function DashboardTopbar({
               value={searchValue}
               onChange={(e) => { setSearchValue(e.target.value); onSearch?.(e.target.value); }}
               placeholder={searchPlaceholder}
-              className="h-9 w-56 rounded-xl border border-hairline bg-white/[0.03] pl-9 pr-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:w-72 focus:border-border-strong focus:outline-none focus:ring-1 focus:ring-ring"
+              aria-label={searchPlaceholder}
+              className="h-10 w-56 rounded-full border border-hairline bg-surface pl-9 pr-9 text-sm text-foreground placeholder:text-muted-foreground transition focus:w-72 focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-ring/40"
             />
-            <kbd className="absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded-md border border-hairline bg-white/[0.04] px-1.5 text-[10px] text-muted-foreground/60 lg:inline">/</kbd>
+            <kbd className="absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded-md border border-hairline bg-surface-2/80 px-1.5 text-[10px] text-muted-foreground/60 lg:inline">/</kbd>
           </div>
         </div>
 
         {/* Notifications */}
         <button
           onClick={onNotificationsClick}
-          className="relative inline-flex h-9 w-9 items-center justify-center rounded-xl text-muted-foreground transition hover:bg-white/[0.04] hover:text-foreground"
+          className="relative inline-flex size-9 items-center justify-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label="Notifications"
         >
           <Bell className="h-4 w-4" />
           {notificationCount && notificationCount > 0 ? (
-            <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-wine px-1 text-[9px] font-semibold text-white">
+            <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold tabular-nums text-primary-foreground">
               {notificationCount > 99 ? '99+' : notificationCount}
             </span>
           ) : null}

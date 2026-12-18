@@ -10,7 +10,7 @@ export function DashboardLoadingState({ variant = 'skeleton', label, className, 
   if (variant === 'spinner') {
     return (
       <div className={cn('flex flex-col items-center justify-center py-16', className)} {...props}>
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-border border-t-wine" />
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-border border-t-primary" role="status" aria-label={label || 'Loading'} />
         {label && <p className="mt-3 text-sm text-muted-foreground">{label}</p>}
       </div>
     );

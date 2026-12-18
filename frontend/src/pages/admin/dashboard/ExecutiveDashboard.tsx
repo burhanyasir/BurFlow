@@ -15,30 +15,13 @@ import {
 } from '../../../components/dashboard';
 import { useSessions, useAnalytics } from '../../../hooks/useConversationIntelligence';
 import { useOnboarding } from '../../../hooks/useOnboarding';
-import type { NavItem, MetricCardData } from '../../../components/dashboard';
+import type { MetricCardData } from '../../../components/dashboard';
+import { PageHead, DashButton, EmptyState, ErrorBanner, Chip } from '../../../components/dash/ui';
 import { useAuth } from '../../../lib/auth-context';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { scoreToMetricVariant } from '../../../types/conversation-intelligence';
-import { rateOrNull, coverageOrNull, healthScoreOrNull, usagePercentOrNull, countOrNull } from './dashboardMetrics';
+import { rateOrNull, coverageOrNull, healthScoreOrNull, countOrNull } from './dashboardMetrics';
 import { MessageSquare, Target, BookOpen, RefreshCw, Activity, Zap, Shield } from 'lucide-react';
-
-const NAV_ITEMS: NavItem[] = [
-  { label: 'Dashboard', href: '/dashboard', active: true },
-  { label: 'Conversations', href: '/dashboard/conversations' },
-  { label: 'Analytics', href: '/dashboard/analytics' },
-  { label: 'Knowledge', href: '/dashboard/knowledge' },
-  { label: 'Unanswered', href: '/dashboard/unanswered' },
-  { label: 'Citations', href: '/dashboard/citations' },
-  { label: 'Insights', href: '/dashboard/insights' },
-  { label: 'Widget', href: '/dashboard/widget' },
-  { label: 'Billing', href: '/dashboard/billing' },
-  { label: 'Onboarding', href: '/dashboard/onboarding' },
-];
-
-const ONBOARDING_NAV_ITEMS: NavItem[] = [
-  { label: 'Dashboard', href: '/dashboard', active: true },
-  { label: 'Onboarding', href: '/dashboard/onboarding' },
-];
 
 function getLast7Days(): Date[] {
   const days: Date[] = [];
@@ -52,10 +35,10 @@ function getLast7Days(): Date[] {
 
 export default function ExecutiveDashboard() {
   const navigate = useNavigate();
-  const { user, tenant, logout } = useAuth();
+  const { tenant } = useAuth();
   const { data: sessionsData, loading: sessionsLoading, error: sessionsError, reload: reloadSessions } = useSessions(200, 0);
   const { data: analyticsData, loading: analyticsLoading, error: analyticsError, reload: reloadAnalytics } = useAnalytics();
-  const { progress, loading: onboardingLoading } = useOnboarding();
+  const { loading: onboardingLoading } = useOnboarding();
 
   const [monitoring, setMonitoring] = useState<any>(null);
   const [subscription, setSubscription] = useState<any>(null);
@@ -174,7 +157,6 @@ export default function ExecutiveDashboard() {
   }, [totalDocs, knowledgeCoverage, avgConfidence, totalSessions, externalError, navigate]);
 
   const hasData = totalSessions > 0 || (totalDocs !== null && totalDocs > 0);
-  const isOnboardingComplete = progress?.onboardingStatus === 'completed';
 
   const kpiMetrics = useMemo((): MetricCardData[] => [
     { id: 'conversations', icon: <MessageSquare className="h-4 w-4" />, label: 'Conversations', value: totalSessions.toLocaleString(), onClick: () => navigate('/dashboard/conversations'), variant: 'default' },
@@ -192,20 +174,28 @@ export default function ExecutiveDashboard() {
     ...(resolutionRate === null ? [] : [{ id: 'qualification', label: 'Qualification', value: resolutionRate, variant: scoreToMetricVariant(resolutionRate) }]),
   ], [knowledgeCoverage, avgConfidence, resolutionRate]);
 
+  const pageHead = (
+    <PageHead
+      title="Executive overview"
+      sub={workspaceName}
+      actions={
+        <>
+          <Chip tone="primary">{planName ? `${planTrial ? 'Trial' : planName} plan` : 'Plan unavailable'}</Chip>
+          <DashButton
+            variant="ghost"
+            onClick={() => { reloadSessions(); reloadAnalytics(); loadExternal(); }}
+          >
+            <RefreshCw className="size-4" /> Refresh
+          </DashButton>
+        </>
+      }
+    />
+  );
+
   if (loading) {
     return (
-      <DashboardLayout
-        sidebarItems={isOnboardingComplete ? NAV_ITEMS : ONBOARDING_NAV_ITEMS}
-        onNavigate={(item) => item.href && navigate(item.href)}
-        workspaceName={workspaceName}
-        planName={planTrial ? 'Trial' : planName ?? 'Plan unavailable'}
-        userName={user?.name}
-        userEmail={user?.email}
-        usagePercent={usagePercentOrNull(usageThisMonth, usageLimit) ?? undefined}
-        onUpgrade={() => navigate('/dashboard/billing')}
-        onLogout={logout}
-        onSettings={() => navigate('/dashboard/settings')}
-      >
+      <DashboardLayout>
+        {pageHead}
         <DashboardContent loading />
       </DashboardLayout>
     );
@@ -213,18 +203,8 @@ export default function ExecutiveDashboard() {
 
   if (error) {
     return (
-      <DashboardLayout
-        sidebarItems={isOnboardingComplete ? NAV_ITEMS : ONBOARDING_NAV_ITEMS}
-        onNavigate={(item) => item.href && navigate(item.href)}
-        workspaceName={workspaceName}
-        planName={planTrial ? 'Trial' : planName ?? 'Plan unavailable'}
-        userName={user?.name}
-        userEmail={user?.email}
-        usagePercent={usagePercentOrNull(usageThisMonth, usageLimit) ?? undefined}
-        onUpgrade={() => navigate('/dashboard/billing')}
-        onLogout={logout}
-        onSettings={() => navigate('/dashboard/settings')}
-      >
+      <DashboardLayout>
+        {pageHead}
         <DashboardContent>
           <DashboardErrorState message={error} onRetry={() => { reloadSessions(); reloadAnalytics(); loadExternal(); }} />
         </DashboardContent>
@@ -233,44 +213,32 @@ export default function ExecutiveDashboard() {
   }
 
   return (
-    <DashboardLayout
-      sidebarItems={isOnboardingComplete ? NAV_ITEMS : ONBOARDING_NAV_ITEMS}
-      onNavigate={(item) => item.href && navigate(item.href)}
-      workspaceName={workspaceName}
-      planName={planTrial ? 'Trial' : planName ?? 'Plan unavailable'}
-      userName={user?.name}
-      userEmail={user?.email}
-      usagePercent={usagePercentOrNull(usageThisMonth, usageLimit) ?? undefined}
-      onUpgrade={() => navigate('/dashboard/billing')}
-      onLogout={logout}
-      onSettings={() => navigate('/dashboard/settings')}
-    >
-      <DashboardContent>
+    <DashboardLayout>
+      {pageHead}
+      <DashboardContent className="space-y-6">
         {externalError && (
-          <DashboardSection>
-            <div role="alert" className="glass flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
-              <p className="text-sm text-muted-foreground">
-                Some dashboard data could not be loaded, so figures below may be incomplete or unavailable. Unavailable values show as — rather than zero.
-              </p>
-              <button onClick={() => loadExternal()} className="rounded-xl border border-hairline px-4 py-2 text-sm text-foreground transition hover:bg-white/[0.04]">Retry</button>
-            </div>
+          <DashboardSection className="mb-6">
+            <ErrorBanner
+              message="Some dashboard data could not be loaded, so figures below may be incomplete or unavailable. Unavailable values show as — rather than zero."
+              onRetry={() => loadExternal()}
+            />
           </DashboardSection>
         )}
         {!hasData ? (
           <DashboardSection>
-            <div className="glass rounded-2xl p-6 text-center py-16">
-              <Shield className="mx-auto mb-4 h-12 w-12 text-wine" />
-              <h2 className="mb-1 text-lg font-medium text-foreground">Welcome to your Dashboard</h2>
-              <p className="mb-6 max-w-md mx-auto text-sm text-muted-foreground">
-                {externalError
-                  ? 'Your metrics could not be loaded just now. Retry above, or continue with setup below.'
-                  : 'Start by uploading knowledge sources and installing the widget. Your analytics and metrics will appear here once you have conversations.'}
-              </p>
-              <div className="flex items-center justify-center gap-3">
-                <button onClick={() => navigate('/dashboard/knowledge')} className="btn-wine rounded-xl px-4 py-2 text-sm">Upload Documents</button>
-                <button onClick={() => navigate('/dashboard/widget')} className="rounded-xl border border-hairline px-4 py-2 text-sm text-foreground transition hover:bg-white/[0.04]">Install Widget</button>
-              </div>
-            </div>
+            <EmptyState
+              icon={<Shield className="size-6" />}
+              title="Welcome to your Dashboard"
+              body={externalError
+                ? 'Your metrics could not be loaded just now. Retry above, or continue with setup below.'
+                : 'Start by uploading knowledge sources and installing the widget. Your analytics and metrics will appear here once you have conversations.'}
+              actions={
+                <>
+                  <DashButton onClick={() => navigate('/dashboard/knowledge')}>Upload documents</DashButton>
+                  <DashButton variant="ghost" onClick={() => navigate('/dashboard/widget')}>Install widget</DashButton>
+                </>
+              }
+            />
           </DashboardSection>
         ) : (
           <>

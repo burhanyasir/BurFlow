@@ -69,6 +69,7 @@ module.exports = {
           foreground: 'var(--destructive-foreground)'
         },
         border: 'var(--border)',
+        'border-strong': 'var(--border-strong)',
         input: 'var(--input)',
         ring: 'var(--ring)',
         'ring-offset-background': 'var(--background)',
@@ -93,16 +94,33 @@ module.exports = {
           border: 'var(--sidebar-border)',
           ring: 'var(--sidebar-ring)'
         },
+        // Legacy alias colours: bare text-wine / bg-gold / text-warning
+        // etc. are used across older components. DEFAULTs resolve onto
+        // the theme tokens (dark-mode aware); numbered shades stay for
+        // the components that already reference them.
+        wine: {
+          DEFAULT: 'var(--wine)',
+          foreground: 'var(--wine-foreground)'
+        },
+        gold: {
+          DEFAULT: 'var(--gold)',
+          '300': '#D9AE5C',
+          '500': '#A87A1E',
+          '600': '#7A5714'
+        },
         warning: {
+          DEFAULT: 'var(--warning)',
           '300': '#D9AE5C',
           '500': '#A87A1E',
           '600': '#7A5714'
         },
         error: {
+          DEFAULT: 'var(--error)',
           '300': '#E8948E',
           '500': '#C43B34'
         },
         info: {
+          DEFAULT: 'var(--info)',
           '300': '#8BB3DE',
           '500': '#3E6FA8'
         }
