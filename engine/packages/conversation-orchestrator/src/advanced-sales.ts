@@ -3024,7 +3024,16 @@ export function ensureQuantityTotal(
 ): string {
   const qty = parseRequestedQuantity(message);
   if (!qty || qty < 2 || !answer) return answer;
-  const deterministic = buildQuantityAnswer(message, cards, language, history, opts);
+  let deterministic = buildQuantityAnswer(message, cards, language, history, opts);
+  // A deterministic total for a sibling form ("Vest Harness
+  // 2-Pack" for "two vests") must never replace or prepend to a
+  // correct named-product total.
+  if (deterministic && ['harness', 'bandana', 'hammock', 'fountain',
+    'bottle', 'cleaner', 'sprinkler', 'mat'].some((f) =>
+    new RegExp(`\\b${f}\\b`, 'i').test(deterministic!)
+    && !new RegExp(`\\b${f}\\b`, 'i').test(message))) {
+    deterministic = null;
+  }
   const totalOf = (text: string): string | null => {
     const t = text.match(/(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)\s*(?:in total|total)/i)
       || text.match(/\btotal(?: is| of|:)?\s*(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
