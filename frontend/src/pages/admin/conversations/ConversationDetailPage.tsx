@@ -11,7 +11,7 @@ import { ArrowLeft, MessageSquare } from 'lucide-react';
 const STATUS_OPTIONS = [
   { value: 'new', label: 'New' },
   { value: 'working', label: 'Working' },
-  { value: 'qualified', label: 'Qualified' },
+  { value: 'qualified', label: 'Ready to contact' },
   { value: 'won', label: 'Won' },
   { value: 'lost', label: 'Lost' },
 ];
@@ -147,7 +147,7 @@ export default function ConversationDetailPage() {
           <EmptyState
             icon={<MessageSquare className="size-6" />}
             title="Conversation not found"
-            body={error ? `This conversation could not be loaded: ${error}` : 'This session may have been removed, or the link is out of date.'}
+            body={error ? `This conversation could not be loaded: ${error}` : 'This chat may have been removed, or the link is out of date.'}
             actions={<DashButton variant="ghost" onClick={reload}>Retry</DashButton>}
           />
         </div>
@@ -172,7 +172,7 @@ export default function ConversationDetailPage() {
             <h1 className="mt-3 text-2xl font-bold tracking-tight">Conversation detail</h1>
             <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
               <span className="font-mono text-xs">{sessionId?.slice(0, 8)}…</span>
-              <span>· {data.turns.length} turns</span>
+              <span>· {data.turns.length} messages</span>
               <Badge variant={statusVariant(data.status || 'new')} size="sm">{statusLabel(data.status || 'new')}</Badge>
               {data.flagged && <Badge variant="warning" size="sm">Flagged</Badge>}
               {data.archived && <Badge variant="neutral" size="sm">Archived</Badge>}
@@ -191,8 +191,8 @@ export default function ConversationDetailPage() {
           <div className="min-w-0 space-y-5">
             <Panel>
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-lg font-bold tracking-tight">Transcript</h2>
-                <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold tabular-nums">{turns.length} turns</span>
+                <h2 className="text-lg font-bold tracking-tight">Messages</h2>
+                <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold tabular-nums">{turns.length} messages</span>
               </div>
               {turns.length === 0 ? (
                 <p className="py-10 text-center text-sm text-muted-foreground">No messages in this conversation yet.</p>
@@ -210,12 +210,12 @@ export default function ConversationDetailPage() {
                           }`}
                         >
                           <div className={`mb-1 text-[10px] font-semibold uppercase tracking-wide ${isVisitor ? 'text-primary-foreground/70' : 'text-muted-foreground'}`}>
-                            {isVisitor ? 'Visitor' : 'Assistant'} · Turn {i + 1}
+                            {isVisitor ? 'Visitor' : 'Assistant'} · Message {i + 1}
                           </div>
                           <p className="whitespace-pre-wrap break-words">{turn.content}</p>
                           {turn.metadata && typeof turn.metadata === 'object' && Object.keys(turn.metadata).length > 0 && (
                             <details className={`mt-2 text-xs ${isVisitor ? 'text-primary-foreground/80' : 'text-muted-foreground'}`}>
-                              <summary className="inline-flex min-h-11 cursor-pointer items-center font-medium">Metadata</summary>
+                              <summary className="inline-flex min-h-11 cursor-pointer items-center font-medium">Details</summary>
                               <pre className="mt-1 overflow-x-auto rounded-xl bg-surface p-2 text-foreground">{JSON.stringify(turn.metadata, null, 2)}</pre>
                             </details>
                           )}
@@ -278,7 +278,7 @@ export default function ConversationDetailPage() {
                   </select>
                 </div>
                 <div>
-                  <label htmlFor="detail-owner" className="mb-1 block text-xs font-medium text-muted-foreground">Assign owner</label>
+                  <label htmlFor="detail-owner" className="mb-1 block text-xs font-medium text-muted-foreground">Who is handling this?</label>
                   <select id="detail-owner" className={selectClass} value={data.owner || ''} onChange={e => handleOwnerAssign(e.target.value)}>
                     {OWNER_OPTIONS.map(o => (
                       <option key={o.value} value={o.value}>{o.label}</option>
@@ -286,13 +286,13 @@ export default function ConversationDetailPage() {
                   </select>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <DashButton variant="ghost" onClick={handleToggleFlag}>{data.flagged ? 'Unflag' : 'Flag'}</DashButton>
+                  <DashButton variant="ghost" onClick={handleToggleFlag}>{data.flagged ? 'Remove mark' : 'Mark for follow-up'}</DashButton>
                   <DashButton variant="ghost" onClick={handleToggleArchive}>{data.archived ? 'Unarchive' : 'Archive'}</DashButton>
                 </div>
               </div>
             </SectionPanel>
 
-            <SectionPanel title="Intelligence">
+            <SectionPanel title="About this chat">
               <dl className="space-y-4 text-sm">
                 <div>
                   <dt className="text-xs font-medium text-muted-foreground">Conversation quality</dt>
@@ -310,18 +310,18 @@ export default function ConversationDetailPage() {
                     <dd className="mt-0.5 text-xs text-muted-foreground">{data.buyingIntentReason || 'No reason provided'}</dd>
                   </div>
                   <div className="rounded-2xl bg-surface-2/60 p-3">
-                    <dt className="text-xs font-medium text-muted-foreground">Funnel stage</dt>
+                    <dt className="text-xs font-medium text-muted-foreground">Where they are</dt>
                     <dd className="mt-1 text-lg font-bold">{humanise(funnelLabel(intel.funnelStage || 'unknown'))}</dd>
                   </div>
                   <div className="rounded-2xl bg-surface-2/60 p-3">
-                    <dt className="text-xs font-medium text-muted-foreground">Persona</dt>
+                    <dt className="text-xs font-medium text-muted-foreground">Visitor type</dt>
                     <dd className="mt-1.5"><Badge variant="info" size="sm">{humanise(personaLabel(intel.persona || 'unknown'))}</Badge></dd>
                     {intel.conversationIntelligence?.personaReason && (
                       <dd className="mt-1 text-xs text-muted-foreground">{intel.conversationIntelligence.personaReason}</dd>
                     )}
                   </div>
                   <div className="rounded-2xl bg-surface-2/60 p-3">
-                    <dt className="text-xs font-medium text-muted-foreground">Qualification</dt>
+                    <dt className="text-xs font-medium text-muted-foreground">Details collected</dt>
                     <dd className="mt-1.5">
                       <Badge variant={qualification === 'completed' ? 'success' : qualification === 'in_progress' ? 'warning' : 'neutral'} size="sm">
                         {humanise(qualification || 'not_started')}
@@ -331,18 +331,17 @@ export default function ConversationDetailPage() {
                 </div>
                 {intel.conversationIntelligence?.sentiment && (
                   <div>
-                    <dt className="text-xs font-medium text-muted-foreground">Sentiment</dt>
+                    <dt className="text-xs font-medium text-muted-foreground">Mood</dt>
                     <dd className="mt-1.5 flex items-center gap-2">
                       <Badge variant={intel.conversationIntelligence.sentiment.polarity > 0.2 ? 'success' : intel.conversationIntelligence.sentiment.polarity < -0.2 ? 'error' : 'neutral'} size="sm">
                         {humanise(sentimentLabel(intel.conversationIntelligence.sentiment.polarity))}
                       </Badge>
-                      <span className="text-xs tabular-nums text-muted-foreground">Polarity {intel.conversationIntelligence.sentiment.polarity.toFixed(2)}</span>
                     </dd>
                   </div>
                 )}
                 {intel.conversationIntelligence?.topObjections?.length > 0 && (
                   <div>
-                    <dt className="text-xs font-medium text-muted-foreground">Top objections</dt>
+                    <dt className="text-xs font-medium text-muted-foreground">Main concerns</dt>
                     <dd className="mt-1.5 space-y-1.5">
                       {intel.conversationIntelligence.topObjections.map((o: any, i: number) => (
                         <span key={i} className="flex items-center justify-between gap-2 rounded-xl bg-surface-2/60 px-3 py-2">
@@ -375,7 +374,7 @@ export default function ConversationDetailPage() {
                 </div>
               )}
               <div className="mt-3">
-                <label htmlFor="predefined-tag" className="mb-1 block text-xs font-medium text-muted-foreground">Add a predefined tag</label>
+                <label htmlFor="predefined-tag" className="mb-1 block text-xs font-medium text-muted-foreground">Add a suggested tag</label>
                 <select
                   id="predefined-tag"
                   className={selectClass}

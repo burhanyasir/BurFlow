@@ -79,10 +79,23 @@ function usageTone(pct: number): 'success' | 'warning' | 'error' {
 }
 
 function getUsageLabel(pct: number): string {
-  if (pct >= 100) return 'Exceeded';
-  if (pct >= 90) return 'Critical';
-  if (pct >= 80) return 'High';
-  return 'Normal';
+  if (pct >= 100) return 'Over limit';
+  if (pct >= 90) return 'Nearly at limit';
+  if (pct >= 80) return 'Getting close';
+  return 'Within limit';
+}
+
+function plainWords(value: string): string {
+  const words = value.replace(/[_-]+/g, ' ').trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function plainSeverity(severity: string): string {
+  const map: Record<string, string> = {
+    critical: 'Needs attention', warning: 'Worth checking',
+    success: 'Good news', info: 'For your information',
+  };
+  return map[severity] || plainWords(severity);
 }
 
 function severityTone(severity: string): 'success' | 'warning' | 'error' | 'info' {
@@ -160,14 +173,14 @@ export default function InsightsDashboard() {
       ));
     } else {
       setInsights([]);
-      nextErrors.insights = 'Conversation insights could not be loaded.';
+      nextErrors.insights = 'Notes from your chats could not be loaded.';
     }
 
     if (trendsRes.status === 'fulfilled' && trendsRes.value.ok) {
       setTrends(await trendsRes.value.json());
     } else {
       setTrends([]);
-      nextErrors.trends = 'Trend data could not be loaded.';
+      nextErrors.trends = 'How things are changing could not be loaded.';
     }
 
     setErrors(nextErrors);
@@ -181,8 +194,8 @@ export default function InsightsDashboard() {
   return (
     <DashboardLayout>
       <PageHead
-        title="Insights & usage"
-        sub="Monitor conversation intelligence and monthly conversation usage across your account."
+        title="Usage"
+        sub="How many conversations you have used this month, plus notes from recent chats."
         actions={
           <DashButton variant="ghost" onClick={loadData} disabled={loading}>
             <RefreshCw className={`size-4 ${loading ? 'animate-spin' : ''}`} /> Refresh
@@ -191,7 +204,7 @@ export default function InsightsDashboard() {
       />
 
       {loading ? (
-        <div className="grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-2 lg:grid-cols-3" aria-label="Loading insights">
+        <div className="grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-2 lg:grid-cols-3" aria-label="Loading usage">
           {[0, 1, 2, 3, 4, 5].map((i) => (
             <div key={i} className="h-36 animate-pulse rounded-2xl border border-hairline bg-surface" />
           ))}
@@ -200,7 +213,7 @@ export default function InsightsDashboard() {
         <div className="space-y-6">
           <Panel>
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-lg font-bold tracking-tight">Usage meter</h2>
+              <h2 className="text-lg font-bold tracking-tight">This month</h2>
               {usage && <Chip label={getUsageLabel(usagePct)} tone={usageTone(usagePct)} />}
             </div>
             <div className="mt-5">
@@ -211,26 +224,26 @@ export default function InsightsDashboard() {
                   <div className="grid grid-cols-1 gap-3 tabular-nums sm:gap-4 md:grid-cols-3">
                     <StatCard
                       icon={<MessageSquare className="size-4" />}
-                      label="Current month conversations"
+                      label="Conversations this month"
                       value={usage?.currentMonthConversations?.toLocaleString() ?? '—'}
                       hint={usage ? `${new Date(usage.periodStart).toLocaleDateString()} – ${new Date(usage.periodEnd).toLocaleDateString()}` : undefined}
                     />
                     <StatCard
                       icon={<Gauge className="size-4" />}
-                      label="Monthly conversation quota"
+                      label="Monthly limit"
                       value={usage?.monthlyQuota?.toLocaleString() ?? '—'}
-                      hint={usage ? 'Conversations / month' : undefined}
+                      hint={usage ? 'Conversations included each month' : undefined}
                     />
                     <StatCard
                       icon={<Lightbulb className="size-4" />}
-                      label="Usage"
+                      label="Limit used"
                       value={usage ? `${usagePct.toFixed(1)}%` : '—'}
                       hint={!usage ? 'Usage unavailable' : usagePct >= 100 ? `${Math.round(usagePct - 100)}% over limit` : `${Math.round(100 - usagePct)}% remaining`}
                     />
                   </div>
                   <div className="mt-6">
                     <div className="mb-1.5 flex items-center justify-between">
-                      <span className="text-xs text-muted-foreground">Monthly usage progress</span>
+                      <span className="text-xs text-muted-foreground">Monthly limit used</span>
                       <span className="text-xs font-medium tabular-nums">{usage ? `${usagePct.toFixed(1)}%` : '—'}</span>
                     </div>
                     <UsageBar pct={usage ? usagePct : 0} />
@@ -242,16 +255,16 @@ export default function InsightsDashboard() {
                         }`}
                       >
                         {usagePct >= 100
-                          ? 'You have reached your monthly conversation quota. New conversations are paused until the quota resets next month or you upgrade — there are no per-conversation overage charges.'
+                          ? 'You have reached your monthly limit. New conversations are paused until next month or until you move to a bigger plan — there are no extra per-conversation charges.'
                           : usagePct >= 90
-                            ? `You have used ${usagePct.toFixed(0)}% of your monthly conversation quota. Consider upgrading your plan so new conversations are not paused when the quota runs out.`
-                            : `You have used ${usagePct.toFixed(0)}% of your monthly conversation quota. Monitor your usage to avoid hitting the limit.`}
+                            ? `You have used ${usagePct.toFixed(0)}% of your monthly limit. Consider a bigger plan so new conversations are not paused when the limit runs out.`
+                            : `You have used ${usagePct.toFixed(0)}% of your monthly limit. Keep an eye on it so you do not hit the limit.`}
                         {' '}
                         <button
                           onClick={() => navigate('/dashboard/billing')}
                           className="inline-flex min-h-11 items-center font-semibold underline underline-offset-2"
                         >
-                          View billing
+                          See plans and billing
                         </button>
                       </div>
                     )}
@@ -268,14 +281,14 @@ export default function InsightsDashboard() {
                 <SectionError message={errors.history} onRetry={loadData} />
               ) : history.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
-                  No usage history yet — it will appear as your account processes conversations over time.
+                  No usage history yet — it will appear as visitors chat with your agent.
                 </p>
               ) : (
                 <>
                   <ul className="space-y-3 md:hidden">
                     {history.map((item, i) => {
                       const pctValue = item.percent ?? (item.quota > 0 ? (item.conversations / item.quota) * 100 : 0);
-                      const statusLabel = pctValue >= 100 ? 'Over' : pctValue >= 80 ? 'Near' : 'Under';
+                      const statusLabel = pctValue >= 100 ? 'Over limit' : pctValue >= 80 ? 'Near limit' : 'Within limit';
                       return (
                         <li key={item.month || i} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
                           <div className="flex items-center justify-between gap-3">
@@ -283,7 +296,7 @@ export default function InsightsDashboard() {
                             <Chip label={statusLabel} tone={usageTone(pctValue)} />
                           </div>
                           <p className="mt-2 text-sm tabular-nums text-muted-foreground">
-                            {item.conversations.toLocaleString()} of {item.quota.toLocaleString()} conversations · {pctValue.toFixed(1)}% of quota
+                            {item.conversations.toLocaleString()} of {item.quota.toLocaleString()} conversations · {pctValue.toFixed(1)}% of monthly limit
                           </p>
                         </li>
                       );
@@ -291,20 +304,20 @@ export default function InsightsDashboard() {
                   </ul>
                   <div className="hidden overflow-x-auto md:block">
                     <table className="w-full text-sm">
-                      <caption className="sr-only">Monthly conversation usage against quota</caption>
+                      <caption className="sr-only">Monthly conversations used against your monthly limit</caption>
                       <thead>
                         <tr className="border-b border-hairline">
                           <th scope="col" className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">Month</th>
                           <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Conversations</th>
-                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Conversation quota</th>
-                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">% of quota</th>
+                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Monthly limit</th>
+                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">% of limit</th>
                           <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Status</th>
                         </tr>
                       </thead>
                       <tbody>
                         {history.map((item, i) => {
                           const pctValue = item.percent ?? (item.quota > 0 ? (item.conversations / item.quota) * 100 : 0);
-                          const statusLabel = pctValue >= 100 ? 'Over' : pctValue >= 80 ? 'Near' : 'Under';
+                          const statusLabel = pctValue >= 100 ? 'Over limit' : pctValue >= 80 ? 'Near limit' : 'Within limit';
                           return (
                             <tr key={item.month || i} className="border-b border-hairline/60 transition-colors hover:bg-surface-2/60">
                               <td className="px-3 py-2.5 font-medium">{item.month}</td>
@@ -326,13 +339,13 @@ export default function InsightsDashboard() {
           </Panel>
 
           <Panel>
-            <h2 className="text-lg font-bold tracking-tight">Conversation insights</h2>
+            <h2 className="text-lg font-bold tracking-tight">Notes from your chats</h2>
             <div className="mt-5">
               {errors.insights ? (
                 <SectionError message={errors.insights} onRetry={loadData} />
               ) : insights.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
-                  No insights generated yet — they are created as conversations are analysed.
+                  No notes yet — they appear as visitors chat with your agent.
                 </p>
               ) : (
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -340,8 +353,8 @@ export default function InsightsDashboard() {
                     <article key={insight.id} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
                       <div className="mb-2 flex items-start justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2">
-                          <span className="shrink-0 text-xs font-medium uppercase tracking-wider text-muted-foreground">{insight.type}</span>
-                          <Chip label={insight.severity} tone={severityTone(insight.severity)} />
+                          <span className="shrink-0 text-xs font-medium uppercase tracking-wider text-muted-foreground">{plainWords(insight.type)}</span>
+                          <Chip label={plainSeverity(insight.severity)} tone={severityTone(insight.severity)} />
                         </div>
                         <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">
                           {new Date(insight.dateGenerated).toLocaleDateString()}
@@ -356,13 +369,13 @@ export default function InsightsDashboard() {
           </Panel>
 
           <Panel>
-            <h2 className="text-lg font-bold tracking-tight">Insight trends</h2>
+            <h2 className="text-lg font-bold tracking-tight">How things are changing</h2>
             <div className="mt-5">
               {errors.trends ? (
                 <SectionError message={errors.trends} onRetry={loadData} />
               ) : trends.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">
-                  No trend data yet — comparisons populate once multiple periods have been collected.
+                  Nothing to compare yet — this appears once there are earlier periods to compare with.
                 </p>
               ) : (
                 <>
@@ -370,7 +383,7 @@ export default function InsightsDashboard() {
                     {trends.map((item, i) => (
                       <li key={item.metric || i} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
                         <div className="flex items-center justify-between gap-3">
-                          <p className="text-sm font-semibold">{item.metric}</p>
+                          <p className="text-sm font-semibold">{plainWords(item.metric)}</p>
                           <ChangeDisplay value={item.change} />
                         </div>
                         <p className="mt-2 text-sm tabular-nums text-muted-foreground">
@@ -381,10 +394,10 @@ export default function InsightsDashboard() {
                   </ul>
                   <div className="hidden overflow-x-auto md:block">
                     <table className="w-full text-sm">
-                      <caption className="sr-only">Insight metrics compared with the previous period</caption>
+                      <caption className="sr-only">Measures compared with the previous period</caption>
                       <thead>
                         <tr className="border-b border-hairline">
-                          <th scope="col" className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">Metric</th>
+                          <th scope="col" className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">Measure</th>
                           <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Current period</th>
                           <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Previous period</th>
                           <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Change</th>
@@ -393,7 +406,7 @@ export default function InsightsDashboard() {
                       <tbody>
                         {trends.map((item, i) => (
                           <tr key={item.metric || i} className="border-b border-hairline/60 transition-colors hover:bg-surface-2/60">
-                            <td className="px-3 py-2.5 font-medium">{item.metric}</td>
+                            <td className="px-3 py-2.5 font-medium">{plainWords(item.metric)}</td>
                             <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{item.currentPeriod.toLocaleString()}</td>
                             <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{item.previousPeriod.toLocaleString()}</td>
                             <td className="px-3 py-2.5 text-right"><ChangeDisplay value={item.change} /></td>

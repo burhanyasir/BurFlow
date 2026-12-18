@@ -5,7 +5,7 @@ import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../comp
 import { fetchWithAuth } from '../../../lib/api-client';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
-import { AlertTriangle, BookOpen, BookPlus, CheckCircle2, ChevronLeft, ChevronRight, Clock, FileText, Globe, HelpCircle, RefreshCw, Search, Sparkles, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, BookPlus, CheckCircle2, ChevronLeft, ChevronRight, Clock, FileText, Globe, HelpCircle, RefreshCw, Search, Sparkles, Trash2, Upload } from 'lucide-react';
 import { WebsiteScannerModal } from '../../../components/dashboard/knowledge/WebsiteScannerModal';
 import { KbGapConvertModal } from '../../../components/dashboard/knowledge/KbGapConvertModal';
 import { KnowledgeTesterPanel } from '../../../components/dashboard/knowledge/KnowledgeTesterPanel';
@@ -42,9 +42,9 @@ const PUBLISHED_STATUSES = ['published', 'completed'];
 const PROCESSING_STATUSES = ['pending', 'queued', 'processing', 'parsing', 'normalizing', 'chunking', 'embedding'];
 
 const SCAN_COUNTS: { key: keyof Pick<WebsiteScan, 'pagesDiscovered' | 'pagesScanned' | 'pagesIndexed' | 'pagesAdded' | 'pagesUpdated' | 'pagesUnchanged' | 'pagesDeleted'>; label: string; accent?: boolean }[] = [
-  { key: 'pagesDiscovered', label: 'Discovered' },
-  { key: 'pagesScanned', label: 'Scanned' },
-  { key: 'pagesIndexed', label: 'Indexed', accent: true },
+  { key: 'pagesDiscovered', label: 'Pages found' },
+  { key: 'pagesScanned', label: 'Pages read' },
+  { key: 'pagesIndexed', label: 'Ready to use', accent: true },
   { key: 'pagesAdded', label: 'Added', accent: true },
   { key: 'pagesUpdated', label: 'Updated' },
   { key: 'pagesUnchanged', label: 'Unchanged' },
@@ -92,17 +92,17 @@ function scanStatusStyle(status: WebsiteScan['status']) {
 }
 
 const STATUS_LABELS: Record<string, string> = {
-  published: 'Published',
-  completed: 'Published',
-  pending: 'Pending',
-  queued: 'Queued',
-  processing: 'Processing',
+  published: 'Ready to use',
+  completed: 'Ready to use',
+  pending: 'Waiting',
+  queued: 'Waiting',
+  processing: 'Being prepared',
   parsing: 'Reading file',
-  normalizing: 'Preparing',
-  chunking: 'Splitting into chunks',
-  embedding: 'Indexing',
-  crawling: 'Crawling',
-  failed: 'Failed',
+  normalizing: 'Being prepared',
+  chunking: 'Being prepared',
+  embedding: 'Being prepared',
+  crawling: 'Reading website',
+  failed: 'Could not be read',
 };
 
 function humaniseStatus(status: string): string {
@@ -111,7 +111,7 @@ function humaniseStatus(status: string): string {
 
 function humaniseSource(sourceType: string): string {
   if (sourceType === 'url' || sourceType === 'website') return 'Website';
-  if (sourceType === 'file' || sourceType === 'upload') return 'Upload';
+  if (sourceType === 'file' || sourceType === 'upload') return 'Uploaded file';
   return sourceType.replace(/[_-]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
 }
 
@@ -166,7 +166,7 @@ export default function KnowledgeDashboard() {
       setDocs((data.documents || []).map((d: KnowledgeDoc) => d.status === 'completed' ? { ...d, status: 'published' } : d)); setTotal(data.total || 0);
       setDocsError(null);
     } catch {
-      setDocsError('Documents could not be loaded — this is a loading failure, not an empty knowledge base.');
+      setDocsError('Documents could not be loaded — this is a loading failure, not an empty list.');
     } finally { setLoading(false); }
   }, [page, searchQuery, activeFilter]);
 
@@ -177,7 +177,7 @@ export default function KnowledgeDashboard() {
       setMonitoring(await monRes.json());
       setMonitoringError(null);
     } catch {
-      setMonitoringError('Knowledge totals could not be loaded, so the summary figures are unavailable — not zero.');
+      setMonitoringError('Business-info totals could not be loaded, so the summary figures are unavailable — not zero.');
     }
   }, []);
 
@@ -336,16 +336,16 @@ export default function KnowledgeDashboard() {
     : 0;
 
   const FILTER_TABS: { key: FilterTab; label: string }[] = [
-    { key: 'all', label: 'All' }, { key: 'published', label: 'Published' },
-    { key: 'processing', label: 'Processing' }, { key: 'failed', label: 'Failed' },
+    { key: 'all', label: 'All' }, { key: 'published', label: 'Ready to use' },
+    { key: 'processing', label: 'Being prepared' }, { key: 'failed', label: 'Could not be read' },
   ];
 
   if (loading && !monitoring) {
     return (
       <DashboardLayout>
         <div className="space-y-6">
-          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-            {[0, 1, 2, 3].map(i => (
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-3">
+            {[0, 1, 2].map(i => (
               <div key={i} className="h-36 animate-pulse rounded-2xl border border-hairline bg-surface" />
             ))}
           </div>
@@ -359,18 +359,18 @@ export default function KnowledgeDashboard() {
     <DashboardLayout>
       <div className="space-y-6">
         <PageHead
-          title="Knowledge base"
-          sub="Manage the documents and sources your sales agent learns from to answer customer questions."
+          title="Business info"
+          sub="The documents and website pages your agent uses to answer customer questions."
           actions={
             <>
               <DashButton variant="ghost" onClick={handleRefresh}>
                 <RefreshCw className="size-4" /> Refresh
               </DashButton>
               <DashButton variant="ghost" onClick={() => setScanModalOpen(true)}>
-                <Globe className="size-4" /> Scan website
+                <Globe className="size-4" /> Read my website
               </DashButton>
               <DashButton onClick={() => navigate('/dashboard/onboarding')}>
-                <Upload className="size-4" /> Add documents
+                <Upload className="size-4" /> Continue setup
               </DashButton>
             </>
           }
@@ -385,30 +385,24 @@ export default function KnowledgeDashboard() {
 
         {/* Key metrics */}
         {monitoring && (
-          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-3">
             <StatCard
               icon={<CheckCircle2 className="size-4" />}
-              label="Indexed documents"
+              label="Ready to use"
               value={String(monitoring.indexedDocuments)}
-              hint={`${Math.round((monitoring.indexedDocuments / Math.max(monitoring.totalDocuments, 1)) * 100)}% of all documents`}
+              hint={`${Math.round((monitoring.indexedDocuments / Math.max(monitoring.totalDocuments, 1)) * 100)}% of all documents are ready`}
             />
             <StatCard
               icon={<FileText className="size-4" />}
-              label="Total documents"
+              label="Documents added"
               value={String(monitoring.totalDocuments)}
-              hint={`${websiteCount} from website crawls`}
+              hint={`${websiteCount} from your website`}
             />
             <StatCard
               icon={<AlertTriangle className="size-4" />}
-              label="Failed documents"
+              label="Could not be read"
               value={String(monitoring.failedDocuments)}
-              hint={`${processingCount} still in queue`}
-            />
-            <StatCard
-              icon={<BookOpen className="size-4" />}
-              label="Knowledge chunks"
-              value={String(monitoring.totalChunks)}
-              hint="Chunks indexed for retrieval"
+              hint={`${processingCount} still being prepared`}
             />
           </div>
         )}
@@ -417,15 +411,15 @@ export default function KnowledgeDashboard() {
         {!loading && !docsError && docs.length === 0 && total === 0 && !searchQuery && activeFilter === 'all' && (!monitoring || monitoring.totalDocuments === 0) && (
           <EmptyState
             icon={<FileText className="size-6" />}
-            title="Upload your first document"
-            body="Add PDFs, text files, or connect a website. Your sales agent learns from these to answer customer questions accurately."
+            title="Add your business info"
+            body="Continue setup to add documents, or read your website here. Your agent uses this information to answer customer questions accurately."
             actions={
               <>
                 <DashButton onClick={() => navigate('/dashboard/onboarding')}>
-                  <Upload className="size-4" /> Add documents
+                  <Upload className="size-4" /> Continue setup
                 </DashButton>
                 <DashButton variant="ghost" onClick={() => setScanModalOpen(true)}>
-                  <Globe className="size-4" /> Crawl a website
+                  <Globe className="size-4" /> Read my website
                 </DashButton>
               </>
             }
@@ -437,7 +431,7 @@ export default function KnowledgeDashboard() {
           <Panel>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <h2 className="text-lg font-bold tracking-tight">Documents</h2>
+                <h2 className="text-lg font-bold tracking-tight">Your documents</h2>
                 <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
                   <input
                     type="checkbox"
@@ -458,7 +452,7 @@ export default function KnowledgeDashboard() {
                     type="search"
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
-                    placeholder="Search documents…"
+                    placeholder="Search your documents…"
                     className="h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-3 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary/30 sm:w-56"
                   />
                 </div>
@@ -508,7 +502,7 @@ export default function KnowledgeDashboard() {
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium">{docTitle(doc)}</p>
                         <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                          {humaniseSource(doc.sourceType)} · {doc.chunkCount} chunks · {formatDate(doc.updatedAt)}
+                          {humaniseSource(doc.sourceType)} · updated {formatDate(doc.updatedAt)}
                         </p>
                       </div>
                       <StatusChip label={humaniseStatus(doc.status)} chipClass={s.chipClass} dotClass={s.dotClass} />
@@ -518,7 +512,7 @@ export default function KnowledgeDashboard() {
                             type="button"
                             onClick={() => handleRetry(doc.id)}
                             className="grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground"
-                            aria-label={`Retry indexing ${docTitle(doc)}`}
+                            aria-label={`Try reading ${docTitle(doc)} again`}
                           >
                             <RefreshCw className="size-4" />
                           </button>
@@ -598,7 +592,7 @@ export default function KnowledgeDashboard() {
                     value={latestScan.schedule}
                     onChange={(e) => handleScheduleChange(e.target.value as WebsiteScan['schedule'])}
                     className="min-h-11 rounded-full border border-hairline bg-surface px-3 py-1.5 text-xs text-foreground outline-none transition focus:border-primary/40 focus:ring-2 focus:ring-primary/30"
-                    aria-label="Scan schedule"
+                    aria-label="Website reading schedule"
                   >
                     <option value="manual">Manual</option>
                     <option value="daily">Daily</option>
@@ -607,7 +601,7 @@ export default function KnowledgeDashboard() {
                   <button
                     onClick={loadScanStatus}
                     className="grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground"
-                    aria-label="Refresh scan status"
+                    aria-label="Refresh website reading status"
                   >
                     <RefreshCw className={cn('size-3.5', scanActive && 'animate-spin')} />
                   </button>
@@ -616,14 +610,14 @@ export default function KnowledgeDashboard() {
 
               <div className="mt-5">
                 <div className="mb-1.5 flex items-center justify-between">
-                  <span className="text-xs text-muted-foreground">{scanActive ? 'Crawling' : 'Pages read of those discovered'}</span>
+                  <span className="text-xs text-muted-foreground">{scanActive ? 'Reading your website' : 'Pages read'}</span>
                   <span className="text-xs font-semibold tabular-nums">
                     {scanActive
-                      ? `${latestScan.pagesScanned} read · ${latestScan.pagesDiscovered} discovered so far`
+                      ? `${latestScan.pagesScanned} read · ${latestScan.pagesDiscovered} found so far`
                       : `${latestScan.pagesScanned} of ${latestScan.pagesDiscovered} (${scanProgress}%)`}
                   </span>
                 </div>
-                <div className="h-2 overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuenow={scanActive ? undefined : scanProgress} aria-valuemin={0} aria-valuemax={100} aria-label={scanActive ? 'Crawl in progress' : 'Pages read of those discovered'}>
+                <div className="h-2 overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuenow={scanActive ? undefined : scanProgress} aria-valuemin={0} aria-valuemax={100} aria-label={scanActive ? 'Reading your website' : 'Pages read'}>
                   <div className={cn('h-full rounded-full transition-all duration-500', scanActive ? 'bg-primary animate-pulse w-1/3' : 'bg-success')} style={scanActive ? undefined : { width: `${Math.min(scanProgress, 100)}%` }} />
                 </div>
               </div>
@@ -651,18 +645,18 @@ export default function KnowledgeDashboard() {
                     <Sparkles className="size-4" />
                   </span>
                   <div>
-                    <p className="text-sm font-semibold">Brand Intelligence</p>
-                    <p className="text-xs text-muted-foreground">Detected from the latest website scan</p>
+                    <p className="text-sm font-semibold">How your business sounds</p>
+                    <p className="text-xs text-muted-foreground">Picked up from the latest website read</p>
                   </div>
                 </div>
                 <div className="mt-5 space-y-4">
                   <div className="flex items-center justify-between gap-4">
-                    <span className="text-xs uppercase tracking-wider text-muted-foreground">Brand tone</span>
+                    <span className="text-xs uppercase tracking-wider text-muted-foreground">Tone</span>
                     <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold text-foreground">{latestScan.brandTone}</span>
                   </div>
                   {latestScan.primaryCtas.length > 0 && (
                     <div className="flex items-start justify-between gap-4">
-                      <span className="pt-1 text-xs uppercase tracking-wider text-muted-foreground">Primary CTAs</span>
+                      <span className="pt-1 text-xs uppercase tracking-wider text-muted-foreground">Main buttons and links</span>
                       <div className="flex flex-wrap justify-end gap-1.5">
                         {latestScan.primaryCtas.map(cta => (
                           <span key={cta} className="rounded-full border border-hairline bg-surface-2/60 px-2.5 py-1 text-xs">{cta}</span>
@@ -673,7 +667,7 @@ export default function KnowledgeDashboard() {
                   {typeof latestScan.confidenceScore === 'number' && (
                     <div>
                       <div className="mb-1.5 flex items-center justify-between">
-                        <span className="text-xs uppercase tracking-wider text-muted-foreground">Confidence</span>
+                        <span className="text-xs uppercase tracking-wider text-muted-foreground">How sure we are</span>
                         <span className="text-xs font-semibold tabular-nums">{Math.round(latestScan.confidenceScore * 100)}%</span>
                       </div>
                       <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
@@ -695,15 +689,15 @@ export default function KnowledgeDashboard() {
                 <HelpCircle className="size-4" />
               </span>
               <div>
-                <h2 className="text-lg font-bold tracking-tight">Unanswered questions</h2>
+                <h2 className="text-lg font-bold tracking-tight">Questions it couldn't answer</h2>
                 <p className="text-xs text-muted-foreground">
-                  Visitor queries your sales agent couldn't answer from the knowledge base
+                  Visitor questions your agent could not answer from your business info
                 </p>
               </div>
             </div>
             {gapGroups.length > 0 && (
               <span className="rounded-full bg-warning-300/25 px-3 py-1 text-xs font-semibold text-foreground">
-                {gapGroups.length} gap{gapGroups.length !== 1 ? 's' : ''}
+                {gapGroups.length} to answer
               </span>
             )}
           </div>
@@ -718,9 +712,9 @@ export default function KnowledgeDashboard() {
             ) : gapGroups.length === 0 ? (
               <div className="rounded-xl border border-dashed border-hairline px-4 py-8 text-center">
                 <HelpCircle className="mx-auto size-5 text-muted-foreground" />
-                <p className="mt-2 text-sm font-medium">No unanswered questions</p>
+                <p className="mt-2 text-sm font-medium">Nothing unanswered</p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  Gaps appear here when the sales agent can't answer a visitor's question from your knowledge base.
+                  Questions appear here when your agent cannot answer them from your business info.
                 </p>
               </div>
             ) : (
@@ -736,7 +730,7 @@ export default function KnowledgeDashboard() {
                     </p>
                   </div>
                   <DashButton onClick={() => setConvertGap(gaps.find(g => g.id === group.id) || null)}>
-                    <BookPlus className="size-4" /> Add to KB
+                    <BookPlus className="size-4" /> Add answer
                   </DashButton>
                 </div>
               ))
@@ -750,7 +744,7 @@ export default function KnowledgeDashboard() {
         {monitoring && processingDocs.length > 0 && (
           <Panel>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold tracking-tight">Processing queue</h2>
+              <h2 className="text-lg font-bold tracking-tight">Being prepared</h2>
               <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{processingDocs.length}</span>
             </div>
             <button
@@ -759,7 +753,7 @@ export default function KnowledgeDashboard() {
               aria-expanded={processingExpanded}
             >
               <ChevronRight className={cn('size-4 text-muted-foreground transition-transform', processingExpanded && 'rotate-90')} />
-              Show queue
+              Show documents being prepared
             </button>
             {processingExpanded && (
               <div className="mt-4 space-y-2">
@@ -770,7 +764,7 @@ export default function KnowledgeDashboard() {
                       <RefreshCw className="size-4 shrink-0 animate-spin text-primary" />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm">{docTitle(doc)}</p>
-                        {doc.chunkCount > 0 && <p className="mt-0.5 text-xs text-muted-foreground">{doc.chunkCount} chunks</p>}
+                        {doc.chunkCount > 0 && <p className="mt-0.5 text-xs text-muted-foreground">Nearly ready</p>}
                       </div>
                       <StatusChip label={humaniseStatus(doc.status)} chipClass={s.chipClass} dotClass={s.dotClass} />
                     </div>

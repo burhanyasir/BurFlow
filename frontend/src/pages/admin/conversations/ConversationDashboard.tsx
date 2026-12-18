@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { apiClient } from '../../../lib/api-client';
@@ -65,11 +65,11 @@ function statusDotClass(status: string): string {
 function statusLabel(status: string): string {
   switch (status) {
     case 'active': return 'Active';
-    case 'handoff_requested': return 'Needs Human';
+    case 'handoff_requested': return 'Waiting for you';
     case 'ended': return 'Ended';
     case 'completed': return 'Completed';
-    case 'escalated': return 'Escalated';
-    default: return status;
+    case 'escalated': return 'Waiting for you';
+    default: return status.replace(/[_-]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
   }
 }
 
@@ -85,11 +85,12 @@ function mapApiStatus(filter: FilterStatus): string | undefined {
 const FILTER_BUTTONS: { key: FilterStatus; label: string }[] = [
   { key: 'all', label: 'All' },
   { key: 'active', label: 'Active' },
-  { key: 'handoff_requested', label: 'Handoff Requested' },
+  { key: 'handoff_requested', label: 'Waiting for you' },
   { key: 'completed', label: 'Completed' },
 ];
 
 export default function ConversationDashboard() {
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   // The shell search navigates here with ?q=... — it must actually filter.
   const query = (searchParams.get('q') || '').trim();
@@ -149,7 +150,7 @@ export default function ConversationDashboard() {
       <div className="space-y-6">
         <PageHead
           title="Conversations"
-          sub="Every visitor conversation captured by your widget — with status, escalation, and handoff state."
+          sub="Every chat with a visitor. Chats marked “Waiting for you” need a person to reply."
         />
 
         <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-3">
@@ -161,9 +162,9 @@ export default function ConversationDashboard() {
           />
           <StatCard
             icon={<Users className="size-4" />}
-            label="Handoff requests pending"
+            label="Waiting for you"
             value={String(handoffCount)}
-            hint="Escalated, on this page"
+            hint="Asked for a person, on this page"
           />
           <div className="col-span-2 min-w-0 xl:col-span-1">
             <StatCard
@@ -183,7 +184,7 @@ export default function ConversationDashboard() {
           <input
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="Search message text or session ID…"
+            placeholder="Search messages…"
             aria-label="Search conversations"
             className="min-h-11 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary/30 sm:max-w-sm"
           />
@@ -230,7 +231,7 @@ export default function ConversationDashboard() {
           <EmptyState
             icon={<MessageSquare className="size-6" />}
             title={query ? `No conversations match “${query}”` : 'No conversations found'}
-            body={query ? 'Search matches message text and session IDs in this workspace. Try a shorter term or clear the search.' : 'Visitor conversations will appear here as soon as the widget engages someone. Try a different filter if you expect to see results.'}
+            body={query ? 'Search looks through message text. Try a shorter word or clear the search.' : 'Visitor chats will appear here once chat is live on your website and someone writes in.'}
             actions={
               query ? (
                 <DashButton variant="ghost" onClick={clearSearch}>Clear search</DashButton>
@@ -238,7 +239,11 @@ export default function ConversationDashboard() {
                 <DashButton variant="ghost" onClick={() => handleFilterChange('all')}>
                   Clear filters
                 </DashButton>
-              ) : undefined
+              ) : (
+                <DashButton onClick={() => navigate('/dashboard/widget')}>
+                  Check website chat
+                </DashButton>
+              )
             }
           />
         ) : (
@@ -264,7 +269,7 @@ export default function ConversationDashboard() {
                     {statusLabel(conv.status)}
                   </span>
                   <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatRelativeTime(conv.startedAt)}</span>
-                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{conv.messageCount} msgs</span>
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{conv.messageCount} messages</span>
                   <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
                 </Link>
               ))}

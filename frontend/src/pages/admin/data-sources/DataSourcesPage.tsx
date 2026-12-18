@@ -89,17 +89,17 @@ function formatWhen(iso: string | null): string {
 
 function statusChip(source: DataSource) {
   const status = (source.lastSyncStatus || '').toLowerCase();
-  if (!status) return <Chip label="Never synced" tone="neutral" />;
+  if (!status) return <Chip label="Not updated yet" tone="neutral" />;
   if (['success', 'ok', 'completed', 'complete', 'synced'].includes(status)) {
-    return <Chip label="Synced" tone="success" />;
+    return <Chip label="Up to date" tone="success" />;
   }
   if (['error', 'failed', 'failure'].includes(status)) {
-    return <Chip label="Sync failed" tone="error" />;
+    return <Chip label="Update failed" tone="error" />;
   }
   if (['running', 'syncing', 'pending', 'in_progress'].includes(status)) {
-    return <Chip label="Syncing…" tone="warning" />;
+    return <Chip label="Updating…" tone="warning" />;
   }
-  return <Chip label={source.lastSyncStatus ?? status} tone="info" />;
+  return <Chip label={(source.lastSyncStatus ?? status).replace(/[_-]+/g, ' ')} tone="info" />;
 }
 
 function dialectLabel(dialect: string): string {
@@ -161,7 +161,7 @@ export default function DataSourcesPage() {
       const res = await apiClient.get<{ sources: DataSource[] }>('/data-sources');
       setSources(res.sources || []);
     } catch (err) {
-      setLoadError(errorMessage(err, 'Could not load data sources.'));
+      setLoadError(errorMessage(err, 'Could not load connected records.'));
     } finally {
       setLoading(false);
     }
@@ -175,13 +175,13 @@ export default function DataSourcesPage() {
     setFormError(null);
     setFormSuccess(null);
 
-    if (!name.trim()) return setFormError('Give the data source a name.');
-    if (!connectionString.trim()) return setFormError('Paste the database connection string.');
+    if (!name.trim()) return setFormError('Give these records a name.');
+    if (!connectionString.trim()) return setFormError('Paste the database connection details your developer gave you.');
     const { allowlist, error } = parseAllowlist(allowlistText);
     if (error) return setFormError(error);
     const syncIntervalMinutes = Number(syncInterval);
     if (!Number.isInteger(syncIntervalMinutes) || syncIntervalMinutes < 1) {
-      return setFormError('Sync interval must be a whole number of minutes (at least 1).');
+      return setFormError('How often to check for updates must be a whole number of minutes (at least 1).');
     }
 
     setSubmitting(true);
@@ -198,10 +198,10 @@ export default function DataSourcesPage() {
       setName('');
       setAllowlistText('');
       setSyncInterval('60');
-      setFormSuccess('Data source added. Run a test or sync it now from the list below.');
+      setFormSuccess('Records connected. Check the connection or update them now from the list below.');
       await load();
     } catch (err) {
-      setFormError(errorMessage(err, 'Could not add the data source. Check the details and try again.'));
+      setFormError(errorMessage(err, 'Could not connect these records. Check the details and try again.'));
     } finally {
       setSubmitting(false);
     }
@@ -224,7 +224,7 @@ export default function DataSourcesPage() {
     } catch (err) {
       setActionMessage((prev) => ({
         ...prev,
-        [source.id]: { ok: false, text: errorMessage(err, `Could not ${action} this data source.`) },
+        [source.id]: { ok: false, text: errorMessage(err, 'Could not complete that action for these records.') },
       }));
     } finally {
       setBusyAction(null);
@@ -235,17 +235,17 @@ export default function DataSourcesPage() {
     runAction(source, 'test', async () => {
       const res = await apiClient.post<TestResult>(`/data-sources/${source.id}/test`);
       if (res && (res.ok === false || res.success === false)) {
-        throw new Error(res.message || 'Connection test failed.');
+        throw new Error(res.message || 'Connection check failed.');
       }
-      return res?.message || 'Connection OK.';
+      return res?.message || 'Connection works.';
     });
 
   const handleSync = (source: DataSource) =>
     runAction(source, 'sync', async () => {
       const res = await apiClient.post<SyncResult>(`/data-sources/${source.id}/sync`);
       await load();
-      const count = typeof res?.synced === 'number' ? ` Synced ${res.synced} record${res.synced === 1 ? '' : 's'}.` : '';
-      return `Sync finished.${count}`;
+      const count = typeof res?.synced === 'number' ? ` Updated ${res.synced} record${res.synced === 1 ? '' : 's'}.` : '';
+      return `Update finished.${count}`;
     });
 
   const handleDelete = (source: DataSource) =>
@@ -253,7 +253,7 @@ export default function DataSourcesPage() {
       await apiClient.delete(`/data-sources/${source.id}`);
       setConfirmDeleteId(null);
       setSources((prev) => prev.filter((s) => s.id !== source.id));
-      return 'Data source deleted.';
+      return 'Records disconnected.';
     });
 
   const isBusy = (source: DataSource, action: string) => busyAction === `${source.id}:${action}`;
@@ -261,9 +261,10 @@ export default function DataSourcesPage() {
 
   const formPanel = (
     <Panel>
-      <h2 className="text-lg font-bold tracking-tight">Add a database</h2>
+      <h2 className="text-lg font-bold tracking-tight">Connect a database</h2>
       <p className="mt-1 text-sm text-muted-foreground">
-        Only the tables and columns you allowlist are ever read.
+        This is a technical step — most owners ask their developer to fill it in.
+        Only the records you choose below are ever read.
       </p>
       <form onSubmit={handleSubmit} className="mt-5 max-w-2xl space-y-4" noValidate>
         <div className="grid gap-4 sm:grid-cols-2">
@@ -294,7 +295,7 @@ export default function DataSourcesPage() {
         </div>
 
         <div>
-          <label htmlFor="ds-connection" className={labelClass}>Connection string</label>
+          <label htmlFor="ds-connection" className={labelClass}>Database connection details (from your developer)</label>
           <input
             id="ds-connection"
             type="password"
@@ -309,12 +310,12 @@ export default function DataSourcesPage() {
             disabled={submitting}
           />
           <p id="ds-connection-hint" className={hintClass}>
-            Stored encrypted, never shown again. Use a read-only database user if you can.
+            Stored encrypted and never shown again. Ask your developer for read-only access if possible.
           </p>
         </div>
 
         <div>
-          <label htmlFor="ds-allowlist" className={labelClass}>Tables and columns to sync</label>
+          <label htmlFor="ds-allowlist" className={labelClass}>Records your agent may read</label>
           <textarea
             id="ds-allowlist"
             aria-describedby="ds-allowlist-hint"
@@ -327,12 +328,12 @@ export default function DataSourcesPage() {
           />
           <p id="ds-allowlist-hint" className={hintClass}>
             One table per line, in the format <span className="font-mono">table: col1, col2</span>.
-            Only these columns are read — leave out anything sensitive.
+            Only these details are read — leave out anything sensitive.
           </p>
         </div>
 
         <div className="max-w-xs">
-          <label htmlFor="ds-interval" className={labelClass}>Sync every (minutes)</label>
+          <label htmlFor="ds-interval" className={labelClass}>Check for updates every (minutes)</label>
           <input
             id="ds-interval"
             type="number"
@@ -353,7 +354,7 @@ export default function DataSourcesPage() {
         )}
 
         <DashButton type="submit" disabled={submitting}>
-          {submitting ? 'Adding…' : 'Add data source'}
+          {submitting ? 'Connecting…' : 'Connect records'}
         </DashButton>
       </form>
     </Panel>
@@ -362,9 +363,9 @@ export default function DataSourcesPage() {
   const sourceActions = (source: DataSource) => (
     confirmDeleteId === source.id ? (
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs text-muted-foreground">Delete this source?</span>
+        <span className="text-xs text-muted-foreground">Disconnect these records?</span>
         <DashButton disabled={anyBusy(source)} onClick={() => handleDelete(source)}>
-          {isBusy(source, 'delete') ? 'Deleting…' : 'Yes, delete'}
+          {isBusy(source, 'delete') ? 'Disconnecting…' : 'Yes, disconnect'}
         </DashButton>
         <DashButton variant="ghost" disabled={anyBusy(source)} onClick={() => setConfirmDeleteId(null)}>
           Cancel
@@ -373,13 +374,13 @@ export default function DataSourcesPage() {
     ) : (
       <div className="flex flex-wrap gap-2">
         <DashButton variant="ghost" disabled={anyBusy(source)} onClick={() => handleTest(source)}>
-          {isBusy(source, 'test') ? 'Testing…' : 'Test connection'}
+          {isBusy(source, 'test') ? 'Checking…' : 'Check connection'}
         </DashButton>
         <DashButton variant="ghost" disabled={anyBusy(source)} onClick={() => handleSync(source)}>
-          {isBusy(source, 'sync') ? 'Syncing…' : 'Sync now'}
+          {isBusy(source, 'sync') ? 'Updating…' : 'Update now'}
         </DashButton>
         <DashButton variant="ghost" disabled={anyBusy(source)} onClick={() => setConfirmDeleteId(source.id)}>
-          Delete
+          Disconnect
         </DashButton>
       </div>
     )
@@ -413,10 +414,10 @@ export default function DataSourcesPage() {
 
   const listPanel = (
     <Panel>
-      <h2 className="text-lg font-bold tracking-tight">Connected databases</h2>
+      <h2 className="text-lg font-bold tracking-tight">Connected records</h2>
       <div className="mt-5">
         {loading ? (
-          <div className="space-y-3" aria-label="Loading data sources">
+          <div className="space-y-3" aria-label="Loading connected records">
             {[0, 1, 2].map((i) => (
               <div key={i} className="h-16 animate-pulse rounded-2xl border border-hairline bg-surface-2/60" />
             ))}
@@ -432,8 +433,8 @@ export default function DataSourcesPage() {
         ) : sources.length === 0 ? (
           <EmptyState
             icon={<Database className="size-6" />}
-            title="No databases connected yet"
-            body="Connect Postgres or MySQL above and your sales agent can answer from your own records — stock, orders, bookings — using only the columns you allowlist."
+            title="No records connected"
+            body="You do not need this to get started — your business info is enough for most questions. Connect live records above only if your agent must answer from changing stock, orders or bookings."
           />
         ) : (
           <>
@@ -449,7 +450,7 @@ export default function DataSourcesPage() {
                     {[source.host, source.database].filter(Boolean).join(' / ') || '—'}
                   </p>
                   <p className="mt-2 text-xs tabular-nums text-muted-foreground">
-                    Syncs every {source.syncIntervalMinutes} min · last sync {formatWhen(source.lastSyncAt)}
+                    Updates every {source.syncIntervalMinutes} minutes · last updated {formatWhen(source.lastSyncAt)}
                   </p>
                   <div className="mt-2">{sourceMeta(source)}</div>
                   <div className="mt-3">{sourceActions(source)}</div>
@@ -458,13 +459,13 @@ export default function DataSourcesPage() {
             </ul>
             <div className="hidden overflow-x-auto lg:block">
               <table className="w-full text-sm">
-                <caption className="sr-only">Connected databases with allowlisted tables, sync schedule and last sync status</caption>
+                <caption className="sr-only">Connected records, what your agent may read, and when they last updated</caption>
                 <thead>
                   <tr className="border-b border-hairline">
-                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Source</th>
-                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Tables</th>
-                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Sync</th>
-                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Last sync</th>
+                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Records</th>
+                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">What your agent can read</th>
+                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Updates</th>
+                    <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Last updated</th>
                     <th scope="col" className="py-2 text-right font-medium text-muted-foreground">Actions</th>
                   </tr>
                 </thead>
@@ -495,7 +496,7 @@ export default function DataSourcesPage() {
                         )}
                       </td>
                       <td className="whitespace-nowrap py-3 pr-4 tabular-nums text-muted-foreground">
-                        Every {source.syncIntervalMinutes} min
+                        Every {source.syncIntervalMinutes} minutes
                       </td>
                       <td className="py-3 pr-4">
                         <div className="flex flex-wrap items-center gap-2">
@@ -525,8 +526,8 @@ export default function DataSourcesPage() {
   return (
     <DashboardLayout>
       <PageHead
-        title="Data sources"
-        sub="Connect a Postgres or MySQL database so your sales agent can answer from your own records."
+        title="Connect your records"
+        sub="Optional: let your agent answer from live records like stock, orders or bookings. Most businesses do not need this to start."
       />
       <div className="space-y-6">
         {formFirst ? (<>{formPanel}{listPanel}</>) : (<>{listPanel}{formPanel}</>)}

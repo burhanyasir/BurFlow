@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { API_BASE } from '../../../lib/api-client';
 import { DashboardLayout } from '../../../components/dashboard';
 import { DashButton, EmptyState } from '../../../components/dash/ui';
@@ -19,9 +20,9 @@ const LEAD_SCORE_HIGH = 60;
 type FilterTab = 'all' | 'needs' | 'active';
 
 const FILTERS: { id: FilterTab; label: string; short: string }[] = [
-  { id: 'all', label: 'All Sessions', short: 'All' },
-  { id: 'needs', label: 'Needs Takeover', short: 'Needs' },
-  { id: 'active', label: 'Active Takeover', short: 'Active' },
+  { id: 'all', label: 'All chats', short: 'All' },
+  { id: 'needs', label: 'Waiting for you', short: 'Waiting' },
+  { id: 'active', label: 'You are replying', short: 'Yours' },
 ];
 
 function relativeTime(iso: string): string {
@@ -40,12 +41,13 @@ function displayName(session: AgentSession): string {
 }
 
 function stateLabel(state: AgentSession['sessionState']): string {
-  if (state === 'human_takeover') return 'Human takeover';
+  if (state === 'human_takeover') return 'You are replying';
   if (state === 'closed') return 'Closed';
-  return 'AI managed';
+  return 'Agent is replying';
 }
 
 export default function AgentInboxPage() {
+  const navigate = useNavigate();
   const { addToast } = useToast();
   const { tenant } = useAuth();
 
@@ -96,7 +98,7 @@ export default function AgentInboxPage() {
       setSessions(res.sessions);
       setPollError(null);
     } catch (err: any) {
-      setPollError(err.message || 'Failed to load sessions');
+      setPollError(err.message || 'Failed to load chats');
     } finally {
       setLoading(false);
     }
@@ -148,11 +150,11 @@ export default function AgentInboxPage() {
     setBusy(true);
     try {
       await initiateTakeover(selectedId);
-      addToast('Conversation taken over — AI responses are paused', 'success');
+      addToast('You are replying now — automatic answers are paused', 'success');
       await refreshSessions();
       await refreshThread(selectedId);
     } catch (err: any) {
-      addToast(err.message || 'Takeover failed', 'error');
+      addToast(err.message || 'Could not start replying', 'error');
     } finally {
       setBusy(false);
     }
@@ -163,11 +165,11 @@ export default function AgentInboxPage() {
     setBusy(true);
     try {
       await releaseTakeover(selectedId);
-      addToast('Control released — AI is handling this session again', 'info');
+      addToast('Handed back — your agent is replying again', 'info');
       await refreshSessions();
       await refreshThread(selectedId);
     } catch (err: any) {
-      addToast(err.message || 'Release failed', 'error');
+      addToast(err.message || 'Could not hand back', 'error');
     } finally {
       setBusy(false);
     }
@@ -224,9 +226,9 @@ export default function AgentInboxPage() {
         {/* ─── Session list ─────────────────────────────────────── */}
         <aside className={`${selected ? 'hidden md:flex' : 'flex'} w-full shrink-0 border-r border-hairline bg-surface flex-col min-w-0 flex-1 md:w-80 md:flex-none`}>
           <div className="p-4 border-b border-hairline">
-            <h1 className="text-lg font-bold text-foreground">Agent Inbox</h1>
-            <p className="text-xs text-muted-foreground mt-0.5">Live sessions · refreshes every 3s</p>
-            <div className="mt-3 flex gap-1 rounded-full bg-surface-2/70 p-1" role="group" aria-label="Filter sessions">
+            <h1 className="text-lg font-bold text-foreground">Chats needing you</h1>
+            <p className="text-xs text-muted-foreground mt-0.5">Live chats · updates every few seconds</p>
+            <div className="mt-3 flex gap-1 rounded-full bg-surface-2/70 p-1" role="group" aria-label="Filter chats">
               {FILTERS.map(f => {
                 const count = f.id === 'all' ? sessions.length : f.id === 'needs' ? needsCount : activeCount;
                 const active = filter === f.id;
@@ -260,8 +262,11 @@ export default function AgentInboxPage() {
               <div className="p-4">
                 <EmptyState
                   icon={<Inbox className="size-6" />}
-                  title={filter === 'all' ? 'No active sessions' : 'No sessions match this filter'}
-                  body={filter === 'all' ? 'Visitor conversations will appear here as soon as they start chatting.' : 'Try switching filters or check back shortly.'}
+                  title={filter === 'all' ? 'No chats yet' : 'No chats match this filter'}
+                  body={filter === 'all' ? 'Visitor chats will appear here as soon as someone writes in. You can also browse past chats.' : 'Try another filter, or check back shortly.'}
+                  actions={filter === 'all' ? (
+                    <DashButton onClick={() => navigate('/dashboard/conversations')}>View all conversations</DashButton>
+                  ) : undefined}
                 />
               </div>
             ) : (
@@ -290,12 +295,12 @@ export default function AgentInboxPage() {
                           {stateLabel(session.sessionState)}
                         </Badge>
                         {session.pendingHandoff ? (
-                          <Badge variant="warning" size="sm">Help requested</Badge>
+                          <Badge variant="warning" size="sm">Waiting for you</Badge>
                         ) : session.qualificationStatus === 'sales_qualified' ? (
-                          <Badge variant="primary" size="sm">Sales qualified</Badge>
+                          <Badge variant="primary" size="sm">Ready to contact</Badge>
                         ) : session.leadScore != null ? (
                           <Badge variant={session.leadScore >= LEAD_SCORE_HIGH ? 'success' : 'neutral'} size="sm">
-                            Score {session.leadScore}
+                            Interest {session.leadScore}
                           </Badge>
                         ) : null}
                       </div>
@@ -316,8 +321,8 @@ export default function AgentInboxPage() {
             <div className="flex flex-1 items-center justify-center p-4">
               <EmptyState
                 icon={<MessageSquare className="size-6" />}
-                title="Select a session"
-                body="Choose a conversation from the list to view its thread and take over the conversation."
+                title="Pick a chat"
+                body="Choose a chat from the list to read it and reply yourself if needed."
               />
             </div>
           ) : (
@@ -328,9 +333,9 @@ export default function AgentInboxPage() {
                   <button
                     onClick={() => setSelectedId(null)}
                     className="inline-flex min-h-11 shrink-0 items-center rounded-full border border-hairline bg-surface px-3 text-xs font-semibold text-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 md:hidden"
-                    aria-label="Back to session list"
+                    aria-label="Back to chat list"
                   >
-                    ← Sessions
+                    ← Chats
                   </button>
                   <Avatar name={displayName(selected)} size="md" />
                   <div className="min-w-0">
@@ -341,21 +346,21 @@ export default function AgentInboxPage() {
                       </Badge>
                     </div>
                     <p className="text-xs text-muted-foreground truncate">
-                      {selected.visitorEmail || 'No email captured'} · {selected.sessionId}
+                      {selected.visitorEmail || 'No email shared yet'}
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap sm:justify-end">
                   {selected.leadScore != null && (
                     <Badge variant={selected.leadScore >= LEAD_SCORE_HIGH ? 'success' : 'neutral'} size="sm">
-                      Lead score {selected.leadScore}/100
+                      Interest {selected.leadScore}/100
                     </Badge>
                   )}
                   {isTakenOver ? (
-                    <DashButton variant="ghost" disabled={busy} onClick={handleRelease}>{busy ? 'Releasing…' : 'Release to AI'}</DashButton>
+                    <DashButton variant="ghost" disabled={busy} onClick={handleRelease}>{busy ? 'Handing back…' : 'Hand back to agent'}</DashButton>
                   ) : (
                     <DashButton disabled={busy || selected.sessionState === 'closed'} onClick={handleTakeover}>
-                      {busy ? 'Taking over…' : 'Take over conversation'}
+                      {busy ? 'Starting…' : 'Reply yourself'}
                     </DashButton>
                   )}
                 </div>
@@ -368,7 +373,7 @@ export default function AgentInboxPage() {
                     {Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} variant="card" />)}
                   </div>
                 ) : messages.length === 0 ? (
-                  <EmptyState icon={<MessageSquare className="size-6" />} title="No messages yet" body="This session has not exchanged any messages yet." />
+                  <EmptyState icon={<MessageSquare className="size-6" />} title="No messages yet" body="No messages in this chat yet." />
                 ) : (
                   messages.map(m => {
                     const isAgent = m.sender === 'agent';
@@ -403,7 +408,7 @@ export default function AgentInboxPage() {
               <div className="px-4 py-3 border-t border-hairline bg-surface sm:px-5">
                 {!isTakenOver && selected.sessionState !== 'closed' && (
                   <p id="agent-reply-hint" className="text-[11px] text-muted-foreground mb-2">
-                    Take over the conversation to reply to the visitor directly.
+                    Choose “Reply yourself” above to answer the visitor directly.
                   </p>
                 )}
                 <label htmlFor="agent-reply" className="sr-only">Reply to visitor</label>
@@ -413,7 +418,7 @@ export default function AgentInboxPage() {
                     aria-describedby={!isTakenOver && selected.sessionState !== 'closed' ? 'agent-reply-hint' : undefined}
                     className="min-w-0 flex-1 resize-none rounded-xl border border-hairline bg-surface px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-transparent"
                     rows={2}
-                    placeholder={isTakenOver ? 'Type your reply…' : 'Take over to reply…'}
+                    placeholder={isTakenOver ? 'Type your reply…' : 'Reply yourself to answer…'}
                     value={draft}
                     disabled={inputDisabled}
                     onChange={e => setDraft(e.target.value)}
