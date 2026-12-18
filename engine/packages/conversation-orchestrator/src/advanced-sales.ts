@@ -532,7 +532,7 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
       // keeps its first value as the pending variant.
       const priceFollows = segments.slice(segIdx + 1)
         .some((s) => /^Price:/i.test(s.trim()))
-        || /\b(single|2[- ]?pack|two[- ]?pack|bundle)\b/i.test(full);
+        || /\b(single|2[- ]?pack|two[- ]?pack|pack of \d|twin[- ]pack|double[- ]pack|bundle)\b/i.test(full);
       pendingVariant = priceFollows ? full : (values[0] || '');
       current.variants = [...new Set([...(current.variants || []), ...values])].slice(0, 8);
       continue;
@@ -1684,9 +1684,14 @@ const PACK_WORDS: Record<string, number> = {
   two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
 };
 
-/** Units in a same-product pack title ("2-Pack" → 2), else null. */
+/** Units in a same-product pack title ("2-Pack" → 2), else null.
+ *  Variant labels also arrive as "Pack of 2" / "Twin Pack" in live
+ *  catalogues — missing those forms hid the priced pack variant. */
 export function packSizeOf(title: string): number | null {
-  const m = (title || '').match(/\b(2|3|4|5|6|7|8|two|three|four|five|six|seven|eight)[- ]?pack\b/i);
+  const t = title || '';
+  if (/\b(twin|double)[- ]pack\b/i.test(t)) return 2;
+  const m = t.match(/\b(2|3|4|5|6|7|8|two|three|four|five|six|seven|eight)[- ]?pack\b/i)
+    || t.match(/\bpack of (2|3|4|5|6|7|8|two|three|four|five|six|seven|eight)\b/i);
   if (!m) return null;
   return PACK_WORDS[m[1].toLowerCase()] || parseInt(m[1], 10) || null;
 }
@@ -1862,6 +1867,45 @@ function dedupeCards(cards: ProductCard[]): ProductCard[] {
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(card);
+  }
+  return out;
+}
+
+/** How much priced-form evidence a card carries. */
+function cardRichness(card: ProductCard): number {
+  return (card.variantPrices?.length || 0) * 3
+    + (packSizeOfCard(card) ? 4 : 0)
+    + (singleVariantPrice(card) ? 2 : 0)
+    + (card.price?.includes('–') ? 1 : 0)
+    + Math.min(card.variants?.length || 0, 4)
+    + (card.url ? 1 : 0) + (card.imageUrl ? 1 : 0)
+    + (card.compareAtPrice ? 1 : 0);
+}
+
+/**
+ * Quantity-path dedupe: same key as dedupeCards, but the RICHEST
+ * record wins its slot instead of the first. Live, the dump carries
+ * a thin SEO/prose record of the vest ("Dog Cooling Vest —
+ * WagBreeze Australia", single price only, synthesized from a page
+ * chunk) ahead of the labelled product record with Single/2-Pack
+ * variant prices; first-wins dedupe dropped the rich record, so
+ * "two vests total?" found no pack form, fell back to a derived
+ * singles total the verifier declined, and deflected generically —
+ * while the Roman Urdu form was rescued extractively. Scoped to
+ * quantity paths: comparison/catalogue keep first-wins order.
+ */
+function dedupeRichestCards(cards: ProductCard[]): ProductCard[] {
+  const slotByKey = new Map<string, number>();
+  const out: ProductCard[] = [];
+  for (const card of cards) {
+    const key = `${baseProductTitle(card.title)}|${isBundleForm(card.title) ? 'bundle' : 'single'}`;
+    const slot = slotByKey.get(key);
+    if (slot === undefined) {
+      slotByKey.set(key, out.length);
+      out.push(card);
+    } else if (cardRichness(card) > cardRichness(out[slot])) {
+      out[slot] = card;
+    }
   }
   return out;
 }
@@ -2572,17 +2616,75 @@ function stemTerm(w: string): string {
     : /ss$/.test(w) ? w : w.replace(/s$/, '');
 }
 
-/** Binding for quantity asks: "buy two vests" names the product by
- *  one noun only, below bindNamedCards' ratio bar. A distinctive
- *  title-term hit on a non-combo card is enough here. */
-function bindForQuantity(cards: ProductCard[], text: string): ProductCard[] {
-  const bound = bindNamedCards(cards, text);
-  if (bound.length) return bound;
+/**
+ * Head noun of a product title: the last term of the name segment,
+ * before any descriptor suffix. Live titles carry the descriptor
+ * behind every separator shape — "Dog Cooling Vest — Wet, Wring &
+ * Wear", "- Wet, Wring & Wear", ": Wet, Wring & Wear",
+ * "(Wet, Wring & Wear)", "Cooling Vest for Dogs",
+ * "Dog Cooling Vest Australia", "Dog Cooling Vest - Blue" — and
+ * baseProductTitle only strips the em-dash form, so the old
+ * last-base-term head was wear/dogs/australia/blue and the
+ * head-noun tie-break never fired on those shapes.
+ */
+const HEAD_SUFFIX_STOP = new Set([
+  'dog', 'dogs', 'cat', 'cats', 'pet', 'pets', 'puppy', 'puppies',
+  'australia', 'australian', 'au', 'uk', 'usa', 'us',
+  'blue', 'yellow', 'grey', 'gray', 'black', 'white', 'red', 'pink',
+  'green', 'mint', 'sky', 'orange', 'purple', 'brown', 'beige',
+]);
+function headTermOf(title: string): string | null {
+  const segment = (title || '')
+    .split(/\s+[—–-]\s+|\s*\|\s*|:\s+|\s+\(/)[0];
+  const terms = titleTerms(segment);
+  while (terms.length > 1
+    && HEAD_SUFFIX_STOP.has(terms[terms.length - 1])) terms.pop();
+  const head = terms[terms.length - 1];
+  return head ? stemTerm(head) : null;
+}
+
+/** Priced offer of one base product: pack price for `qty` (titled
+ *  pack or pack variant) plus single price, from its cards. */
+function offerOfBase(
+  cards: ProductCard[], base: string, qty?: number,
+): { pack: string | null; single: string | null } {
+  const own = cards.filter((c) => baseProductTitle(c.title) === base);
+  let pack: string | null = null;
+  for (const card of own) {
+    if (qty && packSizeOf(card.title) === qty && card.price
+      && !card.price.includes('–')) pack = pack || card.price;
+    const vp = qty ? packVariantPrice(card, qty) : null;
+    if (vp) pack = pack || vp.price;
+    if (!qty && packSizeOfCard(card)) {
+      pack = pack || (packSizeOf(card.title) && card.price
+        && !card.price.includes('–') ? card.price : null)
+        || (card.variantPrices || [])
+          .find((v) => packSizeOf(v.variant))?.price || null;
+    }
+  }
+  const singleCard = own.find((c) => !isBundleForm(c.title)
+    && singleVariantPrice(c));
+  return { pack, single: singleCard ? singleVariantPrice(singleCard) : null };
+}
+
+/**
+ * Binding for quantity asks: "buy two vests" names the product by
+ * one noun only, below bindNamedCards' ratio bar. A distinctive
+ * title-term hit on a non-combo card is enough here — arbitrated
+ * over the WHOLE pool, because bindNamedCards alone pre-empts the
+ * arbitration whenever a short sibling title passes its ratio bar
+ * ("Vest Harness" bound, the long vest title did not, and two
+ * vests totalled the harness pack live-shaped).
+ */
+function bindForQuantity(
+  cards: ProductCard[], text: string, qty?: number,
+): ProductCard[] {
+  const pool = dedupeRichestCards(
+    cards.filter((c) => c.price && !isComboBundle(c.title)));
   const terms = new Set((text || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
     .split(/\s+/).filter((w) => w.length > 2)
     .map(stemTerm));
-  const scored = cards
-    .filter((c) => c.price && !isComboBundle(c.title))
+  const scored = pool
     .map((card, index) => ({
       card, index,
       hits: titleTerms(card.title).filter((t) => terms.has(stemTerm(t))).length,
@@ -2590,7 +2692,12 @@ function bindForQuantity(cards: ProductCard[], text: string): ProductCard[] {
     .filter((s) => s.hits >= 1)
     .sort((a, b) => b.hits - a.hits
       || a.card.title.length - b.card.title.length || a.index - b.index);
-  if (scored.length === 0) return [];
+  // No title-term hit at all: bindNamedCards may still bind via
+  // synonym expansion ("electrical" -> Electrician Callout).
+  if (scored.length === 0) return bindNamedCards(pool, text);
+  const top = scored.filter((s) => s.hits === scored[0].hits);
+  const topBases = new Set(top.map((s) => baseProductTitle(s.card.title)));
+  if (topBases.size === 1) return top.map((s) => s.card);
   // A shared category word ("cooling") tying across different base
   // products is ambiguous — decline rather than total the wrong one.
   // But a named HEAD noun breaks the tie: "two vests" is the Dog
@@ -2598,20 +2705,41 @@ function bindForQuantity(cards: ProductCard[], text: string): ProductCard[] {
   // Harness (vest only modifies harness) — live, that tie nulled
   // the quantity answer and the priced ask deflected generically,
   // while the Roman Urdu form was rescued by the extractive path.
-  const top = scored.filter((s) => s.hits === scored[0].hits);
-  const topBases = new Set(top.map((s) => baseProductTitle(s.card.title)));
-  if (topBases.size > 1) {
-    const headBases = new Set(top.filter((s) => {
-      const baseTerms = titleTerms(baseProductTitle(s.card.title));
-      const head = baseTerms[baseTerms.length - 1];
-      return head && terms.has(stemTerm(head));
-    }).map((s) => baseProductTitle(s.card.title)));
-    if (headBases.size !== 1) return [];
-    const [winner] = headBases;
-    return scored.filter((s) => baseProductTitle(s.card.title) === winner)
+  const headBases = [...new Set(top
+    .filter((s) => {
+      const head = headTermOf(s.card.title);
+      return head !== null && terms.has(head);
+    })
+    .map((s) => baseProductTitle(s.card.title)))];
+  if (headBases.length === 0) return [];
+  if (headBases.length === 1) {
+    return scored
+      .filter((s) => baseProductTitle(s.card.title) === headBases[0])
       .map((s) => s.card);
   }
-  return scored.map((s) => s.card);
+  // Several head-noun bases: the same product listed under two
+  // titles (Shopify "Dog Cooling Vest — Wet, Wring & Wear" beside
+  // Whop "Pet Cooling Vest — Wet, Wring & Wear") is one offer, not
+  // an ambiguity — resolve only when every head base evidences the
+  // SAME pack and single prices. Distinct vest products at
+  // different prices stay ambiguous and decline honestly.
+  const offers = headBases.map((base) => offerOfBase(pool, base, qty));
+  const sameOffer = offers.every((o) => o.pack !== null
+    && o.pack === offers[0].pack
+    && (o.single === null || offers[0].single === null
+      || o.single === offers[0].single));
+  if (!sameOffer) return [];
+  const winner = headBases
+    .map((base) => ({
+      base,
+      richness: Math.max(...pool
+        .filter((c) => baseProductTitle(c.title) === base)
+        .map(cardRichness)),
+    }))
+    .sort((a, b) => b.richness - a.richness)[0].base;
+  return scored
+    .filter((s) => baseProductTitle(s.card.title) === winner)
+    .map((s) => s.card);
 }
 
 /**
@@ -2632,8 +2760,8 @@ export function buildQuantityAnswer(
   if (!qty || qty < 2) return null;
   // Comparison/objection flows own those phrasings.
   if (/\b(compare|difference|vs\.?|versus|cheaper|cheapest|too expensive|expensive|discount)\b/i.test(message)) return null;
-  const priced = dedupeCards(cards.filter((c) => c.price));
-  let bound = bindForQuantity(priced, message);
+  const priced = dedupeRichestCards(cards.filter((c) => c.price));
+  let bound = bindForQuantity(priced, message, qty);
   // History may only supply the product for a bare quantity follow-up
   // ("How much for two?", "the 2-pack?"). A message that names its
   // own product ("How much is the vest 2-pack?") must never inherit
@@ -2666,7 +2794,7 @@ export function buildQuantityAnswer(
   ));
   if (bound.length === 0 && namedTerms.length === 0) {
     for (const h of [...(history || [])].reverse()) {
-      bound = bindForQuantity(priced, h);
+      bound = bindForQuantity(priced, h, qty);
       if (bound.length) break;
     }
   }
@@ -2912,7 +3040,7 @@ export function ensureQuantityTotal(
   // exactly; a singles-only deterministic total would contradict it
   // when the pack card itself is missing from the pool.
   const saveEarly = answer.match(/\bsav(?:e|ing|ings)\b[^0-9]{0,16}(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
-  const boundSingle = bindForQuantity(cards.filter((c) => c.price), message)
+  const boundSingle = bindForQuantity(cards.filter((c) => c.price), message, qty)
     .find((c) => !isBundleForm(c.title));
   const boundSinglePrice = boundSingle ? singleVariantPrice(boundSingle) : null;
   const boundSingleValue = boundSinglePrice ? moneyValue(boundSinglePrice) : null;
@@ -2945,7 +3073,7 @@ export function ensureQuantityTotal(
   if (!perUnit) return answer;
   const per = parseFloat(perUnit[2].replace(/,/g, ''));
   const save = answer.match(/\bsav(?:e|ing|ings)\b[^0-9]{0,16}(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
-  const singleCard = bindForQuantity(cards.filter((c) => c.price), message)
+  const singleCard = bindForQuantity(cards.filter((c) => c.price), message, qty)
     .find((c) => !isBundleForm(c.title));
   const singleCardPrice = singleCard ? singleVariantPrice(singleCard) : null;
   const singleValue = singleCardPrice ? moneyValue(singleCardPrice) : null;
