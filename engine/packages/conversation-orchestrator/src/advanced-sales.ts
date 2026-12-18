@@ -2730,19 +2730,24 @@ function bindForQuantity(
   // SAME pack and single prices. Distinct vest products at
   // different prices stay ambiguous and decline honestly.
   const offers = headBases.map((base) => offerOfBase(pool, base, qty));
-  const sameOffer = offers.every((o) => o.pack !== null
-    && o.pack === offers[0].pack
-    && (o.single === null || offers[0].single === null
-      || o.single === offers[0].single));
+  // A thin duplicate record may carry no pack variant at all; that
+  // is missing evidence, not a different offer. Resolve when at
+  // least one base evidences a pack and every evidenced pack and
+  // single price agrees.
+  const packPrices = new Set(offers.map((o) => o.pack).filter(Boolean));
+  const singlePrices = new Set(offers.map((o) => o.single).filter(Boolean));
+  const sameOffer = packPrices.size === 1 && singlePrices.size <= 1;
   if (!sameOffer) return [];
   const winner = headBases
-    .map((base) => ({
+    .map((base, i) => ({
       base,
+      hasPack: offers[i].pack !== null,
       richness: Math.max(...pool
         .filter((c) => baseProductTitle(c.title) === base)
         .map(cardRichness)),
     }))
-    .sort((a, b) => b.richness - a.richness)[0].base;
+    .sort((a, b) => Number(b.hasPack) - Number(a.hasPack)
+      || b.richness - a.richness)[0].base;
   return scored
     .filter((s) => baseProductTitle(s.card.title) === winner)
     .map((s) => s.card);
