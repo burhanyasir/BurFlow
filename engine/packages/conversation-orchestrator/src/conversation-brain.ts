@@ -3928,7 +3928,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         fastFactualAnswer = visitorLanguage === 'roman-urdu'
           ? `${exactTitle || terms.join(' ')} ki price ${price} hai.`
           : `The ${exactTitle || terms.join(' ')} is ${price}.`;
-        groundingKnowledge = corpus;
+        groundingKnowledge = `Product: ${exactTitle || terms.join(' ')} | Price: ${price}`;
       }
     }
     // comparison / pet-heat still unanswered
@@ -3961,10 +3961,19 @@ buyingIntentDetected: memory.buyingIntentDetected,
           advancedAnswer = visitorLanguage === 'roman-urdu'
             ? `Garmi mein pet ke liye yahan listed option ${exactTitle} hai — ${price}. Size ke liye pet ka weight (kg) aur chest ka measure bata dein, main sahi size confirm kar dunga.`
             : `For a pet in the heat, the listed option here is the ${exactTitle} — ${price}. Tell me your pet's weight (kg) and chest measurement and I will confirm the right size.`;
-          groundingKnowledge = corpus;
+          groundingKnowledge = `Product: ${exactTitle} | Price: ${price}`;
           declineReply = null;
         }
       }
+    }
+  }
+  // Exact-title price headline ("prce of vest" intermittent decline):
+  // verifier corpus is the quoted record only, not ranked chunks
+  // carrying compare-at/sibling amounts that flip price roles.
+  if (fastFactualAnswer && tenantOwnKnowledge) {
+    const headline = fastFactualAnswer.match(/^The (.+?) is ((?:A\$|US\$|\$|£|€)\s?\d+\.\d{2})\.$/);
+    if (headline) {
+      groundingKnowledge = `Product: ${headline[1]} | Price: ${headline[2]}`;
     }
   }
   // Advanced answers quote card prices parsed from tenant chunks;
