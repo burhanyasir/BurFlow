@@ -3639,7 +3639,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         const packRe = new RegExp(
           `\\b${quantityAsk}[- ]?pack\\b[^\\n]{0,60}?((?:A\\$|US\\$|NZ\\$|CA\\$|\\$|€|£)\\s?\\d+\\.\\d{2}|\\d+\\.\\d{2})`, 'gi');
         let found: { price: string; currency: string } | null = null;
-        const foundPrices = new Set<string>();
+        const foundPrices = new Map<string, { count: number; currency: string }>();
         for (const m of corpus.matchAll(packRe)) {
           const at = m.index ?? 0;
           // Record window: from this record's head bracket, so a
@@ -3664,12 +3664,19 @@ buyingIntentDetected: memory.buyingIntentDetected,
               : corpus.includes('NZ$') ? 'NZ$'
               : corpus.includes('CA$') ? 'CA$' : '$');
           const amount = raw.replace(/^(A\$|US\$|NZ\$|CA\$|\$|€|£)/, '');
-          foundPrices.add(amount);
-          found = found || { price: `${currency}${amount}`, currency };
+          const seen = foundPrices.get(amount);
+          foundPrices.set(amount, { count: (seen?.count || 0) + 1, currency });
         }
-        // Distinct pack prices for the same named product are an
-        // ambiguity, not a total — decline rather than guess.
-        if (foundPrices.size > 1) found = null;
+        // Live catalogue repeats the same product across records
+        // (Shopify + Whop + size variants); the modal listed pack
+        // price is the product's pack price. A lone stray record
+        // at another price must not null the whole answer into a
+        // generic deflection.
+        if (foundPrices.size > 0) {
+          const [amount, info] = [...foundPrices.entries()]
+            .sort((a, b) => b[1].count - a[1].count)[0];
+          found = { price: `${info.currency}${amount}`, currency: info.currency };
+        }
         if (found) {
           const qtyNamesEn = ['', '', 'Two', 'Three', 'Four', 'Five',
             'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
