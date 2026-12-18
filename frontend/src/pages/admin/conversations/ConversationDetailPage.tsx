@@ -1,36 +1,12 @@
 import { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { Card, CardContent, CardHeader, CardTitle } from '../../../components/ui/Card';
+import { Link, useParams } from 'react-router-dom';
 import { Badge } from '../../../components/ui/Badge';
-import { Progress } from '../../../components/ui/Progress';
-import { Tabs } from '../../../components/ui/Tabs';
-import { Button } from '../../../components/ui/Button';
-import { Select } from '../../../components/ui/Select';
-import { Input } from '../../../components/ui/Input';
-import { AppLayout } from '../../../layouts/AppLayout';
+import { DashboardLayout } from '../../../components/dashboard';
+import { DashButton, EmptyState, Panel } from '../../../components/dash/ui';
 import { useSessionDetail, updateSessionStatus, assignSessionOwner, toggleSessionFlag, toggleSessionArchive, createSessionNote, updateSessionTags } from '../../../hooks/useConversationIntelligence';
-import { personaLabel, funnelLabel, scoreToVariant, sentimentLabel, statusLabel, statusVariant, eventTypeLabel, PREDEFINED_TAG_SET } from '../../../types/conversation-intelligence';
-import type { SidebarItem } from '../../../layouts/Sidebar';
+import { personaLabel, funnelLabel, sentimentLabel, statusLabel, statusVariant, eventTypeLabel, PREDEFINED_TAG_SET } from '../../../types/conversation-intelligence';
 import type { Note, TimelineEvent } from '../../../types/conversation-intelligence';
-
-const NAV_ITEMS: SidebarItem[] = [
-  { label: 'Dashboard', href: '/dashboard' },
-  { label: 'Leads', href: '/dashboard/leads' },
-  { label: 'Follow-ups', href: '/dashboard/followups' },
-  { label: 'Conversations', href: '/dashboard/conversations', active: true },
-  { label: 'Analytics', href: '/dashboard/analytics' },
-  { label: 'Knowledge', href: '/dashboard/knowledge' },
-  { label: 'Onboarding', href: '/dashboard/onboarding' },
-];
-
-function SectionCard({ title, children, className = '' }: { title: string; children: React.ReactNode; className?: string }) {
-  return (
-    <Card className={className}>
-      <CardHeader><CardTitle>{title}</CardTitle></CardHeader>
-      <CardContent>{children}</CardContent>
-    </Card>
-  );
-}
+import { ArrowLeft, MessageSquare } from 'lucide-react';
 
 const STATUS_OPTIONS = [
   { value: 'new', label: 'New' },
@@ -45,328 +21,412 @@ const OWNER_OPTIONS = [
   { value: 'me', label: 'Assign to me' },
 ];
 
+const selectClass =
+  'min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40';
+const inputClass =
+  'min-h-11 min-w-0 flex-1 rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40';
+
+/** "sales_qualified" -> "Sales qualified"; already-human labels pass through. */
+function humanise(value: string): string {
+  if (!value.includes('_') && !value.includes('-')) return value;
+  const words = value.replace(/[_-]+/g, ' ').trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function SectionPanel({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <Panel>
+      <h2 className="text-base font-bold tracking-tight">{title}</h2>
+      <div className="mt-3">{children}</div>
+    </Panel>
+  );
+}
+
 export default function ConversationDetailPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
-  const navigate = useNavigate();
-  const { data, loading, reload } = useSessionDetail(sessionId ?? null);
+  const { data, loading, error, reload } = useSessionDetail(sessionId ?? null);
 
   const [noteAuthor, setNoteAuthor] = useState('me');
   const [noteMessage, setNoteMessage] = useState('');
   const [customTag, setCustomTag] = useState('');
   const [localTags, setLocalTags] = useState<string[]>([]);
   const [selectedTag, setSelectedTag] = useState('');
-
-  const handleNavigate = (item: SidebarItem) => {
-    if (item.href) navigate(item.href);
-  };
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     if (data?.tags) setLocalTags(data.tags);
   }, [data?.tags]);
 
-  const handleStatusChange = async (status: string) => {
+  // Every mutation surfaces its failure inline instead of failing silently.
+  const runMutation = async (action: () => Promise<unknown>, failure: string) => {
+    setActionError(null);
+    try {
+      await action();
+      reload();
+    } catch (err: any) {
+      setActionError(err?.message || failure);
+      reload();
+    }
+  };
+
+  const handleStatusChange = (status: string) => {
     if (!sessionId) return;
-    try {
-      await updateSessionStatus(sessionId, status);
-      reload();
-    } catch {}
+    void runMutation(() => updateSessionStatus(sessionId, status), 'Failed to update status');
   };
 
-  const handleOwnerAssign = async (owner: string) => {
+  const handleOwnerAssign = (owner: string) => {
     if (!sessionId) return;
-    try {
-      await assignSessionOwner(sessionId, owner);
-      reload();
-    } catch {}
+    void runMutation(() => assignSessionOwner(sessionId, owner), 'Failed to assign owner');
   };
 
-  const handleToggleFlag = async () => {
+  const handleToggleFlag = () => {
     if (!sessionId || data === null) return;
-    try {
-      await toggleSessionFlag(sessionId, !data.flagged);
-      reload();
-    } catch {}
+    void runMutation(() => toggleSessionFlag(sessionId, !data.flagged), 'Failed to update flag');
   };
 
-  const handleToggleArchive = async () => {
+  const handleToggleArchive = () => {
     if (!sessionId || data === null) return;
-    try {
-      await toggleSessionArchive(sessionId, !data.archived);
-      reload();
-    } catch {}
+    void runMutation(() => toggleSessionArchive(sessionId, !data.archived), 'Failed to update archive state');
   };
 
   const handleAddNote = async () => {
     if (!sessionId || !noteMessage.trim()) return;
+    setActionError(null);
     try {
       await createSessionNote(sessionId, noteAuthor, noteMessage);
       setNoteMessage('');
       reload();
-    } catch {}
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to add note');
+    }
   };
 
-  const handleAddTag = async (tag: string) => {
+  const handleAddTag = (tag: string) => {
     if (!sessionId || !tag) return;
     const next = localTags.includes(tag) ? localTags.filter(t => t !== tag) : [...localTags, tag];
     setLocalTags(next);
-    try {
-      await updateSessionTags(sessionId, next);
-      reload();
-    } catch {}
+    void runMutation(() => updateSessionTags(sessionId, next), 'Failed to update tags');
   };
 
-  const handleAddCustomTag = async () => {
+  const handleAddCustomTag = () => {
     if (!sessionId || !customTag.trim()) return;
     const tag = customTag.trim();
     if (localTags.includes(tag)) return;
     const next = [...localTags, tag];
     setLocalTags(next);
     setCustomTag('');
-    try {
-      await updateSessionTags(sessionId, next);
-      reload();
-    } catch {}
+    void runMutation(() => updateSessionTags(sessionId, next), 'Failed to update tags');
   };
+
+  const backLink = (
+    <Link
+      to="/dashboard/conversations"
+      className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground transition hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+    >
+      <ArrowLeft className="size-4" /> All conversations
+    </Link>
+  );
 
   if (loading) {
     return (
-      <AppLayout sidebarItems={NAV_ITEMS} onNavigate={handleNavigate} workspaceName="Conversation Engine">
-        <div className="animate-pulse space-y-4">
-          <div className="h-8 w-64 bg-[var(--color-neutral-50)] rounded" />
-          <div className="h-40 bg-[var(--color-neutral-50)] rounded" />
-          <div className="h-40 bg-[var(--color-neutral-50)] rounded" />
+      <DashboardLayout>
+        <div className="space-y-4" aria-label="Loading conversation">
+          <div className="h-11 w-48 animate-pulse rounded-full border border-hairline bg-surface-2/60" />
+          <div className="h-72 animate-pulse rounded-3xl border border-hairline bg-surface-2/60" />
+          <div className="h-40 animate-pulse rounded-3xl border border-hairline bg-surface-2/60" />
         </div>
-      </AppLayout>
+      </DashboardLayout>
     );
   }
 
   if (!data) {
     return (
-      <AppLayout sidebarItems={NAV_ITEMS} onNavigate={handleNavigate} workspaceName="Conversation Engine">
-        <p className="text-sm text-[var(--color-neutral-500)] py-8 text-center">Session not found.</p>
-      </AppLayout>
+      <DashboardLayout>
+        <div className="space-y-5">
+          {backLink}
+          <EmptyState
+            icon={<MessageSquare className="size-6" />}
+            title="Conversation not found"
+            body={error ? `This conversation could not be loaded: ${error}` : 'This session may have been removed, or the link is out of date.'}
+            actions={<DashButton variant="ghost" onClick={reload}>Retry</DashButton>}
+          />
+        </div>
+      </DashboardLayout>
     );
   }
 
   const intel = data as any;
   const turns = Array.isArray(data?.turns) ? data.turns : [];
-  const tabs = turns.map((turn, i) => ({
-    id: `turn-${i}`,
-    label: `Turn ${i + 1}`,
-    content: (
-      <div className="space-y-3 py-2">
-        <div className="flex items-start gap-3">
-          <Badge variant={turn.role === 'assistant' ? 'primary' : 'neutral'} size="sm" className="shrink-0 mt-0.5">{turn.role}</Badge>
-          <p className="text-sm text-[var(--color-neutral-800)] whitespace-pre-wrap">{turn.content}</p>
-        </div>
-        {turn.metadata && typeof turn.metadata === 'object' && Object.keys(turn.metadata).length > 0 && (
-          <details className="text-xs text-[var(--color-neutral-500)]">
-            <summary className="cursor-pointer hover:text-[var(--color-neutral-700)]">Metadata</summary>
-            <pre className="mt-1 p-2 bg-[var(--color-neutral-50)] rounded overflow-x-auto">{JSON.stringify(turn.metadata, null, 2)}</pre>
-          </details>
-        )}
-      </div>
-    ),
-  }));
-
   const timeline = (data.timeline ?? []) as TimelineEvent[];
   const notes = (data.notes ?? []) as Note[];
+  const score = intel.conversationIntelligence?.score;
+  const qualification = intel.conversationIntelligence?.qualificationProgress;
 
   return (
-    <AppLayout sidebarItems={NAV_ITEMS} onNavigate={handleNavigate} workspaceName="Conversation Engine">
-      <div className="space-y-6">
+    <DashboardLayout>
+      <div className="space-y-5">
         {/* Header */}
-        <div className="flex items-start justify-between">
-          <div>
-            <h1 className="text-xl font-bold text-[var(--color-neutral-900)]">Conversation Detail</h1>
-            <p className="text-sm text-[var(--color-neutral-500)] mt-1">
-              {sessionId?.slice(0, 8)}… · {data.turns.length} turns ·{' '}
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            {backLink}
+            <h1 className="mt-3 text-2xl font-bold tracking-tight">Conversation detail</h1>
+            <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+              <span className="font-mono text-xs">{sessionId?.slice(0, 8)}…</span>
+              <span>· {data.turns.length} turns</span>
               <Badge variant={statusVariant(data.status || 'new')} size="sm">{statusLabel(data.status || 'new')}</Badge>
-              {data.flagged && <Badge variant="warning" size="sm" className="ml-2">Flagged</Badge>}
-              {data.archived && <Badge variant="neutral" size="sm" className="ml-2">Archived</Badge>}
+              {data.flagged && <Badge variant="warning" size="sm">Flagged</Badge>}
+              {data.archived && <Badge variant="neutral" size="sm">Archived</Badge>}
             </p>
           </div>
         </div>
 
-        {/* Action Center */}
-        <Card>
-          <CardHeader><CardTitle>Actions</CardTitle></CardHeader>
-          <CardContent>
-            <div className="flex flex-wrap gap-3 items-center">
-              <Select
-                label="Status"
-                options={STATUS_OPTIONS}
-                value={data.status || 'new'}
-                onChange={e => handleStatusChange(e.target.value)}
-                className="w-40"
-              />
-              <Select
-                label="Assign Owner"
-                options={OWNER_OPTIONS}
-                value={data.owner || ''}
-                onChange={e => handleOwnerAssign(e.target.value)}
-                className="w-44"
-              />
-              <Button size="sm" variant={data.flagged ? 'secondary' : 'ghost'} onClick={handleToggleFlag}>
-                {data.flagged ? 'Unflag' : 'Flag'}
-              </Button>
-              <Button size="sm" variant={data.archived ? 'secondary' : 'ghost'} onClick={handleToggleArchive}>
-                {data.archived ? 'Unarchive' : 'Archive'}
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
+        {actionError && (
+          <div role="alert" className="rounded-2xl border border-error-500/50 bg-error-300/20 px-4 py-3 text-sm font-medium text-error-500">
+            {actionError}
+          </div>
+        )}
 
-        {/* Intelligence Cards */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <SectionCard title="Score" className="lg:col-span-1">
-            <div className="text-center py-4">
-              <p className="text-4xl font-bold text-[var(--color-accent-600)]">{intel.conversationIntelligence?.score ?? '—'}/10</p>
-              <p className="text-xs text-[var(--color-neutral-500)] mt-1">Conversation quality</p>
-              <Progress value={(intel.conversationIntelligence?.score ?? 0) * 10} variant={scoreToVariant((intel.conversationIntelligence?.score ?? 0) * 10)} className="mt-4" />
-            </div>
-          </SectionCard>
-          <SectionCard title="Buying Intent" className="lg:col-span-1">
-            <div className="text-center py-4">
-              <p className={`text-4xl font-bold ${intel.buyingIntentDetected ? 'text-[var(--color-success-600)]' : 'text-[var(--color-neutral-400)]'}`}>{intel.buyingIntentDetected ? 'Yes' : 'No'}</p>
-              <p className="text-xs text-[var(--color-neutral-500)] mt-1">{data.buyingIntentReason || 'No reason provided'}</p>
-            </div>
-          </SectionCard>
-          <SectionCard title="Funnel Stage" className="lg:col-span-1">
-            <div className="text-center py-4">
-              <p className="text-lg font-bold text-[var(--color-neutral-900)]">{funnelLabel(intel.funnelStage || 'unknown')}</p>
-            </div>
-          </SectionCard>
-        </div>
+        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
+          {/* Transcript first */}
+          <div className="min-w-0 space-y-5">
+            <Panel>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-lg font-bold tracking-tight">Transcript</h2>
+                <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold tabular-nums">{turns.length} turns</span>
+              </div>
+              {turns.length === 0 ? (
+                <p className="py-10 text-center text-sm text-muted-foreground">No messages in this conversation yet.</p>
+              ) : (
+                <div className="mt-4 space-y-3">
+                  {turns.map((turn, i) => {
+                    const isVisitor = turn.role !== 'assistant';
+                    return (
+                      <div key={i} className={`flex ${isVisitor ? 'justify-end' : 'justify-start'}`}>
+                        <div
+                          className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed sm:max-w-[78%] ${
+                            isVisitor
+                              ? 'rounded-br-md bg-primary text-primary-foreground'
+                              : 'rounded-bl-md border border-hairline bg-surface-2/60 text-foreground'
+                          }`}
+                        >
+                          <div className={`mb-1 text-[10px] font-semibold uppercase tracking-wide ${isVisitor ? 'text-primary-foreground/70' : 'text-muted-foreground'}`}>
+                            {isVisitor ? 'Visitor' : 'Assistant'} · Turn {i + 1}
+                          </div>
+                          <p className="whitespace-pre-wrap break-words">{turn.content}</p>
+                          {turn.metadata && typeof turn.metadata === 'object' && Object.keys(turn.metadata).length > 0 && (
+                            <details className={`mt-2 text-xs ${isVisitor ? 'text-primary-foreground/80' : 'text-muted-foreground'}`}>
+                              <summary className="inline-flex min-h-11 cursor-pointer items-center font-medium">Metadata</summary>
+                              <pre className="mt-1 overflow-x-auto rounded-xl bg-surface p-2 text-foreground">{JSON.stringify(turn.metadata, null, 2)}</pre>
+                            </details>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </Panel>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <SectionCard title="Persona">
-            <Badge variant="info" size="md">{personaLabel(intel.persona || 'unknown')}</Badge>
-            <p className="text-sm text-[var(--color-neutral-500)] mt-2">{intel.conversationIntelligence?.personaReason || ''}</p>
-          </SectionCard>
-          <SectionCard title="Qualification">
-            <Badge variant={intel.conversationIntelligence?.qualificationProgress === 'completed' ? 'success' : intel.conversationIntelligence?.qualificationProgress === 'in_progress' ? 'warning' : 'neutral'} size="md">
-              {intel.conversationIntelligence?.qualificationProgress || 'not_started'}
-            </Badge>
-          </SectionCard>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {intel.conversationIntelligence?.topObjections?.length > 0 && (
-            <SectionCard title="Objections">
-              <div className="space-y-2">
-                {intel.conversationIntelligence.topObjections.map((o: any, i: number) => (
-                  <div key={i} className="flex justify-between p-2 rounded bg-[var(--color-neutral-50)]">
-                    <span className="text-sm">{o.objection}</span>
-                    <span className="text-xs text-[var(--color-neutral-500)]">{o.count}x</span>
+            <SectionPanel title="Notes">
+              <div className="space-y-3">
+                {notes.length === 0 && <p className="text-sm text-muted-foreground">No notes yet. Add one for your team below.</p>}
+                {notes.map(n => (
+                  <div key={n.id} className="rounded-2xl border border-hairline bg-surface-2/60 p-3">
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-foreground/80">{humanise(n.author)}</span>
+                      <span className="text-xs tabular-nums text-muted-foreground">{new Date(n.createdAt).toLocaleString()}</span>
+                    </div>
+                    <p className="whitespace-pre-wrap text-sm text-foreground">{n.message}</p>
                   </div>
                 ))}
               </div>
-            </SectionCard>
-          )}
-          {intel.conversationIntelligence?.sentiment && (
-            <SectionCard title="Sentiment">
-              <Badge variant={intel.conversationIntelligence.sentiment.polarity > 0.2 ? 'success' : intel.conversationIntelligence.sentiment.polarity < -0.2 ? 'error' : 'neutral'} size="md">
-                {sentimentLabel(intel.conversationIntelligence.sentiment.polarity)}
-              </Badge>
-              <p className="text-xs text-[var(--color-neutral-500)] mt-1">Polarity: {intel.conversationIntelligence.sentiment.polarity.toFixed(2)}</p>
-            </SectionCard>
-          )}
-        </div>
-
-        {/* Tags */}
-        <SectionCard title="Tags">
-          <div className="flex flex-wrap gap-2 mb-3">
-            {localTags.map(tag => (
-              <Badge key={tag} variant="primary" size="sm" className="cursor-pointer" onClick={() => handleAddTag(tag)}>
-                {tag} ✕
-              </Badge>
-            ))}
-          </div>
-          <div className="flex flex-wrap gap-2 mb-3">
-            <Select
-              options={[
-                { value: '', label: 'Add predefined tag…' },
-                ...PREDEFINED_TAG_SET.map(t => ({ value: t, label: t })),
-              ]}
-              value={selectedTag}
-              onChange={e => { setSelectedTag(e.target.value); if (e.target.value) { handleAddTag(e.target.value); setSelectedTag(''); } }}
-              className="w-48"
-            />
-          </div>
-          <div className="flex gap-2">
-            <Input
-              placeholder="Custom tag…"
-              value={customTag}
-              onChange={e => setCustomTag(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter') handleAddCustomTag(); }}
-              className="flex-1 max-w-xs"
-            />
-            <Button size="sm" onClick={handleAddCustomTag} disabled={!customTag.trim()}>Add</Button>
-          </div>
-        </SectionCard>
-
-        {/* Timeline */}
-        {timeline.length > 0 && (
-          <SectionCard title="Timeline">
-            <div className="space-y-3">
-              {timeline.map(e => {
-                let detailText = '';
-                try { const d = JSON.parse(e.details); detailText = Object.entries(d).map(([k, v]) => `${k}: ${v}`).join(', '); } catch { detailText = e.details; }
-                return (
-                  <div key={e.id} className="flex items-start gap-3 text-sm">
-                    <Badge variant="neutral" size="sm" className="shrink-0 mt-0.5">{eventTypeLabel(e.eventType)}</Badge>
-                    <div className="min-w-0">
-                      <p className="text-[var(--color-neutral-700)]">{detailText}</p>
-                      <p className="text-xs text-[var(--color-neutral-400)]">{e.actor ? `${e.actor} · ` : ''}{new Date(e.createdAt).toLocaleString()}</p>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </SectionCard>
-        )}
-
-        {/* Notes */}
-        <SectionCard title="Notes">
-          <div className="space-y-3 mb-4">
-            {notes.length === 0 && <p className="text-sm text-[var(--color-neutral-500)]">No notes yet.</p>}
-            {notes.map(n => (
-              <div key={n.id} className="p-3 rounded-lg bg-[var(--color-neutral-50)] border border-[var(--color-neutral-100)]">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-xs font-medium text-[var(--color-neutral-700)]">{n.author}</span>
-                  <span className="text-xs text-[var(--color-neutral-400)]">{new Date(n.createdAt).toLocaleString()}</span>
+              <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-end">
+                <div className="shrink-0">
+                  <label htmlFor="note-author" className="mb-1 block text-xs font-medium text-muted-foreground">Author</label>
+                  <select id="note-author" className={`${selectClass} sm:w-36`} value={noteAuthor} onChange={e => setNoteAuthor(e.target.value)}>
+                    {OWNER_OPTIONS.filter(o => o.value).map(o => (
+                      <option key={o.value} value={o.value}>{o.label}</option>
+                    ))}
+                  </select>
                 </div>
-                <p className="text-sm text-[var(--color-neutral-800)] whitespace-pre-wrap">{n.message}</p>
+                <div className="min-w-0 flex-1">
+                  <label htmlFor="note-message" className="mb-1 block text-xs font-medium text-muted-foreground">Note</label>
+                  <input
+                    id="note-message"
+                    className={`${inputClass} w-full`}
+                    placeholder="Add a note…"
+                    value={noteMessage}
+                    onChange={e => setNoteMessage(e.target.value)}
+                    onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void handleAddNote(); } }}
+                  />
+                </div>
+                <DashButton disabled={!noteMessage.trim()} onClick={() => void handleAddNote()}>Add note</DashButton>
               </div>
-            ))}
+            </SectionPanel>
           </div>
-          <div className="flex gap-2 items-start">
-            <Select
-              options={OWNER_OPTIONS.filter(o => o.value)}
-              value={noteAuthor}
-              onChange={e => setNoteAuthor(e.target.value)}
-              className="w-36 shrink-0"
-            />
-            <Input
-              placeholder="Add a note…"
-              value={noteMessage}
-              onChange={e => setNoteMessage(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleAddNote(); } }}
-              className="flex-1"
-            />
-            <Button size="sm" onClick={handleAddNote} disabled={!noteMessage.trim()}>Add Note</Button>
-          </div>
-        </SectionCard>
 
-        {/* Timeline Tabs */}
-        <Card>
-          <CardHeader><CardTitle>Conversation Timeline</CardTitle></CardHeader>
-          <CardContent>
-            <Tabs tabs={tabs} />
-          </CardContent>
-        </Card>
+          {/* Metadata rail */}
+          <div className="min-w-0 space-y-5">
+            <SectionPanel title="Actions">
+              <div className="space-y-3">
+                <div>
+                  <label htmlFor="detail-status" className="mb-1 block text-xs font-medium text-muted-foreground">Status</label>
+                  <select id="detail-status" className={selectClass} value={data.status || 'new'} onChange={e => handleStatusChange(e.target.value)}>
+                    {STATUS_OPTIONS.map(o => (
+                      <option key={o.value} value={o.value}>{o.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="detail-owner" className="mb-1 block text-xs font-medium text-muted-foreground">Assign owner</label>
+                  <select id="detail-owner" className={selectClass} value={data.owner || ''} onChange={e => handleOwnerAssign(e.target.value)}>
+                    {OWNER_OPTIONS.map(o => (
+                      <option key={o.value} value={o.value}>{o.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <DashButton variant="ghost" onClick={handleToggleFlag}>{data.flagged ? 'Unflag' : 'Flag'}</DashButton>
+                  <DashButton variant="ghost" onClick={handleToggleArchive}>{data.archived ? 'Unarchive' : 'Archive'}</DashButton>
+                </div>
+              </div>
+            </SectionPanel>
+
+            <SectionPanel title="Intelligence">
+              <dl className="space-y-4 text-sm">
+                <div>
+                  <dt className="text-xs font-medium text-muted-foreground">Conversation quality</dt>
+                  <dd className="mt-1 text-3xl font-bold tracking-tight text-primary">{score ?? '—'}<span className="text-base text-muted-foreground">/10</span></dd>
+                  <div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuenow={Math.round((score ?? 0) * 10)} aria-valuemin={0} aria-valuemax={100} aria-label="Conversation quality score">
+                    <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${Math.min(100, Math.max(0, (score ?? 0) * 10))}%` }} />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-2xl bg-surface-2/60 p-3">
+                    <dt className="text-xs font-medium text-muted-foreground">Buying intent</dt>
+                    <dd className={`mt-1 text-lg font-bold ${intel.buyingIntentDetected ? 'text-success-500' : 'text-muted-foreground'}`}>
+                      {intel.buyingIntentDetected ? 'Yes' : 'No'}
+                    </dd>
+                    <dd className="mt-0.5 text-xs text-muted-foreground">{data.buyingIntentReason || 'No reason provided'}</dd>
+                  </div>
+                  <div className="rounded-2xl bg-surface-2/60 p-3">
+                    <dt className="text-xs font-medium text-muted-foreground">Funnel stage</dt>
+                    <dd className="mt-1 text-lg font-bold">{humanise(funnelLabel(intel.funnelStage || 'unknown'))}</dd>
+                  </div>
+                  <div className="rounded-2xl bg-surface-2/60 p-3">
+                    <dt className="text-xs font-medium text-muted-foreground">Persona</dt>
+                    <dd className="mt-1.5"><Badge variant="info" size="sm">{humanise(personaLabel(intel.persona || 'unknown'))}</Badge></dd>
+                    {intel.conversationIntelligence?.personaReason && (
+                      <dd className="mt-1 text-xs text-muted-foreground">{intel.conversationIntelligence.personaReason}</dd>
+                    )}
+                  </div>
+                  <div className="rounded-2xl bg-surface-2/60 p-3">
+                    <dt className="text-xs font-medium text-muted-foreground">Qualification</dt>
+                    <dd className="mt-1.5">
+                      <Badge variant={qualification === 'completed' ? 'success' : qualification === 'in_progress' ? 'warning' : 'neutral'} size="sm">
+                        {humanise(qualification || 'not_started')}
+                      </Badge>
+                    </dd>
+                  </div>
+                </div>
+                {intel.conversationIntelligence?.sentiment && (
+                  <div>
+                    <dt className="text-xs font-medium text-muted-foreground">Sentiment</dt>
+                    <dd className="mt-1.5 flex items-center gap-2">
+                      <Badge variant={intel.conversationIntelligence.sentiment.polarity > 0.2 ? 'success' : intel.conversationIntelligence.sentiment.polarity < -0.2 ? 'error' : 'neutral'} size="sm">
+                        {humanise(sentimentLabel(intel.conversationIntelligence.sentiment.polarity))}
+                      </Badge>
+                      <span className="text-xs tabular-nums text-muted-foreground">Polarity {intel.conversationIntelligence.sentiment.polarity.toFixed(2)}</span>
+                    </dd>
+                  </div>
+                )}
+                {intel.conversationIntelligence?.topObjections?.length > 0 && (
+                  <div>
+                    <dt className="text-xs font-medium text-muted-foreground">Top objections</dt>
+                    <dd className="mt-1.5 space-y-1.5">
+                      {intel.conversationIntelligence.topObjections.map((o: any, i: number) => (
+                        <span key={i} className="flex items-center justify-between gap-2 rounded-xl bg-surface-2/60 px-3 py-2">
+                          <span>{humanise(String(o.objection))}</span>
+                          <span className="text-xs tabular-nums text-muted-foreground">{o.count}x</span>
+                        </span>
+                      ))}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+            </SectionPanel>
+
+            <SectionPanel title="Tags">
+              {localTags.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No tags yet.</p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {localTags.map(tag => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => handleAddTag(tag)}
+                      aria-label={`Remove tag ${humanise(tag)}`}
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-ember-soft px-3.5 text-sm font-semibold text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                    >
+                      {humanise(tag)} <span aria-hidden="true">×</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="mt-3">
+                <label htmlFor="predefined-tag" className="mb-1 block text-xs font-medium text-muted-foreground">Add a predefined tag</label>
+                <select
+                  id="predefined-tag"
+                  className={selectClass}
+                  value={selectedTag}
+                  onChange={e => { setSelectedTag(e.target.value); if (e.target.value) { handleAddTag(e.target.value); setSelectedTag(''); } }}
+                >
+                  <option value="">Choose a tag…</option>
+                  {PREDEFINED_TAG_SET.map(t => (
+                    <option key={t} value={t}>{humanise(t)}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="mt-3 flex gap-2">
+                <label htmlFor="custom-tag" className="sr-only">Custom tag</label>
+                <input
+                  id="custom-tag"
+                  className={inputClass}
+                  placeholder="Custom tag…"
+                  value={customTag}
+                  onChange={e => setCustomTag(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') handleAddCustomTag(); }}
+                />
+                <DashButton variant="ghost" disabled={!customTag.trim()} onClick={handleAddCustomTag}>Add</DashButton>
+              </div>
+            </SectionPanel>
+
+            {timeline.length > 0 && (
+              <SectionPanel title="Timeline">
+                <div className="space-y-3">
+                  {timeline.map(e => {
+                    let detailText = '';
+                    try {
+                      const d = JSON.parse(e.details);
+                      detailText = Object.entries(d).map(([k, v]) => `${humanise(k)}: ${humanise(String(v))}`).join(', ');
+                    } catch { detailText = e.details; }
+                    return (
+                      <div key={e.id} className="flex items-start gap-3 text-sm">
+                        <Badge variant="neutral" size="sm" className="mt-0.5 shrink-0">{humanise(eventTypeLabel(e.eventType))}</Badge>
+                        <div className="min-w-0">
+                          <p className="break-words text-foreground/80">{detailText}</p>
+                          <p className="text-xs tabular-nums text-muted-foreground">{e.actor ? `${humanise(e.actor)} · ` : ''}{new Date(e.createdAt).toLocaleString()}</p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </SectionPanel>
+            )}
+          </div>
+        </div>
       </div>
-    </AppLayout>
+    </DashboardLayout>
   );
 }

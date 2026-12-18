@@ -1,21 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
-import type { NavItem } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
-import { useAuth } from '../../../lib/auth-context';
 import { apiClient } from '../../../lib/api-client';
 import { AlertTriangle, ChevronLeft, ChevronRight, Clock, MessageSquare, Users } from 'lucide-react';
-
-const NAV_ITEMS: NavItem[] = [
-  { label: 'Dashboard', href: '/dashboard' },
-  { label: 'Conversations', href: '/dashboard/conversations', active: true },
-  { label: 'Analytics', href: '/dashboard/analytics' },
-  { label: 'Knowledge', href: '/dashboard/knowledge' },
-  { label: 'Widget', href: '/dashboard/widget' },
-  { label: 'Billing', href: '/dashboard/billing' },
-  { label: 'Onboarding', href: '/dashboard/onboarding' },
-];
 
 interface Conversation {
   id: string;
@@ -56,6 +44,15 @@ function statusVariant(status: string): 'success' | 'warning' | 'error' | 'neutr
   }
 }
 
+function statusPillClass(status: string): string {
+  switch (statusVariant(status)) {
+    case 'success': return 'bg-success/15 text-success-500';
+    case 'warning': return 'bg-warning-300/25 text-warning-600';
+    case 'error': return 'bg-error-300/25 text-error-500';
+    default: return 'bg-surface-2 text-muted-foreground';
+  }
+}
+
 function statusDotClass(status: string): string {
   switch (statusVariant(status)) {
     case 'success': return 'bg-success';
@@ -93,12 +90,10 @@ const FILTER_BUTTONS: { key: FilterStatus; label: string }[] = [
 ];
 
 export default function ConversationDashboard() {
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   // The shell search navigates here with ?q=... — it must actually filter.
   const query = (searchParams.get('q') || '').trim();
   const [searchInput, setSearchInput] = useState(query);
-  const { user, tenant, logout } = useAuth();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -106,8 +101,6 @@ export default function ConversationDashboard() {
   const [page, setPage] = useState(1);
   const [activeFilter, setActiveFilter] = useState<FilterStatus>('all');
   const pageSize = 20;
-
-  const workspaceName = tenant?.name || 'Conversation Engine';
 
   const fetchConversations = useCallback(async () => {
     setLoading(true);
@@ -152,15 +145,7 @@ export default function ConversationDashboard() {
   const handoffCount = conversations.filter(c => c.status === 'escalated').length;
 
   return (
-    <DashboardLayout
-      sidebarItems={NAV_ITEMS}
-      onNavigate={(item) => item.href && navigate(item.href)}
-      workspaceName={workspaceName}
-      userName={user?.name}
-      userEmail={user?.email}
-      onLogout={logout}
-      onSettings={() => navigate('/dashboard/settings')}
-    >
+    <DashboardLayout>
       <div className="space-y-6">
         <PageHead
           title="Conversations"
@@ -180,12 +165,14 @@ export default function ConversationDashboard() {
             value={String(handoffCount)}
             hint="Escalated, on this page"
           />
-          <StatCard
-            icon={<Clock className="size-4" />}
-            label="Avg messages / conversation"
-            value={String(avgMessages)}
-            hint="Across the current page"
-          />
+          <div className="col-span-2 min-w-0 xl:col-span-1">
+            <StatCard
+              icon={<Clock className="size-4" />}
+              label="Avg messages / conversation"
+              value={String(avgMessages)}
+              hint="Across the current page"
+            />
+          </div>
         </div>
 
         <form
@@ -198,7 +185,7 @@ export default function ConversationDashboard() {
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="Search message text or session ID…"
             aria-label="Search conversations"
-            className="h-10 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 sm:max-w-sm"
+            className="min-h-11 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary/30 sm:max-w-sm"
           />
           <DashButton type="submit" variant="ghost">Search</DashButton>
           {query && <DashButton type="button" variant="ghost" onClick={clearSearch}>Clear “{query}”</DashButton>}
@@ -208,8 +195,10 @@ export default function ConversationDashboard() {
           {FILTER_BUTTONS.map((f) => (
             <button
               key={f.key}
+              type="button"
+              aria-pressed={activeFilter === f.key}
               onClick={() => handleFilterChange(f.key)}
-              className={`inline-flex h-10 items-center rounded-full px-4 text-sm font-semibold transition ${
+              className={`inline-flex min-h-11 items-center rounded-full px-4 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
                 activeFilter === f.key
                   ? 'bg-primary text-primary-foreground shadow-soft'
                   : 'border border-hairline bg-surface text-muted-foreground hover:text-foreground'
@@ -260,26 +249,24 @@ export default function ConversationDashboard() {
             </div>
             <div className="mt-4 space-y-3">
               {conversations.map((conv) => (
-                <div
+                <Link
                   key={conv.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => navigate(`/dashboard/conversations/${conv.id}`)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') navigate(`/dashboard/conversations/${conv.id}`); }}
-                  className="flex cursor-pointer items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-4 transition hover:-translate-y-px hover:shadow-soft"
+                  to={`/dashboard/conversations/${conv.id}`}
+                  aria-label={`Open conversation ${conv.sessionId.slice(0, 12)}, ${statusLabel(conv.status)}, ${conv.messageCount} messages`}
+                  className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-hairline bg-surface-2/60 p-4 transition hover:-translate-y-px hover:shadow-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                 >
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-1 basis-44">
                     <p className="truncate text-sm font-medium text-foreground">{conv.lastMessage || '—'}</p>
                     <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">{conv.sessionId.slice(0, 12)}…</p>
                   </div>
-                  <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">
+                  <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${statusPillClass(conv.status)}`}>
                     <span className={`size-1.5 shrink-0 rounded-full ${statusDotClass(conv.status)}`} />
                     {statusLabel(conv.status)}
                   </span>
-                  <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">{formatRelativeTime(conv.startedAt)}</span>
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatRelativeTime(conv.startedAt)}</span>
                   <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{conv.messageCount} msgs</span>
                   <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-                </div>
+                </Link>
               ))}
             </div>
             {total > pageSize && (
@@ -292,7 +279,7 @@ export default function ConversationDashboard() {
                     onClick={() => setPage((p) => p - 1)}
                     disabled={page <= 1}
                     aria-label="Previous page"
-                    className="grid size-9 place-items-center rounded-full border border-hairline bg-surface text-sm transition hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="grid size-11 place-items-center rounded-full border border-hairline bg-surface text-sm transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <ChevronLeft className="size-4" />
                   </button>
@@ -300,7 +287,7 @@ export default function ConversationDashboard() {
                     onClick={() => setPage((p) => p + 1)}
                     disabled={page * pageSize >= total}
                     aria-label="Next page"
-                    className="grid size-9 place-items-center rounded-full border border-hairline bg-surface text-sm transition hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="grid size-11 place-items-center rounded-full border border-hairline bg-surface text-sm transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <ChevronRight className="size-4" />
                   </button>

@@ -1,15 +1,13 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { API_BASE } from '../../../lib/api-client';
-import { useNavigate } from 'react-router-dom';
-import { AppLayout } from '../../../layouts/AppLayout';
+import { DashboardLayout } from '../../../components/dashboard';
+import { DashButton, EmptyState } from '../../../components/dash/ui';
 import { Badge } from '../../../components/ui/Badge';
-import { Button } from '../../../components/ui/Button';
 import { Avatar } from '../../../components/ui/Avatar';
-import { EmptyState } from '../../../components/ui/EmptyState';
 import { Skeleton } from '../../../components/ui/Skeleton';
 import { useToast } from '../../../components/ui/Toast';
 import { useAuth } from '../../../lib/auth-context';
-import type { SidebarItem } from '../../../layouts/Sidebar';
+import { Inbox, MessageSquare } from 'lucide-react';
 import {
   fetchSessions, fetchMessages, initiateTakeover, releaseTakeover, sendAgentMessage, openAgentEventStream,
   type AgentSession, type SessionMessage,
@@ -18,21 +16,12 @@ import {
 const POLL_INTERVAL_MS = 3000;
 const LEAD_SCORE_HIGH = 60;
 
-const NAV_ITEMS: SidebarItem[] = [
-  { label: 'Dashboard', href: '/dashboard' },
-  { label: 'Agent Inbox', href: '/agent', active: true },
-  { label: 'Leads', href: '/dashboard/leads' },
-  { label: 'Conversations', href: '/dashboard/conversations' },
-  { label: 'Analytics', href: '/dashboard/analytics' },
-  { label: 'Knowledge', href: '/dashboard/knowledge' },
-];
-
 type FilterTab = 'all' | 'needs' | 'active';
 
-const FILTERS: { id: FilterTab; label: string }[] = [
-  { id: 'all', label: 'All Sessions' },
-  { id: 'needs', label: 'Needs Takeover' },
-  { id: 'active', label: 'Active Takeover' },
+const FILTERS: { id: FilterTab; label: string; short: string }[] = [
+  { id: 'all', label: 'All Sessions', short: 'All' },
+  { id: 'needs', label: 'Needs Takeover', short: 'Needs' },
+  { id: 'active', label: 'Active Takeover', short: 'Active' },
 ];
 
 function relativeTime(iso: string): string {
@@ -57,7 +46,6 @@ function stateLabel(state: AgentSession['sessionState']): string {
 }
 
 export default function AgentInboxPage() {
-  const navigate = useNavigate();
   const { addToast } = useToast();
   const { tenant } = useAuth();
 
@@ -221,41 +209,42 @@ export default function AgentInboxPage() {
   const needsCount = sessions.filter(s => s.needsTakeover).length;
   const activeCount = sessions.filter(s => s.sessionState === 'human_takeover').length;
 
-  const handleNavigate = (item: SidebarItem) => {
-    if (item.href) navigate(item.href);
-  };
-
   const isTakenOver = selected?.sessionState === 'human_takeover';
   const inputDisabled = !selected || selected.sessionState === 'closed';
 
   return (
-    <AppLayout sidebarItems={NAV_ITEMS} onNavigate={handleNavigate} workspaceName={tenant?.name || 'Workspace'} className="p-0">
-      <div className="flex h-[calc(100dvh-4rem)] min-h-[480px] flex-col md:flex-row">
+    <DashboardLayout className="p-0">
+      <div className="flex h-[calc(100dvh-4rem)] min-h-[480px] flex-col overflow-hidden rounded-2xl border border-hairline bg-surface shadow-soft sm:rounded-3xl">
+        {pollError && (
+          <p role="alert" className="border-b border-error-300/40 bg-error-300/20 px-4 py-2.5 text-xs font-medium text-error-500">
+            Live refresh failed: {pollError}
+          </p>
+        )}
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         {/* ─── Session list ─────────────────────────────────────── */}
-        <aside className={`${selected ? 'hidden md:flex' : 'flex'} w-full shrink-0 border-r border-[var(--color-neutral-200)] bg-white flex-col min-w-0 flex-1 md:w-80 md:flex-none`}>
-          <div className="p-4 border-b border-[var(--color-neutral-200)]">
-            <h1 className="text-lg font-bold text-[var(--color-neutral-900)]">Agent Inbox</h1>
-            <p className="text-xs text-[var(--color-neutral-500)] mt-0.5">Live sessions · refreshes every 3s</p>
-            {pollError && (
-              <p role="alert" className="mt-2 rounded-lg bg-[var(--color-error-100)] px-3 py-2 text-xs text-[var(--color-error-700)]">
-                Live refresh failed: {pollError}
-              </p>
-            )}
-            <div className="flex gap-1 mt-3">
+        <aside className={`${selected ? 'hidden md:flex' : 'flex'} w-full shrink-0 border-r border-hairline bg-surface flex-col min-w-0 flex-1 md:w-80 md:flex-none`}>
+          <div className="p-4 border-b border-hairline">
+            <h1 className="text-lg font-bold text-foreground">Agent Inbox</h1>
+            <p className="text-xs text-muted-foreground mt-0.5">Live sessions · refreshes every 3s</p>
+            <div className="mt-3 flex gap-1 rounded-full bg-surface-2/70 p-1" role="group" aria-label="Filter sessions">
               {FILTERS.map(f => {
                 const count = f.id === 'all' ? sessions.length : f.id === 'needs' ? needsCount : activeCount;
+                const active = filter === f.id;
                 return (
                   <button
                     key={f.id}
+                    type="button"
+                    aria-pressed={active}
+                    aria-label={`${f.label}, ${count}`}
                     onClick={() => setFilter(f.id)}
-                    className={`flex-1 text-xs font-medium px-2 py-1.5 rounded-lg transition-colors ${
-                      filter === f.id
-                        ? 'bg-[var(--color-accent-600)] text-white'
-                        : 'bg-[var(--color-neutral-100)] text-[var(--color-neutral-500)] hover:bg-[var(--color-neutral-200)]'
+                    className={`inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-full px-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
+                      active
+                        ? 'bg-primary text-primary-foreground shadow-soft'
+                        : 'text-muted-foreground hover:bg-surface hover:text-foreground'
                     }`}
                   >
-                    {f.label}
-                    <span className="ml-1 opacity-70">({count})</span>
+                    {f.short}
+                    <span className={`rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${active ? 'bg-primary-foreground/20' : 'bg-ember-soft text-foreground'}`}>{count}</span>
                   </button>
                 );
               })}
@@ -268,45 +257,50 @@ export default function AgentInboxPage() {
                 {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} variant="card" />)}
               </div>
             ) : visibleSessions.length === 0 ? (
-              <EmptyState
-                title={filter === 'all' ? 'No active sessions' : 'No sessions match this filter'}
-                description={filter === 'all' ? 'Visitor conversations will appear here as soon as they start chatting.' : 'Try switching filters or check back shortly.'}
-              />
+              <div className="p-4">
+                <EmptyState
+                  icon={<Inbox className="size-6" />}
+                  title={filter === 'all' ? 'No active sessions' : 'No sessions match this filter'}
+                  body={filter === 'all' ? 'Visitor conversations will appear here as soon as they start chatting.' : 'Try switching filters or check back shortly.'}
+                />
+              </div>
             ) : (
-              <ul className="divide-y divide-[var(--color-neutral-100)]">
+              <ul className="divide-y divide-hairline">
                 {visibleSessions.map(session => (
                   <li key={session.id}>
                     <button
+                      type="button"
                       onClick={() => selectSession(session)}
-                      className={`w-full text-left px-4 py-3 transition-colors hover:bg-[var(--color-neutral-50)] ${
-                        selectedId === session.id ? 'bg-[var(--color-accent-100)]' : ''
+                      aria-current={selectedId === session.id || undefined}
+                      className={`min-h-11 w-full px-4 py-3 text-left transition-colors hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/50 ${
+                        selectedId === session.id ? 'bg-ember-soft' : ''
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-[var(--color-neutral-900)] truncate">
+                        <span className="text-sm font-semibold text-foreground truncate">
                           {displayName(session)}
                         </span>
-                        <span className="text-[10px] text-[var(--color-neutral-400)] shrink-0">{relativeTime(session.lastActivityAt)}</span>
+                        <span className="text-[10px] text-muted-foreground shrink-0">{relativeTime(session.lastActivityAt)}</span>
                       </div>
-                      <div className="mt-0.5 text-xs text-[var(--color-neutral-500)] font-mono truncate">
+                      <div className="mt-0.5 text-xs text-muted-foreground font-mono truncate">
                         {session.visitorEmail || session.sessionId.slice(0, 8) + '…'}
                       </div>
                       <div className="mt-2 flex items-center gap-1.5 flex-wrap">
-                        {session.leadScore != null && (
-                          <Badge variant={session.leadScore >= LEAD_SCORE_HIGH ? 'success' : 'neutral'} size="sm">
-                            Score {session.leadScore}
-                          </Badge>
-                        )}
-                        {session.qualificationStatus === 'sales_qualified' && (
-                          <Badge variant="primary" size="sm">Sales Qualified</Badge>
-                        )}
-                        {session.pendingHandoff && <Badge variant="warning" size="sm">Help Requested</Badge>}
                         <Badge variant={session.sessionState === 'human_takeover' ? 'danger' : 'neutral'} size="sm">
                           {stateLabel(session.sessionState)}
                         </Badge>
+                        {session.pendingHandoff ? (
+                          <Badge variant="warning" size="sm">Help requested</Badge>
+                        ) : session.qualificationStatus === 'sales_qualified' ? (
+                          <Badge variant="primary" size="sm">Sales qualified</Badge>
+                        ) : session.leadScore != null ? (
+                          <Badge variant={session.leadScore >= LEAD_SCORE_HIGH ? 'success' : 'neutral'} size="sm">
+                            Score {session.leadScore}
+                          </Badge>
+                        ) : null}
                       </div>
                       {session.lastMessage && (
-                        <p className="mt-1.5 text-xs text-[var(--color-neutral-400)] truncate">{session.lastMessage}</p>
+                        <p className="mt-1.5 text-xs text-muted-foreground truncate">{session.lastMessage}</p>
                       )}
                     </button>
                   </li>
@@ -317,22 +311,23 @@ export default function AgentInboxPage() {
         </aside>
 
         {/* ─── Chat area ────────────────────────────────────────── */}
-        <section className={`${selected ? 'flex' : 'hidden md:flex'} flex-1 flex-col min-w-0 bg-[var(--color-neutral-0)]`}>
+        <section className={`${selected ? 'flex' : 'hidden md:flex'} flex-1 flex-col min-w-0 bg-surface`}>
           {!selected ? (
-            <div className="flex-1 flex items-center justify-center">
+            <div className="flex flex-1 items-center justify-center p-4">
               <EmptyState
+                icon={<MessageSquare className="size-6" />}
                 title="Select a session"
-                description="Choose a conversation from the list to view its thread and take over the conversation."
+                body="Choose a conversation from the list to view its thread and take over the conversation."
               />
             </div>
           ) : (
             <>
               {/* Header */}
-              <div className="px-4 py-4 border-b border-[var(--color-neutral-200)] bg-white flex flex-wrap items-center justify-between gap-3 sm:px-5">
+              <div className="px-4 py-4 border-b border-hairline bg-surface flex flex-wrap items-center justify-between gap-3 sm:px-5">
                 <div className="flex items-center gap-3 min-w-0">
                   <button
                     onClick={() => setSelectedId(null)}
-                    className="shrink-0 rounded-lg border border-[var(--color-neutral-200)] px-2.5 py-1.5 text-xs font-semibold text-[var(--color-neutral-700)] md:hidden"
+                    className="inline-flex min-h-11 shrink-0 items-center rounded-full border border-hairline bg-surface px-3 text-xs font-semibold text-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 md:hidden"
                     aria-label="Back to session list"
                   >
                     ← Sessions
@@ -340,12 +335,12 @@ export default function AgentInboxPage() {
                   <Avatar name={displayName(selected)} size="md" />
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <h2 className="text-sm font-bold text-[var(--color-neutral-900)] truncate">{displayName(selected)}</h2>
+                      <h2 className="text-sm font-bold text-foreground truncate">{displayName(selected)}</h2>
                       <Badge variant={isTakenOver ? 'danger' : 'neutral'} size="sm" dot>
                         {stateLabel(selected.sessionState)}
                       </Badge>
                     </div>
-                    <p className="text-xs text-[var(--color-neutral-500)] truncate">
+                    <p className="text-xs text-muted-foreground truncate">
                       {selected.visitorEmail || 'No email captured'} · {selected.sessionId}
                     </p>
                   </div>
@@ -356,24 +351,15 @@ export default function AgentInboxPage() {
                       Lead score {selected.leadScore}/100
                     </Badge>
                   )}
-                  {selected.qualificationStatus && (
-                    <Badge variant="primary" size="sm">{selected.qualificationStatus.replace(/_/g, ' ')}</Badge>
-                  )}
                   {isTakenOver ? (
-                    <Button variant="secondary" size="sm" loading={busy} onClick={handleRelease}>Release to AI</Button>
+                    <DashButton variant="ghost" disabled={busy} onClick={handleRelease}>{busy ? 'Releasing…' : 'Release to AI'}</DashButton>
                   ) : (
-                    <Button variant="primary" size="sm" loading={busy} onClick={handleTakeover} disabled={selected.sessionState === 'closed'}>
-                      Take Over Conversation
-                    </Button>
+                    <DashButton disabled={busy || selected.sessionState === 'closed'} onClick={handleTakeover}>
+                      {busy ? 'Taking over…' : 'Take over conversation'}
+                    </DashButton>
                   )}
                 </div>
               </div>
-
-              {pollError && (
-                <div className="px-5 py-2 bg-[var(--color-error-100)] border-b border-[var(--color-error-200)] text-xs text-[var(--color-error-700)]">
-                  Live refresh failed: {pollError}
-                </div>
-              )}
 
               {/* Thread */}
               <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3 sm:px-5">
@@ -382,7 +368,7 @@ export default function AgentInboxPage() {
                     {Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} variant="card" />)}
                   </div>
                 ) : messages.length === 0 ? (
-                  <EmptyState title="No messages yet" description="This session has not exchanged any messages yet." />
+                  <EmptyState icon={<MessageSquare className="size-6" />} title="No messages yet" body="This session has not exchanged any messages yet." />
                 ) : (
                   messages.map(m => {
                     const isAgent = m.sender === 'agent';
@@ -392,18 +378,19 @@ export default function AgentInboxPage() {
                         <div
                           className={`max-w-[88%] sm:max-w-[75%] px-4 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
                             isUser
-                              ? 'bg-[var(--color-accent-600)] text-white rounded-br-md'
+                              ? 'bg-primary text-primary-foreground rounded-br-md'
                               : isAgent
-                                ? 'bg-[var(--color-accent-200)] text-[var(--color-neutral-900)] rounded-bl-md border border-[var(--color-accent-300)]'
-                                : 'bg-white border border-[var(--color-neutral-200)] text-[var(--color-neutral-800)] rounded-bl-md'
+                                ? 'bg-ember-soft text-foreground rounded-bl-md border border-hairline'
+                                : 'bg-surface border border-hairline text-foreground rounded-bl-md'
                           }`}
                         >
-                          {!isUser && (
-                            <div className={`text-[10px] font-semibold uppercase tracking-wide mb-1 ${isAgent ? 'text-[var(--color-accent-600)]' : 'text-[var(--color-neutral-400)]'}`}>
-                              {isAgent ? 'Agent' : 'AI Assistant'}
-                            </div>
-                          )}
+                          <div className={`text-[10px] font-semibold uppercase tracking-wide mb-1 ${isUser ? 'text-primary-foreground/70' : isAgent ? 'text-primary' : 'text-muted-foreground'}`}>
+                            {isUser ? 'Visitor' : isAgent ? 'Agent' : 'Assistant'}
+                          </div>
                           {m.content}
+                          <div className={`mt-1 text-right text-[10px] tabular-nums ${isUser ? 'text-primary-foreground/70' : 'text-muted-foreground'}`}>
+                            <time dateTime={m.createdAt}>{new Date(m.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>
+                          </div>
                         </div>
                       </div>
                     );
@@ -413,15 +400,18 @@ export default function AgentInboxPage() {
               </div>
 
               {/* Composer */}
-              <div className="px-4 py-3 border-t border-[var(--color-neutral-200)] bg-white sm:px-5">
+              <div className="px-4 py-3 border-t border-hairline bg-surface sm:px-5">
                 {!isTakenOver && selected.sessionState !== 'closed' && (
-                  <p className="text-[11px] text-[var(--color-neutral-400)] mb-2">
+                  <p id="agent-reply-hint" className="text-[11px] text-muted-foreground mb-2">
                     Take over the conversation to reply to the visitor directly.
                   </p>
                 )}
+                <label htmlFor="agent-reply" className="sr-only">Reply to visitor</label>
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
                   <textarea
-                    className="min-w-0 flex-1 resize-none rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-3 py-2.5 text-sm text-[var(--color-neutral-900)] placeholder:text-[var(--color-neutral-300)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)] focus:border-transparent"
+                    id="agent-reply"
+                    aria-describedby={!isTakenOver && selected.sessionState !== 'closed' ? 'agent-reply-hint' : undefined}
+                    className="min-w-0 flex-1 resize-none rounded-xl border border-hairline bg-surface px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-transparent"
                     rows={2}
                     placeholder={isTakenOver ? 'Type your reply…' : 'Take over to reply…'}
                     value={draft}
@@ -434,20 +424,19 @@ export default function AgentInboxPage() {
                       }
                     }}
                   />
-                  <Button
-                    size="md"
-                    loading={sending}
-                    disabled={inputDisabled || !isTakenOver || !draft.trim()}
+                  <DashButton
+                    disabled={sending || inputDisabled || !isTakenOver || !draft.trim()}
                     onClick={handleSend}
                   >
-                    Send Message
-                  </Button>
+                    {sending ? 'Sending…' : 'Send message'}
+                  </DashButton>
                 </div>
               </div>
             </>
           )}
         </section>
+        </div>
       </div>
-    </AppLayout>
+    </DashboardLayout>
   );
 }
