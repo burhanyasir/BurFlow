@@ -1,12 +1,12 @@
 import { useState, useEffect, useCallback, Fragment } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Card, CardContent, CardHeader, CardTitle } from '../../../components/ui/Card';
+import { Link, useNavigate } from 'react-router-dom';
 import { Badge } from '../../../components/ui/Badge';
 import { Pagination } from '../../../components/ui/Pagination';
-import { AppLayout } from '../../../layouts/AppLayout';
+import { DashboardLayout } from '../../../components/dashboard';
+import { DashButton, EmptyState, PageHead, Panel } from '../../../components/dash/ui';
+import { AlertTriangle, CalendarClock, Users } from 'lucide-react';
 import { fetchLeads, updateLeadCrm } from '../../../hooks/useConversationIntelligence';
 import { personaLabel, funnelLabel, statusLabel, statusVariant, qualificationLabel, qualificationVariant } from '../../../types/conversation-intelligence';
-import type { SidebarItem } from '../../../layouts/Sidebar';
 import type { LeadSummary } from '../../../types/conversation-intelligence';
 import { apiClient } from '../../../lib/api-client';
 import {
@@ -62,24 +62,105 @@ const BOOKING_BADGE: Record<BookingStatus, { label: string; variant: 'info' | 's
 function ContactLinks({ booking }: { booking: BookingRequest }) {
   const email = booking.email || (booking.contact?.includes('@') ? booking.contact : null);
   const phone = booking.phone || (!email && booking.contact ? booking.contact : null);
-  if (!email && !phone) return <div className="text-xs text-[var(--color-neutral-500)]">No contact</div>;
+  if (!email && !phone) return <div className="text-xs text-muted-foreground">No contact</div>;
   return (
     <div className="text-xs">
-      {email && <a href={`mailto:${email}`} className="block text-[var(--color-accent-600)] hover:underline">{email}</a>}
-      {phone && <a href={`tel:${phone.replace(/[^+\d]/g, '')}`} className="block text-[var(--color-accent-600)] hover:underline">{phone}</a>}
+      {email && <a href={`mailto:${email}`} className="block break-all rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50">{email}</a>}
+      {phone && <a href={`tel:${phone.replace(/[^+\d]/g, '')}`} className="block rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50">{phone}</a>}
     </div>
   );
 }
 
-const NAV_ITEMS: SidebarItem[] = [
-  { label: 'Dashboard', href: '/dashboard' },
-  { label: 'Leads', href: '/dashboard/leads', active: true },
-  { label: 'Follow-ups', href: '/dashboard/followups' },
-  { label: 'Conversations', href: '/dashboard/conversations' },
-  { label: 'Analytics', href: '/dashboard/analytics' },
-  { label: 'Knowledge', href: '/dashboard/knowledge' },
-  { label: 'Onboarding', href: '/dashboard/onboarding' },
-];
+function BookingActions({ booking, busy, rescheduleOpen, onStatus, onToggleReschedule, onDownloadIcs }: {
+  booking: BookingRequest;
+  busy: boolean;
+  rescheduleOpen: boolean;
+  onStatus: (booking: BookingRequest, status: BookingStatus) => void;
+  onToggleReschedule: () => void;
+  onDownloadIcs: () => void;
+}) {
+  return (
+    <div className="mt-3 flex flex-wrap gap-2 md:mt-0 md:justify-end">
+      {booking.status !== 'confirmed' && (
+        <DashButton disabled={busy} onClick={() => onStatus(booking, 'confirmed')}>
+          {busy ? 'Saving…' : 'Confirm'}
+        </DashButton>
+      )}
+      {booking.status !== 'declined' && (
+        <DashButton variant="ghost" className="text-error-500" disabled={busy} onClick={() => onStatus(booking, 'declined')}>
+          {busy ? 'Saving…' : 'Decline'}
+        </DashButton>
+      )}
+      {canReschedule(booking) && (
+        <button
+          type="button"
+          className="inline-flex min-h-11 items-center rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground transition hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:opacity-50"
+          disabled={busy}
+          aria-expanded={rescheduleOpen}
+          onClick={onToggleReschedule}
+        >
+          Reschedule
+        </button>
+      )}
+      {booking.date && booking.time && (
+        <DashButton variant="ghost" disabled={busy} onClick={onDownloadIcs}>.ics</DashButton>
+      )}
+      {booking.status !== 'requested' && (
+        <DashButton variant="ghost" disabled={busy} onClick={() => onStatus(booking, 'requested')}>Reopen</DashButton>
+      )}
+    </div>
+  );
+}
+
+function RescheduleForm({ booking, busy, date, time, error, onDate, onTime, onSave, onCancel }: {
+  booking: BookingRequest;
+  busy: boolean;
+  date: string;
+  time: string;
+  error: string | null;
+  onDate: (value: string) => void;
+  onTime: (value: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
+  const fieldClass = 'mt-1 block min-h-11 rounded-xl border border-hairline bg-surface px-3 py-2 text-base text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 sm:text-sm';
+  return (
+    <div className="mt-3 rounded-2xl border border-hairline bg-surface p-3">
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="text-xs font-medium text-foreground/80">
+          New date
+          <input
+            type="date"
+            aria-label="New booking date"
+            min={todayLocalIso()}
+            className={fieldClass}
+            value={date}
+            onChange={e => onDate(e.target.value)}
+          />
+        </label>
+        <label className="text-xs font-medium text-foreground/80">
+          New time{booking.timezone ? ` (${booking.timezone})` : ''}
+          <input
+            type="time"
+            aria-label="New booking time"
+            className={fieldClass}
+            value={time}
+            onChange={e => onTime(e.target.value)}
+          />
+        </label>
+        <DashButton disabled={busy} onClick={onSave}>{busy ? 'Saving…' : 'Save new time'}</DashButton>
+        <DashButton variant="ghost" disabled={busy} onClick={onCancel}>Cancel</DashButton>
+      </div>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Currently {booking.date || 'no date'}{booking.time ? ` at ${booking.time}` : ''}{booking.timezone ? ` (${booking.timezone})` : ''}.
+        Saving keeps the booking {booking.status} and emails the visitor the new time if they have an email on file.
+      </p>
+      {error && (
+        <p role="alert" className="mt-2 text-sm font-medium text-error-500">{error}</p>
+      )}
+    </div>
+  );
+}
 
 export default function LeadInboxPage() {
   const navigate = useNavigate();
@@ -147,10 +228,6 @@ export default function LeadInboxPage() {
 
   useEffect(() => { loadLeads(); }, [loadLeads]);
   useEffect(() => { loadBookings(); }, [loadBookings]);
-
-  const handleNavigate = (item: SidebarItem) => {
-    if (item.href) navigate(item.href);
-  };
 
   const handleStage = async (leadId: string | undefined, stage: string) => {
     if (!leadId) return;
@@ -265,45 +342,43 @@ export default function LeadInboxPage() {
   const totalPages = Math.ceil(total / pageSize);
 
   return (
-    <AppLayout sidebarItems={NAV_ITEMS} onNavigate={handleNavigate} workspaceName="Conversation Engine">
+    <DashboardLayout>
       <div className="space-y-6">
-        <div>
-          <h1 className="text-xl font-bold text-[var(--color-neutral-900)]">Lead Inbox</h1>
-          <p className="text-sm text-[var(--color-neutral-500)] mt-1">{total} leads{qualifiedTotal !== null ? ` · ${qualifiedTotal} qualified` : ''}</p>
-        </div>
+        <PageHead
+          title="Lead Inbox"
+          sub={`${total} lead${total === 1 ? '' : 's'}${qualifiedTotal !== null ? ` · ${qualifiedTotal} qualified` : ''} — booking requests, pipeline stages and follow-ups in one place.`}
+        />
 
 
         {actionError && (
-          <div role="alert" className="rounded-lg border border-[var(--color-error-500)] px-4 py-3 text-sm text-[var(--color-error-500)]">
+          <div role="alert" className="rounded-2xl border border-error-500/50 bg-error-300/20 px-4 py-3 text-sm font-medium text-error-500">
             {actionError}
           </div>
         )}
         {bookingMessage && (
-          <div role="status" className="rounded-lg border border-[var(--color-neutral-200)] px-4 py-3 text-sm text-[var(--color-neutral-700)]">
+          <div role="status" className="rounded-2xl border border-hairline bg-ember-soft px-4 py-3 text-sm text-foreground">
             {bookingMessage}
           </div>
         )}
 
-        <Card>
-          <CardHeader>
+        <Panel>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <CardTitle>Booking requests</CardTitle>
-              <button
-                className="text-xs font-medium text-[var(--color-accent-600)] hover:underline"
+              <h2 className="text-lg font-bold tracking-tight">Booking requests</h2>
+              <DashButton
+                variant="ghost"
                 onClick={() => downloadIcs('/leads/bookings/calendar.ics?status=confirmed', 'burflow-bookings.ics')}
               >
-                Download confirmed bookings (.ics)
-              </button>
+                Download confirmed (.ics)
+              </DashButton>
             </div>
-          </CardHeader>
-          <CardContent>
-            <p className="text-sm text-[var(--color-neutral-500)] mb-3">
+            <div className="mt-3">
+            <p className="text-sm text-muted-foreground mb-3">
               Requests from the website widget. Each one still needs your team to confirm with the visitor — nothing here is auto-confirmed.
               Confirming uses your browser timezone ({Intl.DateTimeFormat().resolvedOptions().timeZone}) for the calendar file and reminder queue — check it matches the visitor's.
             </p>
             {reminders.length > 0 && (
-              <div className="mb-3 rounded-lg border border-[var(--color-neutral-200)] px-3 py-2 text-xs text-[var(--color-neutral-600)]">
-                <span className="font-medium text-[var(--color-neutral-800)]">Reminder queue ({reminders.length}):</span>{' '}
+              <div className="mb-3 rounded-2xl border border-hairline bg-surface-2/60 px-3 py-2 text-xs text-foreground/80">
+                <span className="font-medium text-foreground">Reminder queue ({reminders.length}):</span>{' '}
                 {reminders.slice(0, 4).map(r => `${r.offsetMinutes >= 60 ? `${r.offsetMinutes / 60}h` : `${r.offsetMinutes}m`} before, due ${r.dueAtUtc ? new Date(r.dueAtUtc).toLocaleString() : `${r.dueLocal.replace('T', ' ')} (no timezone)`} via ${r.channel} — ${r.status}`).join(' \u00b7 ')}
                 {reminders.length > 4 ? ` \u00b7 +${reminders.length - 4} more` : ''}
                 {reminderNote && <span className="block mt-1">{reminderNote}</span>}
@@ -312,28 +387,89 @@ export default function LeadInboxPage() {
             {bookingsLoading ? (
               <div className="space-y-3" aria-label="Loading booking requests">
                 {Array.from({ length: 3 }).map((_, i) => (
-                  <div key={i} className="h-12 bg-[var(--color-neutral-50)] animate-pulse rounded-lg" />
+                  <div key={i} className="h-16 animate-pulse rounded-2xl border border-hairline bg-surface-2/60" />
                 ))}
               </div>
             ) : bookingsError ? (
-              <div role="alert" className="py-4 text-center">
-                <p className="text-sm text-[var(--color-error-500)]">Could not load booking requests: {bookingsError}</p>
-                <button className="mt-2 text-sm text-[var(--color-accent-600)] hover:underline" onClick={loadBookings}>Retry</button>
+              <div role="alert" className="flex flex-col items-center gap-3 py-8 text-center">
+                <AlertTriangle className="size-8 text-error-500" />
+                <p className="text-sm text-muted-foreground">Could not load booking requests: {bookingsError}</p>
+                <DashButton variant="ghost" onClick={loadBookings}>Retry</DashButton>
               </div>
             ) : bookings.length === 0 ? (
-              <p className="text-sm text-[var(--color-neutral-500)] py-4 text-center">No booking requests yet. Demo, appointment, table, viewing and counselling requests will appear here.</p>
+              <EmptyState
+                icon={<CalendarClock className="size-6" />}
+                title="No booking requests yet"
+                body="Demo, appointment, table, viewing and counselling requests from your widget will appear here for your team to confirm."
+              />
             ) : (
+              <>
+              {/* Mobile booking cards */}
+              <div className="space-y-3 md:hidden">
+                {bookings.map(booking => {
+                  const badge = BOOKING_BADGE[booking.status] || BOOKING_BADGE.requested;
+                  const busy = bookingActionId === booking.id;
+                  return (
+                    <div key={booking.id} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold capitalize text-foreground">{booking.kind || 'Booking'} — {booking.name || '—'}</p>
+                          <ContactLinks booking={booking} />
+                        </div>
+                        <Badge variant={badge.variant} size="sm">{badge.label}</Badge>
+                      </div>
+                      <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
+                        <div>
+                          <dt className="font-medium text-muted-foreground">Preferred</dt>
+                          <dd className="mt-0.5 text-foreground">{booking.date || '—'}{booking.time ? ` at ${booking.time}` : ''}</dd>
+                        </div>
+                        <div>
+                          <dt className="font-medium text-muted-foreground">Service</dt>
+                          <dd className="mt-0.5 text-foreground">{booking.service || '—'}{booking.partySize ? ` · Party of ${booking.partySize}` : ''}</dd>
+                        </div>
+                      </dl>
+                      {booking.qualification && Object.entries(booking.qualification).filter(([k, v]) => v && !(k === 'notes' && v === 'skipped')).length > 0 && (
+                        <p className="mt-2 text-xs text-muted-foreground">
+                          {Object.entries(booking.qualification).filter(([k, v]) => v && !(k === 'notes' && v === 'skipped')).map(([k, v]) => `${k}: ${v}`).join(' · ')}
+                        </p>
+                      )}
+                      <BookingActions
+                        booking={booking}
+                        busy={busy}
+                        rescheduleOpen={rescheduleId === booking.id}
+                        onStatus={handleBookingStatus}
+                        onToggleReschedule={() => (rescheduleId === booking.id ? setRescheduleId(null) : openReschedule(booking))}
+                        onDownloadIcs={() => downloadIcs(`/leads/bookings/${encodeURIComponent(booking.id)}/calendar.ics`, `burflow-booking-${booking.id}.ics`)}
+                      />
+                      {rescheduleId === booking.id && canReschedule(booking) && (
+                        <RescheduleForm
+                          booking={booking}
+                          busy={busy}
+                          date={rescheduleDate}
+                          time={rescheduleTime}
+                          error={rescheduleError}
+                          onDate={setRescheduleDate}
+                          onTime={setRescheduleTime}
+                          onSave={() => handleReschedule(booking)}
+                          onCancel={() => setRescheduleId(null)}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="hidden md:block">
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
-                    <tr className="border-b border-[var(--color-neutral-200)]">
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Request</th>
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Visitor</th>
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Preferred</th>
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Service</th>
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Party</th>
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Status</th>
-                      <th className="text-right py-2 font-medium text-[var(--color-neutral-500)]">Actions</th>
+                    <tr className="border-b border-hairline">
+                      <th className="text-left py-2 font-medium text-muted-foreground">Request</th>
+                      <th className="text-left py-2 font-medium text-muted-foreground">Visitor</th>
+                      <th className="text-left py-2 font-medium text-muted-foreground">Preferred</th>
+                      <th className="text-left py-2 font-medium text-muted-foreground">Service</th>
+                      <th className="text-left py-2 font-medium text-muted-foreground">Party</th>
+                      <th className="text-left py-2 font-medium text-muted-foreground">Status</th>
+                      <th className="text-right py-2 font-medium text-muted-foreground">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -342,121 +478,48 @@ export default function LeadInboxPage() {
                       const busy = bookingActionId === booking.id;
                       return (
                         <Fragment key={booking.id}>
-                        <tr className="border-b border-[var(--color-neutral-100)]">
-                          <td className="py-3 capitalize text-[var(--color-neutral-800)]">{booking.kind || 'Booking'}</td>
-                          <td className="py-3 text-[var(--color-neutral-700)]">
+                        <tr className="border-b border-hairline">
+                          <td className="py-3 capitalize text-foreground">{booking.kind || 'Booking'}</td>
+                          <td className="py-3 text-foreground/80">
                             <div className="font-medium">{booking.name || '—'}</div>
                             <ContactLinks booking={booking} />
                           </td>
-                          <td className="py-3 text-[var(--color-neutral-700)]">{booking.date || '—'}{booking.time ? ` at ${booking.time}` : ''}</td>
-                          <td className="py-3 text-[var(--color-neutral-700)]">
+                          <td className="py-3 text-foreground/80">{booking.date || '—'}{booking.time ? ` at ${booking.time}` : ''}</td>
+                          <td className="py-3 text-foreground/80">
                             <div>{booking.service || '—'}</div>
                             {booking.qualification && Object.entries(booking.qualification).filter(([k, v]) => v && !(k === 'notes' && v === 'skipped')).length > 0 && (
-                              <div className="text-xs text-[var(--color-neutral-500)]">
+                              <div className="text-xs text-muted-foreground">
                                 {Object.entries(booking.qualification).filter(([k, v]) => v && !(k === 'notes' && v === 'skipped')).map(([k, v]) => `${k}: ${v}`).join(' · ')}
                               </div>
                             )}
                           </td>
-                          <td className="py-3 text-[var(--color-neutral-700)]">{booking.partySize ? `Party of ${booking.partySize}` : '—'}</td>
+                          <td className="py-3 text-foreground/80">{booking.partySize ? `Party of ${booking.partySize}` : '—'}</td>
                           <td className="py-3"><Badge variant={badge.variant} size="sm">{badge.label}</Badge></td>
-                          <td className="py-3 text-right">
-                            <div className="flex gap-2 justify-end">
-                              {booking.status !== 'confirmed' && (
-                                <button
-                                  className="text-xs font-medium text-[var(--color-success-500)] hover:underline disabled:opacity-50"
-                                  disabled={busy}
-                                  onClick={() => handleBookingStatus(booking, 'confirmed')}
-                                >
-                                  {busy ? 'Saving…' : 'Confirm'}
-                                </button>
-                              )}
-                              {booking.status !== 'declined' && (
-                                <button
-                                  className="text-xs font-medium text-[var(--color-error-500)] hover:underline disabled:opacity-50"
-                                  disabled={busy}
-                                  onClick={() => handleBookingStatus(booking, 'declined')}
-                                >
-                                  {busy ? 'Saving…' : 'Decline'}
-                                </button>
-                              )}
-                              {canReschedule(booking) && (
-                                <button
-                                  className="text-xs font-medium text-[var(--color-accent-600)] hover:underline disabled:opacity-50"
-                                  disabled={busy}
-                                  aria-expanded={rescheduleId === booking.id}
-                                  onClick={() => (rescheduleId === booking.id ? setRescheduleId(null) : openReschedule(booking))}
-                                >
-                                  Reschedule
-                                </button>
-                              )}
-                              {booking.date && booking.time && (
-                                <button
-                                  className="text-xs text-[var(--color-accent-600)] hover:underline disabled:opacity-50"
-                                  disabled={busy}
-                                  onClick={() => downloadIcs(`/leads/bookings/${encodeURIComponent(booking.id)}/calendar.ics`, `burflow-booking-${booking.id}.ics`)}
-                                >
-                                  .ics
-                                </button>
-                              )}
-                              {booking.status !== 'requested' && (
-                                <button
-                                  className="text-xs text-[var(--color-neutral-500)] hover:underline disabled:opacity-50"
-                                  disabled={busy}
-                                  onClick={() => handleBookingStatus(booking, 'requested')}
-                                >
-                                  Reopen
-                                </button>
-                              )}
-                            </div>
+                          <td className="py-3">
+                            <BookingActions
+                              booking={booking}
+                              busy={busy}
+                              rescheduleOpen={rescheduleId === booking.id}
+                              onStatus={handleBookingStatus}
+                              onToggleReschedule={() => (rescheduleId === booking.id ? setRescheduleId(null) : openReschedule(booking))}
+                              onDownloadIcs={() => downloadIcs(`/leads/bookings/${encodeURIComponent(booking.id)}/calendar.ics`, `burflow-booking-${booking.id}.ics`)}
+                            />
                           </td>
                         </tr>
                         {rescheduleId === booking.id && canReschedule(booking) && (
-                          <tr className="border-b border-[var(--color-neutral-100)] bg-[var(--color-neutral-50)]">
+                          <tr className="border-b border-hairline">
                             <td colSpan={7} className="px-3 py-3">
-                              <div className="flex flex-wrap items-end gap-3">
-                                <label className="text-xs text-[var(--color-neutral-600)]">
-                                  New date
-                                  <input
-                                    type="date"
-                                    aria-label="New booking date"
-                                    min={todayLocalIso()}
-                                    className="mt-1 block min-h-11 rounded-md border border-[var(--color-neutral-300)] bg-white px-2 py-2 text-base sm:text-sm"
-                                    value={rescheduleDate}
-                                    onChange={e => setRescheduleDate(e.target.value)}
-                                  />
-                                </label>
-                                <label className="text-xs text-[var(--color-neutral-600)]">
-                                  New time{booking.timezone ? ` (${booking.timezone})` : ''}
-                                  <input
-                                    type="time"
-                                    aria-label="New booking time"
-                                    className="mt-1 block min-h-11 rounded-md border border-[var(--color-neutral-300)] bg-white px-2 py-2 text-base sm:text-sm"
-                                    value={rescheduleTime}
-                                    onChange={e => setRescheduleTime(e.target.value)}
-                                  />
-                                </label>
-                                <button
-                                  className="min-h-11 rounded-md bg-[var(--color-accent-600)] px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
-                                  disabled={busy}
-                                  onClick={() => handleReschedule(booking)}
-                                >
-                                  {busy ? 'Saving\u2026' : 'Save new time'}
-                                </button>
-                                <button
-                                  className="min-h-11 rounded-md border border-[var(--color-neutral-300)] px-4 py-2 text-sm font-medium disabled:opacity-50"
-                                  disabled={busy}
-                                  onClick={() => setRescheduleId(null)}
-                                >
-                                  Cancel
-                                </button>
-                              </div>
-                              <p className="mt-2 text-xs text-[var(--color-neutral-500)]">
-                                Currently {booking.date || 'no date'}{booking.time ? ` at ${booking.time}` : ''}{booking.timezone ? ` (${booking.timezone})` : ''}.
-                                Saving keeps the booking {booking.status} and emails the visitor the new time if they have an email on file.
-                              </p>
-                              {rescheduleError && (
-                                <p role="alert" className="mt-2 text-sm text-[var(--color-error-500)]">{rescheduleError}</p>
-                              )}
+                              <RescheduleForm
+                                booking={booking}
+                                busy={busy}
+                                date={rescheduleDate}
+                                time={rescheduleTime}
+                                error={rescheduleError}
+                                onDate={setRescheduleDate}
+                                onTime={setRescheduleTime}
+                                onSave={() => handleReschedule(booking)}
+                                onCancel={() => setRescheduleId(null)}
+                              />
                             </td>
                           </tr>
                         )}
@@ -466,21 +529,23 @@ export default function LeadInboxPage() {
                   </tbody>
                 </table>
               </div>
+              </div>
+              </>
             )}
-          </CardContent>
-        </Card>
+            </div>
+        </Panel>
 
-        <Card>
-          <CardHeader><CardTitle>Record assisted revenue</CardTitle></CardHeader>
-          <CardContent>
-            <p className="text-sm text-[var(--color-neutral-500)] mb-3">
+        <Panel>
+          <h2 className="text-lg font-bold tracking-tight">Record assisted revenue</h2>
+          <div className="mt-3">
+            <p className="text-sm text-muted-foreground mb-3">
               When a lead turns into a sale, record the value here. Only recorded values count in the ROI centre. You can also set a team expected value for open leads — it is labelled as an estimate and never counts as revenue.
             </p>
             <div className="flex flex-wrap items-end gap-2">
-              <label className="text-xs text-[var(--color-neutral-600)]">
+              <label className="text-xs text-foreground/80">
                 Lead
                 <select
-                  className="mt-1 block min-w-52 rounded-md border border-[var(--color-neutral-200)] px-2 py-1.5 text-sm"
+                  className="mt-1 block min-h-11 min-w-52 rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                   value={revenueLeadId}
                   onChange={e => setRevenueLeadId(e.target.value)}
                 >
@@ -490,51 +555,43 @@ export default function LeadInboxPage() {
                   ))}
                 </select>
               </label>
-              <label className="text-xs text-[var(--color-neutral-600)]">
+              <label className="text-xs text-foreground/80">
                 Amount
                 <input
-                  className="mt-1 block w-32 rounded-md border border-[var(--color-neutral-200)] px-2 py-1.5 text-sm"
+                  className="mt-1 block min-h-11 w-32 rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                   inputMode="decimal" placeholder="2500" value={revenueAmount}
                   onChange={e => setRevenueAmount(e.target.value)}
                 />
               </label>
-              <label className="text-xs text-[var(--color-neutral-600)]">
+              <label className="text-xs text-foreground/80">
                 Currency
                 <input
-                  className="mt-1 block w-20 rounded-md border border-[var(--color-neutral-200)] px-2 py-1.5 text-sm uppercase"
+                  className="mt-1 block min-h-11 w-20 rounded-xl border border-hairline bg-surface px-3 text-sm uppercase text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                   maxLength={3} value={revenueCurrency}
                   onChange={e => setRevenueCurrency(e.target.value)}
                 />
               </label>
-              <button
-                className="rounded-md bg-[var(--color-accent-600)] px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50"
-                disabled={revenueSaving}
-                onClick={handleRecordRevenue}
-              >
+              <DashButton disabled={revenueSaving} onClick={handleRecordRevenue}>
                 {revenueSaving ? 'Saving\u2026' : 'Record revenue'}
-              </button>
-              <button
-                className="rounded-md border border-[var(--color-neutral-300)] px-3 py-1.5 text-sm font-medium disabled:opacity-50"
-                disabled={revenueSaving}
-                onClick={handleSetExpectedValue}
-              >
+              </DashButton>
+              <DashButton variant="ghost" disabled={revenueSaving} onClick={handleSetExpectedValue}>
                 Set expected value
-              </button>
+              </DashButton>
             </div>
             {leads.length > 0 && leads.every(l => !l.leadId) && (
-              <p className="mt-2 text-xs text-[var(--color-neutral-500)]">No lead records with an ID on this page yet.</p>
+              <p className="mt-2 text-xs text-muted-foreground">No lead records with an ID on this page yet.</p>
             )}
-            {revenueMessage && <p className="mt-2 text-xs text-[var(--color-neutral-600)]" role="status">{revenueMessage}</p>}
-          </CardContent>
-        </Card>
+            {revenueMessage && <p className="mt-2 text-xs text-foreground/80" role="status">{revenueMessage}</p>}
+          </div>
+        </Panel>
 
-        <Card>
-          <CardHeader><CardTitle>Leads</CardTitle></CardHeader>
-          <div className="flex flex-wrap items-center gap-3 px-6 pb-2">
-            <label className="text-sm text-[var(--color-neutral-500)]">
-              Pipeline stage{' '}
+        <Panel>
+          <h2 className="text-lg font-bold tracking-tight">Leads</h2>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-sm text-muted-foreground">
+              Pipeline stage
               <select
-                className="text-sm border border-[var(--color-neutral-200)] rounded px-2 py-1"
+                className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                 value={stageFilter}
                 onChange={e => { setStageFilter(e.target.value); setPage(0); }}
               >
@@ -547,102 +604,193 @@ export default function LeadInboxPage() {
                 <option value="lost">Lost</option>
               </select>
             </label>
-            <label className="text-sm text-[var(--color-neutral-500)] flex items-center gap-2">
+            <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-muted-foreground">
               <input
                 type="checkbox"
+                className="size-5 accent-primary"
                 checked={overdueOnly}
                 onChange={e => { setOverdueOnly(e.target.checked); setPage(0); }}
               />
               Overdue follow-ups only
             </label>
           </div>
-          <CardContent>
+          <div className="mt-4">
             {leadsLoading ? (
               <div className="space-y-3" aria-label="Loading leads">
                 {Array.from({ length: 5 }).map((_, i) => (
-                  <div key={i} className="h-16 bg-[var(--color-neutral-50)] animate-pulse rounded-lg" />
+                  <div key={i} className="h-16 animate-pulse rounded-2xl border border-hairline bg-surface-2/60" />
                 ))}
               </div>
             ) : leadsError ? (
-              <div role="alert" className="py-8 text-center">
-                <p className="text-sm text-[var(--color-error-500)]">Could not load leads: {leadsError}</p>
-                <button className="mt-2 text-sm text-[var(--color-accent-600)] hover:underline" onClick={loadLeads}>Retry</button>
+              <div role="alert" className="flex flex-col items-center gap-3 py-10 text-center">
+                <AlertTriangle className="size-8 text-error-500" />
+                <p className="text-sm text-muted-foreground">Could not load leads: {leadsError}</p>
+                <DashButton variant="ghost" onClick={loadLeads}>Retry</DashButton>
               </div>
             ) : leads.length === 0 ? (
-              <p className="text-sm text-[var(--color-neutral-500)] py-8 text-center">No leads yet. Captured leads will appear here.</p>
+              <EmptyState
+                icon={<Users className="size-6" />}
+                title="No leads yet"
+                body="Captured leads will appear here with their persona, score, pipeline stage and follow-up state. Try clearing the stage filter if you expected results."
+              />
             ) : (
-              <div className="overflow-x-auto">
+              <>
+              {/* Mobile lead cards */}
+              <div className="space-y-3 md:hidden">
+                {leads.map(lead => (
+                  <div key={lead.sessionId} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <Link
+                          to={`/dashboard/conversations/${lead.sessionId}`}
+                          className="rounded text-sm font-semibold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                        >
+                          {lead.name || lead.company || 'Unnamed lead'}
+                        </Link>
+                        <p className="font-mono text-xs text-muted-foreground">{lead.sessionId.slice(0, 8)}… · {lead.turnCount} turns</p>
+                      </div>
+                      <Badge variant={statusVariant(lead.status || 'new')} size="sm">{statusLabel(lead.status || 'new')}</Badge>
+                    </div>
+                    <div className="mt-2 text-xs">
+                      {lead.email ? (
+                        <a href={`mailto:${lead.email}`} className="block break-all rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50">{lead.email}</a>
+                      ) : (
+                        <span className="block text-muted-foreground">No email</span>
+                      )}
+                      {lead.phone ? (
+                        <a href={`tel:${lead.phone}`} className="block rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50">{lead.phone}</a>
+                      ) : (
+                        <span className="block text-muted-foreground">No phone</span>
+                      )}
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                      <Badge variant="info" size="sm">{personaLabel(lead.persona)}</Badge>
+                      <Badge variant={qualificationVariant(lead.qualificationStatus)} size="sm">{qualificationLabel(lead.qualificationStatus)}</Badge>
+                      {lead.buyingIntentDetected && <span className="text-xs font-semibold text-success-500">Buying intent</span>}
+                    </div>
+                    <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
+                      <div>
+                        <dt className="font-medium text-muted-foreground">Stage</dt>
+                        <dd className="mt-0.5 text-foreground">{funnelLabel(lead.funnelStage)}</dd>
+                      </div>
+                      <div>
+                        <dt className="font-medium text-muted-foreground">Score / value</dt>
+                        <dd className="mt-0.5 text-foreground">
+                          {lead.scoring ? lead.scoring.decayedScore : lead.leadScore}
+                          {lead.scoring?.value ? ` · ${lead.scoring.value.currency} ${lead.scoring.value.amount} ${lead.scoring.value.basis === 'recorded_revenue' ? 'recorded' : 'expected'}` : ' · No value recorded'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="font-medium text-muted-foreground">Assignee</dt>
+                        <dd className="mt-0.5 break-all text-foreground">{lead.crm?.assignedToEmail || lead.owner || 'Unassigned'}</dd>
+                      </div>
+                      <div>
+                        <dt className="font-medium text-muted-foreground">Follow-up</dt>
+                        <dd className={`mt-0.5 ${lead.crm?.nextFollowUpAt && new Date(lead.crm.nextFollowUpAt) < new Date() ? 'font-semibold text-error-500' : 'text-foreground'}`}>
+                          {lead.crm?.nextFollowUpAt ? new Date(lead.crm.nextFollowUpAt).toLocaleDateString() : '—'}
+                        </dd>
+                      </div>
+                    </dl>
+                    {lead.scoring?.reasons?.length ? (
+                      <p className="mt-2 text-xs text-muted-foreground">{lead.scoring.reasons.slice(0, 3).join(' · ')}</p>
+                    ) : null}
+                    <div className="mt-3">
+                      <label className="sr-only" htmlFor={`stage-mobile-${lead.sessionId}`}>Pipeline stage for {lead.name || lead.company || 'lead'}</label>
+                      <select
+                        id={`stage-mobile-${lead.sessionId}`}
+                        className="min-h-11 w-full rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                        value={lead.crm?.stage || 'new'}
+                        onChange={e => handleStage(lead.leadId, e.target.value)}
+                      >
+                        <option value="new">New</option>
+                        <option value="contacted">Contacted</option>
+                        <option value="qualified">Qualified</option>
+                        <option value="proposal">Proposal</option>
+                        <option value="won">Won</option>
+                        <option value="lost">Lost</option>
+                      </select>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden overflow-x-auto md:block">
                 <table className="w-full text-sm">
                   <thead>
-                    <tr className="border-b border-[var(--color-neutral-200)]">
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Lead</th>
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Contact</th>
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Persona</th>
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Stage</th>
-                      <th className="text-center py-2 font-medium text-[var(--color-neutral-500)]">Intent</th>
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Score / Value</th>
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Assignee / Follow-up</th>
-                      <th className="text-left py-2 font-medium text-[var(--color-neutral-500)]">Status</th>
-                      <th className="text-right py-2 font-medium text-[var(--color-neutral-500)]">Turns</th>
-                      <th className="text-right py-2 font-medium text-[var(--color-neutral-500)]">Actions</th>
+                    <tr className="border-b border-hairline">
+                      <th className="text-left py-2 font-medium text-muted-foreground">Lead</th>
+                      <th className="text-left py-2 font-medium text-muted-foreground">Contact</th>
+                      <th className="text-left py-2 font-medium text-muted-foreground">Persona</th>
+                      <th className="text-left py-2 font-medium text-muted-foreground">Stage</th>
+                      <th className="text-center py-2 font-medium text-muted-foreground">Intent</th>
+                      <th className="text-left py-2 font-medium text-muted-foreground">Score / Value</th>
+                      <th className="text-left py-2 font-medium text-muted-foreground">Assignee / Follow-up</th>
+                      <th className="text-left py-2 font-medium text-muted-foreground">Status</th>
+                      <th className="text-right py-2 font-medium text-muted-foreground">Turns</th>
+                      <th className="text-right py-2 font-medium text-muted-foreground">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
                     {leads.map(lead => (
-                      <tr key={lead.sessionId} className="border-b border-[var(--color-neutral-100)] hover:bg-[var(--color-neutral-50)] cursor-pointer" onClick={() => navigate(`/dashboard/conversations/${lead.sessionId}`)}>
-                        <td className="py-3 text-[var(--color-neutral-800)]">
-                          <div className="font-medium">{lead.name || lead.company || '—'}</div>
-                          <div className="font-mono text-xs text-[var(--color-neutral-400)]">{lead.sessionId.slice(0, 8)}…</div>
+                      <tr key={lead.sessionId} className="border-b border-hairline hover:bg-surface-2/60 cursor-pointer" onClick={() => navigate(`/dashboard/conversations/${lead.sessionId}`)}>
+                        <td className="py-3 text-foreground">
+                          <Link
+                            to={`/dashboard/conversations/${lead.sessionId}`}
+                            onClick={e => e.stopPropagation()}
+                            className="rounded font-medium hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                          >
+                            {lead.name || lead.company || 'Unnamed lead'}
+                          </Link>
+                          <div className="font-mono text-xs text-muted-foreground">{lead.sessionId.slice(0, 8)}…</div>
                         </td>
-                        <td className="py-3 text-[var(--color-neutral-700)]">
+                        <td className="py-3 text-foreground/80">
                           {lead.email ? (
                             <a href={`mailto:${lead.email}`} className="block hover:underline" onClick={e => e.stopPropagation()}>{lead.email}</a>
                           ) : (
-                            <span className="block text-[var(--color-neutral-400)]">No email</span>
+                            <span className="block text-muted-foreground">No email</span>
                           )}
                           {lead.phone ? (
-                            <a href={`tel:${lead.phone}`} className="block text-xs text-[var(--color-neutral-500)] hover:underline" onClick={e => e.stopPropagation()}>{lead.phone}</a>
+                            <a href={`tel:${lead.phone}`} className="block text-xs text-muted-foreground hover:underline" onClick={e => e.stopPropagation()}>{lead.phone}</a>
                           ) : (
-                            <span className="block text-xs text-[var(--color-neutral-400)]">No phone</span>
+                            <span className="block text-xs text-muted-foreground">No phone</span>
                           )}
                         </td>
                         <td className="py-3"><Badge variant="info" size="sm">{personaLabel(lead.persona)}</Badge></td>
-                        <td className="py-3 text-[var(--color-neutral-700)]">{funnelLabel(lead.funnelStage)}</td>
+                        <td className="py-3 text-foreground/80">{funnelLabel(lead.funnelStage)}</td>
                         <td className="py-3 text-center">
                           {lead.buyingIntentDetected ? (
                             <Badge variant="success" size="sm">Yes</Badge>
                           ) : (
-                            <span className="text-[var(--color-neutral-400)]">—</span>
+                            <span className="text-muted-foreground">—</span>
                           )}
                         </td>
-                        <td className="py-3 text-[var(--color-neutral-700)]"
+                        <td className="py-3 text-foreground/80"
                           title={lead.scoring ? lead.scoring.reasons.join(' · ') : undefined}>
                           <div className="font-medium">
                             {lead.scoring ? lead.scoring.decayedScore : lead.leadScore}
                             {lead.scoring && lead.scoring.decayedScore !== lead.scoring.score
-                              ? <span className="text-xs text-[var(--color-neutral-400)]"> (was {lead.scoring.score}, {lead.scoring.daysSinceActivity}d inactive)</span>
+                              ? <span className="text-xs text-muted-foreground"> (was {lead.scoring.score}, {lead.scoring.daysSinceActivity}d inactive)</span>
                               : null}
                           </div>
-                          <div className="text-xs text-[var(--color-neutral-500)]">
+                          <div className="text-xs text-muted-foreground">
                             {lead.scoring?.value
                               ? `${lead.scoring.value.currency} ${lead.scoring.value.amount} ${lead.scoring.value.basis === 'recorded_revenue' ? 'recorded' : 'expected'}`
                               : 'No value recorded'}
                           </div>
                           {lead.scoring?.reasons?.length ? (
-                            <div className="text-xs text-[var(--color-neutral-400)] max-w-[220px]">
+                            <div className="text-xs text-muted-foreground max-w-[220px]">
                               {lead.scoring.reasons.slice(0, 3).join(' · ')}
                             </div>
                           ) : null}
                         </td>
-                        <td className="py-3 text-[var(--color-neutral-700)]">
+                        <td className="py-3 text-foreground/80">
                           <div>{lead.crm?.assignedToEmail || lead.owner || 'Unassigned'}</div>
                           {lead.crm?.nextFollowUpAt && (
-                            <div className={`text-xs ${new Date(lead.crm.nextFollowUpAt) < new Date() ? 'text-[var(--color-error-500)]' : 'text-[var(--color-neutral-500)]'}`}>
+                            <div className={`text-xs ${new Date(lead.crm.nextFollowUpAt) < new Date() ? 'text-error-500' : 'text-muted-foreground'}`}>
                               Follow up {new Date(lead.crm.nextFollowUpAt).toLocaleDateString()}
                             </div>
                           )}
                           {lead.crm?.tags?.length ? (
-                            <div className="text-xs text-[var(--color-neutral-500)]">{lead.crm.tags.join(', ')}</div>
+                            <div className="text-xs text-muted-foreground">{lead.crm.tags.join(', ')}</div>
                           ) : null}
                         </td>
                         <td className="py-3">
@@ -651,12 +799,12 @@ export default function LeadInboxPage() {
                             <Badge variant={qualificationVariant(lead.qualificationStatus)} size="sm">{qualificationLabel(lead.qualificationStatus)}</Badge>
                           </div>
                         </td>
-                        <td className="py-3 text-right text-[var(--color-neutral-500)]">{lead.turnCount}</td>
+                        <td className="py-3 text-right text-muted-foreground">{lead.turnCount}</td>
                         <td className="py-3 text-right">
                           <div className="flex gap-1 justify-end" onClick={e => e.stopPropagation()}>
                             <select
-                              aria-label="Pipeline stage"
-                              className="text-xs border border-[var(--color-neutral-200)] rounded px-1 py-0.5"
+                              aria-label={`Pipeline stage for ${lead.name || lead.company || 'lead'}`}
+                              className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                               value={lead.crm?.stage || 'new'}
                               onChange={e => handleStage(lead.leadId, e.target.value)}
                             >
@@ -674,6 +822,7 @@ export default function LeadInboxPage() {
                   </tbody>
                 </table>
               </div>
+              </>
             )}
 
             {totalPages > 1 && (
@@ -681,9 +830,9 @@ export default function LeadInboxPage() {
                 <Pagination currentPage={page + 1} totalPages={totalPages} onPageChange={p => setPage(p - 1)} />
               </div>
             )}
-          </CardContent>
-        </Card>
+          </div>
+        </Panel>
       </div>
-    </AppLayout>
+    </DashboardLayout>
   );
 }
