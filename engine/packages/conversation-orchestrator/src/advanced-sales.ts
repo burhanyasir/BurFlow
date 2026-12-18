@@ -1358,6 +1358,221 @@ export function featuresReply(
   return `${intro}\n${items.map((item) => `• ${item}`).join('\n')}${next ? `\n${next}` : ''}`;
 }
 
+
+/**
+ * BurFlow's own product knowledge, for the BurFlow homepage tenant
+ * only. The homepage crawl indexes marketing/tool pages but misses
+ * plan-catalog facts (team-member counts, analytics contents, API,
+ * channel limits), so capability questions declined live even though
+ * the product does these things. Every fact below is from the repo's
+ * own catalogs/pages: frontend/src/lib/plans.ts,
+ * engine/packages/saas-core/src/config/whop-plans.ts,
+ * frontend/src/config/landing-content.ts, FeaturesPage,
+ * frontend/src/pages/docs/ApiPage.tsx, IntegrationsHub, and the
+ * dashboard's own copy. Deliberately NOT promised (not listed
+ * anywhere): extra-seat price, multi-website entitlement per plan,
+ * support hours/SLA, Facebook/Instagram channels, self-serve
+ * WhatsApp, competitor prices.
+ */
+export const BURFLOW_PRODUCT_KNOWLEDGE = [
+  '[BurFlow product knowledge]',
+  'Plans: Free $0/month, Starter $29/month, Pro $49/month, Advanced $99/month.',
+  'Team members: Free plan 1 team member, Starter plan 5 team members, Pro plan 20 team members, Advanced plan 50 team members. Team-member counts are total seats including the owner. No extra-seat price is listed.',
+  'Free plan is for trying BurFlow on one site. Knowledge bases per plan: Free 1, Starter 5, Pro 20, Advanced 50.',
+  'Multi-workspace control: manage multiple client environments or brand portfolios from one dashboard, with team roles. Each workspace has its own knowledge base, conversations, and team roles. How many websites or brands one plan covers is not listed.',
+  'Analytics dashboard: conversation volume, average confidence, qualification rate, handoff rate, conversation stage distribution, top objections, traffic sources, time on page, entry pages, exit pages and top journeys. Visitor behaviour is aggregate only, with no per-visitor records or replay. Stage distribution is not a conversion rate between stages. ROI figures come from recorded deals only, nothing is estimated. Pro plan lists advanced analytics.',
+  'Human handoff and human takeover: a team member can take over a conversation from the agent inbox and reply to the visitor directly in the widget. When the agent is unsure it can capture visitor details as a lead for the team to follow up. Support tiers: Free community support, Starter email support, Pro priority support, Advanced dedicated support. Support hours are not listed.',
+  'REST API access: programmatic access to chat, knowledge and configuration, with an API key generated from Settings, API Keys. Leads can be sent to your stack via webhook or the API, with signed lead webhooks and Slack lead alerts. No native HubSpot, Salesforce, Zapier or Intercom integration, and no conversation transfer to Intercom. BurFlow is not a full help desk suite.',
+  'Channels: the website chat widget is the main channel. WhatsApp is operator-configured for a single tenant, not self-serve per workspace. Facebook and Instagram channels are not available. Email is used for alerts and consented follow-ups, not an inbound email inbox agent.',
+  'Setup: scan your website so the agent learns your offer, then embed the widget with a single snippet. Answers are grounded in your own website knowledge with verified answers and honest declines instead of invented facts. Catalog changes are picked up by rescanning; no automatic catalog sync schedule is listed.',
+].join('\n');
+
+/** Supplement only when this tenant IS BurFlow (homepage tenant):
+ *  identity from profile/KB, never for a customer SaaS tenant whose
+ *  visitors must not hear BurFlow's own plan facts. */
+export function burflowProductKnowledge(knowledge: string, identity = ''): string {
+  const kb = knowledge || '';
+  // Identity (company/domain) naming BurFlow, or the homepage KB's
+  // own signature (BurFlow beside its Starter/Pro plan prices). A
+  // customer tenant merely mentioning BurFlow never qualifies.
+  const isBurFlow = /\bburflow\b/i.test(identity || '')
+    || (/\bburflow\b/i.test(kb) && /\bStarter\b[^$\n]{0,24}\$\s?29\b/i.test(kb)
+      && /\bPro\b[^$\n]{0,24}\$\s?49\b/i.test(kb));
+  return isBurFlow ? BURFLOW_PRODUCT_KNOWLEDGE : '';
+}
+
+/**
+ * Specific SaaS capability asks (seats, analytics, human takeover,
+ * multi-website, comparison, API/channels, catalog sync): answer
+ * deterministically from evidenced knowledge — the tenant KB plus,
+ * on the BurFlow homepage, the product knowledge above — with a
+ * specific honest decline for the parts that are not listed. Live
+ * before this: every one of these declined or deflected, including
+ * analytics/API the product actually offers. Combined asks get
+ * every matched half answered. Returns null for non-capability
+ * asks so pricing/signup/demo flows keep precedence.
+ */
+export function saasCapabilityReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean },
+  knowledge: string,
+  language: VisitorLanguage = 'en',
+): string | null {
+  if (!capability.trialDemo && capability.vertical !== 'saas') return null;
+  const m = (message || '').toLowerCase();
+  const kb = filterToolPageKnowledge(knowledge || '', message);
+  const isBurFlow = kb.includes('[BurFlow product knowledge]');
+  const say = (en: string, ru: string) => (language === 'roman-urdu' ? ru : en);
+  const parts: string[] = [];
+
+  // Seats / team members (+ extra-seat price honesty).
+  if (/\b(seats?|team members?)\b/.test(m)
+    && /\b(plan|subscription|extra|additional|per seat|included|include|how many|team)\b/.test(m)) {
+    const bound = new Map<string, string>();
+    for (const hit of kb.matchAll(/(\d[\d,]*)\s*(team members?|seats?)\b/gi)) {
+      const before = kb.slice(Math.max(0, (hit.index ?? 0) - 220), hit.index ?? 0);
+      let plan: string | undefined; let bestAt = -1;
+      for (const p of ['Free', 'Starter', 'Basic', 'Essential', 'Pro', 'Professional', 'Advanced', 'Growth', 'Team', 'Business', 'Plus', 'Premium', 'Scale', 'Enterprise']) {
+        const re = new RegExp(`\\b${p}\\b`, 'gi'); let mm: RegExpExecArray | null;
+        while ((mm = re.exec(before)) !== null) if (mm.index > bestAt) { bestAt = mm.index; plan = p; }
+      }
+      const key = plan ? (plan.toLowerCase() === 'professional' ? 'Pro' : plan) : '';
+      if (key && !bound.has(key)) bound.set(key, hit[1]);
+    }
+    const asksExtra = /\b(extra|additional|add|more)\b[^?]{0,30}\b(seats?|team members?)\b|\bper seat\b/.test(m);
+    const extraSeat = kb.match(/\b(?:extra|additional)\s+(?:seat|team member)\b[^.\n]{0,40}?\$\s?(\d+(?:\.\d{1,2})?)/i);
+    const extraLine = asksExtra
+      ? (extraSeat ? ` An extra seat is $${extraSeat[1]}.`
+        : " I don't have extra-seat pricing listed here, so I won't invent a per-seat price.")
+      : '';
+    if (bound.size > 0) {
+      const order = ['Free', 'Starter', 'Basic', 'Essential', 'Pro', 'Advanced', 'Growth', 'Team', 'Business', 'Plus', 'Premium', 'Scale', 'Enterprise'];
+      const list = order.filter((p) => bound.has(p))
+        .map((p) => `${p}: ${bound.get(p)} team member${bound.get(p) === '1' ? '' : 's'}`).join(', ');
+      parts.push(say(`Team-member counts by plan are ${list}.${extraLine}`,
+        `Har plan ke team members ye hain: ${list}.${extraLine}`));
+    } else {
+      parts.push(say(`I don't have seat or team-member counts listed here, so I won't invent one.${extraLine} I can connect you with the team if you'd like the exact limit.`,
+        `Mere paas seats ya team members ki tadaad listed nahi hai, is liye main andaza nahi lagaunga.${extraLine}`));
+    }
+  }
+
+  // Analytics / conversion / visitor journeys.
+  if (/\b(analytics|reporting|conversion|visitor journeys?|journeys?|dashboard (show|metrics|reports?)|track(ing)? (conversions?|visitors?|results?))\b/.test(m)) {
+    if (isBurFlow) {
+      parts.push(say('Yes — the analytics dashboard shows conversation volume, average confidence, qualification rate, handoff rate, conversation stages, top objections, and aggregate visitor behaviour: traffic sources, time on page, entry and exit pages, and top journeys. It is aggregate only, with no per-visitor replay, and stage share is not a conversion rate between stages; ROI figures come from recorded deals only, nothing estimated. Pro lists advanced analytics.',
+        'Ji haan — analytics dashboard mein conversation volume, qualification rate, handoff rate, top objections aur aggregate visitor behaviour (traffic sources, entry/exit pages, top journeys) milta hai. Per-visitor replay nahi hota, aur ROI sirf recorded deals se banta hai, andaza nahi lagta.'));
+    } else if (/\b(analytics|reporting|insights dashboard)\b/i.test(kb)) {
+      parts.push(say('Analytics and reporting are listed in the information here — the dashboard is where conversation and visitor results are reviewed. I can connect you with the team for the exact metrics on your plan.',
+        'Analytics aur reporting yahan listed hai — dashboard mein conversation aur visitor results dekhe ja sakte hain.'));
+    } else {
+      parts.push(say("I don't have analytics details listed here, so I won't guess what is tracked. I can connect you with the team to confirm.",
+        'Mere paas analytics ki tafseel listed nahi hai, is liye main andaza nahi lagaunga.'));
+    }
+  }
+
+  // Human takeover / handoff (+ support hours honesty).
+  const asksTakeover = /\b(human takeover|take over (the |a )?(chat|conversation)|human (agent|takeover|handoff)|live agent|hand ?off to (a )?human|talk to a human|human (can|to) (take|reply|join))\b/.test(m);
+  const asksSupportHours = /\bsupport hours?\b|\bwhen is support (available|open)\b/.test(m);
+  if (asksTakeover) {
+    if (isBurFlow || /\b(human takeover|take over (the |a )?(chat|conversation)|human handoff|handoff to (a )?human)\b/i.test(kb)) {
+      parts.push(say('Yes — a team member can take over a conversation from the agent inbox and reply to the visitor directly in the widget. When the agent is unsure, it can capture the visitor details as a lead for your team to follow up.',
+        'Ji haan — team member agent inbox se conversation take over karke visitor ko widget mein direct reply kar sakta hai.'));
+    } else {
+      parts.push(say("I don't have human takeover listed in the details here, so I won't promise it. I can connect you with the team if you'd like to confirm how handoffs work.",
+        'Mere paas human takeover ki tafseel listed nahi hai, is liye main wada nahi karunga.'));
+    }
+  }
+  if (asksSupportHours) {
+    const tiers = isBurFlow
+      ? ' Support tiers are listed by plan: Free community support, Starter email support, Pro priority support, Advanced dedicated support.'
+      : '';
+    parts.push(say(`I don't have support hours listed here, so I won't invent a schedule.${tiers} Share your email or phone and I can connect you with the team.`,
+      'Mere paas support hours listed nahi hain, is liye main schedule ka andaza nahi lagaunga. Email ya phone dein, team se connect kar dunga.'));
+  }
+
+  // Multi-website / brands / workspaces on one account.
+  if (/\b(two|multiple|more than one|several)\b[^?]{0,40}\b(websites?|brands?|workspaces?|stores?|domains?)\b|\bmulti[- ]?(site|brand|workspace|store)\b|\bone account\b[^?]{0,40}\b(websites?|brands?)\b/.test(m)) {
+    if (isBurFlow) {
+      parts.push(say('Workspaces are built for that shape: multi-workspace control lets you manage multiple client environments or brand portfolios from one dashboard, and each workspace has its own knowledge base, conversations and team roles. The Free plan is for trying BurFlow on one site, and how many websites or brands a paid plan covers is not listed here, so I will not promise a number — the team can confirm the right setup for your two brands.',
+        'Workspaces isi kaam ke liye hain: ek dashboard se multiple brands/client environments manage ho sakte hain, har workspace ki apni knowledge base aur team roles hoti hain. Paid plan mein kitni websites included hain ye listed nahi, is liye number ka wada nahi karunga — team confirm kar degi.'));
+    } else if (/\b(multiple (websites|brands|workspaces)|multi[- ]?(site|brand|workspace))\b/i.test(kb)) {
+      parts.push(say('Multiple websites or workspaces are mentioned in the information here. I can connect you with the team to confirm how many your plan covers.',
+        'Multiple websites/workspaces yahan mentioned hain. Team se confirm karwa dunga ke aap ke plan mein kitni included hain.'));
+    } else {
+      parts.push(say("I don't have multi-website or multi-brand use on one account listed here, so I won't promise it. I can connect you with the team to confirm how accounts and workspaces are set up.",
+        'Mere paas ek account par multiple websites ya brands ki tafseel listed nahi hai, is liye main wada nahi karunga.'));
+    }
+  }
+
+  // Comparison vs named competitors — differentiation only, never
+  // unverified competitor prices.
+  const competitor = m.match(/\b(intercom|drift|tidio|zendesk|chatbase|crisp|sitegpt)\b/)?.[1];
+  if (competitor && /\b(compare|comparison|versus|vs\.?|better|different|difference|instead of|switch)\b/.test(m)) {
+    if (isBurFlow) {
+      const plans = parsePlanPricing(kb);
+      const planLine = plans.length >= 2
+        ? ` Plans here are ${plans.map((pl) => `${pl.name} $${fmtPlanAmount(pl.amount)}/month`).join(', ')}.`
+        : '';
+      const name = competitor[0].toUpperCase() + competitor.slice(1);
+      parts.push(say(`The honest difference: BurFlow is a website sales agent, not a full help desk. It scans your website, answers from your own knowledge with verified answers and honest declines instead of invented facts, captures and qualifies leads, and hands off to your team — set up from your site rather than a manual bot builder.${planLine} What it does not do: no full help desk suite, and no native ${name} integration or conversation transfer. I will not quote ${name} pricing, since I do not have verified figures listed here.`,
+        `Sach ye hai: BurFlow website sales agent hai, full help desk nahi. Ye aap ki website scan karke apni knowledge se verified jawab deta hai, leads capture/qualify karta hai aur team ko handoff karta hai.${planLine} ${name} ki pricing main nahi bataunga kyunke verified figures listed nahi hain.`));
+    } else {
+      parts.push(say("I don't have a verified comparison listed here, so I won't quote competitor features or prices. I can connect you with the team, or tell you what is listed here.",
+        'Mere paas verified comparison listed nahi hai, is liye competitor ki pricing ya features ka andaza nahi lagaunga.'));
+    }
+  }
+
+  // API / integrations.
+  if (/\b(api access|api keys?|rest api|webhooks?|integrations?|integrate with)\b/.test(m)
+    && !/\b(shopify|woocommerce)\b/.test(m)) {
+    if (isBurFlow) {
+      parts.push(say('Yes — there is a REST API for programmatic access to chat, knowledge and configuration, with an API key you generate from Settings, API Keys. Leads can also be sent to your stack via signed webhooks, plus Slack lead alerts and email alerts. Native HubSpot, Salesforce, Zapier or Intercom integrations are not listed, so I will not promise those.',
+        'Ji haan — REST API hai chat, knowledge aur configuration ke liye, API key Settings se generate hoti hai. Leads signed webhooks se aap ke stack mein bheje ja sakte hain. Native HubSpot/Salesforce/Zapier integration listed nahi hai.'));
+    } else if (/\b(api access|rest api|webhooks?|integrations?)\b/i.test(kb)) {
+      parts.push(say('API or integration options are mentioned in the information here. I can connect you with the team for the exact endpoints and limits.',
+        'API/integration options yahan mentioned hain. Exact tafseel team se confirm karwa dunga.'));
+    } else {
+      parts.push(say("I don't have API or integration details listed here, so I won't promise endpoints that may not exist. I can connect you with the team to confirm.",
+        'Mere paas API ya integration ki tafseel listed nahi hai, is liye wada nahi karunga.'));
+    }
+  }
+
+  // Channels: WhatsApp / Facebook / Instagram / email agent.
+  const asksWhatsApp = /\bwhatsapp\b/.test(m);
+  const asksSocial = /\b(facebook|instagram|messenger)\b/.test(m);
+  const asksEmailChannel = /\bemail\b[^?]{0,30}\b(agent|inbox|channel|replies|reply|support)\b|\b(agent|inbox|channel)\b[^?]{0,30}\bemail\b/.test(m);
+  if (asksWhatsApp || asksSocial || asksEmailChannel) {
+    if (isBurFlow) {
+      const bits: string[] = [];
+      if (asksWhatsApp) bits.push('WhatsApp exists but is operator-configured for a single tenant today, not self-serve per workspace, so I will not promise it on your account yet');
+      if (asksSocial) bits.push('Facebook and Instagram channels are not available');
+      if (asksEmailChannel) bits.push('email is used for alerts and consented follow-ups, not an inbound email inbox agent');
+      parts.push(say(`Honest channel picture: the website widget is the main channel. ${bits.join('; ')}.`,
+        `Channels ki sachai ye hai: website widget main channel hai. ${bits.join('; ')}.`));
+    } else if (/\bwhatsapp\b/i.test(kb) && asksWhatsApp && !asksSocial) {
+      parts.push(say('WhatsApp is mentioned in the information here. I can connect you with the team to confirm how it is set up on your account.',
+        'WhatsApp yahan mentioned hai. Setup ki tafseel team se confirm karwa dunga.'));
+    } else {
+      parts.push(say("I don't have those channels listed here, so I won't promise them. The website widget is what I can confirm from the information here.",
+        'Mere paas ye channels listed nahi hain, is liye wada nahi karunga.'));
+    }
+  }
+
+  // Catalog sync / refresh (Shopify etc.).
+  if (/\b(shopify|woocommerce|magento|bigcommerce)\b[^?]{0,60}\b(sync|synced|catalog|refresh|update[sd]? automatically)\b|\bcatalog(ue)? (sync|refresh)\b|\bauto[- ]?sync\b/.test(m)) {
+    if (isBurFlow) {
+      parts.push(say('BurFlow learns your catalog by scanning your website, and catalog changes are picked up by rescanning. No automatic sync schedule is listed here, so I will not promise how often products refresh on their own — the team can confirm the rescan flow for your store.',
+        'BurFlow aap ki website scan karke catalog seekhta hai, changes rescan se update hotay hain. Automatic sync schedule listed nahi hai, is liye wada nahi karunga.'));
+    } else {
+      parts.push(say("I don't have automatic catalog sync or a refresh schedule listed here, so I won't promise how often products update. I can connect you with the team to confirm how catalog changes are picked up.",
+        'Mere paas automatic catalog sync listed nahi hai, is liye wada nahi karunga.'));
+    }
+  }
+
+  return parts.length > 0 ? parts.join(' ') : null;
+}
+
 /**
  * Single amount in a price string, in its own billing period.
  * Ranges ("$40-$60", "$40 to $60"), from-prices and multi-amount

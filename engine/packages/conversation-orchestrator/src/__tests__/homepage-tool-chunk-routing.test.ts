@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { composePlanPricingReply } from '../advanced-sales';
+import { composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge } from '../advanced-sales';
 import { buildGroundedExtractiveAnswer, deterministicDecline } from '../tenant-grounding';
 import { filterToolPageKnowledge, isToolPageChunk, queryAsksAboutTool } from '../tool-chunks';
 
@@ -140,5 +140,99 @@ describe('WagBreeze / pricing unaffected', () => {
 
   it('generic pricing still composes from listed plans', () => {
     expect(composePlanPricingReply(HOMEPAGE_KB)).toContain('Pro $49/month');
+  });
+});
+
+describe('homepage capability answers (grounded, no chunk dump)', () => {
+  const SAAS = { vertical: 'saas', trialDemo: true };
+  // Live homepage shape: crawl has pricing but misses team counts etc.
+  const LIVE_KB = '[Pricing] Free $0/month. Starter $29/month. Pro $49/month. Advanced $99/month.\n'
+    + '[Features] BurFlow answers visitor questions and captures leads on your website.';
+  const KB = `${LIVE_KB}\n${burflowProductKnowledge(LIVE_KB, 'BurFlow bur-flow.vercel.app')}`;
+
+  it('supplement is identity-gated to BurFlow itself', () => {
+    expect(burflowProductKnowledge(LIVE_KB, 'BurFlow')).toContain('[BurFlow product knowledge]');
+    expect(burflowProductKnowledge(LIVE_KB, '')).toContain('[BurFlow product knowledge]');
+    expect(burflowProductKnowledge('[Pricing] Starter $19/month. Pro $39/month. Powered by BurFlow.', 'Acme'))
+      .toBe('');
+    expect(burflowProductKnowledge(WAG_KB, 'WagBreeze')).toBe('');
+  });
+
+  it('seats: counts by plan, extra-seat price honestly declined', () => {
+    const reply = saasCapabilityReply(
+      'How many team seats are included in each plan, and what does an extra seat cost?', SAAS, KB) || '';
+    expect(reply).toContain('Free: 1 team member');
+    expect(reply).toContain('Starter: 5 team members');
+    expect(reply).toContain('Pro: 20 team members');
+    expect(reply).toContain('Advanced: 50 team members');
+    expect(reply).toMatch(/don't have extra-seat pricing listed/i);
+    expect(reply).not.toMatch(/\$\d+\s*(per|\/)\s*(extra\s*)?seat/i);
+  });
+
+  it('multi-website: workspaces yes, entitlement number not promised', () => {
+    const reply = saasCapabilityReply(
+      'Can I use one BurFlow account for two different websites or brands?', SAAS, KB) || '';
+    expect(reply).toMatch(/multi-workspace|workspaces/i);
+    expect(reply).toMatch(/not listed|will not promise/i);
+    expect(reply).not.toContain('Up to 3 URLs');
+  });
+
+  it('analytics: dashboard contents, aggregate journeys, no conversion invention', () => {
+    const reply = saasCapabilityReply(
+      'What analytics does BurFlow provide? Can I track conversions and see visitor journeys?', SAAS, KB) || '';
+    expect(reply).toMatch(/analytics dashboard shows/i);
+    expect(reply).toMatch(/top journeys/i);
+    expect(reply).toMatch(/aggregate only/i);
+    expect(reply).not.toMatch(/leaked revenue/i);
+  });
+
+  it('human takeover yes + support hours declined, both halves', () => {
+    const reply = saasCapabilityReply(
+      'Can a human take over a conversation from the AI agent, and what are your support hours?', SAAS, KB) || '';
+    expect(reply).toMatch(/take over a conversation from the agent inbox/i);
+    expect(reply).toMatch(/don't have support hours listed/i);
+    expect(reply).toMatch(/priority support/i);
+  });
+
+  it('comparison: differentiation, no competitor prices, honest limits', () => {
+    const reply = saasCapabilityReply(
+      'How does BurFlow compare to Intercom and Tidio?', SAAS, KB) || '';
+    expect(reply).toMatch(/not a full help desk/i);
+    expect(reply).toMatch(/verified answers/i);
+    expect(reply).toContain('Pro $49/month');
+    expect(reply).not.toMatch(/\$39|\$195|\$2,500/);
+  });
+
+  it('API + channels: REST/webhooks yes, WhatsApp/Facebook honest', () => {
+    const reply = saasCapabilityReply(
+      'Do you offer API access, and can BurFlow work on WhatsApp and Facebook as well as my website?', SAAS, KB) || '';
+    expect(reply).toMatch(/REST API/i);
+    expect(reply).toMatch(/webhooks/i);
+    expect(reply).toMatch(/WhatsApp exists but is operator-configured/i);
+    expect(reply).toMatch(/Facebook and Instagram channels are not available/i);
+    expect(reply).not.toMatch(/contact details listed/i);
+  });
+
+  it('catalog sync: rescan, no auto-sync promise', () => {
+    const reply = saasCapabilityReply(
+      'Does BurFlow sync my Shopify catalog automatically?', SAAS, KB) || '';
+    expect(reply).toMatch(/rescanning|rescan/i);
+    expect(reply).toMatch(/No automatic sync schedule is listed/i);
+  });
+
+  it('non-capability asks and non-SaaS tenants return null', () => {
+    expect(saasCapabilityReply('What is the pricing?', SAAS, KB)).toBeNull();
+    expect(saasCapabilityReply('Can I book a demo?', SAAS, KB)).toBeNull();
+    expect(saasCapabilityReply('What analytics do you provide?',
+      { vertical: 'pet', trialDemo: false }, WAG_KB)).toBeNull();
+    expect(saasCapabilityReply('How many seats in Pro?',
+      { vertical: 'pet', trialDemo: false }, WAG_KB)).toBeNull();
+  });
+
+  it('customer SaaS tenant without evidence: specific decline, no BurFlow facts', () => {
+    const kb = '[Pricing] Basic $19/month. Growth $79/month.';
+    const reply = saasCapabilityReply('What analytics do you provide?', SAAS, kb) || '';
+    expect(reply).toMatch(/don't have analytics details listed/i);
+    expect(reply).not.toMatch(/BurFlow|top journeys/i);
   });
 });

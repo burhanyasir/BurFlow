@@ -84,7 +84,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, vagueBestProductReply, featuresReply, composePlanPricingReply,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, vagueBestProductReply, featuresReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard,
@@ -2998,13 +2998,29 @@ buyingIntentDetected: memory.buyingIntentDetected,
   }
 
   const capability = resolveCapabilityProfile(businessProfile, groundingKnowledge);
+  // SaaS capability asks (seats, analytics, takeover, multi-website,
+  // comparison, API/channels) answer deterministically from evidenced
+  // knowledge before the decline table: on the BurFlow homepage the
+  // crawl misses plan-catalog facts, so the product knowledge
+  // supplement (identity-gated to BurFlow itself) grounds them.
+  // Customer SaaS tenants get evidence-gated answers/declines only.
+  const capabilityDump = tenantOwnKnowledge && capability.trialDemo
+    ? (kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '') : '';
+  const capabilityKnowledge = tenantOwnKnowledge && capability.trialDemo
+    ? `${groundingKnowledge}\n${capabilityDump}`
+      + `\n${burflowProductKnowledge(`${groundingKnowledge}\n${capabilityDump}`, `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)}`
+    : '';
+  const capabilityReply = capabilityKnowledge
+    ? saasCapabilityReply(effectiveQuery, capability, capabilityKnowledge, visitorLanguage)
+    : null;
   // Effective query carries the previous turn's product terms, so a
   // pronoun follow-up ("can I wash it?" after the vest) is not
   // mistaken for a fresh ambiguous question.
   let declineReply = clinicSafetyReply(message, visitorLanguage)
+    || capabilityReply
     || (tenantOwnKnowledge
       ? deterministicDecline(effectiveQuery, groundingKnowledge, visitorLanguage) : null);
-  if (declineReply && kbProvider?.getBusinessKnowledge) {
+  if (declineReply && !capabilityReply && kbProvider?.getBusinessKnowledge) {
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump) {
