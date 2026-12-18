@@ -3863,7 +3863,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // modal price from windows naming the product, excluding bundle
   // and sibling-form heads (same class as the quantity rescue).
   const textPriceFor = (terms: string[], corpus: string): string | null => {
-    const scored = new Map<string, { score: number; count: number }>();
+    const scored = new Map<string, { score: number; count: number; packHead: boolean }>();
     for (const m of corpus.matchAll(/((?:A\$|US\$|NZ\$|CA\$|\$|€|£)\s?\d+\.\d{2}|\bAUD\s?\d+\.\d{2})/gi)) {
       const at = m.index ?? 0;
       const headAt = corpus.lastIndexOf('[', at);
@@ -3882,16 +3882,21 @@ buyingIntentDetected: memory.buyingIntentDetected,
       let score = 0;
       if (terms.every((t) => new RegExp(`\\b${t}`, 'i').test(head))) score += 3;
       if (/price:\s*(?:AUD|A\$|US\$|\$)?\s?\d/i.test(windowText.slice(-80))) score += 2;
-      if (/\b(2|two|3|three)[- ]?pack\b/i.test(windowText)
-        && !terms.some((t) => /pack/.test(t))) continue;
+      const packHead = /\b(2|two|3|three)[- ]?pack\b/i.test(head)
+        && !terms.some((t) => /pack/.test(t));
       const amount = m[1].replace(/\s+/g, '').replace(/^AUD/i, 'A$');
-      const entry = scored.get(amount) || { score: -Infinity, count: 0 };
+      const entry = scored.get(amount)
+        || { score: -Infinity, count: 0, packHead: true };
       entry.score = Math.max(entry.score, score);
       entry.count += 1;
+      entry.packHead = entry.packHead && packHead;
       scored.set(amount, entry);
     }
     if (!scored.size) return null;
-    return [...scored.entries()]
+    const entries = [...scored.entries()];
+    const pool = entries.some(([, e]) => !e.packHead)
+      ? entries.filter(([, e]) => !e.packHead) : entries;
+    return pool
       .sort((a, b) => b[1].score - a[1].score || b[1].count - a[1].count)[0][0];
   };
   if (tenantOwnKnowledge && kbProvider?.getBusinessKnowledge) {
