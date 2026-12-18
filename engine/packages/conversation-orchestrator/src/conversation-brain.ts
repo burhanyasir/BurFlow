@@ -63,6 +63,8 @@ import {
 } from './message-content';
 import {
   OUT_OF_KNOWLEDGE_REPLY,
+  outOfKnowledgeReply,
+  stripPageBoilerplate,
   buildGroundedExtractiveAnswer,
   resolveFollowUpQuery,
   buildCareRetrievalQuery,
@@ -83,11 +85,11 @@ import {
   relevantProductCards, extractCitations, dynamicChips,
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
-  isComboBundle, isWrongSizeAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, vagueBestProductReply, featuresReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
+  isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, featuresReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
-  singleVariantPrice, mergeProductCard, packSizeOfCard,
+  singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
 import { FILLER_PATTERNS } from './patterns';
@@ -2975,9 +2977,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // product terms for retrieval + extractive matching only.
   const historyTexts = (legacyMemory.turns || []).slice(-8)
     .map((t: any) => String(t.message || '').slice(0, 1000)).filter(Boolean);
-  const effectiveQuery = resolveFollowUpQuery(message, historyTexts);
+  // Negated booking/demo ("I don't want to book anything, just
+  // tell me vest price"): route on the residual ask, never the
+  // negated clause. Original message stays for history/memory.
+  const negatedIntent = parseNegatedIntent(message);
+  const routingMessage = negatedIntent.negated ? negatedIntent.residual : message;
+  const effectiveQuery = resolveFollowUpQuery(routingMessage, historyTexts);
   const visitorLanguage = detectVisitorLanguage(message, historyTexts);
-  const salesIntent = detectSalesIntent(message);
+  const salesIntent = detectSalesIntent(routingMessage);
   // Brain-level filler/greeting backstop: rapport normally answers
   // these before the brain, but every brain caller (WhatsApp,
   // pipeline-orchestrator, evaluator, scoring turns) must be safe —
@@ -3008,12 +3015,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // decline a priced ask live ("two cooling vests").
   let earlyDeterministic = false;
   if (tenantOwnKnowledge && kbProvider?.getBusinessKnowledge
-    && (parseRequestedQuantity(message) || salesIntent === 'price')) {
+    && (parseRequestedQuantity(routingMessage) || salesIntent === 'price')) {
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump) {
         const cards = extractProductCards(dump, 96);
-        earlyDeterministic = !!buildQuantityAnswer(message, cards, visitorLanguage, historyTexts)
+        earlyDeterministic = !!buildQuantityAnswer(routingMessage, cards, visitorLanguage, historyTexts)
           || !!buildGroundedExtractiveAnswer(effectiveQuery, dump, visitorLanguage);
         if (earlyDeterministic) groundingKnowledge = dump;
       }
@@ -3110,8 +3117,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
         `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`);
       const kbAll = `${dump && dump !== groundingKnowledge
         ? `${groundingKnowledge}\n${dump}` : groundingKnowledge}${supplement ? `\n${supplement}` : ''}`;
-      const capabilityAnswer = buildCapabilityAnswer(message, kbAll, visitorLanguage)
-        || buildSaasObjectionAnswer(message, kbAll, visitorLanguage, historyTexts);
+      const capabilityAnswer = buildCapabilityAnswer(routingMessage, kbAll, visitorLanguage)
+        || buildSaasObjectionAnswer(routingMessage, kbAll, visitorLanguage, historyTexts);
       if (capabilityAnswer) {
         declineReply = capabilityAnswer;
         // Verifier grounds numbers against groundingKnowledge; the
@@ -3133,8 +3140,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Christmas Sale was live. Deterministic scope/sale answers win
   // over a generic decline; safety/filler replies keep precedence.
   if (!fillerReply && !clinicSafetyReply(message, visitorLanguage)) {
-    const scopeOrDeals = storeScopeReply(message, capability)
-      || dealsReply(message, capability,
+    const scopeOrDeals = storeScopeReply(routingMessage, capability)
+      || dealsReply(routingMessage, capability,
         `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`);
     if (scopeOrDeals) declineReply = scopeOrDeals;
   }
@@ -3176,7 +3183,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // Composed from plan pairs listed in this tenant's knowledge —
     // no platform prices baked into the generic brain.
     declineReply = composePlanPricingReply(
-      groundingKnowledge + (kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''));
+      groundingKnowledge + (kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''),
+      { offerDemo: !negatedIntent.negated });
   }
 
   // Vague "best product" ask: deterministic per-vertical answer, never
@@ -3184,7 +3192,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // FAQ-generation/PDF text). Grounded plan facts only on SaaS.
   let vagueBestDecline = false;
   if (!declineReply) {
-    declineReply = vagueBestProductReply(message, capability,
+    declineReply = vagueBestProductReply(routingMessage, capability,
       `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`);
     vagueBestDecline = !!declineReply;
   }
@@ -3193,7 +3201,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // KB-evidenced items only (live answer was a weak
   // "See BurFlow in action >." with no features named).
   if (!declineReply) {
-    declineReply = featuresReply(message, capability,
+    declineReply = featuresReply(routingMessage, capability,
       `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`);
   }
 
@@ -3206,10 +3214,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // (verbatim price/policy) than a model paraphrase — and it cannot be
   // talked into a handoff template by a slow or cautious provider.
   const FACTUAL_INTENT_RE = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat|ship|shipping|deliver|delivery|postage|exchange|return|refund|faulty|damaged|cheapest|discount|coupon|total|altogether|combined|stock|available|availability|sell|selling|policy|features?|included|warranty|ingredients|hours|open|pay|payment|checkout|contact|phone|colou?rs?|sizes?|wash|bundle|under|suitable|stay cool)\b/i;
-  let fastFactualAnswer = tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message)
+  let fastFactualAnswer = tenantOwnKnowledge && FACTUAL_INTENT_RE.test(routingMessage)
     ? buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage)
     : null;
-  if (!fastFactualAnswer && tenantOwnKnowledge && FACTUAL_INTENT_RE.test(message) && kbProvider?.getBusinessKnowledge) {
+  if (!fastFactualAnswer && tenantOwnKnowledge && FACTUAL_INTENT_RE.test(routingMessage) && kbProvider?.getBusinessKnowledge) {
     // Ranked top-K can miss the priced product chunk (nav/collection
     // mentions outrank it); the capped dump still contains it. Price
     // questions must answer from chunks, never fall through to a slow
@@ -3246,7 +3254,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Cards from ranked chunks first; ranked top-K often carries the
   // price sentence without the labelled record, so merge dump cards
   // (same cached corpus) or no card ever renders live.
-  const quantityAsk = parseRequestedQuantity(message);
+  const quantityAsk = parseRequestedQuantity(routingMessage);
   // Quantity asks bind against the full catalogue: an 8-card cap on
   // a dump grounding truncated the named product's pack variant
   // out of the pool live ("two vests total?" deflected).
@@ -3476,24 +3484,40 @@ buyingIntentDetected: memory.buyingIntentDetected,
   let advancedAnswer = tenantOwnKnowledge ? (
     // Wrong-size follow-up ("And if the size is wrong?") is an
     // exchange question: policy terms, never the size list.
-    isWrongSizeAsk(message) ? buildWrongSizeExchangeAnswer(groundingKnowledge, visitorLanguage)
+    isWrongSizeAsk(routingMessage) ? buildWrongSizeExchangeAnswer(groundingKnowledge, visitorLanguage)
+    // General return-policy ask: complete terms composed from the
+    // tenant's parsed policy facts, never a partial chunk quote
+    // with page chrome (live 2026-12-18).
+    : isReturnPolicyAsk(routingMessage) ? buildReturnPolicyAnswer(groundingKnowledge, visitorLanguage)
     // Quantity/pack ask ("What if I buy two vests?"): deterministic
     // total-first answer from typed pack data, never a model
     // per-unit pitch with no total.
-    : quantityAsk ? buildQuantityAnswer(message, allCards, visitorLanguage, historyTexts, { requirePack: true })
+    : quantityAsk ? buildQuantityAnswer(routingMessage, allCards, visitorLanguage, historyTexts, { requirePack: true })
     : salesIntent === 'comparison' ? buildComparisonAnswer(allCards, visitorLanguage, effectiveQuery)
-    : salesIntent === 'size' && (capability.sizing || capability.pet) ? buildSizeAnswer(message, groundingKnowledge, visitorLanguage, historyTexts)
-    : salesIntent === 'objection' ? buildObjectionAnswer(message, groundingKnowledge, allCards, visitorLanguage, historyTexts)
+    : salesIntent === 'size' && (capability.sizing || capability.pet) ? buildSizeAnswer(routingMessage, groundingKnowledge, visitorLanguage, historyTexts)
+    : salesIntent === 'objection' ? buildObjectionAnswer(routingMessage, groundingKnowledge, allCards, visitorLanguage, historyTexts)
     : null
   ) : null;
   // Exchange terms may not be in the ranked chunks for a short
   // follow-up; retry against the dump before any other path.
-  if (!advancedAnswer && tenantOwnKnowledge && isWrongSizeAsk(message)
+  if (!advancedAnswer && tenantOwnKnowledge && isWrongSizeAsk(routingMessage)
     && kbProvider?.getBusinessKnowledge) {
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump) {
         advancedAnswer = buildWrongSizeExchangeAnswer(dump, visitorLanguage);
+        if (advancedAnswer) groundingKnowledge = `${groundingKnowledge}\n${dump}`;
+      }
+    } catch {}
+  }
+  // Same for the general return-policy ask: policy terms may sit
+  // outside the ranked chunks; retry against the dump.
+  if (!advancedAnswer && tenantOwnKnowledge && isReturnPolicyAsk(routingMessage)
+    && kbProvider?.getBusinessKnowledge) {
+    try {
+      const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+      if (dump) {
+        advancedAnswer = buildReturnPolicyAnswer(dump, visitorLanguage);
         if (advancedAnswer) groundingKnowledge = `${groundingKnowledge}\n${dump}`;
       }
     } catch {}
@@ -3510,7 +3534,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump && dump !== groundingKnowledge) {
-        const retry = buildSizeAnswer(message, dump, visitorLanguage, historyTexts)
+        const retry = buildSizeAnswer(routingMessage, dump, visitorLanguage, historyTexts)
           || buildGroundedExtractiveAnswer(effectiveQuery, dump, visitorLanguage);
         // Ranked chunks listed only "S" live; a fuller dump list wins.
         if (retry && sizeCount(retry) > sizeCount(advancedAnswer)) {
@@ -3533,7 +3557,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       ]);
       if (sizeKnowledge) {
         const merged = `${groundingKnowledge}\n${sizeKnowledge}`;
-        const retry = buildSizeAnswer(message, merged, visitorLanguage, historyTexts)
+        const retry = buildSizeAnswer(routingMessage, merged, visitorLanguage, historyTexts)
           || buildGroundedExtractiveAnswer(effectiveQuery, merged, visitorLanguage);
         if (retry && sizeCount(retry) > sizeCount(advancedAnswer)) {
           advancedAnswer = retry;
@@ -3583,11 +3607,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
           if (existing) mergeProductCard(existing, card);
           else allCards.push(card);
         }
-        advancedAnswer = buildQuantityAnswer(message, allCards, visitorLanguage, historyTexts, { requirePack: true })
+        advancedAnswer = buildQuantityAnswer(routingMessage, allCards, visitorLanguage, historyTexts, { requirePack: true })
           // Pack record missing live ("two cooling vests" declined
           // while "vest 2-pack" answered): quantity x listed single
           // is grounded and beats a decline.
-          || buildQuantityAnswer(message, allCards, visitorLanguage, historyTexts);
+          || buildQuantityAnswer(routingMessage, allCards, visitorLanguage, historyTexts);
         if (!advancedAnswer) {
           // Pack variant may live only as a prose/variant unit, not
           // a parsed card (live vest: card carried XS/Single only).
@@ -3739,7 +3763,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // only fires when no pack is evidenced anywhere reachable.
   if (tenantOwnKnowledge && quantityAsk && !advancedAnswer) {
     advancedAnswer = buildQuantityAnswer(
-      message, allCards, visitorLanguage, historyTexts);
+      routingMessage, allCards, visitorLanguage, historyTexts);
     if (advancedAnswer && ['harness', 'bandana', 'hammock', 'fountain',
       'bottle', 'cleaner', 'sprinkler', 'mat'].some((f) =>
       new RegExp(`\\b${f}\\b`, 'i').test(advancedAnswer!)
@@ -3807,7 +3831,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
           if (existing) { existing.compareAtPrice = existing.compareAtPrice || card.compareAtPrice; }
           else if (!seenTitles.has(card.title.toLowerCase())) { merged.push(card); seenTitles.add(card.title.toLowerCase()); }
         }
-        const retry = buildObjectionAnswer(message, dump, merged, visitorLanguage, historyTexts);
+        const retry = buildObjectionAnswer(routingMessage, dump, merged, visitorLanguage, historyTexts);
         if (retry && !/do not have a discount|koi discount/i.test(retry)) { advancedAnswer = retry; groundingKnowledge = dump; }
       }
     } catch {}
@@ -3863,7 +3887,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
             mergedCards.push(card); seenCardTitles.add(card.title.toLowerCase());
           }
         }
-        const retry = buildObjectionAnswer(message, `${groundingKnowledge}\n${saleKnowledge}`, mergedCards, visitorLanguage, historyTexts);
+        const retry = buildObjectionAnswer(routingMessage, `${groundingKnowledge}\n${saleKnowledge}`, mergedCards, visitorLanguage, historyTexts);
         if (retry && !/do not have a discount|koi discount/i.test(retry)) {
           advancedAnswer = retry;
           allCards = mergedCards;
@@ -3875,7 +3899,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Bare pack ask, no product named or in history: list the real
   // pack options and ask which — never pick the ranked-first pack.
   if (tenantOwnKnowledge && barePackAsk && !advancedAnswer) {
-    advancedAnswer = buildPackDisambiguationAnswer(message, allCards, visitorLanguage);
+    advancedAnswer = buildPackDisambiguationAnswer(routingMessage, allCards, visitorLanguage);
     if (advancedAnswer) declineReply = null;
   }
   // Stated pet + need ("my dog Milo, size medium, I need a cooling
@@ -3913,7 +3937,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
           : `https://${String((businessProfile as any).domain)}`)
         : undefined);
     orderFlow = buildProductOrderFlow({
-      message, history: historyTexts, cards: allCards,
+      message: routingMessage, history: historyTexts, cards: allCards,
       knowledge: groundingKnowledge, language: visitorLanguage,
       capability, storeUrl: profileUrl,
     });
@@ -3935,7 +3959,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     enrichedResponse = advancedAnswer;
   } else if (fastFactualAnswer) {
     enrichedResponse = fastFactualAnswer;
-  } else if (tenantOwnKnowledge && (FACTUAL_INTENT_RE.test(message) || quantityAsk)) {
+  } else if (tenantOwnKnowledge && (FACTUAL_INTENT_RE.test(routingMessage) || quantityAsk)) {
     // Generic price question with no product named and no product in
     // context: ask which product — never quote an arbitrary amount
     // (a store visitor was answered "It's $29.00" live).
@@ -4342,8 +4366,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // included): named product headlines its own price, and a
     // quantity > 1 answer always states the total.
     const guarded = ensureQuantityTotal(
-      correctNamedPriceHeadline(enrichedResponse, allCards, message, visitorLanguage, effectiveQuery),
-      message, allCards, visitorLanguage, historyTexts, { requirePack: true });
+      correctNamedPriceHeadline(enrichedResponse, allCards, routingMessage, visitorLanguage, effectiveQuery),
+      routingMessage, allCards, visitorLanguage, historyTexts, { requirePack: true });
     if (guarded !== enrichedResponse) {
       enrichedResponse = guarded;
       turnCards = relevantProductCards(allCards, effectiveQuery, enrichedResponse);
@@ -4397,7 +4421,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
           else mergedCards.push(card);
         }
         let rescued = buildQuantityAnswer(
-          message, mergedCards, visitorLanguage, historyTexts,
+          routingMessage, mergedCards, visitorLanguage, historyTexts,
           { requirePack: true });
         if (!rescued) {
           // Binder can still miss on duplicate/thin live records;
@@ -4543,6 +4567,21 @@ funnelStage: ciResult.funnelStage,
       && !enrichedResponse.includes(qualify.slice(0, 24))) {
     enrichedResponse = `${enrichedResponse} ${qualify}`;
   }
+  // Page furniture never reaches the visitor, whatever path quoted
+  // the chunk (extractive, model, or composed).
+  enrichedResponse = stripPageBoilerplate(enrichedResponse);
+  // A demo the visitor just declined is never re-offered in the
+  // same reply ("I don't want a demo, just pricing" -> pricing
+  // list ending "shall I book a demo?" live).
+  if (negatedIntent.negated && /\bbook a demo\b/i.test(enrichedResponse)) {
+    enrichedResponse = enrichedResponse
+      .replace(/,?\s*or shall I book a demo\?/i, '?')
+      .replace(/\bWant help choosing\?/i, 'Want help choosing the right one?')
+      .split(/(?<=[.!?])\s+/)
+      .filter((s) => !/\b(?:shall I|want me to|i can|or)\b[^.!?]{0,40}\bbook a demo\b/i.test(s))
+      .join(' ')
+      .trim();
+  }
   const finalGuard = guardModelOutput(enrichedResponse);
   if (finalGuard.blocked) {
     console.warn(`[brain] Output guard blocked final reply — tenant=${tenantId || 'unknown'} reason=${finalGuard.reason}`);
@@ -4589,6 +4628,13 @@ funnelStage: ciResult.funnelStage,
           // here while capability/chips resolved to the pet store.
           ...fallbackSuggestedOptions(businessProfile, groundingKnowledge),
         ].filter(optionClaimOk)).slice(0, 5);
+
+  // Honest decline in the visitor's language (internal equality
+  // checks above keep the English sentinel; only the shipped
+  // text localizes).
+  if (enrichedResponse === OUT_OF_KNOWLEDGE_REPLY) {
+    enrichedResponse = outOfKnowledgeReply(visitorLanguage);
+  }
 
   return {
     responseText: enrichedResponse,

@@ -797,6 +797,75 @@ export function isWrongSizeAsk(message: string): boolean {
     || /\b(size ghalat|ghalat size)\b/.test(m);
 }
 
+/** General return/refund/exchange-policy ask ("What is your return
+ *  policy?", "can I return this?", "item arrived damaged"). A
+ *  combined ask (price/shipping too) is multi-intent and keeps the
+ *  general path so no half is dropped. */
+export function isReturnPolicyAsk(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  if (/\b(price|cost|shipping|delivery|dispatch|kitna|kitne|qeemat)\b/.test(m)
+    && !/\breturn postage\b/.test(m)) return false;
+  return /\b(return|refund|exchange)s?\s+policy\b/.test(m)
+    || /\bpolicy\b[^?.]{0,30}\b(return|refund|exchange)s?\b/.test(m)
+    || /\b(can|could|how do|how can) i (return|exchange|send (it|this) back)\b/.test(m)
+    || /\bwho pays\b[^?.]{0,30}\b(return|postage)\b/.test(m)
+    || /\b(arrived|item is|product is|it'?s|its) (faulty|damaged|broken)\b/.test(m)
+    || /\b(faulty|damaged) (item|product)\b/.test(m)
+    || /\breturn (policy|process|window)\b/.test(m);
+}
+
+/**
+ * Negated booking/demo intent ("I don't want to book anything, just
+ * tell me vest price", "No demo please, what's your return
+ * policy?", "demo nahi chahiye, pricing batao"). The negated clause
+ * is not the visitor's intent — the residual clause is. Routing on
+ * the whole message sent these to booking boilerplate / generic
+ * declines live (2026-12-18), and the pricing reply re-offered the
+ * demo the visitor had just declined.
+ */
+export interface NegatedIntent {
+  negated: boolean;
+  /** Message with the negated clause removed (the real ask). */
+  residual: string;
+}
+
+const NEGATED_BOOKING_CLAUSE =
+  /\b(?:i\s+)?(?:don'?t|do not|dont|never|not)\s+(?:want|need|interested in|looking for)?\s*(?:to\s+)?(?:book|booking|a\s+demo|the\s+demo|demo|an?\s+appointment|appointment|a\s+table|table|a\s+call|call|anything|something)?\b[^,;.!?]{0,30}/i;
+
+export function parseNegatedIntent(message: string): NegatedIntent {
+  const raw = (message || '').trim();
+  const m = raw.toLowerCase();
+  const negated =
+    /\b(?:don'?t|do not|dont|never)\s+(?:want|need)\b[^.?!]{0,40}\b(?:book|booking|demo|appointment|table|call|anything)\b/.test(m)
+    || /\bnot\s+(?:interested in|looking for|ready to book)\b[^.?!]{0,30}\b(?:demo|booking|appointment|table|call)?\b/.test(m)
+    || /^\s*no\s+(?:demo|booking|appointment|table|reservation|call)\b/.test(m)
+    || /\bno\s+(?:demo|booking|appointment|table|reservation|call)\s+(?:please|thanks|thank you)\b/.test(m)
+    || /\b(?:demo|booking|appointment)\s+(?:nahi|nhi|nahin)\b/.test(m)
+    || /\b(?:don'?t|do not|dont)\s+(?:book|schedule|reserve)\b/.test(m);
+  if (!negated) return { negated: false, residual: raw };
+  // Residual: drop the negated clause (up to the first clause
+  // boundary) and any leading "just/please" filler, keeping the
+  // actual ask. "No demo please, what's your return policy?" ->
+  // "what's your return policy?"; "I don't want a demo, just
+  // pricing" -> "pricing".
+  let residual = raw
+    .replace(/^\s*no\s+(?:demo|booking|appointment|table|reservation|call)\s*(?:please|thanks|thank you)?\s*[,;.!-]?\s*/i, '')
+    .replace(/^\s*(?:demo|booking|appointment)\s+(?:nahi|nhi|nahin)\s*(?:chahiye|chaiye)?\s*[,;.!-]?\s*/i, '');
+  if (residual === raw) {
+    const clause = raw.match(NEGATED_BOOKING_CLAUSE);
+    if (clause && clause.index !== undefined) {
+      residual = (raw.slice(0, clause.index)
+        + raw.slice(clause.index + clause[0].length)).trim();
+    }
+  }
+  residual = residual
+    .replace(/^[,;.!?\s]+/, '')
+    .replace(/^(?:just|only|please)\s+/i, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return { negated: true, residual: residual || raw };
+}
+
 export function detectSalesIntent(message: string): SalesIntent {
   const m = (message || '').toLowerCase();
   // Returns before shipping/objection: "who pays postage to return
@@ -1138,13 +1207,20 @@ const fmtPlanAmount = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixe
 
 /** "Here are the plans: Free $0/month, Starter $29/month, ..." composed
  *  only from listed plan pairs; null when fewer than two are listed. */
-export function composePlanPricingReply(knowledge: string): string | null {
+export function composePlanPricingReply(
+  knowledge: string,
+  opts: { offerDemo?: boolean } = {},
+): string | null {
   // A free-tool chunk mentioning a plan name beside $0 must not
   // poison the tenant's real plan prices (first-found wins).
   const plans = parsePlanPricing(filterToolPageKnowledge(knowledge || '', 'pricing plans'));
   if (plans.length < 2 || !plans.some((pl) => pl.amount > 0)) return null;
   const list = plans.map((pl) => `${pl.name} $${fmtPlanAmount(pl.amount)}/month`).join(', ');
-  return `Here are the plans: ${list}. Want help choosing, or shall I book a demo?`;
+  // A visitor who just declined a demo ("I don't want a demo, just
+  // pricing") must not be re-offered one in the same breath.
+  return opts.offerDemo === false
+    ? `Here are the plans: ${list}. Want help choosing the right one?`
+    : `Here are the plans: ${list}. Want help choosing, or shall I book a demo?`;
 }
 
 export function vagueBestProductReply(
@@ -2688,8 +2764,9 @@ export function parseRequestedQuantity(message: string): number | null {
     return parseInt(digit[1], 10);
   }
   // Bare quantity with buying/price context: "how much for two?",
-  // "what if I buy 2?"
-  const bare = m.match(/\b(?:buy|get|order|take|for)\s+(two|three|four|five|six|[2-9]|10)\b/);
+  // "what if I buy 2?", and the multi-turn follow-up "What about
+  // three?" / "And for two?" (live: generic decline mid-flow).
+  const bare = m.match(/\b(?:buy|get|order|take|for|about)\s+(two|three|four|five|six|[2-9]|10)\b/);
   if (bare) return QTY_WORDS[bare[1]] || parseInt(bare[1], 10);
   // Roman Urdu quantity, gated on a Roman Urdu price/buying marker
   // so English collisions never parse: "do vest kitne ke?" (2),
@@ -2791,7 +2868,7 @@ function bindForQuantity(
   // head-noun tie-break never fired. Bind on product terms only.
   const terms = new Set((text || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
     .split(/\s+/).filter((w) => w.length > 2
-      && !/^(two|three|four|five|six|seven|eight|nine|ten|pair|pack|total|price|cost|much|kitne|kitna|kitni|qeemat|keemat)$/.test(w))
+      && !/^(two|three|four|five|six|seven|eight|nine|ten|pair|pack|total|price|cost|much|about|kitne|kitna|kitni|qeemat|keemat)$/.test(w))
     .map(stemTerm));
   const scored = pool
     .map((card, index) => ({
@@ -2894,7 +2971,7 @@ export function buildQuantityAnswer(
     'get', 'order', 'take', 'for', 'the', 'and', 'please', 'total',
     'qeemat', 'keemat', 'qimat', 'kitna', 'kitne', 'kitni', 'hai',
     'hain', 'chahiye', 'mujhe', 'liye', 'iska', 'uska',
-    'want', 'need', 'would', 'like', 'looking',
+    'want', 'need', 'would', 'like', 'looking', 'about',
     // Pronouns name no product: "How much for 2 of those?" must
     // borrow the product from history, not treat "those" as a
     // named product that blocks history binding (live deflection).
@@ -2962,6 +3039,106 @@ export function buildQuantityAnswer(
   const qtyWordLocal = language === 'roman-urdu'
     ? (QTY_NAMES_RU[qty] || String(qty)) : qtyWord;
   const capQty = qtyWordLocal[0].toUpperCase() + qtyWordLocal.slice(1);
+
+  // Cheapest combo for quantity >= 3 (live: three vests quoted
+  // 3 × single A$179.85 while a 2-Pack + single is A$159.90, four
+  // quoted A$239.80 vs two 2-Packs A$199.90). Compose from the
+  // typed forms actually listed for this base product — single,
+  // titled packs and pack variants — never hard-coded prices.
+  // The explicit equation in the reply ("A$99.95 + A$59.95 =
+  // A$159.90") is the shape the grounding verifier accepts for a
+  // derived total.
+  {
+    interface Form { size: number; price: string; value: number; label: string }
+    const forms = new Map<number, Form>();
+    const singleFormPrice = single ? singleVariantPrice(single) : null;
+    if (single && singleFormPrice) {
+      const v = moneyValue(singleFormPrice);
+      if (v !== null) forms.set(1, { size: 1, price: singleFormPrice, value: v, label: 'single' });
+    }
+    for (const card of priced) {
+      if (baseProductTitle(card.title) !== base || isComboBundle(card.title)) continue;
+      const titledSize = packSizeOf(card.title);
+      if (titledSize && card.price && !card.price.includes('–')) {
+        const v = moneyValue(card.price);
+        if (v !== null && !forms.has(titledSize)) {
+          forms.set(titledSize, { size: titledSize, price: card.price, value: v, label: card.title });
+        }
+      }
+      for (let s = 2; s <= 6; s++) {
+        if (forms.has(s)) continue;
+        const vp = packVariantPrice(card, s);
+        if (vp) {
+          const v = moneyValue(vp.price);
+          if (v !== null) forms.set(s, { size: s, price: vp.price, value: v, label: `${s}-Pack` });
+        }
+      }
+    }
+    const formList = [...forms.values()]
+      .filter((f) => f.size <= qty)
+      .filter((f) => !singleFormPrice
+        || (currencyOf(f.price) === currencyOf(singleFormPrice)
+          && pricePeriod(f.price) === pricePeriod(singleFormPrice)));
+    const hasPackForm = formList.some((f) => f.size > 1);
+    if (hasPackForm && qty >= 3) {
+      // Exact-quantity DP: min cost, tie-break fewer items.
+      const best: Array<{ cost: number; parts: Form[] } | null> =
+        Array.from({ length: qty + 1 }, () => null);
+      best[0] = { cost: 0, parts: [] };
+      for (let n = 1; n <= qty; n++) {
+        for (const f of formList) {
+          const prev = best[n - f.size];
+          if (!prev) continue;
+          const cand = { cost: prev.cost + f.value, parts: [...prev.parts, f] };
+          if (!best[n] || cand.cost < best[n]!.cost - 0.001
+            || (Math.abs(cand.cost - best[n]!.cost) <= 0.001
+              && cand.parts.length < best[n]!.parts.length)) {
+            best[n] = cand;
+          }
+        }
+      }
+      const combo = best[qty];
+      const singleForm = forms.get(1);
+      const singlesTotal = singleForm ? singleForm.value * qty : null;
+      if (combo && combo.parts.some((p) => p.size > 1)
+        && (singlesTotal === null || combo.cost < singlesTotal - 0.001)) {
+        const cur = currencyOf(combo.parts[0].price);
+        const totalText = `${cur}${combo.cost.toFixed(2)}`;
+        const grouped = new Map<number, { form: Form; count: number }>();
+        for (const p of combo.parts) {
+          const g = grouped.get(p.size) || { form: p, count: 0 };
+          g.count++;
+          grouped.set(p.size, g);
+        }
+        const groups = [...grouped.values()].sort((a, b) => b.form.size - a.form.size);
+        const equation = groups.length === 1 && groups[0].count > 1
+          ? `${groups[0].count} × ${groups[0].form.price} = ${totalText}`
+          : `${combo.parts.map((p) => p.price).join(' + ')} = ${totalText}`;
+        // No singles-total amount: the combo total is the headline
+        // figure, a second total only confuses the quote.
+        const singlesBit = singleForm && singlesTotal !== null
+          ? (language === 'roman-urdu'
+            ? `, ${qtyWordLocal} alag lene se sasta hai`
+            : `, cheaper than ${qtyWord} singles`)
+          : '';
+        if (language === 'roman-urdu') {
+          const desc = groups.map((g) => g.form.size === 1
+            ? `${g.count === 1 ? 'ek' : g.count} single (${g.form.price})`
+            : `${g.count === 1 ? '' : `${g.count} × `}${g.form.label} (${g.form.price})`)
+            .join(' aur ');
+          return `${capQty} ka total ${totalText} hoga — sab se sasta combo ${desc} hai: ${equation}${singlesBit}.`;
+        }
+        const desc = groups.map((g) => {
+          if (g.form.size === 1) return g.count === 1 ? `one single (${g.form.price})` : `${g.count} singles (${g.form.price} each)`;
+          const name = g.form.label.includes('-Pack') && g.form.label.length <= 8
+            ? `the ${g.form.label}` : `the ${g.form.label}`;
+          return g.count === 1 ? `${name} (${g.form.price})`
+            : `${QTY_NAMES[g.count] || g.count} ${g.form.label}s`;
+        }).join(' plus ');
+        return `${capQty} would be ${totalText} in total — cheapest is ${desc}: ${equation}${singlesBit}.`;
+      }
+    }
+  }
 
   if (pack?.price || variantPack?.vp) {
     const packPrice = pack?.price || variantPack!.vp!.price;
@@ -3341,6 +3518,90 @@ export function buildWrongSizeExchangeAnswer(
       : `If the size is wrong, you can exchange within ${days} days of delivery.`;
   }
   return null;
+}
+
+/**
+ * Complete return-policy answer composed only from facts parsed
+ * out of the tenant's own policy sentences — exchange window, who
+ * pays return postage, replacement terms, faulty/damaged handling
+ * (photo proof, refund/replacement), change-of-mind stance. The
+ * extractive path dropped the postage sentence and quoted page
+ * chrome live (2026-12-18); composing from parsed facts keeps
+ * every listed term and no furniture. Null when the tenant lists
+ * no return facts at all (a SaaS tenant never gets store terms).
+ */
+export function buildReturnPolicyAnswer(
+  knowledge: string,
+  language: VisitorLanguage = 'en',
+): string | null {
+  const kb = knowledge || '';
+  const exchangeDays = kb.match(
+    /exchange[^.!?]{0,80}?within\s+(\d+)\s*(?:business\s+)?days/i)
+    || kb.match(/(\d+)[- ]day[^.!?]{0,30}?exchange/i)
+    || kb.match(/wrong size[^.!?]{0,80}?(\d+)\s*days/i);
+  const refundDays = !exchangeDays
+    ? kb.match(/refund[^.!?]{0,60}?within\s+(\d+)\s*(?:business\s+)?days/i)
+      || kb.match(/(\d+)[- ]day[^.!?]{0,30}?(?:refund|money[- ]back)/i)
+    : null;
+  const customerPaysPostage =
+    /\b(you pay|customer pays?|buyer pays?|at your (?:own )?cost)\b[^.!?]{0,40}\b(return )?(postage|shipping)\b/i.test(kb)
+    || /\b(return postage|return shipping)\b[^.!?]{0,30}\b(your|customer'?s) (cost|responsibility)\b/i.test(kb);
+  const freeReturnPostage =
+    /\bfree (?:returns?|return postage|return shipping)\b/i.test(kb)
+    || /\bwe (?:cover|pay)\b[^.!?]{0,30}\breturn (?:postage|shipping)\b/i.test(kb);
+  const replacementFree =
+    /\breplacement\b[^.!?]{0,40}\bfree(?: of charge)?\b/i.test(kb)
+    || /\bsend the replacement free\b/i.test(kb);
+  const faulty = /\b(faulty|damaged|defective)\b/i.test(kb)
+    && /\b(refund|replacement|replace|exchange)\b/i.test(kb);
+  const faultyPhoto = faulty
+    && /\b(faulty|damaged|defective)\b[^.!?]{0,120}\bphoto\b/i.test(kb)
+    || /\bphoto\b[^.!?]{0,80}\b(faulty|damaged|defective)\b/i.test(kb);
+  const faultyRefund = faulty && /\bfaulty|damaged|defective\b[^.!?]{0,160}\brefund\b/i.test(kb);
+  const noChangeOfMind =
+    /\b(?:do not|don'?t|no)\b[^.!?]{0,40}\bchange[- ]of[- ]mind refunds?\b/i.test(kb);
+  if (!exchangeDays && !refundDays && !faulty) return null;
+
+  if (language === 'roman-urdu') {
+    const parts: string[] = [];
+    if (exchangeDays) {
+      parts.push(`Size ghalat ho jaye to delivery ke ${exchangeDays[1]} din ke andar exchange ho jata hai`
+        + `${customerPaysPostage ? ', lekin return postage aap ko khud dena hota hai' : ''}`
+        + `${replacementFree ? ', aur replacement bilkul free bheja jata hai' : ''}.`);
+    } else if (refundDays) {
+      parts.push(`Refund ${refundDays[1]} din ke andar manga ja sakta hai.`);
+    }
+    if (faulty) {
+      parts.push(`Item faulty ya damaged aaye to ${faultyPhoto ? 'photo bhej dein, ' : ''}`
+        + `${faultyRefund ? 'refund ya replacement' : 'replacement'} mil jata hai.`);
+    }
+    return parts.length ? parts.join(' ') : null;
+  }
+
+  const parts: string[] = [];
+  if (exchangeDays) {
+    parts.push(`If you ordered the wrong size, you can request an exchange within ${exchangeDays[1]} days of delivery.`);
+    if (customerPaysPostage) {
+      parts.push(`You pay the return postage${replacementFree ? ', and we will send the replacement free of charge' : ''}.`);
+    } else if (freeReturnPostage) {
+      parts.push('Return postage is free.');
+      if (replacementFree) parts.push('We will send the replacement free of charge.');
+    } else if (replacementFree) {
+      parts.push('We will send the replacement free of charge.');
+    }
+  } else if (refundDays) {
+    parts.push(`Refunds can be requested within ${refundDays[1]} days.`);
+  }
+  if (faulty) {
+    parts.push(`If your item arrives faulty or damaged, ${faultyPhoto ? 'send us a photo and ' : ''}`
+      + `we will offer a ${faultyRefund ? 'refund or replacement' : 'replacement'}.`);
+  }
+  if (noChangeOfMind) {
+    parts.push('We do not offer change-of-mind refunds, except as required by Australian consumer law.'
+      .replace('Australian consumer law',
+        /australian consumer law/i.test(kb) ? 'Australian consumer law' : 'applicable consumer law'));
+  }
+  return parts.length ? parts.join(' ') : null;
 }
 
 
