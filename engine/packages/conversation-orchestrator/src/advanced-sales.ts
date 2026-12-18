@@ -1421,6 +1421,12 @@ function extractedOfferingLines(knowledge: string, vertical: string): string[] {
     if (!topicRe.test(line)) continue;
     // Nav/CTA/price-only and platform boilerplate lines are not offerings.
     if (/\b(book now|sign up|start free|add to cart|checkout|privacy policy|terms|copyright|all rights reserved)\b/i.test(line)) continue;
+    // FAQ/tool page fragments are not offerings (live homepage
+    // features list: "What details should I include? Q: ..." and
+    // "SaaS Lead Leak Calculator | BurFlow ...").
+    if (/\?/.test(line) || /\|/.test(line)
+      || /^(q:|question:|what details|how do i|how does)\b/i.test(line)
+      || /\b(calculator|faq generator|free tool)\b/i.test(line)) continue;
     if (/^(https?:\/\/|www\.)/i.test(line)) continue;
     const key = line.toLowerCase();
     if (seen.has(key)) continue;
@@ -1452,6 +1458,14 @@ export function featuresReply(
   // A store sells products, not services: bare "services?" must not
   // quote the legal chunk that merely contains the word.
   if (capability.ordering && !capability.trialDemo) {
+    // Vague help ask ("what can you do for my shop?") is not a
+    // services ask: say what help is on offer here, grounded in
+    // the store scope, and qualify pet vs need.
+    if (/\bwhat can (you|it|this) do\b|\bhow can you help\b|\bwhat do you do\b/.test(m)) {
+      return capability.vertical === 'pet'
+        ? 'I can help you find the right listed product for your pet, and answer on prices, sizes, shipping and returns. Is it for a dog or a cat, and what do you need it for — cooling, travel, or feeding?'
+        : 'I can help you find the right listed product, and answer on prices, sizes, shipping and returns. Tell me what you are looking for and I will point you to the right option.';
+    }
     return 'We sell products here rather than services — tell me what you are looking for and I will point you to the right option, with its price, sizes, shipping and returns.';
   }
   const vertical = capability.trialDemo ? 'saas' : (capability.vertical || 'generic');
@@ -2216,6 +2230,44 @@ export function freeShippingSentence(
  * when the visitor named something else. "Cheapest" sorts the pool
  * ascending instead of taking catalogue order.
  */
+/** Need-based pet-heat turn ("mera kutta garmi mein hai", "my dog
+ *  is hot"): recommend a listed cooling product from priced cards
+ *  only, in the visitor's language. No cooling card (e.g. SaaS
+ *  tenant) returns null so the vertical decline answers instead —
+ *  never invent a product or a medical claim. */
+export function buildPetHeatReply(
+  message: string,
+  cards: ProductCard[],
+  language: VisitorLanguage = 'en',
+): string | null {
+  const m = (message || '').toLowerCase();
+  const petHeat = /\b(kutta|kutte|kutti|billi|dog|cat|puppy|kitten|pet)\b[^?]{0,50}\b(garmi|garam|heat|hot|overheat\w*|panting|thanda|cooling|cool)\b/.test(m)
+    || /\b(garmi|garam)\b[^?]{0,40}\b(kutta|kutte|billi|dog|cat|pet)\b/.test(m)
+    || /\bmy (dog|cat|pet) (is|feels|gets) (too )?(hot|overheated)\b/.test(m);
+  if (!petHeat) return null;
+  // Explicit price/shipping/order/size asks keep their own flows:
+  // "kutte ke liye cooling vest, qeemat aur shipping?" and "order
+  // the Dog Cooling Vest" are not heat statements.
+  if (/\b(price|cost|how much|qeemat|keemat|kitna|kitne|kitni|shipping|ship|delivery|order|buy|checkout|size|sizes)\b/.test(m)) return null;
+  if (/\b(collapsed|unconscious|seizure|not breathing|choking|bleeding)\b/.test(m)) return null;
+  const cooling = dedupeCards(cards.filter((c) => c.price && !isComboBundle(c.title)
+    && /\bcooling\b/i.test(c.title)
+    && !/\b(harness)\b/i.test(c.title)))
+    .sort((a, b) => (packSizeOf(a.title) ? 1 : 0) - (packSizeOf(b.title) ? 1 : 0)
+      || (/\bvest\b/i.test(b.title) ? 1 : 0) - (/\bvest\b/i.test(a.title) ? 1 : 0)
+      || a.title.length - b.title.length)[0];
+  if (!cooling) return null;
+  const price = singleVariantPrice(cooling) || cooling.price;
+  if (language === 'roman-urdu') {
+    return `Garmi mein pet ke liye yahan listed option ${cooling.title} hai — ${price}. `
+      + 'Size ke liye pet ka weight (kg) aur chest ka measure bata dein, main sahi size confirm kar dunga. '
+      + 'Shipping aur returns ki tafseel bhi bata sakta hoon.';
+  }
+  return `For a pet in the heat, the listed option here is the ${cooling.title} — ${price}. `
+    + "Tell me your pet's weight (kg) and chest measurement and I will confirm the right size. "
+    + 'I can also answer on shipping and returns.';
+}
+
 export function buildComparisonAnswer(
   cards: ProductCard[],
   language: VisitorLanguage = 'en',
