@@ -1,24 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Card, CardContent, CardHeader, CardTitle } from '../../../components/ui/Card';
-import { Badge } from '../../../components/ui/Badge';
-import { Button } from '../../../components/ui/Button';
-import { Progress } from '../../../components/ui/Progress';
-import { AppLayout } from '../../../layouts/AppLayout';
-import { useToast } from '../../../components/ui/Toast';
+import { AlertTriangle, Gauge, Lightbulb, MessageSquare, RefreshCw } from 'lucide-react';
+import { DashboardLayout } from '../../../components/dashboard';
+import { PageHead, DashButton, Panel, StatCard } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
-import type { SidebarItem } from '../../../layouts/Sidebar';
-
-const NAV_ITEMS: SidebarItem[] = [
-  { label: 'Dashboard', href: '/dashboard', active: false },
-  { label: 'Conversations', href: '/dashboard/conversations' },
-  { label: 'Analytics', href: '/dashboard/analytics' },
-  { label: 'Insights', href: '/dashboard/insights', active: true },
-  { label: 'Knowledge', href: '/dashboard/knowledge' },
-  { label: 'Widget', href: '/dashboard/widget' },
-  { label: 'Billing', href: '/dashboard/billing' },
-  { label: 'Onboarding', href: '/dashboard/onboarding' },
-];
 
 interface UsageCurrent {
   currentMonthConversations: number;
@@ -50,28 +35,47 @@ interface TrendItem {
   change: number;
 }
 
-function StatCard({ label, value, sub, trend }: { label: string; value: string; sub?: string; trend?: 'up' | 'down' | 'neutral' }) {
+type Section = 'usage' | 'history' | 'insights' | 'trends';
+
+function SectionError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <Card variant="elevated" padding="md">
-      <CardContent>
-        <p className="text-xs text-[var(--color-neutral-500)] mb-1">{label}</p>
-        <p className="text-2xl font-bold text-[var(--color-neutral-900)]">{value}</p>
-        {sub && (
-          <p className="text-xs text-[var(--color-neutral-400)] mt-1">
-            {trend === 'up' && <span className="text-[var(--color-success-600)] mr-1">↑</span>}
-            {trend === 'down' && <span className="text-[var(--color-error-600)] mr-1">↓</span>}
-            {sub}
-          </p>
-        )}
-      </CardContent>
-    </Card>
+    <div role="alert" className="flex flex-col items-center gap-3 rounded-2xl border border-error-300/40 bg-error-300/10 px-4 py-6 text-center">
+      <AlertTriangle className="size-5 text-error-500" aria-hidden />
+      <p className="text-sm text-foreground">{message}</p>
+      <DashButton variant="ghost" onClick={onRetry}>
+        <RefreshCw className="size-4" /> Retry
+      </DashButton>
+    </div>
   );
 }
 
-function getUsageVariant(pct: number): 'default' | 'warning' | 'danger' {
-  if (pct >= 90) return 'danger';
+function Chip({ label, tone }: { label: string; tone: 'success' | 'warning' | 'error' | 'info' | 'neutral' }) {
+  const styles = {
+    success: 'bg-ember-soft',
+    warning: 'bg-warning-300/25',
+    error: 'bg-error-300/25',
+    info: 'bg-info-300/25',
+    neutral: 'bg-surface-2',
+  }[tone];
+  const dot = {
+    success: 'bg-success',
+    warning: 'bg-warning-500',
+    error: 'bg-error-500',
+    info: 'bg-info-500',
+    neutral: 'bg-muted-foreground',
+  }[tone];
+  return (
+    <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold capitalize text-foreground ${styles}`}>
+      <span className={`size-2 rounded-full ${dot}`} aria-hidden />
+      {label}
+    </span>
+  );
+}
+
+function usageTone(pct: number): 'success' | 'warning' | 'error' {
+  if (pct >= 90) return 'error';
   if (pct >= 80) return 'warning';
-  return 'default';
+  return 'success';
 }
 
 function getUsageLabel(pct: number): string {
@@ -81,13 +85,7 @@ function getUsageLabel(pct: number): string {
   return 'Normal';
 }
 
-function getUsageBadgeVariant(pct: number): 'success' | 'warning' | 'error' {
-  if (pct >= 90) return 'error';
-  if (pct >= 80) return 'warning';
-  return 'success';
-}
-
-function getSeverityBadgeVariant(severity: string): 'info' | 'warning' | 'error' | 'success' {
+function severityTone(severity: string): 'success' | 'warning' | 'error' | 'info' {
   switch (severity) {
     case 'critical': return 'error';
     case 'warning': return 'warning';
@@ -97,171 +95,224 @@ function getSeverityBadgeVariant(severity: string): 'info' | 'warning' | 'error'
 }
 
 function ChangeDisplay({ value }: { value: number }) {
-  const isUp = value > 0;
-  const isDown = value < 0;
-  const isNeutral = value === 0;
+  const tone = value > 0 ? 'text-success-500' : value < 0 ? 'text-error-500' : 'text-muted-foreground';
+  const arrow = value > 0 ? '↑' : value < 0 ? '↓' : '→';
   return (
-    <span className={`inline-flex items-center gap-0.5 text-sm font-medium ${
-      isUp ? 'text-[var(--color-success-600)]' :
-      isDown ? 'text-[var(--color-error-600)]' :
-      'text-[var(--color-neutral-500)]'
-    }`}>
-      {isUp && '↑'} {isDown && '↓'} {isNeutral && '→'} {Math.abs(value).toFixed(1)}%
+    <span className={`inline-flex items-center gap-0.5 text-sm font-medium tabular-nums ${tone}`}>
+      <span aria-hidden>{arrow}</span> {Math.abs(value).toFixed(1)}%
     </span>
+  );
+}
+
+function UsageBar({ pct }: { pct: number }) {
+  const barClass = pct >= 90 ? 'bg-error-500' : pct >= 80 ? 'bg-warning-500' : 'bg-success';
+  return (
+    <div
+      className="h-2.5 overflow-hidden rounded-full bg-surface-2"
+      role="progressbar"
+      aria-valuenow={Math.round(Math.min(pct, 100))}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-label="Monthly conversation usage"
+    >
+      <div className={`h-full rounded-full transition-all duration-500 ${barClass}`} style={{ width: `${Math.min(pct, 100)}%` }} />
+    </div>
   );
 }
 
 export default function InsightsDashboard() {
   const navigate = useNavigate();
-  const { addToast } = useToast();
-
   const [usage, setUsage] = useState<UsageCurrent | null>(null);
   const [history, setHistory] = useState<UsageHistoryItem[]>([]);
   const [insights, setInsights] = useState<InsightItem[]>([]);
   const [trends, setTrends] = useState<TrendItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [errors, setErrors] = useState<Partial<Record<Section, string>>>({});
 
   const loadData = useCallback(async () => {
     setLoading(true);
-    try {
-      const [usageRes, historyRes, insightsRes, trendsRes] = await Promise.allSettled([
-        fetchWithAuth('/api/admin/usage/current'),
-        fetchWithAuth('/api/admin/usage/history'),
-        fetchWithAuth('/api/admin/insights/overview'),
-        fetchWithAuth('/api/admin/insights/trend'),
-      ]);
-      if (usageRes.status === 'fulfilled' && usageRes.value.ok) setUsage(await usageRes.value.json());
-      else addToast('Failed to load usage data', 'error');
-      if (historyRes.status === 'fulfilled' && historyRes.value.ok) setHistory(await historyRes.value.json());
-      else addToast('Failed to load usage history', 'error');
-      if (insightsRes.status === 'fulfilled' && insightsRes.value.ok) {
-        const data = await insightsRes.value.json();
-        setInsights((Array.isArray(data) ? data : data.insights || []).sort(
-          (a: InsightItem, b: InsightItem) => new Date(b.dateGenerated).getTime() - new Date(a.dateGenerated).getTime()
-        ));
-      } else addToast('Failed to load insights', 'error');
-      if (trendsRes.status === 'fulfilled' && trendsRes.value.ok) setTrends(await trendsRes.value.json());
-      else addToast('Failed to load trend data', 'error');
-    } catch {
-      addToast('Insights dashboard data load failed', 'error');
-    } finally {
-      setLoading(false);
+    const [usageRes, historyRes, insightsRes, trendsRes] = await Promise.allSettled([
+      fetchWithAuth('/api/admin/usage/current'),
+      fetchWithAuth('/api/admin/usage/history'),
+      fetchWithAuth('/api/admin/insights/overview'),
+      fetchWithAuth('/api/admin/insights/trend'),
+    ]);
+    const nextErrors: Partial<Record<Section, string>> = {};
+
+    if (usageRes.status === 'fulfilled' && usageRes.value.ok) {
+      setUsage(await usageRes.value.json());
+    } else {
+      setUsage(null);
+      nextErrors.usage = 'Current usage could not be loaded, so the figures below are unavailable — not zero.';
     }
-  }, [addToast]);
+
+    if (historyRes.status === 'fulfilled' && historyRes.value.ok) {
+      setHistory(await historyRes.value.json());
+    } else {
+      setHistory([]);
+      nextErrors.history = 'Usage history could not be loaded.';
+    }
+
+    if (insightsRes.status === 'fulfilled' && insightsRes.value.ok) {
+      const data = await insightsRes.value.json();
+      setInsights((Array.isArray(data) ? data : data.insights || []).sort(
+        (a: InsightItem, b: InsightItem) => new Date(b.dateGenerated).getTime() - new Date(a.dateGenerated).getTime(),
+      ));
+    } else {
+      setInsights([]);
+      nextErrors.insights = 'Conversation insights could not be loaded.';
+    }
+
+    if (trendsRes.status === 'fulfilled' && trendsRes.value.ok) {
+      setTrends(await trendsRes.value.json());
+    } else {
+      setTrends([]);
+      nextErrors.trends = 'Trend data could not be loaded.';
+    }
+
+    setErrors(nextErrors);
+    setLoading(false);
+  }, []);
 
   useEffect(() => { loadData(); }, [loadData]);
 
-  const handleNavigate = (item: SidebarItem) => {
-    if (item.href) navigate(item.href);
-  };
-
   const usagePct = usage?.usagePercent ?? 0;
-  const usageVariant = getUsageVariant(usagePct);
-  const usageLabel = getUsageLabel(usagePct);
-  const usageBadgeVariant = getUsageBadgeVariant(usagePct);
 
   return (
-    <AppLayout sidebarItems={NAV_ITEMS} onNavigate={handleNavigate} workspaceName="Conversation Engine">
-      <div className="space-y-6">
-        {/* Page Header */}
-        <Card variant="elevated" padding="lg">
-          <CardContent>
-            <div className="flex items-center justify-between">
-              <div>
-                <h1 className="text-xl font-bold text-[var(--color-neutral-900)]">Insights & Usage</h1>
-                <p className="text-sm text-[var(--color-neutral-500)] mt-0.5">Monitor conversation intelligence and monthly conversation usage across your account.</p>
-              </div>
-              <Button size="sm" variant="secondary" onClick={loadData}>Refresh</Button>
+    <DashboardLayout>
+      <PageHead
+        title="Insights & usage"
+        sub="Monitor conversation intelligence and monthly conversation usage across your account."
+        actions={
+          <DashButton variant="ghost" onClick={loadData} disabled={loading}>
+            <RefreshCw className={`size-4 ${loading ? 'animate-spin' : ''}`} /> Refresh
+          </DashButton>
+        }
+      />
+
+      {loading ? (
+        <div className="grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-2 lg:grid-cols-3" aria-label="Loading insights">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="h-36 animate-pulse rounded-2xl border border-hairline bg-surface" />
+          ))}
+        </div>
+      ) : (
+        <div className="space-y-6">
+          <Panel>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-lg font-bold tracking-tight">Usage meter</h2>
+              {usage && <Chip label={getUsageLabel(usagePct)} tone={usageTone(usagePct)} />}
             </div>
-          </CardContent>
-        </Card>
-
-        {loading ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <Card key={i} padding="md"><div className="h-24 bg-[var(--color-neutral-50)] animate-pulse rounded" /></Card>
-            ))}
-          </div>
-        ) : (
-          <>
-            {/* Section 1: Usage Meter */}
-            <Card variant="elevated" padding="md">
-              <CardHeader>
-                <div className="flex items-center justify-between">
-                  <CardTitle>Usage Meter</CardTitle>
-                  {usage && (
-                    <Badge variant={usageBadgeVariant} size="sm" dot>
-                      {usageLabel}
-                    </Badge>
-                  )}
-                </div>
-              </CardHeader>
-              <CardContent>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-                  <StatCard label="Current Month Conversations" value={usage?.currentMonthConversations?.toLocaleString() ?? '—'} sub={usage ? `${new Date(usage.periodStart).toLocaleDateString()} - ${new Date(usage.periodEnd).toLocaleDateString()}` : undefined} />
-                  <StatCard label="Monthly Conversation Quota" value={usage?.monthlyQuota?.toLocaleString() ?? '—'} sub={usage ? 'conversations / month' : undefined} />
-                  <StatCard label="Usage" value={usage ? `${usagePct.toFixed(1)}%` : '—'} trend={usage && usagePct >= 80 ? 'up' : 'neutral'} sub={!usage ? 'Usage unavailable' : usagePct >= 100 ? `${Math.round(usagePct - 100)}% over limit` : `${Math.round(100 - usagePct)}% remaining`} />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-xs text-[var(--color-neutral-500)]">Monthly usage progress</span>
-                    <span className="text-xs font-medium text-[var(--color-neutral-600)]">{usage ? `${usagePct.toFixed(1)}%` : '—'}</span>
+            <div className="mt-5">
+              {errors.usage ? (
+                <SectionError message={errors.usage} onRetry={loadData} />
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 gap-3 tabular-nums sm:gap-4 md:grid-cols-3">
+                    <StatCard
+                      icon={<MessageSquare className="size-4" />}
+                      label="Current month conversations"
+                      value={usage?.currentMonthConversations?.toLocaleString() ?? '—'}
+                      hint={usage ? `${new Date(usage.periodStart).toLocaleDateString()} – ${new Date(usage.periodEnd).toLocaleDateString()}` : undefined}
+                    />
+                    <StatCard
+                      icon={<Gauge className="size-4" />}
+                      label="Monthly conversation quota"
+                      value={usage?.monthlyQuota?.toLocaleString() ?? '—'}
+                      hint={usage ? 'Conversations / month' : undefined}
+                    />
+                    <StatCard
+                      icon={<Lightbulb className="size-4" />}
+                      label="Usage"
+                      value={usage ? `${usagePct.toFixed(1)}%` : '—'}
+                      hint={!usage ? 'Usage unavailable' : usagePct >= 100 ? `${Math.round(usagePct - 100)}% over limit` : `${Math.round(100 - usagePct)}% remaining`}
+                    />
                   </div>
-                  <Progress value={usage ? Math.min(usagePct, 100) : 0} variant={usageVariant} size="lg" />
-                  {usage && usagePct >= 80 && (
-                    <div className={`mt-2 p-2 rounded text-xs ${
-                      usagePct >= 100 ? 'bg-[var(--color-error-50)] text-[var(--color-error-700)]' :
-                      usagePct >= 90 ? 'bg-[var(--color-error-50)] text-[var(--color-error-700)]' :
-                      'bg-[var(--color-warning-50)] text-[var(--color-warning-700)]'
-                    }`}>
-                      {usagePct >= 100
-                        ? 'You have reached your monthly conversation quota. New conversations are paused until the quota resets next month or you upgrade — there are no per-conversation overage charges.'
-                        : usagePct >= 90
-                        ? `You have used ${usagePct.toFixed(0)}% of your monthly conversation quota. Consider upgrading your plan so new conversations are not paused when the quota runs out.`
-                        : `You have used ${usagePct.toFixed(0)}% of your monthly conversation quota. Monitor your usage to avoid hitting the limit.`}
-                      {' '}<button onClick={() => navigate('/dashboard/billing')} className="underline font-medium">View billing</button>
+                  <div className="mt-6">
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="text-xs text-muted-foreground">Monthly usage progress</span>
+                      <span className="text-xs font-medium tabular-nums">{usage ? `${usagePct.toFixed(1)}%` : '—'}</span>
                     </div>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
-
-            {/* Section 2: Usage History */}
-            <Card variant="elevated" padding="md">
-              <CardHeader>
-                <CardTitle>Usage History</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {history.length === 0 ? (
-                  <div className="py-6 text-center text-sm text-[var(--color-neutral-400)]">
-                    <p>No usage history available</p>
-                    <p className="text-xs mt-1">Historical data will appear as your account processes conversations over time.</p>
+                    <UsageBar pct={usage ? usagePct : 0} />
+                    {usage && usagePct >= 80 && (
+                      <div
+                        role="alert"
+                        className={`mt-3 rounded-2xl border px-4 py-3 text-sm text-foreground ${
+                          usagePct >= 90 ? 'border-error-300/40 bg-error-300/10' : 'border-warning-300/40 bg-warning-300/10'
+                        }`}
+                      >
+                        {usagePct >= 100
+                          ? 'You have reached your monthly conversation quota. New conversations are paused until the quota resets next month or you upgrade — there are no per-conversation overage charges.'
+                          : usagePct >= 90
+                            ? `You have used ${usagePct.toFixed(0)}% of your monthly conversation quota. Consider upgrading your plan so new conversations are not paused when the quota runs out.`
+                            : `You have used ${usagePct.toFixed(0)}% of your monthly conversation quota. Monitor your usage to avoid hitting the limit.`}
+                        {' '}
+                        <button
+                          onClick={() => navigate('/dashboard/billing')}
+                          className="inline-flex min-h-11 items-center font-semibold underline underline-offset-2"
+                        >
+                          View billing
+                        </button>
+                      </div>
+                    )}
                   </div>
-                ) : (
-                  <div className="overflow-x-auto">
+                </>
+              )}
+            </div>
+          </Panel>
+
+          <Panel>
+            <h2 className="text-lg font-bold tracking-tight">Usage history</h2>
+            <div className="mt-5">
+              {errors.history ? (
+                <SectionError message={errors.history} onRetry={loadData} />
+              ) : history.length === 0 ? (
+                <p className="py-6 text-center text-sm text-muted-foreground">
+                  No usage history yet — it will appear as your account processes conversations over time.
+                </p>
+              ) : (
+                <>
+                  <ul className="space-y-3 md:hidden">
+                    {history.map((item, i) => {
+                      const pctValue = item.percent ?? (item.quota > 0 ? (item.conversations / item.quota) * 100 : 0);
+                      const statusLabel = pctValue >= 100 ? 'Over' : pctValue >= 80 ? 'Near' : 'Under';
+                      return (
+                        <li key={item.month || i} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
+                          <div className="flex items-center justify-between gap-3">
+                            <p className="text-sm font-semibold">{item.month}</p>
+                            <Chip label={statusLabel} tone={usageTone(pctValue)} />
+                          </div>
+                          <p className="mt-2 text-sm tabular-nums text-muted-foreground">
+                            {item.conversations.toLocaleString()} of {item.quota.toLocaleString()} conversations · {pctValue.toFixed(1)}% of quota
+                          </p>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  <div className="hidden overflow-x-auto md:block">
                     <table className="w-full text-sm">
+                      <caption className="sr-only">Monthly conversation usage against quota</caption>
                       <thead>
-                        <tr className="border-b border-[var(--color-neutral-200)]">
-                          <th className="text-left py-2 px-3 text-xs font-medium text-[var(--color-neutral-500)] uppercase tracking-wider">Month</th>
-                          <th className="text-right py-2 px-3 text-xs font-medium text-[var(--color-neutral-500)] uppercase tracking-wider">Conversations</th>
-                          <th className="text-right py-2 px-3 text-xs font-medium text-[var(--color-neutral-500)] uppercase tracking-wider">Conversation Quota</th>
-                          <th className="text-right py-2 px-3 text-xs font-medium text-[var(--color-neutral-500)] uppercase tracking-wider">% of Quota</th>
-                          <th className="text-right py-2 px-3 text-xs font-medium text-[var(--color-neutral-500)] uppercase tracking-wider">Status</th>
+                        <tr className="border-b border-hairline">
+                          <th scope="col" className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">Month</th>
+                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Conversations</th>
+                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Conversation quota</th>
+                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">% of quota</th>
+                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Status</th>
                         </tr>
                       </thead>
                       <tbody>
                         {history.map((item, i) => {
-                          const pct = item.percent ?? (item.quota > 0 ? (item.conversations / item.quota) * 100 : 0);
-                          const statusVariant = pct >= 90 ? 'error' : pct >= 80 ? 'warning' : 'success';
-                          const statusLabel = pct >= 100 ? 'Over' : pct >= 80 ? 'Near' : 'Under';
+                          const pctValue = item.percent ?? (item.quota > 0 ? (item.conversations / item.quota) * 100 : 0);
+                          const statusLabel = pctValue >= 100 ? 'Over' : pctValue >= 80 ? 'Near' : 'Under';
                           return (
-                            <tr key={item.month || i} className="border-b border-[var(--color-neutral-100)] hover:bg-[var(--color-neutral-50)]">
-                              <td className="py-2.5 px-3 font-medium text-[var(--color-neutral-900)]">{item.month}</td>
-                              <td className="py-2.5 px-3 text-right text-[var(--color-neutral-700)]">{item.conversations.toLocaleString()}</td>
-                              <td className="py-2.5 px-3 text-right text-[var(--color-neutral-700)]">{item.quota.toLocaleString()}</td>
-                              <td className="py-2.5 px-3 text-right text-[var(--color-neutral-700)]">{pct.toFixed(1)}%</td>
-                              <td className="py-2.5 px-3 text-right">
-                                <Badge variant={statusVariant} size="sm">{statusLabel}</Badge>
+                            <tr key={item.month || i} className="border-b border-hairline/60 transition-colors hover:bg-surface-2/60">
+                              <td className="px-3 py-2.5 font-medium">{item.month}</td>
+                              <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{item.conversations.toLocaleString()}</td>
+                              <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{item.quota.toLocaleString()}</td>
+                              <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{pctValue.toFixed(1)}%</td>
+                              <td className="px-3 py-2.5 text-right">
+                                <Chip label={statusLabel} tone={usageTone(pctValue)} />
                               </td>
                             </tr>
                           );
@@ -269,80 +320,94 @@ export default function InsightsDashboard() {
                       </tbody>
                     </table>
                   </div>
-                )}
-              </CardContent>
-            </Card>
+                </>
+              )}
+            </div>
+          </Panel>
 
-            {/* Section 3: Conversation Insights */}
-            <Card variant="elevated" padding="md">
-              <CardHeader>
-                <CardTitle>Conversation Insights</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {insights.length === 0 ? (
-                  <div className="py-6 text-center text-sm text-[var(--color-neutral-400)]">
-                    <p>No insights generated yet</p>
-                    <p className="text-xs mt-1">Insights will be auto-generated as conversations are analyzed by the intelligence engine.</p>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {insights.map((insight) => (
-                      <div key={insight.id} className="p-3 rounded-lg border border-[var(--color-neutral-200)] hover:bg-[var(--color-neutral-50)] transition-colors">
-                        <div className="flex items-start justify-between gap-2 mb-1.5">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="text-xs font-medium text-[var(--color-neutral-500)] uppercase tracking-wider shrink-0">{insight.type}</span>
-                            <Badge variant={getSeverityBadgeVariant(insight.severity)} size="sm">{insight.severity}</Badge>
-                          </div>
-                          <span className="text-xs text-[var(--color-neutral-400)] shrink-0 whitespace-nowrap">{new Date(insight.dateGenerated).toLocaleDateString()}</span>
+          <Panel>
+            <h2 className="text-lg font-bold tracking-tight">Conversation insights</h2>
+            <div className="mt-5">
+              {errors.insights ? (
+                <SectionError message={errors.insights} onRetry={loadData} />
+              ) : insights.length === 0 ? (
+                <p className="py-6 text-center text-sm text-muted-foreground">
+                  No insights generated yet — they are created as conversations are analysed.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {insights.map((insight) => (
+                    <article key={insight.id} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
+                      <div className="mb-2 flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="shrink-0 text-xs font-medium uppercase tracking-wider text-muted-foreground">{insight.type}</span>
+                          <Chip label={insight.severity} tone={severityTone(insight.severity)} />
                         </div>
-                        <p className="text-sm text-[var(--color-neutral-800)]">{insight.text}</p>
+                        <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">
+                          {new Date(insight.dateGenerated).toLocaleDateString()}
+                        </span>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+                      <p className="text-sm">{insight.text}</p>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+          </Panel>
 
-            {/* Section 4: Insight Trends */}
-            <Card variant="elevated" padding="md">
-              <CardHeader>
-                <CardTitle>Insight Trends</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {trends.length === 0 ? (
-                  <div className="py-6 text-center text-sm text-[var(--color-neutral-400)]">
-                    <p>No trend data available</p>
-                    <p className="text-xs mt-1">Trend comparisons will populate once multiple periods of data have been collected.</p>
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
+          <Panel>
+            <h2 className="text-lg font-bold tracking-tight">Insight trends</h2>
+            <div className="mt-5">
+              {errors.trends ? (
+                <SectionError message={errors.trends} onRetry={loadData} />
+              ) : trends.length === 0 ? (
+                <p className="py-6 text-center text-sm text-muted-foreground">
+                  No trend data yet — comparisons populate once multiple periods have been collected.
+                </p>
+              ) : (
+                <>
+                  <ul className="space-y-3 md:hidden">
+                    {trends.map((item, i) => (
+                      <li key={item.metric || i} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
+                        <div className="flex items-center justify-between gap-3">
+                          <p className="text-sm font-semibold">{item.metric}</p>
+                          <ChangeDisplay value={item.change} />
+                        </div>
+                        <p className="mt-2 text-sm tabular-nums text-muted-foreground">
+                          {item.currentPeriod.toLocaleString()} this period · {item.previousPeriod.toLocaleString()} previous
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="hidden overflow-x-auto md:block">
                     <table className="w-full text-sm">
+                      <caption className="sr-only">Insight metrics compared with the previous period</caption>
                       <thead>
-                        <tr className="border-b border-[var(--color-neutral-200)]">
-                          <th className="text-left py-2 px-3 text-xs font-medium text-[var(--color-neutral-500)] uppercase tracking-wider">Metric</th>
-                          <th className="text-right py-2 px-3 text-xs font-medium text-[var(--color-neutral-500)] uppercase tracking-wider">Current Period</th>
-                          <th className="text-right py-2 px-3 text-xs font-medium text-[var(--color-neutral-500)] uppercase tracking-wider">Previous Period</th>
-                          <th className="text-right py-2 px-3 text-xs font-medium text-[var(--color-neutral-500)] uppercase tracking-wider">Change</th>
+                        <tr className="border-b border-hairline">
+                          <th scope="col" className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">Metric</th>
+                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Current period</th>
+                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Previous period</th>
+                          <th scope="col" className="px-3 py-2 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">Change</th>
                         </tr>
                       </thead>
                       <tbody>
                         {trends.map((item, i) => (
-                          <tr key={item.metric || i} className="border-b border-[var(--color-neutral-100)] hover:bg-[var(--color-neutral-50)]">
-                            <td className="py-2.5 px-3 font-medium text-[var(--color-neutral-900)]">{item.metric}</td>
-                            <td className="py-2.5 px-3 text-right text-[var(--color-neutral-700)]">{item.currentPeriod.toLocaleString()}</td>
-                            <td className="py-2.5 px-3 text-right text-[var(--color-neutral-700)]">{item.previousPeriod.toLocaleString()}</td>
-                            <td className="py-2.5 px-3 text-right"><ChangeDisplay value={item.change} /></td>
+                          <tr key={item.metric || i} className="border-b border-hairline/60 transition-colors hover:bg-surface-2/60">
+                            <td className="px-3 py-2.5 font-medium">{item.metric}</td>
+                            <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{item.currentPeriod.toLocaleString()}</td>
+                            <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">{item.previousPeriod.toLocaleString()}</td>
+                            <td className="px-3 py-2.5 text-right"><ChangeDisplay value={item.change} /></td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
-                )}
-              </CardContent>
-            </Card>
-          </>
-        )}
-      </div>
-    </AppLayout>
+                </>
+              )}
+            </div>
+          </Panel>
+        </div>
+      )}
+    </DashboardLayout>
   );
 }
