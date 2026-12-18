@@ -111,10 +111,10 @@ describe('DbKnowledgeBaseProvider — async pool retrieval', () => {
     const corpus = log.find((q) => q.sql.includes('ORDER BY kb_chunks.created_at DESC LIMIT ?')
       && !q.sql.includes('term_hits'));
     expect(corpus?.params).toEqual([TENANT, 400]);
-    // Relevance prefilter: term_hits ordering, silent-e stem needle.
+    // Whole corpus below cap is already in hand: the LIKE
+    // prefilter scan is skipped (KB-load intermittency fix).
     const prefilter = log.find((q) => q.sql.includes('term_hits'));
-    expect(prefilter?.params).toContain('%pric%');
-    expect(prefilter?.params.slice(-2)).toEqual([TENANT, 400]);
+    expect(prefilter).toBeUndefined();
 
     // Sync calls after the async load hit warm caches: no sync
     // prepare, and no further async queries either.
@@ -159,7 +159,7 @@ describe('DbKnowledgeBaseProvider — async pool retrieval', () => {
     db.close();
   });
 
-  it('empty tenant: snapshot + count diagnostics via asyncDb, empty never cached', async () => {
+  it('empty tenant: snapshot + count diagnostics via asyncDb, empty negative-cached briefly', async () => {
     const db = await seedDb(false);
     const log: QueryLog[] = [];
     const syncCalls: string[] = [];
@@ -172,10 +172,11 @@ describe('DbKnowledgeBaseProvider — async pool retrieval', () => {
     expect(log.some((q) => q.sql.includes('FROM knowledge_snapshots'))).toBe(true);
     expect(log.some((q) => q.sql.includes('COUNT(*) AS c FROM kb_chunks'))).toBe(true);
 
-    // Empty corpus is not cached: a rescan landing chunks must be seen.
+    // Empty corpus is negative-cached for 10s: one stall must not
+    // become a per-turn retry storm (rescan clears via clearTenant).
     const queriesBefore = log.length;
     expect(await provider.getRelevantKnowledge('cooling vest price', 'tenant-with-nothing')).toBe('');
-    expect(log.length).toBeGreaterThan(queriesBefore);
+    expect(log.length).toBe(queriesBefore);
     expect(syncCalls).toEqual([]);
     db.close();
   });
@@ -225,6 +226,29 @@ describe('DbKnowledgeBaseProvider — async pool retrieval', () => {
     expect(text).toContain('A$59.95');
     expect(provider.hasOwnKnowledge(TENANT)).toBe(true);
     expect(provider.getBusinessKnowledge(TENANT)).toContain('Grooming');
+    db.close();
+  });
+});
+
+describe('DbKnowledgeBaseProvider — KB load intermittency', () => {
+  it('sync getters are cache-only before warm-up, ensureWarm is single-flight', async () => {
+    const db = await seedDb(false);
+    const log: QueryLog[] = [];
+    const syncCalls: string[] = [];
+    const provider = new DbKnowledgeBaseProvider(
+      repoStub, poisonDb(syncCalls), undefined, poisonDb(syncCalls), asyncOver(db, log),
+    );
+    // Cold cache: no sync bridge, honest empty (brain warms first).
+    expect(provider.hasOwnKnowledge(TENANT)).toBe(false);
+    expect(provider.getBusinessKnowledge(TENANT)).toBe('');
+    expect(syncCalls).toEqual([]);
+    // Concurrent warm-ups share one corpus load.
+    await Promise.all([provider.ensureWarm(TENANT), provider.ensureWarm(TENANT), provider.ensureWarm(TENANT)]);
+    const corpusLoads = log.filter((q) => q.sql.includes('ORDER BY kb_chunks.created_at DESC LIMIT ?') && !q.sql.includes('term_hits'));
+    expect(corpusLoads.length).toBe(1);
+    expect(provider.hasOwnKnowledge(TENANT)).toBe(true);
+    expect(provider.getBusinessKnowledge(TENANT)).toContain('A$59.95');
+    expect(syncCalls).toEqual([]);
     db.close();
   });
 });

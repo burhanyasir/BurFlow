@@ -19,6 +19,8 @@ export interface KnowledgeBaseProvider {
    * authority for the zero-knowledge check.
    */
   hasOwnKnowledge?(tenantId: string): boolean;
+  /** Async warm-up: load tenant corpus/dump into cache without the sync bridge. */
+  ensureWarm?(tenantId: string): Promise<void>;
 }
 
 export function simpleStem(word: string): string {
