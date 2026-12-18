@@ -1918,6 +1918,27 @@ export interface FreeShippingFact {
 }
 
 /**
+ * Shipping scope label parsed from a knowledge line, for ANY tenant:
+ * "free shipping in Pakistan", "delivery across the UAE",
+ * "Australia-wide", "nationwide". The scope is evidence from the
+ * tenant's own knowledge, never a hardcoded country — a store in
+ * Karachi and a store in Sydney run the same core.
+ */
+export function parseShippingScope(line: string): string | undefined {
+  const s = line || '';
+  const wide = s.match(/\b([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)-wide\b/);
+  if (wide) return wide[1];
+  if (/\b(worldwide|international(?:ly)?)\b/i.test(s)) return 'worldwide';
+  if (/\bnationwide\b/i.test(s)) return 'nationwide';
+  const m = s.match(/\b(?:ship\w*|deliver\w*|shipping|delivery|postage)\b[^.]{0,40}?\b(?:in|across|throughout|within|to)\s+(?:the\s+)?([A-Z][A-Za-z]+(?:\s+(?:[A-Z][A-Za-z]+|of|the)){0,3})/)
+    || s.match(/\b(?:in|across|throughout|within)\s+(?:the\s+)?([A-Z][A-Za-z]+(?:\s+(?:[A-Z][A-Za-z]+|of|the)){0,3})\b[^.]{0,30}?\b(?:free\s+)?(?:shipping|delivery)\b/);
+  if (!m) return undefined;
+  const place = m[1].replace(/\s+(?:of|the)$/i, '').trim();
+  if (/^(Free|Shipping|Delivery|Orders?|Checkout|Stock|Business|Days?)$/i.test(place)) return undefined;
+  return place;
+}
+
+/**
  * What the knowledge actually says about free shipping. A threshold,
  * a region scope or a negation changes the claim — "free shipping
  * over A$75" and "no free shipping" must never become an
@@ -1938,8 +1959,7 @@ export function analyzeFreeShipping(knowledge: string): FreeShippingFact {
       continue;
     }
     const threshold = line.match(/\b(?:over|above|orders? (?:of|over)|minimum(?: order)?(?: of)?|spend)\s*(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
-    const scopeMatch = line.match(/\b(Australia-wide|Australia|New Zealand|nationwide|worldwide|international(?:ly)?|domestic(?:ally)?)\b/i);
-    const scope = scopeMatch ? scopeMatch[1] : undefined;
+    const scope = parseShippingScope(line);
     if (threshold || /\b(selected|eligible|qualifying|certain|some)\b/i.test(line)) {
       conditional = conditional || {
         kind: 'conditional',
@@ -1964,12 +1984,12 @@ export function freeShippingSentence(
 ): string | null {
   if (fact.kind === 'unconditional') {
     if (language === 'roman-urdu') {
-      return fact.scope && /australia/i.test(fact.scope)
-        ? 'Australia mein shipping free hai — checkout par koi shipping charge nahi lagta.'
+      return fact.scope && !/^(nationwide|worldwide)$/i.test(fact.scope)
+        ? `${fact.scope} mein shipping free hai — checkout par koi shipping charge nahi lagta.`
         : 'Shipping free hai — checkout par koi shipping charge nahi lagta.';
     }
     return fact.scope
-      ? `Shipping is free ${/wide|nationwide|worldwide/i.test(fact.scope) ? fact.scope : `in ${fact.scope}`} — no shipping charge at checkout.`
+      ? `Shipping is free ${/^(nationwide|worldwide)$/i.test(fact.scope) ? fact.scope : `in ${fact.scope}`} — no shipping charge at checkout.`
       : 'Shipping is free — no shipping charge at checkout.';
   }
   if (fact.kind === 'conditional') {
