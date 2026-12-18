@@ -11,7 +11,12 @@ export const OUT_OF_KNOWLEDGE_REPLY =
  *  question ("Discount code hai koi?", "Data kis country mein
  *  store hota hai?") answered with the English template read as
  *  not listening live (2026-12-18). */
-export function outOfKnowledgeReply(language?: string): string {
+export function outOfKnowledgeReply(language?: string, vertical?: string): string {
+  // Store language ("products or policies") must not leak onto a
+  // SaaS tenant, and SaaS language must not leak onto a store.
+  if (vertical === 'saas' && (!language || language === 'english')) {
+    return "I don't have that in the details listed here, so I won't guess. Ask me about plans, pricing or features — or I can connect you with the team if you'd like.";
+  }
   switch (language) {
     case 'roman-urdu':
       return 'Ye tafseel mere paas yahan listed nahi hai, is liye main andaza nahi lagaunga. '
