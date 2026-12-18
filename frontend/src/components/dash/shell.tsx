@@ -5,6 +5,7 @@ import {
   Bell,
   BookOpen,
   Bot,
+  ChevronDown,
   ChevronLeft,
   Clock,
   CreditCard,
@@ -30,6 +31,7 @@ import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
 import { fetchWithAuth } from '../../lib/api-client';
 import { fetchActionInbox, useBackoffPolling, type ActionInbox, type ActionKind } from '../../hooks/useConversationIntelligence';
+import { useBusinessKind, showsBooking, customersLabel, type BusinessKind } from '../../lib/business-kind';
 
 const ACTION_KIND_LABELS: Record<ActionKind, string> = {
   handoff: 'Waiting for you',
@@ -49,19 +51,23 @@ function timeAgo(iso: string): string {
 }
 
 /**
- * "Needs your attention" bell: customers waiting for a person, booking
- * requests, unanswered questions and follow-ups in one queue, with a
- * live badge. Counts are owned by DashShell so the nav badges and this
- * bell always show the same numbers from the same fetch.
+ * "Needs your attention" bell: customers waiting for a person,
+ * unanswered questions and follow-ups in one queue (plus booking
+ * requests for appointment businesses only — a store never sees
+ * booking items, counts or wording here), with a live badge. Counts
+ * are owned by DashShell so the nav badges and this bell always show
+ * the same numbers from the same fetch.
  */
 function ActionInboxBell({
   inbox,
   error,
   onRefresh,
+  bookingVisible,
 }: {
   inbox: ActionInbox | null;
   error: boolean;
   onRefresh: () => Promise<boolean>;
+  bookingVisible: boolean;
 }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -83,7 +89,18 @@ function ActionInboxBell({
     };
   }, [open, load]);
 
-  const total = inbox?.total ?? 0;
+  // Booking items/counts are appointment-business signals. For a store
+  // (or while the kind is still unknown) they are removed entirely, so
+  // the badge, aria label and list only ever mention waiting customers
+  // and questions.
+  const visibleItems = inbox
+    ? inbox.items.filter((item) => bookingVisible || item.kind !== 'booking')
+    : [];
+  const total = inbox
+    ? bookingVisible
+      ? inbox.total
+      : inbox.counts.handoff + inbox.counts.unanswered + inbox.counts.followup
+    : 0;
   return (
     <div ref={rootRef} className="relative shrink-0">
       <button
@@ -134,15 +151,15 @@ function ActionInboxBell({
                 <div key={i} className="h-12 animate-pulse rounded-xl bg-surface-2" />
               ))}
             </div>
-          ) : inbox.items.length === 0 ? (
+          ) : visibleItems.length === 0 ? (
             <p className="px-4 py-6 text-center text-sm text-muted-foreground">
-              All caught up — nothing needs you right now. Customers waiting
-              for a person, booking requests, unanswered questions and
-              follow-ups will appear here.
+              {bookingVisible
+                ? 'All caught up — nothing needs you right now. Customers waiting for a person, booking requests, unanswered questions and follow-ups will appear here.'
+                : 'All caught up — nothing needs you right now. Customers waiting for you and questions to answer will appear here.'}
             </p>
           ) : (
             <ul className="max-h-[min(24rem,70vh)] overflow-y-auto py-1">
-              {inbox.items.map((item) => (
+              {visibleItems.map((item) => (
                 <li key={item.id}>
                   <button
                     role="menuitem"
@@ -164,9 +181,9 @@ function ActionInboxBell({
               ))}
             </ul>
           )}
-          {inbox && inbox.total > inbox.items.length && (
+          {inbox && total > visibleItems.length && (
             <p className="border-t border-hairline px-4 py-2 text-center text-[11px] text-muted-foreground">
-              Showing {inbox.items.length} of {inbox.total}
+              Showing {visibleItems.length} of {total}
             </p>
           )}
         </div>
@@ -196,23 +213,43 @@ interface DashNavGroup {
   items: DashNavItem[];
 }
 
-// Grouped by the owner's jobs, in plain words. Routes and admin flags are
-// unchanged from the previous flat nav — only grouping, order and labels
-// moved, so nobody gains or loses access to a page.
-const NAV_GROUPS: DashNavGroup[] = [
-  {
-    heading: 'Your customers',
-    items: [
+// Six owner jobs stay visible; everything else lives under one "More"
+// section, collapsed by default. Routes and admin flags are unchanged
+// from the previous 16-item nav — only grouping, order and labels
+// moved, so nobody gains or loses access to a page. Labels and the
+// Customers badge follow the business kind: a store sees customers
+// waiting for a person, never a booking count or booking wording.
+function navForKind(kind: BusinessKind): { primary: DashNavItem[]; more: DashNavItem[] } {
+  const booking = showsBooking(kind);
+  return {
+    primary: [
       { to: '/dashboard', label: 'Home', icon: LayoutDashboard, exact: true },
       {
-        to: '/dashboard/leads', label: 'Leads & bookings', shortLabel: 'Leads', icon: Users,
-        badgeKind: 'booking',
-        badgeText: (n) => `${n} booking request${n === 1 ? '' : 's'} waiting`,
+        to: '/dashboard/leads',
+        label: customersLabel(kind),
+        shortLabel: booking ? 'Leads' : 'Customers',
+        icon: Users,
+        badgeKind: booking ? 'booking' : 'handoff',
+        badgeText: booking
+          ? (n) => kind === 'saas'
+              ? `${n} demo request${n === 1 ? '' : 's'} waiting`
+              : `${n} booking request${n === 1 ? '' : 's'} waiting`
+          : (n) => `${n} customer${n === 1 ? '' : 's'} waiting for you`,
       },
       { to: '/dashboard/conversations', label: 'Chats', icon: MessageSquare },
+      { to: '/dashboard/analytics', label: 'Results', icon: BarChart3 },
+      // One Set up entry (the guide); the website-chat and business-info
+      // pages it walks through live under More.
+      { to: '/dashboard/onboarding', label: 'Set up', icon: Rocket },
+      { to: '/dashboard/settings', label: 'Settings', icon: Settings, admin: true },
+    ],
+    more: [
       {
         to: '/agent', label: 'Chats needing you', icon: Bot,
-        badgeKind: 'handoff',
+        // For non-booking kinds the waiting-customers count already
+        // badges Customers above — badging it here too would show the
+        // same people twice (and inflate the More total).
+        badgeKind: booking ? 'handoff' : undefined,
         badgeText: (n) => `${n} customer${n === 1 ? '' : 's'} waiting for you`,
       },
       {
@@ -225,41 +262,16 @@ const NAV_GROUPS: DashNavGroup[] = [
         badgeKind: 'unanswered',
         badgeText: (n) => `${n} unanswered question${n === 1 ? '' : 's'}`,
       },
-    ],
-  },
-  {
-    heading: 'Set up',
-    items: [
       { to: '/dashboard/widget', label: 'Chat on your website', icon: MessageCircle },
       { to: '/dashboard/knowledge', label: 'Business info', icon: BookOpen },
-      { to: '/dashboard/onboarding', label: 'Setup guide', shortLabel: 'Setup', icon: Rocket },
-    ],
-  },
-  {
-    heading: 'Results',
-    items: [
-      { to: '/dashboard/analytics', label: 'Results', icon: BarChart3 },
       { to: '/dashboard/insights', label: 'Usage & insights', icon: Lightbulb, admin: true },
-    ],
-  },
-  {
-    heading: 'More tools',
-    items: [
       { to: '/dashboard/citations', label: 'Where answers came from', icon: Quote, admin: true },
       { to: '/dashboard/data-sources', label: 'Connect your records', icon: Database },
       { to: '/dashboard/autopilot', label: 'Automatic follow-ups', icon: Workflow, admin: true },
-    ],
-  },
-  {
-    heading: 'Account',
-    items: [
       { to: '/dashboard/billing', label: 'Billing', icon: CreditCard },
-      { to: '/dashboard/settings', label: 'Settings', icon: Settings, admin: true },
     ],
-  },
-];
-
-const ALL_NAV: DashNavItem[] = NAV_GROUPS.flatMap((g) => g.items);
+  };
+}
 
 function isActive(item: DashNavItem, pathname: string) {
   return item.exact ? pathname === item.to : pathname.startsWith(item.to);
@@ -304,7 +316,12 @@ export function DashShell({
   const [search, setSearch] = useState('');
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  // Desktop "More" section: collapsed by default, opens on its own when
+  // the current page lives inside it so the active item is never hidden.
+  const [moreExpanded, setMoreExpanded] = useState(false);
   const { user, logout } = useAuth();
+  const { kind } = useBusinessKind();
+  const bookingVisible = showsBooking(kind);
 
   const [billingLoaded, setBillingLoaded] = useState(false);
   const [billing, setBilling] = useState<{
@@ -347,6 +364,11 @@ export function DashShell({
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [moreOpen]);
+  // Landing on a More page (deep link, bell, home tile) opens the
+  // section; the owner can still collapse it afterwards.
+  useEffect(() => {
+    if (navForKind(kind).more.some((n) => isActive(n, pathname))) setMoreExpanded(true);
+  }, [pathname, kind]);
 
   // One action-inbox fetch feeds the bell and every nav badge, so the
   // numbers can never disagree. No badge is shown until real counts load.
@@ -367,19 +389,23 @@ export function DashShell({
   const badgeCount = (item: DashNavItem): number =>
     item.badgeKind && inbox ? inbox.counts[item.badgeKind] : 0;
 
-  const visibleGroups = NAV_GROUPS
-    .map((g) => ({ ...g, items: g.items.filter((n) => !n.admin || isAdmin(user)) }))
-    .filter((g) => g.items.length > 0);
-  const visibleNav = visibleGroups.flatMap((g) => g.items);
-  // Mobile bottom bar: the owner's daily four + More. Setup guide stays
-  // one tap away while the agent is being set up; Results lives in More.
-  const primaryPaths = ['/dashboard', '/dashboard/leads', '/dashboard/conversations', '/dashboard/onboarding'];
+  const nav = navForKind(kind);
+  const canSee = (n: DashNavItem) => !n.admin || isAdmin(user);
+  const primaryItems = nav.primary.filter(canSee);
+  const moreItems = nav.more.filter(canSee);
+  const visibleNav = [...primaryItems, ...moreItems];
+  const moreActive = moreItems.some((n) => isActive(n, pathname));
+  const moreBadgeTotal = moreItems.reduce((sum, n) => sum + badgeCount(n), 0);
+  // Mobile bottom bar: the owner's daily four + More. Set up and
+  // Settings sit at the top of the More sheet.
+  const primaryPaths = ['/dashboard', '/dashboard/leads', '/dashboard/conversations', '/dashboard/analytics'];
   const primaryNav = primaryPaths
     .map((path) => visibleNav.find((n) => n.to === path))
     .filter((n): n is DashNavItem => Boolean(n));
-  const overflowGroups = visibleGroups
-    .map((g) => ({ ...g, items: g.items.filter((n) => !primaryNav.includes(n)) }))
-    .filter((g) => g.items.length > 0);
+  const overflowGroups: DashNavGroup[] = [
+    { heading: '', items: primaryItems.filter((n) => !primaryNav.includes(n)) },
+    { heading: 'More', items: moreItems },
+  ].filter((g) => g.items.length > 0);
   const overflowNav = overflowGroups.flatMap((g) => g.items);
   const overflowActive = overflowNav.some((n) => isActive(n, pathname));
   const overflowBadgeTotal = overflowNav.reduce((sum, n) => sum + badgeCount(n), 0);
@@ -471,25 +497,51 @@ export function DashShell({
         </div>
 
         <nav aria-label="Dashboard" className="flex-1 overflow-y-auto px-3 py-4">
-          {visibleGroups.map((group, gi) => (
-            <div
-              key={group.heading}
-              role="group"
-              aria-label={group.heading}
-              className={`space-y-1 ${gi > 0 ? 'mt-5' : ''}`}
+          <div className="space-y-1">
+            {primaryItems.map((item) => (
+              <NavLink key={item.to} item={item} compact={collapsed} />
+            ))}
+          </div>
+          <div className="mt-5 space-y-1">
+            {collapsed ? (
+              <div aria-hidden="true" className="mx-2 mb-3 h-px bg-hairline" />
+            ) : null}
+            <button
+              type="button"
+              aria-expanded={moreExpanded}
+              aria-label={moreBadgeTotal > 0
+                ? `More sections, ${moreBadgeTotal} item${moreBadgeTotal === 1 ? '' : 's'} need your attention`
+                : 'More sections'}
+              title="More sections"
+              onClick={() => setMoreExpanded((o) => !o)}
+              className={`relative flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                collapsed ? 'justify-center px-0' : ''
+              } ${
+                moreActive && !moreExpanded
+                  ? 'bg-accent text-accent-foreground shadow-soft'
+                  : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground'
+              }`}
             >
-              {collapsed ? (
-                gi > 0 && <div aria-hidden="true" className="mx-2 mb-3 h-px bg-hairline" />
-              ) : (
-                <p aria-hidden="true" className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
-                  {group.heading}
-                </p>
+              <MoreHorizontal className={`size-4 shrink-0 ${moreActive ? 'text-primary' : ''}`} />
+              {!collapsed && <span className="min-w-0 flex-1 text-left">More</span>}
+              {!collapsed && moreBadgeTotal > 0 && (
+                <span aria-hidden="true" className="grid min-w-5 shrink-0 place-items-center rounded-full bg-primary px-1 text-[10px] font-bold leading-5 text-primary-foreground">
+                  {moreBadgeTotal > 99 ? '99+' : moreBadgeTotal}
+                </span>
               )}
-              {group.items.map((item) => (
-                <NavLink key={item.to} item={item} compact={collapsed} />
-              ))}
-            </div>
-          ))}
+              {collapsed && moreBadgeTotal > 0 && (
+                <span aria-hidden="true" className="absolute -right-0.5 -top-0.5 grid min-w-5 place-items-center rounded-full bg-primary px-1 text-[10px] font-bold leading-5 text-primary-foreground">
+                  {moreBadgeTotal > 99 ? '99+' : moreBadgeTotal}
+                </span>
+              )}
+              {!collapsed && (
+                <ChevronDown className={`size-4 shrink-0 transition ${moreExpanded ? 'rotate-180' : ''}`} />
+              )}
+            </button>
+            {moreExpanded && moreItems.map((item) => (
+              <NavLink key={item.to} item={item} compact={collapsed} />
+            ))}
+          </div>
         </nav>
 
         <div className="border-t border-hairline p-3">
@@ -513,7 +565,7 @@ export function DashShell({
             </div>
           )}
           {!collapsed && (
-            <div className="mb-3 rounded-xl bg-ember-soft p-3">
+            <div className="mb-3 rounded-xl border border-hairline p-3">
               <p className="text-xs font-semibold text-foreground">{planName} plan</p>
               {billing ? (
                 <>
@@ -548,8 +600,8 @@ export function DashShell({
             </span>
             {!collapsed && (
               <div className="min-w-0 flex-1">
-                <p className="truncate text-xs font-semibold text-foreground">{email}</p>
-                <p className="text-[11px] text-muted-foreground">{billing ? `${planName} plan` : planName}</p>
+                <p className="truncate text-xs font-semibold text-foreground">{displayName}</p>
+                <p className="truncate text-[11px] text-muted-foreground">{email}</p>
               </div>
             )}
             <button
@@ -604,7 +656,7 @@ export function DashShell({
           >
             <Search className="size-4" />
           </button>
-          <ActionInboxBell inbox={inbox} error={inboxError} onRefresh={loadInbox} />
+          <ActionInboxBell inbox={inbox} error={inboxError} onRefresh={loadInbox} bookingVisible={bookingVisible} />
           <button
             aria-label="Log out"
             onClick={logout}
@@ -676,10 +728,12 @@ export function DashShell({
               </div>
               <div className="max-h-[65dvh] overflow-y-auto pb-2">
                 {overflowGroups.map((group) => (
-                  <div key={group.heading} role="group" aria-label={group.heading} className="mt-3 first:mt-0">
-                    <p aria-hidden="true" className="px-1 pb-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
-                      {group.heading}
-                    </p>
+                  <div key={group.heading || 'main'} role="group" aria-label={group.heading || 'Main sections'} className="mt-3 first:mt-0">
+                    {group.heading && (
+                      <p aria-hidden="true" className="px-1 pb-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
+                        {group.heading}
+                      </p>
+                    )}
                     <div className="space-y-1">
                       {group.items.map((item) => {
                         const active = isActive(item, pathname);

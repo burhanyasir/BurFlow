@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { cn } from '../../../utils/cn';
 import { useTheme } from '../../../theme/ThemeProvider';
 import OwnerInbox from './OwnerInbox';
+import { BigNumber, DayBars, Donut, HBar, UsageBar } from '../../../components/dash/charts';
 import { API_BASE } from '../../../lib/api-client';
 import {
   Crown,
@@ -17,16 +18,11 @@ import {
   AlertTriangle,
   Trash2,
   PenLine,
-  Calendar,
-  MessageSquare,
-  FileText,
-  Key,
   Shield,
   Zap,
   Pause,
   RotateCcw,
   TrendingUp,
-  Hash,
   X,
   Timer,
   LogOut,
@@ -221,10 +217,6 @@ function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
   });
 }
 
-function usagePercent(used: number, limit: number) {
-  return Math.round((used / Math.max(limit, 1)) * 100);
-}
-
 function planBadgeClasses(plan: string): string {
   switch (plan) {
     case 'starter': return 'bg-info-300/20 text-info-300 border-info-300/30';
@@ -296,19 +288,6 @@ function ToastContainer({ toasts, onRemove }: { toasts: { id: number; message: s
           </button>
         </div>
       ))}
-    </div>
-  );
-}
-
-function StatTile({ icon, label, value, sub }: { icon: React.ReactNode; label: string; value: string; sub?: string }) {
-  return (
-    <div className="flex items-center gap-4 rounded-2xl border border-hairline bg-surface p-5">
-      <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">{icon}</div>
-      <div className="min-w-0">
-        <p className="font-display text-xl font-bold tabular-nums">{value}</p>
-        <p className="text-xs text-muted-foreground">{label}</p>
-        {sub && <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground/80">{sub}</p>}
-      </div>
     </div>
   );
 }
@@ -454,6 +433,9 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const [showPlanDropdown, setShowPlanDropdown] = useState<string | null>(null);
   const [showStatusDropdown, setShowStatusDropdown] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState<string | null>(null);
+  const [showManage, setShowManage] = useState<string | null>(null);
+  const [tenantsOk, setTenantsOk] = useState<boolean | null>(null);
+  const [statsOk, setStatsOk] = useState<boolean | null>(null);
 
   const [showAddTenant, setShowAddTenant] = useState(false);
   const [addTenantName, setAddTenantName] = useState('');
@@ -477,6 +459,8 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
         ownerFetch<{ tenants: TenantSummary[]; total: number }>('/tenants?limit=100'),
         ownerFetch<PlatformStats>('/overview'),
       ]);
+      setTenantsOk(tenantsRes.status === 'fulfilled');
+      setStatsOk(statsRes.status === 'fulfilled');
       if (tenantsRes.status === 'fulfilled') setTenants(tenantsRes.value.tenants || []);
       if (statsRes.status === 'fulfilled') setPlatformStats(statsRes.value);
       // A failed load must never look like "no businesses" or zero numbers.
@@ -488,6 +472,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
         setError(`Could not load ${failed.join(' and ')}. Anything missing below is a loading problem, not a zero — retry before acting.`);
       }
     } catch (err: any) {
+      setTenantsOk(false); setStatsOk(false);
       setError(err.message || 'Failed to load owner data');
     } finally {
       setLoading(false);
@@ -710,7 +695,6 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const failedFiles = platformStats?.knowledge?.documentsFailed ?? tenants.reduce((sum, t) => sum + (t.failedDocuments ?? 0), 0);
   const businessesWithoutInfo = platformStats?.knowledge?.tenantsWithoutKnowledge;
   const systemProblem = platformStats?.system ? platformStats.system.status !== 'ok' : false;
-  const attentionCheckComplete = !loading && !requestsLoading && !error && !requestsError && !!platformStats;
   const attentionItems: { key: string; count: number; title: string; detail: string; actionLabel: string; onAction: () => void }[] = [];
   if (pendingPlanRequests > 0) attentionItems.push({
     key: 'plan-requests', count: pendingPlanRequests,
@@ -748,6 +732,35 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
     onAction: () => scrollToId('owner-system-health'),
   });
 
+  // Chart data — only from the fetches above. Plan counts prefer the
+  // platform totals; signup/status bars use the loaded business list
+  // (capped at 100 by the fetch, noted under the charts when hit).
+  const waitingKnown = !requestsLoading && !requestsError;
+  const planCounts = PLAN_OPTIONS.map((plan) => ({
+    id: plan.id, label: plan.label,
+    count: platformStats?.planDistribution
+      ? (platformStats.planDistribution[plan.id] ?? 0)
+      : tenants.filter((t) => t.plan === plan.id).length,
+  }));
+  const planTotal = planCounts.reduce((sum, p) => sum + p.count, 0);
+  const paidCount = planCounts.filter((p) => p.id !== 'free').reduce((sum, p) => sum + p.count, 0);
+  const statusCounts = STATUS_OPTIONS
+    .map((st) => ({ label: st.label, count: tenants.filter((t) => t.subscriptionStatus === st.id).length }))
+    .filter((st) => st.count > 0)
+    .sort((a, b) => b.count - a.count);
+  const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  const signupDays = Array.from({ length: 14 }, (_, i) => {
+    const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (13 - i));
+    return {
+      label: d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }),
+      count: tenants.filter((t) => {
+        const c = new Date(t.createdAt);
+        return !Number.isNaN(c.getTime()) && dayKey(c) === dayKey(d);
+      }).length,
+    };
+  });
+  const cappedNote = tenants.length >= 100 ? ' Based on the 100 businesses loaded.' : '';
+
   return (
     <div className="dash-shell min-h-screen bg-background text-foreground">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
@@ -761,7 +774,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             </div>
             <div>
               <h1 className="font-display text-base font-bold tracking-tight sm:text-lg">BurFlow owner panel</h1>
-              <p className="hidden text-xs text-muted-foreground sm:block">Welcome back, {user.name} — what needs you comes first.</p>
+              <p className="hidden text-xs text-muted-foreground sm:block">Welcome back, {user.name}.</p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
@@ -834,36 +847,25 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             </button>
           </div>
         )}
-        {/* Needs your attention — first thing on the page */}
-        {!loading && (
-          <section aria-labelledby="owner-attention-heading" className="rounded-2xl border border-warning-300/30 bg-warning-300/5 p-5 sm:p-6">
+        {/* Needs your attention — only shown when something is waiting */}
+        {!loading && attentionItems.length > 0 && (
+          <section aria-labelledby="owner-attention-heading" className="rounded-3xl border border-warning-300/30 bg-warning-300/5 p-5 sm:p-6">
             <h2 id="owner-attention-heading" className="font-display text-lg font-bold tracking-tight">Needs your attention</h2>
-            <p className="mt-1 text-sm text-muted-foreground">Anything waiting on you, before the numbers. Each item takes you straight to where you deal with it.</p>
-            {attentionItems.length > 0 ? (
-              <ul className="mt-4 space-y-3">
-                {attentionItems.map((item) => (
-                  <li key={item.key} className="flex flex-wrap items-center gap-3 rounded-xl border border-hairline bg-surface px-4 py-3">
-                    <span className="grid size-10 shrink-0 place-items-center rounded-full bg-warning-300/20 text-base font-bold tabular-nums text-warning-300">{item.count}</span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-semibold text-foreground">{item.count} {item.title}</span>
-                      <span className="block text-xs leading-relaxed text-muted-foreground">{item.detail}</span>
-                    </span>
-                    <button type="button" onClick={item.onAction} className="inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary transition hover:bg-primary/20">
-                      {item.actionLabel}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : attentionCheckComplete ? (
-              <p className="mt-4 flex items-center gap-2 rounded-xl border border-hairline bg-surface px-4 py-3 text-sm font-medium text-foreground">
-                <CheckCircle className="size-4 shrink-0 text-success-300" /> All clear — no plan requests waiting, no overdue payments, and no failed files right now.
-              </p>
-            ) : (
-              <p className="mt-4 rounded-xl border border-dashed border-hairline bg-surface px-4 py-3 text-sm text-muted-foreground">
-                We could not finish checking what needs you, so this is not an all-clear. Use Retry above, then look again.
-              </p>
-            )}
-            {(error || requestsError) && attentionItems.length > 0 && (
+            <ul className="mt-4 space-y-3">
+              {attentionItems.map((item) => (
+                <li key={item.key} className="flex flex-wrap items-center gap-3 rounded-2xl border border-hairline bg-surface px-4 py-3">
+                  <span className="grid size-10 shrink-0 place-items-center rounded-full bg-warning-300/20 text-base font-bold tabular-nums text-warning-300">{item.count}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold text-foreground">{item.count} {item.title}</span>
+                    <span className="block text-xs leading-relaxed text-muted-foreground">{item.detail}</span>
+                  </span>
+                  <button type="button" onClick={item.onAction} className="inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary transition hover:bg-primary/20">
+                    {item.actionLabel}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {(error || requestsError) && (
               <p className="mt-3 text-xs text-muted-foreground">Some counts may be missing because part of the page did not load — retry before acting on them.</p>
             )}
           </section>
@@ -877,7 +879,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                 <div className="flex size-8 items-center justify-center rounded-lg bg-warning-300/10">
                   <CreditCard className="size-4 text-warning-300" />
                 </div>
-                <div><h2 className="font-display text-sm font-bold tracking-tight">Plan requests</h2><p className="mt-0.5 text-xs text-muted-foreground">People asking to start a paid plan. Approving starts their plan straight away.</p></div>
+                <h2 className="font-display text-sm font-bold tracking-tight">Plan requests</h2>
                 {subRequests.length > 0 && requestTab === 'pending' && (
                   <span className="rounded-full bg-warning-300/20 px-2 py-0.5 text-xs font-bold text-warning-300">{subRequests.length}</span>
                 )}
@@ -896,11 +898,10 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
             ) : requestsLoading ? (
               <div className="flex items-center justify-center py-8"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>
             ) : (requestTab === 'pending' ? subRequests : allSubRequests).length === 0 ? (
-              <div className="py-6 text-center">
-                <p className="text-sm font-medium text-foreground">{requestTab === 'pending' ? 'Nobody is waiting for a plan decision.' : 'No plan requests yet.'}</p>
-                <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">When someone asks to start a paid plan, their request appears here for you to approve or reject. New accounts are on the signups page.</p>
-                <a href="/owner/signups" className="mt-3 inline-flex min-h-11 items-center rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary transition hover:bg-primary/20">See new signups</a>
-              </div>
+              <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+                {requestTab === 'pending' ? 'Nobody is waiting for a plan decision.' : 'No plan requests yet.'}
+                <a href="/owner/signups" className="font-semibold text-primary hover:underline">See new signups</a>
+              </p>
             ) : (
               <div className="space-y-3">
                 {(requestTab === 'pending' ? subRequests : allSubRequests).map((req: any) => (
@@ -911,7 +912,6 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                         <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${req.status === 'pending' ? 'bg-warning-300/20 text-warning-300' : req.status === 'approved' ? 'bg-success-300/20 text-success-300' : 'bg-error-300/20 text-error-300'}`}>{requestStatusLabel(req.status)}</span>
                       </div>
                       <p className="text-xs text-muted-foreground mt-0.5">Wants the <strong className="text-foreground">{planLabel(req.requested_plan)}</strong> plan{req.billing_period ? `, paid ${['year', 'yearly', 'annual'].includes(req.billing_period) ? 'yearly' : 'monthly'}` : ''}{req.user_name ? ` · ${req.user_name}` : ''}</p>
-                      {req.status === 'pending' && <p className="text-xs font-medium text-foreground mt-1">Next step: approve to start their plan, or reject if it should not start.</p>}
                       <p className="text-xs text-muted-foreground/60 mt-0.5">{req.created_at ? new Date(req.created_at).toLocaleString() : ''}</p>
                     </div>
                     {req.status === 'pending' && (
@@ -927,84 +927,75 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
           </div>
         )}
 
-        {/* Platform Stats */}
-        {platformStats && !loading && (
+        {/* Headline numbers + charts. A failed load shows a dash, never zero. */}
+        {!loading && (
           <>
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-            <StatTile icon={<Building2 className="size-4" />} label="Businesses signed up" value={platformStats.totalTenants.toLocaleString()} sub={platformStats.planDistribution ? `By plan: ${Object.entries(platformStats.planDistribution).map(([k, v]) => `${planLabel(k)} ${v}`).join(' · ')}` : 'Every business with a BurFlow account'} />
-            <StatTile icon={<CreditCard className="size-4" />} label="Monthly plan value (estimate)" value={formatCurrency(platformStats.mrr)} sub={`List prices of active plans — not money collected. ${platformStats.activeSubscriptions} active · ${platformStats.trialSubscriptions} on trial${platformStats.pastDueSubscriptions ? ` · ${platformStats.pastDueSubscriptions} payment overdue` : ''}`} />
-            <StatTile icon={<MessageSquare className="size-4" />} label="Customer chats, all businesses" value={platformStats.totalConversations.toLocaleString()} sub={`${platformStats.conversations7d ?? 0} in the last 7 days · ${platformStats.activeConversations ?? 0} happening now`} />
-            <StatTile icon={<Users className="size-4" />} label="Leads captured for businesses" value={(platformStats.totalLeads ?? 0).toLocaleString()} sub={`People who left their details. ${platformStats.leads7d ?? 0} in the last 7 days · ${platformStats.leads30d ?? 0} in the last 30 days`} />
+            <BigNumber label="Businesses signed up" value={statsOk && platformStats ? platformStats.totalTenants.toLocaleString() : '—'}>
+              <p className="mt-1.5 text-xs text-muted-foreground">{statsOk && platformStats ? `${platformStats.totalConversations.toLocaleString()} customer chats · ${(platformStats.totalLeads ?? 0).toLocaleString()} leads captured` : 'Could not load — retry above.'}</p>
+            </BigNumber>
+            <BigNumber label="Active businesses" value={statsOk && platformStats ? platformStats.activeSubscriptions.toLocaleString() : '—'}>
+              <p className="mt-1.5 text-xs text-muted-foreground">{statsOk && platformStats ? `${platformStats.trialSubscriptions} on trial` : 'Could not load — retry above.'}</p>
+            </BigNumber>
+            <BigNumber label="Monthly plan value (estimate)" value={statsOk && platformStats ? formatCurrency(platformStats.mrr) : '—'}>
+              <p className="mt-1.5 text-xs text-muted-foreground">List prices of active plans — not money collected.</p>
+            </BigNumber>
+            <BigNumber label="Waiting items" value={waitingKnown ? pendingPlanRequests.toLocaleString() : '—'} onClick={() => scrollToId('owner-plan-requests')}>
+              <p className="mt-1.5 text-xs text-muted-foreground">{waitingKnown ? 'plan requests waiting for you' : 'Could not load — retry above.'}</p>
+            </BigNumber>
           </div>
 
           <div className="grid gap-4 lg:grid-cols-3">
-            <div id="owner-system-health" className="scroll-mt-24 rounded-2xl border border-hairline bg-surface p-5">
-              <h2 className="mb-1 flex items-center gap-2 font-display text-sm font-bold"><Shield className="size-4 text-primary" /> Is BurFlow running?</h2>
-              <p className="mb-3 text-xs text-muted-foreground">If this is not healthy, customers may be affected — check it first.</p>
-              {platformStats.system ? (
-                <dl className="space-y-1.5 text-xs text-muted-foreground">
-                  <div className="flex justify-between"><dt>Status</dt><dd className={platformStats.system.status === 'ok' ? 'font-semibold text-success-300' : 'font-semibold text-error-300'}>{platformStats.system.status === 'ok' ? 'Working' : humanise(platformStats.system.status)}</dd></div>
-                  <div className="flex justify-between"><dt>Database</dt><dd className="text-foreground">{humanise(platformStats.system.database)}{platformStats.system.dbLatencyMs !== null ? ` · replies in ${platformStats.system.dbLatencyMs}ms` : ''}</dd></div>
-                  <div className="flex justify-between"><dt>Running for</dt><dd className="text-foreground">{formatUptime(platformStats.system.uptimeSeconds)}</dd></div>
-                  <div className="flex justify-between"><dt>Mode / version</dt><dd className="text-foreground">{humanise(platformStats.system.nodeEnv)} · v{platformStats.system.version}</dd></div>
-                </dl>
-              ) : <p className="text-xs text-muted-foreground">System information could not be loaded — this does not mean BurFlow is down. Retry above.</p>}
-            </div>
-            <div className="rounded-2xl border border-hairline bg-surface p-5">
-              <h2 className="mb-3 flex items-center gap-2 font-display text-sm font-bold"><CreditCard className="size-4 text-primary" /> Whop billing</h2>
-              {platformStats.whop ? (
-                <dl className="space-y-1.5 text-xs text-muted-foreground">
-                  <div className="flex justify-between"><dt>Checkout links</dt><dd className="text-foreground">{platformStats.whop.checkoutConfigured}/{platformStats.whop.checkoutTotal} configured</dd></div>
-                  <div className="flex justify-between"><dt>Plan IDs</dt><dd className="text-foreground">{platformStats.whop.planIdsConfigured}/{platformStats.whop.checkoutTotal} configured</dd></div>
-                  <div className="flex justify-between"><dt>Webhook secret</dt><dd className={platformStats.whop.webhookSecretSet ? 'text-success-300' : 'text-error-300'}>{platformStats.whop.webhookSecretSet ? 'set' : 'missing'}</dd></div>
-                  <div className="flex justify-between"><dt>Ready to sell</dt><dd className={platformStats.whop.ready ? 'font-semibold text-success-300' : 'font-semibold text-warning-300'}>{platformStats.whop.ready ? 'yes' : 'not yet'}</dd></div>
-                </dl>
-              ) : <p className="text-xs text-muted-foreground">Billing setup could not be loaded. Retry above.</p>}
-            </div>
-            <div className="rounded-2xl border border-hairline bg-surface p-5">
-              <h2 className="mb-3 flex items-center gap-2 font-display text-sm font-bold"><FileText className="size-4 text-primary" /> Business information</h2>
-              <p className="mb-3 text-xs text-muted-foreground">Files businesses added so their agent can answer from them.</p>
-              {platformStats.knowledge ? (
-                <dl className="space-y-1.5 text-xs text-muted-foreground">
-                  <div className="flex justify-between"><dt>Files added</dt><dd className="text-foreground">{platformStats.knowledge.documentsTotal}</dd></div>
-                  <div className="flex justify-between"><dt>Failed / still loading</dt><dd className={platformStats.knowledge.documentsFailed ? 'text-error-300' : 'text-foreground'}>{platformStats.knowledge.documentsFailed} / {platformStats.knowledge.documentsProcessing}</dd></div>
-                  <div className="flex justify-between"><dt>Businesses with information</dt><dd className="text-foreground">{platformStats.knowledge.tenantsWithKnowledge}</dd></div>
-                  <div className="flex justify-between"><dt>Businesses with nothing added</dt><dd className={platformStats.knowledge.tenantsWithoutKnowledge ? 'text-warning-300' : 'text-foreground'}>{platformStats.knowledge.tenantsWithoutKnowledge}</dd></div>
-                </dl>
-              ) : <p className="text-xs text-muted-foreground">Business-information numbers could not be loaded. Retry above.</p>}
-            </div>
+            <section className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6 lg:col-span-2" aria-label="New businesses per day">
+              <h2 className="font-display text-base font-bold tracking-tight">New businesses per day</h2>
+              <p className="mb-4 mt-0.5 text-xs text-muted-foreground">Last 14 days, from business signup dates.{cappedNote}</p>
+              {tenantsOk === false
+                ? <p className="py-8 text-center text-sm text-muted-foreground">Signup dates could not be loaded — this is not an empty chart. Retry above.</p>
+                : <DayBars data={signupDays.map((d) => d.count)} labels={signupDays.map((d) => d.label)} emptyText="No new businesses in the last 14 days." />}
+            </section>
+            <section className="grid place-items-center rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6" aria-label="Plan mix">
+              <Donut
+                percent={planTotal > 0 ? (paidCount / planTotal) * 100 : null}
+                label="On a paid plan"
+                sub={planTotal > 0 ? `${paidCount} of ${planTotal} businesses` : tenantsOk === false && !platformStats?.planDistribution ? 'Could not load — retry above.' : 'No businesses yet.'}
+              />
+            </section>
           </div>
 
           <div className="grid gap-4 lg:grid-cols-2">
-            <div className="rounded-2xl border border-hairline bg-surface p-5">
-              <h2 className="mb-1 font-display text-sm font-bold">Latest leads for businesses</h2>
-              <p className="mb-3 text-xs text-muted-foreground">People who left their details with a business agent.</p>
-              {(platformStats.recentLeads || []).length === 0 ? <p className="text-xs leading-relaxed text-muted-foreground">No leads yet. When a visitor leaves their name, email or phone with a business agent, they will show here. <button type="button" onClick={() => scrollToId('owner-businesses')} className="font-semibold text-primary hover:underline">See businesses</button></p> : (
-                <ul className="space-y-2.5">
-                  {(platformStats.recentLeads || []).map((l) => (
-                    <li key={l.id} className="flex items-center justify-between gap-3 text-xs">
-                      <span className="min-w-0"><span className="block truncate font-medium text-foreground">{l.name || l.email || l.phone || 'Lead'}</span><span className="text-muted-foreground">{l.tenantName || 'Business not named'} · {formatDate(l.createdAt)}</span></span>
-                      <span className="shrink-0 rounded-full border border-hairline px-2 py-0.5 text-xs text-muted-foreground">{humanise(l.buyingIntent)} interest · score {l.leadScore}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-            <div className="rounded-2xl border border-hairline bg-surface p-5">
-              <h2 className="mb-1 font-display text-sm font-bold">Latest customer chats</h2>
-              <p className="mb-3 text-xs text-muted-foreground">The newest chats across all businesses.</p>
-              {(platformStats.recentConversations || []).length === 0 ? <p className="text-xs leading-relaxed text-muted-foreground">No customer chats yet. Once a business puts BurFlow on its website and a visitor talks to it, the chat will show here. <button type="button" onClick={() => scrollToId('owner-businesses')} className="font-semibold text-primary hover:underline">See businesses</button></p> : (
-                <ul className="space-y-2.5">
-                  {(platformStats.recentConversations || []).map((c) => (
-                    <li key={c.id} className="flex items-center justify-between gap-3 text-xs">
-                      <span className="min-w-0"><span className="block truncate font-medium text-foreground">{c.lastMessage || 'Conversation'}</span><span className="text-muted-foreground">{c.tenantName || 'Business not named'} · {formatDate(c.startedAt)}</span></span>
-                      <span className="shrink-0 rounded-full border border-hairline px-2 py-0.5 text-xs text-muted-foreground">{humanise(c.status)} · {c.messageCount} {c.messageCount === 1 ? 'message' : 'messages'}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            <section className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6" aria-label="Businesses by plan">
+              <h2 className="mb-4 font-display text-base font-bold tracking-tight">Businesses by plan</h2>
+              {planTotal === 0
+                ? <p className="text-sm text-muted-foreground">{tenantsOk === false && !platformStats?.planDistribution ? 'Plan numbers could not be loaded. Retry above.' : 'No businesses yet.'}</p>
+                : <div className="space-y-3">{planCounts.map((plan) => (
+                    <HBar key={plan.id} label={plan.label} value={plan.count} max={Math.max(...planCounts.map((x) => x.count), 1)} muted={plan.id === 'free'} />
+                  ))}</div>}
+            </section>
+            <section className="rounded-3xl border border-hairline bg-surface p-5 shadow-soft sm:p-6" aria-label="Businesses by payment state">
+              <h2 className="mb-1 font-display text-base font-bold tracking-tight">Businesses by payment state</h2>
+              <p className="mb-4 text-xs text-muted-foreground">From the businesses loaded below.{cappedNote}</p>
+              {tenantsOk === false
+                ? <p className="text-sm text-muted-foreground">Payment states could not be loaded. Retry above.</p>
+                : statusCounts.length === 0
+                  ? <p className="text-sm text-muted-foreground">No businesses yet.</p>
+                  : <div className="space-y-3">{statusCounts.map((st) => (
+                      <HBar key={st.label} label={st.label} value={st.count} max={Math.max(...statusCounts.map((x) => x.count), 1)} muted={st.label !== 'Active'} />
+                    ))}</div>}
+            </section>
           </div>
+
+          {/* One calm status line instead of three detail cards */}
+          <p id="owner-system-health" className="scroll-mt-24 rounded-2xl border border-hairline bg-surface px-5 py-3 text-sm text-muted-foreground">
+            {platformStats?.system
+              ? <>BurFlow is <strong className={platformStats.system.status === 'ok' ? 'text-success-300' : 'text-error-300'}>{platformStats.system.status === 'ok' ? 'working' : humanise(platformStats.system.status)}</strong> (running {formatUptime(platformStats.system.uptimeSeconds)}). </>
+              : 'BurFlow status could not be loaded. '}
+            {platformStats?.whop
+              ? <>Billing is <strong className={platformStats.whop.ready ? 'text-success-300' : 'text-warning-300'}>{platformStats.whop.ready ? 'ready to sell' : 'not ready to sell yet'}</strong>. </>
+              : null}
+            {platformStats?.knowledge
+              ? <>{platformStats.knowledge.documentsTotal} business files added{platformStats.knowledge.documentsFailed ? <>, <strong className="text-error-300">{platformStats.knowledge.documentsFailed} failed</strong></> : ''}.</>
+              : null}
+          </p>
           </>
         )}
 
@@ -1187,20 +1178,18 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                             {statusLabel(t.subscriptionStatus)}
                           </span>
                         </div>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                        <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                           <span className="flex items-center gap-1"><Mail className="size-3" /> {t.ownerEmail}</span>
-                          <span className="flex items-center gap-1"><Hash className="size-3" /> Web name: {t.slug}</span>
-                          {t.currentPeriodEnd && (
-                            <span className="flex items-center gap-1"><Calendar className="size-3" /> Current period ends {formatDate(t.currentPeriodEnd)}</span>
-                          )}
-                        </div>
-                        <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-                          <span className="flex items-center gap-1"><MessageSquare className="size-3" /> {t.conversationsCount.toLocaleString()} customer chats</span>
-                          <span className="flex items-center gap-1"><Users className="size-3" /> {t.teamMembersCount} team {t.teamMembersCount === 1 ? "member" : "members"}</span>
-                          <span className="flex items-center gap-1"><FileText className="size-3" /> {t.documentsCount ?? 0} information {t.documentsCount === 1 ? "file" : "files"}{(t.failedDocuments ?? 0) > 0 ? ` · ${t.failedDocuments} failed to load` : ''}</span>
-                          <span className="flex items-center gap-1"><Users className="size-3" /> {t.leadsCount ?? 0} leads captured</span>
-                          <span className="flex items-center gap-1"><TrendingUp className="size-3" /> {t.usageThisMonth ?? 0} of {t.usageLimit ?? '—'} chats used this month</span>
-                        </div>
+                          <span>{t.conversationsCount.toLocaleString()} customer chats</span>
+                          <span>{t.leadsCount ?? 0} leads</span>
+                          <span>{t.documentsCount ?? 0} information {t.documentsCount === 1 ? 'file' : 'files'}{(t.failedDocuments ?? 0) > 0 ? ` · ${t.failedDocuments} failed` : ''}</span>
+                          {t.currentPeriodEnd && <span>Period ends {formatDate(t.currentPeriodEnd)}</span>}
+                        </p>
+                        {(t.usageLimit ?? 0) > 0 && (
+                          <div className="mt-3 max-w-sm">
+                            <UsageBar label="Chats this month" used={t.usageThisMonth ?? 0} total={t.usageLimit ?? 0} />
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -1259,6 +1248,13 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                         </div>
 
                         <button
+                          onClick={() => setShowManage(showManage === t.id ? null : t.id)}
+                          aria-expanded={showManage === t.id}
+                          className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2"
+                        >
+                          Manage {showManage === t.id ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
+                        </button>
+                        <button
                           onClick={() => (isExpanded ? closeDetail() : loadDetail(t.id))}
                           disabled={detailLoading && selectedTenantId !== t.id}
                           className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
@@ -1268,6 +1264,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                         </button>
                       </div>
                     </div>
+                    {showManage === t.id && (
                     <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-hairline pt-3">
                       <div className="flex items-center gap-1.5">
                         <input
@@ -1375,6 +1372,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                         </button>
                       )}
                     </div>
+                    )}
                   </div>
 
                   {isExpanded && (
@@ -1503,21 +1501,7 @@ function TenantDetailPanel({ detail, loading }: { detail: TenantDetail | null; l
                   { label: "Information collections", used: detail.stats.totalKnowledgeBases, limit: limits.knowledgeBases },
                   { label: "Team Members", used: detail.teamMembers.length, limit: limits.teamMembers },
                 ].map(({ label, used, limit }) => (
-                  <div key={label}>
-                    <div className="mb-1 flex justify-between text-xs">
-                      <span className="text-muted-foreground">{label}</span>
-                      <span className="tabular-nums">{used.toLocaleString()} / {limit.toLocaleString()}</span>
-                    </div>
-                    <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
-                      <div
-                        className={cn(
-                          "h-full rounded-full transition-all",
-                          usagePercent(used, limit) > 90 ? "bg-error-300" : usagePercent(used, limit) > 70 ? "bg-warning-300" : "bg-primary",
-                        )}
-                        style={{ width: Math.min(usagePercent(used, limit), 100) + "%" }}
-                      />
-                    </div>
-                  </div>
+                  <UsageBar key={label} label={label} used={used} total={limit} />
                 ))}
               </div>
             </div>
@@ -1529,22 +1513,29 @@ function TenantDetailPanel({ detail, loading }: { detail: TenantDetail | null; l
             <h4 className="mb-3 flex items-center gap-2 text-sm font-semibold">
               <TrendingUp className="size-4 text-primary" /> How they are using BurFlow
             </h4>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-              {[
-                { icon: <MessageSquare className="size-4" />, label: "Customer chats in total", value: stats.totalConversations },
-                { icon: <MessageSquare className="size-4" />, label: "Chats active now", value: stats.activeConversations },
-                { icon: <Users className="size-4" />, label: "Leads captured", value: stats.totalLeads },
-                { icon: <FileText className="size-4" />, label: "Information files", value: stats.totalDocuments },
-                { icon: <Users className="size-4" />, label: "Team Members", value: stats.teamMembers },
-                { icon: <Key className="size-4" />, label: "Developer keys", value: stats.apiKeys },
-              ].map(({ icon, label, value }) => (
-                <div key={label} className="rounded-xl border border-hairline bg-surface p-3 text-center">
-                  <span className="mb-1 flex justify-center text-muted-foreground">{icon}</span>
-                  <p className="font-display text-lg font-bold tabular-nums">{value.toLocaleString()}</p>
-                  <p className="text-xs uppercase tracking-wider text-muted-foreground">{label}</p>
+              <div className="grid grid-cols-3 gap-3">
+                {[
+                  { label: "Customer chats", value: stats.totalConversations },
+                  { label: "Leads captured", value: stats.totalLeads },
+                  { label: "Information files", value: stats.totalDocuments },
+                ].map(({ label, value }) => (
+                  <div key={label} className="rounded-xl border border-hairline bg-surface p-3 text-center">
+                    <p className="font-display text-lg font-bold tabular-nums">{value.toLocaleString()}</p>
+                    <p className="text-xs text-muted-foreground">{label}</p>
+                  </div>
+                ))}
+              </div>
+              {detail.usage.history.length > 0 && (
+                <div className="mt-5">
+                  <p className="mb-3 text-sm font-medium">Customer chats per day</p>
+                  <DayBars
+                    data={detail.usage.history.slice(-14).map((h) => h.conversations)}
+                    labels={detail.usage.history.slice(-14).map((h) => new Date(h.date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }))}
+                    height={120}
+                    emptyText="No customer chats in this period."
+                  />
                 </div>
-              ))}
-            </div>
+              )}
           </div>
 
           {detail.teamMembers.length > 0 && (
