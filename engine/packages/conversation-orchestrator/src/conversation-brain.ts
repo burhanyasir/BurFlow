@@ -2861,7 +2861,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       try {
         await Promise.race([
           kbProvider.ensureWarm(tenantIdForCheck),
-          new Promise<void>((resolve) => setTimeout(resolve, 900)),
+          new Promise<void>((resolve) => setTimeout(resolve, 2_500)),
         ]);
       } catch {}
     }
@@ -4347,6 +4347,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Filler backstop reply is deterministic with no claims — the
   // verifier replaced the fresh greeting with the generic decline.
   const isFillerReply = !!fillerReply && enrichedResponse === fillerReply;
+  // Deterministic quantity total is grounded by construction (typed
+  // pack card / listed pack price from corpus): the verifier must
+  // not replace it with the generic decline — "two vests total?"
+  // deflected live while "two vests" answered the same pack total.
+  const isQuantityReply = !!quantityAsk && !!advancedAnswer
+    && enrichedResponse === advancedAnswer
+    && /\d+\.\d{2}/.test(enrichedResponse);
   // Last quantity rescue: a priced quantity ask must never end in
   // the generic deflection when a targeted pack retrieval can
   // surface the named product's pack record ("two vests total?"
@@ -4435,7 +4442,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
-  if (tenantOwnKnowledge && !isOrderFlowReply && !isFillerReply) {
+  if (tenantOwnKnowledge && !isOrderFlowReply && !isFillerReply && !isQuantityReply) {
     const preVerifyResponse = enrichedResponse;
     enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
     if (enrichedResponse === OUT_OF_KNOWLEDGE_REPLY && preVerifyResponse !== OUT_OF_KNOWLEDGE_REPLY) {
@@ -4446,6 +4453,9 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // memory.lastResponseText with this response — otherwise the
   // repetition check compares the response to itself and every
   // main-path reply is flagged "identical to previous response".
+  if (quantityAsk) {
+    console.log(`[QuantityTurn] tenant=${tenantId || 'default'} qty=${quantityAsk} intent=${salesIntent} cards=${allCards.length} advanced=${advancedAnswer ? 'yes' : 'no'} decline=${declineReply ? 'yes' : 'no'} final=${enrichedResponse === OUT_OF_KNOWLEDGE_REPLY ? 'decline' : 'answer'}`);
+  }
   const validation = validateResponse(enrichedResponse || responseText, message, memory, ciResult);
   updateMemoryFromBrain(memory, message, enrichedResponse, ciResult, plan, { plannerActionScores: (plan as any).actionScores || [], directorChosenAction: strategy.chosenAction?.action, brainExecutedAction: strategy.chosenAction?.action, ctaDecision: { ctaId: cta.primaryCTA, timing: strategy.cta } });
   checkQualificationCompletion(memory);
@@ -4513,7 +4523,7 @@ funnelStage: ciResult.funnelStage,
     buttonCTR: Object.fromEntries(Object.entries(telemetrySnapshot.byButton).map(([buttonId, record]) => [buttonId, record.ctr])),
   };
 
-  if (!isOrderFlowReply && !isFillerReply) enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
+  if (!isOrderFlowReply && !isFillerReply && !isQuantityReply) enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
   // Natural qualification on buying intent: one question, once.
   const qualify = tenantOwnBusiness && !declineReply && !orderFlow
     ? qualificationPrompt(message, historyTexts, visitorLanguage, capability) : null;
