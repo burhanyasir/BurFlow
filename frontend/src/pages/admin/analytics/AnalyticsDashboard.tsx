@@ -2,11 +2,21 @@ import { useState, useMemo, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
 import { useAnalytics, useSessions, useVisitorFunnel } from '../../../hooks/useConversationIntelligence';
-import { funnelLabel } from '../../../types/conversation-intelligence';
 import { cn } from '../../../utils/cn';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { BarChart3, MessageSquare, CheckCircle2, Target, ArrowRight, AlertTriangle, RefreshCw, MousePointerClick, Wallet } from 'lucide-react';
 import { apiClient } from '../../../lib/api-client';
+
+function plainStage(stage: string): string {
+  const map: Record<string, string> = {
+    greeting: 'Just started', discovery: 'Asking questions', interest: 'Interested',
+    evaluation: 'Comparing options', objection: 'Has concerns',
+    purchase_intent: 'Ready to buy', customer: 'Customer', support: 'Needs help',
+  };
+  if (map[stage]) return map[stage];
+  const words = stage.replace(/[_-]+/g, ' ').trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
 
 const FUNNEL_LABELS: Record<string, string> = {
   page_view: 'Page views',
@@ -15,14 +25,14 @@ const FUNNEL_LABELS: Record<string, string> = {
   cart_view: 'Cart views',
   add_to_cart: 'Add to cart',
   checkout_view: 'Checkout views',
-  hesitation: 'Hesitation',
-  exit_intent: 'Exit intent',
-  proactive_shown: 'Proactive shown',
-  proactive_clicked: 'Proactive clicked',
-  proactive_dismissed: 'Proactive dismissed',
-  widget_open: 'Widget opened',
+  hesitation: 'Paused before acting',
+  exit_intent: 'About to leave',
+  proactive_shown: 'Help prompt shown',
+  proactive_clicked: 'Help prompt clicked',
+  proactive_dismissed: 'Help prompt dismissed',
+  widget_open: 'Chat opened',
   message_sent: 'First message',
-  lead: 'Lead captured',
+  lead: 'Lead shared details',
   booking: 'Leads with booking request',
   purchase: 'Leads with recorded revenue',
 };
@@ -44,8 +54,8 @@ const SOURCE_LABELS: Record<string, string> = {
   search: 'Other search',
   social: 'Other social',
   campaign: 'Campaign',
-  referral: 'Other referral',
-  unknown: 'Unknown',
+  referral: 'Other website',
+  unknown: 'Not known',
 };
 
 function JourneyList({ title, rows, empty }: {
@@ -62,7 +72,7 @@ function JourneyList({ title, rows, empty }: {
             <li key={r.label} className="flex justify-between gap-3">
               <span className="truncate">{r.label}</span>
               <span className="shrink-0 tabular-nums">
-                {r.sessions} sessions{r.detail ? ` \u00b7 ${r.detail}` : ''}
+                {r.sessions} visits{r.detail ? ` \u00b7 ${r.detail}` : ''}
               </span>
             </li>
           ))}
@@ -96,7 +106,7 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
     <Panel>
       <div className="flex items-center justify-between">
         <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight">
-          <MousePointerClick className="size-5" /> Visitor Funnel
+          <MousePointerClick className="size-5" /> Visitor journey
         </h2>
         <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">
           Last {days} days
@@ -107,27 +117,27 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
       ) : error ? (
         <div role="alert" className="mt-5 flex flex-col items-center gap-3 rounded-2xl border border-error-300/40 bg-error-300/10 px-4 py-6 text-center">
           <AlertTriangle className="size-5 text-error-500" aria-hidden />
-          <p className="text-sm text-foreground">Visitor funnel could not be loaded — this is a loading failure, not zero traffic.</p>
+          <p className="text-sm text-foreground">The visitor journey could not be loaded — this is a loading failure, not zero traffic.</p>
           <DashButton variant="ghost" onClick={reload}>
             <RefreshCw className="size-4" /> Retry
           </DashButton>
         </div>
       ) : !hasData ? (
         <p className="py-6 text-center text-sm text-muted-foreground">
-          No visitor behavior yet. Once the widget is live on your site, page, product and cart
-          views, hesitation and proactive-help results will appear here in aggregate.
+          No visitor activity yet. Once chat is live on your website, page, product and cart
+          views and help-prompt results will appear here as totals.
         </p>
       ) : (
         <>
           <p className="mt-3 text-xs text-muted-foreground">
-            Stage totals count any session reaching that stage — they are not a
-            sequential conversion funnel. Percentages compare against page-view
-            sessions and are hidden when a stage has more sessions than page views.
+            Each total counts every visit that reached that step, in any order.
+            Percentages compare against page views and are hidden when a step
+            has more visits than page views.
           </p>
           <div className="mt-5 space-y-3">
             {stages.map((stage) => (
               <div key={stage.type} className="flex flex-col gap-2 rounded-xl border border-hairline bg-surface-2/60 p-3 sm:flex-row sm:items-center sm:gap-3">
-                <span className="text-sm font-medium sm:w-36 sm:shrink-0">{FUNNEL_LABELS[stage.type] || stage.type}</span>
+                <span className="text-sm font-medium sm:w-36 sm:shrink-0">{FUNNEL_LABELS[stage.type] || plainStage(stage.type)}</span>
                 <div className="h-1.5 w-full flex-1 overflow-hidden rounded-full bg-surface-2">
                   <div
                     className="h-full rounded-full bg-gradient-to-r from-primary/25 to-primary/60 transition-all duration-500"
@@ -135,8 +145,8 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
                   />
                 </div>
                 <span className="text-xs tabular-nums text-muted-foreground sm:w-48 sm:shrink-0 sm:text-right">
-                  {stage.sessions} sessions {'\u00b7'} {stage.events} events
-                  {stage.conversionFromPageViewPct != null ? ` \u00b7 ${stage.conversionFromPageViewPct}% vs page-view sessions` : ''}
+                  {stage.sessions} visits {'\u00b7'} {stage.events} actions
+                  {stage.conversionFromPageViewPct != null ? ` \u00b7 ${stage.conversionFromPageViewPct}% of page views` : ''}
                 </span>
               </div>
             ))}
@@ -144,7 +154,7 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
           {(data!.sequentialFunnel || []).length > 0 && (
             <div className="mt-5 rounded-xl border border-hairline bg-surface-2/60 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm font-semibold">Sequential funnel</p>
+                <p className="text-sm font-semibold">Step-by-step journey</p>
                 {compare && data!.comparison && (
                   <DeltaBadge
                     pct={data!.comparison.totalSessionsDeltaPct}
@@ -154,14 +164,14 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
                 )}
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
-                Sessions only count at a step after completing every earlier step in order.
+                A visit only counts at a step after completing every earlier step in order.
                 {data!.sequentialTruncated ? ' This window hit the event scan cap, so counts may undercount.' : ''}
               </p>
               <ol className="mt-3 space-y-2">
                 {data!.sequentialFunnel!.map((step, i) => (
                   <li key={step.type} className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
                     <span className="text-sm font-medium sm:w-36 sm:shrink-0">
-                      {i + 1}. {FUNNEL_LABELS[step.type] || step.type}
+                      {i + 1}. {FUNNEL_LABELS[step.type] || plainStage(step.type)}
                     </span>
                     <div className="h-1.5 w-full flex-1 overflow-hidden rounded-full bg-surface-2">
                       <div
@@ -170,7 +180,7 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
                       />
                     </div>
                     <span className="text-xs tabular-nums text-muted-foreground sm:w-64 sm:shrink-0 sm:text-right">
-                      {step.sessions} sessions
+                      {step.sessions} visits
                       {step.conversionFromPreviousPct != null ? ` · ${step.conversionFromPreviousPct}% of previous step` : ''}
                       {step.conversionFromFirstPct != null ? ` · ${step.conversionFromFirstPct}% of page views` : ''}
                     </span>
@@ -183,7 +193,7 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
                     .filter((d) => ['page_view', 'product_view', 'add_to_cart', 'checkout_view', 'proactive_clicked'].includes(d.type))
                     .map((d) => (
                       <li key={d.type} className="flex flex-wrap justify-between gap-2">
-                        <span>{FUNNEL_LABELS[d.type] || d.type} sessions</span>
+                        <span>{FUNNEL_LABELS[d.type] || plainStage(d.type)} visits</span>
                         <DeltaBadge pct={d.sessionsDeltaPct} delta={d.sessionsDelta} days={days} />
                       </li>
                     ))}
@@ -193,13 +203,13 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
           )}
           {data!.engagementFunnel && (
             <div className="mt-5 rounded-xl border border-hairline bg-surface-2/60 p-4">
-              <p className="text-sm font-semibold">Engagement funnel</p>
+              <p className="text-sm font-semibold">From visit to lead</p>
               <p className="mt-1 text-xs text-muted-foreground">{data!.engagementFunnel.note}</p>
               <ol className="mt-3 space-y-2">
                 {data!.engagementFunnel.stages.map((step, i) => (
                   <li key={step.type} className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
                     <span className="text-sm font-medium sm:w-44 sm:shrink-0">
-                      {i + 1}. {FUNNEL_LABELS[step.type] || step.type}
+                      {i + 1}. {FUNNEL_LABELS[step.type] || plainStage(step.type)}
                     </span>
                     <div className="h-1.5 w-full flex-1 overflow-hidden rounded-full bg-surface-2">
                       <div
@@ -208,23 +218,23 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
                       />
                     </div>
                     <span className="text-xs tabular-nums text-muted-foreground sm:w-72 sm:shrink-0 sm:text-right">
-                      {step.count} {step.unit === 'leads' ? 'leads' : step.unit === 'leads_with_booking' ? 'leads' : step.unit === 'leads_with_recorded_revenue' ? 'leads' : step.basis === 'recorded' ? 'recorded' : 'sessions'}
+                      {step.count} {step.unit === 'leads' ? 'leads' : step.unit === 'leads_with_booking' ? 'leads' : step.unit === 'leads_with_recorded_revenue' ? 'leads' : step.basis === 'recorded' ? 'recorded' : 'visits'}
                       {step.conversionFromPreviousPct != null ? ` · ${step.conversionFromPreviousPct}% of previous step` : ''}
-                      {step.basis === 'recorded' ? ' · not session-joined' : ''}
+                      {step.basis === 'recorded' ? ' · counted separately' : ''}
                     </span>
                   </li>
                 ))}
               </ol>
               {data!.engagementFunnel.recordedTruncated && (
                 <p className="mt-2 text-xs text-muted-foreground">
-                  Recorded stages scanned the most recent leads only and may undercount.
+                  Recorded steps cover the most recent leads only and may undercount.
                 </p>
               )}
             </div>
           )}
           <div className="mt-5 grid gap-4 sm:grid-cols-2">
             <div className="rounded-xl border border-hairline bg-surface-2/60 p-4">
-              <p className="text-sm font-semibold">Proactive help</p>
+              <p className="text-sm font-semibold">Help prompts</p>
               <p className="mt-1 text-sm tabular-nums text-muted-foreground">
                 Shown {data!.proactive.shown} {'\u00b7'} clicked {data!.proactive.clicked} {'\u00b7'} dismissed {data!.proactive.dismissed}
                 {data!.proactive.clickRatePct != null ? ` \u00b7 ${data!.proactive.clickRatePct}% click rate` : ''}
@@ -232,15 +242,15 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
               {(data!.proactive.variants || []).length > 0 && (
                 <div className="mt-3 border-t border-hairline pt-3">
                   <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Playbook A/B
+                    Prompt wording test
                   </p>
                   <ul className="mt-2 space-y-1.5 text-sm text-muted-foreground">
                     {data!.proactive.variants!.map((v) => (
                       <li key={v.variant} className="flex flex-wrap justify-between gap-2">
                         <span className="font-medium text-foreground">
                           {v.variant === 'unassigned'
-                            ? 'Before A/B'
-                            : `Variant ${v.variant.toUpperCase()}${v.variant === 'a' ? ' (control)' : ' (benefit-led)'}`}
+                            ? 'Before the test'
+                            : `Version ${v.variant.toUpperCase()}${v.variant === 'a' ? ' (original)' : ' (benefit-led)'}`}
                           {data!.proactive.leadingVariant === v.variant && (
                             <span className="ml-2 rounded-full bg-ember-soft px-2 py-0.5 text-[11px] font-semibold">
                               leading
@@ -257,7 +267,7 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
                   </ul>
                   {!data!.proactive.leadingVariant && (
                     <p className="mt-2 text-xs text-muted-foreground">
-                      No leader named yet — each variant needs at least{' '}
+                      No winner yet — each version needs at least{' '}
                       {data!.proactive.minShownForLeader ?? 30} shown prompts before the
                       click rates mean anything.
                     </p>
@@ -273,7 +283,7 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
                     <li key={`${t.path}-${t.pageType}`} className="flex justify-between gap-3">
                       <span className="truncate">{t.path}</span>
                       <span className="shrink-0 tabular-nums">
-                        {t.views} views{t.sessions != null ? ` \u00b7 ${t.sessions} sessions` : ''}
+                        {t.views} views{t.sessions != null ? ` \u00b7 ${t.sessions} visits` : ''}
                       </span>
                     </li>
                   ))}
@@ -294,7 +304,7 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
               }))}
             />
             <JourneyList
-              title="Time on page (dwell)"
+              title="Time on page"
               empty="No page exits measured yet."
               rows={(data!.dwellBuckets || []).filter((d) => d.exits > 0).map((d) => ({
                 label: d.bucket,
@@ -322,8 +332,8 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
           {(data!.topJourneys || []).length > 0 && (
             <div className="mt-4">
               <JourneyList
-                title="Top journeys"
-                empty="No journeys yet."
+                title="Common paths"
+                empty="No paths yet."
                 rows={(data!.topJourneys || []).slice(0, 5).map((j) => ({
                   label: j.journey,
                   sessions: j.sessions,
@@ -334,10 +344,8 @@ function VisitorFunnelPanel({ days, compare }: { days: number; compare: boolean 
         </>
       )}
       <p className="mt-4 text-xs text-muted-foreground">
-        Aggregate only: coarse page types, sanitized paths and source buckets with hashed
-        ephemeral sessions. No names, contacts, referrer URLs, fingerprints, replay, or
-        per-visitor records. Visitors who opt out
-        (Do Not Track or a denied consent flag) are never recorded.
+        Totals only — no names, contacts, or records of individual visitors.
+        Visitors who opt out (Do Not Track or declined consent) are never recorded.
       </p>
     </Panel>
   );
@@ -374,7 +382,7 @@ function RoiCentrePanel() {
     try {
       setData(await apiClient.get<RevenueAttribution>('/leads/revenue-attribution'));
     } catch (err: any) {
-      setError(err?.message || 'Failed to load revenue attribution');
+      setError(err?.message || 'Failed to load recorded sales');
     } finally { setLoading(false); }
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -383,23 +391,23 @@ function RoiCentrePanel() {
     <Panel>
       <div className="flex items-center justify-between">
         <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight">
-          <Wallet className="size-5" /> ROI centre \u2014 assisted revenue
+          <Wallet className="size-5" /> Sales from chats
         </h2>
         <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">
           Recorded values only
         </span>
       </div>
       {loading ? (
-        <div className="mt-5 h-32 animate-pulse rounded-2xl border border-hairline bg-surface" aria-label="Loading revenue attribution" />
+        <div className="mt-5 h-32 animate-pulse rounded-2xl border border-hairline bg-surface" aria-label="Loading recorded sales" />
       ) : error ? (
         <div role="alert" className="py-6 text-center">
-          <p className="text-sm text-muted-foreground">Revenue attribution unavailable: {error}</p>
+          <p className="text-sm text-muted-foreground">Recorded sales unavailable: {error}</p>
           <DashButton variant="ghost" className="mt-3" onClick={load}><RefreshCw className="size-4" /> Retry</DashButton>
         </div>
       ) : data && data.currencies.length === 0 ? (
         <p className="py-6 text-center text-sm text-muted-foreground">
-          No assisted revenue recorded yet. When a lead becomes a sale, record its value in
-          Leads \u2192 Record assisted revenue and it will appear here. Nothing is estimated from
+          No sales recorded yet. When a lead becomes a sale, record its value in
+          Leads \u2192 Record a sale and it will appear here. Nothing is estimated from
           conversations or bookings.
         </p>
       ) : data ? (
@@ -407,20 +415,20 @@ function RoiCentrePanel() {
           <div className="mt-5 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             {data.currencies.map(c => (
               <div key={c.currency} className="rounded-xl border border-hairline bg-surface-2/60 p-4">
-                <p className="text-xs font-medium text-muted-foreground">Assisted revenue ({c.currency})</p>
+                <p className="text-xs font-medium text-muted-foreground">Recorded sales ({c.currency})</p>
                 <p className="mt-1 text-xl font-bold tabular-nums sm:text-2xl">{money(c.assistedRevenue, c.currency)}</p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  {c.recordedDeals} recorded {c.recordedDeals === 1 ? 'deal' : 'deals'} \u00b7 avg {money(c.averageDeal, c.currency)} \u00b7 largest {money(c.largestDeal, c.currency)}
+                  {c.recordedDeals} recorded {c.recordedDeals === 1 ? 'sale' : 'sales'} \u00b7 average {money(c.averageDeal, c.currency)} \u00b7 largest {money(c.largestDeal, c.currency)}
                 </p>
               </div>
             ))}
             <div className="rounded-xl border border-hairline bg-surface-2/60 p-4">
-              <p className="text-xs font-medium text-muted-foreground">Coverage</p>
+              <p className="text-xs font-medium text-muted-foreground">Leads with a sale recorded</p>
               <p className="mt-1 text-xl font-bold tabular-nums sm:text-2xl">
                 {data.funnel.revenueCoveragePct != null ? `${data.funnel.revenueCoveragePct}%` : '\u2014'}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                {data.funnel.recordedDeals} of {data.funnel.leads} leads carry a recorded value
+                {data.funnel.recordedDeals} of {data.funnel.leads} leads have a recorded sale
               </p>
             </div>
             <div className="rounded-xl border border-hairline bg-surface-2/60 p-4">
@@ -434,7 +442,7 @@ function RoiCentrePanel() {
           </div>
           {data.bySource.some(r => r.recordedDeals > 0) && (
             <div className="mt-4 rounded-xl border border-hairline bg-surface-2/60 p-4">
-              <p className="text-sm font-semibold">By lead source</p>
+              <p className="text-sm font-semibold">Where recorded sales came from</p>
               <ul className="mt-1 space-y-1 text-sm text-muted-foreground">
                 {data.bySource.filter(r => r.recordedDeals > 0).map(r => (
                   <li key={r.source} className="flex justify-between gap-3">
@@ -504,7 +512,7 @@ export default function AnalyticsDashboard() {
   if (error) {
     return (
       <DashboardLayout>
-        <PageHead title="Analytics" sub="Intelligence metrics for your sales agent conversations." />
+        <PageHead title="Results" sub="See whether chats are turning into leads, bookings and sales." />
         <Panel className="text-center">
           <AlertTriangle className="mx-auto h-8 w-8 text-muted-foreground" />
           <p className="mt-3 text-sm text-muted-foreground">{error}</p>
@@ -521,10 +529,10 @@ export default function AnalyticsDashboard() {
   return (
     <DashboardLayout>
       <PageHead
-        title="Analytics"
-        sub="Intelligence metrics for your sales agent conversations."
+        title="Results"
+        sub="See whether chats are turning into leads, bookings and sales."
         actions={
-          <div className="grid w-full grid-cols-2 gap-1 rounded-3xl border border-hairline bg-surface p-1 sm:inline-flex sm:w-auto sm:flex-wrap sm:items-center sm:rounded-full" role="group" aria-label="Visitor funnel range">
+          <div className="grid w-full grid-cols-2 gap-1 rounded-3xl border border-hairline bg-surface p-1 sm:inline-flex sm:w-auto sm:flex-wrap sm:items-center sm:rounded-full" role="group" aria-label="Visitor journey date range">
             {DATE_RANGES.map(r => (
               <button
                 key={r}
@@ -564,25 +572,25 @@ export default function AnalyticsDashboard() {
           icon={<MessageSquare className="size-4" />}
           label="Conversations"
           value={String(sessionsData?.total ?? sessions.length)}
-          hint={intelSessions.length > 0 ? `${intelSessions.length} of the ${sessions.length} most recent have intelligence` : `Most recent ${sessions.length} loaded`}
+          hint={intelSessions.length > 0 ? `${intelSessions.length} of the ${sessions.length} most recent have chat notes` : `Most recent ${sessions.length} loaded`}
         />
         <StatCard
           icon={<CheckCircle2 className="size-4" />}
-          label="Avg Confidence"
+          label="Answer match"
           value={avgConfidence === null ? '—' : `${avgConfidence}%`}
-          hint={avgConfidence === null ? 'Not measured yet' : 'Across measured sessions'}
+          hint={avgConfidence === null ? 'Not measured yet' : 'Across measured chats'}
         />
         <StatCard
           icon={<Target className="size-4" />}
-          label="Qualification Rate"
+          label="Useful chats"
           value={data?.qualificationCompletionRate != null ? `${data.qualificationCompletionRate}%` : '\u2014'}
-          hint="Lead captured or 3+ turns"
+          hint="Shared contact details or sent 3+ messages"
         />
         <StatCard
           icon={<ArrowRight className="size-4" />}
-          label="Handoff Rate"
+          label="Asked for a person"
           value={data?.handoffRate != null ? `${data.handoffRate}%` : '\u2014'}
-          hint="Transferred to human agents"
+          hint="Share of chats passed to your team"
         />
       </div>
 
@@ -595,18 +603,18 @@ export default function AnalyticsDashboard() {
           days={dateRange === 'Last 7 days' ? 7 : dateRange === 'Last 30 days' ? 30 : 90}
           compare={compare}
         />
-        <p className="mt-2 text-xs text-muted-foreground">The range above applies to the visitor funnel, sequential funnel and previous-period comparison. Panels below cover the most recent {sessions.length} sessions loaded{sessionsData && sessionsData.total > sessions.length ? ` of ${sessionsData.total} total` : ''}; conversation volume always shows the last 7 days.</p>
+        <p className="mt-2 text-xs text-muted-foreground">The date range above applies to the visitor journey and the comparison with the previous period. Panels below cover the most recent {sessions.length} chats loaded{sessionsData && sessionsData.total > sessions.length ? ` of ${sessionsData.total} total` : ''}; chats per day always shows the last 7 days.</p>
       </div>
 
       {intelSessions.length === 0 ? (
         <EmptyState
           icon={<BarChart3 className="size-6" />}
-          title="No analytics data yet"
-          body="Analytics will appear once your sales agent has conversations with customers."
+          title="No results yet"
+          body="Results will appear once your agent starts chatting with visitors."
           actions={
             <>
               <DashButton onClick={() => navigate('/dashboard/widget')}>
-                Install Widget
+                Check website chat
               </DashButton>
               <DashButton variant="ghost" onClick={reload}>
                 <RefreshCw className="size-4" /> Refresh
@@ -619,11 +627,11 @@ export default function AnalyticsDashboard() {
           {/* Daily trend */}
           <Panel>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold tracking-tight">Conversation Volume</h2>
+              <h2 className="text-lg font-bold tracking-tight">Chats per day</h2>
               <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">Last 7 days</span>
             </div>
             {sessions.length === 0 ? (
-              <p className="py-8 text-center text-sm text-muted-foreground">No data available</p>
+              <p className="py-8 text-center text-sm text-muted-foreground">No chats in the last 7 days.</p>
             ) : (
               <div className="mt-6">
                 <div className="flex h-36 items-end gap-1.5">
@@ -651,15 +659,15 @@ export default function AnalyticsDashboard() {
           {/* Funnel stages */}
           <Panel>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold tracking-tight">Conversation Stage Distribution</h2>
+              <h2 className="text-lg font-bold tracking-tight">Where chats ended up</h2>
               {data?.stageDistribution && data.stageDistribution.length > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{data.stageDistribution.length} stages</span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{data.stageDistribution.length} groups</span>
               )}
             </div>
             {data?.stageDistribution && data.stageDistribution.length > 0 ? (
               <>
               <p className="mt-2 text-xs text-muted-foreground">
-                Share of measured conversations ending at each stage — not a conversion rate between stages.
+                Share of measured chats ending at each point — not a conversion rate between points.
               </p>
               <div className="mt-5 space-y-3">
                 {(() => {
@@ -668,7 +676,7 @@ export default function AnalyticsDashboard() {
                     const pct = t > 0 ? Math.round((item.count / t) * 100) : 0;
                     return (
                       <div key={item.stage} className="flex flex-col gap-2 rounded-xl border border-hairline bg-surface-2/60 p-3 sm:flex-row sm:items-center sm:gap-3">
-                        <span className="text-sm font-medium sm:w-28 sm:shrink-0">{funnelLabel(item.stage)}</span>
+                        <span className="text-sm font-medium sm:w-28 sm:shrink-0">{plainStage(item.stage)}</span>
                         <div className="h-1.5 w-full flex-1 overflow-hidden rounded-full bg-surface-2">
                           <div
                             className="h-full rounded-full bg-gradient-to-r from-primary/25 to-primary/60 transition-all duration-500"
@@ -683,7 +691,7 @@ export default function AnalyticsDashboard() {
               </div>
               </>
             ) : (
-              <p className="py-6 text-center text-sm text-muted-foreground">No stage distribution data available.</p>
+              <p className="py-6 text-center text-sm text-muted-foreground">Nothing here yet.</p>
             )}
           </Panel>
 
@@ -691,7 +699,7 @@ export default function AnalyticsDashboard() {
           {data?.topObjections && data.topObjections.length > 0 && (
             <Panel>
               <div className="flex items-center justify-between">
-                <h2 className="text-lg font-bold tracking-tight">Top Objections</h2>
+                <h2 className="text-lg font-bold tracking-tight">Main concerns</h2>
                 <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{data.topObjections.length} topics</span>
               </div>
               <div className="mt-5 space-y-3">
@@ -705,7 +713,7 @@ export default function AnalyticsDashboard() {
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-3">
                             <p className="truncate text-sm font-medium">{o.name}</p>
-                            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{o.count ?? 0} sessions {'\u00b7'} {pct}% of objection mentions</span>
+                            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{o.count ?? 0} chats {'\u00b7'} {pct}% of concerns raised</span>
                           </div>
                           <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-2">
                             <div

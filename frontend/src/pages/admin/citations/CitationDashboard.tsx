@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, FileText, Gauge, Quote, RefreshCw } from 'lucide-react';
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
@@ -26,7 +27,7 @@ interface TopDocument {
 type Section = 'overview' | 'distribution' | 'documents';
 
 const CONFIDENCE_LABELS = ['low', 'medium', 'high'] as const;
-const CONFIDENCE_TEXT: Record<string, string> = { low: 'Low (<30%)', medium: 'Medium (30–70%)', high: 'High (>70%)' };
+const CONFIDENCE_TEXT: Record<string, string> = { low: 'Weak match (under 30%)', medium: 'Fair match (30–70%)', high: 'Strong match (over 70%)' };
 const CONFIDENCE_BAR: Record<string, string> = { low: 'bg-error-500', medium: 'bg-warning-500', high: 'bg-success' };
 const CONFIDENCE_DOT: Record<string, string> = { low: 'bg-error-500', medium: 'bg-warning-500', high: 'bg-success' };
 const pct = (v: number) => Math.round((v ?? 0) * ((v ?? 1) <= 1 ? 100 : 1));
@@ -55,6 +56,7 @@ function SectionError({ message, onRetry }: { message: string; onRetry: () => vo
 }
 
 export default function CitationDashboard() {
+  const navigate = useNavigate();
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [distribution, setDistribution] = useState<ConfidenceBucket[]>([]);
   const [topDocs, setTopDocs] = useState<TopDocument[]>([]);
@@ -74,7 +76,7 @@ export default function CitationDashboard() {
       setOverview(await overviewRes.value.json());
     } else {
       setOverview(null);
-      nextErrors.overview = 'Citation overview could not be loaded, so these totals are unavailable — not zero.';
+      nextErrors.overview = 'These totals could not be loaded, so they are unavailable — not zero.';
     }
 
     if (distRes.status === 'fulfilled' && distRes.value.ok) {
@@ -82,7 +84,7 @@ export default function CitationDashboard() {
       setDistribution(body.distribution || []);
     } else {
       setDistribution([]);
-      nextErrors.distribution = 'The confidence distribution could not be loaded.';
+      nextErrors.distribution = 'How well answers matched could not be loaded.';
     }
 
     if (docsRes.status === 'fulfilled' && docsRes.value.ok) {
@@ -91,7 +93,7 @@ export default function CitationDashboard() {
       setTopDocs(sorted);
     } else {
       setTopDocs([]);
-      nextErrors.documents = 'Top cited documents could not be loaded.';
+      nextErrors.documents = 'Documents used most could not be loaded.';
     }
 
     setErrors(nextErrors);
@@ -108,8 +110,8 @@ export default function CitationDashboard() {
   return (
     <DashboardLayout>
       <PageHead
-        title="Citations"
-        sub="Which knowledge sources your sales agent actually quoted, and how confident those matches were."
+        title="Where answers came from"
+        sub="Which of your business-info documents your agent quoted when answering visitors."
         actions={
           <DashButton variant="ghost" onClick={loadData} disabled={loading}>
             <RefreshCw className={`size-4 ${loading ? 'animate-spin' : ''}`} /> Refresh
@@ -119,7 +121,7 @@ export default function CitationDashboard() {
 
       <div className="space-y-6">
         {loading ? (
-          <div className="grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-3" aria-label="Loading citations">
+          <div className="grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-3" aria-label="Loading answer sources">
             {[0, 1, 2].map((i) => (
               <div key={i} className="h-36 animate-pulse rounded-2xl border border-hairline bg-surface" />
             ))}
@@ -127,12 +129,17 @@ export default function CitationDashboard() {
         ) : allEmpty ? (
           <EmptyState
             icon={<Quote className="size-6" />}
-            title="No citations yet"
-            body="When your sales agent answers from your knowledge base, the sources it quoted and their match confidence will appear here."
+            title="No answers quoted yet"
+            body="When your agent answers from your business info, the documents it quoted will appear here. Adding clear business info helps it answer more questions."
             actions={
-              <DashButton variant="ghost" onClick={loadData}>
-                <RefreshCw className="size-4" /> Refresh
-              </DashButton>
+              <>
+                <DashButton onClick={() => navigate('/dashboard/knowledge')}>
+                  Review business info
+                </DashButton>
+                <DashButton variant="ghost" onClick={loadData}>
+                  <RefreshCw className="size-4" /> Refresh
+                </DashButton>
+              </>
             }
           />
         ) : (
@@ -143,37 +150,37 @@ export default function CitationDashboard() {
               <div className="grid grid-cols-1 gap-3 tabular-nums sm:gap-4 md:grid-cols-3">
                 <StatCard
                   icon={<Quote className="size-4" />}
-                  label="Total citations"
+                  label="Answers quoted"
                   value={String(overview?.totalCitations ?? '—')}
                   hint="Across all conversations"
                 />
                 <StatCard
                   icon={<FileText className="size-4" />}
-                  label="Unique documents referenced"
+                  label="Documents used"
                   value={String(overview?.uniqueDocuments ?? '—')}
-                  hint="Knowledge sources cited"
+                  hint="Business-info documents quoted"
                 />
                 <StatCard
                   icon={<Gauge className="size-4" />}
-                  label="Average citation confidence"
+                  label="Average match strength"
                   value={avgConfidence === null ? '—' : `${avgConfidence}%`}
-                  hint={avgConfidence === null ? 'Not measured yet' : 'Mean match score of cited passages'}
+                  hint={avgConfidence === null ? 'Not measured yet' : 'How closely quoted text matched the question'}
                 />
               </div>
             )}
 
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">Confidence distribution</h2>
+              <h2 className="text-lg font-bold tracking-tight">How well answers matched</h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                How strongly the cited passages matched the questions they answered. A large low-confidence
-                share usually means the knowledge base is missing content visitors ask about.
+                How closely the quoted text matched each question. Many weak matches usually
+                mean your business info is missing something visitors ask about.
               </p>
               <div className="mt-5">
                 {errors.distribution ? (
                   <SectionError message={errors.distribution} onRetry={loadData} />
                 ) : distribution.length === 0 || distributionTotal === 0 ? (
                   <p className="py-6 text-center text-sm text-muted-foreground">
-                    No citation data yet — the distribution appears once citations are recorded.
+                    Nothing here yet — this appears once your agent quotes your business info in answers.
                   </p>
                 ) : (
                   <>
@@ -222,16 +229,16 @@ export default function CitationDashboard() {
             </Panel>
 
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">Top cited documents</h2>
+              <h2 className="text-lg font-bold tracking-tight">Documents used most</h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                The sources your sales agent leans on most. Keep these accurate and up to date first.
+                The documents your agent uses most. Keep these accurate and up to date first.
               </p>
               <div className="mt-5">
                 {errors.documents ? (
                   <SectionError message={errors.documents} onRetry={loadData} />
                 ) : topDocs.length === 0 ? (
                   <p className="py-6 text-center text-sm text-muted-foreground">
-                    No documents cited yet — they will appear here as citations are recorded in conversations.
+                    No documents quoted yet — they will appear here as your agent answers from your business info.
                   </p>
                 ) : (
                   <>
@@ -242,17 +249,17 @@ export default function CitationDashboard() {
                           <p className="break-words text-sm font-semibold">{doc.documentName || 'Deleted document'}</p>
                           <dl className="mt-3 grid grid-cols-3 gap-2 text-center">
                             <div>
-                              <dt className="text-[11px] uppercase tracking-wider text-muted-foreground">Citations</dt>
+                              <dt className="text-[11px] uppercase tracking-wider text-muted-foreground">Times quoted</dt>
                               <dd className="mt-0.5 text-sm font-bold tabular-nums">{doc.citationCount}</dd>
                             </div>
                             <div>
-                              <dt className="text-[11px] uppercase tracking-wider text-muted-foreground">Avg confidence</dt>
+                              <dt className="text-[11px] uppercase tracking-wider text-muted-foreground">Match</dt>
                               <dd className={`mt-0.5 text-sm font-bold tabular-nums ${confidenceTextClass(pct(doc.avgConfidence))}`}>
                                 {pct(doc.avgConfidence)}%
                               </dd>
                             </div>
                             <div>
-                              <dt className="text-[11px] uppercase tracking-wider text-muted-foreground">Last cited</dt>
+                              <dt className="text-[11px] uppercase tracking-wider text-muted-foreground">Last used</dt>
                               <dd className="mt-0.5 text-sm tabular-nums text-muted-foreground">{formatDate(doc.lastCited)}</dd>
                             </div>
                           </dl>
@@ -262,13 +269,13 @@ export default function CitationDashboard() {
                     {/* Table on wider screens */}
                     <div className="hidden overflow-x-auto md:block">
                       <table className="w-full text-sm">
-                        <caption className="sr-only">Documents ranked by how often they were cited, with average match confidence and last cited date</caption>
+                        <caption className="sr-only">Documents ranked by how often they were quoted in answers</caption>
                         <thead>
                           <tr className="border-b border-hairline">
                             <th scope="col" className="py-2 pr-4 text-left font-medium text-muted-foreground">Document</th>
-                            <th scope="col" className="px-4 py-2 text-right font-medium text-muted-foreground">Citations</th>
-                            <th scope="col" className="px-4 py-2 text-right font-medium text-muted-foreground">Avg confidence</th>
-                            <th scope="col" className="py-2 pl-4 text-right font-medium text-muted-foreground">Last cited</th>
+                            <th scope="col" className="px-4 py-2 text-right font-medium text-muted-foreground">Times quoted</th>
+                            <th scope="col" className="px-4 py-2 text-right font-medium text-muted-foreground">Match</th>
+                            <th scope="col" className="py-2 pl-4 text-right font-medium text-muted-foreground">Last used</th>
                           </tr>
                         </thead>
                         <tbody>

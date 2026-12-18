@@ -1,15 +1,37 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Badge } from '../../../components/ui/Badge';
 import { Pagination } from '../../../components/ui/Pagination';
 import { DashboardLayout } from '../../../components/dashboard';
 import { DashButton, EmptyState, PageHead, Panel } from '../../../components/dash/ui';
 import { fetchFollowUps, updateFollowUp, assignSessionOwner } from '../../../hooks/useConversationIntelligence';
-import { personaLabel, followUpReasonLabel, statusLabel, statusVariant } from '../../../types/conversation-intelligence';
+import { statusVariant } from '../../../types/conversation-intelligence';
 import type { FollowUpSummary } from '../../../types/conversation-intelligence';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 
 type UrgencyGroup = 'overdue' | 'today' | 'upcoming' | 'nodate';
+
+function plainWords(value?: string | null): string {
+  if (!value) return 'Not known';
+  const words = value.replace(/[_-]+/g, ' ').trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+function plainStatus(status: string): string {
+  const map: Record<string, string> = {
+    new: 'New', working: 'In progress', qualified: 'Ready to contact',
+    won: 'Won', lost: 'Lost', archived: 'Archived',
+  };
+  return map[status] || plainWords(status);
+}
+function plainReason(reason?: string | null): string {
+  const map: Record<string, string> = {
+    high_buying_intent: 'Keen to buy', abandoned: 'Left mid-chat',
+    purchase_intent: 'Ready to buy', needs_followup: 'Needs follow-up',
+    booking_requested: 'Booking requested', sales_qualified: 'Ready to contact',
+    stale_unassigned: 'Waiting, nobody assigned',
+  };
+  return (reason && map[reason]) || plainWords(reason);
+}
 
 const GROUP_META: { id: UrgencyGroup; label: string; hint: string }[] = [
   { id: 'overdue', label: 'Overdue', hint: 'Due date has passed' },
@@ -48,6 +70,7 @@ function dueLabel(fu: FollowUpSummary): string | null {
 }
 
 export default function FollowUpQueuePage() {
+  const navigate = useNavigate();
   const [followups, setFollowups] = useState<FollowUpSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
@@ -88,7 +111,7 @@ export default function FollowUpQueuePage() {
   // (snoozed rows resurface after the snooze) — the row really leaves.
   const handleAction = async (fu: FollowUpSummary, action: 'complete' | 'snooze') => {
     if (!fu.leadId) {
-      setActionError('This follow-up has no lead record to update.');
+      setActionError('This follow-up cannot be updated because the lead details are missing.');
       return;
     }
     setPendingId(fu.leadId);
@@ -123,8 +146,8 @@ export default function FollowUpQueuePage() {
     <DashboardLayout>
       <div className="space-y-6">
         <PageHead
-          title="Follow-up Queue"
-          sub={`${total} conversation${total === 1 ? '' : 's'} requiring follow-up, grouped by urgency.`}
+          title="Follow-ups"
+          sub={`${total} ${total === 1 ? 'person' : 'people'} to follow up with, most urgent first.`}
         />
 
         {actionError && (
@@ -153,7 +176,8 @@ export default function FollowUpQueuePage() {
           <EmptyState
             icon={<CheckCircle2 className="size-6" />}
             title="All caught up"
-            body="No follow-ups needed right now. New follow-ups will appear here, grouped by urgency, as conversations need attention."
+            body="Nothing needs following up right now. New follow-ups will appear here, most urgent first."
+            actions={<DashButton onClick={() => navigate('/dashboard/leads')}>View leads</DashButton>}
           />
         ) : (
           grouped.map(group => (
@@ -185,7 +209,7 @@ export default function FollowUpQueuePage() {
                           </Link>
                           <p className="mt-0.5 text-xs text-muted-foreground">
                             {fu.email && (fu.name || fu.company) ? `${fu.email} · ` : ''}
-                            {fu.turnCount} turns · {personaLabel(fu.persona)} · {fu.owner || 'Unassigned'}
+                            {fu.turnCount} messages · {plainWords(fu.persona)} · {fu.owner || 'Nobody assigned'}
                           </p>
                           {due && (
                             <p className={`mt-1 text-xs font-semibold ${group.id === 'overdue' ? 'text-error-500' : 'text-muted-foreground'}`}>
@@ -193,29 +217,29 @@ export default function FollowUpQueuePage() {
                             </p>
                           )}
                           <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                            <Badge variant="warning" size="sm">{followUpReasonLabel(fu.followUpReason)}</Badge>
-                            <Badge variant={statusVariant(fu.status || 'new')} size="sm">{statusLabel(fu.status || 'new')}</Badge>
+                            <Badge variant="warning" size="sm">{plainReason(fu.followUpReason)}</Badge>
+                            <Badge variant={statusVariant(fu.status || 'new')} size="sm">{plainStatus(fu.status || 'new')}</Badge>
                             {fu.buyingIntentDetected && (
                               <span className="text-xs font-semibold text-success-500">Buying intent</span>
                             )}
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:justify-end">
-                          <label className="sr-only" htmlFor={`assign-${fu.sessionId}`}>Assign owner for {name}</label>
+                          <label className="sr-only" htmlFor={`assign-${fu.sessionId}`}>Who should follow up with {name}?</label>
                           <select
                             id={`assign-${fu.sessionId}`}
                             className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                             value={fu.owner || ''}
                             onChange={e => handleAssign(fu.sessionId, e.target.value)}
                           >
-                            <option value="">Assign</option>
+                            <option value="">Assign to…</option>
                             <option value="me">Assign to me</option>
                           </select>
                           <DashButton disabled={pending} onClick={() => handleAction(fu, 'complete')}>
-                            {pending ? 'Saving…' : 'Complete'}
+                            {pending ? 'Saving…' : 'Done'}
                           </DashButton>
                           <DashButton variant="ghost" disabled={pending} onClick={() => handleAction(fu, 'snooze')}>
-                            Snooze {snoozeDays}d
+                            Remind me in {snoozeDays} days
                           </DashButton>
                         </div>
                       </div>

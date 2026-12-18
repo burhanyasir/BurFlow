@@ -14,11 +14,11 @@ import { planIntentFromSearchParams, planDisplayName } from '../../../lib/plan-i
 const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', href: '/dashboard' },
   { label: 'Conversations', href: '/dashboard/conversations' },
-  { label: 'Analytics', href: '/dashboard/analytics' },
-  { label: 'Knowledge', href: '/dashboard/knowledge' },
-  { label: 'Widget', href: '/dashboard/widget' },
+  { label: 'Results', href: '/dashboard/analytics' },
+  { label: 'Business info', href: '/dashboard/knowledge' },
+  { label: 'Website chat', href: '/dashboard/widget' },
   { label: 'Billing', href: '/dashboard/billing', active: true },
-  { label: 'Onboarding', href: '/dashboard/onboarding' },
+  { label: 'Setup guide', href: '/dashboard/onboarding' },
 ];
 
 interface PlanLimits {
@@ -186,7 +186,7 @@ export default function BillingDashboard() {
       setCheckoutPlan(null);
       addToast(
         err?.status === 403
-          ? 'Your role cannot change billing. Ask the workspace owner.'
+          ? 'Your role cannot change billing. Ask the business owner.'
           : err?.message || 'Checkout is temporarily unavailable. Please try again shortly.',
         'error',
       );
@@ -200,7 +200,7 @@ export default function BillingDashboard() {
     if (action === 'cancel' && !window.confirm(
       currentSub?.whopMembershipId
         ? 'Your membership is billed through Whop — continue to Whop to cancel it there?'
-        : 'Cancel your subscription now? Your workspace moves to the Free plan immediately.',
+        : 'Cancel your subscription now? Your business moves to the Free plan immediately.',
     )) return;
     setBillingAction(action);
     try {
@@ -218,7 +218,7 @@ export default function BillingDashboard() {
         addToast(err.message || 'Manage this membership in Whop.', 'info');
         window.open(portalUrl, '_blank', 'noopener');
       } else if (err?.status === 403) {
-        addToast('Only the workspace owner can change the subscription.', 'error');
+        addToast('Only the business owner can change the subscription.', 'error');
       } else {
         addToast(err?.message || `Failed to ${action} subscription`, 'error');
       }
@@ -290,7 +290,7 @@ export default function BillingDashboard() {
       <div className="space-y-6">
         <PageHead
           title="Billing"
-          sub={`Your autonomous AI sales agent for ${workspaceName} — plan, usage and billing in one place`}
+          sub={`Your plan, usage and payments for ${workspaceName}.`}
           actions={
             <>
               <DashButton variant="ghost" onClick={loadData}><RefreshCw className="size-4" /> Refresh</DashButton>
@@ -326,7 +326,7 @@ export default function BillingDashboard() {
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
               <StatCard icon={<CreditCard className="size-4" />} label="Current plan" value={currentSub.planName} hint={statusLabel(currentSub)} />
               <StatCard icon={<MessageSquare className="size-4" />} label="Conversations this month" value={currentSub.conversationsUsed.toLocaleString()} hint={`${currentSub.conversationsLimit.toLocaleString()} included in your plan`} />
-              <StatCard icon={<FileText className="size-4" />} label="Documents used" value={`${currentSub.documentsUsed.toLocaleString()} / ${currentSub.documentsLimit.toLocaleString()}`} hint="Across all knowledge bases" />
+              <StatCard icon={<FileText className="size-4" />} label="Documents used" value={`${currentSub.documentsUsed.toLocaleString()} / ${currentSub.documentsLimit.toLocaleString()}`} hint="Business-info documents in your plan" />
             </div>
 
             <Panel>
@@ -353,7 +353,7 @@ export default function BillingDashboard() {
             </Panel>
 
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">Subscription</h2>
+              <h2 className="text-lg font-bold tracking-tight">Your plan</h2>
               <dl className="mt-4 space-y-2 text-sm text-muted-foreground">
                 <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Status:</dt><dd>{statusLabel(currentSub)}</dd></div>
                 {fmtDate(currentSub.trialEnd) && currentSub.onTrial && (
@@ -369,9 +369,9 @@ export default function BillingDashboard() {
                   <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Cancelled on:</dt><dd>{fmtDate(currentSub.cancelledAt)}</dd></div>
                 )}
                 {currentSub.status === 'past_due' && fmtDate(currentSub.pastDueGraceEndsAt) && (
-                  <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Payment grace ends:</dt><dd>{fmtDate(currentSub.pastDueGraceEndsAt)} — update your payment method in Whop before then to keep your plan.</dd></div>
+                  <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Last day to fix payment:</dt><dd>{fmtDate(currentSub.pastDueGraceEndsAt)} — update your payment method in Whop before then to keep your plan.</dd></div>
                 )}
-                <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Billed via:</dt><dd>{currentSub.whopMembershipId ? 'Whop (card and cancellation are managed in Whop)' : currentSub.planId === 'free' ? 'Free plan — no payment method' : 'No Whop membership on file'}</dd></div>
+                <div className="flex flex-wrap gap-x-2"><dt className="font-semibold text-foreground">Paid through:</dt><dd>{currentSub.whopMembershipId ? 'Whop (card and cancellation are managed in Whop)' : currentSub.planId === 'free' ? 'Free plan — no payment method' : 'No Whop membership on file'}</dd></div>
               </dl>
               <div className="mt-5 flex flex-wrap gap-3">
                 <DashButton variant="ghost" onClick={() => handleBillingAction('manage')} disabled={billingAction !== null}>
@@ -389,7 +389,7 @@ export default function BillingDashboard() {
                 )}
               </div>
               {(canCancel || canResume) && !isOwner && (
-                <p className="mt-3 text-xs text-muted-foreground">Only the workspace owner can cancel or resume the subscription.</p>
+                <p className="mt-3 text-xs text-muted-foreground">Only the business owner can cancel or resume the subscription.</p>
               )}
             </Panel>
           </>
@@ -403,9 +403,9 @@ export default function BillingDashboard() {
         ) : (
           <EmptyState
             icon={<CreditCard className="size-6" />}
-            title="No active subscription"
-            body="Subscribe to a plan to continue using the service."
-            actions={<DashButton onClick={() => navigate('/dashboard/onboarding')}>View plans</DashButton>}
+            title="No plan yet"
+            body="Choose a plan to continue using BurFlow."
+            actions={<DashButton onClick={() => navigate('/pricing')}>View plans</DashButton>}
           />
         )}
 
@@ -414,7 +414,7 @@ export default function BillingDashboard() {
                 <div>
                   <h2 className="text-lg font-bold tracking-tight">Plans</h2>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    Scale your digital sales employee as conversation volume grows.
+                    Choose the plan that fits how many conversations you expect.
                     {checkoutConfigured
                       ? ' Upgrades activate after secure Whop checkout.'
                       : serverCheckoutConfigured === false
@@ -423,7 +423,7 @@ export default function BillingDashboard() {
                   </p>
                   {planIntent && currentSub?.planId !== planIntent.plan && (
                     <p className="mt-2 text-sm font-medium text-foreground">
-                      You chose {planDisplayName(planIntent.plan)} ({planIntent.interval === 'year' ? 'annual' : 'monthly'}) before signup — complete checkout below to activate it. Until then your workspace stays on the Free plan.
+                      You chose {planDisplayName(planIntent.plan)} ({planIntent.interval === 'year' ? 'annual' : 'monthly'}) before signup — complete checkout below to activate it. Until then your business stays on the Free plan.
                     </p>
                   )}
                 </div>
@@ -592,7 +592,7 @@ export default function BillingDashboard() {
               <div className="flex items-center gap-3 mb-4">
                 <div className="flex size-8 items-center justify-center rounded-lg bg-primary/10"><Inbox className="size-4 text-primary" /></div>
                 <div>
-                  <h2 className="text-lg font-bold tracking-tight">Contact Support</h2>
+                  <h2 className="text-lg font-bold tracking-tight">Contact support</h2>
                   <p className="text-sm text-muted-foreground">Need help? Send us a message and we'll get back to you.</p>
                 </div>
               </div>

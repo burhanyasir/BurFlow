@@ -6,7 +6,7 @@ import { DashboardLayout } from '../../../components/dashboard';
 import { DashButton, EmptyState, PageHead, Panel } from '../../../components/dash/ui';
 import { AlertTriangle, CalendarClock, Users } from 'lucide-react';
 import { fetchLeads, updateLeadCrm } from '../../../hooks/useConversationIntelligence';
-import { personaLabel, funnelLabel, statusLabel, statusVariant, qualificationLabel, qualificationVariant } from '../../../types/conversation-intelligence';
+import { statusVariant, qualificationVariant } from '../../../types/conversation-intelligence';
 import type { LeadSummary } from '../../../types/conversation-intelligence';
 import { apiClient } from '../../../lib/api-client';
 import {
@@ -48,6 +48,48 @@ interface BookingReminder {
   channel: string;
   status: 'queued' | 'awaiting_timezone' | 'cancelled' | 'sending' | 'sent' | 'failed' | 'expired';
   delivery: 'not_sent' | 'sent' | 'failed';
+}
+
+function plainWords(value?: string | null): string {
+  if (!value) return 'Not known';
+  const words = value.replace(/[_-]+/g, ' ').trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+function plainStatus(status: string): string {
+  const map: Record<string, string> = {
+    new: 'New', working: 'In progress', qualified: 'Ready to contact',
+    won: 'Won', lost: 'Lost', archived: 'Archived',
+  };
+  return map[status] || plainWords(status);
+}
+function plainQualification(value?: string | null): string {
+  const map: Record<string, string> = {
+    sales_qualified: 'Ready to contact', marketing_qualified: 'Interested',
+    unqualified: 'Not ready yet', disqualified: 'Not a fit',
+  };
+  return (value && map[value]) || 'Not ready yet';
+}
+function plainStage(stage?: string | null): string {
+  const map: Record<string, string> = {
+    greeting: 'Just started', discovery: 'Asking questions', interest: 'Interested',
+    evaluation: 'Comparing options', objection: 'Has concerns',
+    purchase_intent: 'Ready to buy', customer: 'Customer', support: 'Needs help',
+  };
+  return (stage && map[stage]) || plainWords(stage);
+}
+function formatQualification(qualification: Record<string, string | number>): string {
+  return Object.entries(qualification)
+    .filter(([k, v]) => v && !(k === 'notes' && v === 'skipped'))
+    .map(([k, v]) => `${plainWords(k)}: ${v}`)
+    .join(' · ');
+}
+function plainReminderStatus(status: string): string {
+  const map: Record<string, string> = {
+    queued: 'scheduled', awaiting_timezone: 'waiting for timezone',
+    cancelled: 'cancelled', sending: 'sending', sent: 'sent',
+    failed: 'failed', expired: 'expired',
+  };
+  return map[status] || plainWords(status).toLowerCase();
 }
 
 const BOOKING_BADGE: Record<BookingStatus, { label: string; variant: 'info' | 'success' | 'error' }> = {
@@ -103,7 +145,7 @@ function BookingActions({ booking, busy, rescheduleOpen, onStatus, onToggleResch
         </button>
       )}
       {booking.date && booking.time && (
-        <DashButton variant="ghost" disabled={busy} onClick={onDownloadIcs}>.ics</DashButton>
+        <DashButton variant="ghost" disabled={busy} onClick={onDownloadIcs}>Calendar file</DashButton>
       )}
       {booking.status !== 'requested' && (
         <DashButton variant="ghost" disabled={busy} onClick={() => onStatus(booking, 'requested')}>Reopen</DashButton>
@@ -153,7 +195,7 @@ function RescheduleForm({ booking, busy, date, time, error, onDate, onTime, onSa
       </div>
       <p className="mt-2 text-xs text-muted-foreground">
         Currently {booking.date || 'no date'}{booking.time ? ` at ${booking.time}` : ''}{booking.timezone ? ` (${booking.timezone})` : ''}.
-        Saving keeps the booking {booking.status} and emails the visitor the new time if they have an email on file.
+        Saving keeps its current status and emails the visitor the new time if they have an email on file.
       </p>
       {error && (
         <p role="alert" className="mt-2 text-sm font-medium text-error-500">{error}</p>
@@ -314,7 +356,7 @@ export default function LeadInboxPage() {
       await apiClient.patch(`/leads/${encodeURIComponent(revenueLeadId)}`, {
         revenue: { amount, currency: revenueCurrency.trim().toUpperCase() },
       });
-      setRevenueMessage('Recorded. It now counts in Analytics \u2192 ROI centre as assisted revenue.');
+      setRevenueMessage('Recorded. It now counts under Results as a recorded sale.');
       setRevenueAmount('');
     } catch (err: any) {
       setRevenueMessage(err?.message || 'Failed to record revenue');
@@ -345,8 +387,8 @@ export default function LeadInboxPage() {
     <DashboardLayout>
       <div className="space-y-6">
         <PageHead
-          title="Lead Inbox"
-          sub={`${total} lead${total === 1 ? '' : 's'}${qualifiedTotal !== null ? ` · ${qualifiedTotal} qualified` : ''} — booking requests, pipeline stages and follow-ups in one place.`}
+          title="Leads"
+          sub={`${total} lead${total === 1 ? '' : 's'}${qualifiedTotal !== null ? ` · ${qualifiedTotal} ready to contact` : ''} — booking requests and follow-ups in one place.`}
         />
 
 
@@ -368,18 +410,18 @@ export default function LeadInboxPage() {
                 variant="ghost"
                 onClick={() => downloadIcs('/leads/bookings/calendar.ics?status=confirmed', 'burflow-bookings.ics')}
               >
-                Download confirmed (.ics)
+                Download confirmed bookings (calendar file)
               </DashButton>
             </div>
             <div className="mt-3">
             <p className="text-sm text-muted-foreground mb-3">
-              Requests from the website widget. Each one still needs your team to confirm with the visitor — nothing here is auto-confirmed.
-              Confirming uses your browser timezone ({Intl.DateTimeFormat().resolvedOptions().timeZone}) for the calendar file and reminder queue — check it matches the visitor's.
+              Requests from your website chat. Each one still needs your team to confirm with the visitor — nothing here is confirmed automatically.
+              Confirming uses your browser timezone ({Intl.DateTimeFormat().resolvedOptions().timeZone}) for the calendar file and reminders — check it matches the visitor's.
             </p>
             {reminders.length > 0 && (
               <div className="mb-3 rounded-2xl border border-hairline bg-surface-2/60 px-3 py-2 text-xs text-foreground/80">
-                <span className="font-medium text-foreground">Reminder queue ({reminders.length}):</span>{' '}
-                {reminders.slice(0, 4).map(r => `${r.offsetMinutes >= 60 ? `${r.offsetMinutes / 60}h` : `${r.offsetMinutes}m`} before, due ${r.dueAtUtc ? new Date(r.dueAtUtc).toLocaleString() : `${r.dueLocal.replace('T', ' ')} (no timezone)`} via ${r.channel} — ${r.status}`).join(' \u00b7 ')}
+                <span className="font-medium text-foreground">Reminders ({reminders.length}):</span>{' '}
+                {reminders.slice(0, 4).map(r => `${r.offsetMinutes >= 60 ? `${r.offsetMinutes / 60} hours` : `${r.offsetMinutes} minutes`} before, due ${r.dueAtUtc ? new Date(r.dueAtUtc).toLocaleString() : `${r.dueLocal.replace('T', ' ')} (no timezone)`} by ${plainWords(r.channel).toLowerCase()} — ${plainReminderStatus(r.status)}`).join(' \u00b7 ')}
                 {reminders.length > 4 ? ` \u00b7 +${reminders.length - 4} more` : ''}
                 {reminderNote && <span className="block mt-1">{reminderNote}</span>}
               </div>
@@ -400,7 +442,8 @@ export default function LeadInboxPage() {
               <EmptyState
                 icon={<CalendarClock className="size-6" />}
                 title="No booking requests yet"
-                body="Demo, appointment, table, viewing and counselling requests from your widget will appear here for your team to confirm."
+                body="Demo, appointment, table, viewing and counselling requests from your website chat will appear here for your team to confirm."
+                actions={<DashButton onClick={() => navigate('/dashboard/widget')}>Check website chat</DashButton>}
               />
             ) : (
               <>
@@ -413,7 +456,7 @@ export default function LeadInboxPage() {
                     <div key={booking.id} className="rounded-2xl border border-hairline bg-surface-2/60 p-4">
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <p className="text-sm font-semibold capitalize text-foreground">{booking.kind || 'Booking'} — {booking.name || '—'}</p>
+                          <p className="text-sm font-semibold capitalize text-foreground">{plainWords(booking.kind || 'Booking')} — {booking.name || '—'}</p>
                           <ContactLinks booking={booking} />
                         </div>
                         <Badge variant={badge.variant} size="sm">{badge.label}</Badge>
@@ -430,7 +473,7 @@ export default function LeadInboxPage() {
                       </dl>
                       {booking.qualification && Object.entries(booking.qualification).filter(([k, v]) => v && !(k === 'notes' && v === 'skipped')).length > 0 && (
                         <p className="mt-2 text-xs text-muted-foreground">
-                          {Object.entries(booking.qualification).filter(([k, v]) => v && !(k === 'notes' && v === 'skipped')).map(([k, v]) => `${k}: ${v}`).join(' · ')}
+                          {formatQualification(booking.qualification)}
                         </p>
                       )}
                       <BookingActions
@@ -479,7 +522,7 @@ export default function LeadInboxPage() {
                       return (
                         <Fragment key={booking.id}>
                         <tr className="border-b border-hairline">
-                          <td className="py-3 capitalize text-foreground">{booking.kind || 'Booking'}</td>
+                          <td className="py-3 text-foreground">{plainWords(booking.kind || 'Booking')}</td>
                           <td className="py-3 text-foreground/80">
                             <div className="font-medium">{booking.name || '—'}</div>
                             <ContactLinks booking={booking} />
@@ -489,7 +532,7 @@ export default function LeadInboxPage() {
                             <div>{booking.service || '—'}</div>
                             {booking.qualification && Object.entries(booking.qualification).filter(([k, v]) => v && !(k === 'notes' && v === 'skipped')).length > 0 && (
                               <div className="text-xs text-muted-foreground">
-                                {Object.entries(booking.qualification).filter(([k, v]) => v && !(k === 'notes' && v === 'skipped')).map(([k, v]) => `${k}: ${v}`).join(' · ')}
+                                {formatQualification(booking.qualification)}
                               </div>
                             )}
                           </td>
@@ -536,10 +579,10 @@ export default function LeadInboxPage() {
         </Panel>
 
         <Panel>
-          <h2 className="text-lg font-bold tracking-tight">Record assisted revenue</h2>
+          <h2 className="text-lg font-bold tracking-tight">Record a sale</h2>
           <div className="mt-3">
             <p className="text-sm text-muted-foreground mb-3">
-              When a lead turns into a sale, record the value here. Only recorded values count in the ROI centre. You can also set a team expected value for open leads — it is labelled as an estimate and never counts as revenue.
+              When a lead turns into a sale, record the value here. Only recorded values count under Results. You can also set an expected value for open leads — it is labelled as an estimate and never counts as a sale.
             </p>
             <div className="flex flex-wrap items-end gap-2">
               <label className="text-xs text-foreground/80">
@@ -579,7 +622,7 @@ export default function LeadInboxPage() {
               </DashButton>
             </div>
             {leads.length > 0 && leads.every(l => !l.leadId) && (
-              <p className="mt-2 text-xs text-muted-foreground">No lead records with an ID on this page yet.</p>
+              <p className="mt-2 text-xs text-muted-foreground">No leads on this page can be selected yet.</p>
             )}
             {revenueMessage && <p className="mt-2 text-xs text-foreground/80" role="status">{revenueMessage}</p>}
           </div>
@@ -589,7 +632,7 @@ export default function LeadInboxPage() {
           <h2 className="text-lg font-bold tracking-tight">Leads</h2>
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-2 text-sm text-muted-foreground">
-              Pipeline stage
+              Stage
               <select
                 className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                 value={stageFilter}
@@ -598,8 +641,8 @@ export default function LeadInboxPage() {
                 <option value="">All stages</option>
                 <option value="new">New</option>
                 <option value="contacted">Contacted</option>
-                <option value="qualified">Qualified</option>
-                <option value="proposal">Proposal</option>
+                <option value="qualified">Ready to contact</option>
+                <option value="proposal">Proposal sent</option>
                 <option value="won">Won</option>
                 <option value="lost">Lost</option>
               </select>
@@ -631,7 +674,13 @@ export default function LeadInboxPage() {
               <EmptyState
                 icon={<Users className="size-6" />}
                 title="No leads yet"
-                body="Captured leads will appear here with their persona, score, pipeline stage and follow-up state. Try clearing the stage filter if you expected results."
+                body="People who share their details in chat will appear here, with how interested they seem and when to follow up. If you expected someone, try clearing the stage filter — or check chat is live on your website."
+                actions={
+                  <>
+                    <DashButton onClick={() => navigate('/dashboard/widget')}>Check website chat</DashButton>
+                    <DashButton variant="ghost" onClick={() => navigate('/dashboard/onboarding')}>Continue setup</DashButton>
+                  </>
+                }
               />
             ) : (
               <>
@@ -647,9 +696,9 @@ export default function LeadInboxPage() {
                         >
                           {lead.name || lead.company || 'Unnamed lead'}
                         </Link>
-                        <p className="font-mono text-xs text-muted-foreground">{lead.sessionId.slice(0, 8)}… · {lead.turnCount} turns</p>
+                        <p className="font-mono text-xs text-muted-foreground">{lead.turnCount} messages</p>
                       </div>
-                      <Badge variant={statusVariant(lead.status || 'new')} size="sm">{statusLabel(lead.status || 'new')}</Badge>
+                      <Badge variant={statusVariant(lead.status || 'new')} size="sm">{plainStatus(lead.status || 'new')}</Badge>
                     </div>
                     <div className="mt-2 text-xs">
                       {lead.email ? (
@@ -664,24 +713,24 @@ export default function LeadInboxPage() {
                       )}
                     </div>
                     <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                      <Badge variant="info" size="sm">{personaLabel(lead.persona)}</Badge>
-                      <Badge variant={qualificationVariant(lead.qualificationStatus)} size="sm">{qualificationLabel(lead.qualificationStatus)}</Badge>
+                      <Badge variant="info" size="sm">{plainWords(lead.persona)}</Badge>
+                      <Badge variant={qualificationVariant(lead.qualificationStatus)} size="sm">{plainQualification(lead.qualificationStatus)}</Badge>
                       {lead.buyingIntentDetected && <span className="text-xs font-semibold text-success-500">Buying intent</span>}
                     </div>
                     <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
                       <div>
                         <dt className="font-medium text-muted-foreground">Stage</dt>
-                        <dd className="mt-0.5 text-foreground">{funnelLabel(lead.funnelStage)}</dd>
+                        <dd className="mt-0.5 text-foreground">{plainStage(lead.funnelStage)}</dd>
                       </div>
                       <div>
-                        <dt className="font-medium text-muted-foreground">Score / value</dt>
+                        <dt className="font-medium text-muted-foreground">Interest / value</dt>
                         <dd className="mt-0.5 text-foreground">
                           {lead.scoring ? lead.scoring.decayedScore : lead.leadScore}
                           {lead.scoring?.value ? ` · ${lead.scoring.value.currency} ${lead.scoring.value.amount} ${lead.scoring.value.basis === 'recorded_revenue' ? 'recorded' : 'expected'}` : ' · No value recorded'}
                         </dd>
                       </div>
                       <div>
-                        <dt className="font-medium text-muted-foreground">Assignee</dt>
+                        <dt className="font-medium text-muted-foreground">Assigned to</dt>
                         <dd className="mt-0.5 break-all text-foreground">{lead.crm?.assignedToEmail || lead.owner || 'Unassigned'}</dd>
                       </div>
                       <div>
@@ -695,7 +744,7 @@ export default function LeadInboxPage() {
                       <p className="mt-2 text-xs text-muted-foreground">{lead.scoring.reasons.slice(0, 3).join(' · ')}</p>
                     ) : null}
                     <div className="mt-3">
-                      <label className="sr-only" htmlFor={`stage-mobile-${lead.sessionId}`}>Pipeline stage for {lead.name || lead.company || 'lead'}</label>
+                      <label className="sr-only" htmlFor={`stage-mobile-${lead.sessionId}`}>Stage for {lead.name || lead.company || 'lead'}</label>
                       <select
                         id={`stage-mobile-${lead.sessionId}`}
                         className="min-h-11 w-full rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
@@ -704,8 +753,8 @@ export default function LeadInboxPage() {
                       >
                         <option value="new">New</option>
                         <option value="contacted">Contacted</option>
-                        <option value="qualified">Qualified</option>
-                        <option value="proposal">Proposal</option>
+                        <option value="qualified">Ready to contact</option>
+                        <option value="proposal">Proposal sent</option>
                         <option value="won">Won</option>
                         <option value="lost">Lost</option>
                       </select>
@@ -719,13 +768,13 @@ export default function LeadInboxPage() {
                     <tr className="border-b border-hairline">
                       <th className="text-left py-2 font-medium text-muted-foreground">Lead</th>
                       <th className="text-left py-2 font-medium text-muted-foreground">Contact</th>
-                      <th className="text-left py-2 font-medium text-muted-foreground">Persona</th>
+                      <th className="text-left py-2 font-medium text-muted-foreground">Visitor type</th>
                       <th className="text-left py-2 font-medium text-muted-foreground">Stage</th>
-                      <th className="text-center py-2 font-medium text-muted-foreground">Intent</th>
-                      <th className="text-left py-2 font-medium text-muted-foreground">Score / Value</th>
-                      <th className="text-left py-2 font-medium text-muted-foreground">Assignee / Follow-up</th>
+                      <th className="text-center py-2 font-medium text-muted-foreground">Ready to buy</th>
+                      <th className="text-left py-2 font-medium text-muted-foreground">Interest / value</th>
+                      <th className="text-left py-2 font-medium text-muted-foreground">Assigned to / follow-up</th>
                       <th className="text-left py-2 font-medium text-muted-foreground">Status</th>
-                      <th className="text-right py-2 font-medium text-muted-foreground">Turns</th>
+                      <th className="text-right py-2 font-medium text-muted-foreground">Messages</th>
                       <th className="text-right py-2 font-medium text-muted-foreground">Actions</th>
                     </tr>
                   </thead>
@@ -754,8 +803,8 @@ export default function LeadInboxPage() {
                             <span className="block text-xs text-muted-foreground">No phone</span>
                           )}
                         </td>
-                        <td className="py-3"><Badge variant="info" size="sm">{personaLabel(lead.persona)}</Badge></td>
-                        <td className="py-3 text-foreground/80">{funnelLabel(lead.funnelStage)}</td>
+                        <td className="py-3"><Badge variant="info" size="sm">{plainWords(lead.persona)}</Badge></td>
+                        <td className="py-3 text-foreground/80">{plainStage(lead.funnelStage)}</td>
                         <td className="py-3 text-center">
                           {lead.buyingIntentDetected ? (
                             <Badge variant="success" size="sm">Yes</Badge>
@@ -768,7 +817,7 @@ export default function LeadInboxPage() {
                           <div className="font-medium">
                             {lead.scoring ? lead.scoring.decayedScore : lead.leadScore}
                             {lead.scoring && lead.scoring.decayedScore !== lead.scoring.score
-                              ? <span className="text-xs text-muted-foreground"> (was {lead.scoring.score}, {lead.scoring.daysSinceActivity}d inactive)</span>
+                              ? <span className="text-xs text-muted-foreground"> (was {lead.scoring.score}, quiet for {lead.scoring.daysSinceActivity} days)</span>
                               : null}
                           </div>
                           <div className="text-xs text-muted-foreground">
@@ -794,24 +843,24 @@ export default function LeadInboxPage() {
                           ) : null}
                         </td>
                         <td className="py-3">
-                          <Badge variant={statusVariant(lead.status || 'new')} size="sm">{statusLabel(lead.status || 'new')}</Badge>
+                          <Badge variant={statusVariant(lead.status || 'new')} size="sm">{plainStatus(lead.status || 'new')}</Badge>
                           <div className="mt-1">
-                            <Badge variant={qualificationVariant(lead.qualificationStatus)} size="sm">{qualificationLabel(lead.qualificationStatus)}</Badge>
+                            <Badge variant={qualificationVariant(lead.qualificationStatus)} size="sm">{plainQualification(lead.qualificationStatus)}</Badge>
                           </div>
                         </td>
                         <td className="py-3 text-right text-muted-foreground">{lead.turnCount}</td>
                         <td className="py-3 text-right">
                           <div className="flex gap-1 justify-end" onClick={e => e.stopPropagation()}>
                             <select
-                              aria-label={`Pipeline stage for ${lead.name || lead.company || 'lead'}`}
+                              aria-label={`Stage for ${lead.name || lead.company || 'lead'}`}
                               className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                               value={lead.crm?.stage || 'new'}
                               onChange={e => handleStage(lead.leadId, e.target.value)}
                             >
                               <option value="new">New</option>
                               <option value="contacted">Contacted</option>
-                              <option value="qualified">Qualified</option>
-                              <option value="proposal">Proposal</option>
+                              <option value="qualified">Ready to contact</option>
+                              <option value="proposal">Proposal sent</option>
                               <option value="won">Won</option>
                               <option value="lost">Lost</option>
                             </select>
