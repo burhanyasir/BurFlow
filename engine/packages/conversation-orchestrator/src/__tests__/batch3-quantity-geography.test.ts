@@ -264,6 +264,9 @@ describe('batch3 delivery geography scope', () => {
     expect(a).toContain('99.95');
     expect(a).not.toContain('119.90');
     expect(a).not.toContain('24.95');
+    const thinDup = `${proseDump}\n[Pet Cooling Vest — WagBreeze Australia] Product: Pet Cooling Vest\nPrice: 59.95`;
+    const t = await ask('two vests total?', [], provider(RANKED, thinDup));
+    expect(t).toContain('99.95');
     const h = await ask('two vest harnesses total?', [], provider(RANKED, proseDump));
     expect(h).toContain('119.90');
     expect(h).not.toContain('99.95');
