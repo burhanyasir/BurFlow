@@ -7,6 +7,26 @@ import { filterToolPageKnowledge } from './tool-chunks';
 export const OUT_OF_KNOWLEDGE_REPLY =
   "I don't have that in the details listed here, so I won't guess. Ask me about what's listed — prices, products or policies — or I can connect you with the team if you'd like.";
 
+/** The honest decline in the visitor's language. A Roman Urdu
+ *  question ("Discount code hai koi?", "Data kis country mein
+ *  store hota hai?") answered with the English template read as
+ *  not listening live (2026-12-18). */
+export function outOfKnowledgeReply(language?: string): string {
+  switch (language) {
+    case 'roman-urdu':
+      return 'Ye tafseel mere paas yahan listed nahi hai, is liye main andaza nahi lagaunga. '
+        + 'Listed cheezon ke baray mein poochein — prices, products ya policies — ya main aap ko team se connect kar dunga.';
+    case 'urdu':
+      return 'یہ تفصیل میرے پاس یہاں درج نہیں ہے، اس لیے اندازہ نہیں لگاؤں گا۔ درج چیزوں کے بارے میں پوچھیں — قیمتیں، پروڈکٹس یا پالیسیاں — یا میں آپ کو ٹیم سے جوڑ دوں گا۔';
+    case 'arabic':
+      return 'لا تتوفر لدي هذه التفاصيل هنا، لذا لن أخمن. اسألني عما هو مدرج — الأسعار أو المنتجات أو السياسات — أو يمكنني وصلك بالفريق.';
+    case 'hindi':
+      return 'यह विवरण मेरे पास यहाँ दर्ज नहीं है, इसलिए अंदाज़ा नहीं लगाऊँगा। दर्ज चीजों के बारे में पूछें — कीमतें, प्रोडक्ट्स या नीतियाँ — या मैं आपको टीम से जोड़ दूँगा।';
+    default:
+      return OUT_OF_KNOWLEDGE_REPLY;
+  }
+}
+
 const PLATFORM_OPTION_RE = /burflow|demo ai agent|contact team|talk to|talk later/i;
 const HUMAN_CONTACT_RE = /human|person|agent|representative|support team|talk to|contact|talk later/i;
 const PLATFORM_PRICE_TOKENS = ['$29', '$49', '$99'];
@@ -485,8 +505,61 @@ export function dedupeFactSentences(text: string, dropSignatures: string[] = [])
  * "Availability: In stock" is a snapshot, never a live promise
  * (eval Q8), so it must not ride along in any composed answer.
  */
-export function cleanChunkText(text: string): string {
+/**
+ * Scraped page furniture that must never ride into an answer, on
+ * any tenant: "Skip to content", navigation/footer label runs
+ * ("Home Shop … About Contact Search Account Cart (0) Menu"),
+ * sale-banner strips ("🎄 Christmas Sale ends 20 Dec — prices go
+ * back up after 11:59pm AEDT"), cookie/newsletter banners,
+ * copyright/powered-by footers, breadcrumbs, and the page title
+ * duplicated ahead of its own heading ("Refund policy —
+ * WagBreeze Australia … Refund policy Wrong-size exchange…",
+ * live return-policy dump 2026-12-18). Page facts stay: a nav
+ * run needs several known labels in a row, and banner sentences
+ * are matched by their banner phrasing, not by topic words.
+ */
+const NAV_LABEL = String.raw`(?:Home|Shop|Store|Collections?|About(?: Us)?|Contact(?: Us)?|Blog|FAQ|Search|Account|Cart(?:\s*\(\d+\))?|Menu|Sign in|Log in|Get started|Features|Pricing|Products?|Services|Reviews|Support|Help|Wishlist|Checkout|New arrivals|Best sellers|Gift cards|Track (?:your )?order)`;
+const NAV_RUN_RE = new RegExp(
+  String.raw`\b${NAV_LABEL}(?:\s+(?:${NAV_LABEL}|[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?(?=\s+${NAV_LABEL}\b))){3,}\b`, 'g');
+
+export function stripPageBoilerplate(text: string): string {
   let out = text || '';
+  out = out.replace(/\bskip to (?:main )?(?:content|navigation|footer)\b[.!]?\s*/gi, ' ');
+  // Breadcrumb trail: "Home / Cooling / Vest" ahead of body text.
+  out = out.replace(/\bHome\s*(?:\/|›|»|>)\s*(?:[A-Z][\w'&-]*(?:\s+[A-Z][\w'&-]*)*\s*(?:\/|›|»|>)\s*)+[A-Z][\w'&-]*(?:\s+[A-Z][\w'&-]*)*\s+(?=[A-Z])/g, ' ');
+  // Navigation / footer label runs (known labels in a row, with at
+  // most a two-word collection name between them).
+  out = out.replace(NAV_RUN_RE, ' ');
+  // Cookie banner sentences (banner phrasing only — a real cookie
+  // policy's content sentences do not read like this).
+  out = out.replace(/\bwe use cookies?\b[^.!?\n]{0,120}[.!]\s*/gi, ' ');
+  out = out.replace(/\b(?:accept|reject|manage|allow)(?: all)? cookies?\b[.!]?\s*/gi, ' ');
+  out = out.replace(/\bthis (?:site|website) uses cookies?\b[^.!?\n]{0,120}[.!]\s*/gi, ' ');
+  // Newsletter signup banner sentences.
+  out = out.replace(/\b(?:sign up|join|subscribe)(?: now| today)? (?:for|to) (?:our |the )?newsletter\b[^.!?\n]{0,100}[.!]?\s*/gi, ' ');
+  out = out.replace(/\bjoin our (?:mailing list|community)\b[^.!?\n]{0,80}[.!]\s*/gi, ' ');
+  // Copyright / powered-by footer.
+  out = out.replace(/©\s*\d{4}\b[^.!?\n]{0,80}(?:\.\s*|\s+|$)/g, ' ');
+  out = out.replace(/\ball rights reserved\b[.!]?\s*/gi, ' ');
+  out = out.replace(/\bpowered by (?:shopify|wordpress|wix|squarespace|webflow)\b[.!]?\s*/gi, ' ');
+  out = out.replace(/\bback to top\b[.!]?\s*/gi, ' ');
+  // Sale banner strip: from the sale name/emoji through its end
+  // time/timezone, stopping before the page's own heading text.
+  out = out.replace(
+    /(?:🎄|🎁|🔥|⭐|✨)?\s*\b(?:christmas|boxing day|black friday|cyber monday|eofy|summer|winter|spring|autumn|fall|new year|easter|mother'?s day|father'?s day)?\s*sale ends?\b[^.!?\n]{0,80}?\b(?:AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT)\b\s*/gi,
+    ' ');
+  out = out.replace(
+    /(?:🎄|🎁|🔥|⭐|✨)?\s*\b(?:christmas|boxing day|black friday|cyber monday)?\s*sale ends?\b[^.!?\n]{0,60}?(?=\b(?:refund|return|shipping|privacy|terms|policy|wrong-size|exchange)\b)/gi,
+    ' ');
+  // Duplicated page title: "Refund policy — WagBreeze Australia
+  // Refund policy Wrong-size…" -> drop the title, keep the heading.
+  const dup = out.match(/^\s*([A-Z][A-Za-z'& ]{2,40}?)\s*[—–-]\s*[^.!?\n]{2,60}?\s+\1\b\s*/);
+  if (dup) out = out.slice(dup[0].length);
+  return out.replace(/\s{2,}/g, ' ').replace(/\s+([.,!?;:])/g, '$1').trim();
+}
+
+export function cleanChunkText(text: string): string {
+  let out = stripPageBoilerplate(text || '');
   // Pipe-delimited record scaffolding, segment by segment:
   // "XL Mat — Variant: Default | Price: 64.95 | Compare-at price:
   // 89.95 | Availability: In stock." keeps the name and the price
@@ -1433,13 +1506,37 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
       }
       return false;
     };
+    // Cheapest-combo total with the addition shown: "A$99.95 +
+    // A$59.95 = A$159.90" (2-Pack + single for three) derives from
+    // listed prices. The explicit equation shape is required and
+    // every addend must itself be a listed current price — a bare
+    // sum-shaped amount would pre-approve invented totals.
+    const derivedSumTotal = (claim: PriceMention): boolean => {
+      const amt = String.raw`(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)`;
+      const eqRe = new RegExp(`${amt}(?:\\s*\\+\\s*${amt})+\\s*=\\s*${amt}`, 'g');
+      for (const eq of verifyReply.matchAll(eqRe)) {
+        const nums = [...eq[0].matchAll(/(\d[\d,]*(?:\.\d{1,2})?)/g)]
+          .map((x) => parseFloat(x[1].replace(/,/g, '')));
+        if (nums.length < 3) continue;
+        const total = nums[nums.length - 1];
+        const addends = nums.slice(0, -1);
+        if (total.toFixed(2) !== claim.amount) continue;
+        if (Math.abs(addends.reduce((a, b) => a + b, 0) - total) > 0.011) continue;
+        if (addends.every((a) => kbMentions.some((m) =>
+          m.amount === a.toFixed(2)
+          && (m.role === 'current' || m.role === 'from')
+          && currencyOk(claim, effective(m))))) return true;
+      }
+      return false;
+    };
     const grounded = (claim: PriceMention): boolean =>
       kbMentions.some((m) => m.amount === claim.amount
         && roleOk(claim.role, m.role)
         && currencyOk(claim, effective(m)))
       || (claim.role === 'saving' && derived.some((d) =>
         d.amount === claim.amount && currencyOk(claim, d.currency)))
-      || derivedQuantityTotal(claim);
+      || derivedQuantityTotal(claim)
+      || derivedSumTotal(claim);
     if (claimed.some((claim) => !grounded(claim))) {
       return OUT_OF_KNOWLEDGE_REPLY;
     }
@@ -2494,6 +2591,15 @@ const STOP_WORDS = new Set([
   'nahi', 'acha', 'theek', 'wala', 'wali', 'karna', 'chahta', 'chahti',
   'aur', 'kab', 'milegi', 'milega', 'apne', 'liye', 'iski', 'uska', 'kutta',
   'kutte', 'billi', 'pohnchega', 'bhi', 'se', 'par', 'ko', 'ka', 'ki', 'ke',
+  // "vest ki price kya hai?" / "discount code hai koi?" / "data kis
+  // country mein store hota hai?" — kya/kis/koi/mein/hota are
+  // function words; left as content terms they diluted the named
+  // product and the priced unit never matched live.
+  'kya', 'kis', 'koi', 'mein', 'hota', 'hoti', 'hote', 'raha', 'rahi',
+  'gaya', 'gayi', 'karna', 'karo', 'dein', 'dena', 'wala', 'wale', 'walay',
+  // Negation/discourse filler — never content terms ("just tell me
+  // vest price" matches on vest+price alone).
+  'just', 'anything', 'something', 'dont', 'actually', 'really', 'thanks',
   // Discourse markers / fillers — never content terms. "Well" matched
   // "pairs well" inside catalogue copy and dumped product chunks at
   // the visitor (live WagBreeze 2026-12-18).

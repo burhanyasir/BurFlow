@@ -227,6 +227,19 @@ export function detectBookingIntent(
   // unrelated travel bookings and reserving store stock are not booking
   // requests for this tenant, however booking-shaped the words look.
   if (/\b(i (don't|do not|dont) want|please (don't|do not)|don't book|do not book|not (booking|ready to book|interested in booking)|no booking|no need to book|without booking|just (asking|browsing|looking)|never (book|schedule|reserve|arrange|sign)|stop booking)\b/.test(text)) return null;
+  // Negated kind noun: "No demo please, what's your return policy?"
+  // fired the "demo please" action and got store booking
+  // boilerplate instead of the policy (live 2026-12-18). A negated
+  // demo/booking/appointment/table is a decline, not a request —
+  // unless a different explicit booking action follows it.
+  const negatedKind = /\bno\s+(demo|booking|appointment|table|reservation|call)\b/.test(text)
+    || /\b(don'?t|do not|dont|never)\s+(want|need)\b[^.?!]{0,40}\b(demo|book|booking|appointment|table|call|anything)\b/.test(text)
+    || /\bnot\s+(interested in|looking for)\b[^.?!]{0,30}\b(demo|booking|appointment|table|call)\b/.test(text)
+    || /\b(demo|booking|appointment)\s+(nahi|nhi|nahin)\b/.test(text);
+  if (negatedKind
+    && !/\b(book|schedule|reserve|arrange)\b[^.?!]*\b(demo class|trial class|appointment|table|reservation|viewing|counselling|counseling|consultation)\b/.test(text)) {
+    return null;
+  }
   const explicitKindAction =
     /\b(book|schedule|reserve|arrange|request|make)\b[^.?!]*\b(demo class|trial class|demo|appointment|table|reservation|viewing|counselling|counseling|consultation)\b/.test(text);
   if (/\b(start free|free trial|sign ?up|get started|create (an?|my) account)\b/.test(text) && !explicitKindAction) return null;
@@ -793,6 +806,22 @@ export function isTopicSwitch(text: string, awaiting?: BookingField, kind?: Book
   if (/^(real person|human|agent|sales)( please)?[.!]?$/i.test(t)) return true;
   // Bare pricing asks ("pricing please", "prices please").
   if (/^(pricing|prices?|plans?|features?)( please)?[.!?]?$/i.test(t)) return true;
+  // Intent change mid-flow ("actually just pricing", "wait,
+  // pricing instead", "no, just the price", "pricing batao"): the
+  // change marker + a topic word is a new intent, never a field
+  // answer — live it was stored as the booking name and the flow
+  // asked for contact (2026-12-18). At the service step a bare
+  // topic word can still be the demo focus (handled above), but
+  // an explicit change marker escapes at every step.
+  const changeMarker = /^(actually|wait|no|nope|instead|rather|just|only|hold on|sorry)\b/i.test(t)
+    || /\b(instead|rather)\b/i.test(t)
+    || /\b(don'?t|do not|dont)\s+(want|need)\b/i.test(t)
+    || /\b(demo|booking)\s+(nahi|nhi|nahin)\b/i.test(t);
+  const topicWord = /\b(pricing|prices?|cost|plans?|features?|shipping|delivery|returns?|refund|exchange|discount|offers?|menu|listings?|batao|bata dein)\b/i.test(t);
+  if (changeMarker && topicWord) return true;
+  if (/^(just|only)\s+(the\s+)?(pricing|prices?|cost|plans?|features?)\b/i.test(t)) return true;
+  if (/\b(pricing|prices?|plans?)\s+(batao|bata dein|chahiye)\b/i.test(t)) return true;
+  if (/\b(don'?t|do not|dont)\s+(want|need)\b[^.?!]{0,40}\b(demo|book|booking|appointment|table)\b/i.test(t)) return true;
   if (detectFeeIntent(t) && /(\?|how much|what|tell me)/i.test(t)) return true;
   if (detectDiagnosisRequest(t) || detectEmergency(t)) return true;
   // A question is never a name/contact/date/time answer. Service answers
@@ -935,7 +964,11 @@ export function advanceBooking(
   // Whole-reply answers for the field we just asked about.
   if (!isNew && awaitingBefore === 'name' && !draft.name) {
     const candidate = text.replace(/[.,!?]+$/g, '').trim();
-    if (/^[A-Za-z][A-Za-z'’-]+(?:\s+[A-Za-z][A-Za-z'’-]+){0,3}$/.test(candidate) && !/^(yes|no|ok|okay|sure|tomorrow|today)$/i.test(candidate)) {
+    // Intent/function words are never a name ("actually just
+    // pricing", "just the pricing info" were stored as the name
+    // live) — re-prompt instead of completing with garbage.
+    const intentWords = /\b(actually|just|only|pricing|prices?|cost|plans?|features?|demo|booking|book|instead|rather|wait|please|thanks|info|information|shipping|delivery|returns?|refund|discount|batao|chahiye)\b/i;
+    if (/^[A-Za-z][A-Za-z'’-]+(?:\s+[A-Za-z][A-Za-z'’-]+){0,3}$/.test(candidate) && !/^(yes|no|ok|okay|sure|tomorrow|today)$/i.test(candidate) && !intentWords.test(candidate)) {
       draft.name = candidate;
     } else invalid = invalid || 'name';
   }

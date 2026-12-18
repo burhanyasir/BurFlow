@@ -21,6 +21,8 @@ export type { CrisisDetection, CrisisCategory, CrisisLanguage } from './crisis-i
 export type { BrainInput, BrainOutput } from './conversation-brain';
 export {
   OUT_OF_KNOWLEDGE_REPLY,
+  outOfKnowledgeReply,
+  stripPageBoilerplate,
   buildGroundedExtractiveAnswer,
   resolveFollowUpQuery,
   buildGroundedSystemPrompt,
