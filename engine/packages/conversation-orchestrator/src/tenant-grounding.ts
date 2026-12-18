@@ -3058,7 +3058,10 @@ export function buildGroundedExtractiveAnswer(
       // A PDP unit mentioning checkout shipping still carries the
       // priced product record; only chrome with no real amount drops.
       && !/(?:A\$|US\$|\$|£|€)\s?[1-9]\d*(?:\.\d{2})?/.test(u.text))
-    && !(/\badd to cart\b/i.test(u.text) && u.text.trim().length < 80));
+    && !(/\badd to cart\b/i.test(u.text) && u.text.trim().length < 80)
+    // Cart drawer chrome with stray product amounts ("Your cart is
+    // empty... A$42.95... Subtotal $0.00") is never an answer unit.
+    && !/\b(your cart|view cart|cart is empty)\b/i.test(u.text));
   const cleanUnits = usableUnits.map((u) => u.text.trim())
     .filter((t) => t.length >= 12 && !isQuestionUnit(t));
   const priceLineFor = (): string | null => {
