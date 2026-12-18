@@ -11,6 +11,7 @@ import {
   Database,
   HelpCircle,
   LayoutDashboard,
+  LifeBuoy,
   Lightbulb,
   LogOut,
   MessageCircle,
@@ -31,9 +32,9 @@ import { fetchWithAuth } from '../../lib/api-client';
 import { fetchActionInbox, useBackoffPolling, type ActionInbox, type ActionKind } from '../../hooks/useConversationIntelligence';
 
 const ACTION_KIND_LABELS: Record<ActionKind, string> = {
-  handoff: 'Handoff',
-  booking: 'Booking',
-  unanswered: 'Unanswered',
+  handoff: 'Waiting for you',
+  booking: 'Booking request',
+  unanswered: 'Unanswered question',
   followup: 'Follow-up',
 };
 
@@ -48,29 +49,24 @@ function timeAgo(iso: string): string {
 }
 
 /**
- * Unified Action Inbox bell: handoffs, booking requests, unanswered
- * questions and hot-lead follow-ups in one queue, with a live badge.
+ * "Needs your attention" bell: customers waiting for a person, booking
+ * requests, unanswered questions and follow-ups in one queue, with a
+ * live badge. Counts are owned by DashShell so the nav badges and this
+ * bell always show the same numbers from the same fetch.
  */
-function ActionInboxBell() {
+function ActionInboxBell({
+  inbox,
+  error,
+  onRefresh,
+}: {
+  inbox: ActionInbox | null;
+  error: boolean;
+  onRefresh: () => Promise<boolean>;
+}) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
-  const [inbox, setInbox] = useState<ActionInbox | null>(null);
-  const [error, setError] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-
-  const load = useCallback(async (): Promise<boolean> => {
-    try {
-      setInbox(await fetchActionInbox(20));
-      setError(false);
-      return true;
-    } catch {
-      setError(true);
-      return false;
-    }
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
-  useBackoffPolling(load, 60_000);
+  const load = onRefresh;
 
   useEffect(() => {
     if (!open) return;
@@ -91,10 +87,10 @@ function ActionInboxBell() {
   return (
     <div ref={rootRef} className="relative shrink-0">
       <button
-        aria-label={total > 0 ? `Action inbox, ${total} items need attention` : 'Action inbox'}
+        aria-label={total > 0 ? `Needs your attention, ${total} item${total === 1 ? '' : 's'} waiting` : 'Needs your attention'}
         aria-haspopup="true"
         aria-expanded={open}
-        title="Action inbox"
+        title="Needs your attention"
         onClick={() => setOpen((o) => !o)}
         className="relative grid size-11 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground sm:size-10"
       >
@@ -108,11 +104,11 @@ function ActionInboxBell() {
       {open && (
         <div
           role="menu"
-          aria-label="Action inbox"
+          aria-label="Needs your attention"
           className="absolute right-0 top-12 z-40 w-[min(22rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-hairline bg-surface shadow-soft"
         >
           <div className="flex items-center justify-between border-b border-hairline px-4 py-3">
-            <p className="text-sm font-semibold">Action inbox</p>
+            <p className="text-sm font-semibold">Needs your attention</p>
             <span className="text-xs text-muted-foreground">
               {error && !inbox
                 ? 'Could not load'
@@ -121,27 +117,28 @@ function ActionInboxBell() {
                   : !inbox
                     ? 'Loading…'
                     : total > 0
-                      ? `${total} need${total === 1 ? 's' : ''} attention`
+                      ? `${total} waiting for you`
                       : 'All caught up'}
             </span>
           </div>
           {error && !inbox ? (
             <div className="px-4 py-6 text-center">
-              <p className="text-sm text-muted-foreground">Could not load your action inbox.</p>
+              <p className="text-sm text-muted-foreground">Could not load what needs your attention.</p>
               <button onClick={load} className="mt-2 text-xs font-semibold text-primary hover:underline">
                 Retry
               </button>
             </div>
           ) : !inbox ? (
-            <div className="space-y-2 px-4 py-4" aria-label="Loading action inbox">
+            <div className="space-y-2 px-4 py-4" aria-label="Loading what needs your attention">
               {[0, 1, 2].map((i) => (
                 <div key={i} className="h-12 animate-pulse rounded-xl bg-surface-2" />
               ))}
             </div>
           ) : inbox.items.length === 0 ? (
             <p className="px-4 py-6 text-center text-sm text-muted-foreground">
-              Nothing needs attention. Handoffs, booking requests, unanswered
-              questions and hot-lead follow-ups will appear here.
+              All caught up — nothing needs you right now. Customers waiting
+              for a person, booking requests, unanswered questions and
+              follow-ups will appear here.
             </p>
           ) : (
             <ul className="max-h-[min(24rem,70vh)] overflow-y-auto py-1">
@@ -181,32 +178,88 @@ function ActionInboxBell() {
 interface DashNavItem {
   to: string;
   label: string;
+  /** Short label for the mobile bottom bar, when the full label is long. */
+  shortLabel?: string;
   icon: ComponentType<{ className?: string }>;
   exact?: boolean;
   admin?: boolean;
+  /**
+   * Action-inbox kind whose exact count badges this item. Only set where
+   * the kind maps 1:1 onto the destination page — never an estimate.
+   */
+  badgeKind?: ActionKind;
+  badgeText?: (count: number) => string;
 }
 
-const NAV: DashNavItem[] = [
-  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, exact: true },
-  { to: '/dashboard/conversations', label: 'Conversations', icon: MessageSquare },
-  { to: '/dashboard/analytics', label: 'Analytics', icon: BarChart3 },
-  { to: '/dashboard/knowledge', label: 'Knowledge', icon: BookOpen },
-  { to: '/dashboard/data-sources', label: 'Data sources', icon: Database },
-  { to: '/dashboard/widget', label: 'Widget', icon: MessageCircle },
-  { to: '/dashboard/billing', label: 'Billing', icon: CreditCard },
-  { to: '/dashboard/onboarding', label: 'Onboarding', icon: Rocket },
+interface DashNavGroup {
+  heading: string;
+  items: DashNavItem[];
+}
+
+// Grouped by the owner's jobs, in plain words. Routes and admin flags are
+// unchanged from the previous flat nav — only grouping, order and labels
+// moved, so nobody gains or loses access to a page.
+const NAV_GROUPS: DashNavGroup[] = [
+  {
+    heading: 'Your customers',
+    items: [
+      { to: '/dashboard', label: 'Home', icon: LayoutDashboard, exact: true },
+      {
+        to: '/dashboard/leads', label: 'Leads & bookings', shortLabel: 'Leads', icon: Users,
+        badgeKind: 'booking',
+        badgeText: (n) => `${n} booking request${n === 1 ? '' : 's'} waiting`,
+      },
+      { to: '/dashboard/conversations', label: 'Chats', icon: MessageSquare },
+      {
+        to: '/agent', label: 'Chats needing you', icon: Bot,
+        badgeKind: 'handoff',
+        badgeText: (n) => `${n} customer${n === 1 ? '' : 's'} waiting for you`,
+      },
+      {
+        to: '/dashboard/followups', label: 'Follow-ups', icon: Clock, admin: true,
+        badgeKind: 'followup',
+        badgeText: (n) => `${n} follow-up${n === 1 ? '' : 's'} due`,
+      },
+      {
+        to: '/dashboard/unanswered', label: "Questions it couldn't answer", icon: HelpCircle, admin: true,
+        badgeKind: 'unanswered',
+        badgeText: (n) => `${n} unanswered question${n === 1 ? '' : 's'}`,
+      },
+    ],
+  },
+  {
+    heading: 'Set up',
+    items: [
+      { to: '/dashboard/widget', label: 'Chat on your website', icon: MessageCircle },
+      { to: '/dashboard/knowledge', label: 'Business info', icon: BookOpen },
+      { to: '/dashboard/onboarding', label: 'Setup guide', shortLabel: 'Setup', icon: Rocket },
+    ],
+  },
+  {
+    heading: 'Results',
+    items: [
+      { to: '/dashboard/analytics', label: 'Results', icon: BarChart3 },
+      { to: '/dashboard/insights', label: 'Usage & insights', icon: Lightbulb, admin: true },
+    ],
+  },
+  {
+    heading: 'More tools',
+    items: [
+      { to: '/dashboard/citations', label: 'Where answers came from', icon: Quote, admin: true },
+      { to: '/dashboard/data-sources', label: 'Connect your records', icon: Database },
+      { to: '/dashboard/autopilot', label: 'Automatic follow-ups', icon: Workflow, admin: true },
+    ],
+  },
+  {
+    heading: 'Account',
+    items: [
+      { to: '/dashboard/billing', label: 'Billing', icon: CreditCard },
+      { to: '/dashboard/settings', label: 'Settings', icon: Settings, admin: true },
+    ],
+  },
 ];
 
-const NAV_MORE: DashNavItem[] = [
-  { to: '/dashboard/leads', label: 'Leads', icon: Users },
-  { to: '/agent', label: 'Agent inbox', icon: Bot },
-  { to: '/dashboard/insights', label: 'Insights', icon: Lightbulb, admin: true },
-  { to: '/dashboard/unanswered', label: 'Unanswered', icon: HelpCircle, admin: true },
-  { to: '/dashboard/citations', label: 'Citations', icon: Quote, admin: true },
-  { to: '/dashboard/followups', label: 'Follow-ups', icon: Clock, admin: true },
-  { to: '/dashboard/autopilot', label: 'Copilot & Autopilot', icon: Workflow, admin: true },
-  { to: '/dashboard/settings', label: 'Settings', icon: Settings, admin: true },
-];
+const ALL_NAV: DashNavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
 function isActive(item: DashNavItem, pathname: string) {
   return item.exact ? pathname === item.to : pathname.startsWith(item.to);
@@ -216,7 +269,7 @@ function isActive(item: DashNavItem, pathname: string) {
 const EXTRA_ROUTE_TITLES: Array<[string, string]> = [
   ['/dashboard/executive', 'Executive overview'],
   ['/dashboard/conversations/', 'Conversation'],
-  ['/agent', 'Agent inbox'],
+  ['/agent', 'Chats needing you'],
 ];
 
 function routeTitle(pathname: string, nav: DashNavItem[]): string {
@@ -225,7 +278,7 @@ function routeTitle(pathname: string, nav: DashNavItem[]): string {
   const match = nav
     .filter((item) => isActive(item, pathname))
     .sort((a, b) => b.to.length - a.to.length)[0];
-  return match?.label || 'Dashboard';
+  return match?.label || 'Home';
 }
 
 const SIDEBAR_COLLAPSED_KEY = 'burflow:dash-sidebar-collapsed';
@@ -295,17 +348,41 @@ export function DashShell({
     return () => document.removeEventListener('keydown', onKey);
   }, [moreOpen]);
 
-  const visibleNav = [...NAV, ...NAV_MORE].filter((n) => !n.admin || isAdmin(user));
-  // Mobile bottom bar: 4 primary destinations + More. The old bar squeezed
-  // all 10-16 destinations into a sideways scroll with clipped labels.
-  const primaryPaths = ['/dashboard', '/dashboard/conversations', '/dashboard/analytics', '/dashboard/leads'];
+  // One action-inbox fetch feeds the bell and every nav badge, so the
+  // numbers can never disagree. No badge is shown until real counts load.
+  const [inbox, setInbox] = useState<ActionInbox | null>(null);
+  const [inboxError, setInboxError] = useState(false);
+  const loadInbox = useCallback(async (): Promise<boolean> => {
+    try {
+      setInbox(await fetchActionInbox(20));
+      setInboxError(false);
+      return true;
+    } catch {
+      setInboxError(true);
+      return false;
+    }
+  }, []);
+  useEffect(() => { loadInbox(); }, [loadInbox]);
+  useBackoffPolling(loadInbox, 60_000);
+  const badgeCount = (item: DashNavItem): number =>
+    item.badgeKind && inbox ? inbox.counts[item.badgeKind] : 0;
+
+  const visibleGroups = NAV_GROUPS
+    .map((g) => ({ ...g, items: g.items.filter((n) => !n.admin || isAdmin(user)) }))
+    .filter((g) => g.items.length > 0);
+  const visibleNav = visibleGroups.flatMap((g) => g.items);
+  // Mobile bottom bar: the owner's daily four + More. Setup guide stays
+  // one tap away while the agent is being set up; Results lives in More.
+  const primaryPaths = ['/dashboard', '/dashboard/leads', '/dashboard/conversations', '/dashboard/onboarding'];
   const primaryNav = primaryPaths
     .map((path) => visibleNav.find((n) => n.to === path))
     .filter((n): n is DashNavItem => Boolean(n));
-  const overflowNav = visibleNav.filter((n) => !primaryNav.includes(n));
+  const overflowGroups = visibleGroups
+    .map((g) => ({ ...g, items: g.items.filter((n) => !primaryNav.includes(n)) }))
+    .filter((g) => g.items.length > 0);
+  const overflowNav = overflowGroups.flatMap((g) => g.items);
   const overflowActive = overflowNav.some((n) => isActive(n, pathname));
-  const mainNav = visibleNav.filter((n) => !n.admin);
-  const moreNav = visibleNav.filter((n) => n.admin);
+  const overflowBadgeTotal = overflowNav.reduce((sum, n) => sum + badgeCount(n), 0);
   const planName = billing?.planName || (billingLoaded ? 'Plan unavailable' : '…');
   const isTopPlan = billing?.planId === 'advanced';
   const usageThisMonth = billing?.conversationsUsed ?? 0;
@@ -322,11 +399,13 @@ export function DashShell({
 
   const NavLink = ({ item, compact }: { item: DashNavItem; compact?: boolean }) => {
     const active = isActive(item, pathname);
+    const badge = badgeCount(item);
+    const badgeLabel = badge > 0 && item.badgeText ? item.badgeText(badge) : null;
     return (
       <Link
         to={item.to}
-        title={item.label}
-        aria-label={compact ? item.label : undefined}
+        title={badgeLabel ? `${item.label} — ${badgeLabel}` : item.label}
+        aria-label={compact || badgeLabel ? (badgeLabel ? `${item.label}, ${badgeLabel}` : item.label) : undefined}
         aria-current={active ? 'page' : undefined}
         className={`relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
           compact ? 'justify-center px-0' : ''
@@ -343,7 +422,17 @@ export function DashShell({
           />
         )}
         <item.icon className={`size-4 shrink-0 ${active ? 'text-primary' : ''}`} />
-        {!compact && <span className="truncate">{item.label}</span>}
+        {!compact && <span className="min-w-0 flex-1 truncate">{item.label}</span>}
+        {badge > 0 && (
+          <span
+            aria-hidden="true"
+            className={`grid min-w-5 shrink-0 place-items-center rounded-full bg-primary px-1 text-[10px] font-bold leading-5 text-primary-foreground ${
+              compact ? 'absolute -right-0.5 -top-0.5' : ''
+            }`}
+          >
+            {badge > 99 ? '99+' : badge}
+          </span>
+        )}
       </Link>
     );
   };
@@ -359,13 +448,13 @@ export function DashShell({
       >
         <div className="relative flex h-16 items-center px-4">
           {collapsed ? (
-            <Link to="/" className="mx-auto">
+            <Link to="/dashboard" className="mx-auto" aria-label="BurFlow home — your dashboard">
               <span className="grid size-9 place-items-center rounded-xl bg-primary text-sm font-bold text-primary-foreground">
                 B
               </span>
             </Link>
           ) : (
-            <Link to="/" aria-label="BurFlow home">
+            <Link to="/dashboard" aria-label="BurFlow home — your dashboard">
               <Logo />
             </Link>
           )}
@@ -382,33 +471,47 @@ export function DashShell({
         </div>
 
         <nav aria-label="Dashboard" className="flex-1 overflow-y-auto px-3 py-4">
-          <div role="group" aria-label="Workspace" className="space-y-1">
-            {!collapsed && (
-              <p aria-hidden="true" className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
-                Workspace
-              </p>
-            )}
-            {mainNav.map((item) => (
-              <NavLink key={item.to} item={item} compact={collapsed} />
-            ))}
-          </div>
-          {moreNav.length > 0 && (
-            <div role="group" aria-label="Admin" className="mt-5 space-y-1">
+          {visibleGroups.map((group, gi) => (
+            <div
+              key={group.heading}
+              role="group"
+              aria-label={group.heading}
+              className={`space-y-1 ${gi > 0 ? 'mt-5' : ''}`}
+            >
               {collapsed ? (
-                <div aria-hidden="true" className="mx-2 mb-3 h-px bg-hairline" />
+                gi > 0 && <div aria-hidden="true" className="mx-2 mb-3 h-px bg-hairline" />
               ) : (
                 <p aria-hidden="true" className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
-                  Admin
+                  {group.heading}
                 </p>
               )}
-              {moreNav.map((item) => (
+              {group.items.map((item) => (
                 <NavLink key={item.to} item={item} compact={collapsed} />
               ))}
             </div>
-          )}
+          ))}
         </nav>
 
         <div className="border-t border-hairline p-3">
+          {collapsed ? (
+            <Link
+              to="/docs"
+              aria-label="Help and guides"
+              title="Help and guides"
+              className="mb-2 grid size-9 place-items-center rounded-lg text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <LifeBuoy className="size-4" />
+            </Link>
+          ) : (
+            <div className="mb-3 flex items-center gap-4 px-1 text-xs font-semibold">
+              <Link to="/docs" className="inline-flex items-center gap-1.5 text-muted-foreground transition hover:text-foreground">
+                <LifeBuoy className="size-3.5" /> Help &amp; guides
+              </Link>
+              <Link to="/contact" className="text-muted-foreground transition hover:text-foreground">
+                Contact us
+              </Link>
+            </div>
+          )}
           {!collapsed && (
             <div className="mb-3 rounded-xl bg-ember-soft p-3">
               <p className="text-xs font-semibold text-foreground">{planName} plan</p>
@@ -446,7 +549,7 @@ export function DashShell({
             {!collapsed && (
               <div className="min-w-0 flex-1">
                 <p className="truncate text-xs font-semibold text-foreground">{email}</p>
-                <p className="text-[11px] text-muted-foreground">{billing ? `${planName} workspace` : planName}</p>
+                <p className="text-[11px] text-muted-foreground">{billing ? `${planName} plan` : planName}</p>
               </div>
             )}
             <button
@@ -465,7 +568,7 @@ export function DashShell({
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-hairline bg-background/85 px-4 backdrop-blur-md sm:h-16 sm:gap-3 md:px-8">
           <div className="md:hidden">
-            <Link to="/" aria-label="BurFlow home">
+            <Link to="/dashboard" aria-label="BurFlow home — your dashboard">
               <Logo />
             </Link>
           </div>
@@ -475,11 +578,11 @@ export function DashShell({
           <div className="relative ml-auto hidden w-full max-w-sm sm:block">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <input
-              aria-label="Search conversations"
+              aria-label="Search chats"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && search.trim()) navigate(`/dashboard/conversations?q=${encodeURIComponent(search.trim())}`); if (e.key === 'Escape') setSearch(''); }}
-              placeholder="Search conversations…"
+              placeholder="Search chats…"
               className="h-10 w-full rounded-full border border-hairline bg-surface pl-9 pr-9 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
             />
             {search && (
@@ -494,14 +597,14 @@ export function DashShell({
             )}
           </div>
           <button
-            aria-label="Search conversations"
+            aria-label="Search chats"
             aria-expanded={mobileSearchOpen}
             onClick={() => setMobileSearchOpen((o) => !o)}
             className="ml-auto grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground sm:hidden"
           >
             <Search className="size-4" />
           </button>
-          <ActionInboxBell />
+          <ActionInboxBell inbox={inbox} error={inboxError} onRefresh={loadInbox} />
           <button
             aria-label="Log out"
             onClick={logout}
@@ -516,11 +619,11 @@ export function DashShell({
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <input
                 autoFocus
-                aria-label="Search conversations"
+                aria-label="Search chats"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter' && search.trim()) navigate(`/dashboard/conversations?q=${encodeURIComponent(search.trim())}`); if (e.key === 'Escape') setSearch(''); }}
-                placeholder="Search conversations…"
+                placeholder="Search chats…"
                 className="h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-11 text-base outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
               />
               {search && (
@@ -571,23 +674,48 @@ export function DashShell({
                   <X className="size-5" />
                 </button>
               </div>
-              <div className="grid max-h-[60dvh] grid-cols-3 gap-2 overflow-y-auto pb-2">
-                {overflowNav.map((item) => {
-                  const active = isActive(item, pathname);
-                  return (
-                    <Link
-                      key={item.to}
-                      to={item.to}
-                      aria-current={active ? 'page' : undefined}
-                      className={`flex min-h-[68px] flex-col items-center justify-center gap-1.5 rounded-2xl px-2 py-3 text-center text-[11px] font-medium leading-tight ${
-                        active ? 'bg-accent text-accent-foreground' : 'bg-surface-2/60 text-muted-foreground'
-                      }`}
-                    >
-                      <item.icon className={`size-5 ${active ? 'text-primary' : ''}`} />
-                      {item.label}
-                    </Link>
-                  );
-                })}
+              <div className="max-h-[65dvh] overflow-y-auto pb-2">
+                {overflowGroups.map((group) => (
+                  <div key={group.heading} role="group" aria-label={group.heading} className="mt-3 first:mt-0">
+                    <p aria-hidden="true" className="px-1 pb-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
+                      {group.heading}
+                    </p>
+                    <div className="space-y-1">
+                      {group.items.map((item) => {
+                        const active = isActive(item, pathname);
+                        const badge = badgeCount(item);
+                        const badgeLabel = badge > 0 && item.badgeText ? item.badgeText(badge) : null;
+                        return (
+                          <Link
+                            key={item.to}
+                            to={item.to}
+                            aria-label={badgeLabel ? `${item.label}, ${badgeLabel}` : undefined}
+                            aria-current={active ? 'page' : undefined}
+                            className={`flex min-h-[48px] items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium ${
+                              active ? 'bg-accent text-accent-foreground' : 'bg-surface-2/60 text-foreground'
+                            }`}
+                          >
+                            <item.icon className={`size-5 shrink-0 ${active ? 'text-primary' : 'text-muted-foreground'}`} />
+                            <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                            {badge > 0 && (
+                              <span aria-hidden="true" className="grid min-w-5 shrink-0 place-items-center rounded-full bg-primary px-1 text-[10px] font-bold leading-5 text-primary-foreground">
+                                {badge > 99 ? '99+' : badge}
+                              </span>
+                            )}
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+                <div className="mt-4 flex items-center gap-5 border-t border-hairline px-1 pt-3 text-sm font-semibold">
+                  <Link to="/docs" className="inline-flex min-h-[44px] items-center gap-1.5 text-muted-foreground">
+                    <LifeBuoy className="size-4" /> Help &amp; guides
+                  </Link>
+                  <Link to="/contact" className="inline-flex min-h-[44px] items-center text-muted-foreground">
+                    Contact us
+                  </Link>
+                </div>
               </div>
             </div>
           </>
@@ -598,31 +726,47 @@ export function DashShell({
         >
           {primaryNav.map((item) => {
             const active = isActive(item, pathname);
-            const shortLabel = item.to === '/dashboard/conversations' ? 'Chats' : item.label;
+            const badge = badgeCount(item);
+            const badgeLabel = badge > 0 && item.badgeText ? item.badgeText(badge) : null;
             return (
               <Link
                 key={item.to}
                 to={item.to}
+                aria-label={badgeLabel ? `${item.label}, ${badgeLabel}` : undefined}
                 aria-current={active ? 'page' : undefined}
-                className={`flex min-h-[56px] min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-[11px] font-medium ${
+                className={`relative flex min-h-[56px] min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-[11px] font-medium ${
                   active ? 'text-primary' : 'text-muted-foreground'
                 }`}
               >
-                <item.icon className="size-5 shrink-0" />
-                <span className="max-w-full truncate">{shortLabel}</span>
+                <span className="relative">
+                  <item.icon className="size-5 shrink-0" />
+                  {badge > 0 && (
+                    <span aria-hidden="true" className="absolute -right-3 -top-1.5 grid min-w-4 place-items-center rounded-full bg-primary px-0.5 text-[9px] font-bold leading-4 text-primary-foreground">
+                      {badge > 99 ? '99+' : badge}
+                    </span>
+                  )}
+                </span>
+                <span className="max-w-full truncate">{item.shortLabel || item.label}</span>
               </Link>
             );
           })}
           <button
-            aria-label="More dashboard sections"
+            aria-label={overflowBadgeTotal > 0 ? `More dashboard sections, ${overflowBadgeTotal} item${overflowBadgeTotal === 1 ? '' : 's'} need your attention` : 'More dashboard sections'}
             aria-haspopup="dialog"
             aria-expanded={moreOpen}
             onClick={() => setMoreOpen((o) => !o)}
-            className={`flex min-h-[56px] min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-[11px] font-medium ${
+            className={`relative flex min-h-[56px] min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-[11px] font-medium ${
               overflowActive || moreOpen ? 'text-primary' : 'text-muted-foreground'
             }`}
           >
-            <MoreHorizontal className="size-5 shrink-0" />
+            <span className="relative">
+              <MoreHorizontal className="size-5 shrink-0" />
+              {overflowBadgeTotal > 0 && (
+                <span aria-hidden="true" className="absolute -right-3 -top-1.5 grid min-w-4 place-items-center rounded-full bg-primary px-0.5 text-[9px] font-bold leading-4 text-primary-foreground">
+                  {overflowBadgeTotal > 99 ? '99+' : overflowBadgeTotal}
+                </span>
+              )}
+            </span>
             <span className="max-w-full truncate">More</span>
           </button>
         </nav>
