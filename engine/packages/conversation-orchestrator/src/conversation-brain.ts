@@ -3882,7 +3882,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
       let score = 0;
       if (terms.every((t) => new RegExp(`\\b${t}`, 'i').test(head))) score += 3;
       if (/price:\s*(?:AUD|A\$|US\$|\$)?\s?\d/i.test(windowText.slice(-80))) score += 2;
-      if (/\b(2|two|3|three)[- ]?pack\b/i.test(head)) score -= 2;
+      if (/\b(2|two|3|three)[- ]?pack\b/i.test(windowText)
+        && !terms.some((t) => /pack/.test(t))) continue;
       const amount = m[1].replace(/\s+/g, '').replace(/^AUD/i, 'A$');
       const entry = scored.get(amount) || { score: -Infinity, count: 0 };
       entry.score = Math.max(entry.score, score);
