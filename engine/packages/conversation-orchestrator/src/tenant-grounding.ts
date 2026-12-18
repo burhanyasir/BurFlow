@@ -2150,8 +2150,8 @@ export function deterministicDecline(
   // knowledge does state it, the normal grounded path answers.
   const attributeDeclines: Array<{ ask: RegExp; evidence: RegExp; en: string; ru: string }> = [
     {
-      ask: /\b(human takeover|take over (the )?(chat|conversation)|human (agent|takeover|handoff)|live agent|hand ?off to (a )?human|talk to a human)\b/,
-      evidence: /\b(human takeover|take over (the )?(chat|conversation)|live agent|handoff to (a )?human|human agent)\b/i,
+      ask: /\b(human takeover|human take ?over|take ?over|human (agent|takeover|handoff)|live agent|hand ?off( to (a )?human)?|talk to a human|real person)\b/,
+      evidence: /\b(human takeover|human take ?over|take over (the )?(chat|conversation)|human handoff|action inbox|live agent|handoff to (a )?human|human agent)\b/i,
       en: "I don't have human takeover listed in the details here, so I won't promise it. I can connect you with the team if you'd like to confirm how handoffs work.",
       ru: 'Mere paas human takeover ki tafseel listed nahi hai, is liye main wada nahi karunga. Team se connect kar dunga agar aap confirm karna chahein.',
     },

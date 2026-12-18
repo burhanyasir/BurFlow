@@ -382,6 +382,27 @@ export function buildCapabilityAnswer(
       `${parts.join(' ')}${tail}`);
   }
 
+  // What the widget does (evidence-gated on widget/snippet/scan
+  // wording in the tenant knowledge or the BurFlow supplement).
+  if (/\b(what does (the |this |your )?widget do|what is (the |this )?widget|how does (the |this |your )?widget work)\b/.test(m)) {
+    const scan = /\bscans? your website\b|\blearns? your (offers?|products?|services?|website)\b/i.test(kb);
+    const snippet = /\b(widget snippet|single snippet|embed)\b/i.test(kb);
+    const grounded = /\b(grounded|verified answers?|honest declines?)\b/i.test(kb);
+    const leads = /\b(captures? leads?|lead capture|qualif\w+)\b/i.test(kb);
+    if (scan || snippet) {
+      const bits = [
+        snippet ? 'you embed it on your website with a snippet' : 'it runs on your website',
+        scan ? 'it scans your site to learn your offer' : '',
+        grounded ? 'answers visitors from your own knowledge with verified answers and honest declines instead of invented facts' : 'answers visitor questions from your own content',
+        leads ? 'captures and qualifies leads for your team' : '',
+      ].filter(Boolean);
+      return say(language,
+        `The widget is the chat agent on your website: ${bits.join(', ')}. Want to see it on your own site with the free plan, or shall I book a demo?`,
+        `Widget aap ki website par chat agent hai: ${bits.join(', ')}.`);
+    }
+    return null;
+  }
+
   // Comparison vs a named competitor / generic chatbot: own listed
   // facts only, never a claim about the other product.
   if (/\b(intercom|drift|tidio|crisp|zendesk|livechat|hubspot|chatbots?)\b/.test(m)
