@@ -1359,6 +1359,79 @@ export function featuresReply(
   return `${intro}\n${items.map((item) => `• ${item}`).join('\n')}${next ? `\n${next}` : ''}`;
 }
 
+/**
+ * SaaS-funnel wording typed on a store tenant ("View Pricing",
+ * "See Features", "Start Free", integrations/API asks): a clean
+ * scope answer pointing at what this store can do, never a generic
+ * decline and never a privacy/policy chunk that merely contains
+ * the word "integrations" (live WagBreeze 2026-12-18). Exact chip
+ * phrases and capability-shaped asks only — a product-features
+ * question naming a product stays with the grounded path.
+ */
+export function storeScopeReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
+): string | null {
+  if (capability.trialDemo || capability.vertical === 'saas' || !capability.ordering) return null;
+  const m = (message || '').trim().toLowerCase();
+  const funnelChip = /^(view pricing|see features|start free|pricing plans|view pricing plans|free trial|sign ?up)[?.!]*$/.test(m);
+  const capabilityAsk = /\b(what integrations do you support|integrations?|api access|rest api|webhooks?)\b/.test(m)
+    && /\b(support|supports|do you|have|offer|connect|available)\b/.test(m);
+  if (!funnelChip && !capabilityAsk) return null;
+  return 'This is a store, so there are no software plans, trials or integrations to set up here. '
+    + 'I can help with products, prices, sizes, shipping and returns — tell me what you are looking for and I will point you to the right option.';
+}
+
+/**
+ * "Deals & discounts" chip / deals ask on a store: answer from the
+ * sale evidence in the tenant knowledge (named sale, sale prices,
+ * free-shipping offer), never a generic decline while a sale is
+ * live, and never an invented discount code. A code ask itself
+ * stays with the deterministic decline gate.
+ */
+export function dealsReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
+  knowledge: string,
+): string | null {
+  if (capability.trialDemo || capability.vertical === 'saas' || !capability.ordering) return null;
+  const m = (message || '').trim().toLowerCase();
+  if (/\b(code|coupon|voucher|promo)\b/.test(m)) return null;
+  const dealsAsk = /^(deals?|discounts?|offers?|sale|deals? (&|and) discounts?|any (deals?|discounts?|offers?|sale))[?.!]*$/.test(m)
+    || /\b(any|current|latest|today'?s)\b[^?]{0,30}\b(deals?|discounts?|offers?|sale|promotions?)\b/.test(m)
+    || /\b(deals?|discounts?|offers?|promotions?)\b[^?]{0,20}\b(available|running|on|today|now)\b/.test(m);
+  if (!dealsAsk) return null;
+  const kb = knowledge || '';
+  const saleName = kb.match(/\b(Christmas|Boxing Day|Black Friday|Cyber Monday|EOFY|Summer|Winter|Spring|Autumn|Fall|New Year|Easter|Mother'?s Day|Father'?s Day)\s+Sale\b/i)?.[0];
+  const saleEnd = kb.match(/\bsale ends?\b[^.\n]{0,60}/i)?.[0]?.trim();
+  const freeShipping = /\bfree shipping\b/i.test(kb);
+  // Sale prices: lines carrying a price beside was/compare-at/sale
+  // wording, quoted verbatim-ish (name + current price only).
+  const priced: string[] = [];
+  for (const rawLine of kb.split(/\n+/)) {
+    const line = rawLine.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim();
+    if (line.length < 12 || line.length > 220) continue;
+    if (!/\b(sale|was|compare|save|off)\b/i.test(line)) continue;
+    const price = line.match(/(A\$|US\$|NZ\$|\$|£|€)\s?(\d[\d,]*(?:\.\d{1,2})?)/);
+    if (!price) continue;
+    const name = (line.match(/Product:\s*([^|]+)/i)?.[1] || '').trim();
+    const entry = name ? `${name} — ${price[1]}${price[2]}` : `${price[1]}${price[2]}`;
+    if (!priced.includes(entry)) priced.push(entry);
+    if (priced.length >= 3) break;
+  }
+  if (!saleName && priced.length === 0) {
+    return 'I do not have a current sale or discount listed here, so I will not invent one. '
+      + 'I can show you the best-value options and pack savings from the listed prices instead — what are you shopping for?';
+  }
+  const bits: string[] = [];
+  if (saleName) bits.push(`Yes — the ${saleName} is on${saleEnd ? ` (${saleEnd.replace(/\s+/g, ' ')})` : ''}.`);
+  else bits.push('Yes — there are sale prices listed right now.');
+  if (priced.length) bits.push(`For example: ${priced.join('; ')}.`);
+  if (freeShipping) bits.push('Shipping is free on orders here.');
+  bits.push('I do not have a discount code listed, so the sale prices are the saving. Want me to point you at the best-value option?');
+  return bits.join(' ');
+}
+
 
 /**
  * BurFlow's own product knowledge, for the BurFlow homepage tenant

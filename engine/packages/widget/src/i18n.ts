@@ -200,7 +200,7 @@ const en: Record<string, string> = {
   'takeover.banner_desc': 'A real person is now assisting this conversation. Replies will come from them shortly.',
   'typing.thinking': ' Thinking…',
   'agent.label': 'Agent',
-  'error.unavailable': "I'm here to help, but the sales agent is temporarily unavailable. Please try again in a moment.",
+  'error.unavailable': 'I could not get an answer through just now. Please tap Try again, or leave your email and the team will follow up with you.',
   'error.stream': 'Connection error. Please try again.',
   'welcome.title': 'HOW CAN I HELP?',
   'welcome.meta': 'Pick a topic or type your question',

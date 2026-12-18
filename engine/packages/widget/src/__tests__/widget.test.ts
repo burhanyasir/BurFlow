@@ -80,7 +80,7 @@ describe('streamChat', () => {
     await streamChat({ apiUrl: 'http://test', onToken: vi.fn(), onDone, onComplete: vi.fn(), onError: vi.fn() });
 
     expect(onDone).toHaveBeenCalledWith('stop');
-  });
+  }, 15_000); // retry ladder backoff (1.5s + 4s) before terminal error
 
   it('calls onError on network failure', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Network fail')));
@@ -89,7 +89,7 @@ describe('streamChat', () => {
     await streamChat({ apiUrl: 'http://test', onToken: vi.fn(), onDone: vi.fn(), onComplete: vi.fn(), onError });
 
     expect(onError).toHaveBeenCalledWith('Network fail');
-  });
+  }, 15_000); // retry ladder backoff (1.5s + 4s) before terminal error
 
   it('calls onError on non-OK response', async () => {
     vi.stubGlobal('fetch', mockFetch({ ok: false, status: 500, json: vi.fn().mockResolvedValue({ error: 'Server error' }) }));
@@ -98,7 +98,7 @@ describe('streamChat', () => {
     await streamChat({ apiUrl: 'http://test', onToken: vi.fn(), onDone: vi.fn(), onComplete: vi.fn(), onError });
 
     expect(onError).toHaveBeenCalledWith('Server error');
-  });
+  }, 15_000); // retry ladder backoff (1.5s + 4s) before terminal error
 
   it('calls onError for error events in stream', async () => {
     const stream = createMockStream([
@@ -110,7 +110,7 @@ describe('streamChat', () => {
     await streamChat({ apiUrl: 'http://test', onToken: vi.fn(), onDone: vi.fn(), onComplete: vi.fn(), onError });
 
     expect(onError).toHaveBeenCalledWith('LLM failed');
-  });
+  }, 15_000); // retry ladder backoff (1.5s + 4s) before terminal error
 
   it('sends tenant-id, api-key, widget-token, and session-id headers', async () => {
     const stream = createMockStream([]);
@@ -140,7 +140,7 @@ describe('streamChat', () => {
     const sentBody = JSON.parse((fetchFn as any).mock.calls[0][1].body);
     expect(sentBody).toMatchObject({ message: '', sessionId: 's-456', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     expect(sentBody.idempotencyKey).toBeTruthy();
-  });
+  }, 15_000); // retry ladder backoff (1.5s + 4s) before terminal error
 
   it('sends message text in request body', async () => {
     const stream = createMockStream([]);
@@ -160,7 +160,7 @@ describe('streamChat', () => {
     const sentBody = JSON.parse((fetchFn as any).mock.calls[0][1].body);
     expect(sentBody).toMatchObject({ message: 'Hello widget', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     expect(sentBody.idempotencyKey).toBeTruthy();
-  });
+  }, 15_000); // retry ladder backoff (1.5s + 4s) before terminal error
 
   it('ignores AbortError silently', async () => {
     const abortError = new DOMException('Aborted', 'AbortError');

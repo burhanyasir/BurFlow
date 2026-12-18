@@ -246,7 +246,15 @@ export function detectBookingIntent(
     && !/@|\b\d{4}-\d{1,2}-\d{1,2}\b|\btomorrow\b/.test(text);
   if (feeQuestion) return null;
 
-  const action =
+  // "Watch Demo" is a starter chip on SaaS tenants; typed or clicked
+  // it must open the demo path, never fall to retrieval/decline
+  // (live 2026-12-18: generic decline + same chip loop on homepage,
+  // competitor chunk dump on a store). A question about whether a
+  // demo video exists ("do you have a demo video?") stays FAQ.
+  const watchDemoAction =
+    /^\s*(watch|see|view|show me|play)\s+(a\s+|the\s+|your\s+)?demo\s*[.!?]*$/.test(raw)
+    || /\b(i want|i'd like|i would like|can i|could i|let me|please)\b[^.?!]*\b(watch|see|view)\b[^.?!]*\bdemo\b/.test(text);
+  const action = watchDemoAction ||
     /\b(i want|i'd like|i would like|i need|can i|could i|please|let me|help me)\b[^.?!]*\b(book|reserve|schedule|arrange|set up|make|request)\b/.test(text) ||
     /^(book|reserve|schedule|arrange|set up|make|request)\b/.test(raw) ||
     /\b(book|reserve|schedule|arrange|set up|make|request)\s+(me|us|a|an|the|my)\b/.test(text) ||

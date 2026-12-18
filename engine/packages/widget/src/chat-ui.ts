@@ -1858,6 +1858,8 @@ export class ChatWidget {
     // stream-client, or it would abort a slow-but-valid free-text answer
     // and show 'temporarily unavailable' while chips (fast deterministic
     // answers) kept working — the exact failure seen live 2026-12-18.
+    // Ladder worst case is ~71s (25 stream + 1.5 + 20 + 4 + 20 JSON
+    // retries); 90s outlasts it even when mobile timers throttle.
     const watchdog = setTimeout(() => {
       if (assistantMsg.streaming && !assistantMsg.content.replace(/[✨\s]/g, '')) {
         assistantMsg.streaming = false;
@@ -1868,7 +1870,7 @@ export class ChatWidget {
         this.updateSendButton();
         this.abortController?.abort();
       }
-    }, 55_000);
+    }, 90_000);
 
     try {
       await streamChat({
@@ -1876,6 +1878,7 @@ export class ChatWidget {
       tenantId: this.config.tenantId,
       apiKey: this.config.apiKey,
       widgetToken: this.config.widgetToken,
+      onTokenRefreshed: (token: string) => { this.config.widgetToken = token; },
       sessionId: this.config.sessionId,
       message: userMessage,
       signal: this.abortController.signal,
