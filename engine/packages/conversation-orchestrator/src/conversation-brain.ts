@@ -3797,6 +3797,47 @@ buyingIntentDetected: memory.buyingIntentDetected,
       declineReply = outOfKnowledgeReply(visitorLanguage, 'saas');
     }
   }
+  // Targeted-retrieval rescue: comparison / pet-heat turns whose
+  // ranked+dump pool still lacks the standalone named card live
+  // (bundle-only pool) declined while a plain price ask for the
+  // same product answers. Retrieve the named product record and
+  // rebuild from the widened pool.
+  if (tenantOwnKnowledge && kbProvider?.getRelevantKnowledge
+    && ((salesIntent === 'comparison'
+        && (!advancedAnswer || /Which other product should I compare/i.test(advancedAnswer)))
+      || (!advancedAnswer && /\\b(kutta|kutte|billi|dog|cat|pet)\\b/i.test(message)
+        && /\\b(garmi|garam|heat|hot|cooling)\\b/i.test(message)))) {
+    try {
+      const queries = salesIntent === 'comparison'
+        ? message.split(/\\b(?:vs\\.?|versus|and|or)\\b/i)
+            .map((seg) => seg.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\\s+/)
+              .filter((w) => w.length > 2 && !/^(which|better|compare|the|with)$/.test(w)).join(' '))
+            .filter(Boolean).slice(0, 2)
+            .map((seg) => `${seg} price`)
+        : ['dog cooling vest price'];
+      for (const q of queries) {
+        const extra = await Promise.race([
+          kbProvider.getRelevantKnowledge(q, tenantId || 'default'),
+          new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
+        ]);
+        if (!extra) continue;
+        for (const card of extractProductCards(extra, 24)) {
+          const existing = allCards.find(
+            (c) => c.title.toLowerCase() === card.title.toLowerCase());
+          if (existing) mergeProductCard(existing, card);
+          else allCards.push(card);
+        }
+        groundingKnowledge = `${groundingKnowledge}\n${extra}`;
+      }
+      const rescued = salesIntent === 'comparison'
+        ? buildComparisonAnswer(allCards, visitorLanguage, effectiveQuery)
+        : buildPetHeatReply(message, allCards, visitorLanguage);
+      if (rescued && !/Which other product should I compare/i.test(rescued)) {
+        advancedAnswer = rescued;
+        declineReply = null;
+      }
+    } catch {}
+  }
   // Advanced answers quote card prices parsed from tenant chunks;
   // the verifier corpus must carry those card records or a grounded
   // comparison/heat answer is replaced by the generic decline live.

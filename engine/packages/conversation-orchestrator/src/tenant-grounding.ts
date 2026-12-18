@@ -3064,6 +3064,46 @@ export function buildGroundedExtractiveAnswer(
     && !/\b(your cart|view cart|cart is empty)\b/i.test(u.text));
   const cleanUnits = usableUnits.map((u) => u.text.trim())
     .filter((t) => t.length >= 12 && !isQuestionUnit(t));
+  // Shipping-cost ask with listed free shipping: compose from the
+  // parsed fact, never chunk ranking — cart/policy chrome units
+  // outranked the policy live ("shiping cost?" cart dump, then a
+  // policy-pointer + unrelated product line).
+  if (/\b(ship|shipping|deliver|delivery|postage)\b/i.test(message)
+    && /\b(cost|how much|charge|free|kitna|kitni|qeemat|keemat)\b/i.test(message)
+    && !/\b(return|exchange|refund|cod|cash on delivery|express|tracking|track)\b/i.test(message)
+    // Named destination ("shipping to NZ/USA?") keeps the scoped
+    // path: a free-Australia claim must not extend to it.
+    && !/\b(to|in|for)\s+(the\s+)?(nz|new zealand|usa|us|united states|uk|united kingdom|canada|pakistan|india|uae|dubai|europe|international)\b/i.test(message)) {
+    const fact = analyzeFreeShipping(knowledge);
+    const baseLine = freeShippingSentence(fact, language);
+    const listedLine = fact.kind === 'unconditional' && fact.line
+      && fact.line.length <= 160 && !/\b(cart|subtotal)\b/i.test(fact.line)
+      ? fact.line.replace(/\s+/g, ' ').trim() : null;
+    const freeLine = language !== 'roman-urdu' && listedLine
+      ? (/[.!]$/.test(listedLine) ? listedLine : `${listedLine}.`)
+      : baseLine && language !== 'roman-urdu'
+        ? baseLine.replace(/^Shipping is free/, 'Free shipping')
+        : baseLine;
+    if (freeLine) {
+      const sentences = knowledge.split(/(?<=[.!])\s+|\n+/)
+        .map((t) => t.replace(/^\[[^\]]{1,80}\]\s*/, '').replace(/\s+/g, ' ').trim())
+        .filter((t) => t.length >= 12 && t.length <= 220
+          && /\b(dispatched|dispatch|estimated delivery|delivery is|delivery within)\b/i.test(t)
+          && !/\b(subtotal|cart|checkout|free shipping)\b/i.test(t));
+      const timing = [...new Set(sentences)].slice(0, 2);
+      if (language === 'roman-urdu') {
+        const dispatch = knowledge.match(/dispatched within\s*([\d\s\-–]+business days)/i)?.[1]?.trim();
+        const delivery = knowledge.match(/estimated delivery is\s*([\d\s\-–]+days)/i)?.[1]?.trim();
+        const bits = [
+          dispatch ? `Order aam tor par ${dispatch} mein dispatch hota hai.` : '',
+          delivery ? `Delivery ka andaza dispatch ke baad ${delivery} hai.` : '',
+        ].filter(Boolean);
+        return [freeLine, ...bits].join(' ');
+      }
+      const parts = [freeLine, ...timing.filter((t) => !freeLine.includes(t))];
+      return parts.join(' ');
+    }
+  }
   const priceLineFor = (): string | null => {
     const asksPrice = /\b(price|pricing|cost|how much|qeemat|keemat|qimat|daam|kitna|kitne|kitni)\b/i.test(message)
       && !/\b(how much|what).{0,30}\b(ship|shipping|deliver|delivery|postage|return)\b/i.test(message);
