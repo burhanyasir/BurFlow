@@ -3592,7 +3592,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // (harness/bandana) must never answer a vest ask.
   if (tenantOwnKnowledge && quantityAsk
     && (!advancedAnswer || !/\d+\.\d{2}/.test(advancedAnswer)
-      || !new RegExp(`\\b${quantityAsk}[- ]?pack\\b`, 'i').test(advancedAnswer))) {
+      || !new RegExp(`\\b${quantityAsk}[- ]?pack\\b`, 'i').test(advancedAnswer)
+      // Binder totalled a sibling form ("Vest Harness 2-Pack"
+      // A$119.90 for "two vests"): a pack total for the wrong
+      // product is not an answer, rescue with the named pack.
+      || ['harness', 'bandana', 'hammock', 'fountain', 'bottle',
+        'cleaner', 'sprinkler', 'mat'].some((f) =>
+        new RegExp(`\\b${f}\\b`, 'i').test(advancedAnswer!)
+        && !new RegExp(`\\b${f}\\b`, 'i').test(message)))) {
     try {
       const namedTerms = Array.from(new Set(
         `${message} ${historyTexts.join(' ')}`.toLowerCase()
@@ -3618,8 +3625,64 @@ buyingIntentDetected: memory.buyingIntentDetected,
           && !new RegExp(`\\b${f}\\b`, 'i').test(message))) {
         advancedAnswer = retry;
         groundingKnowledge = corpus;
+      } else if (namedTerms.length > 0) {
+        // Live KB shape: the pack lives only as a variant/prose
+        // unit ("XS / 2-Pack | Price: 99.95") and the extractive
+        // reply either drops the pack form or never surfaces, so
+        // the guard above rejects it and the ask still deflects.
+        // Read the listed pack price directly from the corpus:
+        // a qty-pack mention with a price in its window, the
+        // named product in the same record window, and no sibling
+        // form or bundle in that window. Compose the total-first
+        // sentence from that listed price only.
+        const packRe = new RegExp(
+          `\\b${quantityAsk}[- ]?pack\\b[^\\n]{0,60}?((?:A\\$|US\\$|NZ\\$|CA\\$|\\$|€|£)\\s?\\d+\\.\\d{2}|\\d+\\.\\d{2})`, 'gi');
+        let found: { price: string; currency: string } | null = null;
+        const foundPrices = new Set<string>();
+        for (const m of corpus.matchAll(packRe)) {
+          const at = m.index ?? 0;
+          // Record window: from this record's head bracket, so a
+          // neighbouring sibling record cannot block or claim it.
+          const headAt = corpus.lastIndexOf('[', at);
+          const windowText = corpus.slice(
+            headAt >= 0 && at - headAt < 800 ? headAt : Math.max(0, at - 400),
+            at + m[0].length);
+          if (!namedTerms.some((t) => new RegExp(`\\b${t}`, 'i').test(windowText))) continue;
+          if (/\b(bundle|combo)\b/i.test(windowText.split('\n')[0])) continue;
+          const headAndVariant = `${windowText.split('\n')[0]} ${windowText.slice(-160)}`;
+          if (siblingForms.some((f) => new RegExp(`\\b${f}\\b`, 'i').test(headAndVariant)
+            && !new RegExp(`\\b${f}\\b`, 'i').test(message))) continue;
+          const raw = m[1].replace(/\s+/g, '');
+          const currency = (raw.match(/^(A\$|US\$|NZ\$|CA\$|\$|€|£)/) || [])[1]
+            || (corpus.slice(Math.max(0, at - 400), at).match(/A\$/)
+              ? 'A$' : '$');
+          const amount = raw.replace(/^(A\$|US\$|NZ\$|CA\$|\$|€|£)/, '');
+          foundPrices.add(amount);
+          found = found || { price: `${currency}${amount}`, currency };
+        }
+        // Distinct pack prices for the same named product are an
+        // ambiguity, not a total — decline rather than guess.
+        if (foundPrices.size > 1) found = null;
+        if (found) {
+          const qtyNamesEn = ['', '', 'Two', 'Three', 'Four', 'Five',
+            'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
+          const qtyNamesRu = ['', '', 'Do', 'Teen', 'Char', 'Paanch',
+            'Chhe', 'Saat', 'Aath', 'Nau', 'Das'];
+          const productName = namedTerms.join(' ');
+          advancedAnswer = visitorLanguage === 'roman-urdu'
+            ? `${qtyNamesRu[quantityAsk] || quantityAsk} ka total ${found.price} hai — ye ${productName} ${quantityAsk}-pack hai.`
+            : `${qtyNamesEn[quantityAsk] || quantityAsk} would be ${found.price} in total — that's the ${productName} ${quantityAsk}-pack.`;
+          groundingKnowledge = corpus;
+        }
       }
     } catch {}
+    // Still a sibling-form total after rescue: never quote it.
+    if (advancedAnswer && ['harness', 'bandana', 'hammock', 'fountain',
+      'bottle', 'cleaner', 'sprinkler', 'mat'].some((f) =>
+      new RegExp(`\\b${f}\\b`, 'i').test(advancedAnswer!)
+      && !new RegExp(`\\b${f}\\b`, 'i').test(message))) {
+      advancedAnswer = null;
+    }
   }
   // A grounded quantity answer beats a generic decline (same rule
   // as the bare-pack path): declineReply precedence answered
@@ -3638,6 +3701,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
   if (tenantOwnKnowledge && quantityAsk && !advancedAnswer) {
     advancedAnswer = buildQuantityAnswer(
       message, allCards, visitorLanguage, historyTexts);
+    if (advancedAnswer && ['harness', 'bandana', 'hammock', 'fountain',
+      'bottle', 'cleaner', 'sprinkler', 'mat'].some((f) =>
+      new RegExp(`\\b${f}\\b`, 'i').test(advancedAnswer!)
+      && !new RegExp(`\\b${f}\\b`, 'i').test(message))) {
+      advancedAnswer = null;
+    }
     if (advancedAnswer && declineReply && !fillerReply && !capabilityReply
       && !clinicSafetyReply(message, visitorLanguage)) {
       declineReply = null;

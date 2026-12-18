@@ -249,6 +249,22 @@ describe('batch3 delivery geography scope', () => {
       expect(a, q).not.toMatch(/don't have that in the details/i);
     }
   });
+  it('brain: prose-only pack variant still totals A$99.95 in English', async () => {
+    const proseDump = [
+      '[Cooling Bandana 2-Pack — WagBreeze Australia] Product: Cooling Bandana 2-Pack',
+      'Price: 24.95',
+      '[Dog Cooling Vest — Wet, Wring & Wear — WagBreeze Australia] Keep your dog cool on hot walks. Sizes XS to XL.',
+      'Variant: XS / Single | Price: 59.95 | Availability: In stock',
+      'Variant: XS / 2-Pack | Price: 99.95 | Availability: In stock',
+      '[Vest Harness — WagBreeze Australia] Product: Vest Harness',
+      'Price: 59.95',
+      'Variant: M / 2-Pack | Price: 119.90 | Availability: In stock',
+    ].join('\n');
+    const a = await ask('two vests total?', [], provider(RANKED, proseDump));
+    expect(a).toContain('99.95');
+    expect(a).not.toContain('119.90');
+    expect(a).not.toContain('24.95');
+  });
   it('extractProductCards dump pool carries the vest pack variant', () => {
     const cards = extractProductCards(DUMP, 96);
     const vest = cards.find((c) => /Dog Cooling Vest/.test(c.title))!;
