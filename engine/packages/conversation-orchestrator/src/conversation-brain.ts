@@ -3059,7 +3059,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // answer replaces a decline only when the tenant's own listed facts
   // evidence it. Unlisted sub-parts stay specific declines inside the
   // composed answer (extra-seat price, multi-website rule).
-  if (tenantOwnKnowledge && capability.trialDemo
+  // A product-knowledge capability reply (seats/analytics/takeover/
+  // comparison/API+channels, combined halves) already answered this
+  // turn — the typed capability composer must not replace it with a
+  // partial answer that drops a sub-ask (live: API+WhatsApp/Facebook
+  // lost the API half).
+  if (tenantOwnKnowledge && capability.trialDemo && !capabilityReply
     && !clinicSafetyReply(message, visitorLanguage)) {
     try {
       const dump = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
