@@ -212,13 +212,19 @@ async function askBrain(message: string, history: string[] = []) {
 }
 
 describe('brain replay: capability probes answered, not declined', () => {
+  // Substance, not composer wording: the supplement-backed
+  // saasCapabilityReply answers first at brain level (richer, e.g.
+  // honest WhatsApp operator-configured channels); the typed
+  // composer wording is asserted in the unit tests above. Either
+  // path must answer, never decline, and never quote the
+  // industries demo mock (25 seats / $12).
   it.each([
-    ['What analytics and reporting do I get? Can I see conversions and bookings?', /Advanced analytics is included on Pro/],
-    ['Can a human take over a conversation from the AI? How does handoff work?', /human handoff is built in/],
-    ['How many seats or team members are included in the Pro plan?', /Pro includes 20 team members/],
-    ['Can I use one BurFlow account on two websites?', /knowledge bases — Free 1/],
-    ['Do you have an API or webhooks?', /via webhook or the API/],
-    ['Does BurFlow work on WhatsApp and Instagram too, or only my website?', /runs on your website via the widget snippet/],
+    ['What analytics and reporting do I get? Can I see conversions and bookings?', /analytics dashboard|Advanced analytics/i],
+    ['Can a human take over a conversation from the AI? How does handoff work?', /take over a conversation|human handoff/i],
+    ['How many seats or team members are included in the Pro plan?', /Pro:?\s*(includes\s*)?20 team members/],
+    ['Can I use one BurFlow account on two websites?', /workspace|knowledge bases/i],
+    ['Do you have an API or webhooks?', /REST API|via webhook or the API/],
+    ['Does BurFlow work on WhatsApp and Instagram too, or only my website?', /website widget|widget snippet/],
     ['How is BurFlow different from Intercom or a normal chatbot?', /scans your website/],
     ['Which plan for ~5000 conversations/month, team of 8?', /Pro \(\$49\/mo\)/],
     ['We get about 2000 visitors a month, which plan do we need?', /Starter \(\$29\/mo\)/],
@@ -226,6 +232,10 @@ describe('brain replay: capability probes answered, not declined', () => {
     const out = await askBrain(q);
     expect(out.responseText).toMatch(expected);
     expect(out.responseText).not.toMatch(/temporarily unavailable/i);
+    expect(out.responseText).not.toMatch(/don't have that|won't guess|out of my knowledge/i);
+    expect(out.responseText).not.toContain('25 seats');
+    expect(out.responseText).not.toContain('Business: 25');
+    expect(out.responseText).not.toContain('$12');
   });
 
   it('B3 expensive objection: value stack through the brain', async () => {

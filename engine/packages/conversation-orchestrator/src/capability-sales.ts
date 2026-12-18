@@ -427,6 +427,28 @@ export function buildCapabilityAnswer(
     return null;
   }
 
+  // Own-plan comparison ("Starter vs Pro difference?") must compare
+  // the listed plans — the competitor template below misfired on it
+  // live and answered with generic differentiation (2026-12-18 hunt).
+  if (hasPlans && /\b(vs\.?|versus|difference|different|compare|compared)\b/.test(m)) {
+    const namedPlans = plans.filter((p) =>
+      new RegExp(`\\b${p.name}\\b`, 'i').test(message));
+    if (namedPlans.length >= 2) {
+      const [a, b] = namedPlans;
+      const line = (p: PlanRecord) => [
+        `${p.name} $${p.monthly}/mo`,
+        p.conversations !== undefined ? `${p.conversations.toLocaleString('en-US')} conversations/mo` : '',
+        p.teamMembers !== undefined ? `${p.teamMembers} team member${p.teamMembers === 1 ? '' : 's'}` : '',
+        p.knowledgeBases !== undefined ? `${p.knowledgeBases} knowledge base${p.knowledgeBases === 1 ? '' : 's'}` : '',
+        p.documents !== undefined ? `${p.documents.toLocaleString('en-US')} documents` : '',
+        p.advancedAnalytics ? 'advanced analytics' : '',
+      ].filter(Boolean).join(', ');
+      return say(language,
+        `Here is the listed difference — ${line(a)}; ${line(b)}. Want help choosing between them, or shall I book a demo?`,
+        `Listed farq ye hai — ${line(a)}; ${line(b)}.`);
+    }
+  }
+
   // Comparison vs a named competitor / generic chatbot: own listed
   // facts only, never a claim about the other product.
   if (/\b(intercom|drift|tidio|crisp|zendesk|livechat|hubspot|chatbots?)\b/.test(m)
