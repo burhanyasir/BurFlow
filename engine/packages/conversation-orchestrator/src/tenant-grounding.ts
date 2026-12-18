@@ -2986,7 +2986,11 @@ export function buildGroundedExtractiveAnswer(
     || /^(do|does|how|what|when|can|is|are)\b[^.]*\?/i.test(t.trim());
   const asksLegal = /\b(privacy|personal (data|information)|terms|cookie|gdpr|data protection)\b/i.test(message);
   const isLegalBoilerplate = (t: string) =>
-    /\b(privacy policy|personal information|applicable law|last updated|terms of service|we (?:do not|may) (?:sell|share|collect))\b/i.test(t);
+    // Privacy-chunk tails ("Transaction information including the
+    // items you view, put in your cart…") leaked into a returns
+    // answer live (2026-12-18) — data-collection phrasing is legal
+    // boilerplate unless the visitor actually asked about privacy.
+    /\b(privacy policy|personal information|applicable law|last updated|terms of service|we (?:do not|may) (?:sell|share|collect)|transaction information|device information|usage data|items you (?:view|put in your cart)|information we collect|tracking (?:cookies|technologies)|web beacons)\b/i.test(t);
   const isForeignUnit = (t: string) => {
     if (/55501\d{2}/.test(t.replace(/\D/g, ''))) return true;
     const discount = t.toLowerCase().match(/\d+(?:\.\d+)?\s*%\s*off\s*(?:all|on|for)?\s*([a-z][a-z -]{2,40})/);

@@ -55,6 +55,20 @@ describe('booking flow escape on intent change', () => {
     expect(second.draft.name).toBeUndefined();
   });
 
+  it.each([
+    'actually just pricing',
+    'wait, pricing instead',
+    'pricing batao',
+  ])('escape at contact step: "%s" after name given', (msg) => {
+    const first = advanceBooking(null, 'book a demo', { businessType: 'SaaS' })!;
+    const named = advanceBooking(first.draft, 'Burhan Yasir', { businessType: 'SaaS' })!;
+    expect(named.reply).toMatch(/email|phone|contact/i);
+    const escaped = advanceBooking(named.draft, msg, { businessType: 'SaaS' })!;
+    expect(escaped.escaped).toBe(true);
+    expect(escaped.reply).toBe('');
+    expect(escaped.draft.contact).toBeUndefined();
+  });
+
   it('a real name still advances the flow', () => {
     const first = advanceBooking(null, 'book a demo', { businessType: 'SaaS' })!;
     const second = advanceBooking(first.draft, 'Burhan Yasir', { businessType: 'SaaS' })!;

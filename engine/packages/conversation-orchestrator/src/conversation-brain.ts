@@ -90,6 +90,7 @@ import {
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent,
+  isIntentChangeToPricing,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
 import { FILLER_PATTERNS } from './patterns';
@@ -2982,6 +2983,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // negated clause. Original message stays for history/memory.
   const negatedIntent = parseNegatedIntent(message);
   const routingMessage = negatedIntent.negated ? negatedIntent.residual : message;
+  // Intent change to pricing ("actually just pricing" escaping a
+  // demo booking) suppresses the demo re-offer exactly like
+  // explicit negation — live the pricing reply still ended
+  // "shall I book a demo?" (2026-12-18).
+  const suppressDemoOffer = negatedIntent.negated
+    || isIntentChangeToPricing(message, historyTexts);
   const effectiveQuery = resolveFollowUpQuery(routingMessage, historyTexts);
   const visitorLanguage = detectVisitorLanguage(message, historyTexts);
   const salesIntent = detectSalesIntent(routingMessage);
@@ -3184,7 +3191,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // no platform prices baked into the generic brain.
     declineReply = composePlanPricingReply(
       groundingKnowledge + (kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''),
-      { offerDemo: !negatedIntent.negated });
+      { offerDemo: !suppressDemoOffer });
   }
 
   // Vague "best product" ask: deterministic per-vertical answer, never
@@ -4573,7 +4580,7 @@ funnelStage: ciResult.funnelStage,
   // A demo the visitor just declined is never re-offered in the
   // same reply ("I don't want a demo, just pricing" -> pricing
   // list ending "shall I book a demo?" live).
-  if (negatedIntent.negated && /\bbook a demo\b/i.test(enrichedResponse)) {
+  if (suppressDemoOffer && /\bbook a demo\b/i.test(enrichedResponse)) {
     enrichedResponse = enrichedResponse
       .replace(/,?\s*or shall I book a demo\?/i, '?')
       .replace(/\bWant help choosing\?/i, 'Want help choosing the right one?')
