@@ -3238,7 +3238,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const siblingBound = boundPre.length > 0
     && ['harness', 'bandana', 'hammock', 'fountain', 'bottle', 'cleaner']
       .some((f) => new RegExp(`\\b${f}\\b`, 'i').test(boundPre[0].title)
-        && !new RegExp(`\\b${f}\\b`, 'i').test(message));
+        && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message));
   const priceNeedsDump = (salesIntent === 'price'
     || /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat)\b/i.test(message))
     && (boundPre.length === 0 || isComboBundle(boundPre[0].title) || siblingBound);
@@ -3302,7 +3302,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   if (priceNeedsDump && fastFactualAnswer && kbProvider?.getRelevantKnowledge
     && ['harness', 'bandana', 'hammock', 'fountain', 'bottle', 'cleaner']
       .some((f) => new RegExp(`\\b${f}\\b`, 'i').test(fastFactualAnswer!)
-        && !new RegExp(`\\b${f}\\b`, 'i').test(message))) {
+        && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))) {
     try {
       const naming = message.toLowerCase().replace(/[^a-z ]/g, ' ')
         .split(/\s+/)
@@ -3599,14 +3599,15 @@ buyingIntentDetected: memory.buyingIntentDetected,
       || ['harness', 'bandana', 'hammock', 'fountain', 'bottle',
         'cleaner', 'sprinkler', 'mat'].some((f) =>
         new RegExp(`\\b${f}\\b`, 'i').test(advancedAnswer!)
-        && !new RegExp(`\\b${f}\\b`, 'i').test(message)))) {
+        && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message)))) {
     try {
       const namedTerms = Array.from(new Set(
         `${message} ${historyTexts.join(' ')}`.toLowerCase()
           .replace(/[^a-z ]/g, ' ').split(/\s+/)
           .filter((w) => w.length > 2
-            && !/^(what|buy|two|three|four|five|six|seven|eight|nine|ten|dogs|dog|cat|cats|for|and|the|how|much|price|cost|want|need|total|please|get|pack|kitne|kitna|kitni|qeemat|keemat|hai|hain|chahiye|mujhe|liye|do|teen|char|paanch|panch)$/.test(w))
-          .map((w) => w.replace(/s$/, ''))));
+            && !/^(what|buy|two|three|four|five|six|seven|eight|nine|ten|dogs|dog|cat|cats|for|and|the|how|much|price|cost|want|need|total|please|get|pack|kitne|kitna|kitni|qeemat|keemat|hai|hain|chahiye|mujhe|liye|do|teen|char|paanch|panch|are|is|does|will|would|can|could|per|each|one|ones)$/.test(w))
+          .map((w) => /(?:sses|shes|ches|xes|zes)$/.test(w) ? w.slice(0, -2)
+            : /ss$/.test(w) ? w : w.replace(/s$/, ''))));
       const dump = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
       const corpus = dump && !groundingKnowledge.includes(dump)
         ? `${groundingKnowledge}\n${dump}` : groundingKnowledge;
@@ -3622,7 +3623,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         && (namedTerms.length === 0
           || namedTerms.some((t) => new RegExp(`\\b${t}`, 'i').test(retry)))
         && !siblingForms.some((f) => new RegExp(`\\b${f}\\b`, 'i').test(retry)
-          && !new RegExp(`\\b${f}\\b`, 'i').test(message))) {
+          && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))) {
         advancedAnswer = retry;
         groundingKnowledge = corpus;
       } else if (namedTerms.length > 0) {
@@ -3648,14 +3649,20 @@ buyingIntentDetected: memory.buyingIntentDetected,
             headAt >= 0 && at - headAt < 800 ? headAt : Math.max(0, at - 400),
             at + m[0].length);
           if (!namedTerms.some((t) => new RegExp(`\\b${t}`, 'i').test(windowText))) continue;
+          // A named sibling form ("two vest harnesses") must be in
+          // the record — the plain vest pack is not its total.
+          if (namedTerms.some((t) => siblingForms.includes(t)
+            && !new RegExp(`\\b${t}`, 'i').test(windowText))) continue;
           if (/\b(bundle|combo)\b/i.test(windowText.split('\n')[0])) continue;
           const headAndVariant = `${windowText.split('\n')[0]} ${windowText.slice(-160)}`;
           if (siblingForms.some((f) => new RegExp(`\\b${f}\\b`, 'i').test(headAndVariant)
-            && !new RegExp(`\\b${f}\\b`, 'i').test(message))) continue;
+            && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))) continue;
           const raw = m[1].replace(/\s+/g, '');
           const currency = (raw.match(/^(A\$|US\$|NZ\$|CA\$|\$|€|£)/) || [])[1]
-            || (corpus.slice(Math.max(0, at - 400), at).match(/A\$/)
-              ? 'A$' : '$');
+            || (corpus.includes('A$') ? 'A$'
+              : corpus.includes('US$') ? 'US$'
+              : corpus.includes('NZ$') ? 'NZ$'
+              : corpus.includes('CA$') ? 'CA$' : '$');
           const amount = raw.replace(/^(A\$|US\$|NZ\$|CA\$|\$|€|£)/, '');
           foundPrices.add(amount);
           found = found || { price: `${currency}${amount}`, currency };
@@ -3680,7 +3687,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     if (advancedAnswer && ['harness', 'bandana', 'hammock', 'fountain',
       'bottle', 'cleaner', 'sprinkler', 'mat'].some((f) =>
       new RegExp(`\\b${f}\\b`, 'i').test(advancedAnswer!)
-      && !new RegExp(`\\b${f}\\b`, 'i').test(message))) {
+      && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))) {
       advancedAnswer = null;
     }
   }
@@ -3704,7 +3711,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     if (advancedAnswer && ['harness', 'bandana', 'hammock', 'fountain',
       'bottle', 'cleaner', 'sprinkler', 'mat'].some((f) =>
       new RegExp(`\\b${f}\\b`, 'i').test(advancedAnswer!)
-      && !new RegExp(`\\b${f}\\b`, 'i').test(message))) {
+      && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))) {
       advancedAnswer = null;
     }
     if (advancedAnswer && declineReply && !fillerReply && !capabilityReply
