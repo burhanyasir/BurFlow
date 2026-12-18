@@ -3427,6 +3427,28 @@ buyingIntentDetected: memory.buyingIntentDetected,
   if (fastFactualAnswer && tenantOwnKnowledge
     && ['harness', 'bandana', 'hammock', 'fountain', 'bottle', 'cleaner']
       .some((f) => new RegExp(`\\b${f}\\b`, 'i').test(fastFactualAnswer!)
+        && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))
+    && kbProvider?.getBusinessKnowledge) {
+    // Ranked pool may carry only bundle/sibling cards live; the
+    // standalone named card lives in the dump.
+    try {
+      const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+      if (dump) {
+        for (const card of extractProductCards(dump, 96)) {
+          const existing = allCards.find(
+            (c) => c.title.toLowerCase() === card.title.toLowerCase());
+          if (existing) mergeProductCard(existing, card);
+          else allCards.push(card);
+        }
+        if (!groundingKnowledge.includes(dump)) {
+          groundingKnowledge = `${groundingKnowledge}\n${dump}`;
+        }
+      }
+    } catch {}
+  }
+  if (fastFactualAnswer && tenantOwnKnowledge
+    && ['harness', 'bandana', 'hammock', 'fountain', 'bottle', 'cleaner']
+      .some((f) => new RegExp(`\\b${f}\\b`, 'i').test(fastFactualAnswer!)
         && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))) {
     const namedTerms = message.toLowerCase().replace(/[^a-z ]/g, ' ')
       .split(/\s+/).filter((w) => w.length > 2
@@ -3746,6 +3768,25 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // decline. On a tenant with no cooling card (SaaS homepage) the
   // vertical decline wording answers instead.
   if (tenantOwnKnowledge && !advancedAnswer && !fillerReply) {
+    // Ranked pool for a Roman Urdu need turn may carry no cooling
+    // card live; merge dump cards before composing the reply.
+    if (!allCards.some((c) => c.price && /\\bcooling\\b/i.test(c.title))
+      && kbProvider?.getBusinessKnowledge) {
+      try {
+        const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
+        if (dump) {
+          for (const card of extractProductCards(dump, 96)) {
+            const existing = allCards.find(
+              (c) => c.title.toLowerCase() === card.title.toLowerCase());
+            if (existing) mergeProductCard(existing, card);
+            else allCards.push(card);
+          }
+          if (!groundingKnowledge.includes(dump)) {
+            groundingKnowledge = `${groundingKnowledge}\n${dump}`;
+          }
+        }
+      } catch {}
+    }
     const heatReply = buildPetHeatReply(message, allCards, visitorLanguage);
     if (heatReply) {
       advancedAnswer = heatReply;
@@ -3754,6 +3795,16 @@ buyingIntentDetected: memory.buyingIntentDetected,
       && /\b(garmi|garam)\b/i.test(message)
       && capability.trialDemo) {
       declineReply = outOfKnowledgeReply(visitorLanguage, 'saas');
+    }
+  }
+  // Advanced answers quote card prices parsed from tenant chunks;
+  // the verifier corpus must carry those card records or a grounded
+  // comparison/heat answer is replaced by the generic decline live.
+  if (advancedAnswer && /\\d+\\.\\d{2}/.test(advancedAnswer) && allCards.length) {
+    const cardLines = allCards.filter((c) => c.price)
+      .map((c) => `Product: ${c.title} | Price: ${c.price}`).join('\n');
+    if (cardLines && !groundingKnowledge.includes(cardLines)) {
+      groundingKnowledge = `${groundingKnowledge}\n${cardLines}`;
     }
   }
   // Quantity precedence parity (language routing): the Roman Urdu
