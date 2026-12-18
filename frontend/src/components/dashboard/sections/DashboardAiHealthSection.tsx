@@ -61,7 +61,7 @@ export function DashboardAiHealthSection({ score, metrics, loading, empty, class
               return (
                 <div key={m.label} className="flex items-center gap-3">
                   <span className="w-24 text-xs text-muted-foreground">{m.label}</span>
-                  <div className="flex-1 h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+                  <div className="flex-1 h-1.5 rounded-full bg-surface-2 overflow-hidden">
                     <div
                       className={cn('h-full rounded-full transition-all duration-500', mc.bar)}
                       style={{ width: `${Math.min(pct, 100)}%` }}

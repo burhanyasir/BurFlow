@@ -34,10 +34,10 @@ export function DashboardActivityPanel({
   const displayItems = items.slice(0, maxItems);
 
   return (
-    <div className={cn('glass rounded-2xl p-5', className)} {...props}>
+    <div className={cn('rounded-2xl border border-hairline bg-surface p-5 shadow-soft', className)} {...props}>
       {title && (
         <div className="mb-4 flex items-center justify-between">
-          <h3 className="text-sm font-medium text-foreground">{title}</h3>
+          <h3 className="text-sm font-semibold tracking-tight text-foreground">{title}</h3>
           {onViewAll && items.length > maxItems && (
             <button onClick={onViewAll} className="text-xs text-muted-foreground transition hover:text-foreground">
               View all
@@ -69,10 +69,13 @@ export function DashboardActivityPanel({
             <div
               key={item.id}
               onClick={item.onClick}
+              role={item.onClick ? 'button' : undefined}
+              tabIndex={item.onClick ? 0 : undefined}
+              onKeyDown={item.onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); item.onClick?.(); } } : undefined}
               className={cn(
                 'flex items-start gap-3 py-2.5 transition',
                 i < displayItems.length - 1 && 'border-b border-hairline',
-                item.onClick && 'cursor-pointer hover:bg-white/[0.02]',
+                item.onClick && 'cursor-pointer hover:bg-surface-2/60',
               )}
             >
               {item.icon || (

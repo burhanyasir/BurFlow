@@ -56,7 +56,7 @@ export function DashboardKnowledgeHealthSection({
                 {indexedDocs ?? '\u2014'}/{totalDocs} docs
               </span>
             </div>
-            <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]">
+            <div className="h-2 overflow-hidden rounded-full bg-surface-2">
               <div
                 className={cn(
                   'h-full rounded-full transition-all duration-500',
@@ -78,7 +78,7 @@ export function DashboardKnowledgeHealthSection({
                   onClick={() => onSourceClick?.(s)}
                   className={cn(
                     'flex items-center justify-between rounded-xl px-3 py-2 transition',
-                    onSourceClick && 'cursor-pointer hover:bg-white/[0.03]',
+                    onSourceClick && 'cursor-pointer hover:bg-surface-2/70',
                   )}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">

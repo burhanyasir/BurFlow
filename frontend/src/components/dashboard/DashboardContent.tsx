@@ -1,6 +1,7 @@
 import { type ReactNode, type HTMLAttributes } from 'react';
 import { cn } from '../../utils/cn';
 import { AlertCircle, RefreshCw } from 'lucide-react';
+import { DashButton } from '../dash/ui';
 
 export interface DashboardContentProps extends HTMLAttributes<HTMLDivElement> {
   loading?: boolean;
@@ -16,9 +17,12 @@ export interface DashboardContentProps extends HTMLAttributes<HTMLDivElement> {
 export function DashboardContent({
   loading, empty, error, skeleton, emptyState, errorState, onRetry, children, className, ...props
 }: DashboardContentProps) {
+  // No inner container: DashShell already provides page padding and
+  // the max-width column. Nesting a second max-w/padding here made
+  // Executive narrower and double-padded versus every other page.
   return (
-    <div className={cn('flex-1 overflow-auto', className)} {...props}>
-      <div className="mx-auto w-full max-w-7xl p-4 lg:p-6">
+    <div className={cn('w-full min-w-0', className)} {...props}>
+      <div className="w-full">
         {loading ? (
           skeleton || (
             <div className="space-y-4">
@@ -41,9 +45,9 @@ export function DashboardContent({
               <h3 className="mb-1 text-base font-medium text-foreground">Something went wrong</h3>
               <p className="mb-6 max-w-sm text-sm text-muted-foreground">{error}</p>
               {onRetry && (
-                <button onClick={onRetry} className="btn-wine inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm">
+                <DashButton onClick={onRetry}>
                   <RefreshCw className="h-4 w-4" /> Try again
-                </button>
+                </DashButton>
               )}
             </div>
           )

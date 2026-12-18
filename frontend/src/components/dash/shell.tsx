@@ -22,6 +22,7 @@ import {
   Search,
   Settings,
   Users,
+  Workflow,
 } from 'lucide-react';
 import { Logo } from '../landing/primitives';
 import { useAuth } from '../../lib/auth-context';
@@ -203,12 +204,38 @@ const NAV_MORE: DashNavItem[] = [
   { to: '/dashboard/unanswered', label: 'Unanswered', icon: HelpCircle, admin: true },
   { to: '/dashboard/citations', label: 'Citations', icon: Quote, admin: true },
   { to: '/dashboard/followups', label: 'Follow-ups', icon: Clock, admin: true },
-  { to: '/dashboard/autopilot', label: 'Copilot & Autopilot', icon: Bot, admin: true },
+  { to: '/dashboard/autopilot', label: 'Copilot & Autopilot', icon: Workflow, admin: true },
   { to: '/dashboard/settings', label: 'Settings', icon: Settings, admin: true },
 ];
 
 function isActive(item: DashNavItem, pathname: string) {
   return item.exact ? pathname === item.to : pathname.startsWith(item.to);
+}
+
+// Header title for routes that are not sidebar destinations.
+const EXTRA_ROUTE_TITLES: Array<[string, string]> = [
+  ['/dashboard/executive', 'Executive overview'],
+  ['/dashboard/conversations/', 'Conversation'],
+  ['/agent', 'Agent inbox'],
+];
+
+function routeTitle(pathname: string, nav: DashNavItem[]): string {
+  const extra = EXTRA_ROUTE_TITLES.find(([prefix]) => pathname.startsWith(prefix));
+  if (extra) return extra[1];
+  const match = nav
+    .filter((item) => isActive(item, pathname))
+    .sort((a, b) => b.to.length - a.to.length)[0];
+  return match?.label || 'Dashboard';
+}
+
+const SIDEBAR_COLLAPSED_KEY = 'burflow:dash-sidebar-collapsed';
+
+function readCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function DashShell({
@@ -218,7 +245,7 @@ export function DashShell({
   children: ReactNode;
   className?: string;
 }) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
@@ -254,6 +281,13 @@ export function DashShell({
   }, [pathname]);
 
   useEffect(() => { setMoreOpen(false); setMobileSearchOpen(false); }, [pathname]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
+    } catch {
+      // Private mode / storage disabled: collapse just won't persist.
+    }
+  }, [collapsed]);
   useEffect(() => {
     if (!moreOpen) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMoreOpen(false); };
@@ -292,13 +326,22 @@ export function DashShell({
       <Link
         to={item.to}
         title={item.label}
+        aria-label={compact ? item.label : undefined}
         aria-current={active ? 'page' : undefined}
-        className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+        className={`relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+          compact ? 'justify-center px-0' : ''
+        } ${
           active
             ? 'bg-accent text-accent-foreground shadow-soft'
             : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground'
         }`}
       >
+        {active && (
+          <span
+            aria-hidden="true"
+            className="absolute -left-3 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-primary"
+          />
+        )}
         <item.icon className={`size-4 shrink-0 ${active ? 'text-primary' : ''}`} />
         {!compact && <span className="truncate">{item.label}</span>}
       </Link>
@@ -327,27 +370,41 @@ export function DashShell({
             </Link>
           )}
           <button
-            aria-label="Toggle sidebar"
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-expanded={!collapsed}
             onClick={() => setCollapsed((c) => !c)}
-            className={`grid size-7 place-items-center rounded-lg border border-hairline bg-surface text-muted-foreground transition hover:text-foreground ${
-              collapsed ? 'absolute right-[-14px] top-5 z-10 shadow-soft' : ''
+            className={`grid size-9 shrink-0 place-items-center rounded-lg border border-hairline bg-surface text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              collapsed ? 'absolute -right-[18px] top-4 z-10 shadow-soft' : 'ml-auto'
             }`}
           >
             <ChevronLeft className={`size-4 transition ${collapsed ? 'rotate-180' : ''}`} />
           </button>
         </div>
 
-        <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
-          {mainNav.map((item) => (
-            <NavLink key={item.to} item={item} compact={collapsed} />
-          ))}
+        <nav aria-label="Dashboard" className="flex-1 overflow-y-auto px-3 py-4">
+          <div role="group" aria-label="Workspace" className="space-y-1">
+            {!collapsed && (
+              <p aria-hidden="true" className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
+                Workspace
+              </p>
+            )}
+            {mainNav.map((item) => (
+              <NavLink key={item.to} item={item} compact={collapsed} />
+            ))}
+          </div>
           {moreNav.length > 0 && (
-            <>
-              <div className="my-3 h-px bg-hairline" />
+            <div role="group" aria-label="Admin" className="mt-5 space-y-1">
+              {collapsed ? (
+                <div aria-hidden="true" className="mx-2 mb-3 h-px bg-hairline" />
+              ) : (
+                <p aria-hidden="true" className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
+                  Admin
+                </p>
+              )}
               {moreNav.map((item) => (
                 <NavLink key={item.to} item={item} compact={collapsed} />
               ))}
-            </>
+            </div>
           )}
         </nav>
 
@@ -382,7 +439,7 @@ export function DashShell({
               </Link>
             </div>
           )}
-          <div className="flex items-center gap-2.5">
+          <div className={`flex items-center gap-2.5 ${collapsed ? 'flex-col' : ''}`}>
             <span className="grid size-8 shrink-0 place-items-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
               {displayName.charAt(0).toUpperCase()}
             </span>
@@ -392,15 +449,14 @@ export function DashShell({
                 <p className="text-[11px] text-muted-foreground">{billing ? `${planName} workspace` : planName}</p>
               </div>
             )}
-            {!collapsed && (
-              <button
-                aria-label="Log out"
-                onClick={logout}
-                className="grid size-7 shrink-0 place-items-center rounded-lg text-muted-foreground transition hover:bg-surface-2 hover:text-foreground"
-              >
-                <LogOut className="size-4" />
-              </button>
-            )}
+            <button
+              aria-label="Log out"
+              title="Log out"
+              onClick={logout}
+              className="grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <LogOut className="size-4" />
+            </button>
           </div>
         </div>
       </aside>
@@ -413,16 +469,29 @@ export function DashShell({
               <Logo />
             </Link>
           </div>
+          <p className="hidden min-w-0 truncate text-sm font-semibold tracking-tight text-foreground sm:block" aria-current="page">
+            {routeTitle(pathname, visibleNav)}
+          </p>
           <div className="relative ml-auto hidden w-full max-w-sm sm:block">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <input
               aria-label="Search conversations"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter' && search.trim()) navigate(`/dashboard/conversations?q=${encodeURIComponent(search.trim())}`); }}
+              onKeyDown={(e) => { if (e.key === 'Enter' && search.trim()) navigate(`/dashboard/conversations?q=${encodeURIComponent(search.trim())}`); if (e.key === 'Escape') setSearch(''); }}
               placeholder="Search conversations…"
-              className="h-10 w-full rounded-full border border-hairline bg-surface pl-9 pr-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
+              className="h-10 w-full rounded-full border border-hairline bg-surface pl-9 pr-9 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
             />
+            {search && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setSearch('')}
+                className="absolute right-1.5 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
           </div>
           <button
             aria-label="Search conversations"
@@ -436,7 +505,7 @@ export function DashShell({
           <button
             aria-label="Log out"
             onClick={logout}
-            className="grid size-11 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground sm:size-10 md:hidden"
+            className="grid size-9 shrink-0 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:hidden"
           >
             <LogOut className="size-4" />
           </button>
@@ -450,10 +519,20 @@ export function DashShell({
                 aria-label="Search conversations"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && search.trim()) navigate(`/dashboard/conversations?q=${encodeURIComponent(search.trim())}`); }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && search.trim()) navigate(`/dashboard/conversations?q=${encodeURIComponent(search.trim())}`); if (e.key === 'Escape') setSearch(''); }}
                 placeholder="Search conversations…"
-                className="h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-4 text-base outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
+                className="h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-11 text-base outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
               />
+              {search && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setSearch('')}
+                  className="absolute right-1.5 top-1/2 grid size-8 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <X className="size-4" />
+                </button>
+              )}
             </div>
           </div>
         )}

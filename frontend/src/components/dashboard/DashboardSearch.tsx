@@ -31,12 +31,13 @@ export function DashboardSearch({ value: externalValue, onChange, placeholder = 
         value={internalValue}
         onChange={(e) => handleChange(e.target.value)}
         placeholder={placeholder}
-        className="h-9 w-full rounded-xl border border-hairline bg-white/[0.03] pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-border-strong focus:outline-none focus:ring-1 focus:ring-ring"
+        aria-label={placeholder}
+        className="h-10 w-full rounded-full border border-hairline bg-surface pl-9 pr-9 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-ring/40"
       />
       {internalValue && (
         <button
           onClick={() => handleChange('')}
-          className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-muted-foreground transition hover:text-foreground"
+          className="absolute right-1.5 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-full text-muted-foreground transition hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label="Clear search"
         >
           <X className="h-3.5 w-3.5" />

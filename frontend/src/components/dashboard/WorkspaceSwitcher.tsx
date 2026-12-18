@@ -70,7 +70,9 @@ export function WorkspaceSwitcher() {
         onClick={() => setOpen(o => !o)}
         disabled={switching}
         aria-label="Switch workspace"
-        className="flex h-9 items-center gap-2 rounded-xl border border-hairline bg-white/[0.03] px-3 text-sm text-foreground transition hover:border-border-strong hover:bg-white/[0.06] disabled:opacity-60"
+        aria-expanded={open}
+        aria-haspopup="true"
+        className="flex h-10 items-center gap-2 rounded-full border border-hairline bg-surface px-3.5 text-sm text-foreground transition hover:border-border-strong hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
       >
         <Building2 className="h-4 w-4 text-muted-foreground" />
         <span className="max-w-[150px] truncate font-medium">{tenant.name}</span>
@@ -80,14 +82,14 @@ export function WorkspaceSwitcher() {
       </button>
 
       {open && (
-        <div className="absolute left-0 top-full z-40 mt-2 w-64 rounded-xl border border-hairline bg-background/95 p-1.5 shadow-xl backdrop-blur-xl">
-          {error && <p className="px-2 py-1.5 text-xs text-red-500">{error}</p>}
+        <div className="absolute left-0 top-full z-40 mt-2 w-64 rounded-2xl border border-hairline bg-surface p-1.5 shadow-lift">
+          {error && <p role="alert" className="px-2 py-1.5 text-xs text-destructive">{error}</p>}
           <div className="max-h-72 overflow-y-auto">
             {entries.map((entry) => (
               <button
                 key={entry.id}
                 onClick={() => handleSelect(entry.id)}
-                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition hover:bg-white/[0.05]"
+                className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-sm transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span className="flex min-w-0 flex-col items-start">
                   <span className={cn('truncate font-medium', entry.kind === 'current' ? 'text-foreground' : 'text-muted-foreground')}>
@@ -97,7 +99,7 @@ export function WorkspaceSwitcher() {
                     {entry.kind === 'parent' ? 'Agency workspace' : entry.kind === 'child' ? 'Client workspace' : entry.slug}
                   </span>
                 </span>
-                {entry.kind === 'current' && <Check className="h-4 w-4 shrink-0 text-wine" />}
+                {entry.kind === 'current' && <Check className="h-4 w-4 shrink-0 text-primary" />}
               </button>
             ))}
           </div>

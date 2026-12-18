@@ -15,7 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { DashboardLayout } from '../../../components/dashboard';
-import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
+import { PageHead, DashButton, Panel, PanelHead, StatCard, EmptyState, ErrorBanner, Chip, Skeleton } from '../../../components/dash/ui';
 import { useAuth } from '../../../lib/auth-context';
 import { useSessions, useAnalytics } from '../../../hooks/useConversationIntelligence';
 import { useOnboarding } from '../../../hooks/useOnboarding';
@@ -345,9 +345,9 @@ export default function DashboardPage() {
         sub={workspaceName}
         actions={
           <>
-            <span className="inline-flex items-center rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold text-foreground">
+            <Chip tone="primary">
               {planName ? `${planTrial ? 'Trial' : planName} plan` : 'Plan unavailable'}
-            </span>
+            </Chip>
             <DashButton onClick={() => navigate('/dashboard/widget')}>
               <Zap className="size-4" /> Open widget
             </DashButton>
@@ -356,20 +356,17 @@ export default function DashboardPage() {
       />
 
       {(analyticsError || sessionsError || onboardingError || externalError) && !isBusy && (
-        <Panel className="mb-6 flex flex-wrap items-center justify-between gap-3">
-          <p role="alert" className="text-sm text-muted-foreground">
-            Some dashboard data could not be loaded, so figures below may be incomplete or unavailable. Unavailable values show as — rather than zero.
-          </p>
-          <DashButton variant="ghost" onClick={() => { reloadAnalytics(); reloadSessions(); refreshOnboarding(); loadExternal(); }}>
-            Retry
-          </DashButton>
-        </Panel>
+        <ErrorBanner
+          className="mb-6"
+          message="Some dashboard data could not be loaded, so figures below may be incomplete or unavailable. Unavailable values show as — rather than zero."
+          onRetry={() => { reloadAnalytics(); reloadSessions(); refreshOnboarding(); loadExternal(); }}
+        />
       )}
 
       {isBusy ? (
         <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
           {[0, 1, 2, 3].map(i => (
-            <div key={i} className="h-36 animate-pulse rounded-2xl border border-hairline bg-surface" />
+            <Skeleton key={i} className="h-36 rounded-2xl border border-hairline" />
           ))}
         </div>
       ) : !hasData ? (
@@ -438,24 +435,28 @@ export default function DashboardPage() {
           <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <StatCard
               icon={<MessageSquare className="size-4" />}
+              onClick={() => navigate('/dashboard/conversations')}
               label="Conversations"
               value={totalSessions.toLocaleString()}
               hint="All time"
             />
             <StatCard
               icon={<Target className="size-4" />}
+              onClick={() => navigate('/dashboard/analytics')}
               label="Qualification rate"
               value={resolutionRate === null ? '—' : `${resolutionRate}%`}
               hint={resolutionRate === null ? 'Not loaded yet' : 'Lead captured or 3+ turns'}
             />
             <StatCard
               icon={<TrendingUp className="size-4" />}
+              onClick={() => navigate('/dashboard/analytics')}
               label="Avg confidence"
               value={avgConfidence === null ? '—' : `${avgConfidence}%`}
               hint={avgConfidence === null ? 'Not measured yet' : 'Across measured sessions'}
             />
             <StatCard
               icon={<BookOpen className="size-4" />}
+              onClick={() => navigate('/dashboard/knowledge')}
               label="Knowledge coverage"
               value={knowledgeCoverage === null ? '—' : `${knowledgeCoverage}%`}
               hint={totalDocs === null ? 'Document counts unavailable' : `${indexedDocs ?? '—'} of ${totalDocs} documents indexed`}
@@ -476,13 +477,15 @@ export default function DashboardPage() {
 
           {/* ── Finish setup ── */}
           <Panel>
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold tracking-tight">Finish setup</h2>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold text-foreground">
-                <Rocket className="size-3.5" /> {isOnboardingComplete ? 'Complete' : `${Math.min(3, ((totalDocs ?? 0) > 0 ? 1 : 0) + (dashboard?.widgetInstalled ? 1 : 0) + (totalSessions > 0 ? 1 : 0))} of 3 done`}
-              </span>
-            </div>
-            <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            <PanelHead
+              title="Finish setup"
+              actions={
+                <Chip tone="primary">
+                  <Rocket className="size-3.5" /> {isOnboardingComplete ? 'Complete' : `${Math.min(3, ((totalDocs ?? 0) > 0 ? 1 : 0) + (dashboard?.widgetInstalled ? 1 : 0) + (totalSessions > 0 ? 1 : 0))} of 3 done`}
+                </Chip>
+              }
+            />
+            <div className="grid gap-3 sm:grid-cols-3">
               <SetupStep done={(totalDocs ?? 0) > 0} label="Upload knowledge sources" to="/dashboard/knowledge" onNavigate={navigate} index={0} />
               <SetupStep done={!!dashboard?.widgetInstalled} label="Install the widget" to="/dashboard/widget" onNavigate={navigate} index={1} />
               <SetupStep done={totalSessions > 0} label="First visitor conversation" to="/dashboard/conversations" onNavigate={navigate} index={2} />
@@ -492,11 +495,11 @@ export default function DashboardPage() {
 
           {/* ── Recommendations ── */}
           <Panel>
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold tracking-tight">Today's recommendations</h2>
-              <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{recommendations.length}</span>
-            </div>
-            <div className="mt-4 grid gap-2.5">
+            <PanelHead
+              title="Today's recommendations"
+              actions={<Chip tone="primary"><span className="tabular-nums">{recommendations.length}</span></Chip>}
+            />
+            <div className="grid gap-2.5">
               {recommendations.map(r => (
                 <RecommendationRow key={r.id} recommendation={r} onClick={() => navigate(r.href)} />
               ))}
@@ -506,10 +509,11 @@ export default function DashboardPage() {
           {/* ── Charts ── */}
           <div className="grid gap-4 xl:grid-cols-3">
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">Conversations — last 7 days</h2>
-              {totalSessions > sessions.length && (
-                <p className="mt-1 text-xs text-muted-foreground">Based on the latest {sessions.length} of {totalSessions} conversations.</p>
-              )}
+              <PanelHead
+                title="Conversations — last 7 days"
+                sub={totalSessions > sessions.length ? `Based on the latest ${sessions.length} of ${totalSessions} conversations.` : undefined}
+                className="mb-0"
+              />
               <div className="mt-6">
                 <BarChart data={dailyCounts} label="Conversations per day" max={maxDailyCount} height={160} />
                 <div className="mt-2 flex justify-between">
@@ -520,13 +524,13 @@ export default function DashboardPage() {
               </div>
             </Panel>
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">Confidence trend — last 7 days</h2>
+              <PanelHead title="Confidence trend — last 7 days" className="mb-0" />
               <div className="mt-6">
                 <ProgressIndicators data={dailyConfidence} days={last7Days} />
               </div>
             </Panel>
             <Panel>
-              <h2 className="text-lg font-bold tracking-tight">Business intelligence</h2>
+              <PanelHead title="Business intelligence" className="mb-0" />
               <div className="mt-4 space-y-3 text-sm">
                 <div>
                   <p className="text-xs uppercase tracking-wider text-muted-foreground">Sales opportunity</p>
@@ -547,10 +551,11 @@ export default function DashboardPage() {
           {/* ── Knowledge sources + topics ── */}
           <div className="grid gap-4 lg:grid-cols-2">
             <Panel>
-              <div className="flex items-center justify-between">
-                <h2 className="text-lg font-bold tracking-tight">Top knowledge sources</h2>
-                <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{knowledgeSources.length} sources</span>
-              </div>
+              <PanelHead
+                title="Top knowledge sources"
+                actions={<Chip tone="primary"><span className="tabular-nums">{knowledgeSources.length} sources</span></Chip>}
+                className="mb-0"
+              />
               {knowledgeSources.length === 0 ? (
                 <p className="mt-6 text-sm text-muted-foreground">{totalDocs === null ? 'Knowledge sources unavailable right now' : 'No knowledge sources indexed yet'}</p>
               ) : (
@@ -586,10 +591,11 @@ export default function DashboardPage() {
               )}
             </Panel>
             <Panel>
-              <div className="flex items-center justify-between">
-                <h2 className="text-lg font-bold tracking-tight">Conversation stages</h2>
-                <span className="rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{topTopics.length} stages · recent {sessions.length}</span>
-              </div>
+              <PanelHead
+                title="Conversation stages"
+                actions={<Chip tone="primary"><span className="tabular-nums">{topTopics.length} stages · recent {sessions.length}</span></Chip>}
+                className="mb-0"
+              />
               {topTopics.length === 0 ? (
                 <p className="mt-6 text-sm text-muted-foreground">No conversation data yet</p>
               ) : (
