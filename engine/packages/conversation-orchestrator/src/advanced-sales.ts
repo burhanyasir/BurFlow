@@ -2681,8 +2681,14 @@ function bindForQuantity(
 ): ProductCard[] {
   const pool = dedupeRichestCards(
     cards.filter((c) => c.price && !isComboBundle(c.title)));
+  // Quantity/price words are not product names: live, "two vests
+  // total?" deflected while "2 vests price?" answered A$99.95 —
+  // the spelled quantity (and total/price) term matched an
+  // unrelated catalogue title, outscored the vest, and the
+  // head-noun tie-break never fired. Bind on product terms only.
   const terms = new Set((text || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
-    .split(/\s+/).filter((w) => w.length > 2)
+    .split(/\s+/).filter((w) => w.length > 2
+      && !/^(two|three|four|five|six|seven|eight|nine|ten|pair|pack|total|price|cost|much|kitne|kitna|kitni|qeemat|keemat)$/.test(w))
     .map(stemTerm));
   const scored = pool
     .map((card, index) => ({
