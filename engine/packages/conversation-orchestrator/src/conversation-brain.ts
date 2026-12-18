@@ -3863,7 +3863,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // modal price from windows naming the product, excluding bundle
   // and sibling-form heads (same class as the quantity rescue).
   const textPriceFor = (terms: string[], corpus: string): string | null => {
-    const prices = new Map<string, number>();
+    const scored = new Map<string, { score: number; count: number }>();
     for (const m of corpus.matchAll(/((?:A\$|US\$|NZ\$|CA\$|\$|€|£)\s?\d+\.\d{2}|\bAUD\s?\d+\.\d{2})/gi)) {
       const at = m.index ?? 0;
       const headAt = corpus.lastIndexOf('[', at);
@@ -3872,16 +3872,26 @@ buyingIntentDetected: memory.buyingIntentDetected,
         at + m[0].length);
       const head = windowText.split('\n')[0];
       if (!terms.every((t) => new RegExp(`\\b${t}`, 'i').test(windowText))) continue;
-      if (/\b(bundle|combo)\b/i.test(head)) continue;
+      // Bundle/combo anywhere in the window: its price is not the
+      // standalone product's (modal bundle price headlined live).
+      if (/\b(bundle|combo)\b/i.test(windowText)) continue;
       if (['harness', 'hammock', 'fountain', 'bottle', 'cleaner', 'sprinkler']
         .some((f) => new RegExp(`\\b${f}\\b`, 'i').test(head)
           && !terms.includes(f))) continue;
       if (/compare|was\s*$/i.test(windowText.slice(-40))) continue;
-      const amount = m[1].replace(/\s+/g, '');
-      prices.set(amount, (prices.get(amount) || 0) + 1);
+      let score = 0;
+      if (terms.every((t) => new RegExp(`\\b${t}`, 'i').test(head))) score += 3;
+      if (/price:\s*(?:AUD|A\$|US\$|\$)?\s?\d/i.test(windowText.slice(-80))) score += 2;
+      if (/\b(2|two|3|three)[- ]?pack\b/i.test(head)) score -= 2;
+      const amount = m[1].replace(/\s+/g, '').replace(/^AUD/i, 'A$');
+      const entry = scored.get(amount) || { score: -Infinity, count: 0 };
+      entry.score = Math.max(entry.score, score);
+      entry.count += 1;
+      scored.set(amount, entry);
     }
-    if (!prices.size) return null;
-    return [...prices.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    if (!scored.size) return null;
+    return [...scored.entries()]
+      .sort((a, b) => b[1].score - a[1].score || b[1].count - a[1].count)[0][0];
   };
   if (tenantOwnKnowledge && kbProvider?.getBusinessKnowledge) {
     const dumpText = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
@@ -3904,7 +3914,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     }
     // comparison / pet-heat still unanswered
-    if ((!advancedAnswer || /Which other product should I compare/i.test(advancedAnswer))
+    if ((salesIntent === 'comparison'
+        || !advancedAnswer || /Which other product should I compare/i.test(advancedAnswer))
       && (!declineReply || /listed nahi hai|don't have that in the details/i.test(declineReply))) {
       if (salesIntent === 'comparison' && /\b(vs\.?|versus)\b/i.test(message)) {
         const sides = message.split(/\b(?:vs\.?|versus)\b/i).slice(0, 2)
