@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   advanceBooking, detectBookingIntent, bookingKindForBusinessType,
-  bookingCtaLabel, bookingCardLabel, isClinicBusinessType,
+  bookingCtaLabel, bookingCardLabel, isClinicBusinessType, mismatchedBookingBlockedReply,
 } from '../services/booking';
 import { seedBookingCrm } from '../services/lead-crm';
 import { bookingFollowupCopy, planFollowups, DEFAULT_AUTOPILOT_CONFIG } from '../services/copilot-autopilot';
@@ -61,10 +61,8 @@ describe('booking kind map: store = none', () => {
 describe('mismatched kind remaps to the tenant kind', () => {
   it.each([
     ['Book a demo', 'clinic', 'appointment'],
-    ['Reserve a table for 4', 'clinic', 'appointment'],
     ['Book an appointment', 'restaurant', 'table'],
     ['Book a demo', 'restaurant', 'table'],
-    ['Reserve a table', 'saas', 'demo'],
     ['Book an appointment', 'saas', 'demo'],
     ['Schedule a viewing', 'education', 'counselling'],
     ['Book a demo class for maths', 'clinic', 'appointment'],
@@ -247,5 +245,19 @@ describe('follow-up copy per kind, no confirm promise', () => {
     expect(due[0].subject).toBe('Following up on your table reservation request');
     expect(due[0].draft).toContain('table is not confirmed yet');
     expect(due[0].draft).not.toMatch(/I can confirm a slot/i);
+  });
+});
+
+describe('table request on non-restaurant is blocked, not remapped (2026-12-18)', () => {
+  it.each([['book a table for two', 'saas'], ['Reserve a table for 4', 'clinic'], ['book a table', 'education']])(
+    '"%s" on %s gets a clean block', (phrase, type) => {
+      const reply = mismatchedBookingBlockedReply(phrase, type);
+      expect(reply).toMatch(/Table reservations aren't taken here/);
+    });
+  it('restaurant and store and demo asks are untouched', () => {
+    expect(mismatchedBookingBlockedReply('book a table for two', 'restaurant')).toBeNull();
+    expect(mismatchedBookingBlockedReply('book a table for two', 'ecommerce')).toBeNull();
+    expect(mismatchedBookingBlockedReply('book a demo', 'saas')).toBeNull();
+    expect(mismatchedBookingBlockedReply('do you have tables?', 'saas')).toBeNull();
   });
 });

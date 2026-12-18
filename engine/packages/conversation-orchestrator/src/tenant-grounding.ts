@@ -2183,6 +2183,15 @@ export function deterministicDecline(
       ru: 'Mere paas human takeover ki tafseel listed nahi hai, is liye main wada nahi karunga. Team se connect kar dunga agar aap confirm karna chahein.',
     },
     {
+      // Vet endorsement asks dumped product/care chunks live
+      // (decline matrix 2026-12-18, class 1/4): no listed vet
+      // endorsement means a clean decline, never a product dump.
+      ask: /\b(vets?|veterinarians?)\b[^?]{0,40}\b(endorse[sd]?|recommend[sd]?|approved?|backed|certified)\b|\bvet[- ](approved|endorsed|recommended)\b|\b(endorse[sd]?|recommend[sd]?|approved?)\b[^?]{0,30}\bby (a |any )?vets?\b/,
+      evidence: /\b(vet|veterinarian)[- ](approved|endorsed|recommended)\b|\b(approved|endorsed|recommended) by (a |our |local )?vets?\b/i,
+      en: "I don't have a vet endorsement listed here, so I won't claim vets endorse or approve this. I can share the listed product details and care guidance, or connect you with the team.",
+      ru: 'Mere paas vet endorsement listed nahi hai, is liye main dawa nahi karunga ke vets isay endorse karte hain. Listed product details bata sakta hoon ya team se connect kar dunga.',
+    },
+    {
       ask: /\bsupport hours?\b|\bwhen is support (available|open)\b|\bsupport (available|open) (when|hours)\b/,
       evidence: /\b(support hours|support[^.\n]{0,50}(24\/7|24x7|monday|mon\b|9\s?am|business hours|weekdays?))\b/i,
       en: "I don't have support hours listed here, so I won't invent a schedule. Share your email or phone and I can connect you with the team.",
@@ -2206,6 +2215,17 @@ export function deterministicDecline(
   const attrHits = attributeDeclines.filter((a) => a.ask.test(m) && !a.evidence.test(kb));
   if (attrHits.length > 0) {
     return attrHits.map((a) => say(a.en, a.ru)).join(' ');
+  }
+  // Pet-product price ask on a tenant whose knowledge lists no
+  // such product (live homepage 2026-12-18: "dog cooling vest
+  // price?" got a SaaS plan dump). Decline the product, never
+  // answer with unrelated plans.
+  if (/\b(cooling vest|dog vest|cat hammock|water fountain|cooling mat|bandana)\b/.test(m)
+    && /\b(price|cost|how much|kitne|rate)\b/.test(m)
+    && !/\b(cooling vest|dog vest|cat hammock|water fountain|cooling mat)\b[^.\n]{0,80}(A\$|US\$|\$)\s?\d/i.test(kb)) {
+    return say(
+      "I don't have that product or its price listed here, so I won't invent one. Ask me about what's listed here, or I can connect you with the team.",
+      'Mere paas ye product ya iski price listed nahi hai, is liye main andaza nahi lagaunga. Yahan listed cheezon ke baray mein poochein ya team se connect kar dunga.');
   }
   if (/\b(abn|acn|ntn|vat|ein|gstin)\b|business (registration|number)|(gst|tax) (registration )?(number|id)/.test(m)
     && !/\b(abn|acn|gst)[:\s]*\d|business number[:\s]*\d/i.test(kb)) {

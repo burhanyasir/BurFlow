@@ -19,7 +19,7 @@ import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
 import { requireJsonObject, MESSAGE_MAX } from '../middleware/validate';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
-import { detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, advanceBooking, bookingSummary, storeBookingBlockedReply, type BookingDraft } from '../services/booking';
+import { detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, advanceBooking, bookingSummary, storeBookingBlockedReply, mismatchedBookingBlockedReply, type BookingDraft } from '../services/booking';
 import { consentRecord, isStopMessage, STOP_REPLY } from '../services/booking-lifecycle';
 import { sanitizeOrderContext, CHAT_FALLBACK_RESPONSE, type LeadCaptureOptions } from './chat';
 
@@ -364,7 +364,8 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
             ? 'pet services' : canonicalBusinessType(profile, knowledge) || undefined;
         } catch { /* kind falls back to message wording */ }
       }
-      const storeBlocked = storeBookingBlockedReply(normalizedText, bookingBusinessType);
+      const storeBlocked = storeBookingBlockedReply(normalizedText, bookingBusinessType)
+        || mismatchedBookingBlockedReply(normalizedText, bookingBusinessType);
       if (storeBlocked) {
         messageRepo.create({ conversationId, tenantId, role: 'assistant', content: storeBlocked, sequenceNumber: conversation.messageCount + 2 });
         conversationRepo.incrementMessageCount(conversation.id);

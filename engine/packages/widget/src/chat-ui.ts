@@ -491,6 +491,7 @@ export class ChatWidget {
   private widgetOpenedOnce = false;
   private handoffEl: HTMLDivElement | null = null;
   private handoffShown = false;
+  private handoffDismissed = false;
   private takeoverEl: HTMLDivElement | null = null;
   private takeoverShown = false;
   private placeholderInterval: ReturnType<typeof setInterval> | null = null;
@@ -633,7 +634,10 @@ export class ChatWidget {
       .cw-input-area { flex-shrink:0 !important; }
       .cw-action-panel { flex-shrink:0 !important; }
       .cw-takeover { flex-shrink:0 !important; }
-      .cw-handoff { flex-shrink:1 !important; min-height:0 !important; max-height:45% !important; overflow-y:auto !important; }
+      .cw-handoff { flex-shrink:1 !important; min-height:0 !important; max-height:min(38%,300px) !important; overflow-y:auto !important; overscroll-behavior:contain !important; }
+      .cw-header { flex-shrink:0 !important; }
+      .cw-handoff-close { flex-shrink:0 !important; width:36px !important; height:36px !important; min-width:36px !important; display:grid !important; place-items:center !important; border:1px solid #E5E7EB !important; border-radius:999px !important; background:#fff !important; color:#374151 !important; font-size:18px !important; line-height:1 !important; cursor:pointer !important; font-family:inherit !important; }
+      .cw-handoff-dismiss { display:block !important; width:100% !important; margin-top:10px !important; padding:9px 12px !important; min-height:40px !important; border:1px solid #E5E7EB !important; border-radius:10px !important; background:#fff !important; color:#374151 !important; font-size:13px !important; font-weight:500 !important; cursor:pointer !important; font-family:inherit !important; }
       .cw-input:focus { border-color:var(--cw-primary-color,#006248) !important; box-shadow:0 0 0 3px color-mix(in srgb, var(--cw-primary-color,#006248) 12%, transparent) !important; background:#fff !important; }
       .cw-preopen-panel { border:1.5px solid #E8F5E9 !important; box-shadow:0 20px 60px rgba(0,98,72,0.12),0 4px 20px rgba(0,0,0,0.06) !important; }
       .cw-preopen-pill { background:color-mix(in srgb, var(--cw-primary-color,#006248) 10%, white) !important; color:var(--cw-primary-color,#006248) !important; border:1px solid color-mix(in srgb, var(--cw-primary-color,#006248) 20%, white) !important; }
@@ -1344,11 +1348,15 @@ export class ChatWidget {
     container.appendChild(this.messagesEl);
     this.actionPanel = this.createActionPanel();
     container.appendChild(this.actionPanel);
-    container.appendChild(this.createInputArea());
     this.takeoverEl = this.createTakeoverArea();
     container.appendChild(this.takeoverEl);
+    // Handoff form sits ABOVE the input area: the input (and header
+    // close X) stay reachable however tall the form gets — live
+    // 2026-12-18 the form below the input covered the widget with
+    // no way to dismiss it.
     this.handoffEl = this.createHandoffArea();
     container.appendChild(this.handoffEl);
+    container.appendChild(this.createInputArea());
 
     // Do NOT append to DOM yet — only attach when the widget opens.
     this.container = container;
@@ -1555,7 +1563,7 @@ export class ChatWidget {
   private createHandoffArea(): HTMLDivElement {
     const el = document.createElement('div');
     el.className = 'cw-handoff';
-    el.style.cssText = 'padding:0 16px 12px;display:none;background:#fff;border-radius:0 0 20px 20px;flex-shrink:0;';
+    el.style.cssText = 'padding:0 16px 12px;display:none;background:#fff;border-top:1px solid #EEF2F7;flex-shrink:1;min-height:0;overflow-y:auto;';
     return el;
   }
 
@@ -1564,9 +1572,34 @@ export class ChatWidget {
     // it appears on talk-to-sales / demo / callback signals, not by default.
   }
 
-  /** Surface the lead-capture handoff form once per conversation. */
+  private handoffDismissKey(): string {
+    return `cw-handoff-dismissed:${this.config.tenantId || 'default'}:${this.config.sessionId || 'session'}`;
+  }
+  private isHandoffDismissed(): boolean {
+    if (this.handoffDismissed) return true;
+    try {
+      if (window.sessionStorage.getItem(this.handoffDismissKey()) === '1') {
+        this.handoffDismissed = true;
+        return true;
+      }
+    } catch { /* private mode */ }
+    return false;
+  }
+  /** Dismiss the follow-up form and return to chat. Never re-opens
+   *  automatically in the same session after this. */
+  private dismissHandoffForm(): void {
+    this.handoffDismissed = true;
+    try { window.sessionStorage.setItem(this.handoffDismissKey(), '1'); } catch { /* private mode */ }
+    if (this.handoffEl) {
+      this.handoffEl.style.display = 'none';
+      this.handoffEl.innerHTML = '';
+    }
+    this.inputEl?.focus();
+  }
+  /** Surface the lead-capture handoff form once per conversation,
+   *  and never again after the visitor dismisses it. */
   private maybeShowHandoffForm(): void {
-    if (this.handoffShown) return;
+    if (this.handoffShown || this.isHandoffDismissed()) return;
     this.showHandoffForm();
   }
 
@@ -1579,7 +1612,10 @@ export class ChatWidget {
     const uid = `cw-handoff-${++messageIdCounter}`;
     this.handoffEl.innerHTML = `
       <div style="padding:8px 0;">
-        <p style="font-size:12px;color:#4B5563;margin:0 0 8px;">${t('handoff.instruction', this.config.locale)}</p>
+        <div style="display:flex;align-items:flex-start;gap:8px;margin:0 0 8px;">
+          <p style="flex:1;min-width:0;font-size:12px;color:#4B5563;margin:4px 0 0;">${t('handoff.instruction', this.config.locale)}</p>
+          <button type="button" class="cw-handoff-close" aria-label="${t('handoff.close', this.config.locale)}" title="${t('handoff.close', this.config.locale)}">&times;</button>
+        </div>
         <label for="${uid}-email" style="${labelStyle}">${t('handoff.email_label', this.config.locale)}</label>
         <div style="display:flex;gap:8px;margin-bottom:8px;">
           <input type="email" id="${uid}-email" name="email" autocomplete="email" inputmode="email" class="cw-handoff-email cw-handoff-input" placeholder="${t('handoff.email_placeholder', this.config.locale)}" aria-describedby="${uid}-error" style="flex:1;min-width:0;${inputStyle}" />
@@ -1594,8 +1630,11 @@ export class ChatWidget {
           <label for="${uid}-message" style="${labelStyle}">${t('handoff.message_label', this.config.locale)}</label>
           <textarea id="${uid}-message" name="message" class="cw-handoff-message cw-handoff-input" placeholder="${t('handoff.message_placeholder', this.config.locale) || 'Additional notes'}" rows="2" style="${inputStyle}resize:vertical;min-height:48px;"></textarea>
         </div>
+        <button type="button" class="cw-handoff-dismiss">${t('handoff.dismiss', this.config.locale)}</button>
       </div>`;
     this.handoffEl.querySelector('.cw-handoff-submit')?.addEventListener('click', () => this.submitHandoff());
+    this.handoffEl.querySelector('.cw-handoff-close')?.addEventListener('click', () => this.dismissHandoffForm());
+    this.handoffEl.querySelector('.cw-handoff-dismiss')?.addEventListener('click', () => this.dismissHandoffForm());
     this.handoffEl.querySelector('.cw-handoff-email')?.addEventListener('keydown', (e) => {
       if ((e as KeyboardEvent).key === 'Enter') this.submitHandoff();
     });
@@ -1636,12 +1675,15 @@ export class ChatWidget {
         body: JSON.stringify({ sessionId: this.config.sessionId, visitorEmail: email, phone, message }),
       });
       if (res.ok) {
-        this.handoffEl.innerHTML = `<p role="status" tabindex="-1" style="font-size:12px;color:#047857;padding:8px 0;">${t('handoff.success', this.config.locale)}</p>`;
+        this.handoffEl.innerHTML = `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;"><p role="status" tabindex="-1" style="flex:1;font-size:12px;color:#047857;margin:0;">${t('handoff.success', this.config.locale)}</p><button type="button" class="cw-handoff-close" aria-label="${t('handoff.close', this.config.locale)}">&times;</button></div>`;
+        this.handoffEl.querySelector('.cw-handoff-close')?.addEventListener('click', () => this.dismissHandoffForm());
       } else {
-        this.handoffEl.innerHTML = `<p role="alert" tabindex="-1" style="font-size:12px;color:#B91C1C;padding:8px 0;">${t('handoff.error', this.config.locale)}</p>`;
+        this.handoffEl.innerHTML = `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;"><p role="alert" tabindex="-1" style="flex:1;font-size:12px;color:#B91C1C;margin:0;">${t('handoff.error', this.config.locale)}</p><button type="button" class="cw-handoff-close" aria-label="${t('handoff.close', this.config.locale)}">&times;</button></div>`;
+        this.handoffEl.querySelector('.cw-handoff-close')?.addEventListener('click', () => this.dismissHandoffForm());
       }
     } catch {
-      this.handoffEl.innerHTML = `<p role="alert" tabindex="-1" style="font-size:12px;color:#B91C1C;padding:8px 0;">${t('handoff.network_error', this.config.locale)}</p>`;
+      this.handoffEl.innerHTML = `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;"><p role="alert" tabindex="-1" style="flex:1;font-size:12px;color:#B91C1C;margin:0;">${t('handoff.network_error', this.config.locale)}</p><button type="button" class="cw-handoff-close" aria-label="${t('handoff.close', this.config.locale)}">&times;</button></div>`;
+      this.handoffEl.querySelector('.cw-handoff-close')?.addEventListener('click', () => this.dismissHandoffForm());
     }
     // Replacing the form would otherwise drop focus to <body>.
     (this.handoffEl.querySelector('p[tabindex]') as HTMLElement | null)?.focus();
@@ -2026,6 +2068,7 @@ export class ChatWidget {
     this.humanTakeoverRequested = false;
     this.takeoverShown = false;
     this.handoffShown = false;
+    this.handoffDismissed = false;
     if (this.messagesEl) {
       this.messagesEl.innerHTML = '';
     }

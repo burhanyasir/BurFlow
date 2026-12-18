@@ -30,7 +30,7 @@ import { executePipeline, getState } from '../orchestrator';
 import { DEFAULT_TENANT_POLICY } from '../orchestrator/types';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { dispatchLeadNotifications, LeadNotificationConfig } from '../services/lead-notifier';
-import { advanceBooking, bookingSummary, bookingKindForBusinessType, bookingCtaLabel, bookingCardLabel, BookingDraft, detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, DIAGNOSIS_REPLY_NO_BOOKING, storeBookingBlockedReply, STORE_BOOKING_BLOCKED_OPTIONS } from '../services/booking';
+import { advanceBooking, bookingSummary, bookingKindForBusinessType, bookingCtaLabel, bookingCardLabel, BookingDraft, detectEmergency, EMERGENCY_REPLY, detectDiagnosisRequest, DIAGNOSIS_REPLY, DIAGNOSIS_REPLY_NO_BOOKING, storeBookingBlockedReply, mismatchedBookingBlockedReply, STORE_BOOKING_BLOCKED_OPTIONS } from '../services/booking';
 import { consentRecord, isStopMessage, STOP_REPLY } from '../services/booking-lifecycle';
 import { seedBookingCrm } from '../services/lead-crm';
 import { isValidTimezone } from '../services/booking-calendar';
@@ -883,7 +883,10 @@ export function createChatRoutes(
       // redirect to products/support. Never opens a booking flow,
       // never collects name/contact, and any stale draft from an
       // earlier misclassification is dropped, not completed.
-      const storeBlockedReply = storeBookingBlockedReply(normalizedText, bookingBusinessType);
+      const storeOnlyBlockedReply = storeBookingBlockedReply(normalizedText, bookingBusinessType);
+      const storeBlockedReply = storeOnlyBlockedReply
+        || mismatchedBookingBlockedReply(normalizedText, bookingBusinessType);
+      const blockedOptions = storeOnlyBlockedReply ? STORE_BOOKING_BLOCKED_OPTIONS : ['View Pricing', 'Book a demo'];
       if (storeBlockedReply) {
         setBookingDraft(tenantId!, convSessionId, null);
         const blockedPayload = {
@@ -898,10 +901,10 @@ export function createChatRoutes(
           composition: {},
           policy: {},
           latencyMs: Date.now() - startTime,
-          quickReplies: STORE_BOOKING_BLOCKED_OPTIONS,
+          quickReplies: blockedOptions,
           uiState: { state: 'idle' },
           cta: null,
-          suggestedOptions: STORE_BOOKING_BLOCKED_OPTIONS,
+          suggestedOptions: blockedOptions,
           productCards: [],
         };
         if (!persistenceDegraded) {
@@ -923,7 +926,7 @@ export function createChatRoutes(
           res.flushHeaders?.();
           writeSseEvent(res, { type: 'token', content: storeBlockedReply });
           writeSseEvent(res, { type: 'ui_state', ...blockedPayload });
-          writeSseEvent(res, { type: 'complete', fullContent: storeBlockedReply, turnId: convSessionId, suggestedOptions: STORE_BOOKING_BLOCKED_OPTIONS });
+          writeSseEvent(res, { type: 'complete', fullContent: storeBlockedReply, turnId: convSessionId, suggestedOptions: blockedOptions });
           writeSseEvent(res, { type: 'done', finishReason: 'stop' });
           return res.end();
         }

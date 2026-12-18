@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildCapabilityAnswer } from '../capability-sales';
 import { storeScopeReply, dealsReply } from '../advanced-sales';
+import { deterministicDecline } from '../tenant-grounding';
 
 // Live chip audit 2026-12-18: every chip the widget shows must have
 // a working answer, chip and typed, on both tenant shapes.
@@ -34,7 +35,7 @@ describe('homepage product-do chip', () => {
 
 describe('store scope gate for SaaS-funnel wording', () => {
   it.each(['View Pricing', 'See Features', 'Start Free',
-    'What integrations do you support?', 'Do you support API access?'])(
+    'What integrations do you support?', 'Do you support API access?', 'integrations', 'API'])(
     '"%s" on a store is a clean scope answer, no policy dump', (msg) => {
       const reply = storeScopeReply(msg, storeCap);
       expect(reply).toMatch(/This is a store/);
@@ -66,5 +67,32 @@ describe('deals chip on a store', () => {
   it('code asks and SaaS tenants stay with their own paths', () => {
     expect(dealsReply('Any discount code?', storeCap, WAG_KB)).toBeNull();
     expect(dealsReply('Deals & discounts', saasCap, WAG_KB)).toBeNull();
+  });
+});
+
+describe('residuals 2026-12-18 evening', () => {
+  it('deals sale-end phrase never leaks the next page fragment', () => {
+    const kb = '[Sale] Christmas Sale. Sale ends 20 Dec — prices go back up after 11:59pm AEDT Privacy policy closure of certain information. Free shipping Australia-wide.';
+    const reply = dealsReply('Deals & discounts', storeCap, kb);
+    expect(reply).toMatch(/Christmas Sale/);
+    expect(reply).not.toMatch(/Privacy polic/i);
+    expect(reply).toMatch(/AEDT\)/);
+  });
+
+  it.each(['Which vets endorse your cooling vest?', 'Do vets recommend this vest?', 'Is the cooling vest vet approved?'])(
+    '"%s" declines cleanly, no product dump', (msg) => {
+      const reply = deterministicDecline(msg, WAG_KB + '\nSeek vet help if signs persist. Wet wring wear.');
+      expect(reply).toMatch(/vet endorsement/i);
+      expect(reply).not.toMatch(/A\$59\.95|Bundle/);
+    });
+
+  it('pet-product price on a SaaS KB declines the product, no plan dump', () => {
+    const reply = deterministicDecline('dog cooling vest price?', HOMEPAGE_KB);
+    expect(reply).toMatch(/don't have that product/i);
+    expect(reply).not.toMatch(/Starter|\$29/);
+  });
+
+  it('vest price with listed vest price stays grounded (no decline)', () => {
+    expect(deterministicDecline('dog cooling vest price?', WAG_KB)).toBeNull();
   });
 });
