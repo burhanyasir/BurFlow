@@ -806,6 +806,13 @@ export function isReturnPolicyAsk(message: string): boolean {
   if (/\b(price|cost|shipping|delivery|dispatch|kitna|kitne|qeemat)\b/.test(m)
     && !/\breturn postage\b/.test(m)) return false;
   return /\b(return|refund|exchange)s?\s+policy\b/.test(m)
+    // Chip-style labels ("Returns & exchanges", "Returns and
+    // refunds", bare "Returns") are the same ask without the word
+    // policy — live they fell to extractive and leaked a privacy
+    // chunk tail instead of the complete policy (2026-12-18).
+    || /^\s*(returns?|exchanges?|refunds?)(\s*(&|and)\s*(returns?|exchanges?|refunds?))?\s*[?.!]*\s*$/.test(m)
+    || /\b(returns?|exchanges?|refunds?)\s*(&|and)\s*(returns?|exchanges?|refunds?)\b/.test(m)
+    || /\bwhat about (returns?|exchanges?|refunds?)\b/.test(m)
     || /\bpolicy\b[^?.]{0,30}\b(return|refund|exchange)s?\b/.test(m)
     || /\b(can|could|how do|how can) i (return|exchange|send (it|this) back)\b/.test(m)
     || /\bwho pays\b[^?.]{0,30}\b(return|postage)\b/.test(m)
@@ -864,6 +871,35 @@ export function parseNegatedIntent(message: string): NegatedIntent {
     .replace(/\s{2,}/g, ' ')
     .trim();
   return { negated: true, residual: residual || raw };
+}
+
+/**
+ * Intent change away from a booking/demo toward pricing ("actually
+ * just pricing", "wait, pricing instead", "pricing batao", bare
+ * "pricing" right after a booking ask). Not explicit negation, but
+ * the visitor has still moved off the demo — answering pricing and
+ * ending "shall I book a demo?" re-offers what they just left
+ * (live 2026-12-18). Suppress the demo offer like negation does.
+ */
+export function isIntentChangeToPricing(
+  message: string,
+  history: string[] = [],
+): boolean {
+  const t = (message || '').trim().toLowerCase();
+  if (!/\b(pricing|prices?|cost|plans?|qeemat|keemat)\b/.test(t)) return false;
+  // A fresh positive booking ask in the same message wins.
+  if (/\b(book|schedule|arrange)\b[^.?!]{0,30}\b(demo|call|appointment)\b/.test(t)
+    || /\bdemo\b[^.?!]{0,20}\b(please|book|schedule)\b/.test(t)) return false;
+  const changeMarker = /^(actually|wait|no|nope|instead|rather|just|only|hold on|sorry|forget)\b/.test(t)
+    || /\b(instead|rather)\b/.test(t)
+    || /\b(pricing|prices?|plans?)\s+(batao|bata dein|chahiye)\b/.test(t)
+    || /^(just|only)\s+(the\s+)?(pricing|prices?|cost|plans?)\b/.test(t);
+  if (changeMarker) return true;
+  // Bare pricing ask escaping a booking flow: the previous visitor
+  // turn opened a booking/demo, this turn asks pricing instead.
+  const recent = (history || []).slice(-2).join(' ').toLowerCase();
+  return /\b(book|booking|demo|appointment|schedule|reserve|table)\b/.test(recent)
+    && /^(pricing|prices?|plans?|cost|how much|what.*(price|cost|pricing))/.test(t);
 }
 
 export function detectSalesIntent(message: string): SalesIntent {
@@ -3206,13 +3242,18 @@ export function buildPackDisambiguationAnswer(
     const titled = packSizeOf(card.title) === qty
       && card.price && !card.price.includes('–') ? card.price : null;
     const price = variant?.price || titled;
+    // Only a priced pack form claims the base: an unpriced-pack
+    // sibling card seen first (ranked vest single) must not hide
+    // the same product's priced pack form later in the pool, and
+    // the old 4-option cap dropped the vest 2-pack from the live
+    // clarification list entirely (2026-12-18).
     if (!price) continue;
     seenBases.add(base);
     options.push({
       title: titled ? card.title : `${card.title} ${qty}-Pack`,
       price,
     });
-    if (options.length >= 4) break;
+    if (options.length >= 6) break;
   }
   if (options.length === 0) return null;
   if (options.length === 1) {
