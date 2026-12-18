@@ -4361,9 +4361,51 @@ buyingIntentDetected: memory.buyingIntentDetected,
           if (existing) mergeProductCard(existing, card);
           else mergedCards.push(card);
         }
-        const rescued = buildQuantityAnswer(
+        let rescued = buildQuantityAnswer(
           message, mergedCards, visitorLanguage, historyTexts,
           { requirePack: true });
+        if (!rescued) {
+          // Binder can still miss on duplicate/thin live records;
+          // read the listed pack price straight from the retrieved
+          // + dump text (named product in record window, no bundle
+          // head, no sibling form, modal price across duplicates).
+          const dumpText = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
+          const corpusText = `${packKnowledge}\n${groundingKnowledge}\n${dumpText}`;
+          const packRe = new RegExp(
+            `\\b${quantityAsk}[- ]?pack\\b[^\\n]{0,60}?((?:A\\$|US\\$|NZ\\$|CA\\$|\\$|€|£)\\s?\\d+\\.\\d{2}|\\d+\\.\\d{2})`, 'gi');
+          const prices = new Map<string, number>();
+          for (const m of corpusText.matchAll(packRe)) {
+            const at = m.index ?? 0;
+            const headAt = corpusText.lastIndexOf('[', at);
+            const windowText = corpusText.slice(
+              headAt >= 0 && at - headAt < 800 ? headAt : Math.max(0, at - 400),
+              at + m[0].length);
+            if (naming.length && !naming.some((t) =>
+              new RegExp(`\\b${t}`, 'i').test(windowText))) continue;
+            if (/\b(bundle|combo)\b/i.test(windowText.split('\n')[0])) continue;
+            const headAndVariant = `${windowText.split('\n')[0]} ${windowText.slice(-160)}`;
+            if (['harness', 'bandana', 'hammock', 'fountain', 'bottle',
+              'cleaner', 'sprinkler', 'mat'].some((f) =>
+              new RegExp(`\\b${f}\\b`, 'i').test(headAndVariant)
+              && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))) continue;
+            const amount = m[1].replace(/^(A\$|US\$|NZ\$|CA\$|\$|€|£)\s?/, '');
+            prices.set(amount, (prices.get(amount) || 0) + 1);
+          }
+          if (prices.size > 0) {
+            const [amount] = [...prices.entries()]
+              .sort((a, b) => b[1] - a[1])[0];
+            const currency = corpusText.includes('A$') ? 'A$' : '$';
+            const qtyNamesEn = ['', '', 'Two', 'Three', 'Four', 'Five',
+              'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
+            const qtyNamesRu = ['', '', 'Do', 'Teen', 'Char', 'Paanch',
+              'Chhe', 'Saat', 'Aath', 'Nau', 'Das'];
+            const productName = naming.join(' ') || 'item';
+            rescued = visitorLanguage === 'roman-urdu'
+              ? `${qtyNamesRu[quantityAsk] || quantityAsk} ka total ${currency}${amount} hai — ye ${productName} ${quantityAsk}-pack hai.`
+              : `${qtyNamesEn[quantityAsk] || quantityAsk} would be ${currency}${amount} in total — that's the ${productName} ${quantityAsk}-pack.`;
+            groundingKnowledge = `${groundingKnowledge}\n${corpusText}`;
+          }
+        }
         if (rescued && !['harness', 'bandana', 'hammock', 'fountain',
           'bottle', 'cleaner', 'sprinkler', 'mat'].some((f) =>
           new RegExp(`\\b${f}\\b`, 'i').test(rescued)
