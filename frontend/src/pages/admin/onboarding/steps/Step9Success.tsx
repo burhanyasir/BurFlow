@@ -14,17 +14,17 @@ interface Props {
 
 function ChecklistItem({ done, label, desc }: { done: boolean; label: string; desc: string }) {
   return (
-    <div className={`flex items-start gap-3 p-3 rounded-lg ${done ? 'bg-[var(--color-success-50)]' : 'bg-[var(--color-neutral-50)]'}`}>
-      <div className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${done ? 'bg-[var(--color-success-100)]' : 'bg-[var(--color-neutral-200)]'}`}>
+    <div className={`flex items-start gap-3 p-3 rounded-lg ${done ? 'bg-success-300/20' : 'bg-surface-2'}`}>
+      <div className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${done ? 'bg-success-300/25' : 'bg-surface-2'}`}>
         {done ? (
-          <svg className="w-3.5 h-3.5 text-[var(--color-success-600)]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3"><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg>
+          <svg className="w-3.5 h-3.5 text-success-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3"><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" /></svg>
         ) : (
-          <div className="w-2 h-2 rounded-full bg-[var(--color-neutral-300)]" />
+          <div className="w-2 h-2 rounded-full bg-muted-foreground/50" />
         )}
       </div>
       <div>
-        <p className={`text-sm font-medium ${done ? 'text-[var(--color-success-700)]' : 'text-[var(--color-neutral-400)]'}`}>{label}</p>
-        <p className={`text-xs ${done ? 'text-[var(--color-success-600)]' : 'text-[var(--color-neutral-400)]'}`}>{desc}</p>
+        <p className={`text-sm font-medium ${done ? 'text-success-500' : 'text-muted-foreground'}`}>{label}</p>
+        <p className={`text-xs ${done ? 'text-success-500' : 'text-muted-foreground'}`}>{desc}</p>
       </div>
     </div>
   );
@@ -87,15 +87,15 @@ export function Step9Success({ data, onComplete, onReset }: Props) {
   return (
     <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="max-w-2xl mx-auto py-8">
       <div className="text-center mb-8">
-        <div className="w-20 h-20 bg-[var(--color-success-100)] rounded-full flex items-center justify-center mx-auto mb-6">
-          <svg className="w-10 h-10 text-[var(--color-success-600)]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+        <div className="w-20 h-20 bg-success-300/25 rounded-full flex items-center justify-center mx-auto mb-6">
+          <svg className="w-10 h-10 text-success-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
             <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
         </div>
-        <h1 className="text-3xl font-bold text-[var(--color-neutral-900)] mb-2">
+        <h1 className="text-3xl font-bold text-foreground mb-2">
           {data.embed.widgetVerified ? 'Your snippet is verified on your site.' : 'Your sales agent workspace is set up.'}
         </h1>
-        <p className="text-base text-[var(--color-neutral-500)]">
+        <p className="text-base text-muted-foreground">
           {data.embed.widgetVerified
             ? 'We found the snippet in your page HTML. Open your site once to confirm the launcher bubble appears — then your digital sales employee can qualify visitors, recommend the right offer, and capture leads around the clock.'
             : data.processing.completedIds.length > 0
@@ -104,31 +104,31 @@ export function Step9Success({ data, onComplete, onReset }: Props) {
         </p>
       </div>
 
-      <div className="bg-gradient-to-br from-[var(--color-accent-50)] to-[var(--color-neutral-50)] rounded-xl border border-[var(--color-accent-100)] p-6 mb-8">
+      <div className="bg-ember-soft rounded-xl border border-hairline p-6 mb-8">
         <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between mb-5">
           <div>
-            <p className="text-[10px] uppercase tracking-[0.24em] text-[var(--color-accent-600)]">Sales intelligence snapshot</p>
-            <h3 className="text-lg font-semibold text-[var(--color-neutral-900)] mt-1">{businessProfile.businessName}</h3>
-            <p className="text-sm text-[var(--color-neutral-600)] mt-1">{businessProfile.industry} • {businessProfile.productsAndServices.join(' • ')}</p>
+            <p className="text-xs uppercase tracking-[0.24em] text-primary">Sales intelligence snapshot</p>
+            <h3 className="text-lg font-semibold text-foreground mt-1">{businessProfile.businessName}</h3>
+            <p className="text-sm text-muted-foreground mt-1">{businessProfile.industry} • {businessProfile.productsAndServices.join(' • ')}</p>
           </div>
-          <div className="rounded-full bg-white/80 px-3 py-1 text-sm font-semibold text-[var(--color-accent-700)] border border-[var(--color-accent-200)]">
+          <div className="rounded-full bg-surface px-3 py-1 text-sm font-semibold text-primary border border-hairline">
             {businessProfile.evidenceCount} of {businessProfile.evidenceTotal} setup signals present
           </div>
         </div>
         <div className="grid gap-3 md:grid-cols-2">
-          <div className="rounded-lg bg-white/70 p-3 border border-[var(--color-neutral-200)]">
-            <p className="text-[10px] uppercase tracking-[0.2em] text-[var(--color-neutral-400)]">Ideal customer</p>
-            <p className="text-sm font-medium text-[var(--color-neutral-700)] mt-1">{businessProfile.idealCustomer}</p>
+          <div className="rounded-lg bg-surface p-3 border border-hairline">
+            <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">Ideal customer</p>
+            <p className="text-sm font-medium text-foreground mt-1">{businessProfile.idealCustomer}</p>
           </div>
-          <div className="rounded-lg bg-white/70 p-3 border border-[var(--color-neutral-200)]">
-            <p className="text-[10px] uppercase tracking-[0.2em] text-[var(--color-neutral-400)]">Recommended next step</p>
-            <p className="text-sm font-medium text-[var(--color-neutral-700)] mt-1">{businessProfile.recommendedNextAction}</p>
+          <div className="rounded-lg bg-surface p-3 border border-hairline">
+            <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">Recommended next step</p>
+            <p className="text-sm font-medium text-foreground mt-1">{businessProfile.recommendedNextAction}</p>
           </div>
         </div>
       </div>
 
-      <div className="bg-[var(--color-neutral-50)] rounded-xl p-6 mb-8">
-        <h3 className="text-sm font-semibold text-[var(--color-neutral-700)] mb-4">Setup Checklist</h3>
+      <div className="bg-surface-2 rounded-xl p-6 mb-8">
+        <h3 className="text-sm font-semibold text-foreground mb-4">Setup Checklist</h3>
         <div className="space-y-2">
           {checklist.map(item => (
             <ChecklistItem key={item.label} done={item.done} label={item.label} desc={item.desc} />
@@ -138,22 +138,22 @@ export function Step9Success({ data, onComplete, onReset }: Props) {
 
 
       {error && (
-        <div className="mb-6 p-3 rounded-lg bg-[var(--color-error-50)] border border-[var(--color-error-100)] text-sm text-[var(--color-error-700)]">
+        <div className="mb-6 p-3 rounded-lg bg-error-300/20 border border-error-500/30 text-sm text-error-500">
           {error}
         </div>
       )}
 
       <div className="mb-8">
-        <p className="text-sm font-semibold text-[var(--color-neutral-700)] mb-3">Quick Links</p>
+        <p className="text-sm font-semibold text-foreground mb-3">Quick Links</p>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           {QUICK_LINKS.map(l => (
             <button
               key={l.path}
               onClick={() => navigate(l.path)}
-              className="flex items-center gap-3 p-3 rounded-xl border border-[var(--color-neutral-200)] hover:border-[var(--color-accent-300)] hover:bg-[var(--color-accent-50)] transition-colors text-left"
+              className="flex items-center gap-3 p-3 rounded-xl border border-hairline hover:border-primary/50 hover:bg-ember-soft transition-colors text-left"
             >
-              <span className="text-[var(--color-accent-600)]">{ICONS[l.icon]}</span>
-              <span className="text-sm font-medium text-[var(--color-neutral-700)]">{l.label}</span>
+              <span className="text-primary">{ICONS[l.icon]}</span>
+              <span className="text-sm font-medium text-foreground">{l.label}</span>
             </button>
           ))}
         </div>
@@ -163,8 +163,8 @@ export function Step9Success({ data, onComplete, onReset }: Props) {
         <Button onClick={handleComplete} disabled={completing} size="lg">
           {completing ? 'Saving…' : 'Complete Setup'}
         </Button>
-        <div className="border-t border-[var(--color-neutral-200)] pt-4 w-full text-center">
-          <p className="text-xs text-[var(--color-neutral-400)] mb-3">Need to start fresh?</p>
+        <div className="border-t border-hairline pt-4 w-full text-center">
+          <p className="text-xs text-muted-foreground mb-3">Need to start fresh?</p>
           <Button variant="secondary" size="sm" onClick={onReset}>Reset Onboarding</Button>
         </div>
       </div>

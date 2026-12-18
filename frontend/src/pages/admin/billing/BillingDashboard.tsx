@@ -303,9 +303,9 @@ export default function BillingDashboard() {
         )}
 
         {pendingRequest && (
-          <div className="rounded-2xl border border-amber-500/20 bg-amber-300/10 p-6">
+          <div className="rounded-2xl border border-warning-500/30 bg-warning-300/15 p-6">
             <div className="flex items-center gap-3 mb-4">
-              <Clock className="size-5 shrink-0 text-amber-500" />
+              <Clock className="size-5 shrink-0 text-warning-600" />
               <div className="text-sm">
                 <span className="font-semibold">Pending plan request</span> — your request for the <span className="font-semibold">{pendingRequest.plan}</span> plan ({normalizePeriod(pendingRequest.billingPeriod) === 'year' ? 'yearly' : 'monthly'}) is being reviewed.
               </div>
@@ -314,7 +314,7 @@ export default function BillingDashboard() {
               No payment is due yet. Once the owner approves the request, your plan activates
               automatically — you will see it reflected here. Questions? Use Contact Support below.
             </p>
-            <button onClick={() => setPendingRequest(null)} className="mt-3 text-xs font-medium text-muted-foreground hover:text-foreground">Dismiss</button>
+            <button type="button" onClick={() => setPendingRequest(null)} className="mt-3 inline-flex min-h-11 items-center rounded-full px-3 text-sm font-medium text-muted-foreground hover:text-foreground">Dismiss</button>
           </div>
         )}
 
@@ -337,8 +337,16 @@ export default function BillingDashboard() {
                   <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold">{statusLabel(currentSub)}</span>
                 </div>
               </div>
-              <p className="mt-6 text-xs uppercase tracking-wider text-muted-foreground">Conversations</p>
-              <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-surface-2">
+              <p className="mt-6 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Conversations</p>
+              <div
+                role="progressbar"
+                aria-label="Conversations used this month"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.min(usagePercent(currentSub.conversationsUsed, currentSub.conversationsLimit), 100)}
+                aria-valuetext={`${currentSub.conversationsUsed.toLocaleString()} of ${currentSub.conversationsLimit.toLocaleString()} conversations used`}
+                className="mt-3 h-2 overflow-hidden rounded-full bg-surface-2"
+              >
                 <div className="h-full rounded-full bg-primary" style={{ width: `${Math.min(usagePercent(currentSub.conversationsUsed, currentSub.conversationsLimit), 100)}%` }} />
               </div>
               <p className="mt-3 text-sm text-muted-foreground">{currentSub.conversationsUsed.toLocaleString()} / {currentSub.conversationsLimit.toLocaleString()} conversations this month</p>
@@ -419,20 +427,22 @@ export default function BillingDashboard() {
                     </p>
                   )}
                 </div>
-                <div className="flex items-center gap-1 rounded-full border border-hairline bg-surface-2 p-1">
+                <div className="flex items-center gap-1 rounded-full border border-hairline bg-surface-2 p-1" role="group" aria-label="Billing period">
                   <button
                     type="button"
+                    aria-pressed={billingPeriod === 'month'}
                     onClick={() => setBillingPeriod('month')}
-                    className={cn('rounded-full px-4 py-1.5 text-sm font-semibold transition', billingPeriod === 'month' ? 'bg-primary text-white shadow' : 'text-muted-foreground hover:text-foreground')}
+                    className={cn('inline-flex min-h-11 items-center rounded-full px-4 py-1.5 text-sm font-semibold transition', billingPeriod === 'month' ? 'bg-primary text-primary-foreground shadow-soft' : 'text-muted-foreground hover:text-foreground')}
                   >
                     Monthly
                   </button>
                   <button
                     type="button"
+                    aria-pressed={billingPeriod === 'year'}
                     onClick={() => setBillingPeriod('year')}
-                    className={cn('rounded-full px-4 py-1.5 text-sm font-semibold transition', billingPeriod === 'year' ? 'bg-primary text-white shadow' : 'text-muted-foreground hover:text-foreground')}
+                    className={cn('inline-flex min-h-11 items-center rounded-full px-4 py-1.5 text-sm font-semibold transition', billingPeriod === 'year' ? 'bg-primary text-primary-foreground shadow-soft' : 'text-muted-foreground hover:text-foreground')}
                   >
-                    Yearly <span className="text-emerald-500">−20%</span>
+                    Yearly <span className={billingPeriod === 'year' ? '' : 'text-success-500'}>−20%</span>
                   </button>
                 </div>
               </div>
@@ -442,7 +452,7 @@ export default function BillingDashboard() {
                 </div>
               )}
               {!sectionErrors.plans && displayPlans.length === 0 && (
-                <p className="mt-6 text-sm text-muted-foreground">No plans are available right now.</p>
+                <p className="mt-6 rounded-2xl border border-dashed border-hairline bg-surface-2/50 p-4 text-center text-sm text-muted-foreground">No plans are available right now.</p>
               )}
               <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 {displayPlans.map(plan => {
@@ -455,11 +465,11 @@ export default function BillingDashboard() {
                       <div className="flex items-center justify-between gap-2">
                         <h3 className="font-display text-base font-bold">{plan.name}</h3>
                         {isCurrent ? (
-                          <span className="inline-flex items-center rounded-full bg-ember-soft px-2.5 py-0.5 text-[11px] font-semibold">Current</span>
+                          <span className="inline-flex items-center rounded-full bg-ember-soft px-2.5 py-0.5 text-xs font-semibold">Current</span>
                         ) : isRequested ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-600"><Clock className="size-3" /> Pending</span>
+                          <span className="inline-flex items-center gap-1 rounded-full bg-warning-300/20 px-2.5 py-0.5 text-xs font-semibold text-warning-600"><Clock className="size-3" /> Pending</span>
                         ) : plan.trialDays && plan.price > 0 ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-600"><Check className="size-3" /> {plan.trialDays}-day trial</span>
+                          <span className="inline-flex items-center gap-1 rounded-full bg-success-300/20 px-2.5 py-0.5 text-xs font-semibold text-success-500"><Check className="size-3" /> {plan.trialDays}-day trial</span>
                         ) : null}
                       </div>
                       <p className="mt-4 font-display text-3xl font-bold tracking-tight">
@@ -513,16 +523,16 @@ export default function BillingDashboard() {
                     <SectionError title="Couldn't load usage history" message={sectionErrors.usage} onRetry={loadData} />
                   </div>
                 ) : usage.length === 0 ? (
-                  <p className="mt-4 text-sm text-muted-foreground">No usage history yet.</p>
+                  <p className="mt-4 rounded-2xl border border-dashed border-hairline bg-surface-2/50 p-4 text-center text-sm text-muted-foreground">No usage history yet.</p>
                 ) : (
                 <div className="mt-4 overflow-x-auto rounded-2xl border border-hairline">
-                  <table className="w-full text-sm">
+                  <table className="w-full min-w-[480px] text-sm">
                     <thead>
                       <tr className="border-b border-hairline">
-                        <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Date</th>
-                        <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground">Conversations</th>
-                        <th className="hidden px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground sm:table-cell">Messages</th>
-                        <th className="hidden px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground md:table-cell">Uploads</th>
+                        <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Date</th>
+                        <th scope="col" className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground">Conversations</th>
+                        <th scope="col" className="hidden px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground sm:table-cell">Messages</th>
+                        <th scope="col" className="hidden px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground md:table-cell">Uploads</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -545,15 +555,15 @@ export default function BillingDashboard() {
               {sectionErrors.history ? (
                 <div className="mt-4"><SectionError title="Couldn't load payment history" message={sectionErrors.history} onRetry={loadData} /></div>
               ) : !history || (history.invoices.length === 0 && history.payments.length === 0) ? (
-                <p className="mt-4 text-sm text-muted-foreground">No payments or invoices yet. Paid Whop purchases will appear here after checkout.</p>
+                <p className="mt-4 rounded-2xl border border-dashed border-hairline bg-surface-2/50 p-4 text-center text-sm text-muted-foreground">No payments or invoices yet. Paid Whop purchases will appear here after checkout.</p>
               ) : (
                 <div className="mt-4 overflow-x-auto rounded-2xl border border-hairline">
-                  <table className="w-full text-sm">
+                  <table className="w-full min-w-[480px] text-sm">
                     <thead><tr className="border-b border-hairline">
-                      <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Date</th>
-                      <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Type</th>
-                      <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground">Amount</th>
-                      <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground">Status</th>
+                      <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Date</th>
+                      <th scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground">Type</th>
+                      <th scope="col" className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground">Amount</th>
+                      <th scope="col" className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-muted-foreground">Status</th>
                     </tr></thead>
                     <tbody>
                       {history.invoices.map(inv => (
@@ -587,13 +597,17 @@ export default function BillingDashboard() {
                 </div>
               </div>
               <div className="space-y-3">
+                <label htmlFor="billing-support-subject" className="block text-sm font-medium text-foreground">Subject</label>
                 <input
+                  id="billing-support-subject"
                   value={supportSubject}
                   onChange={e => setSupportSubject(e.target.value)}
                   placeholder="Subject (e.g. billing issue, feature request)"
-                  className="w-full rounded-xl border border-hairline bg-surface-2 px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                  className="min-h-11 w-full rounded-xl border border-hairline bg-surface-2 px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                 />
+                <label htmlFor="billing-support-message" className="block text-sm font-medium text-foreground">Message</label>
                 <textarea
+                  id="billing-support-message"
                   value={supportMessage}
                   onChange={e => setSupportMessage(e.target.value)}
                   placeholder="Describe your issue or question…"
@@ -610,6 +624,9 @@ export default function BillingDashboard() {
                   <SectionError title="Couldn't load your messages" message={sectionErrors.tickets} onRetry={loadData} />
                 </div>
               )}
+              {!sectionErrors.tickets && supportTickets.length === 0 && (
+                <p className="mt-6 rounded-2xl border border-dashed border-hairline bg-surface-2/50 p-4 text-center text-sm text-muted-foreground">No support messages yet — anything you send above will appear here.</p>
+              )}
               {supportTickets.length > 0 && (
                 <div className="mt-6">
                   <h3 className="text-sm font-semibold text-muted-foreground mb-3">Your messages</h3>
@@ -620,7 +637,7 @@ export default function BillingDashboard() {
                           <p className="text-sm font-medium truncate">{t.subject}</p>
                           <p className="text-xs text-muted-foreground">{new Date(t.created_at).toLocaleString()}</p>
                         </div>
-                        <span className={cn('ml-3 shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase', t.status === 'open' ? 'bg-warning-300/20 text-warning-300' : t.status === 'replied' ? 'bg-info-300/20 text-info-300' : 'bg-surface text-muted-foreground')}>{t.status}</span>
+                        <span className={cn('ml-3 shrink-0 rounded-full px-2 py-0.5 text-xs font-bold uppercase', t.status === 'open' ? 'bg-warning-300/20 text-warning-300' : t.status === 'replied' ? 'bg-info-300/20 text-info-300' : 'bg-surface text-muted-foreground')}>{t.status}</span>
                       </div>
                     ))}
                   </div>

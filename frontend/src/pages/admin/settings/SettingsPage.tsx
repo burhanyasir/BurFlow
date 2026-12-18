@@ -1,10 +1,10 @@
-import { useState, useEffect, useCallback, useRef, type KeyboardEvent } from 'react';
+import { useState, useEffect, useCallback, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
-import { PremiumCard, PremiumCardContent, PremiumCardHeader, PremiumCardTitle } from '../../../components/premium/PremiumCard';
 import { Badge } from '../../../components/premium/Badge';
 import { Skeleton } from '../../../components/premium/Skeleton';
-import { EmptyState } from '../../../components/premium/EmptyState';
+import { PageHead } from '../../../components/dash/ui';
+import { AlertTriangle, ClipboardList, KeyRound, Link2, Users } from 'lucide-react';
 import { Button } from '../../../components/ui/Button';
 import { Input } from '../../../components/ui/Input';
 import { Select } from '../../../components/ui/Select';
@@ -24,6 +24,40 @@ import {
 } from '../../../lib/display-preferences';
 
 const TABS = SETTINGS_TABS;
+
+// Semantic-token card (bg-surface / text-foreground / border-hairline) used
+// across every settings section instead of the old hard-coded dark glass.
+function SettingsCard({ children, className = '' }: { children: ReactNode; padding?: string; className?: string }) {
+  return (
+    <section className={cn('min-w-0 rounded-3xl border border-hairline bg-surface p-4 text-foreground shadow-soft sm:p-6 md:p-7', className)}>
+      {children}
+    </section>
+  );
+}
+function SettingsCardHeader({ children }: { children: ReactNode }) {
+  return <div className="mb-4 flex flex-wrap items-center justify-between gap-3">{children}</div>;
+}
+function SettingsCardTitle({ children, className = '' }: { children: ReactNode; className?: string }) {
+  return <h2 className={cn('text-lg font-bold tracking-tight text-foreground', className)}>{children}</h2>;
+}
+function SettingsCardContent({ children }: { children: ReactNode }) {
+  return <div className="min-w-0">{children}</div>;
+}
+function SettingsEmpty({ icon, title, description, primaryAction }: {
+  icon: ReactNode; title: string; description: string;
+  primaryAction?: { label: string; onClick: () => void };
+}) {
+  return (
+    <div className="rounded-2xl border border-dashed border-hairline bg-surface-2/50 px-4 py-8 text-center">
+      <span className="mx-auto grid size-12 place-items-center rounded-2xl bg-ember-soft text-primary">{icon}</span>
+      <h3 className="mt-4 text-base font-semibold text-foreground">{title}</h3>
+      <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{description}</p>
+      {primaryAction && (
+        <div className="mt-4"><Button size="sm" onClick={primaryAction.onClick}>{primaryAction.label}</Button></div>
+      )}
+    </div>
+  );
+}
 
 type Tab = SettingsTab;
 
@@ -177,11 +211,11 @@ export default function SettingsPage() {
 
   return (
     <DashboardLayout>
-      <div className="max-w-6xl mx-auto">
-        <h1 className="text-2xl font-bold text-white mb-6">Settings</h1>
+      <div className="mx-auto max-w-6xl">
+        <PageHead title="Settings" sub="Workspace, branding, team, API keys, webhooks, billing and security for your AI sales agent." />
 
         <div className="overflow-x-auto mb-8 -mx-4 md:-mx-0 px-4 md:px-0">
-          <div className="flex gap-1 min-w-max border-b border-[rgba(255,255,255,0.08)] pb-px" role="tablist" aria-label="Settings sections">
+          <div className="flex gap-1 min-w-max border-b border-hairline pb-px" role="tablist" aria-label="Settings sections">
             {TABS.map((tab, index) => (
               <button
                 key={tab}
@@ -194,11 +228,11 @@ export default function SettingsPage() {
                 onKeyDown={e => onTabKeyDown(e, index)}
                 onClick={() => setActiveTab(tab)}
                 className={cn(
-                  'px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-all duration-[var(--motion-functional)] rounded-t-lg',
-                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent-600)] focus-visible:ring-offset-2',
+                  'min-h-11 px-4 py-2.5 text-sm font-medium whitespace-nowrap transition-colors rounded-t-lg',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2',
                   activeTab === tab
-                    ? 'text-white border-b-2 border-[var(--color-accent-600)]'
-                    : 'text-[rgba(255,255,255,0.5)] hover:text-[rgba(255,255,255,0.8)] hover:bg-[rgba(255,255,255,0.03)]'
+                    ? 'text-foreground border-b-2 border-primary'
+                    : 'text-muted-foreground hover:text-foreground/85 hover:bg-surface-2/60'
                 )}
               >
                 {tab}
@@ -266,19 +300,19 @@ function WorkspaceSection() {
   };
 
   return (
-    <PremiumCard padding="lg">
-      <PremiumCardHeader>
-        <PremiumCardTitle>Workspace Settings</PremiumCardTitle>
-      </PremiumCardHeader>
-      <PremiumCardContent>
+    <SettingsCard padding="lg">
+      <SettingsCardHeader>
+        <SettingsCardTitle>Workspace Settings</SettingsCardTitle>
+      </SettingsCardHeader>
+      <SettingsCardContent>
         {loading ? (
           <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
         ) : (
         <div className="space-y-5 max-w-xl">
           <Input label="Workspace Name" value={workspaceName} onChange={e => setWorkspaceName(e.target.value)} />
           <div>
-            <label className="text-sm font-medium text-[var(--color-neutral-700)]">Workspace Slug</label>
-            <p className="h-10 flex items-center px-3 mt-1.5 rounded-[var(--radius-md)] bg-[rgba(255,255,255,0.04)] text-sm text-[rgba(255,255,255,0.4)] border border-[rgba(255,255,255,0.06)]">
+            <label htmlFor="settings-workspace-slug" className="text-sm font-medium text-foreground">Workspace Slug</label>
+            <p id="settings-workspace-slug" className="mt-1.5 flex min-h-11 items-center break-all rounded-xl border border-hairline bg-surface-2 px-3 text-sm text-muted-foreground">
               {workspaceSlug || '—'}
             </p>
           </div>
@@ -287,8 +321,8 @@ function WorkspaceSection() {
           <Button onClick={handleSave} loading={saving} disabled={loadFailed || !workspaceName.trim()}>Save Changes</Button>
         </div>
         )}
-      </PremiumCardContent>
-    </PremiumCard>
+      </SettingsCardContent>
+    </SettingsCard>
   );
 }
 
@@ -343,11 +377,11 @@ function BrandingSection() {
   };
 
   return (
-    <PremiumCard padding="lg">
-      <PremiumCardHeader>
-        <PremiumCardTitle>Branding</PremiumCardTitle>
-      </PremiumCardHeader>
-      <PremiumCardContent>
+    <SettingsCard padding="lg">
+      <SettingsCardHeader>
+        <SettingsCardTitle>Branding</SettingsCardTitle>
+      </SettingsCardHeader>
+      <SettingsCardContent>
         {loading ? (
           <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
         ) : (
@@ -356,35 +390,35 @@ function BrandingSection() {
           <div>
             <Input label="Company Logo URL" value={logoUrl} onChange={e => setLogoUrl(e.target.value)} placeholder="https://example.com/logo.png" />
             {safeImageUrl(logoUrl) && (
-              <div className="mt-3 flex items-center gap-3 p-3 rounded-[var(--radius-md)] bg-[rgba(255,255,255,0.03)] border border-[rgba(255,255,255,0.06)]">
+              <div className="mt-3 flex items-center gap-3 p-3 rounded-xl bg-surface-2/60 border border-hairline">
                 <img src={safeImageUrl(logoUrl)} alt="Logo preview" loading="lazy" decoding="async" className="h-10 w-10 object-contain rounded" onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }} />
-                <span className="text-xs text-[rgba(255,255,255,0.4)]">Preview</span>
+                <span className="text-xs text-muted-foreground">Preview</span>
               </div>
             )}
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="text-sm font-medium text-[var(--color-neutral-700)]">Primary Color</label>
+              <label htmlFor="settings-primary-color" className="text-sm font-medium text-foreground">Primary Color</label>
               <div className="flex items-center gap-3 mt-1.5">
-                <input type="color" value={primaryColor} onChange={e => setPrimaryColor(e.target.value)}
-                  className="h-10 w-14 rounded-[var(--radius-md)] border border-[rgba(255,255,255,0.1)] bg-transparent cursor-pointer" />
-                <span className="text-sm text-[rgba(255,255,255,0.6)] font-mono">{primaryColor}</span>
+                <input id="settings-primary-color" type="color" value={primaryColor} onChange={e => setPrimaryColor(e.target.value)}
+                  className="h-10 w-14 rounded-xl border border-hairline bg-transparent cursor-pointer" />
+                <span className="text-sm text-muted-foreground font-mono">{primaryColor}</span>
               </div>
             </div>
             <div>
-              <label className="text-sm font-medium text-[var(--color-neutral-700)]">Secondary Color</label>
+              <label htmlFor="settings-secondary-color" className="text-sm font-medium text-foreground">Secondary Color</label>
               <div className="flex items-center gap-3 mt-1.5">
-                <input type="color" value={secondaryColor} onChange={e => setSecondaryColor(e.target.value)}
-                  className="h-10 w-14 rounded-[var(--radius-md)] border border-[rgba(255,255,255,0.1)] bg-transparent cursor-pointer" />
-                <span className="text-sm text-[rgba(255,255,255,0.6)] font-mono">{secondaryColor}</span>
+                <input id="settings-secondary-color" type="color" value={secondaryColor} onChange={e => setSecondaryColor(e.target.value)}
+                  className="h-10 w-14 rounded-xl border border-hairline bg-transparent cursor-pointer" />
+                <span className="text-sm text-muted-foreground font-mono">{secondaryColor}</span>
               </div>
             </div>
           </div>
           <Button onClick={handleSave} loading={saving} disabled={loadFailed}>Save Branding</Button>
         </div>
         )}
-      </PremiumCardContent>
-    </PremiumCard>
+      </SettingsCardContent>
+    </SettingsCard>
   );
 }
 
@@ -462,24 +496,24 @@ function TeamMembersSection() {
 
   if (loading) {
     return (
-      <PremiumCard padding="lg">
-        <PremiumCardHeader><PremiumCardTitle>Team Members</PremiumCardTitle></PremiumCardHeader>
-        <PremiumCardContent><div className="space-y-3">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-12" />)}</div></PremiumCardContent>
-      </PremiumCard>
+      <SettingsCard padding="lg">
+        <SettingsCardHeader><SettingsCardTitle>Team Members</SettingsCardTitle></SettingsCardHeader>
+        <SettingsCardContent><div className="space-y-3">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-12" />)}</div></SettingsCardContent>
+      </SettingsCard>
     );
   }
 
   return (
-    <PremiumCard padding="lg">
-      <PremiumCardHeader>
-        <PremiumCardTitle>Team Members</PremiumCardTitle>
+    <SettingsCard padding="lg">
+      <SettingsCardHeader>
+        <SettingsCardTitle>Team Members</SettingsCardTitle>
         <Button size="sm" onClick={() => setShowInvite(!showInvite)}>
           {showInvite ? 'Cancel' : 'Invite Member'}
         </Button>
-      </PremiumCardHeader>
-      <PremiumCardContent>
+      </SettingsCardHeader>
+      <SettingsCardContent>
         {showInvite && (
-          <div className="mb-6 p-4 rounded-[var(--radius-md)] bg-[rgba(255,255,255,0.03)] border border-[rgba(255,255,255,0.06)] space-y-3">
+          <div className="mb-6 p-4 rounded-xl bg-surface-2/60 border border-hairline space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <Input placeholder="colleague@company.com" value={inviteEmail} onChange={e => setInviteEmail(e.target.value)} label="Email" />
               <Select label="Role" options={[
@@ -493,11 +527,11 @@ function TeamMembersSection() {
         )}
 
         {inviteLink && (
-          <div className="mb-6 p-4 rounded-[var(--radius-md)] bg-[rgba(31,157,107,0.1)] border border-[rgba(31,157,107,0.2)]">
-            <p className="text-sm text-[#3DDC97] font-medium">Invite link for {inviteLink.email} — copy and share it now. It is shown only once{inviteLink.emailSent ? '; an invitation email was also sent.' : ' and no email was sent.'}</p>
-            <p className="mt-1 text-xs text-[rgba(255,255,255,0.6)]">The invitee must sign in (or sign up) with that exact email address, then open this link{inviteLink.expiresAt ? ` before ${new Date(inviteLink.expiresAt).toLocaleDateString()}` : ''}.</p>
+          <div className="mb-6 p-4 rounded-xl bg-success-300/20 border border-success-500/30">
+            <p className="text-sm text-success-500 font-medium">Invite link for {inviteLink.email} — copy and share it now. It is shown only once{inviteLink.emailSent ? '; an invitation email was also sent.' : ' and no email was sent.'}</p>
+            <p className="mt-1 text-xs text-muted-foreground">The invitee must sign in (or sign up) with that exact email address, then open this link{inviteLink.expiresAt ? ` before ${new Date(inviteLink.expiresAt).toLocaleDateString()}` : ''}.</p>
             <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-              <code className="flex-1 text-sm text-white bg-[rgba(0,0,0,0.3)] px-3 py-2 rounded font-mono break-all">{inviteLink.url}</code>
+              <code className="flex-1 text-sm text-foreground bg-surface-2 px-3 py-2 rounded font-mono break-all">{inviteLink.url}</code>
               <div className="flex gap-2 shrink-0">
                 <Button size="sm" variant="secondary" onClick={async () => { try { await navigator.clipboard.writeText(inviteLink.url); addToast('Invite link copied', 'success'); } catch { addToast('Copy failed — select the link and copy it manually', 'error'); } }}>Copy link</Button>
                 <Button size="sm" variant="ghost" onClick={() => setInviteLink(null)}>Dismiss</Button>
@@ -507,34 +541,34 @@ function TeamMembersSection() {
         )}
 
         {loadFailed ? (
-          <EmptyState icon="⚠️" title="Couldn't load team members" description="This is a loading error, not an empty team. Retry before inviting or removing anyone." primaryAction={{ label: 'Retry', onClick: loadMembers }} />
+          <SettingsEmpty icon={<AlertTriangle className="size-6" />} title="Couldn't load team members" description="This is a loading error, not an empty team. Retry before inviting or removing anyone." primaryAction={{ label: 'Retry', onClick: loadMembers }} />
         ) : members.length === 0 ? (
-          <EmptyState icon="👥" title="No team members" description="Invite your team to collaborate on this workspace." primaryAction={{ label: 'Invite Member', onClick: () => setShowInvite(true) }} />
+          <SettingsEmpty icon={<Users className="size-6" />} title="No team members" description="Invite your team to collaborate on this workspace." primaryAction={{ label: 'Invite Member', onClick: () => setShowInvite(true) }} />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm" aria-label="Team members">
+            <table className="w-full min-w-[640px] text-sm text-foreground" aria-label="Team members">
               <thead>
-                <tr className="border-b border-[rgba(255,255,255,0.06)] text-left text-[rgba(255,255,255,0.4)] text-xs uppercase tracking-wider">
-                  <th className="py-3 pr-4 font-medium">Name</th>
-                  <th className="py-3 pr-4 font-medium">Email</th>
-                  <th className="py-3 pr-4 font-medium">Role</th>
-                  <th className="py-3 pr-4 font-medium">Status</th>
-                  <th className="py-3 pr-4 font-medium">Joined</th>
-                  <th className="py-3 font-medium">Actions</th>
+                <tr className="border-b border-hairline text-left text-muted-foreground text-xs uppercase tracking-wider">
+                  <th scope="col" className="py-3 pr-4 font-medium">Name</th>
+                  <th scope="col" className="py-3 pr-4 font-medium">Email</th>
+                  <th scope="col" className="py-3 pr-4 font-medium">Role</th>
+                  <th scope="col" className="py-3 pr-4 font-medium">Status</th>
+                  <th scope="col" className="py-3 pr-4 font-medium">Joined</th>
+                  <th scope="col" className="py-3 font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {members.map(m => (
-                  <tr key={m.id} className="border-b border-[rgba(255,255,255,0.04)] hover:bg-[rgba(255,255,255,0.02)] transition-colors">
-                    <td className="py-3 pr-4 text-white font-medium">{m.name}</td>
-                    <td className="py-3 pr-4 text-[rgba(255,255,255,0.6)]">{m.email}</td>
+                  <tr key={m.id} className="border-b border-hairline hover:bg-surface-2/50 transition-colors">
+                    <td className="py-3 pr-4 text-foreground font-medium">{m.name}</td>
+                    <td className="py-3 pr-4 text-muted-foreground">{m.email}</td>
                     <td className="py-3 pr-4">
                       <Badge variant={m.role === 'admin' ? 'premium' : m.role === 'viewer' ? 'neutral' : 'info'}>{m.role}</Badge>
                     </td>
                     <td className="py-3 pr-4">
                       <Badge variant={m.status === 'active' ? 'success' : 'warning'} dot>{m.status}</Badge>
                     </td>
-                    <td className="py-3 pr-4 text-[rgba(255,255,255,0.5)] text-xs">{new Date(m.joinedAt).toLocaleDateString()}</td>
+                    <td className="py-3 pr-4 text-muted-foreground text-xs">{new Date(m.joinedAt).toLocaleDateString()}</td>
                     <td className="py-3">
                       <Button size="sm" variant="ghost" onClick={() => handleRemove(m.id)} aria-label={`Remove ${m.name}`}>Remove</Button>
                     </td>
@@ -544,8 +578,8 @@ function TeamMembersSection() {
             </table>
           </div>
         )}
-      </PremiumCardContent>
-    </PremiumCard>
+      </SettingsCardContent>
+    </SettingsCard>
   );
 }
 
@@ -626,34 +660,34 @@ function ApiKeysSection() {
 
   if (loading) {
     return (
-      <PremiumCard padding="lg">
-        <PremiumCardHeader><PremiumCardTitle>API Keys</PremiumCardTitle></PremiumCardHeader>
-        <PremiumCardContent><div className="space-y-3">{[1, 2].map(i => <Skeleton key={i} variant="text" className="!h-16" />)}</div></PremiumCardContent>
-      </PremiumCard>
+      <SettingsCard padding="lg">
+        <SettingsCardHeader><SettingsCardTitle>API Keys</SettingsCardTitle></SettingsCardHeader>
+        <SettingsCardContent><div className="space-y-3">{[1, 2].map(i => <Skeleton key={i} variant="text" className="!h-16" />)}</div></SettingsCardContent>
+      </SettingsCard>
     );
   }
 
   return (
-    <PremiumCard padding="lg">
-      <PremiumCardHeader>
-        <PremiumCardTitle>API Keys</PremiumCardTitle>
+    <SettingsCard padding="lg">
+      <SettingsCardHeader>
+        <SettingsCardTitle>API Keys</SettingsCardTitle>
         <Button size="sm" onClick={() => { setShowCreate(!showCreate); setGeneratedKey(null); }}>
           {showCreate ? 'Cancel' : 'Create API Key'}
         </Button>
-      </PremiumCardHeader>
-      <PremiumCardContent>
+      </SettingsCardHeader>
+      <SettingsCardContent>
         {showCreate && (
-          <div className="mb-6 p-4 rounded-[var(--radius-md)] bg-[rgba(255,255,255,0.03)] border border-[rgba(255,255,255,0.06)] space-y-4">
+          <div className="mb-6 p-4 rounded-xl bg-surface-2/60 border border-hairline space-y-4">
             <Input label="Key Name" value={newKeyName} onChange={e => setNewKeyName(e.target.value)} placeholder="Production API Key" />
             <div>
-              <span className="text-sm font-medium text-[var(--color-neutral-700)]">Permissions</span>
-              <div className="flex flex-col gap-2 mt-2">
+              <span id="settings-api-permissions-label" className="text-sm font-medium text-foreground">Permissions</span>
+              <div className="flex flex-col gap-2 mt-2" role="group" aria-labelledby="settings-api-permissions-label">
                 {API_KEY_PERMISSIONS.map(p => (
-                  <label key={p.value} className="flex items-center gap-2.5 cursor-pointer">
+                  <label key={p.value} className="flex min-h-11 cursor-pointer items-center gap-2.5">
                     <input type="checkbox" checked={newKeyPerms.includes(p.value)}
                       onChange={() => togglePermission(p.value)}
-                      className="w-4 h-4 rounded border-[rgba(255,255,255,0.2)] bg-transparent accent-[var(--color-accent-600)]" />
-                    <span className="text-sm text-[rgba(255,255,255,0.7)]">{p.label}</span>
+                      className="size-5 shrink-0 rounded border-hairline bg-surface accent-primary" />
+                    <span className="text-sm text-foreground/80">{p.label}</span>
                   </label>
                 ))}
               </div>
@@ -665,10 +699,10 @@ function ApiKeysSection() {
 
 
         {generatedKey && (
-              <div className="p-3 rounded-[var(--radius-md)] bg-[rgba(31,157,107,0.1)] border border-[rgba(31,157,107,0.2)]">
-                <p className="text-xs text-[#3DDC97] font-medium mb-2">Key generated — copy it now. It will not be shown again.</p>
+              <div className="p-3 rounded-xl bg-success-300/20 border border-success-500/30">
+                <p className="text-xs text-success-500 font-medium mb-2">Key generated — copy it now. It will not be shown again.</p>
                 <div className="flex items-center gap-2">
-                  <code className="flex-1 text-sm text-white bg-[rgba(0,0,0,0.3)] px-3 py-2 rounded font-mono break-all">{generatedKey}</code>
+                  <code className="flex-1 text-sm text-foreground bg-surface-2 px-3 py-2 rounded font-mono break-all">{generatedKey}</code>
                   <Button size="sm" variant="secondary" onClick={async () => { try { await navigator.clipboard.writeText(generatedKey); addToast('Copied to clipboard', 'success'); } catch { addToast('Copy failed — select the key and copy it manually', 'error'); } }}>
                     Copy
                   </Button>
@@ -677,46 +711,46 @@ function ApiKeysSection() {
         )}
 
         {loadFailed && keys.length === 0 ? (
-          <EmptyState icon="⚠️" title="Couldn't load API keys" description="This is a loading error, not an empty list. Retry before creating or revoking keys."
+          <SettingsEmpty icon={<AlertTriangle className="size-6" />} title="Couldn't load API keys" description="This is a loading error, not an empty list. Retry before creating or revoking keys."
             primaryAction={{ label: 'Retry', onClick: loadKeys }} />
         ) : keys.length === 0 ? (
-          <EmptyState icon="🔑" title="No API keys" description="Create an API key to integrate with external services."
+          <SettingsEmpty icon={<KeyRound className="size-6" />} title="No API keys" description="Create an API key to integrate with external services."
             primaryAction={{ label: 'Create API Key', onClick: () => setShowCreate(true) }} />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm" aria-label="API keys">
+            <table className="w-full min-w-[640px] text-sm text-foreground" aria-label="API keys">
               <thead>
-                <tr className="border-b border-[rgba(255,255,255,0.06)] text-left text-[rgba(255,255,255,0.4)] text-xs uppercase tracking-wider">
-                  <th className="py-3 pr-4 font-medium">Name</th>
-                  <th className="py-3 pr-4 font-medium">Prefix</th>
-                  <th className="py-3 pr-4 font-medium">Permissions</th>
-                  <th className="py-3 pr-4 font-medium">Created</th>
-                  <th className="py-3 pr-4 font-medium">Last Used</th>
-                  <th className="py-3 pr-4 font-medium">Status</th>
-                  <th className="py-3 font-medium">Actions</th>
+                <tr className="border-b border-hairline text-left text-muted-foreground text-xs uppercase tracking-wider">
+                  <th scope="col" className="py-3 pr-4 font-medium">Name</th>
+                  <th scope="col" className="py-3 pr-4 font-medium">Prefix</th>
+                  <th scope="col" className="py-3 pr-4 font-medium">Permissions</th>
+                  <th scope="col" className="py-3 pr-4 font-medium">Created</th>
+                  <th scope="col" className="py-3 pr-4 font-medium">Last Used</th>
+                  <th scope="col" className="py-3 pr-4 font-medium">Status</th>
+                  <th scope="col" className="py-3 font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {keys.map(k => (
-                  <tr key={k.id} className="border-b border-[rgba(255,255,255,0.04)] hover:bg-[rgba(255,255,255,0.02)] transition-colors">
-                    <td className="py-3 pr-4 text-white">{k.name}</td>
-                    <td className="py-3 pr-4 text-[rgba(255,255,255,0.5)] font-mono text-xs">{k.prefix}...</td>
+                  <tr key={k.id} className="border-b border-hairline hover:bg-surface-2/50 transition-colors">
+                    <td className="py-3 pr-4 text-foreground">{k.name}</td>
+                    <td className="py-3 pr-4 text-muted-foreground font-mono text-xs">{k.prefix}...</td>
                     <td className="py-3 pr-4"><div className="flex gap-1 flex-wrap">{k.permissions.map(p => <Badge key={p} variant="neutral" size="sm">{p}</Badge>)}</div></td>
-                    <td className="py-3 pr-4 text-[rgba(255,255,255,0.5)] text-xs">{new Date(k.createdAt).toLocaleDateString()}</td>
-                    <td className="py-3 pr-4 text-[rgba(255,255,255,0.5)] text-xs">{k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleDateString() : '—'}</td>
+                    <td className="py-3 pr-4 text-muted-foreground text-xs">{new Date(k.createdAt).toLocaleDateString()}</td>
+                    <td className="py-3 pr-4 text-muted-foreground text-xs">{k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleDateString() : '—'}</td>
                     <td className="py-3 pr-4"><Badge variant={k.status === 'active' ? 'success' : 'error'} dot size="sm">{k.status}</Badge></td>
-                    <td className="py-3 flex gap-1">
+                    <td className="py-3"><div className="flex flex-wrap gap-1">
                       <Button size="sm" variant="ghost" onClick={() => { if (window.confirm('Rotate this key? The old key stops working immediately.')) handleRotate(k.id); }}>Rotate</Button>
                       <Button size="sm" variant="ghost" onClick={() => { if (window.confirm('Revoke this key? Integrations using it will stop.')) handleRevoke(k.id); }}>Revoke</Button>
-                    </td>
+                    </div></td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         )}
-      </PremiumCardContent>
-    </PremiumCard>
+      </SettingsCardContent>
+    </SettingsCard>
   );
 }
 
@@ -815,34 +849,34 @@ function WebhooksSection() {
 
   if (loading) {
     return (
-      <PremiumCard padding="lg">
-        <PremiumCardHeader><PremiumCardTitle>Webhooks</PremiumCardTitle></PremiumCardHeader>
-        <PremiumCardContent><div className="space-y-3">{[1, 2].map(i => <Skeleton key={i} variant="text" className="!h-16" />)}</div></PremiumCardContent>
-      </PremiumCard>
+      <SettingsCard padding="lg">
+        <SettingsCardHeader><SettingsCardTitle>Webhooks</SettingsCardTitle></SettingsCardHeader>
+        <SettingsCardContent><div className="space-y-3">{[1, 2].map(i => <Skeleton key={i} variant="text" className="!h-16" />)}</div></SettingsCardContent>
+      </SettingsCard>
     );
   }
 
   return (
-    <PremiumCard padding="lg">
-      <PremiumCardHeader>
-        <PremiumCardTitle>Webhooks</PremiumCardTitle>
+    <SettingsCard padding="lg">
+      <SettingsCardHeader>
+        <SettingsCardTitle>Webhooks</SettingsCardTitle>
         <Button size="sm" onClick={() => { if (!showForm) resetForm(); setShowForm(!showForm); }}>
           {showForm ? 'Cancel' : 'Add Webhook'}
         </Button>
-      </PremiumCardHeader>
-      <PremiumCardContent>
+      </SettingsCardHeader>
+      <SettingsCardContent>
         {showForm && (
-          <div className="mb-6 p-4 rounded-[var(--radius-md)] bg-[rgba(255,255,255,0.03)] border border-[rgba(255,255,255,0.06)] space-y-4">
+          <div className="mb-6 p-4 rounded-xl bg-surface-2/60 border border-hairline space-y-4">
             <Input label="Payload URL" value={formUrl} onChange={e => setFormUrl(e.target.value)} placeholder="https://example.com/webhook" />
             <div>
-              <span className="text-sm font-medium text-[var(--color-neutral-700)]">Events</span>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
+              <span id="settings-webhook-events-label" className="text-sm font-medium text-foreground">Events</span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2" role="group" aria-labelledby="settings-webhook-events-label">
                 {WEBHOOK_EVENTS.map(ev => (
-                  <label key={ev} className="flex items-center gap-2.5 cursor-pointer">
+                  <label key={ev} className="flex min-h-11 cursor-pointer items-center gap-2.5">
                     <input type="checkbox" checked={formEvents.includes(ev)}
                       onChange={() => toggleEvent(ev)}
-                      className="w-4 h-4 rounded border-[rgba(255,255,255,0.2)] bg-transparent accent-[var(--color-accent-600)]" />
-                    <span className="text-sm text-[rgba(255,255,255,0.7)]">{ev}</span>
+                      className="size-5 shrink-0 rounded border-hairline bg-surface accent-primary" />
+                    <span className="text-sm text-foreground/80">{ev}</span>
                   </label>
                 ))}
               </div>
@@ -857,10 +891,10 @@ function WebhooksSection() {
         )}
 
         {generatedSecret && (
-          <div className="mb-6 p-4 rounded-[var(--radius-md)] bg-[rgba(31,157,107,0.1)] border border-[rgba(31,157,107,0.2)]">
-            <p className="text-sm text-[#3DDC97] font-medium">Signing secret for {generatedSecret.url} — copy it now. It will not be shown again.</p>
+          <div className="mb-6 p-4 rounded-xl bg-success-300/20 border border-success-500/30">
+            <p className="text-sm text-success-500 font-medium">Signing secret for {generatedSecret.url} — copy it now. It will not be shown again.</p>
             <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-              <code className="flex-1 text-sm text-white bg-[rgba(0,0,0,0.3)] px-3 py-2 rounded font-mono break-all">{generatedSecret.secret}</code>
+              <code className="flex-1 text-sm text-foreground bg-surface-2 px-3 py-2 rounded font-mono break-all">{generatedSecret.secret}</code>
               <div className="flex gap-2 shrink-0">
                 <Button size="sm" variant="secondary" onClick={async () => { try { await navigator.clipboard.writeText(generatedSecret.secret); addToast('Signing secret copied', 'success'); } catch { addToast('Copy failed — select the secret and copy it manually', 'error'); } }}>Copy secret</Button>
                 <Button size="sm" variant="ghost" onClick={() => setGeneratedSecret(null)}>Dismiss</Button>
@@ -870,46 +904,46 @@ function WebhooksSection() {
         )}
 
         {loadFailed ? (
-          <EmptyState icon="⚠️" title="Couldn't load webhooks" description="This is a loading error, not an empty list. Retry before adding or deleting webhooks." primaryAction={{ label: 'Retry', onClick: loadWebhooks }} />
+          <SettingsEmpty icon={<AlertTriangle className="size-6" />} title="Couldn't load webhooks" description="This is a loading error, not an empty list. Retry before adding or deleting webhooks." primaryAction={{ label: 'Retry', onClick: loadWebhooks }} />
         ) : webhooks.length === 0 ? (
-          <EmptyState icon="🔗" title="No webhooks configured" description="Send real-time events to your own endpoints."
+          <SettingsEmpty icon={<Link2 className="size-6" />} title="No webhooks configured" description="Send real-time events to your own endpoints."
             primaryAction={{ label: 'Add Webhook', onClick: () => setShowForm(true) }} />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm" aria-label="Webhooks">
+            <table className="w-full min-w-[640px] text-sm text-foreground" aria-label="Webhooks">
               <thead>
-                <tr className="border-b border-[rgba(255,255,255,0.06)] text-left text-[rgba(255,255,255,0.4)] text-xs uppercase tracking-wider">
-                  <th className="py-3 pr-4 font-medium">URL</th>
-                  <th className="py-3 pr-4 font-medium">Events</th>
-                  <th className="py-3 pr-4 font-medium">Status</th>
-                  <th className="py-3 pr-4 font-medium">Last Success</th>
-                  <th className="py-3 pr-4 font-medium">Failures</th>
-                  <th className="py-3 pr-4 font-medium">Created</th>
-                  <th className="py-3 font-medium">Actions</th>
+                <tr className="border-b border-hairline text-left text-muted-foreground text-xs uppercase tracking-wider">
+                  <th scope="col" className="py-3 pr-4 font-medium">URL</th>
+                  <th scope="col" className="py-3 pr-4 font-medium">Events</th>
+                  <th scope="col" className="py-3 pr-4 font-medium">Status</th>
+                  <th scope="col" className="py-3 pr-4 font-medium">Last Success</th>
+                  <th scope="col" className="py-3 pr-4 font-medium">Failures</th>
+                  <th scope="col" className="py-3 pr-4 font-medium">Created</th>
+                  <th scope="col" className="py-3 font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {webhooks.map(wh => (
-                  <tr key={wh.id} className="border-b border-[rgba(255,255,255,0.04)] hover:bg-[rgba(255,255,255,0.02)] transition-colors">
-                    <td className="py-3 pr-4 text-white font-mono text-xs max-w-[200px] truncate">{wh.url}</td>
+                  <tr key={wh.id} className="border-b border-hairline hover:bg-surface-2/50 transition-colors">
+                    <td className="py-3 pr-4 text-foreground font-mono text-xs max-w-[200px] truncate">{wh.url}</td>
                     <td className="py-3 pr-4"><div className="flex gap-1 flex-wrap">{wh.events.map(ev => <Badge key={ev} variant="info" size="sm">{ev}</Badge>)}</div></td>
                     <td className="py-3 pr-4"><Badge variant={wh.isActive ? 'success' : 'neutral'} dot size="sm">{wh.isActive ? 'Active' : 'Inactive'}</Badge></td>
-                    <td className="py-3 pr-4 text-[rgba(255,255,255,0.5)] text-xs">{wh.lastSuccessAt ? new Date(wh.lastSuccessAt).toLocaleDateString() : '—'}</td>
-                    <td className="py-3 pr-4 text-[rgba(255,255,255,0.5)] text-xs">{wh.consecutiveFailures ?? 0}</td>
-                    <td className="py-3 pr-4 text-[rgba(255,255,255,0.5)] text-xs">{new Date(wh.createdAt).toLocaleDateString()}</td>
-                    <td className="py-3 flex gap-1">
+                    <td className="py-3 pr-4 text-muted-foreground text-xs">{wh.lastSuccessAt ? new Date(wh.lastSuccessAt).toLocaleDateString() : '—'}</td>
+                    <td className="py-3 pr-4 text-muted-foreground text-xs">{wh.consecutiveFailures ?? 0}</td>
+                    <td className="py-3 pr-4 text-muted-foreground text-xs">{new Date(wh.createdAt).toLocaleDateString()}</td>
+                    <td className="py-3"><div className="flex flex-wrap gap-1">
                       <Button size="sm" variant="ghost" onClick={() => openEdit(wh)}>Edit</Button>
                       <Button size="sm" variant="ghost" onClick={() => handleRegenerateSecret(wh)}>New secret</Button>
                       <Button size="sm" variant="ghost" onClick={() => handleDelete(wh.id)}>Delete</Button>
-                    </td>
+                    </div></td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         )}
-      </PremiumCardContent>
-    </PremiumCard>
+      </SettingsCardContent>
+    </SettingsCard>
   );
 }
 
@@ -943,10 +977,10 @@ function BillingSection() {
 
   if (loading) {
     return (
-      <PremiumCard padding="lg">
-        <PremiumCardHeader><PremiumCardTitle>Billing</PremiumCardTitle></PremiumCardHeader>
-        <PremiumCardContent><div className="space-y-4">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" />)}</div></PremiumCardContent>
-      </PremiumCard>
+      <SettingsCard padding="lg">
+        <SettingsCardHeader><SettingsCardTitle>Billing</SettingsCardTitle></SettingsCardHeader>
+        <SettingsCardContent><div className="space-y-4">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" />)}</div></SettingsCardContent>
+      </SettingsCard>
     );
   }
 
@@ -977,23 +1011,23 @@ function BillingSection() {
 
   return (
     <div className="space-y-6">
-      <PremiumCard padding="lg">
-        <PremiumCardHeader>
-          <PremiumCardTitle>Current Plan</PremiumCardTitle>
-        </PremiumCardHeader>
-        <PremiumCardContent>
+      <SettingsCard padding="lg">
+        <SettingsCardHeader>
+          <SettingsCardTitle>Current Plan</SettingsCardTitle>
+        </SettingsCardHeader>
+        <SettingsCardContent>
           {plan ? (
             <div className="space-y-5">
-              <div className="flex items-center justify-between p-4 rounded-[var(--radius-md)] bg-[rgba(168,36,75,0.08)] border border-[rgba(168,36,75,0.15)]">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline bg-ember-soft p-4">
                 <div>
-                  <h3 className="text-xl font-bold text-white">{plan.planName || plan.name || 'Free'}</h3>
-                  <p className="text-2xl font-bold text-white mt-1">
+                  <h3 className="text-xl font-bold text-foreground">{plan.planName || plan.name || 'Free'}</h3>
+                  <p className="text-2xl font-bold text-foreground mt-1">
                     {typeof plan.price === 'number' ? `$${plan.price}` : '—'}
-                    <span className="text-sm font-normal text-[rgba(255,255,255,0.5)]">/{plan.interval || 'month'}</span>
+                    <span className="text-sm font-normal text-muted-foreground">/{plan.interval || 'month'}</span>
                   </p>
-                  <p className="text-sm text-[rgba(255,255,255,0.5)] mt-1">Powering your autonomous AI sales agent</p>
+                  <p className="text-sm text-muted-foreground mt-1">Powering your autonomous AI sales agent</p>
                   {plan.status && (
-                    <p className="text-sm text-[rgba(255,255,255,0.5)] mt-1 capitalize">
+                    <p className="text-sm text-muted-foreground mt-1 capitalize">
                       Status: {plan.status.replace(/_/g, ' ')}
                       {plan.currentPeriodEnd && !Number.isNaN(new Date(plan.currentPeriodEnd).getTime())
                         ? ` · ${plan.status === 'cancelled' || plan.status === 'expired' ? 'period ended' : 'period ends / renews'} ${new Date(plan.currentPeriodEnd).toLocaleDateString()}`
@@ -1005,11 +1039,11 @@ function BillingSection() {
               </div>
 
               <div>
-                <h4 className="text-sm font-medium text-[rgba(255,255,255,0.6)] mb-3">Features</h4>
+                <h4 className="text-sm font-medium text-muted-foreground mb-3">Features</h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {plan.features.map((f, i) => (
-                    <div key={i} className="flex items-center gap-2 text-sm text-[rgba(255,255,255,0.7)]">
-                      <svg className="h-4 w-4 text-[#3DDC97] shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
+                    <div key={i} className="flex items-center gap-2 text-sm text-foreground/80">
+                      <svg aria-hidden="true" className="h-4 w-4 shrink-0 text-success-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
                       {f}
                     </div>
                   ))}
@@ -1019,20 +1053,20 @@ function BillingSection() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <div className="flex justify-between text-sm mb-1.5">
-                    <span className="text-[rgba(255,255,255,0.5)]">Conversations</span>
-                    <span className="text-white">{plan.conversationsUsed} / {plan.conversationsLimit}</span>
+                    <span className="text-muted-foreground">Conversations</span>
+                    <span className="text-foreground">{plan.conversationsUsed} / {plan.conversationsLimit}</span>
                   </div>
-                  <div className="h-2 rounded-full bg-[rgba(255,255,255,0.06)] overflow-hidden">
-                    <div className="h-full rounded-full bg-gradient-to-r from-[var(--color-accent-600)] to-[#C94F72] transition-all" style={{ width: `${usagePct(plan.conversationsUsed, plan.conversationsLimit)}%` }} />
+                  <div role="progressbar" aria-label="Conversations used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={usagePct(plan.conversationsUsed, plan.conversationsLimit)} className="h-2 overflow-hidden rounded-full bg-surface-2">
+                    <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${usagePct(plan.conversationsUsed, plan.conversationsLimit)}%` }} />
                   </div>
                 </div>
                 <div>
                   <div className="flex justify-between text-sm mb-1.5">
-                    <span className="text-[rgba(255,255,255,0.5)]">Documents</span>
-                    <span className="text-white">{plan.documentsUsed} / {plan.documentsLimit}</span>
+                    <span className="text-muted-foreground">Documents</span>
+                    <span className="text-foreground">{plan.documentsUsed} / {plan.documentsLimit}</span>
                   </div>
-                  <div className="h-2 rounded-full bg-[rgba(255,255,255,0.06)] overflow-hidden">
-                    <div className="h-full rounded-full bg-gradient-to-r from-[var(--color-accent-600)] to-[#C94F72] transition-all" style={{ width: `${usagePct(plan.documentsUsed, plan.documentsLimit)}%` }} />
+                  <div role="progressbar" aria-label="Documents used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={usagePct(plan.documentsUsed, plan.documentsLimit)} className="h-2 overflow-hidden rounded-full bg-surface-2">
+                    <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${usagePct(plan.documentsUsed, plan.documentsLimit)}%` }} />
                   </div>
                 </div>
               </div>
@@ -1043,7 +1077,7 @@ function BillingSection() {
                 </Button>
               </div>
               <div className="pt-2">
-                <p className="text-sm text-[rgba(255,255,255,0.5)] text-center">
+                <p className="text-sm text-muted-foreground text-center">
                   {plan.whopMembershipId
                     ? 'Payment details are managed securely in the Whop customer portal.'
                     : 'No payment method on file — you will be asked at checkout when you upgrade.'}
@@ -1052,55 +1086,55 @@ function BillingSection() {
             </div>
           ) : planError ? (
             <div className="space-y-3">
-              <p className="text-[rgba(255,255,255,0.5)] text-sm">Couldn’t load your current plan — {planError}</p>
+              <p className="text-muted-foreground text-sm">Couldn’t load your current plan — {planError}</p>
               <Button variant="secondary" size="sm" onClick={loadData}>Retry</Button>
             </div>
           ) : (
-            <p className="text-[rgba(255,255,255,0.5)] text-sm">No active plan found.</p>
+            <p className="text-muted-foreground text-sm">No active plan found.</p>
           )}
-        </PremiumCardContent>
-      </PremiumCard>
+        </SettingsCardContent>
+      </SettingsCard>
 
-      <PremiumCard padding="lg">
-        <PremiumCardHeader>
-          <PremiumCardTitle>Payment Method</PremiumCardTitle>
-        </PremiumCardHeader>
-        <PremiumCardContent>
-          <p className="text-sm text-[rgba(255,255,255,0.5)]">
+      <SettingsCard padding="lg">
+        <SettingsCardHeader>
+          <SettingsCardTitle>Payment Method</SettingsCardTitle>
+        </SettingsCardHeader>
+        <SettingsCardContent>
+          <p className="text-sm text-muted-foreground">
             {plan?.whopMembershipId
               ? 'Your card is held by Whop, our payment provider — use Manage Subscription above to view or update it. We never store card details.'
               : 'No payment method on file. When you upgrade, checkout is handled securely by Whop.'}
           </p>
-        </PremiumCardContent>
-      </PremiumCard>
+        </SettingsCardContent>
+      </SettingsCard>
 
-      <PremiumCard padding="lg">
-        <PremiumCardHeader>
-          <PremiumCardTitle>Invoices</PremiumCardTitle>
-        </PremiumCardHeader>
-        <PremiumCardContent>
+      <SettingsCard padding="lg">
+        <SettingsCardHeader>
+          <SettingsCardTitle>Invoices</SettingsCardTitle>
+        </SettingsCardHeader>
+        <SettingsCardContent>
           {invoicesError ? (
             <div className="space-y-3">
-              <p className="text-[rgba(255,255,255,0.5)] text-sm">Couldn’t load invoices — {invoicesError}</p>
+              <p className="text-muted-foreground text-sm">Couldn’t load invoices — {invoicesError}</p>
               <Button variant="secondary" size="sm" onClick={loadData}>Retry</Button>
             </div>
           ) : invoices.length === 0 ? (
-            <p className="text-[rgba(255,255,255,0.4)] text-sm">No invoices yet.</p>
+            <p className="text-muted-foreground text-sm">No invoices yet.</p>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-sm" aria-label="Invoices">
+              <table className="w-full min-w-[640px] text-sm text-foreground" aria-label="Invoices">
                 <thead>
-                  <tr className="border-b border-[rgba(255,255,255,0.06)] text-left text-[rgba(255,255,255,0.4)] text-xs uppercase tracking-wider">
-                    <th className="py-3 pr-4 font-medium">Date</th>
-                    <th className="py-3 pr-4 font-medium">Amount</th>
-                    <th className="py-3 pr-4 font-medium">Status</th>
+                  <tr className="border-b border-hairline text-left text-muted-foreground text-xs uppercase tracking-wider">
+                    <th scope="col" className="py-3 pr-4 font-medium">Date</th>
+                    <th scope="col" className="py-3 pr-4 font-medium">Amount</th>
+                    <th scope="col" className="py-3 pr-4 font-medium">Status</th>
                   </tr>
                 </thead>
                 <tbody>
                   {invoices.map(inv => (
-                    <tr key={inv.id} className="border-b border-[rgba(255,255,255,0.04)]">
-                      <td className="py-3 pr-4 text-white">{(() => { const d = new Date(inv.paidAt || inv.periodStart || ''); return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString(); })()}</td>
-                      <td className="py-3 pr-4 text-white">{inv.currency} {typeof inv.amount === 'number' ? inv.amount.toFixed(2) : '—'}</td>
+                    <tr key={inv.id} className="border-b border-hairline">
+                      <td className="py-3 pr-4 text-foreground">{(() => { const d = new Date(inv.paidAt || inv.periodStart || ''); return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString(); })()}</td>
+                      <td className="py-3 pr-4 text-foreground">{inv.currency} {typeof inv.amount === 'number' ? inv.amount.toFixed(2) : '—'}</td>
                       <td className="py-3 pr-4">
                         <Badge variant={inv.status === 'paid' ? 'success' : inv.status === 'pending' ? 'warning' : 'error'} size="sm">{inv.status}</Badge>
                       </td>
@@ -1110,8 +1144,8 @@ function BillingSection() {
               </table>
             </div>
           )}
-        </PremiumCardContent>
-      </PremiumCard>
+        </SettingsCardContent>
+      </SettingsCard>
     </div>
   );
 }
@@ -1152,13 +1186,13 @@ function SecuritySection() {
   };
 
   return (
-    <PremiumCard padding="lg">
-      <PremiumCardHeader><PremiumCardTitle>Security Settings</PremiumCardTitle></PremiumCardHeader>
-      <PremiumCardContent>
+    <SettingsCard padding="lg">
+      <SettingsCardHeader><SettingsCardTitle>Security Settings</SettingsCardTitle></SettingsCardHeader>
+      <SettingsCardContent>
         <div className="space-y-6 max-w-xl">
           <div>
-            <p className="text-sm font-medium text-[var(--color-neutral-700)] mb-1">Change Password</p>
-            <p className="text-xs text-[rgba(255,255,255,0.4)] mb-3">
+            <p className="text-sm font-medium text-foreground mb-1">Change Password</p>
+            <p className="text-xs text-muted-foreground mb-3">
               Minimum 8 characters. Changing your password signs out other sessions.
             </p>
             <div className="space-y-3">
@@ -1175,8 +1209,8 @@ function SecuritySection() {
             Change Password
           </Button>
         </div>
-      </PremiumCardContent>
-    </PremiumCard>
+      </SettingsCardContent>
+    </SettingsCard>
   );
 }
 
@@ -1228,17 +1262,17 @@ function NotificationsSection() {
   };
 
   return (
-    <PremiumCard padding="lg">
-      <PremiumCardHeader><PremiumCardTitle>Notification Preferences</PremiumCardTitle></PremiumCardHeader>
-      <PremiumCardContent>
+    <SettingsCard padding="lg">
+      <SettingsCardHeader><SettingsCardTitle>Notification Preferences</SettingsCardTitle></SettingsCardHeader>
+      <SettingsCardContent>
         {loading ? (
           <div className="space-y-3 max-w-xl">{[1, 2, 3].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
         ) : (
         <div className="space-y-6 max-w-xl">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm font-medium text-white">Email lead alerts</p>
-              <p className="text-xs text-[rgba(255,255,255,0.4)] mt-0.5">
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-foreground">Email lead alerts</p>
+              <p className="text-xs text-muted-foreground mt-0.5">
                 Email the workspace when a new lead is captured. Turning this off
                 stops lead-alert email only; Slack alerts below still fire.
               </p>
@@ -1253,8 +1287,8 @@ function NotificationsSection() {
           <Button onClick={handleSave} loading={saving} disabled={loadFailed}>Save Notification Settings</Button>
         </div>
         )}
-      </PremiumCardContent>
-    </PremiumCard>
+      </SettingsCardContent>
+    </SettingsCard>
   );
 }
 
@@ -1279,11 +1313,11 @@ function AccessibilitySection() {
   };
 
   return (
-    <PremiumCard padding="lg">
-      <PremiumCardHeader><PremiumCardTitle>Accessibility &amp; Display</PremiumCardTitle></PremiumCardHeader>
-      <PremiumCardContent>
+    <SettingsCard padding="lg">
+      <SettingsCardHeader><SettingsCardTitle>Accessibility &amp; Display</SettingsCardTitle></SettingsCardHeader>
+      <SettingsCardContent>
         <div className="space-y-6 max-w-xl">
-          <p className="text-sm text-[rgba(255,255,255,0.6)]">
+          <p className="text-sm text-muted-foreground">
             These apply immediately and are saved on this browser only, so each
             person can set up their own screen without changing the workspace
             for anyone else.
@@ -1292,8 +1326,8 @@ function AccessibilitySection() {
             {DISPLAY_PREFERENCE_ROWS.map(row => (
               <div key={row.key} className="flex items-center justify-between gap-4">
                 <div>
-                  <p className="text-sm font-medium text-white">{row.title}</p>
-                  <p id={`display-pref-${row.key}-desc`} className="text-xs text-[rgba(255,255,255,0.4)] mt-0.5">{row.description}</p>
+                  <p className="text-sm font-medium text-foreground">{row.title}</p>
+                  <p id={`display-pref-${row.key}-desc`} className="text-xs text-muted-foreground mt-0.5">{row.description}</p>
                 </div>
                 <Switch
                   checked={prefs[row.key]}
@@ -1310,8 +1344,8 @@ function AccessibilitySection() {
             Reset to defaults
           </Button>
         </div>
-      </PremiumCardContent>
-    </PremiumCard>
+      </SettingsCardContent>
+    </SettingsCard>
   );
 }
 
@@ -1368,52 +1402,52 @@ function AuditLogsSection() {
   };
 
   return (
-    <PremiumCard padding="lg">
-      <PremiumCardHeader>
-        <PremiumCardTitle>Audit Logs</PremiumCardTitle>
+    <SettingsCard padding="lg">
+      <SettingsCardHeader>
+        <SettingsCardTitle>Audit Logs</SettingsCardTitle>
         <Button size="sm" variant="secondary" onClick={handleExport} disabled={logs.length === 0}>
           CSV Export (this page)
         </Button>
-      </PremiumCardHeader>
-      <PremiumCardContent>
+      </SettingsCardHeader>
+      <SettingsCardContent>
         <div className="flex flex-col sm:flex-row gap-3 mb-5">
           <div className="flex-1">
             <Input placeholder="Search logs..." value={search} onChange={e => { setSearch(e.target.value); setPage(1); }}
               aria-label="Search audit logs" />
           </div>
           <div className="w-full sm:w-48">
-            <Select options={EVENT_TYPE_OPTIONS} value={eventType} onChange={e => { setEventType(e.target.value); setPage(1); }} />
+            <Select aria-label="Filter audit logs by event type" options={EVENT_TYPE_OPTIONS} value={eventType} onChange={e => { setEventType(e.target.value); setPage(1); }} />
           </div>
         </div>
 
         {loading ? (
           <div className="space-y-3">{[1, 2, 3, 4, 5].map(i => <Skeleton key={i} variant="text" className="!h-10" />)}</div>
         ) : loadFailed && logs.length === 0 ? (
-          <EmptyState icon="⚠️" title="Couldn't load audit logs" description="This is a loading error, not an empty log. Retry to see workspace activity."
+          <SettingsEmpty icon={<AlertTriangle className="size-6" />} title="Couldn't load audit logs" description="This is a loading error, not an empty log. Retry to see workspace activity."
             primaryAction={{ label: 'Retry', onClick: loadLogs }} />
         ) : logs.length === 0 ? (
-          <EmptyState icon="📋" title="No audit logs found" description="Actions performed in this workspace will appear here." />
+          <SettingsEmpty icon={<ClipboardList className="size-6" />} title="No audit logs found" description="Actions performed in this workspace will appear here." />
         ) : (
           <>
             <div className="overflow-x-auto">
-              <table className="w-full text-sm" aria-label="Audit logs">
+              <table className="w-full min-w-[640px] text-sm text-foreground" aria-label="Audit logs">
                 <thead>
-                  <tr className="border-b border-[rgba(255,255,255,0.06)] text-left text-[rgba(255,255,255,0.4)] text-xs uppercase tracking-wider">
-                    <th className="py-3 pr-4 font-medium">Timestamp</th>
-                    <th className="py-3 pr-4 font-medium">User</th>
-                    <th className="py-3 pr-4 font-medium">Action</th>
-                    <th className="py-3 pr-4 font-medium">Resource</th>
-                    <th className="py-3 font-medium">Details</th>
+                  <tr className="border-b border-hairline text-left text-muted-foreground text-xs uppercase tracking-wider">
+                    <th scope="col" className="py-3 pr-4 font-medium">Timestamp</th>
+                    <th scope="col" className="py-3 pr-4 font-medium">User</th>
+                    <th scope="col" className="py-3 pr-4 font-medium">Action</th>
+                    <th scope="col" className="py-3 pr-4 font-medium">Resource</th>
+                    <th scope="col" className="py-3 font-medium">Details</th>
                   </tr>
                 </thead>
                 <tbody>
                   {logs.map(log => (
-                    <tr key={log.id} className="border-b border-[rgba(255,255,255,0.04)] hover:bg-[rgba(255,255,255,0.02)] transition-colors">
-                      <td className="py-3 pr-4 text-[rgba(255,255,255,0.5)] text-xs whitespace-nowrap">{new Date(log.timestamp).toLocaleString()}</td>
-                      <td className="py-3 pr-4 text-white">{log.user}</td>
+                    <tr key={log.id} className="border-b border-hairline hover:bg-surface-2/50 transition-colors">
+                      <td className="py-3 pr-4 text-muted-foreground text-xs whitespace-nowrap">{new Date(log.timestamp).toLocaleString()}</td>
+                      <td className="py-3 pr-4 text-foreground">{log.user}</td>
                       <td className="py-3 pr-4"><Badge variant="neutral" size="sm">{log.action}</Badge></td>
-                      <td className="py-3 pr-4 text-[rgba(255,255,255,0.6)] text-xs font-mono">{log.resource}</td>
-                      <td className="py-3 text-[rgba(255,255,255,0.5)] text-xs max-w-[200px] truncate">{log.details}</td>
+                      <td className="py-3 pr-4 text-muted-foreground text-xs font-mono">{log.resource}</td>
+                      <td className="py-3 text-muted-foreground text-xs max-w-[200px] truncate">{log.details}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1421,8 +1455,8 @@ function AuditLogsSection() {
             </div>
 
             {totalPages > 1 && (
-              <div className="flex items-center justify-between pt-4 mt-4 border-t border-[rgba(255,255,255,0.06)]">
-                <span className="text-xs text-[rgba(255,255,255,0.4)]">Page {page} of {totalPages}</span>
+              <div className="flex items-center justify-between pt-4 mt-4 border-t border-hairline">
+                <span className="text-xs text-muted-foreground">Page {page} of {totalPages}</span>
                 <div className="flex gap-2">
                   <Button size="sm" variant="ghost" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Previous</Button>
                   <Button size="sm" variant="ghost" disabled={page >= totalPages} onClick={() => setPage(p => p + 1)}>Next</Button>
@@ -1431,8 +1465,8 @@ function AuditLogsSection() {
             )}
           </>
         )}
-      </PremiumCardContent>
-    </PremiumCard>
+      </SettingsCardContent>
+    </SettingsCard>
   );
 }
 
@@ -1476,26 +1510,26 @@ function DangerZoneSection() {
 
   return (
     <div className="space-y-6">
-      <PremiumCard padding="lg" className="border-[rgba(201,59,59,0.3)] bg-[rgba(201,59,59,0.04)]">
-        <PremiumCardHeader>
-          <PremiumCardTitle className="text-[#F26D6D]">Danger Zone</PremiumCardTitle>
-        </PremiumCardHeader>
-        <PremiumCardContent>
-          <p className="text-sm text-[rgba(255,255,255,0.5)] mb-6">
+      <SettingsCard padding="lg" className="border-error-500/40 bg-error-300/10">
+        <SettingsCardHeader>
+          <SettingsCardTitle className="text-error-500">Danger Zone</SettingsCardTitle>
+        </SettingsCardHeader>
+        <SettingsCardContent>
+          <p className="text-sm text-muted-foreground mb-6">
             Destructive actions are irreversible. Proceed with caution.
           </p>
 
-          <div className="p-4 rounded-[var(--radius-md)] border border-[rgba(201,59,59,0.2)] bg-[rgba(201,59,59,0.04)]">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-semibold text-white">Delete Workspace</p>
-                <p className="text-xs text-[rgba(255,255,255,0.4)] mt-0.5">
+          <div className="p-4 rounded-xl border border-error-500/30 bg-error-300/10">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-foreground">Delete Workspace</p>
+                <p className="text-xs text-muted-foreground mt-0.5">
                   Permanently delete this workspace and all its data. This action cannot be undone.
                 </p>
               </div>
-              <div className="shrink-0 ml-4">
+              <div className="shrink-0 sm:ml-4">
                 {confirmDelete ? (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Button size="sm" variant="danger" onClick={handleDeleteWorkspace} loading={deleting}>Confirm</Button>
                     <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>Cancel</Button>
                   </div>
@@ -1505,24 +1539,27 @@ function DangerZoneSection() {
               </div>
             </div>
           </div>
-          <div className="p-4 mt-4 rounded-[var(--radius-md)] border border-[rgba(201,59,59,0.2)] bg-[rgba(201,59,59,0.04)]">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-semibold text-white">Delete Account</p>
-                <p className="text-xs text-[rgba(255,255,255,0.4)] mt-0.5">
+          <div className="p-4 mt-4 rounded-xl border border-error-500/30 bg-error-300/10">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-foreground">Delete Account</p>
+                <p className="text-xs text-muted-foreground mt-0.5">
                   Permanently delete your account and every workspace you own, including all
                   conversations, leads and knowledge base data. This action cannot be undone.
                 </p>
               </div>
-              <div className="shrink-0 ml-4">
+              <div className="shrink-0 sm:ml-4">
                 {confirmAccountDelete ? (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <label htmlFor="settings-delete-account-email" className="sr-only">Type your account email to confirm account deletion</label>
                     <input
+                      id="settings-delete-account-email"
                       type="email"
+                      autoComplete="email"
                       value={accountEmail}
                       onChange={(e) => setAccountEmail(e.target.value)}
                       placeholder={user?.email || 'Type your account email'}
-                      className="px-3 py-2 text-sm rounded-[var(--radius-md)] bg-[rgba(255,255,255,0.04)] border border-[rgba(255,255,255,0.1)] text-white placeholder:text-[rgba(255,255,255,0.3)]"
+                      className="min-h-11 w-full min-w-0 rounded-xl border border-hairline bg-surface px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground sm:w-64"
                     />
                     <Button
                       size="sm"
@@ -1541,8 +1578,8 @@ function DangerZoneSection() {
               </div>
             </div>
           </div>
-        </PremiumCardContent>
-      </PremiumCard>
+        </SettingsCardContent>
+      </SettingsCard>
     </div>
   );
 }

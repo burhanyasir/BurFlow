@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlarmClock, Bot, Check, Copy, Mail, Radio, Sparkles, Timer, Users, X } from 'lucide-react';
+import { AlarmClock, AlertTriangle, Bot, Check, Copy, Mail, Radio, RefreshCw, Sparkles, Timer, Users, X } from 'lucide-react';
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
@@ -37,8 +37,8 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 const statusTone: Record<string, string> = {
-  breached: 'text-red-500', at_risk: 'text-amber-500', waiting: 'text-sky-500',
-  answered: 'text-emerald-500', live: 'text-emerald-500', needs_setup: 'text-amber-500',
+  breached: 'text-error-500', at_risk: 'text-warning-600', waiting: 'text-info-500',
+  answered: 'text-success-500', live: 'text-success-500', needs_setup: 'text-warning-600',
 };
 
 export default function AutopilotHubPage() {
@@ -119,6 +119,21 @@ export default function AutopilotHubPage() {
     );
   }
 
+  // A failed load must not render as a healthy hub full of zeros.
+  if (!data && error) {
+    return (
+      <DashboardLayout>
+        <PageHead title="Copilot & Autopilot" sub="SLA, channels and follow-ups could not be loaded." />
+        <EmptyState
+          icon={<AlertTriangle className="size-6" />}
+          title="Couldn't load the autopilot hub"
+          body={`${error} Nothing here is shown as zero — retry to load the real SLA, channel and follow-up data.`}
+          actions={<DashButton onClick={load}><RefreshCw className="size-4" /> Retry</DashButton>}
+        />
+      </DashboardLayout>
+    );
+  }
+
   const sla = data?.sla?.summary || {};
   const roi = data?.roi || {};
   const queued: QueuedItem[] = data?.followups?.queuedItems || [];
@@ -131,8 +146,13 @@ export default function AutopilotHubPage() {
         actions={<DashButton variant="ghost" onClick={load}>Refresh</DashButton>}
       />
 
-      {error && <div role="alert" className="mb-4 rounded-2xl border border-red-500/40 px-4 py-3 text-sm text-red-500">{error}</div>}
-      {notice && <div className="mb-4 rounded-2xl border border-emerald-500/40 px-4 py-3 text-sm text-emerald-600">{notice}</div>}
+      {error && (
+        <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-error-500/40 bg-error-300/20 px-4 py-3 text-sm text-foreground">
+          <span className="min-w-0 flex-1">{error}</span>
+          <DashButton variant="ghost" onClick={load}><RefreshCw className="size-4" /> Retry</DashButton>
+        </div>
+      )}
+      {notice && <div role="status" className="mb-4 rounded-2xl border border-success-500/40 bg-success-300/20 px-4 py-3 text-sm text-foreground">{notice}</div>}
 
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <StatCard icon={<AlarmClock className="size-4" />} label="SLA breached" value={String(sla.breached ?? 0)} hint={`Target: first reply in ${data?.config?.sla?.firstResponseMinutes ?? 15} min`} />
@@ -142,13 +162,13 @@ export default function AutopilotHubPage() {
       </div>
 
       <Panel className="mt-6">
-        <h2 className="text-base font-semibold">Channels</h2>
+        <h2 className="text-lg font-bold tracking-tight">Channels</h2>
         <p className="mt-1 text-sm text-muted-foreground">Every channel feeds the same inbox and SLA clock. Unconfigured channels say so — nothing is simulated.</p>
         <div className="mt-4 grid gap-3 md:grid-cols-2 lg:grid-cols-3">
           {(data?.channels || []).map((channel: Channel) => (
             <div key={channel.id} className="rounded-2xl border border-hairline p-4">
               <div className="flex items-center justify-between gap-2">
-                <p className="font-medium">{channel.label}</p>
+                <h3 className="font-semibold">{channel.label}</h3>
                 <span className={`text-xs font-semibold ${statusTone[channel.status] || ''}`}>{channel.status.replace('_', ' ')}</span>
               </div>
               <p className="mt-1 text-xs text-muted-foreground">{channel.detail}</p>
@@ -167,15 +187,18 @@ export default function AutopilotHubPage() {
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <Panel>
-          <h2 className="flex items-center gap-2 text-base font-semibold"><Sparkles className="size-4" /> Unified inbox</h2>
+          <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight"><Sparkles className="size-4" /> Unified inbox</h2>
           <p className="mt-1 text-sm text-muted-foreground">Worst SLA first. Open a thread to get copilot reply drafts — you review and send.</p>
           <div className="mt-4 space-y-2">
             {(data?.inbox || []).length === 0 && <p className="text-sm text-muted-foreground">No open conversations right now.</p>}
             {(data?.inbox || []).map((row: InboxRow) => (
               <button
                 key={row.conversationId}
+                type="button"
+                aria-pressed={copilotFor === row.conversationId}
+                aria-label={`Draft replies for ${row.visitorName || row.visitorEmail || 'visitor'} on ${row.channel}`}
                 onClick={() => openCopilot(row)}
-                className="w-full rounded-2xl border border-hairline p-3 text-left transition hover:border-foreground/25"
+                className={`min-h-11 w-full rounded-2xl border p-3 text-left transition hover:border-foreground/25 ${copilotFor === row.conversationId ? 'border-primary bg-ember-soft' : 'border-hairline bg-surface'}`}
               >
                 <span className="flex items-center justify-between gap-2 text-sm">
                   <span className="font-medium">{row.visitorName || row.visitorEmail || 'Visitor'} · {row.channel}</span>
@@ -190,7 +213,7 @@ export default function AutopilotHubPage() {
         </Panel>
 
         <Panel>
-          <h2 className="flex items-center gap-2 text-base font-semibold"><Bot className="size-4" /> Copilot drafts</h2>
+          <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight"><Bot className="size-4" /> Copilot drafts</h2>
           {!copilotFor && <p className="mt-2 text-sm text-muted-foreground">Pick a conversation from the inbox. Drafts never invent prices or promises, and nothing sends itself.</p>}
           {copilotFor && !copilot && <p className="mt-2 text-sm text-muted-foreground">Drafting…</p>}
           {copilot && (
@@ -198,14 +221,14 @@ export default function AutopilotHubPage() {
               <p className="text-sm"><span className="font-medium">Next best action:</span> {copilot.nextBestAction}</p>
               <p className="text-xs text-muted-foreground">Topic: {copilot.topic} · confidence {copilot.confidence}%</p>
               {copilot.riskFlags.map((flag) => (
-                <p key={flag} className="rounded-xl border border-amber-500/40 px-3 py-2 text-xs text-amber-600">{flag}</p>
+                <p key={flag} className="rounded-xl border border-warning-500/40 bg-warning-300/15 px-3 py-2 text-xs text-foreground">{flag}</p>
               ))}
               {copilot.drafts.map((draft) => (
                 <div key={draft.id} className="rounded-2xl border border-hairline p-3">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="text-sm font-medium">{draft.label}</p>
+                    <h3 className="text-sm font-semibold">{draft.label}</h3>
                     <button
-                      className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                      className="inline-flex min-h-11 items-center gap-1 rounded-full px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
                       onClick={() => navigator.clipboard?.writeText(draft.text).then(() => setNotice('Draft copied — paste it in the inbox to send.')).catch(() => setError('Copy failed in this browser'))}
                     >
                       <Copy className="size-3" /> Copy
@@ -223,7 +246,7 @@ export default function AutopilotHubPage() {
       <Panel className="mt-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold">Follow-up autopilot</h2>
+            <h2 className="text-lg font-bold tracking-tight">Follow-up autopilot</h2>
             <p className="mt-1 text-sm text-muted-foreground">
               Due follow-ups queue as drafts. Sending needs your approval and recorded consent; opted-out leads are always excluded.
             </p>
@@ -236,7 +259,7 @@ export default function AutopilotHubPage() {
                 return data.config.followup.enabled ? 'Follow-up autopilot paused.' : 'Follow-up autopilot on — due drafts will queue for approval.';
               })}
             >
-              {data?.config?.followup?.enabled ? 'Pause autopilot' : 'Enable autopilot'}
+              {busy === 'toggle' ? 'Updating…' : data?.config?.followup?.enabled ? 'Pause autopilot' : 'Enable autopilot'}
             </DashButton>
             <DashButton
               disabled={busy !== null}
@@ -245,7 +268,7 @@ export default function AutopilotHubPage() {
                 return `${res.queued.length} follow-up draft(s) queued for approval. Nothing was sent.`;
               })}
             >
-              Queue due follow-ups
+              {busy === 'queue' ? 'Queueing…' : 'Queue due follow-ups'}
             </DashButton>
           </div>
         </div>
@@ -268,7 +291,7 @@ export default function AutopilotHubPage() {
                     return res.status === 'sent' ? 'Follow-up sent by email.' : 'Approved and ready — send it from the channel itself.';
                   })}
                 >
-                  <Check className="size-4" /> Approve
+                  <Check className="size-4" /> {busy === item.leadId ? 'Working…' : 'Approve'}
                 </DashButton>
                 <DashButton
                   variant="ghost" disabled={busy !== null}
@@ -286,7 +309,7 @@ export default function AutopilotHubPage() {
       </Panel>
 
       <Panel className="mt-6">
-        <h2 className="flex items-center gap-2 text-base font-semibold"><Mail className="size-4" /> Scheduled ROI reports</h2>
+        <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight"><Mail className="size-4" /> Scheduled ROI reports</h2>
         <p className="mt-1 text-sm text-muted-foreground">{roi.note}</p>
         <div className="mt-4 grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
           <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{roi.conversations ?? 0}</p><p className="text-xs text-muted-foreground">Conversations ({roi.periodDays ?? 7}d)</p></div>
@@ -298,22 +321,22 @@ export default function AutopilotHubPage() {
         </div>
 
         <div className="mt-5 grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-          <label className="text-sm">Report recipients (comma separated)
-            <input className="mt-1 w-full rounded-xl border border-hairline bg-surface px-3 py-2" value={recipients} onChange={(e) => setRecipients(e.target.value)} placeholder="owner@company.com" />
+          <label htmlFor="autopilot-roi-recipients" className="text-sm font-medium">Report recipients (comma separated)
+            <input id="autopilot-roi-recipients" type="text" autoComplete="off" className="mt-1 min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-foreground" value={recipients} onChange={(e) => setRecipients(e.target.value)} placeholder="owner@company.com" />
           </label>
-          <label className="text-sm">Cadence
-            <select className="mt-1 w-full rounded-xl border border-hairline bg-surface px-3 py-2" value={cadence} onChange={(e) => setCadence(e.target.value)}>
+          <label htmlFor="autopilot-roi-cadence" className="text-sm font-medium">Cadence
+            <select id="autopilot-roi-cadence" className="mt-1 min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-foreground" value={cadence} onChange={(e) => setCadence(e.target.value)}>
               <option value="daily">Daily</option><option value="weekly">Weekly (Mon 08:00 UTC)</option><option value="monthly">Monthly (1st, 08:00 UTC)</option>
             </select>
           </label>
-          <label className="text-sm">Average deal value
-            <input className="mt-1 w-full rounded-xl border border-hairline bg-surface px-3 py-2" inputMode="decimal" value={dealValue} onChange={(e) => setDealValue(e.target.value)} placeholder="e.g. 1200" />
+          <label htmlFor="autopilot-roi-deal-value" className="text-sm font-medium">Average deal value
+            <input id="autopilot-roi-deal-value" className="mt-1 min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-foreground" inputMode="decimal" value={dealValue} onChange={(e) => setDealValue(e.target.value)} placeholder="e.g. 1200" />
           </label>
-          <label className="text-sm">Close rate %
-            <input className="mt-1 w-full rounded-xl border border-hairline bg-surface px-3 py-2" inputMode="decimal" value={closeRate} onChange={(e) => setCloseRate(e.target.value)} placeholder="e.g. 25" />
+          <label htmlFor="autopilot-roi-close-rate" className="text-sm font-medium">Close rate %
+            <input id="autopilot-roi-close-rate" className="mt-1 min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-foreground" inputMode="decimal" value={closeRate} onChange={(e) => setCloseRate(e.target.value)} placeholder="e.g. 25" />
           </label>
-          <label className="text-sm">Monthly cost
-            <input className="mt-1 w-full rounded-xl border border-hairline bg-surface px-3 py-2" inputMode="decimal" value={monthlyCost} onChange={(e) => setMonthlyCost(e.target.value)} placeholder="e.g. 99" />
+          <label htmlFor="autopilot-roi-monthly-cost" className="text-sm font-medium">Monthly cost
+            <input id="autopilot-roi-monthly-cost" className="mt-1 min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 py-2 text-foreground" inputMode="decimal" value={monthlyCost} onChange={(e) => setMonthlyCost(e.target.value)} placeholder="e.g. 99" />
           </label>
         </div>
         <p className="mt-2 text-xs text-muted-foreground">
@@ -336,7 +359,7 @@ export default function AutopilotHubPage() {
               return 'ROI schedule saved and enabled.';
             })}
           >
-            Save &amp; enable schedule
+            {busy === 'roi-save' ? 'Saving…' : 'Save & enable schedule'}
           </DashButton>
           <DashButton
             variant="ghost" disabled={busy !== null}
@@ -345,7 +368,7 @@ export default function AutopilotHubPage() {
               return `Report sent to ${res.recipients.join(', ')}.`;
             })}
           >
-            Send report now
+            {busy === 'roi-send' ? 'Sending…' : 'Send report now'}
           </DashButton>
           {data?.config?.roi?.enabled && (
             <DashButton

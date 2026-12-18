@@ -5,6 +5,7 @@ import { Textarea } from '../../../../components/ui/Textarea';
 import { Button } from '../../../../components/ui/Button';
 import { Progress } from '../../../../components/ui/Progress';
 import type { KnowledgeFile } from '../onboarding-context';
+import { UploadCloud } from 'lucide-react';
 
 interface Props {
   data: { files: KnowledgeFile[]; websites: string[]; faqs: string; uploaded: boolean; knowledgeBaseId: string | null };
@@ -115,47 +116,99 @@ export function Step3Knowledge({
 
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
-      <h2 className="text-2xl font-bold text-[var(--color-neutral-900)] mb-2">Train your sales agent on your website</h2>
-      <p className="text-sm text-[var(--color-neutral-500)] mb-8">Your website is the sales intelligence foundation — products, pricing, proof. Import it first, then layer documents only where you want deeper answers.</p>
+      <h2 className="text-2xl font-bold text-foreground mb-2">Train your sales agent on your website</h2>
+      <p className="text-sm text-muted-foreground mb-8">Your website is the sales intelligence foundation — products, pricing, proof. Import it first, then layer documents only where you want deeper answers.</p>
       {(workspaceWebsite || workspaceIndustry) && (
-        <div className="mb-8 rounded-xl border border-[var(--color-accent-100)] bg-[var(--color-accent-50)] p-4">
-          <p className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent-700)]">Carried over from your workspace</p>
-          <p className="mt-1 text-sm text-[var(--color-neutral-700)]">
+        <div className="mb-8 rounded-xl border border-hairline bg-ember-soft p-4">
+          <p className="text-xs font-semibold uppercase tracking-wide text-primary">Carried over from your workspace</p>
+          <p className="mt-1 text-sm text-foreground">
             {workspaceWebsite && <span className="font-medium">{workspaceWebsite}</span>}
             {workspaceWebsite && workspaceIndustry && <span> · </span>}
             {workspaceIndustry && <span>{workspaceIndustry}</span>}
           </p>
-          <p className="mt-1 text-xs text-[var(--color-neutral-500)]">Already added below as the first knowledge source — import it to start training, no re-typing needed.</p>
+          <p className="mt-1 text-xs text-muted-foreground">Already added below as the first knowledge source — import it to start training, no re-typing needed.</p>
         </div>
       )}
 
       <div className="space-y-8">
         <div>
-          <h3 className="text-sm font-semibold text-[var(--color-neutral-700)] mb-3">Supporting documents (optional)</h3>
-          <div
-            className={`border-2 border-dashed rounded-xl p-8 text-center transition-colors cursor-pointer ${dragOver ? 'border-[var(--color-accent-500)] bg-[var(--color-accent-50)]' : 'border-[var(--color-neutral-200)] hover:border-[var(--color-neutral-300)]'}`}
+          <h3 className="text-sm font-semibold text-foreground mb-3">Primary website — sales knowledge source</h3>
+          <div className="flex items-end gap-2">
+            <div className="min-w-0 flex-1">
+              <Input label="Website URL" type="url" placeholder="https://example.com/page" value={websiteInput} onChange={e => setWebsiteInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') handleAddWebsite(); }} />
+            </div>
+            <Button size="sm" onClick={handleAddWebsite} disabled={!websiteInput.trim()}>Add</Button>
+          </div>
+          {data.websites.length > 0 && (
+            <div className="mt-3 space-y-1">
+              {data.websites.map((url) => (
+                <div key={url} className="flex items-center justify-between text-sm py-1.5">
+                  <span className="text-foreground truncate">{url}</span>
+                  <button onClick={() => onRemoveWebsite(url)} className="ml-2 inline-flex min-h-11 shrink-0 items-center rounded-full px-2 text-xs font-medium text-muted-foreground hover:text-error-500">Remove</button>
+                </div>
+              ))}
+              <Button size="sm" variant="secondary" onClick={handleCrawlWebsites} disabled={crawling} className="mt-2">
+                {crawling ? 'Importing…' : 'Import Websites Now'}
+              </Button>
+              {crawling && crawlProgress && (
+                <div className="mt-3 space-y-2">
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="text-primary font-medium">
+                      {crawlProgress.pages} pages read so far (up to {crawlProgress.maxPages})…
+                    </span>
+                    <span className="text-muted-foreground text-xs">{crawlProgress.remaining} in queue</span>
+                  </div>
+                  <Progress value={-1} size="sm" />
+                  <p className="text-xs text-muted-foreground">Scanning pages and building your knowledge base. This may take a minute.</p>
+                </div>
+              )}
+              {crawling && !crawlProgress && (
+                <div className="mt-3">
+                  <p className="text-sm text-primary font-medium">Starting website scan…</p>
+                  <p className="text-xs text-muted-foreground mt-1">Checking robots.txt and sitemap.</p>
+                </div>
+              )}
+            </div>
+          )}
+          {scanError && (
+            <div role="alert" className="mt-3 p-3 rounded-lg bg-error-300/20 border border-error-500/30 text-sm text-error-500">
+              {scanError}
+            </div>
+          )}
+          {crawlSuccess && (
+            <div role="status" className="mt-3 p-3 rounded-lg bg-success-300/20 border border-success-500/30 text-sm text-success-500">
+              {crawlSuccess}
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground mt-1">This is the fastest way to arm your autonomous sales agent with your products, services, pricing, and buyer answers.</p>
+        </div>
+
+        <div>
+          <h3 className="text-sm font-semibold text-foreground mb-3">Supporting documents (optional)</h3>
+          <button
+            type="button"
+            aria-label="Upload supporting documents (PDF, DOCX, TXT or Markdown). You can also drag and drop files here."
+            className={`w-full rounded-2xl border-2 border-dashed p-8 text-center transition-colors ${dragOver ? 'border-primary bg-ember-soft' : 'border-hairline bg-surface hover:border-foreground/25'}`}
             onDragOver={e => { e.preventDefault(); setDragOver(true); }}
             onDragLeave={() => setDragOver(false)}
             onDrop={e => { e.preventDefault(); setDragOver(false); handleFiles(e.dataTransfer.files); }}
             onClick={() => fileInputRef.current?.click()}
           >
-            <svg className="w-8 h-8 mx-auto mb-3 text-[var(--color-neutral-400)]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.5">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
-            </svg>
-            <p className="text-sm text-[var(--color-neutral-600)] mb-1">Optional: add supporting documents</p>
-            <p className="text-xs text-[var(--color-neutral-400)]">Helpful for pricing sheets, service notes, or extra FAQ context (PDF, DOCX, TXT, Markdown)</p>
-            <input ref={fileInputRef} type="file" multiple accept=".pdf,.docx,.doc,.txt,.md,.markdown" className="hidden" onChange={e => handleFiles(e.target.files)} />
-          </div>
+            <UploadCloud aria-hidden="true" className="mx-auto mb-3 size-8 text-muted-foreground" />
+            <span className="mb-1 block text-sm font-medium text-foreground">Optional: add supporting documents</span>
+            <span className="block text-xs text-muted-foreground">Tap to choose files, or drag and drop. Helpful for pricing sheets, service notes, or extra FAQ context (PDF, DOCX, TXT, Markdown)</span>
+          </button>
+          <input ref={fileInputRef} type="file" multiple accept=".pdf,.docx,.doc,.txt,.md,.markdown" className="hidden" aria-hidden="true" tabIndex={-1} onChange={e => handleFiles(e.target.files)} />
 
           {data.files.length > 0 && (
             <div className="mt-4 space-y-2">
               {data.files.map((f) => (
-                <div key={f.id || f.name} className="flex items-center justify-between p-3 rounded-lg bg-[var(--color-neutral-50)] border border-[var(--color-neutral-100)]">
+                <div key={f.id || f.name} className="flex items-center justify-between p-3 rounded-lg bg-surface-2 border border-hairline">
                   <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <div className={`w-2 h-2 rounded-full shrink-0 ${f.status === 'error' ? 'bg-[var(--color-error-500)]' : f.status === 'ready' ? 'bg-[var(--color-success-500)]' : 'bg-[var(--color-accent-500)]'}`} />
+                    <div className={`w-2 h-2 rounded-full shrink-0 ${f.status === 'error' ? 'bg-error-500' : f.status === 'ready' ? 'bg-success-500' : 'bg-primary'}`} />
                     <div className="min-w-0 flex-1">
-                      <p className="text-sm text-[var(--color-neutral-800)] truncate">{f.name}</p>
-                      <p className="text-xs text-[var(--color-neutral-400)]">{(f.size / 1024).toFixed(0)} KB</p>
+                      <p className="text-sm text-foreground truncate">{f.name}</p>
+                      <p className="text-xs text-muted-foreground">{(f.size / 1024).toFixed(0)} KB</p>
                     </div>
                     {f.status === 'uploading' && (
                       <div className="w-20">
@@ -163,11 +216,11 @@ export function Step3Knowledge({
                       </div>
                     )}
                     {f.status === 'error' && (
-                      <span className="text-xs text-[var(--color-error-500)]">{f.error || 'Failed'}</span>
+                      <span className="text-xs text-error-500">{f.error || 'Failed'}</span>
                     )}
                   </div>
                   {(f.status === 'pending' || f.status === 'error') && (
-                    <button onClick={() => onRemoveFile(f.name)} className="text-xs text-[var(--color-neutral-400)] hover:text-[var(--color-error-500)] shrink-0 ml-2">Remove</button>
+                    <button onClick={() => onRemoveFile(f.name)} className="ml-2 inline-flex min-h-11 shrink-0 items-center rounded-full px-2 text-xs font-medium text-muted-foreground hover:text-error-500">Remove</button>
                   )}
                 </div>
               ))}
@@ -182,71 +235,22 @@ export function Step3Knowledge({
         </div>
 
         <div>
-          <h3 className="text-sm font-semibold text-[var(--color-neutral-700)] mb-3">Primary website — sales knowledge source</h3>
-          <div className="flex gap-2">
-            <Input placeholder="https://example.com/page" value={websiteInput} onChange={e => setWebsiteInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') handleAddWebsite(); }} className="flex-1" />
-            <Button size="sm" onClick={handleAddWebsite} disabled={!websiteInput.trim()}>Add</Button>
-          </div>
-          {data.websites.length > 0 && (
-            <div className="mt-3 space-y-1">
-              {data.websites.map((url) => (
-                <div key={url} className="flex items-center justify-between text-sm py-1.5">
-                  <span className="text-[var(--color-neutral-700)] truncate">{url}</span>
-                  <button onClick={() => onRemoveWebsite(url)} className="text-xs text-[var(--color-neutral-400)] hover:text-[var(--color-error-500)] shrink-0 ml-2">Remove</button>
-                </div>
-              ))}
-              <Button size="sm" variant="secondary" onClick={handleCrawlWebsites} disabled={crawling} className="mt-2">
-                {crawling ? 'Importing…' : 'Import Websites Now'}
-              </Button>
-              {crawling && crawlProgress && (
-                <div className="mt-3 space-y-2">
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="text-[var(--color-accent-700)] font-medium">
-                      {crawlProgress.pages} pages read so far (up to {crawlProgress.maxPages})…
-                    </span>
-                    <span className="text-[var(--color-neutral-400)] text-xs">{crawlProgress.remaining} in queue</span>
-                  </div>
-                  <Progress value={-1} size="sm" />
-                  <p className="text-xs text-[var(--color-neutral-400)]">Scanning pages and building your knowledge base. This may take a minute.</p>
-                </div>
-              )}
-              {crawling && !crawlProgress && (
-                <div className="mt-3">
-                  <p className="text-sm text-[var(--color-accent-700)] font-medium">Starting website scan…</p>
-                  <p className="text-xs text-[var(--color-neutral-400)] mt-1">Checking robots.txt and sitemap.</p>
-                </div>
-              )}
-            </div>
-          )}
-          {scanError && (
-            <div className="mt-3 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">
-              {scanError}
-            </div>
-          )}
-          {crawlSuccess && (
-            <div className="mt-3 p-3 rounded-lg bg-green-50 border border-green-200 text-sm text-green-700">
-              {crawlSuccess}
-            </div>
-          )}
-          <p className="text-xs text-[var(--color-neutral-400)] mt-1">This is the fastest way to arm your autonomous sales agent with your products, services, pricing, and buyer answers.</p>
-        </div>
-
-        <div>
-          <h3 className="text-sm font-semibold text-[var(--color-neutral-700)] mb-3">Optional FAQs</h3>
+          <h3 className="text-sm font-semibold text-foreground mb-3">Optional FAQs</h3>
           <Textarea
+            label="FAQs"
             placeholder="Q: What are your business hours?\nA: We're open Mon-Fri 9am-5pm EST.\n\nQ: Do you offer refunds?\nA: Yes, we offer a 30-day money-back guarantee."
             rows={6}
             value={data.faqs}
             onChange={e => onUpdateFaqs(e.target.value)}
           />
           <div className="flex items-center justify-between mt-2">
-            <p className="text-xs text-[var(--color-neutral-400)]">One Q&A pair per paragraph. Format: Q: ... A: ...</p>
+            <p className="text-xs text-muted-foreground">One Q&A pair per paragraph. Format: Q: ... A: ...</p>
             <Button size="sm" variant="secondary" onClick={handleSubmitFaqs} disabled={submitting || !data.faqs.trim()}>
               {submitting ? 'Saving…' : 'Save FAQs'}
             </Button>
           </div>
           {faqError && (
-            <div className="mt-2 p-3 rounded-lg bg-[var(--color-error-50)] border border-[var(--color-error-100)] text-sm text-[var(--color-error-700)]">
+            <div role="alert" className="mt-2 p-3 rounded-lg bg-error-300/20 border border-error-500/30 text-sm text-error-500">
               {faqError}
             </div>
           )}

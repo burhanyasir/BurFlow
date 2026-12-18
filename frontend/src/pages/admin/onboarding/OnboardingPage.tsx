@@ -13,6 +13,7 @@ import { Step7Verify } from './steps/Step7Verify';
 import { Step8FirstChat } from './steps/Step8FirstChat';
 import { Step9Success } from './steps/Step9Success';
 import { Button } from '../../../components/ui/Button';
+import { ArrowLeft, ArrowRight, Check, HelpCircle } from 'lucide-react';
 
 function HelpPanel({ stepId }: { stepId: string }) {
   const tips: Record<string, string> = {
@@ -28,14 +29,12 @@ function HelpPanel({ stepId }: { stepId: string }) {
   };
 
   return (
-    <div className="bg-[var(--color-accent-50)] border border-[var(--color-accent-100)] rounded-xl p-4 mb-6">
+    <div className="mb-6 rounded-2xl border border-hairline bg-ember-soft p-4">
       <div className="flex items-start gap-3">
-        <svg className="w-5 h-5 text-[var(--color-accent-600)] shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-          <path strokeLinecap="round" strokeLinejoin="round" d="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827v.75M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9 5.25h.008v.008H12v-.008z" />
-        </svg>
-        <div>
-          <p className="text-sm font-medium text-[var(--color-accent-800)]">Need help?</p>
-          <p className="text-xs text-[var(--color-accent-600)] mt-1">{tips[stepId] || 'Follow the steps below to set up your widget.'}</p>
+        <HelpCircle aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-primary" />
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-foreground">Need help?</p>
+          <p className="mt-1 text-sm text-muted-foreground">{tips[stepId] || 'Follow the steps below to set up your widget.'}</p>
         </div>
       </div>
     </div>
@@ -160,21 +159,28 @@ export function OnboardingPage() {
   };
 
   return (
-    <div className="dash-shell min-h-screen bg-[var(--color-neutral-50)]">
-      <div className="sticky top-0 z-10 bg-white border-b border-[var(--color-neutral-100)]">
+    <div className="dash-shell min-h-screen bg-background text-foreground">
+      <div className="sticky top-0 z-10 border-b border-hairline bg-surface">
         <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <span className="text-lg font-bold text-[var(--color-neutral-900)]">BurFlow</span>
-            <span className="text-xs px-2 py-0.5 rounded-full bg-[var(--color-accent-100)] text-[var(--color-accent-700)] font-medium">Onboarding</span>
+            <span className="font-display text-lg font-bold tracking-tight text-foreground">BurFlow</span>
+            <span className="rounded-full bg-ember-soft px-2.5 py-1 text-xs font-semibold text-primary">Onboarding</span>
           </div>
           {state.data.currentStep > 1 && state.data.currentStep < 9 && (
-            <button onClick={() => state.goToStep(1)} className="text-sm text-[var(--color-neutral-400)] hover:text-[var(--color-neutral-600)] transition-colors">
+            <button type="button" onClick={() => state.goToStep(1)} className="inline-flex min-h-11 items-center rounded-full px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground">
               Start Over
             </button>
           )}
         </div>
-        <div className="h-1 bg-[var(--color-neutral-100)]">
-          <div className="h-full bg-[var(--color-accent-600)] transition-all duration-500 ease-out" style={{ width: `${progress}%` }} />
+        <div
+          role="progressbar"
+          aria-label={`Onboarding progress: step ${state.data.currentStep + 1} of ${STEPS.length}${currentStepInfo ? `, ${currentStepInfo.label}` : ''}`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(progress)}
+          className="h-1.5 bg-surface-2"
+        >
+          <div className="h-full bg-primary transition-all duration-500 ease-out" style={{ width: `${progress}%` }} />
         </div>
       </div>
 
@@ -190,23 +196,26 @@ export function OnboardingPage() {
                   return (
                     <button
                       key={step.id}
+                      type="button"
                       disabled={!isCompleted && !isActive}
+                      aria-current={isActive ? 'step' : undefined}
+                      aria-label={`Step ${displayNum + 1} of ${STEPS.length}: ${step.label}${isCompleted ? ' (completed)' : ''}`}
                       onClick={() => (isCompleted || isActive) && state.goToStep(step.step)}
-                      className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors text-left ${
-                        isActive ? 'bg-[var(--color-accent-50)] text-[var(--color-accent-700)] font-semibold' :
-                        isCompleted ? 'text-[var(--color-neutral-500)]' :
-                        'text-[var(--color-neutral-300)] cursor-not-allowed'
+                      className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm transition-colors ${
+                        isActive ? 'bg-ember-soft font-semibold text-primary' :
+                        isCompleted ? 'text-muted-foreground hover:bg-surface-2 hover:text-foreground' :
+                        'cursor-not-allowed text-muted-foreground/70'
                       }`}
                     >
-                      <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
-                        isActive ? 'bg-[var(--color-accent-600)] text-white' :
-                        isCompleted ? 'bg-[var(--color-success-100)] text-[var(--color-success-700)]' :
-                        'bg-[var(--color-neutral-100)] text-[var(--color-neutral-300)]'
+                      <span aria-hidden="true" className={`flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                        isActive ? 'bg-primary text-primary-foreground' :
+                        isCompleted ? 'bg-success-300/25 text-success-500' :
+                        'bg-surface-2 text-muted-foreground'
                       }`}>
-                        {isCompleted ? '✓' : displayNum + 1}
+                        {isCompleted && !isActive ? <Check className="size-3.5" /> : displayNum + 1}
                       </span>
                       <span className="truncate">{step.label}</span>
-                      {step.time && <span className="ml-auto text-xs text-[var(--color-neutral-400)]">{step.time}</span>}
+                      {step.time && <span className="ml-auto text-xs text-muted-foreground">{step.time}</span>}
                     </button>
                   );
                 })}
@@ -214,25 +223,34 @@ export function OnboardingPage() {
             </aside>
           )}
 
-          <main className="flex-1 min-w-0">
-            <div className="bg-white rounded-2xl border border-[var(--color-neutral-100)] p-4 shadow-sm sm:p-6">
+          <main className="min-w-0 flex-1">
+            {currentStepInfo && (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2 lg:hidden">
+                <p className="text-sm font-semibold text-foreground">
+                  Step {state.data.currentStep + 1} of {STEPS.length}
+                  <span className="font-normal text-muted-foreground"> — {currentStepInfo.label}</span>
+                </p>
+                {currentStepInfo.time && <span className="text-xs text-muted-foreground">{currentStepInfo.time}</span>}
+              </div>
+            )}
+            <div className="rounded-3xl border border-hairline bg-surface p-4 shadow-soft sm:p-6">
               {currentStepInfo && currentStepInfo.id !== 'welcome' && currentStepInfo.id !== 'success' && (
                 <HelpPanel stepId={currentStepInfo.id} />
               )}
               {renderStep()}
 
               {!isFirstStep && !isLastStep && (
-                <div className="flex flex-wrap items-center justify-between gap-3 mt-6 pt-5 sm:mt-8 sm:pt-6 border-t border-[var(--color-neutral-100)]">
+                <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-5 sm:mt-8 sm:pt-6">
                   <Button variant="secondary" onClick={state.prevStep}>
-                    ← Back
+                    <ArrowLeft aria-hidden="true" className="size-4" /> Back
                   </Button>
                   <div className="flex items-center gap-3">
-                    <span className="text-xs text-[var(--color-neutral-400)]">Step {state.data.currentStep} of {STEPS.length - 1}</span>
+                    <span className="text-xs text-muted-foreground">Step {state.data.currentStep + 1} of {STEPS.length}</span>
                     <Button
                       onClick={handleNext}
                       disabled={state.data.currentStep === 6 && !state.data.embed.widgetVerified && !state.data.embed.verifySkipped}
                     >
-                      {state.data.currentStep === 7 ? 'Finish' : 'Continue →'}
+                      {state.data.currentStep === 7 ? 'Finish' : <>Continue <ArrowRight aria-hidden="true" className="size-4" /></>}
                     </Button>
                   </div>
                 </div>
