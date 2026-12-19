@@ -26,10 +26,13 @@
  *   (status "sending", persisted) BEFORE the provider call, so a
  *   crash or a second run can never re-send it. A claim whose outcome
  *   was never recorded is marked failed/outcome-unknown after the
- *   claim TTL rather than resent. (Cross-process: lead metadata is a
- *   JSON blob with no compare-and-swap, so two API instances racing
- *   the same tick could still both claim — the deployment runs one
- *   instance; a DB-level claim would be needed to scale that out.)
+ *   claim TTL rather than resent. Every write is a field-scoped
+ *   compare-and-swap merge on fresh metadata (see
+ *   lead-metadata-merge), guarded on the booking/entry still being
+ *   in the state dispatch acted on — so a staff cancel/confirm or
+ *   reschedule landing during the send await is never overwritten
+ *   by the claim/outcome write, in-process or cross-process, and a
+ *   sent reminder is never re-queued by a stale copy.
  * - Honest outcomes: "sent" only when the provider accepted it.
  */
 import type { Lead } from '@conversation-engine/saas-core';
@@ -37,6 +40,10 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import type { EmailPayload } from './email';
 import { dueReminders, buildReminderEmail, isOptedOut, REMINDER_GRACE_MS } from './booking-lifecycle';
 import { consentOf } from './copilot-autopilot';
+import {
+  mergeLeadMetadata, mergeReminderEntry, findBookingCopy, patchBookingCopies,
+  type LeadMetadataRepo,
+} from './lead-metadata-merge';
 
 const logger = createLogger('saas-api:reminder-dispatch');
 
@@ -45,9 +52,8 @@ const logger = createLogger('saas-api:reminder-dispatch');
 export const REMINDER_CLAIM_TTL_MS = 30 * 60 * 1000;
 
 export interface ReminderDispatchDeps {
-  leadRepo: {
+  leadRepo: LeadMetadataRepo & {
     searchLeads: (tenantId: string, params: Record<string, unknown>) => { leads: Lead[]; total: number };
-    updateLead: (id: string, tenantId: string, updates: Partial<Lead>) => Lead | null;
   };
   send: (payload: EmailPayload) => Promise<boolean>;
   /** False when no real email provider is configured (console only). */
@@ -95,13 +101,46 @@ function bookingCopies(lead: Lead): any[] {
   return metadata.booking ? [metadata.booking] : [];
 }
 
-function persist(lead: Lead, tenantId: string, copies: any[], deps: ReminderDispatchDeps): void {
-  const metadata: any = { ...(lead.metadata || {}), bookingRequests: copies };
-  if (metadata.booking) {
-    metadata.booking = copies.find((b: any) => b && (b.id || lead.id) === metadata.booking.id)
-      || metadata.booking;
-  }
-  deps.leadRepo.updateLead(lead.id, tenantId, { metadata });
+interface EntryPatch {
+  bookingId: string;
+  reminderId: string;
+  fields: Record<string, any>;
+  /** Guard against the FRESH entry/booking at write time. */
+  guard: (entry: any, booking: any) => boolean;
+  /** Counted only when the patch actually lands. */
+  onApplied?: () => void;
+}
+
+/**
+ * Apply queued entry patches in ONE compare-and-swap merge on fresh
+ * metadata. Each patch touches only its own reminder entry and only
+ * while its guard still holds, so a concurrent staff decision or
+ * reschedule (which rebuilds entries under the same ids) is never
+ * overwritten by dispatch's stale copies.
+ */
+function applyEntryPatches(
+  deps: ReminderDispatchDeps, lead: Lead, tenantId: string, patches: EntryPatch[],
+): void {
+  if (!patches.length) return;
+  const applied: EntryPatch[] = [];
+  mergeLeadMetadata(deps.leadRepo, lead.id, tenantId, (metadata) => {
+    applied.length = 0;
+    for (const patch of patches) {
+      const booking = findBookingCopy(metadata, lead.id, patch.bookingId);
+      const entry = booking && Array.isArray(booking.reminders)
+        ? booking.reminders.find((r: any) => r && r.id === patch.reminderId)
+        : null;
+      if (!booking || !entry || !patch.guard(entry, booking)) continue;
+      patchBookingCopies(metadata, lead.id, patch.bookingId, (b) => ({
+        ...b,
+        reminders: (Array.isArray(b.reminders) ? b.reminders : []).map((r: any) =>
+          r && r.id === patch.reminderId ? { ...r, ...patch.fields } : r),
+      }));
+      applied.push(patch);
+    }
+    return applied.length ? metadata : null;
+  });
+  for (const patch of applied) patch.onApplied?.();
 }
 
 // Serialise every dispatch run in this process: a scheduler tick, a
@@ -128,10 +167,11 @@ async function dispatchForTenant(
     const copies = bookingCopies(lead);
     if (!copies.length) continue;
     const consent = isOptedOut(lead.metadata) ? 'opted_out' : consentOf(lead);
-    let changed = false;
+    const patches: EntryPatch[] = [];
 
     for (const booking of copies) {
       if (!booking || !Array.isArray(booking.reminders)) continue;
+      const bookingId = booking.id || lead.id;
 
       // Stand down / expire entries that must not be sent (any status
       // of booking: a cancelled booking's queue is cancelled too).
@@ -141,20 +181,28 @@ async function dispatchForTenant(
           && now.getTime() - new Date(r.claimedAt).getTime() > REMINDER_CLAIM_TTL_MS) {
           // Claimed but outcome never recorded (crash mid-send). The
           // email may or may not have gone out; never resend it.
+          const claimedAt = r.claimedAt;
+          patches.push({
+            bookingId, reminderId: r.id,
+            fields: { status: 'failed', delivery: 'failed', skipReason: 'send_outcome_unknown' },
+            guard: (entry) => entry.status === 'sending' && entry.claimedAt === claimedAt,
+            onApplied: () => { result.failed += 1; },
+          });
           r.status = 'failed';
-          r.delivery = 'failed';
-          r.skipReason = 'send_outcome_unknown';
-          result.failed += 1;
-          changed = true;
         } else if (r.status === 'queued' && r.dueAtUtc
           && (now.getTime() - new Date(r.dueAtUtc).getTime() > REMINDER_GRACE_MS
             // Slot already started/passed: expire, never remind late.
             || (typeof r.offsetMinutes === 'number'
               && new Date(r.dueAtUtc).getTime() + r.offsetMinutes * 60_000 <= now.getTime()
               && new Date(r.dueAtUtc).getTime() <= now.getTime()))) {
+          const dueAtUtc = r.dueAtUtc;
+          patches.push({
+            bookingId, reminderId: r.id,
+            fields: { status: 'expired' },
+            guard: (entry) => entry.status === 'queued' && entry.dueAtUtc === dueAtUtc,
+            onApplied: () => { result.expired += 1; },
+          });
           r.status = 'expired';
-          result.expired += 1;
-          changed = true;
         }
       }
 
@@ -162,11 +210,14 @@ async function dispatchForTenant(
         { ...booking, email: booking.email || lead.email || null }, now);
       for (const reminder of due) {
         if (consent === 'opted_out') {
+          const dueAtUtc = reminder.dueAtUtc;
+          patches.push({
+            bookingId, reminderId: reminder.id,
+            fields: { status: 'cancelled', delivery: 'not_sent', skipReason: 'opted_out' },
+            guard: (entry) => entry.status === 'queued' && entry.dueAtUtc === dueAtUtc,
+            onApplied: () => { result.skippedOptOut += 1; },
+          });
           reminder.status = 'cancelled';
-          reminder.delivery = 'not_sent';
-          reminder.skipReason = 'opted_out';
-          result.skippedOptOut += 1;
-          changed = true;
           continue;
         }
         if (consent !== 'granted') {
@@ -179,11 +230,14 @@ async function dispatchForTenant(
           { ...booking, email: booking.email || lead.email || null });
         if (!payload) {
           // Phone-only visitor: no email reminder exists to send.
+          const dueAtUtc = reminder.dueAtUtc;
+          patches.push({
+            bookingId, reminderId: reminder.id,
+            fields: { status: 'cancelled', delivery: 'not_sent', skipReason: 'no_email' },
+            guard: (entry) => entry.status === 'queued' && entry.dueAtUtc === dueAtUtc,
+            onApplied: () => { result.skippedNoEmail += 1; },
+          });
           reminder.status = 'cancelled';
-          reminder.delivery = 'not_sent';
-          reminder.skipReason = 'no_email';
-          result.skippedNoEmail += 1;
-          changed = true;
           continue;
         }
         if (!emailConfigured) {
@@ -194,26 +248,61 @@ async function dispatchForTenant(
           continue;
         }
         // Claim before sending, persisted, so no other run (or a
-        // restart) can send this entry again.
+        // restart) can send this entry again. The claim is a guarded
+        // merge on fresh state: if staff cancelled/rescheduled (or
+        // the visitor opted out) after our read, the guard fails and
+        // nothing is sent — the newer state stands.
+        const claimedAt = now.toISOString();
+        const dueAtUtc = reminder.dueAtUtc;
+        const claim = mergeReminderEntry(
+          deps.leadRepo, lead.id, tenantId, bookingId, reminder.id,
+          (entry, freshBooking, metadata) => (
+            freshBooking.status === 'confirmed'
+            && entry.status === 'queued'
+            && entry.dueAtUtc === dueAtUtc
+            && !isOptedOut(metadata)
+              ? { status: 'sending', claimedAt }
+              : null
+          ));
+        if (!claim.applied) {
+          createContextLogger(logger).info(
+            { tenantId, leadId: lead.id, bookingId, reminderId: reminder.id },
+            'Reminder claim skipped — booking changed since dispatch read it');
+          continue;
+        }
         reminder.status = 'sending';
-        reminder.claimedAt = now.toISOString();
-        persist(lead, tenantId, copies, deps);
-        changed = false; // claim already persisted; outcome persist below
+        reminder.claimedAt = claimedAt;
         let ok = false;
         try {
           ok = await deps.send(payload);
         } catch {
           ok = false;
         }
-        reminder.status = ok ? 'sent' : 'failed';
-        reminder.delivery = ok ? 'sent' : 'failed';
-        reminder.sentAt = (deps.now ? deps.now() : new Date()).toISOString();
-        delete reminder.claimedAt;
         if (ok) result.sent += 1; else result.failed += 1;
-        changed = true;
+        // Record the outcome as an entry-scoped merge guarded on OUR
+        // claim still being the stored one. A cancel/reschedule
+        // during the send await rebuilt the entries (same ids, no
+        // claimedAt): their state is preserved and this outcome does
+        // not resurrect the booking or re-queue anything.
+        const outcome = mergeReminderEntry(
+          deps.leadRepo, lead.id, tenantId, bookingId, reminder.id,
+          (entry) => (entry.status === 'sending' && entry.claimedAt === claimedAt
+            ? {
+              status: ok ? 'sent' : 'failed',
+              delivery: ok ? 'sent' : 'failed',
+              sentAt: (deps.now ? deps.now() : new Date()).toISOString(),
+              claimedAt: undefined,
+            }
+            : null));
+        if (!outcome.applied) {
+          createContextLogger(logger).warn(
+            { tenantId, leadId: lead.id, bookingId, reminderId: reminder.id, sent: ok },
+            'Reminder outcome not recorded — booking changed during send; newer state preserved');
+        }
+        reminder.status = ok ? 'sent' : 'failed';
       }
     }
-    if (changed) persist(lead, tenantId, copies, deps);
+    applyEntryPatches(deps, lead, tenantId, patches);
   }
 
   if (result.skippedEmailNotConfigured > 0) {
