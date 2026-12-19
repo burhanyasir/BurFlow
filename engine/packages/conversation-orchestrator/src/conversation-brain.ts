@@ -5015,7 +5015,7 @@ funnelStage: ciResult.funnelStage,
     buttonCTR: Object.fromEntries(Object.entries(telemetrySnapshot.byButton).map(([buttonId, record]) => [buttonId, record.ctr])),
   };
 
-  if (!isOrderFlowReply && !isFillerReply && !isQuantityReply) enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
+  if (!isOrderFlowReply && !isFillerReply && !isQuantityReply && !isBarePriceReply) enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
   // Natural qualification on buying intent: one question, once.
   const qualify = tenantOwnBusiness && !declineReply && !orderFlow
     ? qualificationPrompt(message, historyTexts, visitorLanguage, capability) : null;
