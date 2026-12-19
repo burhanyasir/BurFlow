@@ -811,4 +811,14 @@ if (require.main === module) {
 
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
+  // Mirror saas-api: one stray rejection (knowledge poll, deferred
+  // bookkeeping) must not kill this process — its death used to make
+  // the supervisor terminate the API too, surfacing as visitor 502s.
+  process.on('unhandledRejection', (reason: any) => {
+    logger.error({ err: reason }, 'Unhandled promise rejection — logged, process staying up');
+  });
+  process.on('uncaughtException', (err: Error) => {
+    logger.error({ err }, 'Uncaught exception — shutting down');
+    shutdown('UNCAUGHT_EXCEPTION');
+  });
 }

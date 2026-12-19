@@ -140,4 +140,26 @@ describe('streamChat retry ladder', () => {
       expect(onError).not.toHaveBeenCalled();
     }
   });
+
+  it('fast 502s during a wake/restart window: third retry after 8s completes', async () => {
+    vi.useFakeTimers();
+    let chatCalls = 0;
+    global.fetch = vi.fn(async (url: any) => {
+      if (String(url).endsWith('/api/chat/stream')) return httpErr(502);
+      chatCalls += 1;
+      return chatCalls < 3 ? httpErr(502) : jsonOk('Awake now — the vest is A$59.95.');
+    }) as any;
+    const onComplete = vi.fn(); const onError = vi.fn();
+    const done = streamChat({
+      apiUrl: 'https://example.test', tenantId: 't1', message: 'price?',
+      onToken: vi.fn(), onDone: vi.fn(), onComplete, onError,
+    } as any);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await vi.advanceTimersByTimeAsync(4_000);
+    await vi.advanceTimersByTimeAsync(8_000);
+    await done;
+    expect(chatCalls).toBe(3);
+    expect(onComplete).toHaveBeenCalledWith('Awake now — the vest is A$59.95.', '');
+    expect(onError).not.toHaveBeenCalled();
+  });
 });

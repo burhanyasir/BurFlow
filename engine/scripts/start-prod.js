@@ -8,8 +8,11 @@
  *  2. Pipeline orchestrator (PORT=3456) and SaaS API (Render-injected PORT) as
  *     child processes, each reusing their own startup + shutdown mechanisms.
  *
- * Forwards SIGTERM/SIGINT to children. If either child dies, terminates the other
- * and exits non-zero so Render restarts the container.
+ * Forwards SIGTERM/SIGINT to children. If the SaaS API dies, terminates
+ * the orchestrator and exits non-zero so Render restarts the container.
+ * If only the orchestrator dies, restarts just that child (bounded):
+ * it is an internal worker, and killing the API for its crash turned
+ * a background failure into visitor-facing proxy 502s.
  */
 
 const { spawn } = require('child_process');
@@ -52,6 +55,40 @@ function resolveSaasApiPort(rawPort) {
 
 const SAAS_API_PORT = resolveSaasApiPort(process.env.PORT);
 const SHUTDOWN_TIMEOUT_MS = 10_000;
+
+// Heap caps sized to the small instance (512 MB total): without them
+// Node's default heap limit sits far above the container limit, so the
+// kernel OOM-killer (SIGKILL, no cleanup, proxy 502) fires before GC
+// pressure can save the process. Caps force GC first. Override per
+// child when the instance size changes (e.g. a larger paid tier).
+function heapCapOptions(envName, defaultMb) {
+  const raw = Number(process.env[envName]);
+  const mb = Number.isInteger(raw) && raw >= 64 ? raw : defaultMb;
+  const existing = process.env.NODE_OPTIONS ? `${process.env.NODE_OPTIONS} ` : '';
+  return `${existing}--max-old-space-size=${mb}`;
+}
+const SAAS_API_NODE_OPTIONS = heapCapOptions('BURFLOW_SAAS_HEAP_MB', 320);
+const ORCHESTRATOR_NODE_OPTIONS = heapCapOptions('BURFLOW_ORCHESTRATOR_HEAP_MB', 128);
+
+// Orchestrator child-restart budget: at most 5 restarts in any rolling
+// 10-minute window, exponential backoff 1s..16s. Beyond that the
+// failure is not transient — exit so Render restarts the container.
+const ORCHESTRATOR_MAX_RESTARTS = 5;
+const ORCHESTRATOR_RESTART_WINDOW_MS = 10 * 60 * 1000;
+const orchestratorRestartTimes = [];
+
+function orchestratorRestartDelayMs(now = Date.now()) {
+  while (
+    orchestratorRestartTimes.length > 0 &&
+    now - orchestratorRestartTimes[0] > ORCHESTRATOR_RESTART_WINDOW_MS
+  ) {
+    orchestratorRestartTimes.shift();
+  }
+  if (orchestratorRestartTimes.length >= ORCHESTRATOR_MAX_RESTARTS) return null;
+  const delay = Math.min(1000 * 2 ** orchestratorRestartTimes.length, 16_000);
+  orchestratorRestartTimes.push(now);
+  return delay;
+}
 
 // ---------------------------------------------------------------------------
 // Logging (pino-compatible JSON to stderr)
@@ -155,30 +192,46 @@ function runMigration() {
 // Start both services
 // ---------------------------------------------------------------------------
 
-function startServices() {
-  // Pipeline orchestrator — always on port 3456
+function spawnOrchestrator() {
   orchestrator = spawnChild(
     'pipeline-orchestrator',
     process.execPath,
     [ORCHESTRATOR_SCRIPT],
-    { PORT: ORCHESTRATOR_PORT },
+    { PORT: ORCHESTRATOR_PORT, NODE_OPTIONS: ORCHESTRATOR_NODE_OPTIONS },
   );
+  orchestrator.on('exit', (code, signal) => {
+    if (shuttingDown) return;
+    const delay = orchestratorRestartDelayMs();
+    if (delay === null) {
+      log('error', 'Orchestrator died repeatedly — terminating saas-api and exiting', {
+        code, signal, pid: orchestrator.pid,
+        restartsInWindow: orchestratorRestartTimes.length,
+      });
+      killChild(saasApi, 'saas-api');
+      setTimeout(() => process.exit(1), 2000);
+      return;
+    }
+    // API stays up: chat keeps answering from its own knowledge path
+    // while the internal worker restarts behind it.
+    log('error', 'Orchestrator died — restarting it, saas-api stays up', {
+      code, signal, pid: orchestrator.pid, restartInMs: delay,
+    });
+    setTimeout(() => { if (!shuttingDown) spawnOrchestrator(); }, delay);
+  });
+  return orchestrator;
+}
+
+function startServices() {
+  // Pipeline orchestrator — always on port 3456
+  spawnOrchestrator();
 
   // SaaS API — port from Render (injected as $PORT)
   saasApi = spawnChild(
     'saas-api',
     process.execPath,
     [SAAS_API_SCRIPT],
-    { PORT: SAAS_API_PORT },
+    { PORT: SAAS_API_PORT, NODE_OPTIONS: SAAS_API_NODE_OPTIONS },
   );
-
-  // --- Orchestrator exit handler ---
-  orchestrator.on('exit', (code, signal) => {
-    if (shuttingDown) return;
-    log('error', 'Orchestrator died — terminating saas-api and exiting', { code, signal, pid: orchestrator.pid });
-    killChild(saasApi, 'saas-api');
-    setTimeout(() => process.exit(1), 2000);
-  });
 
   // --- SaaS API exit handler (primary service) ---
   saasApi.on('exit', (code, signal) => {
@@ -272,4 +325,10 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { resolveSaasApiPort, ORCHESTRATOR_PORT };
+module.exports = {
+  resolveSaasApiPort,
+  ORCHESTRATOR_PORT,
+  heapCapOptions,
+  orchestratorRestartDelayMs,
+  ORCHESTRATOR_MAX_RESTARTS,
+};
