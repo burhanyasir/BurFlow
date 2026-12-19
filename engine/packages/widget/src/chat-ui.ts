@@ -517,6 +517,15 @@ export class ChatWidget {
   private humanTakeoverRequested = false;
   private humanRequestInFlight = false;
   private lastAgentSeq = 0;
+  /** Per-tab identity for the cross-tab send lock (P1-5). */
+  private tabId = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  /** Idempotency key claimed with the send lock for the in-flight turn. */
+  private activeIdempotencyKey: string | null = null;
+  /** Message ids removed locally (try-again error bubble) — merge-before-
+   *  write must not resurrect them from another tab's stored copy. */
+  private removedMessageIds = new Set<string>();
+  private handoffSubmitting = false;
+  private boundStorageSync = (e: StorageEvent) => this.handleStorageSync(e);
   private get placeholders(): string[] {
     const type = canonicalWidgetTypeText(this.businessProfile);
     const locale = this.config.locale;
@@ -759,6 +768,10 @@ export class ChatWidget {
     this.createBubble();
     this.createChatWindow();
     this.loadMessages();
+    // Cross-tab sync (P1-5): another tab on the same session writes the
+    // shared transcript — merge its turns instead of letting the next
+    // local save overwrite (wipe) them.
+    try { window.addEventListener('storage', this.boundStorageSync); } catch { /* ignore */ }
     if (this.config.widgetToken) {
       this.configLoadPromise = this.fetchRemoteConfig();
       this.startConfigPolling();
@@ -872,8 +885,16 @@ export class ChatWidget {
     this.flushingPendingSends = true;
     try {
       while (this.pendingSends.length > 0 && !this.isAwaitingToken()) {
-        const next = this.pendingSends.shift()!;
-        await this.streamResponse(next);
+        const next = this.pendingSends[0];
+        const key = this.claimSendLock(next);
+        if (key === null) {
+          // Another tab is mid-turn; retry the flush shortly instead
+          // of double-sending or dropping the queued message.
+          setTimeout(() => { this.flushPendingSends(); }, 3000);
+          return;
+        }
+        this.pendingSends.shift();
+        await this.streamResponse(next, key || undefined);
       }
     } finally {
       this.flushingPendingSends = false;
@@ -897,6 +918,8 @@ export class ChatWidget {
   }
 
   unmount(): void {
+    try { window.removeEventListener('storage', this.boundStorageSync); } catch { /* ignore */ }
+    this.releaseSendLock();
     this.behaviorTracker?.stop();
     this.behaviorTracker = null;
     this.pendingSends = [];
@@ -1032,10 +1055,9 @@ export class ChatWidget {
         const payload = event.payload || {};
         const content = typeof payload.content === 'string' ? payload.content : '';
         const seq = typeof payload.sequenceNumber === 'number' ? payload.sequenceNumber : 0;
+        const serverId = typeof payload.id === 'string' ? payload.id : undefined;
         if (!content) break;
-        if (seq > this.lastAgentSeq) {
-          this.lastAgentSeq = seq;
-          this.addMessage({ role: 'assistant', content, sender: 'agent', sequenceNumber: seq });
+        if (this.addOperatorMessage(content, seq, serverId)) {
           this.scrollToBottom();
           this.hideTypingIndicator();
         }
@@ -1045,6 +1067,32 @@ export class ChatWidget {
         this.hideTakeoverBanner();
         break;
     }
+  }
+
+  /**
+   * Append an operator (takeover) message exactly once (P1-4). Dedupe by
+   * stable server id and by sequence number against everything already
+   * rendered — including messages restored from storage after a reload,
+   * whose seq/serverId are now persisted — so SSE+poll races and
+   * reload re-polls never duplicate or accumulate operator turns.
+   * Returns true when a new bubble was added.
+   */
+  private addOperatorMessage(content: string, seq: number, serverId?: string): boolean {
+    if (serverId && this.messages.some((m) => m.serverId === serverId)) {
+      if (seq > this.lastAgentSeq) this.lastAgentSeq = seq;
+      return false;
+    }
+    if (seq > 0 && seq <= this.lastAgentSeq) return false;
+    if (seq > 0 && this.messages.some((m) => m.sender === 'agent' && m.sequenceNumber === seq)) {
+      this.lastAgentSeq = Math.max(this.lastAgentSeq, seq);
+      return false;
+    }
+    if (seq > this.lastAgentSeq) this.lastAgentSeq = seq;
+    this.addMessage({
+      role: 'assistant', content, sender: 'agent',
+      sequenceNumber: seq > 0 ? seq : undefined, serverId,
+    });
+    return true;
   }
 
   private async pollForAgentMessages(): Promise<void> {
@@ -1065,12 +1113,12 @@ export class ChatWidget {
       if (!res?.ok || typeof res.json !== 'function') return;
       const data = await res.json();
       const incoming: Array<{ id: string; content: string; sequenceNumber: number; createdAt: string }> = data?.messages || [];
+      let added = 0;
       for (const m of incoming) {
         if (!m || typeof m.content !== 'string') continue;
-        this.lastAgentSeq = Math.max(this.lastAgentSeq, m.sequenceNumber || 0);
-        this.addMessage({ role: 'assistant', content: m.content, sender: 'agent', sequenceNumber: m.sequenceNumber });
+        if (this.addOperatorMessage(m.content, m.sequenceNumber || 0, m.id)) added += 1;
       }
-      if (incoming.length > 0) {
+      if (added > 0) {
         this.scrollToBottom();
         this.hideTypingIndicator();
       }
@@ -1585,10 +1633,50 @@ export class ChatWidget {
     } catch { /* private mode */ }
     return false;
   }
-  /** Dismiss the follow-up form and return to chat. Never re-opens
-   *  automatically in the same session after this. */
+  private handoffDraftKey(): string {
+    return `cw-handoff-draft:${this.config.tenantId || 'default'}:${this.config.sessionId || 'session'}`;
+  }
+  private handoffSubmittedKey(): string {
+    return `cw-handoff-submitted:${this.config.tenantId || 'default'}:${this.config.sessionId || 'session'}`;
+  }
+  private isHandoffSubmitted(): boolean {
+    try { return window.sessionStorage.getItem(this.handoffSubmittedKey()) === '1'; } catch { return false; }
+  }
+  /** Keep whatever the visitor typed so closing / a failed submit /
+   *  reopening never loses the lead details (P1-6). */
+  private saveHandoffDraft(): void {
+    if (!this.handoffEl) return;
+    const email = (this.handoffEl.querySelector('.cw-handoff-email') as HTMLInputElement | null)?.value || '';
+    const phone = (this.handoffEl.querySelector('.cw-handoff-phone') as HTMLInputElement | null)?.value || '';
+    const message = (this.handoffEl.querySelector('.cw-handoff-message') as HTMLTextAreaElement | null)?.value || '';
+    try {
+      if (email || phone || message) {
+        window.sessionStorage.setItem(this.handoffDraftKey(), JSON.stringify({ email, phone, message }));
+      }
+    } catch { /* private mode */ }
+  }
+  private restoreHandoffDraft(): void {
+    if (!this.handoffEl) return;
+    try {
+      const raw = window.sessionStorage.getItem(this.handoffDraftKey());
+      if (!raw) return;
+      const draft = JSON.parse(raw);
+      const email = this.handoffEl.querySelector('.cw-handoff-email') as HTMLInputElement | null;
+      const phone = this.handoffEl.querySelector('.cw-handoff-phone') as HTMLInputElement | null;
+      const message = this.handoffEl.querySelector('.cw-handoff-message') as HTMLTextAreaElement | null;
+      if (email && typeof draft.email === 'string') email.value = draft.email;
+      if (phone && typeof draft.phone === 'string') phone.value = draft.phone;
+      if (message && typeof draft.message === 'string') message.value = draft.message;
+    } catch { /* private mode / corrupt draft */ }
+  }
+  /** Dismiss the follow-up form and return to chat. Auto triggers stay
+   *  suppressed for the session, but closing is NOT forever (P1-6): if
+   *  the visitor explicitly asks again ("book a demo"), the form
+   *  reopens with their draft restored. */
   private dismissHandoffForm(): void {
+    this.saveHandoffDraft();
     this.handoffDismissed = true;
+    this.handoffShown = false;
     try { window.sessionStorage.setItem(this.handoffDismissKey(), '1'); } catch { /* private mode */ }
     if (this.handoffEl) {
       this.handoffEl.style.display = 'none';
@@ -1596,10 +1684,19 @@ export class ChatWidget {
     }
     this.inputEl?.focus();
   }
-  /** Surface the lead-capture handoff form once per conversation,
-   *  and never again after the visitor dismisses it. */
-  private maybeShowHandoffForm(): void {
-    if (this.handoffShown || this.isHandoffDismissed()) return;
+  /** Surface the lead-capture handoff form. `explicit` = the visitor
+   *  themselves just asked (typed high-intent / talk-to-human): that
+   *  overrides an earlier dismissal. A submitted lead is never
+   *  re-asked in the session. */
+  private maybeShowHandoffForm(opts?: { explicit?: boolean }): void {
+    if (this.isHandoffSubmitted()) return;
+    if (this.handoffShown && this.handoffEl?.style.display !== 'none'
+      && this.handoffEl?.querySelector('.cw-handoff-email')) return;
+    if (this.isHandoffDismissed() && !opts?.explicit) return;
+    if (opts?.explicit) {
+      this.handoffDismissed = false;
+      try { window.sessionStorage.removeItem(this.handoffDismissKey()); } catch { /* private mode */ }
+    }
     this.showHandoffForm();
   }
 
@@ -1645,13 +1742,15 @@ export class ChatWidget {
       const ke = e as KeyboardEvent;
       if (ke.key === 'Enter' && !ke.shiftKey) { e.preventDefault(); this.submitHandoff(); }
     });
+    this.restoreHandoffDraft();
   }
 
   private async submitHandoff(): Promise<void> {
-    if (!this.handoffEl) return;
+    if (!this.handoffEl || this.handoffSubmitting) return;
     const emailInput = this.handoffEl.querySelector('.cw-handoff-email') as HTMLInputElement | null;
     const phoneInput = this.handoffEl.querySelector('.cw-handoff-phone') as HTMLInputElement | null;
     const messageInput = this.handoffEl.querySelector('.cw-handoff-message') as HTMLTextAreaElement | null;
+    const submitBtn = this.handoffEl.querySelector('.cw-handoff-submit') as HTMLButtonElement | null;
     const email = emailInput?.value.trim();
     if (!email || !email.includes('@')) {
       // Colour alone is not an error message: announce it, mark the field
@@ -1668,25 +1767,47 @@ export class ChatWidget {
     emailInput?.removeAttribute('aria-invalid');
     const phone = phoneInput?.value.trim() || undefined;
     const message = messageInput?.value.trim() || undefined;
+    // Persist the draft before the request: even a tab close mid-submit
+    // keeps the typed details for the next explicit reopen.
+    this.saveHandoffDraft();
+    this.handoffSubmitting = true;
+    if (submitBtn) submitBtn.disabled = true;
+    // Failure keeps the form and every typed value, with the error shown
+    // inline and submit re-enabled for retry (P1-6) — previously the form
+    // was replaced by error text and the lead was silently lost.
+    const showInlineError = (key: string) => {
+      const errEl = this.handoffEl?.querySelector('.cw-handoff-error') as HTMLElement | null;
+      if (errEl) { errEl.textContent = t(key, this.config.locale); errEl.style.display = 'block'; }
+    };
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (this.config.tenantId) headers['x-tenant-id'] = this.config.tenantId;
+      if (this.config.apiKey) headers['x-api-key'] = this.config.apiKey;
+      if (this.config.widgetToken) headers['x-widget-token'] = this.config.widgetToken;
       const res = await fetch(`${this.config.apiUrl}/api/widget/handoff`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(this.config.widgetToken ? { 'x-widget-token': this.config.widgetToken } : {}) },
+        headers,
         body: JSON.stringify({ sessionId: this.config.sessionId, visitorEmail: email, phone, message }),
       });
       if (res.ok) {
+        try {
+          window.sessionStorage.setItem(this.handoffSubmittedKey(), '1');
+          window.sessionStorage.removeItem(this.handoffDraftKey());
+        } catch { /* private mode */ }
         this.handoffEl.innerHTML = `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;"><p role="status" tabindex="-1" style="flex:1;font-size:12px;color:#047857;margin:0;">${t('handoff.success', this.config.locale)}</p><button type="button" class="cw-handoff-close" aria-label="${t('handoff.close', this.config.locale)}">&times;</button></div>`;
         this.handoffEl.querySelector('.cw-handoff-close')?.addEventListener('click', () => this.dismissHandoffForm());
+        // Replacing the form would otherwise drop focus to <body>.
+        (this.handoffEl.querySelector('p[tabindex]') as HTMLElement | null)?.focus();
       } else {
-        this.handoffEl.innerHTML = `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;"><p role="alert" tabindex="-1" style="flex:1;font-size:12px;color:#B91C1C;margin:0;">${t('handoff.error', this.config.locale)}</p><button type="button" class="cw-handoff-close" aria-label="${t('handoff.close', this.config.locale)}">&times;</button></div>`;
-        this.handoffEl.querySelector('.cw-handoff-close')?.addEventListener('click', () => this.dismissHandoffForm());
+        showInlineError('handoff.error');
       }
     } catch {
-      this.handoffEl.innerHTML = `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;"><p role="alert" tabindex="-1" style="flex:1;font-size:12px;color:#B91C1C;margin:0;">${t('handoff.network_error', this.config.locale)}</p><button type="button" class="cw-handoff-close" aria-label="${t('handoff.close', this.config.locale)}">&times;</button></div>`;
-      this.handoffEl.querySelector('.cw-handoff-close')?.addEventListener('click', () => this.dismissHandoffForm());
+      showInlineError('handoff.network_error');
+    } finally {
+      this.handoffSubmitting = false;
+      const btn = this.handoffEl?.querySelector('.cw-handoff-submit') as HTMLButtonElement | null;
+      if (btn) btn.disabled = false;
     }
-    // Replacing the form would otherwise drop focus to <body>.
-    (this.handoffEl.querySelector('p[tabindex]') as HTMLElement | null)?.focus();
   }
 
   /**
@@ -1783,6 +1904,10 @@ export class ChatWidget {
   send(): void {
     const text = this.inputEl?.value.trim();
     if (!text || this.isStreaming || text.length > 2000) return;
+    // Cross-tab double-send guard (P1-5): another tab is mid-turn on
+    // this session — keep the typed text instead of sending a duplicate.
+    const idempotencyKey = this.isAwaitingToken() ? '' : this.claimSendLock(text);
+    if (idempotencyKey === null) return;
 
     this.inputEl!.value = '';
     this.inputEl!.style.height = 'auto';
@@ -1796,8 +1921,8 @@ export class ChatWidget {
       return;
     }
     this.addMessage({ role: 'user', content: text });
-    if (isHighIntentLeadMessage(text)) this.maybeShowHandoffForm();
-    this.streamResponse(text);
+    if (isHighIntentLeadMessage(text)) this.maybeShowHandoffForm({ explicit: true });
+    this.streamResponse(text, idempotencyKey || undefined);
   }
 
   private fadeOutStarterChips(): void {
@@ -1813,6 +1938,8 @@ export class ChatWidget {
 
   private sendStarterPrompt(text: string): void {
     if (!text || this.isStreaming) return;
+    const idempotencyKey = this.isAwaitingToken() ? '' : this.claimSendLock(text);
+    if (idempotencyKey === null) return;
     this.fadeOutStarterChips();
     this.clearUiState();
     if (this.isAwaitingToken()) {
@@ -1820,12 +1947,13 @@ export class ChatWidget {
       return;
     }
     this.addMessage({ role: 'user', content: text });
-    if (isHighIntentLeadMessage(text)) this.maybeShowHandoffForm();
-    this.streamResponse(text);
+    if (isHighIntentLeadMessage(text)) this.maybeShowHandoffForm({ explicit: true });
+    this.streamResponse(text, idempotencyKey || undefined);
   }
 
   private async requestHumanAgent(): Promise<void> {
     if (this.isStreaming || this.humanRequestInFlight) return;
+    if (this.claimSendLock('__human_request__') === null) return;
     this.humanRequestInFlight = true;
     this.humanTakeoverRequested = true;
     const msg = t('human.request', this.config.locale);
@@ -1850,7 +1978,7 @@ export class ChatWidget {
       // Also surface the contact form so the visitor can leave an email
       // for the reply (creates/updates the lead on the same handoff).
       assistantMsg.content = res.ok ? t('human.sent', this.config.locale) : t('human.failure', this.config.locale);
-      if (res.ok) this.maybeShowHandoffForm();
+      if (res.ok) this.maybeShowHandoffForm({ explicit: true });
       if (!res.ok) console.warn(`[BurFlow Widget] Talk to Human failed: HTTP ${res.status}`);
     } catch (err: any) {
       console.warn('[BurFlow Widget] Talk to Human error:', err?.message || err);
@@ -1860,12 +1988,14 @@ export class ChatWidget {
       // click permanently blocked send()/chips for the session.
       assistantMsg.streaming = false;
       this.humanRequestInFlight = false;
+      this.releaseSendLock();
       this.updateMessageContent(assistantMsg);
       this.scrollToBottom();
     }
   }
 
-  private async streamResponse(userMessage: string): Promise<void> {
+  private async streamResponse(userMessage: string, idempotencyKey?: string): Promise<void> {
+    const turnKey = idempotencyKey || this.activeIdempotencyKey || undefined;
     this.isStreaming = true;
     this.updateSendButton();
     // Stale-clear: last turn's product cards/citations must never render
@@ -1923,6 +2053,7 @@ export class ChatWidget {
       onTokenRefreshed: (token: string) => { this.config.widgetToken = token; },
       sessionId: this.config.sessionId,
       message: userMessage,
+      idempotencyKey: turnKey,
       signal: this.abortController.signal,
       onToken: (delta) => {
         assistantMsg.content += delta;
@@ -2007,6 +2138,7 @@ export class ChatWidget {
             tryAgainBtn.addEventListener('mouseleave', () => { tryAgainBtn.style.background = '#fff'; });
             tryAgainBtn.addEventListener('click', () => {
               if (this.isStreaming) return;
+              this.removedMessageIds.add(assistantMsg.id);
               this.messages = this.messages.filter((m) => m.id !== assistantMsg.id);
               const el = this.messagesEl?.querySelector(`[data-message-id="${assistantMsg.id}"]`);
               el?.remove();
@@ -2046,6 +2178,7 @@ export class ChatWidget {
       this.updateSendButton();
     }
     this.hideTypingIndicator();
+    this.releaseSendLock(turnKey);
   }
 
   abort(): void {
@@ -2056,6 +2189,8 @@ export class ChatWidget {
   }
 
   resetConversation(): void {
+    this.releaseSendLock();
+    const oldMsgKey = this.getMessageStorageKey();
     this.abort();
     this.pendingSends = [];
     this.welcomeMessageId = null;
@@ -2083,11 +2218,16 @@ export class ChatWidget {
         window.localStorage.setItem(key, wrapped);
       } catch { /* ignore */ }
     }
-    // Clear stored messages for the new session
+    // Clear stored messages for the new session, and the old session's
+    // transcript so it does not linger as an orphan (P2-8 partial).
     const msgKey = this.getMessageStorageKey();
     if (msgKey) {
       try { window.localStorage.removeItem(msgKey); } catch { /* ignore */ }
     }
+    if (oldMsgKey && oldMsgKey !== msgKey) {
+      try { window.localStorage.removeItem(oldMsgKey); } catch { /* ignore */ }
+    }
+    this.removedMessageIds.clear();
     this.lastAgentSeq = 0;
     this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }).id;
     this.renderInitialActions();
@@ -2581,7 +2721,7 @@ export class ChatWidget {
 
   private handleActionButton(button: SmartButton): void {
     if (isHighIntentLeadMessage(button.label) || isHighIntentLeadMessage(button.payload)) {
-      this.maybeShowHandoffForm();
+      this.maybeShowHandoffForm({ explicit: true });
     }
     switch (button.action) {
       case 'send_text':
@@ -2646,7 +2786,7 @@ export class ChatWidget {
     btn.className = 'cw-cta';
     btn.textContent = label;
     btn.style.cssText = `width:100%;padding:10px 14px;min-height:44px;border:none;border-radius:10px;background:${this.config.primaryColor || '#006248'};color:#fff;font-weight:700;cursor:pointer;font-size:13px;`;
-    btn.addEventListener('click', () => { if (isHighIntentLeadMessage(label)) this.maybeShowHandoffForm(); this.openSafeUrl(link); });
+    btn.addEventListener('click', () => { if (isHighIntentLeadMessage(label)) this.maybeShowHandoffForm({ explicit: true }); this.openSafeUrl(link); });
     wrapper.appendChild(btn);
     return wrapper;
   }
@@ -2760,16 +2900,75 @@ export class ChatWidget {
     return null;
   }
 
+  /** Identity of a stored/rendered message for merge + dedupe: local id,
+   *  plus stable server id / operator sequence when present. */
+  private static messageKeys(m: { id?: string; serverId?: string; sender?: string; sequenceNumber?: number }): string[] {
+    const keys: string[] = [];
+    if (m.id) keys.push(`id:${m.id}`);
+    if (m.serverId) keys.push(`srv:${m.serverId}`);
+    if (m.sender === 'agent' && typeof m.sequenceNumber === 'number' && m.sequenceNumber > 0) {
+      keys.push(`seq:${m.sequenceNumber}`);
+    }
+    return keys;
+  }
+
+  private parseStoredMessages(raw: string | null): ChatMessage[] {
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const out: ChatMessage[] = [];
+      const seen = new Set<string>();
+      for (const m of parsed.slice(-50)) {
+        if (!m || typeof m.content !== 'string' || !m.content.trim() || !m.role) continue;
+        const msg: ChatMessage = {
+          id: typeof m.id === 'string' && m.id ? m.id : nextId(),
+          role: m.role,
+          content: m.content,
+          timestamp: typeof m.timestamp === 'number' ? m.timestamp : Date.now(),
+          sender: m.sender === 'agent' ? 'agent' : undefined,
+          sequenceNumber: typeof m.sequenceNumber === 'number' ? m.sequenceNumber : undefined,
+          serverId: typeof m.serverId === 'string' ? m.serverId : undefined,
+        };
+        const keys = ChatWidget.messageKeys(msg);
+        if (keys.some((k) => seen.has(k))) continue;
+        // Legacy transcripts (pre-P1-4 fix) accumulated operator copies
+        // with no seq/serverId on every reload; collapse exact
+        // consecutive agent duplicates so old histories heal on load.
+        const prev = out[out.length - 1];
+        if (msg.sender === 'agent' && !msg.serverId && !msg.sequenceNumber
+          && prev?.sender === 'agent' && prev.content === msg.content) continue;
+        keys.forEach((k) => seen.add(k));
+        out.push(msg);
+      }
+      return out;
+    } catch { return []; }
+  }
+
   private saveMessages(): void {
     const key = this.getMessageStorageKey();
     if (!key) return;
     try {
-      const toSave = this.messages.filter((m) => m.content && m.content.trim()).slice(-50).map((m) => ({
+      // Merge-before-write (P1-5): union with whatever another tab has
+      // stored for this session, so a stale tab's save can never wipe
+      // turns it has not seen. In-memory copies win for the same id
+      // (streaming content updates); locally removed ids stay removed.
+      const stored = this.parseStoredMessages(window.localStorage.getItem(key));
+      const mine = this.messages.filter((m) => m.content && m.content.trim());
+      const myKeys = new Set(mine.flatMap((m) => ChatWidget.messageKeys(m)));
+      const merged = [
+        ...stored.filter((m) => !this.removedMessageIds.has(m.id)
+          && !ChatWidget.messageKeys(m).some((k) => myKeys.has(k))),
+        ...mine,
+      ].sort((a, b) => a.timestamp - b.timestamp).slice(-50);
+      const toSave = merged.map((m) => ({
         id: m.id,
         role: m.role,
         content: m.content,
         timestamp: m.timestamp,
         sender: m.sender,
+        sequenceNumber: m.sequenceNumber,
+        serverId: m.serverId,
       }));
       window.localStorage.setItem(key, JSON.stringify(toSave));
     } catch { /* ignore quota errors */ }
@@ -2779,23 +2978,17 @@ export class ChatWidget {
     const key = this.getMessageStorageKey();
     if (!key) return;
     try {
-      const stored = window.localStorage.getItem(key);
-      if (!stored) return;
-      const parsed = JSON.parse(stored);
-      if (!Array.isArray(parsed) || parsed.length === 0) return;
-      for (const m of parsed) {
-        if (m && typeof m.content === 'string' && m.content.trim() && m.role) {
-          const msg: ChatMessage = {
-            id: m.id || nextId(),
-            role: m.role,
-            content: m.content,
-            timestamp: m.timestamp || Date.now(),
-            sender: m.sender,
-          };
-          this.messages.push(msg);
-          this.renderMessage(msg);
+      const restored = this.parseStoredMessages(window.localStorage.getItem(key));
+      for (const msg of restored) {
+        this.messages.push(msg);
+        this.renderMessage(msg);
+        if (msg.sender === 'agent' && msg.sequenceNumber) {
+          // Reload must resume polling after the last operator message
+          // already on screen, not from 0 (P1-4 duplicate accumulation).
+          this.lastAgentSeq = Math.max(this.lastAgentSeq, msg.sequenceNumber);
         }
       }
+      if (restored.length === 0) return;
       // A lone restored assistant message is the earlier welcome greeting:
       // let fresh config refresh it instead of pinning stale copy forever.
       if (this.messages.length === 1 && this.messages[0].role === 'assistant' && !this.messages[0].sender) {
@@ -2803,6 +2996,102 @@ export class ChatWidget {
       }
       this.scrollToBottom();
     } catch { /* ignore parse errors */ }
+  }
+
+  /** Another tab wrote this session's transcript: merge its new turns
+   *  into this tab (render + adopt) instead of diverging (P1-5). */
+  private handleStorageSync(e: StorageEvent): void {
+    const key = this.getMessageStorageKey();
+    if (!key || e.key !== key || !e.newValue) return;
+    const incoming = this.parseStoredMessages(e.newValue);
+    const known = new Set(this.messages.flatMap((m) => ChatWidget.messageKeys(m)));
+    let added = 0;
+    for (const msg of incoming) {
+      if (this.removedMessageIds.has(msg.id)) continue;
+      if (ChatWidget.messageKeys(msg).some((k) => known.has(k))) continue;
+      this.messages.push(msg);
+      this.renderMessage(msg);
+      if (msg.sender === 'agent' && msg.sequenceNumber) {
+        this.lastAgentSeq = Math.max(this.lastAgentSeq, msg.sequenceNumber);
+      }
+      ChatWidget.messageKeys(msg).forEach((k) => known.add(k));
+      added += 1;
+    }
+    if (added > 0) {
+      this.messages.sort((a, b) => a.timestamp - b.timestamp);
+      this.scrollToBottom();
+      // Persist the union so neither tab's next save drops a turn.
+      this.saveMessages();
+    }
+  }
+
+  private sendLockKey(): string | null {
+    return this.config.sessionId ? `cw_send_lock_${this.config.sessionId}` : null;
+  }
+
+  /**
+   * Cross-tab send lock (P1-5): one in-flight turn per session across
+   * tabs, so the same session cannot double-send (duplicate turns /
+   * booking / lead) from two tabs. Returns the idempotency key for the
+   * turn, or null when another tab holds a fresh lock. A retry of the
+   * same text after a dead tab's lock expired reuses that turn's
+   * idempotency key, so the server can dedupe a possibly-persisted turn.
+   * Lock TTL outlasts the stream ladder + watchdog (90s).
+   */
+  private claimSendLock(text: string): string | null {
+    const key = this.sendLockKey();
+    if (!key) return '';
+    const textHash = `${text.length}:${text.slice(0, 64)}`;
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (raw) {
+        const lock = JSON.parse(raw);
+        if (lock && lock.owner !== this.tabId && typeof lock.expiresAt === 'number'
+          && lock.expiresAt > Date.now()) {
+          return null;
+        }
+        const reuse = lock && lock.textHash === textHash && typeof lock.idempotencyKey === 'string'
+          ? lock.idempotencyKey : null;
+        const idempotencyKey = reuse
+          || `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+        window.localStorage.setItem(key, JSON.stringify({
+          owner: this.tabId, expiresAt: Date.now() + 95_000, idempotencyKey, textHash,
+        }));
+        this.activeIdempotencyKey = idempotencyKey;
+        return idempotencyKey;
+      }
+    } catch { /* storage unavailable — fall through to unlocked send */ }
+    try {
+      const idempotencyKey = `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+      window.localStorage.setItem(key, JSON.stringify({
+        owner: this.tabId, expiresAt: Date.now() + 95_000, idempotencyKey, textHash,
+      }));
+      this.activeIdempotencyKey = idempotencyKey;
+      return idempotencyKey;
+    } catch {
+      // Private mode etc.: no cross-tab lock possible; send unlocked
+      // rather than blocking the visitor entirely.
+      this.activeIdempotencyKey = null;
+      return '';
+    }
+  }
+
+  private releaseSendLock(expectedKey?: string): void {
+    const key = this.sendLockKey();
+    if (!expectedKey || this.activeIdempotencyKey === expectedKey) {
+      this.activeIdempotencyKey = null;
+    }
+    if (!key) return;
+    try {
+      const raw = window.localStorage.getItem(key);
+      const lock = raw ? JSON.parse(raw) : null;
+      // Only remove our own lock, and only the turn we mean to release —
+      // a late settle must not unlock a newer turn from this tab.
+      if (lock?.owner === this.tabId
+        && (!expectedKey || lock.idempotencyKey === expectedKey)) {
+        window.localStorage.removeItem(key);
+      }
+    } catch { /* ignore */ }
   }
 
   private isSafeUrl(url: string | undefined | null): boolean {

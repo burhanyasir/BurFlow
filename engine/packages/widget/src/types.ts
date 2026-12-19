@@ -43,6 +43,9 @@ export interface ChatMessage {
   sender?: 'agent';
   /** Server-side sequence number used to dedupe polled operator messages. */
   sequenceNumber?: number;
+  /** Stable server message id (operator messages) — dedupe key that
+   *  survives reload alongside sequenceNumber. */
+  serverId?: string;
 }
 
 export interface SmartButton {
@@ -95,6 +98,9 @@ export interface StreamClientOptions {
   widgetToken?: string;
   sessionId?: string;
   message?: string;
+  /** Caller-supplied idempotency key (cross-tab send lock reuses the
+   *  same key when the same text is retried after a dead tab). */
+  idempotencyKey?: string;
   onToken: (delta: string) => void;
   onDone: (finishReason: string) => void;
   onComplete: (fullContent: string, turnId: string) => void;
