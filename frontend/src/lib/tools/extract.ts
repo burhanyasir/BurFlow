@@ -57,7 +57,11 @@ async function extractDocxText(bytes: Uint8Array): Promise<string> {
     .replace(/<w:br[^>]*\/>/g, '\n')
     .replace(/<w:p[^>]*>/g, '\n')
     .replace(/<[^>]+>/g, '');
-  return decodeXmlEntities(body).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const text = decodeXmlEntities(body).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (text.length === 0) {
+    throw new Error('No extractable text found in this DOCX — it may be empty or image-only. Try a DOCX with selectable text, or paste the content instead.');
+  }
+  return text;
 }
 
 /* ── PDF: FlateDecode streams → text operators ────────────── */
@@ -134,12 +138,18 @@ export function formatFromFileName(name: string): ExtractableFormat | null {
   const ext = name.split('.').pop()?.toLowerCase() ?? '';
   const map: Record<string, ExtractableFormat> = {
     txt: 'txt', md: 'md', markdown: 'md', csv: 'csv', json: 'json', xml: 'xml',
-    html: 'html', htm: 'html', rtf: 'rtf', pdf: 'pdf', docx: 'docx', doc: 'docx',
+    html: 'html', htm: 'html', rtf: 'rtf', pdf: 'pdf', docx: 'docx',
   };
   return map[ext] ?? null;
 }
 
 export async function extractTextFromFile(file: File): Promise<{ text: string; format: ExtractableFormat | null }> {
+  // Legacy .doc is a binary OLE format, not a ZIP of XML — routing it to
+  // the DOCX reader (or decoding it as text) only ever produced garbage
+  // or an empty result that looked like success. Fail honestly instead.
+  if (/\.doc$/i.test(file.name)) {
+    throw new Error('Legacy .doc files are not supported. Save the document as .docx (or PDF/TXT/Markdown) and try again.');
+  }
   const format = formatFromFileName(file.name);
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (format === 'docx') return { text: await extractDocxText(bytes), format };

@@ -133,6 +133,7 @@ export class KnowledgePipeline {
       this.updateStatus(documentId, 'chunking');
 
       const chunks = await this.chunker.chunk(normalized, chunkingConfig);
+      this.assertHasReadableChunks(chunks);
       this.updateStatus(documentId, 'embedding');
 
       const embedded = await this.embedder.embed(chunks, embeddingConfig);
@@ -213,6 +214,7 @@ export class KnowledgePipeline {
       const normalized = await this.normalizer.normalize(parsed);
       this.updateStatus(documentId, 'chunking');
       const chunks = await this.chunker.chunk(normalized, chunkingConfig);
+      this.assertHasReadableChunks(chunks);
       this.updateStatus(documentId, 'embedding');
       const embedded = await this.embedder.embed(chunks, embeddingConfig);
       this.updateStatus(documentId, 'indexed');
@@ -263,6 +265,33 @@ export class KnowledgePipeline {
       this.updateStatus(documentId, 'failed', message);
       throw err;
     }
+  }
+
+  /**
+   * Zero readable chunks is a failure, not a publish: an empty/scanned/
+   * corrupted document previously reached 'published' with no knowledge
+   * while the UI showed the upload as successful. Throwing here lands
+   * the queue row in 'failed' with this message via the callers' catch.
+   */
+  private assertHasReadableChunks(chunks: Chunk[]): void {
+    const hasText = chunks.some((c) => typeof c?.content === 'string' && c.content.trim().length > 0);
+    if (!hasText) {
+      throw new Error('No readable text could be extracted from this document (0 chunks). It may be empty, scanned/image-only, or a binary file sent without text extraction.');
+    }
+  }
+
+  /**
+   * Mark a published document failed when the durable kb_chunks persist
+   * that follows publishing fails in the background. Guarded to
+   * 'published' so a concurrent duplicate processing attempt can never
+   * clobber a document that is still processing or already failed.
+   * Returns true when the row was transitioned.
+   */
+  failPublishedDocument(documentId: string, error: string): boolean {
+    const result = this.db.prepare(
+      "UPDATE knowledge_queue SET status = 'failed', error = ?, updated_at = ? WHERE document_id = ? AND status = 'published'"
+    ).run(error, new Date().toISOString(), documentId);
+    return result.changes > 0;
   }
 
   private updateStatus(documentId: string, status: DocumentStatus, error?: string): void {

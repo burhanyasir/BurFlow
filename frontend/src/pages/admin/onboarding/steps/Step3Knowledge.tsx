@@ -198,7 +198,7 @@ export function Step3Knowledge({
             <span className="mb-1 block text-sm font-medium text-foreground">Optional: add supporting documents</span>
             <span className="block text-xs text-muted-foreground">Tap to choose files, or drag and drop. Helpful for pricing sheets, service notes, or extra FAQ context (PDF, DOCX, TXT, Markdown)</span>
           </button>
-          <input ref={fileInputRef} type="file" multiple accept=".pdf,.docx,.doc,.txt,.md,.markdown" className="hidden" aria-hidden="true" tabIndex={-1} onChange={e => handleFiles(e.target.files)} />
+          <input ref={fileInputRef} type="file" multiple accept=".pdf,.docx,.txt,.md,.markdown" className="hidden" aria-hidden="true" tabIndex={-1} onChange={e => handleFiles(e.target.files)} />
 
           {data.files.length > 0 && (
             <div className="mt-4 space-y-2">

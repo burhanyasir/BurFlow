@@ -12,7 +12,7 @@ export default function ChatWordDataPage() {
     >
       <ChatDataTool
         tool={tool}
-        accept=".docx,.doc,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         fileLabel="or upload a Word document"
         pasteLabel="Or paste document text"
         placeholder="Upload a .docx file on the left, or paste document text here…"

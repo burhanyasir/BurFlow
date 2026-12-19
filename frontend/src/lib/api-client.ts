@@ -1,4 +1,5 @@
 import { storage } from './storage';
+import { prepareKnowledgeUpload } from './knowledge-upload';
 
 // Canonical meaning of VITE_API_URL: the API base INCLUDING the /api suffix
 // (e.g. "https://api.example.com/api"). Leave it unset/empty for same-origin
@@ -13,16 +14,6 @@ export interface ApiResponse<T = unknown> {
 
 interface RequestOptions {
   parseAs?: 'json' | 'text';
-}
-
-function inferSourceType(filename: string): string {
-  const normalized = filename.toLowerCase();
-  if (normalized.endsWith('.pdf')) return 'pdf';
-  if (normalized.endsWith('.docx') || normalized.endsWith('.doc')) return 'docx';
-  if (normalized.endsWith('.md') || normalized.endsWith('.markdown')) return 'markdown';
-  if (normalized.endsWith('.html')) return 'html';
-  if (normalized.endsWith('.faq')) return 'faq';
-  return 'text';
 }
 
 class ApiClient {
@@ -104,12 +95,13 @@ class ApiClient {
 
   async uploadFile(path: string, file: File, onProgress?: (pct: number) => void): Promise<ApiResponse> {
     if (path === '/knowledge/upload') {
-      const content = await file.text();
-      return this.request<ApiResponse>('POST', path, {
-        filename: file.name,
-        sourceType: inferSourceType(file.name),
-        content,
-      });
+      // PDF/DOCX are extracted to real text in the browser first;
+      // file.text() on binary corrupted the document and the server
+      // indexed garbage/nothing while the UI showed "uploaded".
+      // prepareKnowledgeUpload throws on empty extraction / .doc, so
+      // the caller shows a failed status instead of uploaded 100%.
+      const payload = await prepareKnowledgeUpload(file);
+      return this.request<ApiResponse>('POST', path, payload);
     }
 
     return new Promise((resolve, reject) => {

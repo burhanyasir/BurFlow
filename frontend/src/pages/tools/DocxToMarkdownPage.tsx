@@ -12,7 +12,7 @@ export default function DocxToMarkdownPage() {
     >
       <ConverterTool
         tool={tool}
-        accept=".docx,.doc,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         allowPaste={false}
         allowSample={false}
         note={
