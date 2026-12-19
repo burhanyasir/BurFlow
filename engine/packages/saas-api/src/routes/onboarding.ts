@@ -4,6 +4,7 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { authMiddleware, isDemoSeedAllowed, allowedDomainsForWebsite } from '../middleware/auth';
 import { requireJsonObject, validateRequiredString, validationError } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
+import { canonicalBusinessType } from '@conversation-engine/conversation-orchestrator';
 
 const logger = createLogger('saas-api:onboarding');
 
@@ -82,7 +83,14 @@ export function createOnboardingRoutes(
           : typeof currentStep === 'number' ? (ONBOARDING_STEPS[currentStep] ?? existing.currentStep) : existing.currentStep,
         completionPercentage: pct,
         onboardingStatus: finished ? 'completed' : completed.length > 0 ? 'in_progress' : 'not_started',
-        businessType, primaryWebsite, businessProfile,
+        // Frontend sends the owner-picked industry label ("Home &
+        // Living"); store the canonical vertical ("home") so every
+        // reader sees one type vocabulary. Unmapped labels keep
+        // their raw text; non-strings are ignored, never stored.
+        businessType: typeof businessType === 'string' && businessType.trim()
+          ? (canonicalBusinessType({ businessType: businessType.trim() }) || businessType.trim().slice(0, 120))
+          : undefined,
+        primaryWebsite, businessProfile,
         completedAt: finished ? (existing.completedAt || new Date().toISOString()) : existing.completedAt,
         // widgetInstalled / firstSuccessfulConversation / demoDataLoaded
         // are server-derived only (verify-install, chat, seed endpoint);

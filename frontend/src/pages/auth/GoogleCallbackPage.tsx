@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { AuthLayout } from './AuthLayout';
 import { useAuth } from '../../lib/auth-context';
 import { useToast } from '../../components/ui/Toast';
+import { consumePendingScannedSite, writeScannedSiteCarry } from '../../lib/scanned-site';
 
 /**
  * Landing page for the Google sign-in redirect. The API sends the
@@ -29,7 +30,11 @@ export default function GoogleCallbackPage() {
       return;
     }
     completeGoogleLogin(token)
-      .then(() => {
+      .then((userId) => {
+        // Scanned-site signup via Google: transfer the stashed URL
+        // into this account's onboarding carry (email path parity).
+        const scanned = consumePendingScannedSite();
+        if (scanned && userId) writeScannedSiteCarry(userId, scanned);
         addToast('Welcome to BurFlow.', 'success');
         navigate(safeNext, { replace: true });
       })

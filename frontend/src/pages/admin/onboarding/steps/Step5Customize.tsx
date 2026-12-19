@@ -95,6 +95,7 @@ export function Step5Customize({ data, businessProfile, onChange }: Props) {
               value={data.placeholder}
               onChange={e => onChange('placeholder', e.target.value)}
             />
+            <p className="text-xs text-muted-foreground mt-1">Preview only for now — this text is not saved to the live widget yet.</p>
           </div>
 
           <div>

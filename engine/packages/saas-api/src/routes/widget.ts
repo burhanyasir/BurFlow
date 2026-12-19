@@ -371,6 +371,41 @@ export function sanitizeWidgetConfig(body: unknown): SanitizeResult {
 }
 
 /**
+ * Merge an owner-submitted (already sanitized) businessProfile over the
+ * stored one instead of replacing it. The stored profile carries
+ * scan-derived fields the owner payload never contains
+ * (_businessTypeSource, systemPromptHint, description, ctaTexts);
+ * replacing the JSON wholesale on every onboarding/dashboard save wiped
+ * the scan's vertical type and prompt hint, leaving a generic widget.
+ * Incoming keys win per-key; untouched stored keys survive. When the
+ * owner actually changes the type/industry, mark it explicit so a
+ * rescan never overwrites the owner's choice; re-sending the same
+ * scan-derived type (dashboard round-trip) keeps its scan source.
+ */
+export function mergeBusinessProfile(
+  existing: unknown,
+  incoming: Record<string, unknown>,
+): Record<string, unknown> {
+  const base = (existing && typeof existing === 'object' && !Array.isArray(existing))
+    ? existing as Record<string, unknown> : {};
+  const merged: Record<string, unknown> = { ...base, ...incoming };
+  const typeOf = (p: Record<string, unknown>) =>
+    [p.business_type, p.businessType, p.industry]
+      .find((v) => typeof v === 'string' && v.trim()) as string | undefined;
+  const incomingType = typeOf(incoming);
+  // `industry` is only ever written by owner paths (scan writes
+  // business_type), so its presence is an owner declaration even when
+  // it names the same vertical the scan found. A bare business_type
+  // round-trip from the dashboard keeps the scan source.
+  const ownerDeclaredIndustry = typeof incoming.industry === 'string' && incoming.industry.trim();
+  if (ownerDeclaredIndustry
+    || (incomingType && incomingType.trim().toLowerCase() !== (typeOf(base) || '').trim().toLowerCase())) {
+    merged._businessTypeSource = 'explicit';
+  }
+  return merged;
+}
+
+/**
  * Public widget config whitelist. The widget token is minted for any
  * visitor of the tenant's site, so anything returned alongside it is
  * effectively public. Only display fields may leave the server here —
@@ -1184,6 +1219,14 @@ export function createWidgetRoutes(
       if (!result.ok) {
         return res.status(400).json({ error: result.error });
       }
+      // Merge, never replace, the stored business profile: a partial
+      // owner payload must not wipe scan-derived type/prompt fields.
+      if (result.data.businessProfile) {
+        result.data.businessProfile = mergeBusinessProfile(
+          widgetConfigRepo.get(req.tenantId)?.businessProfile,
+          result.data.businessProfile as Record<string, unknown>,
+        );
+      }
       const config = widgetConfigRepo.upsert(req.tenantId, result.data);
       configCache.delete(req.tenantId); companyNameCache.delete(req.tenantId); invalidateWidgetAuthCache(req.tenantId);
       res.json({ config });
@@ -1213,6 +1256,14 @@ export function createWidgetRoutes(
       const result = sanitizeWidgetConfig(bodyWithoutTenant);
       if (!result.ok) {
         return res.status(400).json({ error: result.error });
+      }
+      // Merge, never replace, the stored business profile: a partial
+      // owner payload must not wipe scan-derived type/prompt fields.
+      if (result.data.businessProfile) {
+        result.data.businessProfile = mergeBusinessProfile(
+          widgetConfigRepo.get(req.tenantId)?.businessProfile,
+          result.data.businessProfile as Record<string, unknown>,
+        );
       }
       const config = widgetConfigRepo.upsert(req.tenantId, result.data);
       configCache.delete(req.tenantId); companyNameCache.delete(req.tenantId); invalidateWidgetAuthCache(req.tenantId);

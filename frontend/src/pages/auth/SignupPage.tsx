@@ -6,6 +6,7 @@ import { useAuth } from '../../lib/auth-context';
 import { useToast } from '../../components/ui/Toast';
 import { GoogleButton, AuthDivider } from './GoogleButton';
 import { planIntentFromSearchParams, postSignupPathForPlan, planDisplayName } from '../../lib/plan-intent';
+import { stashPendingScannedSite, writeScannedSiteCarry } from '../../lib/scanned-site';
 
 function PasswordStrength({ password }: { password: string }) {
   const strength = useMemo(() => {
@@ -117,20 +118,13 @@ export default function SignupPage() {
     if (!validate()) return;
     setLoading(true);
     try {
-      const userId = await signup(email.trim().toLowerCase(), password, name.trim(), companyName.trim() || undefined);
+      const userId = await signup(
+        email.trim().toLowerCase(), password, name.trim(),
+        companyName.trim() || undefined,
+        normalizedScannedUrl || undefined,
+      );
       if (normalizedScannedUrl && userId) {
-        try {
-          const fresh = {
-            currentStep: 0,
-            completedSteps: [],
-            workspace: { name: '', website: normalizedScannedUrl, industry: '', tenantId: null, slug: null },
-            knowledge: { files: [], websites: [normalizedScannedUrl], faqs: '', uploaded: false, knowledgeBaseId: null },
-            onboardingComplete: false,
-            demoDataLoaded: false,
-          };
-          localStorage.setItem(`onboarding_v2_progress:${userId}`, JSON.stringify(fresh));
-          localStorage.removeItem('onboarding_v2_progress');
-        } catch { /* storage unavailable — signup still works */ }
+        writeScannedSiteCarry(userId, normalizedScannedUrl);
       }
       addToast('Welcome to BurFlow. Your sales agent workspace is ready.', 'success');
       // Scanned-site signups go straight into setup with the URL
@@ -173,7 +167,10 @@ export default function SignupPage() {
         </div>
       )}
       <div className="space-y-4 mb-4">
-        <GoogleButton next={planIntent && !normalizedScannedUrl ? postSignupPathForPlan(planIntent) : normalizedScannedUrl ? '/dashboard/onboarding' : '/dashboard'} />
+        <GoogleButton
+          next={planIntent && !normalizedScannedUrl ? postSignupPathForPlan(planIntent) : normalizedScannedUrl ? '/dashboard/onboarding' : '/dashboard'}
+          onBeforeNavigate={() => stashPendingScannedSite(normalizedScannedUrl)}
+        />
         <AuthDivider />
       </div>
       <form onSubmit={handleSubmit} className="space-y-4">

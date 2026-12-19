@@ -6,12 +6,12 @@ import type { AuthState, AuthUser, AuthTenant } from './auth-types';
 
 interface AuthContextValue extends AuthState {
   login: (email: string, password: string) => Promise<void>;
-  signup: (email: string, password: string, name: string, companyName?: string) => Promise<string>;
+  signup: (email: string, password: string, name: string, companyName?: string, websiteUrl?: string) => Promise<string>;
   logout: () => void;
   refreshUser: () => Promise<void>;
   updateProfile: (name?: string, avatarUrl?: string) => Promise<void>;
   switchWorkspace: (subTenantId: string) => Promise<AuthTenant | null>;
-  completeGoogleLogin: (token: string) => Promise<void>;
+  completeGoogleLogin: (token: string) => Promise<string>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -105,8 +105,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(user, tenant);
   }, [setUser]);
 
-  const signup = useCallback(async (email: string, password: string, name: string, companyName?: string) => {
-    const data = await authClient.signup(email.trim().toLowerCase(), password, name, companyName);
+  const signup = useCallback(async (email: string, password: string, name: string, companyName?: string, websiteUrl?: string) => {
+    const data = await authClient.signup(email.trim().toLowerCase(), password, name, companyName, websiteUrl);
     const user = { id: data.user.id, email: data.user.email, name: data.user.name, emailVerified: data.user.emailVerified ?? false, role: decodeTokenRole(data.token) };
     const tenant = data.tenant ? { id: data.tenant.id, name: data.tenant.name, slug: data.tenant.slug, plan: data.tenant.plan } : null;
     storage.setAuthSession(data.token, user, tenant);
@@ -156,6 +156,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const tenant = primaryTenant ? { id: primaryTenant.id, name: primaryTenant.name, slug: primaryTenant.slug, plan: primaryTenant.plan, subscriptionStatus: primaryTenant.subscriptionStatus } : null;
     storage.setAuthSession(token, user, tenant);
     setUser(user, tenant);
+    return user.id;
   }, [setUser]);
 
   return (

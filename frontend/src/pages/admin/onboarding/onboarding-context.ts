@@ -83,6 +83,8 @@ export interface OnboardingData {
     verifySkipped: boolean;
   };
   testMessages: ChatMessage[];
+  /** Step 5 fields the user actually edited; only these are saved. */
+  customTouched: string[];
   demoDataLoaded: boolean;
   onboardingComplete: boolean;
 }
@@ -101,6 +103,7 @@ const defaultData: OnboardingData = {
   },
   embed: { agentId: '', widgetToken: null, snippet: null, widgetVerified: false, verifySkipped: false },
   testMessages: [],
+  customTouched: [],
   demoDataLoaded: false,
   onboardingComplete: false,
 };
@@ -132,6 +135,10 @@ function loadSaved(): OnboardingData {
         custom: { ...defaultData.custom, ...(parsed.custom || {}) },
         embed: { ...defaultData.embed, ...(parsed.embed || {}) },
         testMessages: Array.isArray(parsed.testMessages) ? parsed.testMessages : [],
+        customTouched: Array.isArray(parsed.customTouched)
+          ? parsed.customTouched.filter((f: unknown) => typeof f === 'string')
+          : (Object.keys(defaultData.custom) as Array<keyof OnboardingData['custom']>)
+              .filter((f) => JSON.stringify((parsed.custom || {})[f]) !== JSON.stringify(defaultData.custom[f])),
       };
       // Purge any previously fabricated local tenant: it never existed on
       // the server, so its snippet could never work. Force re-creation.
@@ -194,7 +201,9 @@ export function useOnboardingState() {
 
   const updateCustom = useCallback((field: string, value: any) => {
     setData(prev => {
-      const next = { ...prev, custom: { ...prev.custom, [field]: value } };
+      const customTouched = prev.customTouched.includes(field)
+        ? prev.customTouched : [...prev.customTouched, field];
+      const next = { ...prev, custom: { ...prev.custom, [field]: value }, customTouched };
       persist(next);
       return next;
     });
@@ -311,6 +320,37 @@ export function useOnboardingState() {
       throw new Error('Could not reach the server, so your workspace was not created. Check your connection and try again.');
     }
   }, [data.workspace.name, data.workspace.website, data.workspace.industry, persist, refreshUser]);
+
+  /**
+   * Step 2 Continue: persist name/website/industry on the server.
+   * Signup auto-creates a tenant, so most users already have one —
+   * their edits must PUT to it, not be silently dropped while the UI
+   * claims they were saved. No tenant yet -> create one.
+   */
+  const saveWorkspace = useCallback(async (): Promise<void> => {
+    if (!data.workspace.tenantId) {
+      await createWorkspace();
+      return;
+    }
+    const website = normalizeWebsiteUrl(data.workspace.website);
+    await apiClient.put(`/tenants/${data.workspace.tenantId}`, {
+      name: data.workspace.name,
+      website: website || data.workspace.website,
+      industry: data.workspace.industry || undefined,
+    });
+    setData(prev => {
+      const websites = website && !prev.knowledge.websites.includes(website)
+        ? [website, ...prev.knowledge.websites]
+        : prev.knowledge.websites;
+      const next = {
+        ...prev,
+        workspace: { ...prev.workspace, website: website || prev.workspace.website },
+        knowledge: { ...prev.knowledge, websites },
+      };
+      persist(next);
+      return next;
+    });
+  }, [data.workspace.tenantId, data.workspace.name, data.workspace.website, data.workspace.industry, createWorkspace, persist]);
 
   const restoreWorkspace = useCallback(async (): Promise<void> => {
     const token = storage.getToken();
@@ -513,17 +553,25 @@ export function useOnboardingState() {
   }, [persist]);
 
   const updateWidgetConfig = useCallback(async (): Promise<void> => {
-    await apiClient.put('/widget/config', {
+    // Save ONLY fields the user edited in Step 5. Sending the full
+    // default form overwrote scan-derived starter options, brand
+    // colour and greeting, turned the input placeholder into the
+    // launcher label, and replaced the stored business profile
+    // (vertical type + prompt hint) with a derived snapshot.
+    // Untouched fields keep whatever the scan/server already set.
+    const touched = new Set(data.customTouched);
+    const payload: Record<string, unknown> = {
       tenantId: data.workspace.tenantId || undefined,
-      primaryColor: data.custom.primaryColor,
-      position: data.custom.position,
-      greeting: data.custom.welcomeMessage,
-      launcherText: data.custom.placeholder,
-      starterOptions: data.custom.suggestedQuestions,
-      logoUrl: data.custom.logo || undefined,
-      businessProfile: getBusinessProfile(),
-    });
-  }, [data.custom, getBusinessProfile]);
+    };
+    if (touched.has('primaryColor')) payload.primaryColor = data.custom.primaryColor;
+    if (touched.has('position')) payload.position = data.custom.position;
+    if (touched.has('welcomeMessage')) payload.greeting = data.custom.welcomeMessage;
+    if (touched.has('suggestedQuestions')) payload.starterOptions = data.custom.suggestedQuestions;
+    if (touched.has('logo') && data.custom.logo) payload.logoUrl = data.custom.logo;
+    // placeholder has no server field yet — it is preview-only and is
+    // never sent (least of all as launcherText).
+    await apiClient.put('/widget/config', payload);
+  }, [data.custom, data.customTouched, data.workspace.tenantId]);
 
   const getWidgetSnippet = useCallback(async (): Promise<string> => {
     // Canonical generator only (lib/widget-snippet) — the server snippet
@@ -672,7 +720,7 @@ export function useOnboardingState() {
     addFile, updateFileStatus, removeFile,
     addWebsite, removeWebsite, updateFaqs,
     addTestMessage, resetOnboarding,
-    createWorkspace, restoreWorkspace, uploadFile: uploadFile as (file: File) => Promise<void>,
+    createWorkspace, saveWorkspace, restoreWorkspace, uploadFile: uploadFile as (file: File) => Promise<void>,
     submitFaqs, crawlWebsites, checkProcessingStatus,
     generateWidgetToken, updateWidgetConfig, getWidgetSnippet,
     verifyInstallation, skipVerification, sendTestMessage,

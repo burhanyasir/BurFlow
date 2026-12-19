@@ -33,8 +33,11 @@ class AuthClient {
     return data as T;
   }
 
-  signup(email: string, password: string, name: string, companyName?: string) {
-    return this.request<{ user: { id: string; email: string; name: string; emailVerified?: boolean }; token: string; tenant: { id: string; name: string; slug: string; plan: string } }>('POST', '/auth/signup', { email, password, name, companyName });
+  signup(email: string, password: string, name: string, companyName?: string, websiteUrl?: string) {
+    // websiteUrl lets the backend seed the widget domain allowlist
+    // and enqueue the first crawl at signup; omitting it left the
+    // widget embeddable from any origin until onboarding completed.
+    return this.request<{ user: { id: string; email: string; name: string; emailVerified?: boolean }; token: string; tenant: { id: string; name: string; slug: string; plan: string } }>('POST', '/auth/signup', { email, password, name, companyName, websiteUrl });
   }
 
   login(email: string, password: string) {
