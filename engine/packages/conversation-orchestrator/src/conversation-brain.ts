@@ -3296,6 +3296,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Bare price ask, no named item ("rates", "value of product",
   // "rat" — Burhan live 2026-12-19 canned decline): list the
   // tenant's own listed prices or a short clarifier.
+  let barePriceReplyText: string | null = null;
   {
     const kbAll = `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`;
     const barePrice = barePriceAskReply(routingMessage, capability, kbAll, visitorLanguage, historyTexts);
@@ -3306,6 +3307,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       && /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(declineReply);
     if (barePrice && (!declineReply || genericCanned)) {
       declineReply = barePrice;
+      barePriceReplyText = barePrice;
       groundingKnowledge = kbAll;
     }
   }
@@ -4835,6 +4837,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // pack card / listed pack price from corpus): the verifier must
   // not replace it with the generic decline — "two vests total?"
   // deflected live while "two vests" answered the same pack total.
+  // Bare-price list is grounded by construction (tenant plan pairs /
+  // priced catalogue cards); a later headline path can shrink the
+  // verifier corpus to one record and the list then reads as
+  // ungrounded (live WagBreeze "price value" generic decline).
+  const isBarePriceReply = !!barePriceReplyText
+    && enrichedResponse === barePriceReplyText;
   const isQuantityReply = !!quantityAsk && !!advancedAnswer
     && enrichedResponse === advancedAnswer
     && /\d+\.\d{2}/.test(enrichedResponse);
@@ -4926,7 +4934,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
-  if (tenantOwnKnowledge && !isOrderFlowReply && !isFillerReply && !isQuantityReply) {
+  if (tenantOwnKnowledge && !isOrderFlowReply && !isFillerReply && !isQuantityReply && !isBarePriceReply) {
     const preVerifyResponse = enrichedResponse;
     enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
     if (enrichedResponse === OUT_OF_KNOWLEDGE_REPLY && preVerifyResponse !== OUT_OF_KNOWLEDGE_REPLY) {
