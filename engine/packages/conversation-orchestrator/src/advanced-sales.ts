@@ -41,6 +41,10 @@ const ROMAN_URDU_WORDS = new Set([
   // Existence/capability verbs: "dog food bechte ho?" read as
   // English and got an English reply (2026-12-19 fuzz batch).
   'bechte', 'bechtay', 'bechty', 'milta', 'milti', 'milte', 'dikhao', 'sakte',
+  // Install/start how-to words: "ise apni website pe kaise lagayen?"
+  // read as English (only "kaise" matched, 6 words) and got an
+  // English reply (2026-12-19 fuzz batch 4).
+  'ise', 'isay', 'apni', 'apna', 'apne', 'lagana', 'lagayen', 'lagaoon', 'shuru',
 ]);
 
 /** Markers that also occur in ordinary English ("do it", "can do",
@@ -851,7 +855,13 @@ export function parseNegatedIntent(message: string): NegatedIntent {
     || /^\s*no\s+(?:demo|booking|appointment|table|reservation|call)\b/.test(m)
     || /\bno\s+(?:demo|booking|appointment|table|reservation|call)\s+(?:please|thanks|thank you)\b/.test(m)
     || /\b(?:demo|booking|appointment)\s+(?:nahi|nhi|nahin)\b/.test(m)
-    || /\b(?:don'?t|do not|dont)\s+(?:book|schedule|reserve)\b/.test(m);
+    || /\b(?:don'?t|do not|dont)\s+(?:book|schedule|reserve)\b/.test(m)
+    // Negated install/setup/start ("website par nahi lagana,
+    // pricing batao" canned-declined live 2026-12-19): the residual
+    // clause is the real ask, exactly like negated booking.
+    || /\b(?:don'?t|do not|dont|never)\s+(?:want|need)\b[^.?!]{0,40}\b(?:install|set[-\s]?up|start|sign[-\s]?up|register)\b/.test(m)
+    || /\b(?:website|site|widget|install|setup|start|shuru|lagana|lagaoon)\b[^,;.!?]{0,30}\b(?:nahi|nhi|nahin)\b/.test(m)
+    || /\b(?:nahi|nhi|nahin)\b[^,;.!?]{0,20}\b(?:lagana|lagaoon|install|setup|start|shuru)\b/.test(m);
   if (!negated) return { negated: false, residual: raw };
   // Residual: drop the negated clause (up to the first clause
   // boundary) and any leading "just/please" filler, keeping the
@@ -861,6 +871,14 @@ export function parseNegatedIntent(message: string): NegatedIntent {
   let residual = raw
     .replace(/^\s*no\s+(?:demo|booking|appointment|table|reservation|call)\s*(?:please|thanks|thank you)?\s*[,;.!-]?\s*/i, '')
     .replace(/^\s*(?:demo|booking|appointment)\s+(?:nahi|nhi|nahin)\s*(?:chahiye|chaiye)?\s*[,;.!-]?\s*/i, '');
+  if (residual === raw) {
+    // Negated first clause, real ask after the comma ("website par
+    // nahi lagana, pricing batao" -> "pricing batao").
+    const comma = raw.indexOf(',');
+    if (comma > 0 && /\b(nahi|nhi|nahin|don'?t|do not|dont|never|not|no)\b/i.test(raw.slice(0, comma))) {
+      residual = raw.slice(comma + 1).trim();
+    }
+  }
   if (residual === raw) {
     const clause = raw.match(NEGATED_BOOKING_CLAUSE);
     if (clause && clause.index !== undefined) {
@@ -1468,7 +1486,13 @@ export function featuresReply(
     || /\b(tum|aap|ap|ye|yeh|is|iss)\s+(kya|kia)\s+(kar|ker)\s+(sakte|saktay|sakta|sakti|sakty)\s+(ho|hai|hain)\b/.test(m)
     || /\bkya\s+(kar|ker)\s+(sakte|saktay|sakta|sakti)\s+(ho|hai|hain)\b/.test(m)
     || /\b(aap|ap|tum)\s+(kya|kia)\s+(karte|karty|karta|karti)\s+(ho|hai|hain)\b/.test(m)
-    || /\b(kya|kia)\s+(features?|services?)\s+(hain|hai|milti|milte|dete|deti)\b/.test(m);
+    || /\b(kya|kia)\s+(features?|services?)\s+(hain|hai|milti|milte|dete|deti)\b/.test(m)
+    // Roman Urdu how-it-works ("ye kaise kaam karta hai?" canned
+    // decline live 2026-12-19) is the same capability class as
+    // English "how does it work" above. Stores excluded: a named
+    // product's how-it-works is usage guidance, not a services list.
+    || (!capability.ordering
+      && /\b(kaise|kase|kaisay)\s+(kaam|kam)\s+(karta|karti|karte|karty)\s+(hai|hain|ho)\b/.test(m));
   if (!asksFeatures) return null;
   // A store sells products, not services: bare "services?" must not
   // quote the legal chunk that merely contains the word.
@@ -1576,6 +1600,180 @@ export function absentOfferingExistenceReply(
   return capability.ordering
     ? `We don't have ${named} listed here — it's not in our catalogue, so I won't guess. Tell me what you need it for and I'll point you to the closest listed option.`
     : `I don't have ${named} listed in the information here, so I won't guess. Tell me what you're looking for and I'll point you to the closest listed option.`;
+}
+
+/**
+ * Install / setup / how-to-get-started ask ("website par lagana
+ * kaise hai?" on the SaaS homepage got the canned decline live
+ * 2026-12-19, even when the tenant knowledge listed setup steps).
+ * Same intent class for every business type, never homepage-only:
+ * quote the tenant's own listed setup steps where its knowledge
+ * carries them; otherwise an honest grounded next step in the
+ * visitor's language (signup / demo / team connect on SaaS, the
+ * vertical's real next step elsewhere) — never invented install
+ * steps (no snippet/scan/script claims the knowledge does not
+ * support) and never the canned decline. Product how-to-use and
+ * named-product setup on a store, negated install/start asks, and
+ * demo-booking asks return null so their own flows answer.
+ */
+export function installSetupReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean; booking?: boolean },
+  knowledge: string,
+  language?: string,
+  options?: { signupLink?: string },
+): string | null {
+  // Canonicalise the common misspellings/spellings of the intent
+  // words only ("websit par lagana kase hai", "instal kaise karun"
+  // declined live) — routing copy, the original stays untouched.
+  const m = (message || '').trim().toLowerCase()
+    .replace(/\b(websit|webste|webstie|webite)\b/g, 'website')
+    .replace(/\b(instal|installl|instll)\b/g, 'install')
+    .replace(/\b(kase|kaisay|kesay|kaisy)\b/g, 'kaise')
+    .replace(/\b(lagaoon|lagao|lagaon|lagayen|lagayein|lagani|laganay|lagaun)\b/g, 'lagana')
+    .replace(/\b(shuroo|shuro)\b/g, 'shuru')
+    .replace(/\bset\s+(?:it|this|that|them)\s+up\b/g, 'setup')
+    .replace(/\bset[-\s]up\b/g, 'setup')
+    .replace(/\bsign[-\s]up\b/g, 'signup');
+  if (!m) return null;
+  // Negated install/setup/start asks for what follows, not this.
+  if (/\b(?:nahi|nahin|nhi|mat)\b[^?]{0,25}\b(?:lagana|install|setup|start|shuru)\b/.test(m)
+    || /\b(?:lagana|install|setup|start|shuru)\b[^?]{0,20}\b(?:nahi|nahin|nhi)\b/.test(m)
+    || /\b(?:don'?t|do not|dont|never)\s+(?:want|need)\b[^?]{0,40}\b(?:install|setup|start|signup|register)\b/.test(m)
+    || /\bnot\s+(?:interested|ready)\b[^?]{0,30}\b(?:install|setup|start)\b/.test(m)) return null;
+  // Demo/appointment booking keeps its own flow.
+  if (/\b(demo|appointment|booking|reserve|reservation)\b/.test(m)
+    || /\bbook\s+(kar|karna|karun|karoon)\b/.test(m)) return null;
+  const siteWord = /\b(website|site|widget|chatbot|chat agent)\b/.test(m);
+  // Product how-to-use ("cooling vest kaise use karna hai?") is
+  // usage guidance, not an install flow.
+  if (!siteWord
+    && /\b(use|istemal|pehen|pehna|wash|dhona|dhulai|chalana|chalao)\b/.test(m)
+    && /\b(kaise|how)\b/.test(m)) return null;
+  // A named catalogue product owns its setup/use answer ("fountain
+  // setup kaise karna hai?" must not become a software install).
+  if (!siteWord && capability.ordering) {
+    const stop = new Set(['with', 'wear', 'pack', 'your', 'this', 'that', 'from', 'size']);
+    const named = extractProductCards(knowledge || '', 96)
+      .flatMap((c) => c.title.toLowerCase().split(/[^a-z0-9]+/))
+      .filter((w) => w.length >= 4 && !stop.has(w))
+      .some((w) => new RegExp(`\\b${w}\\b`).test(m));
+    if (named) return null;
+  }
+  // Duration/cost attribute asks ("how long does setup take?",
+  // "setup kitna time lega?") are not how-to asks — grounded
+  // attribute paths own them.
+  if (/\bhow long\b|\bkitna time\b|\bkitni der\b/.test(m)) return null;
+  const installAsk =
+    /\b(?:how|kaise)\b[^?]{0,40}\b(?:install|embed)\b/.test(m)
+    || /\b(?:install|embed)\b[^?]{0,30}\b(?:how|kaise|guide|steps?|process|karna|karun|hoga)\b/.test(m)
+    || /\binstall\s+(?:karna|karun|chahiye|karo|kar dein)\b/.test(m)
+    || /\b(?:add|put|place)\b[^?]{0,40}\b(?:website|site)\b/.test(m)
+    || (/\blagana\b/.test(m) && /\b(?:kaise|website|site|widget|chatbot)\b/.test(m))
+    // Setup how-to shape only: "how do I set this up" (canonicalised
+    // to setup), "setup kaise hoga", "setup guide" — never a bare
+    // setup mention beside an unrelated how ("how much is setup").
+    || /\bhow\s+(?:do|can|to)\b[^?]{0,30}\bsetup\b/.test(m)
+    || /\bsetup\b[^?]{0,20}\b(?:kaise|hoga|karna|karun|guide|steps?|process|batao)\b/.test(m)
+    || /\b(?:show|see|view)\b[^?]{0,20}\bsetup\b/.test(m)
+    || /\bonboarding\b[^?]{0,20}\b(?:kaise|hoga|process|steps?)\b/.test(m)
+    || /\bhow\s+(?:do|can|does)\b[^?]{0,30}\bonboarding\b/.test(m);
+  const startAsk =
+    /\bget(?:ting)?\s+started\b/.test(m)
+    || /\b(?:how|where)\s+(?:do|can|should)\s+i\s+(?:start|begin)\b/.test(m)
+    || /\b(?:start|shuru)\s+(?:kaise|karna|karun|karoon|karo|karein)\b/.test(m)
+    || /\bkaise\s+(?:start|shuru)\b/.test(m)
+    || /\baccount\b[^?]{0,30}\bkaise\b/.test(m)
+    || /\bkaise\b[^?]{0,30}\b(?:account|signup|register)\b/.test(m)
+    || /\b(?:signup|register)\b[^?]{0,20}\bkaise\b/.test(m);
+  if (!installAsk && !startAsk) return null;
+
+  const ru = language === 'roman-urdu';
+  const kb = filterToolPageKnowledge(knowledge || '', message);
+  // The tenant's own listed setup steps win over any template.
+  // Stores keep the scope answer: a product chunk mentioning
+  // "setup" is usage guidance, not software installation.
+  if (!capability.ordering) {
+    const seen = new Set<string>();
+    const steps: string[] = [];
+    for (const rawLine of kb.split(/\n|(?<=[.!])\s+/)) {
+      const line = rawLine.replace(/^[\s\-*#>]+/, '')
+        .replace(/^\[[^\]]{1,80}\]\s*/, '')
+        .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
+      if (line.length < 15 || line.length > 220) continue;
+      if (!/\b(install|setup|embed|snippet|widget code|scan your website|create your account|signup|get started|onboarding)\b/i.test(line)
+        && !/\badd (?:it|this|the widget|the agent) to\b/i.test(line)) continue;
+      if (/\?|\$\s?\d/.test(line)) continue;
+      if (/\b(privacy policy|terms|copyright|all rights reserved|calculator|faq generator)\b/i.test(line)) continue;
+      const key = line.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      steps.push(line);
+      if (steps.length >= 3) break;
+    }
+    if (steps.length > 0) {
+      const intro = ru
+        ? 'Setup ke steps yahan listed hain:'
+        : 'Here is the setup listed in the information here:';
+      const next = capability.trialDemo
+        ? (ru
+          ? 'Chahein to main demo book kar dun ya team se connect kar dun?'
+          : 'Want me to book a demo, or connect you with the team?')
+        : (ru
+          ? 'Aur madad chahiye to bata dein, main team se connect kar dunga.'
+          : 'If you need a hand, I can connect you with the team.');
+      return `${intro}\n${steps.map((s) => `• ${s}`).join('\n')}\n${next}`;
+    }
+  }
+
+  // No listed steps: honest about that on an install ask, then the
+  // grounded next step for this business type — nothing invented.
+  if (capability.trialDemo) {
+    const freeListed = /\bfree\b[^.]{0,40}\$\s?0|\$\s?0[^.]{0,40}\bfree\b|free plan/i.test(kb);
+    const link = options?.signupLink || '/signup';
+    if (ru) {
+      const honest = installAsk
+        ? 'Install/setup ke exact steps yahan listed nahi hain, is liye main andaza nahi lagaunga. '
+        : '';
+      const freeBit = freeListed ? 'Free plan ($0) se shuru kar sakte hain — ' : '';
+      return `${honest}Shuru karne ka next step ye hai: ${freeBit}Start free button se account banayen ya ${link} par jayen, account zaroori hai. `
+        + 'Chahein to main demo book kar dun ya team se connect kar dun taake setup confirm ho jaye?';
+    }
+    const honest = installAsk
+      ? "The exact install/setup steps aren't listed in the information here, so I won't invent them. "
+      : '';
+    const freeBit = freeListed ? 'You can start on the free plan ($0) — ' : '';
+    return `${honest}The grounded next step is: ${freeBit}create your account with the Start free button or at ${link} — an account is required. `
+      + 'Want me to book a demo, or connect you with the team to confirm the setup?';
+  }
+  if (capability.ordering) {
+    if (installAsk) {
+      return ru
+        ? 'Ye ek store hai — yahan website par lagane wala software ya widget setup nahi hai. Main products, prices, sizes, shipping aur returns mein madad kar sakta hoon; bata dein kya chahiye, sahi option bata dunga.'
+        : 'This is a store, so there is no software or widget to install on a website here. I can help with products, prices, sizes, shipping and returns — tell me what you are looking for and I will point you to the right option.';
+    }
+    return ru
+      ? 'Shuru karna simple hai: bata dein kis ke liye chahiye, main listed product aur us ki price, size aur shipping bata dunga, aur order mein bhi madad kar dunga.'
+      : 'Getting started is simple: tell me what you are looking for and I will point you to the right listed product with its price, sizes and shipping, and help you order.';
+  }
+  if (capability.booking) {
+    if (installAsk) {
+      return ru
+        ? 'Yahan website par lagane wala software setup nahi hai — main services ki tafseel aur appointment booking mein madad kar sakta hoon. Bata dein konsi service chahiye?'
+        : 'There is no software to install on a website here — I can help with service details and booking an appointment. Tell me which service you need.';
+    }
+    return ru
+      ? 'Shuru karne ke liye bata dein konsi service chahiye — main us ki tafseel bata kar appointment book karne mein madad kar dunga.'
+      : 'To get started, tell me which service you need — I will share the details and help you book an appointment.';
+  }
+  if (installAsk) {
+    return ru
+      ? 'Setup/onboarding ke exact steps yahan listed nahi hain, is liye main andaza nahi lagaunga. Bata dein aap kya setup karna chahte hain, ya main team se connect kar dun?'
+      : "Here is the honest setup picture: the exact setup/onboarding steps aren't listed in the information here, so I won't invent them. Tell me what you need to set up, or shall I connect you with the team?";
+  }
+  return ru
+    ? 'Shuru karne ke liye bata dein aap ko kya chahiye — main yahan listed tafseel bata dunga, ya team se connect kar dunga?'
+    : 'To get started, tell me what you need — I will share what is listed here, or connect you with the team?';
 }
 
 /**
