@@ -1,7 +1,8 @@
-import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
 import { authClient } from './auth-client';
 import { API_BASE } from './api-client';
 import { storage } from './storage';
+import { invalidateBusinessKindCache } from './business-kind';
 import type { AuthState, AuthUser, AuthTenant } from './auth-types';
 
 interface AuthContextValue extends AuthState {
@@ -39,7 +40,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     loading: true,
   });
 
+  const activeTenantId = useRef<string | null>(null);
+
   const setUser = useCallback((user: AuthUser | null, tenant?: AuthTenant | null) => {
+    // The dashboard business kind is per-workspace: any identity
+    // change (login, signup, logout, workspace switch, Google
+    // login, or a refresh discovering another tenant) must drop
+    // the cached kind so the next workspace never inherits the
+    // previous one's nav/cards/funnel gating.
+    const nextTenantId = tenant?.id ?? null;
+    if (nextTenantId !== activeTenantId.current) {
+      activeTenantId.current = nextTenantId;
+      invalidateBusinessKindCache();
+    }
     setState({
       user,
       tenant: tenant || null,

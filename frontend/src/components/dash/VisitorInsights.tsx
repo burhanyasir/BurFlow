@@ -3,7 +3,7 @@ import { ArrowRight, RefreshCw } from 'lucide-react';
 import { Panel, PanelHead, DashButton } from './ui';
 import { DayBars, HBar } from './charts';
 import { useVisitorFunnel, type VisitorFunnel } from '../../hooks/useConversationIntelligence';
-import { shouldShowBookingRow, funnelPercent, type BusinessKind } from '../../lib/business-kind';
+import { shouldShowBookingRow, shouldShowStoreRows, funnelPercent, type BusinessKind } from '../../lib/business-kind';
 
 /**
  * Visitor behaviour — the core product, first-class on Home + Results.
@@ -53,8 +53,18 @@ function Bars({ rows, empty }: {
   );
 }
 
+/** Recorded product/cart/checkout sessions in the window. */
+function storeEventTotal(v: VisitorFunnel): number {
+  const stage = (type: string) => v.stages.find((s) => s.type === type)?.sessions ?? 0;
+  return stage('product_view') + stage('add_to_cart')
+    + stage('cart_view') + stage('checkout_view');
+}
+
 function funnelRows(v: VisitorFunnel, kind: BusinessKind) {
-  const store = kind === 'store';
+  // Unknown kind still shows the cart rows when store events were
+  // actually recorded — symmetric with the booking-row rescue
+  // below. Known booking/saas kinds never show them.
+  const store = shouldShowStoreRows(kind, storeEventTotal(v));
   const stage = (type: string) => v.stages.find((s) => s.type === type)?.sessions ?? 0;
   const recorded = (type: string) =>
     v.engagementFunnel?.stages.find((s) => s.type === type)?.count ?? 0;
@@ -96,7 +106,6 @@ export default function VisitorInsights({ kind, compact = false }: {
   const navigate = useNavigate();
   const visitor = useVisitorFunnel(30, true);
   const v = visitor.data;
-  const store = kind === 'store';
 
   if (visitor.loading) {
     return <div className="h-64 animate-pulse rounded-3xl border border-hairline bg-surface" aria-label="Loading visitor activity" />;
@@ -112,6 +121,9 @@ export default function VisitorInsights({ kind, compact = false }: {
     );
   }
 
+  // Same gate as funnelRows, so heading/note match the rows shown
+  // (including the unknown-kind recorded-data rescue).
+  const store = shouldShowStoreRows(kind, storeEventTotal(v));
   const total = v.totalSessions ?? 0;
   const prev = v.comparison?.previous.totalSessions;
   const daily = (v.dailySessions || []).slice(-14);
