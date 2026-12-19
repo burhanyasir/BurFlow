@@ -599,7 +599,7 @@ app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createTenantRo
 // when the caller's token is scoped to a workspace being deleted.
 app.use('/api/account', auth, createAccountRoutes(userRepo, tenantRepo, { knowledgeDb: knowledgeDb || db }));
 app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createKbStatusRoutes({ db, kbJobQueue }));
-app.use('/api/data-sources', auth, tenantGuard, enforceTenantAccess(), createDataSourceRoutes(db, { store: dataSourceStore }));
+app.use('/api/data-sources', auth, tenantGuard, enforceTenantAccess(), createDataSourceRoutes(db, { store: dataSourceStore, subRepo }));
 app.use('/api/api-keys', auth, tenantGuard, createApiKeyRoutes(enhancedApiKeyRepo, tenantRepo, auditLogRepo));
 app.use('/api/conversations', auth, tenantGuard, createConversationRoutes(conversationRepo, messageRepo));
 app.use('/api/usage', auth, tenantGuard, createUsageRoutes(usageRepo));

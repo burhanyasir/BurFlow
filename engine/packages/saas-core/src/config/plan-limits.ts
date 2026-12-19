@@ -8,6 +8,7 @@ export interface PlanLimits {
   apiCalls: number;
   storageMb: number;
   widgets: number;
+  dataSources: number;
   analytics: boolean;
   customBranding: boolean;
   prioritySupport: boolean;
@@ -29,6 +30,7 @@ export function getPlanLimits(plan: string): PlanLimits {
     apiCalls: c.apiCallsLimit,
     storageMb: c.storageMbLimit,
     widgets: c.widgetsLimit,
+    dataSources: c.dataSourcesLimit,
     analytics: c.analytics,
     customBranding: c.customBranding,
     prioritySupport: c.prioritySupport,

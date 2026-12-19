@@ -333,10 +333,11 @@ describe('syncDataSource + grounded answers', () => {
     });
     const result = await syncDataSource(store, source, { now: NOW, lookupImpl: publicLookup });
     expect(result.ok).toBe(false);
-    expect(result.error).toContain('mysql driver not bundled yet');
+    expect(result.error).toMatch(/MySQL.*not supported yet/i);
+    expect(result.error).not.toContain('queryImpl');
     // ...but with an injected queryImpl it syncs fine.
     const ok = await syncDataSource(store, source, {
-      now: NOW,
+      now: NOW, minSyncIntervalMs: 0,
       lookupImpl: publicLookup,
       queryImpl: async () => [{ id: 1, name: 'Cooling Vest', price: 10, currency: 'AUD', stock: 1 }],
     });
@@ -381,5 +382,138 @@ describe('syncDataSource + grounded answers', () => {
     });
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/private/);
+  });
+});
+
+describe('sync bounds (DS-P1-2)', () => {
+  it('dedupes allowlist tables/columns and caps tables, columns per table and total columns', () => {
+    const { store } = makeStore();
+    const source = store.createSource({
+      tenantId: 'tenant-a', name: 'Dupes', dialect: 'postgres',
+      connectionString: 'postgres://u:p@db.example.com:5432/shopdb',
+      allowlist: [
+        { table: 'products', columns: ['id', 'name', 'name'] },
+        { table: 'Products', columns: ['price', 'id'] },
+        { table: 'stock', columns: [] },
+        { table: 'stock', columns: ['id'] },
+      ],
+    });
+    expect(source.allowlist).toEqual([
+      { table: 'products', columns: ['id', 'name', 'price'] },
+      { table: 'stock', columns: [] },
+    ]);
+    const base = {
+      tenantId: 'tenant-a', name: 'Caps', dialect: 'postgres' as const,
+      connectionString: 'postgres://u:p@db.example.com:5432/shopdb',
+    };
+    expect(() => store.createSource({
+      ...base,
+      allowlist: Array.from({ length: 11 }, (_, i) => ({ table: `t${i}`, columns: ['id'] })),
+    })).toThrow(/at most 10 tables/);
+    expect(() => store.createSource({
+      ...base,
+      allowlist: [{ table: 'products', columns: Array.from({ length: 51 }, (_, i) => `c${i}`) }],
+    })).toThrow(/at most 50 columns/);
+    expect(() => store.createSource({
+      ...base,
+      allowlist: Array.from({ length: 5 }, (_, t) => ({
+        table: `t${t}`, columns: Array.from({ length: 41 }, (_, i) => `c${i}`),
+      })),
+    })).toThrow(/at most 200 columns in total/);
+  });
+
+  it('caps stored field/record/chunk sizes and omits binary values', () => {
+    const { store } = makeStore();
+    const source = makeSource(store);
+    store.upsertSyncedRecords('tenant-a', source.id, 'products', [{
+      id: 1, name: 'Vest', price: 10, currency: 'AUD', stock: 1,
+      blob: Buffer.alloc(100_000, 65), notes: 'x'.repeat(100_000),
+    }], [], { syncedAt: NOW.toISOString() });
+    const [record] = store.listSyncedRecords('tenant-a');
+    expect(String(record.fields.notes).length).toBeLessThanOrEqual(8300);
+    expect(record.fields.blob).toBe('[binary value omitted]');
+    expect(JSON.stringify(record.fields).length).toBeLessThanOrEqual(33_000);
+    expect(record.chunkText.length).toBeLessThanOrEqual(8300);
+    expect(record.fields.price).toBe(10);
+    const wide: Record<string, unknown> = { id: 2, name: 'Wide' };
+    for (let i = 0; i < 80; i++) wide[`col${i}`] = i;
+    store.upsertSyncedRecords('tenant-a', source.id, 'products', [wide], [], { syncedAt: NOW.toISOString() });
+    const wideRecord = store.listSyncedRecords('tenant-a').find((r) => r.recordKey === '2')!;
+    expect(Object.keys(wideRecord.fields).length).toBeLessThanOrEqual(50);
+  });
+
+  it('rejects a concurrent sync of the same source instead of queueing work', async () => {
+    const { store } = makeStore();
+    const source = makeSource(store);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const first = syncDataSource(store, source, {
+      now: NOW, lookupImpl: publicLookup,
+      queryImpl: async () => { await gate; return [{ id: 1, name: 'Vest', price: 1, currency: 'AUD', stock: 1 }]; },
+    });
+    // Let the first sync reach the query before firing the second.
+    await new Promise((r) => setTimeout(r, 20));
+    const second = await syncDataSource(store, source, {
+      now: NOW, lookupImpl: publicLookup, queryImpl: async () => [],
+    });
+    expect(second.ok).toBe(false);
+    expect(second.code).toBe('SYNC_IN_PROGRESS');
+    release();
+    expect((await first).ok).toBe(true);
+  });
+
+  it('enforces an overall sync deadline and a total byte budget', async () => {
+    const { store } = makeStore();
+    const source = makeSource(store);
+    const slow = await syncDataSource(store, source, {
+      lookupImpl: publicLookup, deadlineMs: 50, minSyncIntervalMs: 0,
+      queryImpl: async () => {
+        await new Promise((r) => setTimeout(r, 250));
+        return [{ id: 1, name: 'Vest', price: 1, currency: 'AUD', stock: 1 }];
+      },
+    });
+    expect(slow.ok).toBe(false);
+    expect(slow.error).toMatch(/deadline|timed out/i);
+
+    const fat = await syncDataSource(store, source, {
+      lookupImpl: publicLookup, maxSyncBytes: 1000, minSyncIntervalMs: 0,
+      queryImpl: async () => [{ id: 1, name: 'x'.repeat(5000), price: 1, currency: 'AUD', stock: 1 }],
+    });
+    expect(fat.ok).toBe(false);
+    expect(fat.error).toMatch(/size|byte|too large/i);
+    expect(store.listSyncedRecords('tenant-a')).toHaveLength(0);
+  });
+
+  it('never quotes cost/amount/rate as price or bare status as availability (DS-P2-N1)', () => {
+    const { store } = makeStore();
+    const source = makeSource(store);
+    store.upsertSyncedRecords('tenant-a', source.id, 'products',
+      [{ id: 1, name: 'Cooling Vest', cost: 21.5, amount: 99, rate: 5, status: 'active' }],
+      [], { syncedAt: NOW.toISOString() });
+    const records = store.listSyncedRecords('tenant-a');
+    const price = answerFromSyncedRecords(records, 'What is the price of the Cooling Vest?', { now: NOW });
+    expect(price).not.toContain('21.5');
+    expect(price).not.toContain('99');
+    expect(price).toMatch(/don't have a synced price/);
+    const stock = answerFromSyncedRecords(records, 'Is the Cooling Vest in stock?', { now: NOW });
+    expect(stock).not.toContain('active');
+    expect(stock).toMatch(/don't have synced stock/);
+  });
+
+  it('does not enumerate tied titles or exact stock counts to visitors (DS-P2-N2)', () => {
+    const { store } = makeStore();
+    const source = makeSource(store);
+    store.upsertSyncedRecords('tenant-a', source.id, 'products', [
+      { id: 1, name: 'Cooling Vest Blue', price: 10, currency: 'AUD', stock: 12 },
+      { id: 2, name: 'Cooling Vest Red', price: 11, currency: 'AUD', stock: 3 },
+    ], ALLOWLIST[0].columns, { syncedAt: NOW.toISOString() });
+    const records = store.listSyncedRecords('tenant-a');
+    const tied = answerFromSyncedRecords(records, 'What is the price of the Cooling Vest?', { now: NOW });
+    expect(tied).toMatch(/more than one/);
+    expect(tied).not.toContain('Blue');
+    expect(tied).not.toContain('Red');
+    const stock = answerFromSyncedRecords(records, 'Is the Cooling Vest Blue in stock?', { now: NOW });
+    expect(stock).toContain('in stock');
+    expect(stock).not.toContain('(12');
   });
 });

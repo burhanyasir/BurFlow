@@ -20,12 +20,20 @@ import {
  * keep working; production (index.ts) always passes it. When wired, a
  * missing subscription row is the free plan, never unlimited.
  */
-export type PlanMetric = 'teamMembers' | 'knowledgeBases' | 'documents';
+export type PlanMetric = 'teamMembers' | 'knowledgeBases' | 'documents' | 'dataSources';
 
 const METRIC_LIMIT: Record<PlanMetric, (plan: string) => number> = {
   teamMembers: (plan) => getPlanConfig(plan).teamMembersLimit,
   knowledgeBases: (plan) => getPlanConfig(plan).knowledgeBasesLimit,
   documents: (plan) => getPlanConfig(plan).documentsLimit,
+  dataSources: (plan) => getPlanConfig(plan).dataSourcesLimit,
+};
+
+const METRIC_LABEL: Record<PlanMetric, string> = {
+  teamMembers: 'team members',
+  knowledgeBases: 'knowledge bases',
+  documents: 'documents',
+  dataSources: 'connected databases',
 };
 
 export interface PlanLimitCheck {
@@ -69,7 +77,7 @@ export function refuseIfOverPlanLimit(
     limit: check.limit,
     current: check.current,
     upgradeUrl: '/dashboard/billing',
-    message: `Your ${check.plan} plan allows ${check.limit} ${metric}. Upgrade your plan to add more.`,
+    message: `Your ${check.plan} plan allows ${check.limit} ${METRIC_LABEL[metric]}. Upgrade your plan to add more.`,
   });
   return true;
 }

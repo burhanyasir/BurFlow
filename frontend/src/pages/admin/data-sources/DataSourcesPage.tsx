@@ -6,11 +6,11 @@ import { apiClient } from '../../../lib/api-client';
 
 // API contract (backend): apiClient prefixes paths with API_BASE, which
 // already includes the /api suffix, and adds the Bearer auth header.
-//   GET    /api/data-sources            -> { sources: DataSource[] } (no secrets)
+//   GET    /api/data-sources            -> { dataSources: DataSource[], total } (no secrets)
 //   POST   /api/data-sources            { name, dialect, connectionString, allowlist, syncIntervalMinutes }
 //   DELETE /api/data-sources/:id
-//   POST   /api/data-sources/:id/test
-//   POST   /api/data-sources/:id/sync   -> { synced, lastSyncAt, status }
+//   POST   /api/data-sources/:id/test   -> { ok, status, error? }
+//   POST   /api/data-sources/:id/sync   -> { ok, status, recordsSynced, totalRecords, syncedAt, error? }
 
 interface AllowlistEntry {
   table: string;
@@ -31,15 +31,20 @@ interface DataSource {
 }
 
 interface SyncResult {
-  synced?: number;
-  lastSyncAt?: string | null;
+  ok?: boolean;
+  recordsSynced?: number;
+  totalRecords?: number;
+  syncedAt?: string | null;
   status?: string;
+  error?: string;
 }
 
 interface TestResult {
   ok?: boolean;
   success?: boolean;
+  status?: string;
   message?: string;
+  error?: string;
 }
 
 const inputClass =
@@ -71,6 +76,9 @@ function Chip({ label, tone }: { label: string; tone: 'success' | 'warning' | 'e
 }
 
 function errorMessage(err: unknown, fallback: string): string {
+  // Plan-limit refusals carry a human message alongside the error code.
+  const data = (err as { data?: { message?: string } } | null)?.data;
+  if (data?.message) return data.message;
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
@@ -141,10 +149,8 @@ export default function DataSourcesPage() {
 
   // Add-source form
   const [name, setName] = useState('');
-  const [dialect, setDialect] = useState<'postgres' | 'mysql'>('postgres');
   const [connectionString, setConnectionString] = useState('');
   const [allowlistText, setAllowlistText] = useState('');
-  const [syncInterval, setSyncInterval] = useState('60');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
@@ -158,8 +164,8 @@ export default function DataSourcesPage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await apiClient.get<{ sources: DataSource[] }>('/data-sources');
-      setSources(res.sources || []);
+      const res = await apiClient.get<{ dataSources: DataSource[]; total: number }>('/data-sources');
+      setSources(res.dataSources || []);
     } catch (err) {
       setLoadError(errorMessage(err, 'Could not load connected records.'));
     } finally {
@@ -179,25 +185,22 @@ export default function DataSourcesPage() {
     if (!connectionString.trim()) return setFormError('Paste the database connection details your developer gave you.');
     const { allowlist, error } = parseAllowlist(allowlistText);
     if (error) return setFormError(error);
-    const syncIntervalMinutes = Number(syncInterval);
-    if (!Number.isInteger(syncIntervalMinutes) || syncIntervalMinutes < 1) {
-      return setFormError('How often to check for updates must be a whole number of minutes (at least 1).');
-    }
 
     setSubmitting(true);
     try {
       await apiClient.post('/data-sources', {
         name: name.trim(),
-        dialect,
+        dialect: 'postgres',
         connectionString: connectionString.trim(),
         allowlist,
-        syncIntervalMinutes,
+        // Updates are manual ("Update now") — there is no automatic
+        // scheduler yet, so the UI must not promise an interval.
+        syncIntervalMinutes: 60,
       });
       // Never keep or show the connection string after a successful submit.
       setConnectionString('');
       setName('');
       setAllowlistText('');
-      setSyncInterval('60');
       setFormSuccess('Records connected. Check the connection or update them now from the list below.');
       await load();
     } catch (err) {
@@ -235,7 +238,7 @@ export default function DataSourcesPage() {
     runAction(source, 'test', async () => {
       const res = await apiClient.post<TestResult>(`/data-sources/${source.id}/test`);
       if (res && (res.ok === false || res.success === false)) {
-        throw new Error(res.message || 'Connection check failed.');
+        throw new Error(res.error || res.message || 'Connection check failed.');
       }
       return res?.message || 'Connection works.';
     });
@@ -244,7 +247,8 @@ export default function DataSourcesPage() {
     runAction(source, 'sync', async () => {
       const res = await apiClient.post<SyncResult>(`/data-sources/${source.id}/sync`);
       await load();
-      const count = typeof res?.synced === 'number' ? ` Updated ${res.synced} record${res.synced === 1 ? '' : 's'}.` : '';
+      const synced = res?.recordsSynced ?? res?.totalRecords;
+      const count = typeof synced === 'number' ? ` Updated ${synced} record${synced === 1 ? '' : 's'}.` : '';
       return `Update finished.${count}`;
     });
 
@@ -280,17 +284,10 @@ export default function DataSourcesPage() {
             />
           </div>
           <div>
-            <label htmlFor="ds-dialect" className={labelClass}>Database type</label>
-            <select
-              id="ds-dialect"
-              className={inputClass}
-              value={dialect}
-              onChange={(e) => setDialect(e.target.value as 'postgres' | 'mysql')}
-              disabled={submitting}
-            >
-              <option value="postgres">Postgres</option>
-              <option value="mysql">MySQL</option>
-            </select>
+            <span className={labelClass}>Database type</span>
+            <p className={`${inputClass} flex items-center`} aria-label="Database type: Postgres">
+              Postgres <span className="ml-2 text-xs text-muted-foreground">(MySQL is not supported yet)</span>
+            </p>
           </div>
         </div>
 
@@ -304,9 +301,7 @@ export default function DataSourcesPage() {
             className={inputClass}
             value={connectionString}
             onChange={(e) => setConnectionString(e.target.value)}
-            placeholder={dialect === 'postgres'
-              ? 'postgres://user:password@host:5432/database'
-              : 'mysql://user:password@host:3306/database'}
+            placeholder="postgres://user:password@host:5432/database"
             disabled={submitting}
           />
           <p id="ds-connection-hint" className={hintClass}>
@@ -323,28 +318,22 @@ export default function DataSourcesPage() {
             rows={4}
             value={allowlistText}
             onChange={(e) => setAllowlistText(e.target.value)}
-            placeholder={'products: id, name, price, stock\norders: id, status, total'}
+            placeholder={'products: id, name, price, stock'}
             disabled={submitting}
           />
           <p id="ds-allowlist-hint" className={hintClass}>
             One table per line, in the format <span className="font-mono">table: col1, col2</span>.
             Only these details are read — leave out anything sensitive.
+            Names, prices and stock you connect here may be quoted to visitors
+            on your website, so only connect customer-facing records
+            (not orders, customers or internal costs).
           </p>
         </div>
 
-        <div className="max-w-xs">
-          <label htmlFor="ds-interval" className={labelClass}>Check for updates every (minutes)</label>
-          <input
-            id="ds-interval"
-            type="number"
-            min={1}
-            step={1}
-            className={`${inputClass} tabular-nums`}
-            value={syncInterval}
-            onChange={(e) => setSyncInterval(e.target.value)}
-            disabled={submitting}
-          />
-        </div>
+        <p className={hintClass}>
+          Updates are manual for now: use “Update now” on a connected source
+          whenever your records change. Automatic updates are not enabled yet.
+        </p>
 
         {formError && (
           <p role="alert" className="rounded-2xl border border-error-300/40 bg-error-300/10 px-4 py-3 text-sm text-foreground">{formError}</p>
@@ -450,7 +439,7 @@ export default function DataSourcesPage() {
                     {[source.host, source.database].filter(Boolean).join(' / ') || '—'}
                   </p>
                   <p className="mt-2 text-xs tabular-nums text-muted-foreground">
-                    Updates every {source.syncIntervalMinutes} minutes · last updated {formatWhen(source.lastSyncAt)}
+                    Manual updates · last updated {formatWhen(source.lastSyncAt)}
                   </p>
                   <div className="mt-2">{sourceMeta(source)}</div>
                   <div className="mt-3">{sourceActions(source)}</div>
@@ -496,7 +485,7 @@ export default function DataSourcesPage() {
                         )}
                       </td>
                       <td className="whitespace-nowrap py-3 pr-4 tabular-nums text-muted-foreground">
-                        Every {source.syncIntervalMinutes} minutes
+                        Manual
                       </td>
                       <td className="py-3 pr-4">
                         <div className="flex flex-wrap items-center gap-2">

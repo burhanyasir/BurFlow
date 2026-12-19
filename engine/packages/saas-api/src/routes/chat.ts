@@ -1151,7 +1151,7 @@ export function createChatRoutes(
                 return !owner || owner === tenantId;
               });
             if (records.length) {
-              const answered: any = await answerFromSyncedRecords(records, normalizedText, {});
+              const answered: any = await answerFromSyncedRecords(records, normalizedText, { tenantId: tenantId! });
               const rawReply = typeof answered === 'string'
                 ? answered
                 : (answered?.response ?? answered?.answer ?? answered?.text);
