@@ -17,6 +17,8 @@ const DEFAULT_FROM = 'BurFlow <onboarding@resend.dev>';
  * Delivery failures are logged at error level and reported as `false`
  * (never thrown), so a mail outage cannot take down the API process but
  * callers can still tell the user the truth instead of claiming "sent".
+ * payload.idempotencyKey is forwarded so a retry after an ambiguous
+ * timeout cannot double-deliver.
  */
 /** Hard cap on one provider call. Without it a hung Resend request
  *  stalls the serialised reminder chain for every tenant and leaves
@@ -42,7 +44,9 @@ export class ResendEmailProvider implements EmailService {
       // The underlying request may still complete afterwards; the
       // outcome recorded is "failed" (never a claimed send), and
       // reminder/booking writes are guarded merges, so a late
-      // delivery cannot resurrect stale state.
+      // delivery cannot resurrect stale state. Retried sends carry
+      // the payload idempotency key, so that late completion plus a
+      // retry still delivers once.
       const { data, error } = await Promise.race([
         this.resend.emails.send({
           from: this.from,
@@ -50,7 +54,7 @@ export class ResendEmailProvider implements EmailService {
           subject: sanitizeEmailSubject(payload.subject),
           text: payload.text,
           html: payload.html,
-        }),
+        }, payload.idempotencyKey ? { idempotencyKey: payload.idempotencyKey } : undefined),
         new Promise<never>((_, reject) => {
           timer = setTimeout(
             () => reject(new Error(`Resend send timed out after ${this.timeoutMs}ms`)),

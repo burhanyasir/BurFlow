@@ -137,6 +137,14 @@ export function dueReminders(booking: LifecycleBooking, now: Date = new Date()):
   if (booking.status !== 'confirmed' || !Array.isArray(booking.reminders)) return [];
   return booking.reminders.filter((r: any) => {
     if (!r || r.status !== 'queued' || r.delivery === 'sent' || !r.dueAtUtc) return false;
+    // A failed attempt re-queues with nextAttemptAt (bounded retry in
+    // reminder-dispatch); it is not due again until that time, so a
+    // manual run or the next scheduler tick cannot hammer the provider
+    // or double-send inside the backoff window.
+    if (r.nextAttemptAt) {
+      const next = new Date(r.nextAttemptAt).getTime();
+      if (!Number.isNaN(next) && next > now.getTime()) return false;
+    }
     const due = new Date(r.dueAtUtc).getTime();
     if (Number.isNaN(due) || due > now.getTime() || now.getTime() - due > REMINDER_GRACE_MS) return false;
     // Never remind after the slot itself: the 1h reminder inside the
