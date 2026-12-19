@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
-import type { SqlDatabase } from '@conversation-engine/saas-core';
+import type { SqlDatabase, SubscriptionRepository } from '@conversation-engine/saas-core';
+import { checkPlanLimit, refuseIfOverPlanLimit } from '../utils/plan-enforcement';
 import { createLogger } from '@conversation-engine/logger';
 import { adminOrOwner } from '../middleware/roles';
 import { requireJsonObject, validationError, validateId } from '../middleware/validate';
@@ -10,6 +11,8 @@ import {
   publicDataSourceView,
   syncDataSource,
   assertPublicDbHost,
+  normalizeDataSourceAllowlist,
+  MAX_ALLOWLIST_TABLES,
 } from '../services/db-connector';
 import type { DataSourceAllowlistEntry } from '../services/db-connector';
 
@@ -36,7 +39,7 @@ export type DataSourceDialect = (typeof SUPPORTED_DIALECTS)[number];
 
 const MAX_NAME_LENGTH = 100;
 const MAX_CONNECTION_STRING_LENGTH = 2048;
-const MAX_ALLOWLIST_ENTRIES = 50;
+const MAX_ALLOWLIST_ENTRIES = MAX_ALLOWLIST_TABLES;
 const DEFAULT_SYNC_INTERVAL_MINUTES = 60;
 const MIN_SYNC_INTERVAL_MINUTES = 5;
 const MAX_SYNC_INTERVAL_MINUTES = 7 * 24 * 60;
@@ -162,7 +165,14 @@ function validateAllowlist(value: unknown): { error?: string; allowlist?: DataSo
     }
     return { error: 'allowlist entries must be table names or { table, columns } objects' };
   }
-  return { allowlist };
+  // Shared normalization: duplicate tables/columns merge, table/column
+  // caps apply — the same bounds the store and sync enforce, so the API
+  // refuses oversized shapes with a 400 instead of storing them.
+  try {
+    return { allowlist: normalizeDataSourceAllowlist(allowlist) };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'allowlist is invalid' };
+  }
 }
 
 export interface CreateDataSourceInput {
@@ -213,6 +223,14 @@ export function validateCreateDataSourceBody(body: unknown): {
   }
   if (!dialect && !errors.some((e) => e.field === 'dialect')) {
     errors.push({ field: 'dialect', message: `Must be one of: ${SUPPORTED_DIALECTS.join(', ')}` });
+  }
+  // MySQL has no bundled driver: accepting it would store a credential
+  // for a source that can never sync. Refuse until it really works.
+  if (dialect === 'mysql') {
+    errors.push({
+      field: 'dialect',
+      message: 'MySQL is not supported yet — Postgres only for now',
+    });
   }
 
   const { error: allowlistError, allowlist } = validateAllowlist(input.allowlist);
@@ -316,6 +334,7 @@ export function normalizeSyncResult(result: any): Record<string, unknown> {
         .map((t: any) => ({ table: t.table, rowCount: Number(t.rowCount) || 0 }));
     }
     if (typeof result.syncedAt === 'string') counts.syncedAt = result.syncedAt;
+    if (typeof result.code === 'string') counts.code = result.code;
   } else if (typeof result === 'number') {
     counts.recordsSynced = result;
     counts.totalRecords = result;
@@ -338,6 +357,8 @@ export interface DataSourceRoutesOptions {
   assertHostFn?: typeof assertPublicDbHost;
   publicViewFn?: typeof publicDataSourceView;
   testConnectionFn?: ((...args: any[]) => unknown) | null;
+  /** Plan gate (dataSources limit); production passes it, unit mounts may omit. */
+  subRepo?: SubscriptionRepository;
 }
 
 export function createDataSourceRoutes(db: SqlDatabase | any, options: DataSourceRoutesOptions = {}): Router {
@@ -372,6 +393,7 @@ export function createDataSourceRoutes(db: SqlDatabase | any, options: DataSourc
   // The connector has no dedicated testConnection export; the probe
   // below falls back to a bounded sync. Injection point kept for tests.
   const testConnectionFn: any = options.testConnectionFn || null;
+  const subRepo = options.subRepo;
   const decryptFn: any = decryptConnectionString;
 
   // ensureTables is idempotent DDL (CREATE TABLE IF NOT EXISTS); run it
@@ -431,6 +453,19 @@ export function createDataSourceRoutes(db: SqlDatabase | any, options: DataSourc
     const tenantId = req.tenantId!;
     const { errors, value } = validateCreateDataSourceBody(req.body);
     if (errors.length || !value) return validationError(res, errors);
+
+    // Plan gate: connected databases are a paid-plan feature with a
+    // per-plan cap (free = 0). Checked before any credential is stored.
+    try {
+      await ensureTables();
+      const existing = await store.listSources(tenantId);
+      const current = (Array.isArray(existing) ? existing : existing?.sources ?? existing?.dataSources ?? [])
+        .filter((src: any) => { const o = sourceTenantId(src); return !o || o === tenantId; }).length;
+      if (refuseIfOverPlanLimit(res, subRepo, tenantId, 'dataSources', current)) return;
+    } catch (err) {
+      logFailure('create-plan-check', tenantId, err);
+      return fail(res, 500, 'Failed to create data source');
+    }
 
     try {
       await assertHostFn(value.connectionString);
@@ -504,6 +539,30 @@ export function createDataSourceRoutes(db: SqlDatabase | any, options: DataSourc
     }
   });
 
+  // Sync/test are entitlement-gated too (a downgrade to free stops new
+  // sync work), while list/delete/records stay open so owners can always
+  // inspect and remove stored credentials.
+  const refuseIfNotEntitled = (res: Response, tenantId: string): boolean => {
+    const check = checkPlanLimit(subRepo, tenantId, 'dataSources', 0);
+    if (check.allowed) return false;
+    res.status(402).json({
+      error: 'Plan limit reached for dataSources',
+      code: 'PLAN_LIMIT_EXCEEDED',
+      metric: 'dataSources',
+      plan: check.plan,
+      limit: check.limit,
+      current: check.current,
+      upgradeUrl: '/dashboard/billing',
+      message: `Your ${check.plan} plan does not include connected databases. Upgrade your plan to sync records.`,
+    });
+    return true;
+  };
+  const syncHttpStatus = (normalized: Record<string, unknown>): number => {
+    if (normalized.ok) return 200;
+    if (normalized.code === 'SYNC_IN_PROGRESS' || normalized.code === 'SYNC_COOLDOWN') return 429;
+    return 502;
+  };
+
   // POST /:id/test — probe reachability/credentials. Always 200 with
   // { ok } for a probe outcome; 404/403 remain HTTP errors.
   router.post('/:id/test', adminOrOwner(), async (req: Request, res: Response) => {
@@ -514,6 +573,7 @@ export function createDataSourceRoutes(db: SqlDatabase | any, options: DataSourc
       await ensureTables();
       const source = await getOwnedSource(tenantId, req.params.id);
       if (!source) return fail(res, 404, 'Data source not found');
+      if (refuseIfNotEntitled(res, tenantId)) return;
 
       // Re-check the host at probe time (DNS may have changed since
       // registration) whenever we can decrypt locally.
@@ -542,7 +602,8 @@ export function createDataSourceRoutes(db: SqlDatabase | any, options: DataSourc
       // records the outcome as the source's last sync status.
       const result = await syncFn(store, source, { limitPerTable: 1, dryRun: true, testOnly: true });
       const normalized = normalizeSyncResult(result);
-      return res.json({ ...normalized, probe: 'sync' });
+      const status = syncHttpStatus(normalized);
+      return res.status(status === 502 ? 200 : status).json({ ...normalized, probe: 'sync' });
     } catch (err) {
       logFailure('test', tenantId, err, req.params.id);
       return res.json({
@@ -562,6 +623,7 @@ export function createDataSourceRoutes(db: SqlDatabase | any, options: DataSourc
       await ensureTables();
       const source = await getOwnedSource(tenantId, req.params.id);
       if (!source) return fail(res, 404, 'Data source not found');
+      if (refuseIfNotEntitled(res, tenantId)) return;
       const result = await syncFn(store, source, {});
       const normalized = normalizeSyncResult(result);
       const refreshed = await getOwnedSource(tenantId, req.params.id).catch(() => null);
@@ -569,7 +631,7 @@ export function createDataSourceRoutes(db: SqlDatabase | any, options: DataSourc
         ...normalized,
         dataSource: refreshed ? toPublicDataSource(refreshed, viewFn) : toPublicDataSource(source, viewFn),
       };
-      return res.status(normalized.ok ? 200 : 502).json(body);
+      return res.status(syncHttpStatus(normalized)).json(body);
     } catch (err) {
       const message = sanitizeDataSourceError(err, 'Sync failed');
       logFailure('sync', tenantId, err, req.params.id);

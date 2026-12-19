@@ -76,6 +76,20 @@ export interface PublicDataSourceView extends Omit<DataSourceRecord, 'encryptedC
 }
 
 export const MAX_SYNC_ROWS_PER_TABLE = 500;
+/** Allowlist shape caps: bound the work one sync can create before any query runs. */
+export const MAX_ALLOWLIST_TABLES = 10;
+export const MAX_ALLOWLIST_COLUMNS_PER_TABLE = 50;
+export const MAX_ALLOWLIST_COLUMNS_TOTAL = 200;
+/** Stored-size caps so one fat row cannot bloat records, chat parsing or memory. */
+export const MAX_SYNC_FIELD_BYTES = 8 * 1024;
+export const MAX_SYNC_RECORD_BYTES = 32 * 1024;
+export const MAX_SYNC_TOTAL_BYTES = 16 * 1024 * 1024;
+/** One sync request may hold the shared backend at most this long. */
+export const DEFAULT_SYNC_DEADLINE_MS = 60_000;
+/** Manual re-sync cooldown per source (dry-run probes exempt). */
+export const DEFAULT_MIN_SYNC_INTERVAL_MS = 15_000;
+export const MAX_CONCURRENT_SYNCS_PER_TENANT = 2;
+export const MAX_CONCURRENT_SYNCS_GLOBAL = 4;
 export const DEFAULT_STATEMENT_TIMEOUT_MS = 10_000;
 export const DEFAULT_MAX_ANSWER_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -478,16 +492,81 @@ export interface CreateDataSourceInput {
   keyEnv?: string;
 }
 
-function validateAllowlist(allowlist: DataSourceAllowlistEntry[]): DataSourceAllowlistEntry[] {
+/**
+ * Validate + normalize an allowlist: duplicate tables/columns are merged
+ * (case-insensitively; an empty column list = all columns wins) and the
+ * shape is capped, so a tenant cannot multiply sync work by repeating
+ * the same fat table or listing unbounded columns.
+ */
+export function normalizeDataSourceAllowlist(
+  allowlist: DataSourceAllowlistEntry[],
+): DataSourceAllowlistEntry[] {
   if (!Array.isArray(allowlist) || allowlist.length === 0) {
     throw new Error('Allowlist must contain at least one table');
   }
-  return allowlist.map((entry) => {
+  const byTable = new Map<string, DataSourceAllowlistEntry>();
+  for (const entry of allowlist) {
     assertValidIdentifier(entry?.table, 'table');
     const columns = entry.columns || [];
     for (const column of columns) assertValidIdentifier(column, 'column');
-    return { table: entry.table, columns: [...columns] };
-  });
+    const key = entry.table.toLowerCase();
+    const existing = byTable.get(key);
+    if (!existing) {
+      const seen = new Set<string>();
+      const deduped = columns.filter((c) => {
+        const k = c.toLowerCase();
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+      byTable.set(key, { table: entry.table, columns: deduped });
+      continue;
+    }
+    if (existing.columns.length === 0 || columns.length === 0) {
+      existing.columns = [];
+      continue;
+    }
+    const seen = new Set(existing.columns.map((c) => c.toLowerCase()));
+    for (const column of columns) {
+      if (!seen.has(column.toLowerCase())) {
+        seen.add(column.toLowerCase());
+        existing.columns.push(column);
+      }
+    }
+  }
+  const normalized = [...byTable.values()];
+  if (normalized.length > MAX_ALLOWLIST_TABLES) {
+    throw new Error(`Allowlist must contain at most ${MAX_ALLOWLIST_TABLES} tables`);
+  }
+  let totalColumns = 0;
+  for (const entry of normalized) {
+    if (entry.columns.length > MAX_ALLOWLIST_COLUMNS_PER_TABLE) {
+      throw new Error(
+        `Allowlist table "${entry.table}" must contain at most ${MAX_ALLOWLIST_COLUMNS_PER_TABLE} columns`,
+      );
+    }
+    totalColumns += entry.columns.length;
+  }
+  if (totalColumns > MAX_ALLOWLIST_COLUMNS_TOTAL) {
+    throw new Error(`Allowlist must contain at most ${MAX_ALLOWLIST_COLUMNS_TOTAL} columns in total`);
+  }
+  return normalized;
+}
+
+function validateAllowlist(allowlist: DataSourceAllowlistEntry[]): DataSourceAllowlistEntry[] {
+  return normalizeDataSourceAllowlist(allowlist);
+}
+
+const TRUNCATED_MARKER = '…[truncated]';
+
+function truncateToBytes(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  // Slice by code units first (cheap upper bound), then trim to bytes.
+  let out = text.slice(0, maxBytes);
+  while (Buffer.byteLength(out, 'utf8') > maxBytes - TRUNCATED_MARKER.length) {
+    out = out.slice(0, Math.floor(out.length * 0.9));
+  }
+  return out + TRUNCATED_MARKER;
 }
 
 function sanitizeFieldValue(value: unknown): unknown {
@@ -495,20 +574,56 @@ function sanitizeFieldValue(value: unknown): unknown {
   if (value === null) return null;
   if (value instanceof Date) return value.toISOString();
   if (typeof value === 'bigint') return value.toString();
+  // Binary/blob columns (bytea etc.) JSON-expand massively and are never
+  // quotable to visitors — omit instead of storing them.
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) return '[binary value omitted]';
+  if (typeof value === 'string') return truncateToBytes(value, MAX_SYNC_FIELD_BYTES);
   if (typeof value === 'object') {
-    try { return JSON.parse(JSON.stringify(value)); } catch { return String(value); }
+    try {
+      const json = JSON.stringify(value);
+      if (json === undefined) return undefined;
+      if (Buffer.byteLength(json, 'utf8') > MAX_SYNC_FIELD_BYTES) {
+        return truncateToBytes(json, MAX_SYNC_FIELD_BYTES);
+      }
+      return JSON.parse(json);
+    } catch { return truncateToBytes(String(value), MAX_SYNC_FIELD_BYTES); }
   }
   return value;
 }
 
+/** Drop largest non-key fields until the stored record fits the byte cap. */
+function capRecordFields(fields: Record<string, unknown>): Record<string, unknown> {
+  const size = () => Buffer.byteLength(JSON.stringify(fields), 'utf8');
+  if (size() <= MAX_SYNC_RECORD_BYTES) return fields;
+  const keep = new Set(['id', 'sku', 'code', 'slug', 'name', 'title', 'price', 'stock']);
+  const bySize = Object.entries(fields)
+    .filter(([k]) => !keep.has(k.toLowerCase()))
+    .sort((a, b) => JSON.stringify(b[1]).length - JSON.stringify(a[1]).length);
+  for (const [key] of bySize) {
+    if (size() <= MAX_SYNC_RECORD_BYTES) break;
+    delete fields[key];
+  }
+  // Still too large (huge key/name fields): truncate remaining strings.
+  for (const key of Object.keys(fields)) {
+    if (size() <= MAX_SYNC_RECORD_BYTES) break;
+    if (typeof fields[key] === 'string') {
+      fields[key] = truncateToBytes(fields[key] as string, 1024);
+    }
+  }
+  return fields;
+}
+
 function pickFields(row: Record<string, unknown>, columns: string[]): Record<string, unknown> {
   const fields: Record<string, unknown> = {};
-  const keys = columns.length ? columns.filter((c) => c in row) : Object.keys(row);
+  // SELECT * (empty columns) can return arbitrarily many columns; store
+  // at most the per-table column cap so records stay bounded.
+  const keys = (columns.length ? columns.filter((c) => c in row) : Object.keys(row))
+    .slice(0, MAX_ALLOWLIST_COLUMNS_PER_TABLE);
   for (const key of keys) {
     const value = sanitizeFieldValue(row[key]);
     if (value !== undefined) fields[key] = value;
   }
-  return fields;
+  return capRecordFields(fields);
 }
 
 function recordKeyFor(fields: Record<string, unknown>): string {
@@ -525,14 +640,17 @@ function titleFor(fields: Record<string, unknown>, recordKey: string): string {
     if (typeof value === 'string' && value.trim()) return value.trim();
     if (value !== undefined && value !== null && String(value).trim()) return String(value);
   }
-  return recordKey;
+  return truncateToBytes(recordKey, 512);
 }
 
 function chunkTextFor(table: string, title: string, fields: Record<string, unknown>): string {
   const parts = Object.entries(fields)
     .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '')
     .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`);
-  return `${table}: ${title}${parts.length ? `. ${parts.join('; ')}` : ''}`;
+  return truncateToBytes(
+    `${table}: ${title}${parts.length ? `. ${parts.join('; ')}` : ''}`,
+    MAX_SYNC_FIELD_BYTES,
+  );
 }
 
 export class DataSourceStore {
@@ -871,6 +989,12 @@ export interface SyncDataSourceOptions {
   testOnly?: boolean;
   statementTimeoutMs?: number;
   keyEnv?: string;
+  /** Overall wall-clock budget for the whole sync (default 60s). */
+  deadlineMs?: number;
+  /** Total raw bytes accepted across all tables (default 16 MiB). */
+  maxSyncBytes?: number;
+  /** Per-source manual re-sync cooldown; 0 disables (tests). Dry runs exempt. */
+  minSyncIntervalMs?: number;
 }
 
 export interface SyncResult {
@@ -882,6 +1006,65 @@ export interface SyncResult {
   totalRecords: number;
   syncedAt: string;
   error?: string;
+  /** Machine-readable refusal: SYNC_IN_PROGRESS | SYNC_COOLDOWN | SYNC_DEADLINE | SYNC_TOO_LARGE. */
+  code?: string;
+}
+
+/**
+ * In-process sync admission control. One source syncs at a time, a tenant
+ * runs at most MAX_CONCURRENT_SYNCS_PER_TENANT, and the shared backend
+ * runs at most MAX_CONCURRENT_SYNCS_GLOBAL — extra requests are refused
+ * immediately (429 at the route) instead of queueing unbounded work.
+ * Single-instance deployment (Render) makes in-process state sufficient;
+ * the deadline/byte caps bound each admitted sync regardless.
+ */
+const inFlightSyncs = new Map<string, string>(); // sourceKey -> tenantId
+const lastSyncStartedAt = new Map<string, number>();
+
+class SyncRefusedError extends Error {
+  constructor(public code: string, message: string) { super(message); }
+}
+
+function acquireSyncSlot(tenantId: string, sourceId: string, minIntervalMs: number, dryRun: boolean): string {
+  const key = `${tenantId}:${sourceId}`;
+  if (inFlightSyncs.has(key)) {
+    throw new SyncRefusedError('SYNC_IN_PROGRESS', 'A sync for this data source is already running');
+  }
+  const tenantRunning = [...inFlightSyncs.values()].filter((t) => t === tenantId).length;
+  if (tenantRunning >= MAX_CONCURRENT_SYNCS_PER_TENANT || inFlightSyncs.size >= MAX_CONCURRENT_SYNCS_GLOBAL) {
+    throw new SyncRefusedError('SYNC_IN_PROGRESS', 'Too many syncs are already running; try again shortly');
+  }
+  if (!dryRun && minIntervalMs > 0) {
+    const last = lastSyncStartedAt.get(key);
+    if (last !== undefined && Date.now() - last < minIntervalMs) {
+      throw new SyncRefusedError(
+        'SYNC_COOLDOWN',
+        'This data source was synced moments ago; wait a few seconds before syncing again',
+      );
+    }
+  }
+  inFlightSyncs.set(key, tenantId);
+  if (!dryRun) {
+    lastSyncStartedAt.set(key, Date.now());
+    if (lastSyncStartedAt.size > 1000) {
+      const cutoff = Date.now() - Math.max(minIntervalMs, DEFAULT_MIN_SYNC_INTERVAL_MS);
+      for (const [k, at] of lastSyncStartedAt) if (at < cutoff) lastSyncStartedAt.delete(k);
+    }
+  }
+  return key;
+}
+
+function approxRowBytes(row: Record<string, unknown>): number {
+  let bytes = 0;
+  for (const value of Object.values(row || {})) {
+    if (typeof value === 'string') bytes += Buffer.byteLength(value, 'utf8');
+    else if (Buffer.isBuffer(value) || value instanceof Uint8Array) bytes += value.byteLength;
+    else if (value && typeof value === 'object') {
+      try { bytes += Buffer.byteLength(JSON.stringify(value), 'utf8'); } catch { bytes += 64; }
+    } else bytes += 16;
+    if (bytes > MAX_SYNC_TOTAL_BYTES) break;
+  }
+  return bytes;
 }
 
 interface PgClientLike {
@@ -957,9 +1140,16 @@ export async function syncDataSource(
     ),
   );
   const statementTimeoutMs = opts.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS;
+  const deadlineMs = Math.max(1, opts.deadlineMs ?? DEFAULT_SYNC_DEADLINE_MS);
+  const maxSyncBytes = Math.max(1, opts.maxSyncBytes ?? MAX_SYNC_TOTAL_BYTES);
+  const deadlineAt = Date.now() + deadlineMs;
   let plainConnectionString = '';
+  let slotKey: string | null = null;
 
   try {
+    slotKey = acquireSyncSlot(
+      source.tenantId, source.id, opts.minSyncIntervalMs ?? DEFAULT_MIN_SYNC_INTERVAL_MS, dryRun,
+    );
     const allowlist = validateAllowlist(source.allowlist);
     plainConnectionString = decryptConnectionString(source.encryptedConnectionString, opts.keyEnv);
     const { url, addresses } = await resolvePublicDbHost(plainConnectionString, {
@@ -978,22 +1168,46 @@ export async function syncDataSource(
     });
 
     if (source.dialect === 'mysql' && !opts.queryImpl) {
-      throw new Error('mysql driver not bundled yet — use postgres or inject queryImpl');
+      throw new Error('MySQL connections are not supported yet — please connect a Postgres database');
     }
     const queryImpl: DbQueryImpl = opts.queryImpl
       || ((cs, sql, context) => defaultPostgresQuery(cs, sql, context, addresses));
 
     const tables: Array<{ table: string; rowCount: number }> = [];
     let totalRecords = 0;
+    let totalBytes = 0;
     for (const { entry, sql } of planned) {
-      const result = await queryImpl(plainConnectionString, sql, {
-        dialect: source.dialect,
-        table: entry.table,
-        statementTimeoutMs,
-        rowCap: limitPerTable,
-      });
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs <= 0) {
+        throw new SyncRefusedError('SYNC_DEADLINE', 'Sync exceeded its time deadline and was stopped');
+      }
+      // Race the query against the remaining budget so a hung driver
+      // cannot hold the request (and its slot) past the deadline; the
+      // per-statement timeout passed down is capped the same way.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const result = await Promise.race([
+        queryImpl(plainConnectionString, sql, {
+          dialect: source.dialect,
+          table: entry.table,
+          statementTimeoutMs: Math.min(statementTimeoutMs, remainingMs),
+          rowCap: limitPerTable,
+        }),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new SyncRefusedError('SYNC_DEADLINE', 'Sync timed out at its deadline and was stopped')),
+            remainingMs,
+          );
+        }),
+      ]).finally(() => { if (timer) clearTimeout(timer); });
       const rows = (Array.isArray(result) ? result : result.rows || [])
         .slice(0, limitPerTable);
+      for (const row of rows) totalBytes += approxRowBytes(row);
+      if (totalBytes > maxSyncBytes) {
+        throw new SyncRefusedError(
+          'SYNC_TOO_LARGE',
+          'Synced data exceeds the size limit for one sync; connect fewer tables/columns or smaller records',
+        );
+      }
       if (dryRun) {
         tables.push({ table: entry.table, rowCount: rows.length });
         totalRecords += rows.length;
@@ -1006,19 +1220,26 @@ export async function syncDataSource(
       totalRecords += records.length;
     }
 
+    // Freshness is stamped at completion (records keep the sync-start
+    // stamp, which is the conservative bound for quoting).
+    const completedAt = opts.now ? syncedAt : new Date().toISOString();
     if (!dryRun) {
-      store.setSyncStatus(source.tenantId, source.id, 'success', { error: null, lastSyncAt: syncedAt });
+      store.setSyncStatus(source.tenantId, source.id, 'success', { error: null, lastSyncAt: completedAt });
     }
     return {
       ok: true, status: 'success', tenantId: source.tenantId,
-      dataSourceId: source.id, tables, totalRecords, syncedAt,
+      dataSourceId: source.id, tables, totalRecords, syncedAt: completedAt,
     };
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);
     let password = '';
     try { password = plainConnectionString ? new URL(plainConnectionString).password : ''; } catch { /* ignore */ }
     const error = sanitizeErrorMessage(raw, [plainConnectionString, password]).slice(0, 500);
-    if (!dryRun) {
+    // Admission refusals (already running / cooldown) must not clobber
+    // the status of the sync that is legitimately in flight.
+    const refused = err instanceof SyncRefusedError
+      && (err.code === 'SYNC_IN_PROGRESS' || err.code === 'SYNC_COOLDOWN');
+    if (!dryRun && !refused) {
       try {
         store.setSyncStatus(source.tenantId, source.id, 'error', { error });
       } catch { /* status write must not mask the sync error */ }
@@ -1026,7 +1247,10 @@ export async function syncDataSource(
     return {
       ok: false, status: 'error', tenantId: source.tenantId,
       dataSourceId: source.id, tables: [], totalRecords: 0, syncedAt, error,
+      ...(err instanceof SyncRefusedError ? { code: err.code } : {}),
     };
+  } finally {
+    if (slotKey) inFlightSyncs.delete(slotKey);
   }
 }
 
@@ -1139,9 +1363,9 @@ export function answerFromSyncedRecords(
   const tied = scored.filter((s) => s.score === best.score && s.record.id !== best.record.id
     && s.record.title !== best.record.title);
   if (tied.length > 0) {
-    const names = [best.record, ...tied.map((t) => t.record)]
-      .slice(0, 4).map((r) => r.title).join(', ');
-    return `I found more than one matching item in the synced data (${names}). Which one do you mean? (as of ${best.record.syncedAt})`;
+    // Do not enumerate the tied titles: synced names may be internal
+    // (orders/customers), and listing them turns chat into an oracle.
+    return `I found more than one matching item in the synced data. Could you be more specific about which one you mean? (as of ${best.record.syncedAt})`;
   }
 
   const record = best.record;
@@ -1164,7 +1388,9 @@ export function answerFromSyncedRecords(
   const parts: string[] = [];
 
   if (asksPrice) {
-    const price = fieldValue(fields, ['price', 'sale_price', 'unit_price', 'amount', 'cost', 'rate']);
+    // Only explicit selling-price columns count. cost/amount/rate are
+    // routinely internal (margin leak / wrong commitment if quoted).
+    const price = fieldValue(fields, ['price', 'sale_price', 'unit_price', 'selling_price', 'retail_price', 'list_price']);
     if (price !== undefined) {
       const currency = fieldValue(fields, ['currency', 'currency_code', 'curr']);
       parts.push(`the price of ${displayName} is ${formatPrice(price, currency)}`);
@@ -1178,14 +1404,16 @@ export function answerFromSyncedRecords(
       'stock', 'stock_quantity', 'stock_count', 'inventory', 'inventory_quantity',
       'quantity', 'qty', 'units_available', 'available_quantity',
     ]);
+    // Bare `status` is not availability (order/account status etc.).
     const availability = fieldValue(fields, [
-      'availability', 'in_stock', 'available', 'is_available', 'status',
+      'availability', 'in_stock', 'available', 'is_available',
     ]);
     if (stock !== undefined) {
       const numeric = typeof stock === 'number' ? stock : Number(String(stock).replace(/,/g, ''));
       if (Number.isFinite(numeric)) {
+        // In/out only — exact counts are inventory intelligence.
         parts.push(numeric > 0
-          ? `${displayName} is in stock (${numeric} available)`
+          ? `${displayName} is in stock`
           : `${displayName} is out of stock`);
       } else {
         parts.push(`the synced stock for ${displayName} is ${String(stock)}`);

@@ -292,3 +292,118 @@ describe('data-source routes', () => {
     expect(missing.status).toBe(404);
   });
 });
+
+describe('contract + bounds + plan gate (DS-P1-1/DS-P1-2)', () => {
+  it('rejects MySQL at create time instead of storing a dead source (DS-P2-N3)', () => {
+    const { errors, value } = validateCreateDataSourceBody({
+      name: 'Shop DB',
+      dialect: 'mysql',
+      connectionString: 'mysql://shopuser:secretpass@db.example.com:3306/shop',
+      allowlist: ['products'],
+    });
+    expect(value).toBeUndefined();
+    expect(errors.some((e) => /Postgres only|not supported/i.test(e.message))).toBe(true);
+    expect(JSON.stringify(errors)).not.toContain('secretpass');
+  });
+
+  it('dedupes allowlist entries and caps tables/columns', () => {
+    const ok = validateCreateDataSourceBody({
+      name: 'Shop DB', connectionString: CONNECTION_STRING,
+      allowlist: [
+        { table: 'products', columns: ['id', 'name', 'name'] },
+        { table: 'Products', columns: ['price'] },
+      ],
+    });
+    expect(ok.errors).toEqual([]);
+    expect(ok.value?.allowlist).toEqual([{ table: 'products', columns: ['id', 'name', 'price'] }]);
+
+    const tooManyTables = validateCreateDataSourceBody({
+      name: 'Shop DB', connectionString: CONNECTION_STRING,
+      allowlist: Array.from({ length: 11 }, (_, i) => `t${i}`),
+    });
+    expect(tooManyTables.errors.some((e) => e.field === 'allowlist')).toBe(true);
+    const tooManyColumns = validateCreateDataSourceBody({
+      name: 'Shop DB', connectionString: CONNECTION_STRING,
+      allowlist: [{ table: 'products', columns: Array.from({ length: 51 }, (_, i) => `c${i}`) }],
+    });
+    expect(tooManyColumns.errors.some((e) => e.field === 'allowlist')).toBe(true);
+  });
+
+  it('passes sync-in-progress code through normalization for a 429 mapping', () => {
+    const busy = normalizeSyncResult({ ok: false, status: 'error', code: 'SYNC_IN_PROGRESS', error: 'already running' });
+    expect(busy).toMatchObject({ ok: false, code: 'SYNC_IN_PROGRESS' });
+  });
+
+  async function mountWithPlan(plan: string | null) {
+    const store = makeFakeStore();
+    const app = express();
+    app.use(express.json());
+    app.use((req: any, _res, next) => {
+      req.tenantId = 'tenant-plan';
+      req.user = { sub: 'user-1', role: 'admin', tenantId: req.tenantId };
+      next();
+    });
+    app.use('/api/data-sources', createDataSourceRoutes({} as any, {
+      store,
+      subRepo: {
+        findByTenant: () => (plan ? { plan, status: 'active', currentPeriodEnd: '2099-01-01T00:00:00.000Z' } : null),
+      },
+      assertHostFn: async (cs: string) => new URL(cs),
+      syncDataSourceFn: async (_s: any, source: any) => ({
+        ok: true, status: 'success', tenantId: source.tenantId, dataSourceId: source.id,
+        tables: [], totalRecords: 0, syncedAt: '2026-12-16T00:00:00.000Z',
+      }),
+    } as any));
+    const server = app.listen(0);
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    const base = `http://127.0.0.1:${(server.address() as any).port}`;
+    const req = async (method: string, path: string, body?: any) => {
+      const res = await fetch(`${base}${path}`, {
+        method, headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: res.status, body: await res.json().catch(() => null) };
+    };
+    return { store, req, close: () => new Promise<void>((r) => server.close(() => r())) };
+  }
+
+  const body = {
+    name: 'Shop DB', dialect: 'postgres', connectionString: CONNECTION_STRING,
+    allowlist: ['products'], syncIntervalMinutes: 30,
+  };
+
+  it('free plan cannot create or sync a data source, but can list/delete (credential hygiene)', async () => {
+    const { store, req, close } = await mountWithPlan(null);
+    try {
+      const created = await req('POST', '/api/data-sources', body);
+      expect(created.status).toBe(402);
+      expect(created.body.code).toBe('PLAN_LIMIT_EXCEEDED');
+      // Pre-existing source (e.g. after downgrade): sync gated, delete allowed.
+      const seeded = store.createSource({
+        tenantId: 'tenant-plan', name: 'Old', dialect: 'postgres',
+        encryptedConnectionString: 'v1:x', allowlist: [{ table: 'products', columns: [] }],
+        syncIntervalMinutes: 60,
+      });
+      expect((await req('POST', `/api/data-sources/${seeded.id}/sync`, {})).status).toBe(402);
+      expect((await req('GET', '/api/data-sources')).status).toBe(200);
+      expect((await req('DELETE', `/api/data-sources/${seeded.id}`)).status).toBe(200);
+    } finally { await close(); }
+  });
+
+  it('starter plan allows one source; the second hits the plan cap; list contract is { dataSources }', async () => {
+    const { req, close } = await mountWithPlan('starter');
+    try {
+      const first = await req('POST', '/api/data-sources', body);
+      expect(first.status).toBe(201);
+      const second = await req('POST', '/api/data-sources', body);
+      expect(second.status).toBe(402);
+      expect(second.body).toMatchObject({ code: 'PLAN_LIMIT_EXCEEDED', limit: 1, current: 1 });
+      const list = await req('GET', '/api/data-sources');
+      expect(list.status).toBe(200);
+      expect(Array.isArray(list.body.dataSources)).toBe(true);
+      expect(list.body.dataSources).toHaveLength(1);
+      expect(list.body.dataSources[0].id).toBe(first.body.dataSource.id);
+      expect(list.body.total).toBe(1);
+    } finally { await close(); }
+  });
+});
