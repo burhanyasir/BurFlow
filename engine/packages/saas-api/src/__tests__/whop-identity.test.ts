@@ -122,8 +122,9 @@ beforeAll(() => {
   const t2 = tenantRepo.create({ name: 'Multi Two', ownerId: multi.id }).id;
   subRepo.init(t2, 'free');
 
+  const ownerUser = userRepo.create({ email: OWNER_EMAIL, password: 'password123', name: 'Owner' });
   ownerToken = jwt.sign(
-    { sub: 'o', email: OWNER_EMAIL, name: 'Owner', role: 'owner', panel: 'owner' },
+    { sub: ownerUser.id, email: OWNER_EMAIL, name: 'Owner', role: 'owner', panel: 'owner', tv: ownerUser.tokenVersion ?? 0 },
     JWT_SECRET, { algorithm: 'HS256' },
   );
 });
