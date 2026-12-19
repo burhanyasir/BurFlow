@@ -28,19 +28,6 @@ function plainStage(stage: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-const FUNNEL_LABELS: Record<string, string> = {
-  page_view: 'Visited a page',
-  product_view: 'Looked at a product',
-  cart_view: 'Looked at their cart',
-  add_to_cart: 'Added to cart',
-  checkout_view: 'Reached checkout',
-  widget_open: 'Opened the chat',
-  message_sent: 'Sent a message',
-  lead: 'Shared their details',
-  booking: 'Asked to book',
-  purchase: 'Sale recorded',
-};
-
 interface RevenueAttribution {
   truncated: boolean;
   funnel: {
@@ -126,40 +113,14 @@ export default function AnalyticsDashboard() {
   const usefulPct = typeof data?.qualificationCompletionRate === 'number' ? data.qualificationCompletionRate : null;
   const handoffPct = typeof data?.handoffRate === 'number' ? data.handoffRate : null;
 
-  // Visitor funnel rows: prefer the visit-to-lead journey, then the
-  // step-by-step journey, then plain stage totals.
-  const funnelRows = useMemo(() => {
-    const v = visitor.data;
-    if (!v) return [];
-    const keep = (type: string) => type !== 'booking' || booking;
-    if (v.engagementFunnel?.stages?.length) {
-      return v.engagementFunnel.stages.filter((s) => keep(s.type)).map((s) => ({
-        type: s.type, label: FUNNEL_LABELS[s.type] || plainStage(s.type),
-        value: s.count, pct: s.conversionFromFirstPct,
-      }));
-    }
-    if (v.sequentialFunnel?.length) {
-      return v.sequentialFunnel.filter((s) => keep(s.type)).map((s) => ({
-        type: s.type, label: FUNNEL_LABELS[s.type] || plainStage(s.type),
-        value: s.sessions, pct: s.conversionFromFirstPct,
-      }));
-    }
-    const order = ['page_view', 'product_view', 'add_to_cart', 'checkout_view', 'widget_open', 'message_sent', 'lead'];
-    return order
-      .map((type) => v.stages.find((s) => s.type === type))
-      .filter((s): s is NonNullable<typeof s> => !!s && s.sessions > 0)
-      .map((s) => ({
-        type: s.type, label: FUNNEL_LABELS[s.type] || plainStage(s.type),
-        value: s.sessions, pct: s.conversionFromPageViewPct,
-      }));
-  }, [visitor.data, booking]);
-  const funnelMax = Math.max(...funnelRows.map((r) => r.value), 1);
+  // One visitor funnel only: VisitorInsights below owns "how far
+  // visitors got". This page used to render a second funnel from
+  // the same endpoint with different steps and counts — two
+  // different truths on one page. Only the visits headline is
+  // read here; the short server cache absorbs the double fetch.
   const visits = visitor.data?.totalSessions
-    ?? visitor.data?.comparison?.current.totalSessions
-    ?? funnelRows[0]?.value;
+    ?? visitor.data?.comparison?.current.totalSessions;
   const prevVisits = visitor.data?.comparison?.previous.totalSessions;
-  const sharedDetails = funnelRows.find((r) => r.type === 'lead')?.value;
-  const funnelUndercounts = !!(visitor.data?.sequentialTruncated || visitor.data?.engagementFunnel?.recordedTruncated);
 
   const stages = [...(data?.stageDistribution || [])].sort((a, b) => b.count - a.count).slice(0, 6);
   const stageTotal = (data?.stageDistribution || []).reduce((s, d) => s + d.count, 0);
@@ -208,7 +169,7 @@ export default function AnalyticsDashboard() {
     );
   }
 
-  const nothingYet = totalChats === 0 && !visitor.loading && funnelRows.length === 0;
+  const nothingYet = totalChats === 0 && !visitor.loading && !visitor.error && (visitor.data?.totalSessions ?? 0) === 0;
 
   return (
     <DashboardLayout>
@@ -300,70 +261,25 @@ export default function AnalyticsDashboard() {
             />
           </Section>
 
-          <div className="grid gap-6 lg:grid-cols-5">
-            {/* How far visitors get */}
-            <div className="lg:col-span-3">
-              <Section
-                title={sharedDetails != null && visits
-                  ? `${sharedDetails} of ${visits.toLocaleString()} visits shared their details`
-                  : 'How far visitors get'}
-                sub="Last 30 days · each step counts visits that reached it"
-              >
-                {visitor.loading ? (
-                  <div className="h-40 animate-pulse rounded-2xl border border-hairline bg-surface" aria-label="Loading visitor journey" />
-                ) : visitor.error ? (
-                  <div role="alert" className="py-4 text-center">
-                    <p className="text-sm text-muted-foreground">
-                      The visitor journey could not be loaded — this is a loading failure, not zero traffic.
-                    </p>
-                    <DashButton variant="ghost" className="mt-3" onClick={visitor.reload}>
-                      <RefreshCw className="size-4" /> Retry
-                    </DashButton>
-                  </div>
-                ) : funnelRows.length === 0 ? (
-                  <p className="py-6 text-center text-sm text-muted-foreground">
-                    No visitor activity recorded yet. Once chat is live on your website,
-                    visits and product views will show here.
-                  </p>
-                ) : (
-                  <div className="space-y-3.5">
-                    {funnelRows.map((row, i) => (
-                      <HBar
-                        key={row.type}
-                        label={row.label}
-                        value={row.value}
-                        max={funnelMax}
-                        muted={i > 0}
-                        display={row.pct != null && i > 0 ? `${row.value} · ${row.pct}%` : String(row.value)}
-                      />
-                    ))}
-                    {funnelUndercounts && (
-                      <p className="pt-1 text-xs text-muted-foreground">Busy period — these counts may undercount slightly.</p>
-                    )}
-                  </div>
+          {/* Are chats going somewhere? (The one visitor funnel is
+              inside VisitorInsights above — no second funnel here.) */}
+          <Section title="Chats that went somewhere">
+            <div className="mx-auto max-w-xl">
+              <Donut
+                percent={usefulPct}
+                label="Useful chats"
+                sub="Shared contact details or sent 3+ messages"
+              />
+              <div className="mt-6 space-y-4">
+                {handoffPct != null && (
+                  <UsageBar label="Asked for a person" used={handoffPct} total={100} display={`${handoffPct}%`} />
                 )}
-              </Section>
+                {avgConfidence != null && (
+                  <UsageBar label="Answers matched your info" used={avgConfidence} total={100} display={`${avgConfidence}%`} />
+                )}
+              </div>
             </div>
-
-            {/* Are chats going somewhere? */}
-            <div className="lg:col-span-2">
-              <Section title="Chats that went somewhere">
-                <Donut
-                  percent={usefulPct}
-                  label="Useful chats"
-                  sub="Shared contact details or sent 3+ messages"
-                />
-                <div className="mt-6 space-y-4">
-                  {handoffPct != null && (
-                    <UsageBar label="Asked for a person" used={handoffPct} total={100} display={`${handoffPct}%`} />
-                  )}
-                  {avgConfidence != null && (
-                    <UsageBar label="Answers matched your info" used={avgConfidence} total={100} display={`${avgConfidence}%`} />
-                  )}
-                </div>
-              </Section>
-            </div>
-          </div>
+          </Section>
 
           <div className="grid gap-6 lg:grid-cols-2">
             {/* Where chats ended up */}
