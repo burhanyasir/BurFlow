@@ -86,7 +86,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, verticalCapabilityReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, verticalCapabilityReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply,
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply,
@@ -3415,6 +3415,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // — without tenant-own knowledge the legacy/default flow (and
     // its competitor quick replies) keeps the turn.
     const identityOrCompetitor = aiIdentityReply(routingMessage, capability, identityName, visitorLanguage)
+      // Free-plan/trial duration ("free plan hai kya? kitne din")
+      // wins over the bare plan list, which left duration
+      // unanswered live; KB-listed trial days only, never invented.
+      || (tenantOwnKnowledge
+        ? freePlanDurationReply(routingMessage, capability, kbAll, visitorLanguage)
+        : null)
       || (tenantOwnKnowledge
         ? competitorComparisonReply(routingMessage, capability, kbAll, visitorLanguage)
         : null);
@@ -4158,7 +4164,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // kitni hai?" canned-declined): headline the bound standalone
     // card's listed price from the corpus, never a pack/bundle.
     if (!fastFactualAnswer && !advancedAnswer && !quantityAsk
-      && /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat)\b/i.test(routingMessage)) {
+      && /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|rates?|charges?|daam|padega|parega)\b/i.test(routingMessage)) {
       // Head-noun / fuzzy binding too ("vest kitne ki hai bhai",
       // "coolin vest ka prce kya h" — routingMessage carries the
       // typo-fixed price word), single-variant price only.
@@ -4177,7 +4183,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
       const named = namedSinglePriceReply(
         routingMessage, extractProductCards(corpus, 96), visitorLanguage);
       const namedPrice = named?.match(/\d+\.\d{2}/)?.[0];
-      if (named && namedPrice && !fastFactualAnswer.includes(namedPrice)) {
+      // A range headline ("cooling vest ka rate batao" ->
+      // A$59.95–A$99.95 + order-link garble) contains the single
+      // price yet still misleads a single ask — the bound single
+      // wins unless the visitor explicitly asked for a range.
+      const rangeHeadline = /\d+\.\d{2}\s*[–—-]\s*(?:A\$|US\$|\$|£|€)?\s*\d+\.\d{2}/.test(fastFactualAnswer)
+        && !/\brange\b/i.test(message);
+      if (named && namedPrice
+        && (!fastFactualAnswer.includes(namedPrice) || rangeHeadline)) {
         fastFactualAnswer = named;
         groundingKnowledge = corpus;
         declineReply = null;
