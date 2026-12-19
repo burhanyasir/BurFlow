@@ -35,7 +35,7 @@ import {
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, metrics } from '@conversation-engine/logger';
 import { authMiddleware, publicChatAuth, requireAllowedOrigin, guardPublicWidgetRoutes, isDemoSeedAllowed } from './middleware/auth';
-import { createRateLimit } from './middleware/rate-limit';
+import { createRateLimit, loginIpEmailKey, loginEmailKey, hasEmailBody } from './middleware/rate-limit';
 import { requireTenant, enforceTenantAccess } from './middleware/tenant';
 import { staffOrAbove } from './middleware/roles';
 import { createAuthRoutes } from './routes/auth';
@@ -483,16 +483,20 @@ const globalRateLimit = createRateLimit({
 });
 app.use(globalRateLimit);
 
-// Stricter rate limiting for auth endpoints. Login is throttled per
-// IP+account so credential stuffing against one account is capped even
-// from rotating IPs sharing a NAT, and one noisy IP cannot lock out every
-// account. (In-memory, per-process — see middleware/rate-limit.)
-const loginKey = (req: Request) => {
-  const email = typeof (req.body as any)?.email === 'string' ? (req.body as any).email.toLowerCase() : '';
-  return `login:${req.ip || 'unknown'}:${email}`;
-};
-app.use('/api/auth/login', createRateLimit({ windowMs: 900000, max: 20, keyFn: loginKey }));
-app.use('/api/owner/auth/login', createRateLimit({ windowMs: 900000, max: 10, keyFn: loginKey }));
+// Stricter rate limiting for auth endpoints. Login is throttled with
+// two buckets: per IP+account (one noisy IP cannot lock out every
+// account) AND per account-only at a higher cap (credential stuffing
+// against one account from rotating IPs is still capped — the
+// IP+account bucket alone gave each new IP a fresh budget).
+// (In-memory, per-process — see middleware/rate-limit.)
+app.use('/api/auth/login', createRateLimit({ windowMs: 900000, max: 20, keyFn: loginIpEmailKey }));
+app.use('/api/auth/login', createRateLimit({
+  windowMs: 900000, max: 50, keyFn: loginEmailKey('login'), skip: (req) => !hasEmailBody(req),
+}));
+app.use('/api/owner/auth/login', createRateLimit({ windowMs: 900000, max: 10, keyFn: loginIpEmailKey }));
+app.use('/api/owner/auth/login', createRateLimit({
+  windowMs: 900000, max: 25, keyFn: loginEmailKey('owner-login'), skip: (req) => !hasEmailBody(req),
+}));
 app.use('/api/auth/register', createRateLimit({ windowMs: 900000, max: 10 }));
 app.use('/api/auth/signup', createRateLimit({ windowMs: 900000, max: 10 }));
 app.use('/api/auth/forgot-password', createRateLimit({ windowMs: 900000, max: 5 }));

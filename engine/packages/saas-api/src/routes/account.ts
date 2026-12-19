@@ -1,11 +1,12 @@
 import { Router, Request, Response } from 'express';
 import {
-  UserRepository, TenantRepository, comparePassword,
+  UserRepository, TenantRepository,
 } from '@conversation-engine/saas-core';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject } from '../middleware/validate';
 import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
+import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '../utils/reauth';
 
 const logger = createLogger('saas-api:account');
 
@@ -24,10 +25,12 @@ const logger = createLogger('saas-api:account');
  * Team memberships in other people's workspaces are removed; those
  * workspaces and their data are untouched.
  *
- * Confirmation: the caller must re-enter their password, or — for
- * Google sign-in accounts that may never have set one — type their
- * account email exactly. A bare JWT is not enough for an irreversible
- * account wipe.
+ * Confirmation: accounts with a usable password must re-enter it;
+ * only accounts provably without a password (sentinel hash — Google
+ * sign-in accounts that never set one) may confirm by typing their
+ * account email. The email is inside the JWT payload, so accepting it
+ * for password accounts made re-authentication worthless against a
+ * stolen token. See utils/reauth.
  */
 export function createAccountRoutes(
   userRepo: UserRepository,
@@ -42,15 +45,8 @@ export function createAccountRoutes(
       const user = userRepo.findById(req.user.sub);
       if (!user) return res.status(404).json({ error: 'Account not found' });
 
-      const { password, confirmEmail } = (req.body || {}) as Record<string, unknown>;
-      const passwordOk = typeof password === 'string' && password.length > 0
-        && comparePassword(password, user.passwordHash);
-      const emailOk = typeof confirmEmail === 'string'
-        && confirmEmail.trim().toLowerCase() === user.email.toLowerCase();
-      if (!passwordOk && !emailOk) {
-        return res.status(400).json({
-          error: 'Confirm deletion with your password or by typing your account email',
-        });
+      if (!verifyDestructiveConfirmation(user, req.body)) {
+        return res.status(400).json({ error: DESTRUCTIVE_CONFIRMATION_ERROR });
       }
 
       const owned = tenantRepo.findByOwner(user.id);

@@ -162,7 +162,7 @@ describe('workspace deletion purges the knowledge pipeline', () => {
       { sub: victim.id, email: victim.email, name: victim.name, tenantId: victimTenant.id, role: 'owner' },
       JWT_SECRET,
     );
-    const res = await request('DELETE', `/api/tenants/${victimTenant.id}`, undefined, token);
+    const res = await request('DELETE', `/api/tenants/${victimTenant.id}`, { password: 'password123' }, token);
     expect(res.status).toBe(200);
     const snaps = db.prepare('SELECT COUNT(*) AS c FROM knowledge_snapshots WHERE tenant_id = ?').get(victimTenant.id);
     const vecs = db.prepare('SELECT COUNT(*) AS c FROM knowledge_vectors WHERE tenant_id = ?').get(victimTenant.id);
@@ -172,15 +172,20 @@ describe('workspace deletion purges the knowledge pipeline', () => {
 });
 
 describe('account deletion', () => {
-  it('requires password or typed-email confirmation', async () => {
+  it('requires password confirmation (typed email alone is rejected for password accounts)', async () => {
     const res = await request('DELETE', '/api/account', {}, ownerToken);
     expect(res.status).toBe(400);
+    // The email is inside the JWT payload: typing it must not confirm
+    // deletion for an account that has a usable password.
+    const emailOnly = await request('DELETE', '/api/account',
+      { confirmEmail: 'owner@privacy.test' }, ownerToken);
+    expect(emailOnly.status).toBe(400);
     expect(userRepo.findById(owner.id)).not.toBeNull();
   });
 
-  it('deletes owned workspaces and the account with email confirmation', async () => {
+  it('deletes owned workspaces and the account with password confirmation', async () => {
     const res = await request('DELETE', '/api/account',
-      { confirmEmail: 'owner@privacy.test' }, ownerToken);
+      { password: 'password123' }, ownerToken);
     expect(res.status).toBe(200);
     expect(res.body.workspacesDeleted).toBe(1);
     expect(userRepo.findById(owner.id)).toBeNull();

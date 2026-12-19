@@ -5,6 +5,29 @@ interface RateLimitEntry {
   resetAt: number;
 }
 
+/** Per IP+account login bucket key. */
+export function loginIpEmailKey(req: Request): string {
+  const email = typeof (req.body as any)?.email === 'string' ? (req.body as any).email.toLowerCase() : '';
+  return `login:${req.ip || 'unknown'}:${email}`;
+}
+
+/**
+ * Per-account-only login bucket key (no IP): caps credential stuffing
+ * against one account from rotating IPs, which the IP+email bucket
+ * alone cannot. Pair with a higher cap than the IP+email bucket so a
+ * shared NAT / attacker cannot trivially lock the real user out.
+ */
+export function loginEmailKey(scope: string): (req: Request) => string {
+  return (req: Request) => {
+    const email = typeof (req.body as any)?.email === 'string' ? (req.body as any).email.trim().toLowerCase() : '';
+    return `${scope}-email:${email}`;
+  };
+}
+
+export function hasEmailBody(req: Request): boolean {
+  return typeof (req.body as any)?.email === 'string' && (req.body as any).email.trim().length > 0;
+}
+
 export interface RateLimitOptions {
   windowMs: number;
   max: number;

@@ -43,6 +43,10 @@ export const storage = {
   getAuthSession: (): AuthSessionPayload | null => readSession(),
   removeToken: (): void => {
     writeSession(null);
+    // The platform-owner panel token must not survive a normal logout:
+    // on a shared browser the next person opening /owner would still be
+    // signed in as owner.
+    try { localStorage.removeItem('owner_token'); } catch {}
     // Onboarding progress holds websites/FAQs/widget token for one
     // account; it must never survive into the next account on this
     // browser (audit P0 cross-account leak).

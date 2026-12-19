@@ -187,9 +187,30 @@ export class TenantRepository {
   constructor(private db: SqlDatabase) {}
 
   create(data: { name: string; ownerId: string; parentTenantId?: string; customDomain?: string; website?: string; industry?: string; notificationEmail?: string }): Tenant {
-    const id = generateId();
+    return this.insertTenant(data, generateId(), false).tenant;
+  }
+
+  /**
+   * Create a tenant under a caller-chosen deterministic id, atomically:
+   * concurrent callers with the same id produce exactly one row
+   * (ON CONFLICT DO NOTHING on the primary key, safe on SQLite and
+   * PostgreSQL); losers adopt the winner's row. Used for first-workspace
+   * provisioning on Google sign-in, where concurrent first sign-ins
+   * previously each created a duplicate workspace.
+   */
+  createIdempotent(data: { id: string; name: string; ownerId: string; notificationEmail?: string }): { tenant: Tenant; created: boolean } {
+    return this.insertTenant(data, data.id, true);
+  }
+
+  private insertTenant(
+    data: { name: string; ownerId: string; parentTenantId?: string; customDomain?: string; website?: string; industry?: string; notificationEmail?: string },
+    id: string,
+    idempotent: boolean,
+  ): { tenant: Tenant; created: boolean } {
     const now = new Date().toISOString();
-    const slug = slugify(data.name) + '-' + id.slice(0, 6);
+    // Suffix from the id tail: deterministic ids share a common prefix,
+    // so a head slice would collide on the unique slug.
+    const slug = slugify(data.name) + '-' + id.slice(-6);
     const trialEnds = new Date(Date.now() + 14 * 86400000).toISOString();
     // Persist the onboarding business profile (website + industry) on the
     // tenant itself, and default lead notifications to the owner email so
@@ -203,10 +224,10 @@ export class TenantRepository {
         ...(data.industry ? { industry: data.industry } : {}),
       },
     };
-    this.db.prepare(
-      'INSERT INTO tenants (id, name, slug, owner_id, trial_ends_at, settings, parent_tenant_id, custom_domain, notification_email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    const result = this.db.prepare(
+      `INSERT INTO tenants (id, name, slug, owner_id, trial_ends_at, settings, parent_tenant_id, custom_domain, notification_email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)${idempotent ? ' ON CONFLICT (id) DO NOTHING' : ''}`
     ).run(id, data.name, slug, data.ownerId, trialEnds, JSON.stringify(settings), data.parentTenantId || null, data.customDomain || null, data.notificationEmail || null, now, now);
-    return this.findById(id)!;
+    return { tenant: this.findById(id)!, created: result.changes > 0 };
   }
 
   /**
