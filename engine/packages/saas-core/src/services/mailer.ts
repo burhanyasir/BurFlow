@@ -3,6 +3,12 @@ export interface MailMessage {
   subject: string;
   html: string;
   text?: string;
+  /**
+   * Provider dedupe key (Resend Idempotency-Key header) for sends that
+   * may be retried after an ambiguous failure. Unique per logical
+   * message; SMTP has no equivalent and ignores it.
+   */
+  idempotencyKey?: string;
 }
 
 export interface MailTransport {
@@ -238,6 +244,12 @@ export function createNodemailerSmtpTransport(
         host: config.host,
         port: config.port,
         secure: config.secure ?? false,
+        // Nodemailer's defaults (2m connect, 10m socket) would stall a
+        // lead-alert retry loop or an awaited request on a dead SMTP
+        // server; bound every phase like the Resend transport's 10s.
+        connectionTimeout: 10_000,
+        greetingTimeout: 10_000,
+        socketTimeout: 15_000,
         ...(config.user ? { auth: { user: config.user, pass: config.pass || '' } } : {}),
       });
       await transporter.sendMail({
@@ -270,6 +282,7 @@ export function createResendTransport(config: ResendConfig): MailTransport {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...(message.idempotencyKey ? { 'Idempotency-Key': message.idempotencyKey } : {}),
           Authorization: `Bearer ${config.apiKey}`,
         },
         body: JSON.stringify({
@@ -326,6 +339,7 @@ export class MailerService {
       lead: LeadAlertData;
       conversationSummary?: string;
       subject?: string;
+      idempotencyKey?: string;
     },
   ): Promise<void> {
     // Resend/SMTP reject the whole batch on one malformed address.
@@ -338,6 +352,7 @@ export class MailerService {
     await this.send({
       to: Array.isArray(recipients) ? clean : clean[0],
       subject,
+      idempotencyKey: opts.idempotencyKey,
       html,
       text: [
         `${opts.tenantName} — ${subject}`,

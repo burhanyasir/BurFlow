@@ -94,15 +94,24 @@ describe('reminder dispatch: idempotency', () => {
     expect(sent).toHaveLength(1);
   });
 
-  it('provider failure is recorded failed and not retried into a double-send', async () => {
+  it('provider failure re-queues for a bounded retry, never double-sends inside backoff', async () => {
+    // Was: first failure was terminal 'failed' forever (one provider
+    // hiccup lost the reminder). Now it re-queues inside the grace
+    // window with attempts/nextAttemptAt persisted; a rerun before
+    // nextAttemptAt must not send again.
     const repo = fakeRepo([leadWith({ consent: true, bookingRequests: [booking()] })]);
     let calls = 0;
     const deps = {
       leadRepo: repo as any, emailConfigured: true, now: () => NOW,
       send: async () => { calls += 1; return false; },
     };
-    expect((await runReminderDispatchForTenant(deps, 't1')).failed).toBe(1);
-    expect(storedReminder(repo)).toMatchObject({ status: 'failed', delivery: 'failed' });
+    const r = await runReminderDispatchForTenant(deps, 't1');
+    expect(r.failed).toBe(0);
+    expect(r.retryScheduled).toBe(1);
+    expect(storedReminder(repo)).toMatchObject({
+      status: 'queued', delivery: 'not_sent', attempts: 1, lastError: 'provider_rejected',
+    });
+    expect(storedReminder(repo).nextAttemptAt).toBe('2026-12-19T10:45:00.000Z');
     await runReminderDispatchForTenant(deps, 't1');
     expect(calls).toBe(1);
   });

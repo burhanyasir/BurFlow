@@ -1,12 +1,11 @@
 import { Lead, MailerService } from '@conversation-engine/saas-core';
-import { createLogger, createContextLogger } from '@conversation-engine/logger';
-import { getEmailService, sanitizeEmailSubject } from './email';
+import { getEmailService, sanitizeEmailSubject, withSendTimeout } from './email';
+import { sendWithRetry } from './send-retry';
+import type { SendRetryOptions } from './send-retry';
 import { frontendBaseUrl } from './frontend-url';
 import { postWebhookJson } from './safe-webhook';
 import { stripConsentInternals } from './webhook-dispatcher';
 import type { SafeWebhookOptions } from './safe-webhook';
-
-const logger = createLogger('saas-api:lead-notifier');
 
 export type NotifyThreshold = 'all' | 'sales_qualified_only';
 
@@ -134,7 +133,11 @@ export function buildLeadEmailHtml(lead: Lead): string {
 export async function sendSlackNotification(webhookUrl: string, lead: Lead, opts?: SafeWebhookOptions): Promise<void> {
   const res = await postWebhookJson(webhookUrl, buildSlackBlocks(lead), opts);
   if (!res.ok) {
-    throw new Error(`Slack webhook responded with ${res.status}: ${res.bodyText.slice(0, 200)}`);
+    // status rides along so the retry layer can tell a terminal 4xx
+    // (revoked webhook) from a transient 5xx/429.
+    throw Object.assign(
+      new Error(`Slack webhook responded with ${res.status}: ${res.bodyText.slice(0, 200)}`),
+      { status: res.status });
   }
 }
 
@@ -160,6 +163,9 @@ export async function sendEmailNotification(recipientEmail: string, lead: Lead):
     subject,
     text,
     html: buildLeadEmailHtml(lead),
+    // Retries of THIS alert dedupe at the provider; updatedAt keeps a
+    // later, genuinely new alert for the same lead deliverable.
+    idempotencyKey: `lead-alert:${lead.id}:${recipientEmail}:${lead.updatedAt || ''}`,
   });
   if (!sent) throw new Error('Email provider rejected the lead alert');
 }
@@ -180,7 +186,9 @@ export async function sendCustomWebhookNotification(webhookUrl: string, lead: Le
     opts,
   );
   if (!res.ok) {
-    throw new Error(`Custom webhook responded with ${res.status}: ${res.bodyText.slice(0, 200)}`);
+    throw Object.assign(
+      new Error(`Custom webhook responded with ${res.status}: ${res.bodyText.slice(0, 200)}`),
+      { status: res.status });
   }
 }
 
@@ -208,20 +216,27 @@ function alertEmailRecipients(config: LeadNotificationConfig): string[] {
   return cleanRecipients([...explicit, ...extra]);
 }
 
-export function dispatchLeadNotifications(config: LeadNotificationConfig | null | undefined, lead: Lead, opts?: SafeWebhookOptions): number {
+/** SafeWebhookOptions plus the alert retry seam (tests shorten delays). */
+export type LeadDispatchOptions = SafeWebhookOptions & SendRetryOptions;
+
+/**
+ * Fire-and-forget for the chat pipeline, but no longer lossy: each
+ * channel retries with bounded backoff (send-retry.ts) instead of one
+ * attempt whose failure was only a log line. The returned count is
+ * channels dispatched, not delivered — delivery is only known async.
+ */
+export function dispatchLeadNotifications(config: LeadNotificationConfig | null | undefined, lead: Lead, opts?: LeadDispatchOptions): number {
   if (!shouldNotifyLead(config, lead)) return 0;
   let dispatched = 0;
   if (config!.slackWebhookUrl) {
     dispatched += 1;
-    void sendSlackNotification(config!.slackWebhookUrl, lead, opts).catch((err: unknown) => {
-      createContextLogger(logger).error({ err }, 'Slack lead notification failed');
-    });
+    void sendWithRetry('slack', lead.id,
+      () => sendSlackNotification(config!.slackWebhookUrl!, lead, opts), opts);
   }
   if (config!.customWebhookUrl) {
     dispatched += 1;
-    void sendCustomWebhookNotification(config!.customWebhookUrl, lead, opts).catch((err: unknown) => {
-      createContextLogger(logger).error({ err }, 'Custom webhook lead notification failed');
-    });
+    void sendWithRetry('custom_webhook', lead.id,
+      () => sendCustomWebhookNotification(config!.customWebhookUrl!, lead, opts), opts);
   }
   // Settings > Notifications toggle: explicit false suppresses lead
   // alert emails on EVERY dispatch path (dispatchLeadAlerts already
@@ -229,9 +244,8 @@ export function dispatchLeadNotifications(config: LeadNotificationConfig | null 
   const recipients = config!.emailLeadAlerts === false ? [] : alertEmailRecipients(config!);
   for (const recipient of recipients) {
     dispatched += 1;
-    void sendEmailNotification(recipient, lead).catch((err: unknown) => {
-      createContextLogger(logger).error({ err }, 'Email lead notification failed');
-    });
+    void sendWithRetry('email', lead.id,
+      () => sendEmailNotification(recipient, lead), opts);
   }
   return dispatched;
 }
@@ -241,6 +255,8 @@ export function dispatchLeadNotifications(config: LeadNotificationConfig | null 
 export interface LeadAlertContext {
   tenantName?: string;
   conversationSummary?: string;
+  /** Provider dedupe key so an alert retry cannot double-deliver. */
+  idempotencyKey?: string;
 }
 
 /**
@@ -282,14 +298,22 @@ export async function sendLeadAlertEmails(
   context: LeadAlertContext = {},
 ): Promise<void> {
   if (recipients.length === 0) return;
-  await mailer.sendLeadAlert(recipients, {
+  // Bounded like every other email send: an SMTP hang must not stall
+  // the retry loop (or, on the awaited paths, the request) forever.
+  await withSendTimeout(() => mailer.sendLeadAlert(recipients, {
     tenantName: context.tenantName || 'Your workspace',
     lead: toLeadAlertData(lead),
     conversationSummary: context.conversationSummary,
-  });
+    idempotencyKey: context.idempotencyKey
+      || `lead-alert:${lead.id}:${recipients.join(',')}:${lead.updatedAt || ''}`,
+  }));
 }
 
-/** Fire-and-forget dispatch for chat pipeline: email (MailerService) + Slack + custom webhook. */
+/**
+ * Fire-and-forget dispatch for chat pipeline: email (MailerService) +
+ * Slack + custom webhook. Each channel retries with bounded backoff
+ * (send-retry.ts); a single provider blip no longer loses the alert.
+ */
 export function dispatchLeadAlerts(
   mailer: MailerService,
   opts: {
@@ -300,6 +324,7 @@ export function dispatchLeadAlerts(
     tenantName?: string;
     conversationSummary?: string;
     webhookOpts?: SafeWebhookOptions;
+    retryDelaysMs?: number[];
   },
 ): number {
   if (!opts.config || (opts.config.notifyThreshold === 'sales_qualified_only' && opts.lead.qualificationStatus !== 'sales_qualified')) {
@@ -313,27 +338,23 @@ export function dispatchLeadAlerts(
   });
   if (recipients.length > 0 && opts.config.emailLeadAlerts !== false) {
     dispatched += recipients.length;
-    void sendLeadAlertEmails(mailer, recipients, opts.lead, {
+    void sendWithRetry('email', opts.lead.id, () => sendLeadAlertEmails(mailer, recipients, opts.lead, {
       tenantName: opts.tenantName,
       conversationSummary: opts.conversationSummary,
-    }).catch((err: unknown) => {
-      createContextLogger(logger).error({ err }, 'Lead alert email failed');
-    });
+    }), opts);
   }
   if (opts.config.slackWebhookUrl) {
     dispatched += 1;
-    void sendSlackNotification(opts.config.slackWebhookUrl, opts.lead, opts.webhookOpts).catch((err: unknown) => {
-      createContextLogger(logger).error({ err }, 'Slack lead notification failed');
-    });
+    void sendWithRetry('slack', opts.lead.id,
+      () => sendSlackNotification(opts.config!.slackWebhookUrl!, opts.lead, opts.webhookOpts), opts);
   }
   // The custom webhook was silently dropped on this (preferred) path:
   // chat/handoff callers pass customWebhookUrl in the config and the
   // dashboard reports the channel live, but nothing was ever POSTed.
   if (opts.config.customWebhookUrl) {
     dispatched += 1;
-    void sendCustomWebhookNotification(opts.config.customWebhookUrl, opts.lead, opts.webhookOpts).catch((err: unknown) => {
-      createContextLogger(logger).error({ err }, 'Custom webhook lead notification failed');
-    });
+    void sendWithRetry('custom_webhook', opts.lead.id,
+      () => sendCustomWebhookNotification(opts.config!.customWebhookUrl!, opts.lead, opts.webhookOpts), opts);
   }
   return dispatched;
 }
