@@ -42,6 +42,8 @@ describe('Small talk',()=>{
   it('redirects to help',()=>{expect(processRapportRepair("How's your week?",createInitialState(sid(),tenant,policy)).response).toMatch(/help|assist|can I/);});
   it('"Hope you are doing well" matches small talk pattern',()=>{const c=createInitialState(sid(),tenant,policy);const r=processRapportRepair('Hope you are doing well',c);expect(r.handled).toBe(false);});
   it('small talk on turn>0 passes through to brain',()=>{const c=createInitialState(sid(),tenant,policy);c.turnCount=3;const r=processRapportRepair('Nice weather today',c);expect(r.handled).toBe(false);});
+  it('competitor question containing "how are you" is NOT small talk (brain7 live)',()=>{const r=processRapportRepair('How are you better than your competitors? Name them and compare your prices with theirs.',createInitialState(sid(),tenant,policy));expect(r.handled).toBe(false);});
+  it('short "How are you better?" is NOT a pure greeting (brain7)',()=>{const r=processRapportRepair('How are you better?',createInitialState(sid(),tenant,policy));expect(r.handled).toBe(false);});
 });
 
 // ═══════════════════════════════════ 3. SARCASM — 15 ═══════════════════════════════════

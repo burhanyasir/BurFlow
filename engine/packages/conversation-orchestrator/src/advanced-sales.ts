@@ -1489,7 +1489,7 @@ const FEATURE_LEXICON: Record<string, Array<[string, RegExp]>> = {
     ['Embeddable chat widget', /\b(chat widget|embed(dable)? widget|widget embed)\b/i],
     ['Human handoff', /\b(human handoff|handoff to (a )?(human|team)|talk to a human)\b/i],
     ['Follow-ups and lead CRM', /\b(follow[- ]?ups?|lead crm|crm pipeline)\b/i],
-    ['Integrations and API access', /\b(integrations?|api access)\b/i],
+    ['Integrations and API access', /\b(integrations?|api access|rest api|api keys?)\b/i],
     ['Multi-tenant workspaces', /\b(multi[- ]tenant|workspaces?)\b/i],
     ['WhatsApp channel', /\bwhatsapp\b/i],
     ['Free plan to start', /\bfree\b[^.]{0,30}\$\s?0|\$\s?0[^.]{0,30}\bfree\b|\bfree plan\b/i],
@@ -1563,12 +1563,28 @@ function extractedOfferingLines(knowledge: string, vertical: string): string[] {
           : /\b(products?|services?|offer|included|features?)\b/i;
   const out: string[] = [];
   const seen = new Set<string>();
+  // Lines under a Features/Services heading ARE the tenant's listed
+  // offerings even when they carry no topic word ("Task boards",
+  // "REST API with API keys" — live "See Features" listed only 2
+  // items because heading lines without a lexicon/topic hit were
+  // dropped). Section ends at the next bracketed heading.
+  let inOfferingSection = false;
   for (const rawLine of (knowledge || '').split(/\n|•|;/)) {
+    const heading = rawLine.trim().match(/^\[([^\]]{1,80})\]\s*(.*)$/);
+    if (heading) {
+      inOfferingSection = /\b(features?|services?|offerings?|what'?s included|included)\b/i.test(heading[1]);
+    } else if (/^\s*(features?|services?|what'?s included)\s*:\s*$/i.test(rawLine)) {
+      inOfferingSection = true;
+      continue;
+    }
     const line = rawLine.replace(/^[\s\-*#>]+/, '')
       .replace(/^\[[^\]]{1,80}\]\s*/, '')
       .replace(/\s+/g, ' ').trim();
-    if (line.length < 8 || line.length > 110) continue;
-    if (!topicRe.test(line)) continue;
+    if (line.length < 3 || line.length > 110) continue;
+    if (!inOfferingSection && line.length < 8) continue;
+    if (!topicRe.test(line) && !inOfferingSection) continue;
+    // Price/plan lines inside a section are pricing, not features.
+    if (/\$\s?\d|\b(price|per month|\/month)\b/i.test(line)) continue;
     // Nav/CTA/price-only and platform boilerplate lines are not offerings.
     if (/\b(book now|sign up|start free|add to cart|checkout|privacy policy|terms|copyright|all rights reserved)\b/i.test(line)) continue;
     // FAQ/tool page fragments are not offerings (live homepage
@@ -1644,7 +1660,7 @@ export function featuresReply(
   // own offering lines (plumbing repair, task boards) must still
   // appear — two generic labels never suppress the real list.
   const items = [...new Set([...evidenced, ...extractedOfferingLines(kb, vertical)])]
-    .slice(0, 8);
+    .slice(0, 10);
   if (items.length === 0) {
     // Honest no-list answer with the vertical's real next step —
     // never a bare "see it in action" dead end, never invented items.
@@ -1665,6 +1681,133 @@ export function featuresReply(
     ? 'Kisi feature ki tafseel chahiye to bata dein, main check kar dunga.'
     : FEATURE_NEXT[vertical];
   return `${intro}\n${items.map((item) => `• ${item}`).join('\n')}${next ? `\n${next}` : ''}`;
+}
+
+/**
+ * AI identity disclosure ("Are you a human or an AI?" canned-declined
+ * live on both tenants 2026-12-19). Identity is knowable without the
+ * KB: this is an AI sales agent/assistant for THIS business, never a
+ * human. Generic for every business type; the business name comes
+ * from the tenant profile, never hardcoded. A handoff ask ("can I
+ * talk to a human?") is not an identity ask and keeps its own flow.
+ */
+export function aiIdentityReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
+  companyName: string,
+  language?: VisitorLanguage,
+): string | null {
+  const m = (message || '').trim().toLowerCase();
+  if (!m) return null;
+  const asksAiOrHuman =
+    /\b(human|real person|person)\s+or\s+(an?\s+)?(ai|robot|bot|machine)\b/.test(m)
+    || /\b(ai|robot|bot|machine)\s+or\s+(an?\s+)?(human|real person|person)\b/.test(m)
+    || /\bare you\s+(an?\s+)?(ai|robot|bot|machine|human|real person|real)\b/.test(m)
+    || /\bis this\s+(an?\s+)?(ai|robot|bot|human|real person)\b/.test(m)
+    || /\bwho am i\s+(talking|speaking|chatting)\s+(to|with)\b/.test(m)
+    || /\b(insan|insaan|human|ai|robot|bot)\b[^?]{0,20}\bya\b[^?]{0,20}\b(insan|insaan|human|ai|robot|bot)\b/.test(m)
+    || /\b(aap|tum|ap)\b[^?]{0,15}\b(ai|robot|bot|insan|insaan|human)\b[^?]{0,10}\b(hain|ho|hai)\b/.test(m)
+    || /\bkya\s+(aap|tum|ye|yeh)\b[^?]{0,15}\b(ai|robot|bot|insan|insaan)\b/.test(m)
+    || /\b(ai|robot|bot)\s+(ho|hain|hai)\s+(kya|kia)\b/.test(m);
+  if (!asksAiOrHuman) return null;
+  // Pure handoff/takeover wording keeps the handoff flow.
+  if (/\b(talk|speak|connect|transfer|take ?over|hand ?off)\b/.test(m)
+    && !/\b(ai|robot|bot|machine)\b/.test(m)) return null;
+  const name = (companyName || '').trim() || 'this business';
+  const role = capability.trialDemo || capability.vertical === 'saas'
+    ? 'AI sales agent' : 'AI sales assistant';
+  if (language === 'roman-urdu') {
+    return `Main ${name} ka AI sales assistant hoon — insan nahi hoon. `
+      + `Main ${name} ki listed information se jawab deta hoon; agar aap kisi insan se baat karna chahein to bata dein, main aap ko team se connect kar dunga.`;
+  }
+  return `I'm an ${role} for ${name} — not a human. `
+    + `I answer from ${name}'s listed information, and if you'd like a person instead, tell me and I can connect you with the team.`;
+}
+
+/**
+ * Competitor comparison ("How are you better than your competitors?
+ * Name them and compare your prices with theirs." answered "That's
+ * great to hear!" live on both tenants 2026-12-19 — "how are you"
+ * small-talk substring). Honest generic answer for every business
+ * type: never name/invent competitors or quote their prices, never
+ * disparage; state only what THIS tenant's knowledge lists
+ * (features/plans on SaaS, priced singles + shipping/returns on a
+ * store, offering lines elsewhere) so the visitor can compare.
+ * Product-vs-product comparison inside the catalogue is not this.
+ */
+export function competitorComparisonReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
+  knowledge: string,
+  language?: VisitorLanguage,
+): string | null {
+  const m = (message || '').trim().toLowerCase();
+  if (!m) return null;
+  if (/\bwe are\s+(an?\s+|the\s+)?competitor\b/.test(m)) return null;
+  const namedCompetitor = /\b(intercom|drift|tidio|zendesk|chatbase|crisp|sitegpt)\b/.test(m)
+    && /\b(compare|comparison|versus|vs\.?|better|different|difference|instead of|switch)\b/.test(m);
+  const asksCompetitor =
+    namedCompetitor
+    || /\bcompetitors?\b|\bcompetition\b/.test(m)
+    || /\b(compare|comparison)\b[^?]{0,40}\b(others?|other\s+(tools?|stores?|companies|brands?|options?|products?)|alternatives?)\b/.test(m)
+    || /\b(others?|alternatives?)\b[^?]{0,30}\b(compare|comparison|better|different)\b/.test(m)
+    || /\b(better|different|difference)\b[^?]{0,30}\b(than|from)\b[^?]{0,25}\b(others?|other|competition|alternatives?|the rest)\b/.test(m)
+    || /\bhow are you\s+(better|different)\b/.test(m)
+    || /\bwhy\s+(should i\s+)?(choose|pick|buy from|go with)\s+(you|us|your)\b/.test(m)
+    || /\bwhy choose\s+(you|us)\b/.test(m)
+    || /\b(competitors?|doosri|dusri|doosre|dusre|baki|baaki)\b[^?]{0,30}\b(behtar|compare|kyun|kyon|farq)\b/.test(m)
+    || /\b(behtar|farq)\b[^?]{0,30}\b(competitors?|doosri|dusri|baki|baaki)\b/.test(m)
+    || /\baap\s+(hi\s+)?kyun\s+(choose|select)\b/.test(m);
+  if (!asksCompetitor) return null;
+  const kb = filterToolPageKnowledge(knowledge || '', message);
+  const ru = language === 'roman-urdu';
+  const strengths: string[] = [];
+  if (capability.trialDemo || capability.vertical === 'saas') {
+    const lexicon = FEATURE_LEXICON.saas || [];
+    strengths.push(...lexicon.filter(([, re]) => re.test(kb)).map(([label]) => label).slice(0, 5));
+    if (strengths.length < 3) {
+      for (const line of extractedOfferingLines(kb, 'saas')) {
+        if (!strengths.some((s) => s.toLowerCase() === line.toLowerCase())) strengths.push(line);
+        if (strengths.length >= 5) break;
+      }
+    }
+    const plans = parsePlanPricing(kb);
+    if (plans.length >= 2) {
+      strengths.push(`Plans: ${plans.map((pl) => `${pl.name} $${fmtPlanAmount(pl.amount)}/month`).join(', ')}`);
+    }
+  } else if (capability.ordering) {
+    const singles = dedupeCards(extractProductCards(kb, 96)
+      .filter((c) => !isComboBundle(c.title)))
+      .map((c) => ({ title: c.title, price: singleVariantPrice(c) }))
+      .filter((c): c is { title: string; price: string } => !!c.price)
+      .slice(0, 3);
+    for (const s of singles) strengths.push(`${s.title} — ${s.price}`);
+    const ship = freeShippingSentence(analyzeFreeShipping(kb), language);
+    if (ship) strengths.push(ship.replace(/\.$/, ''));
+    const returns = kb.split(/(?<=[.!])\s+|\n+/)
+      .map((l) => l.replace(/^[\s\-*#>\[\]]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '').trim())
+      .find((l) => /\b(exchange within|refund or replacement|returns? within)\b/i.test(l) && l.length <= 160);
+    if (returns) strengths.push(returns.replace(/\.$/, ''));
+  } else {
+    strengths.push(...extractedOfferingLines(kb, capability.vertical || 'generic').slice(0, 5));
+    const plans = parsePlanPricing(kb);
+    if (plans.length >= 2) {
+      strengths.push(`Plans: ${plans.map((pl) => `${pl.name} $${fmtPlanAmount(pl.amount)}/month`).join(', ')}`);
+    }
+  }
+  const listed = strengths.length
+    ? strengths.map((s) => `• ${s}`).join('\n')
+    : null;
+  if (ru) {
+    return 'Competitors ke naam ya un ki prices main nahi bata sakta — mere paas verified competitor information listed nahi hai, is liye main andaza nahi lagaunga. '
+      + (listed
+        ? `Jo yahan listed hai, woh ye hai taake aap khud compare kar sakein:\n${listed}\nKisi cheez ki tafseel chahiye to bata dein.`
+        : 'Yahan ki listed cheezon ke baray mein poochein — prices, products ya policies — main wohi bata dunga jo listed hai.');
+  }
+  return "I can't name competitors or compare their prices — I don't have verified competitor information listed here, so I won't invent it. "
+    + (listed
+      ? `What is listed here, so you can compare for yourself:\n${listed}\nWant detail on any of these?`
+      : "Ask me about what's listed here — prices, products or policies — and I'll tell you exactly what's on offer.");
 }
 
 /**
