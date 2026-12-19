@@ -423,35 +423,102 @@ export const EMERGENCY_REPLY =
 
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/;
 
-function extractEmail(text: string): string | undefined {
-  return text.match(EMAIL_RE)?.[0].toLowerCase();
+/**
+ * Correction handling (session/memory hunt 2026-12-19 P1-8): visitors
+ * correct a slot in the same breath — "Friday nahi Saturday",
+ * "3pm nahi 5pm", "old@… nahi new@…", "not Friday, Saturday",
+ * "Saturday instead of Friday", "Friday ki jagah Saturday".
+ * First-match extraction completed the booking on the REJECTED value.
+ * Every extractor now collects all candidates, drops the negated
+ * ones and takes the last surviving value; when every candidate is
+ * negated the field is rejected (caller clears it and re-prompts)
+ * instead of silently keeping the old slot.
+ *
+ * Negation shapes, deliberately narrow so a correction opener never
+ * negates the replacement: "nahi, Saturday" / "nahi Saturday" keep
+ * Saturday (leading nahi rejects the PREVIOUS turn's value), while
+ * "nahi Friday Saturday" negates Friday because a replacement
+ * follows, "yeh mera email nahi hai victim@…" negates via the
+ * "nahi hai" (is-not) construction, and "Friday nahi" negates via
+ * the trailing marker. A comma between marker and value breaks the
+ * negation ("phone nahi, ali@example.com" keeps the email).
+ */
+interface SlotCandidate<T> { index: number; end: number; value: T }
+
+function isNegatedCandidate(
+  text: string, cand: { index: number; end: number }, hasLaterCandidate: boolean,
+): boolean {
+  const before = text.slice(Math.max(0, cand.index - 32), cand.index);
+  const after = text.slice(cand.end, cand.end + 24);
+  // Trailing marker: "Friday nahi …", "Friday ki jagah Saturday".
+  // Whitespace only between value and marker — "Saturday, nahi 3pm"
+  // negates 3pm, not Saturday.
+  if (/^\s+(nahi|nhi|nahin)\b/i.test(after)) return true;
+  if (/^\s+(ki jagah|ke bajaye|kay bajaye)\b/i.test(after)) return true;
+  // Leading markers in the same clause (no comma/semicolon between).
+  if (/\b(instead of|rather than)\s+$/i.test(before)) return true;
+  if (/\b(nahi|nhi|nahin)\s+(hai|hain|is)\s+$/i.test(before)) return true;
+  if (/\b(not|never)\s+(the\s+|a\s+|on\s+|at\s+)?$/i.test(before)) return true;
+  // "nahi Friday Saturday": leading nahi negates only when a
+  // replacement candidate follows in the same message.
+  if (hasLaterCandidate && /\b(nahi|nhi|nahin)\s+$/i.test(before)) return true;
+  return false;
 }
 
-function extractPhone(text: string): string | undefined {
-  // Strip dates/times first so "2027-01-20 at 10:00" is not a phone.
-  const cleaned = text
-    .replace(/\b\d{4}-\d{1,2}-\d{1,2}\b/g, ' ')
-    .replace(/\b\d{1,2}[:.]\d{2}\s*(am|pm)?\b/gi, ' ')
-    .replace(EMAIL_RE, ' ');
-  const candidates = cleaned.match(/\+?\d[\d\s().-]{5,}\d/g) || [];
-  for (const candidate of candidates) {
-    const digits = candidate.replace(/\D/g, '');
-    if (digits.length >= 7 && digits.length <= 15) {
-      // A bare short number is more likely a party size / year than a phone.
-      if (!candidate.startsWith('+') && !/[\s().-]/.test(candidate.trim()) && digits.length < 10) continue;
-      return candidate.trim().replace(/\s+/g, ' ');
-    }
+/** Last non-negated candidate; 'rejected' when all are negated. */
+function pickCandidate<T>(
+  text: string, candidates: Array<SlotCandidate<T>>,
+): { value: T } | { rejected: true } | null {
+  if (!candidates.length) return null;
+  const sorted = [...candidates].sort((a, b) => a.index - b.index);
+  const live = sorted.filter((cand, i) =>
+    !isNegatedCandidate(text, cand, i < sorted.length - 1));
+  if (!live.length) return { rejected: true };
+  return { value: live[live.length - 1].value };
+}
+
+type ContactResult = { value: string } | { rejected: true } | null;
+
+function extractEmail(text: string): ContactResult {
+  const candidates = [...text.matchAll(new RegExp(EMAIL_RE, 'g'))]
+    .map((m) => ({ index: m.index, end: m.index + m[0].length, value: m[0].toLowerCase() }));
+  return pickCandidate(text, candidates);
+}
+
+function extractPhone(text: string): ContactResult {
+  // Blank dates/times/emails (same length, so candidate positions
+  // still line up with the original text for negation checks).
+  const blank = (re: RegExp) => (s: string) =>
+    s.replace(re, (m) => ' '.repeat(m.length));
+  const cleaned = blank(new RegExp(EMAIL_RE, 'g'))(
+    blank(/\b\d{1,2}[:.]\d{2}\s*(am|pm)?\b/gi)(
+      blank(/\b\d{4}-\d{1,2}-\d{1,2}\b/g)(text)));
+  const candidates: Array<SlotCandidate<string>> = [];
+  for (const m of cleaned.matchAll(/\+?\d[\d\s().-]{5,}\d/g)) {
+    const digits = m[0].replace(/\D/g, '');
+    if (digits.length < 7 || digits.length > 15) continue;
+    // A bare short number is more likely a party size / year than a phone.
+    if (!m[0].startsWith('+') && !/[\s().-]/.test(m[0].trim()) && digits.length < 10) continue;
+    candidates.push({
+      index: m.index, end: m.index + m[0].length,
+      value: m[0].trim().replace(/\s+/g, ' '),
+    });
   }
-  return undefined;
+  return pickCandidate(text, candidates);
 }
 
 function extractName(text: string): string | undefined {
   const match =
     text.match(/\bmy name is\s+([A-Za-z][A-Za-z'’-]+(?:\s+[A-Za-z][A-Za-z'’-]+){0,2})/i) ||
+    // Roman Urdu: "mera naam Ahmed hai" — previously invisible, so a
+    // name correction in Roman Urdu never replaced the old name.
+    text.match(/\bmera naam\s+([A-Za-z][A-Za-z'’-]+(?:\s+[A-Za-z][A-Za-z'’-]+){0,2}?)\s+hai\b/i) ||
     text.match(/\bname\s*[:\-]\s*([A-Za-z][A-Za-z'’-]+(?:\s+[A-Za-z][A-Za-z'’-]+){0,2})/i) ||
     text.match(/\b(?:[Ii]'?m|[Ii] am|[Tt]his is)\s+([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+){0,2})(?=\s*(?:,|\.|!|$|\s+(?:and|from|at)\b))/);
   const name = match?.[1]?.trim().replace(/\s+(and|from|at)$/i, '');
-  if (!name || /^(here|looking|interested|booking|a|the)$/i.test(name)) return undefined;
+  // "my name is not Ali" names who they are NOT — never store it.
+  if (!name || /^(not|nahi|nhi|nahin)\b/i.test(name)) return undefined;
+  if (/^(here|looking|interested|booking|a|the)$/i.test(name)) return undefined;
   return name;
 }
 
@@ -475,7 +542,7 @@ function validDate(year: number, month: number, day: number): Date | null {
     : null;
 }
 
-type DateResult = { date: string; dateText: string } | { invalid: string } | null;
+type DateResult = { date: string; dateText: string } | { invalid: string } | { rejected: true } | null;
 
 function localToday(now: Date, timezone?: string): Date {
   // "today" / "tomorrow" / weekday names are the visitor's local dates.
@@ -505,74 +572,101 @@ function extractDate(text: string, now: Date, timezone?: string): DateResult {
     return iso < todayIso || iso > horizonIso ? { invalid: dateText } : { date: iso, dateText };
   };
 
-  let match = lower.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
-  if (match) return finish(validDate(+match[1], +match[2] - 1, +match[3]), match[0]);
+  // Collect every date the message names, then let the correction
+  // rules pick: "Friday nahi Saturday" keeps Saturday, a bare
+  // "Friday nahi" rejects the slot. Last surviving value wins, so
+  // "Friday, actually Saturday" also lands on Saturday.
+  const candidates: Array<SlotCandidate<DateResult>> = [];
+  const add = (m: RegExpMatchArray, result: DateResult) => {
+    candidates.push({ index: m.index!, end: m.index! + m[0].length, value: result });
+  };
 
-  match = lower.match(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b/);
-  if (match) {
+  for (const m of lower.matchAll(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/g)) {
+    add(m, finish(validDate(+m[1], +m[2] - 1, +m[3]), m[0]));
+  }
+  for (const m of lower.matchAll(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b/g)) {
     // Day-first; fall back to month-first only when day-first is impossible.
-    const dayFirst = validDate(+match[3], +match[2] - 1, +match[1]);
-    return finish(dayFirst || validDate(+match[3], +match[1] - 1, +match[2]), match[0]);
+    const dayFirst = validDate(+m[3], +m[2] - 1, +m[1]);
+    add(m, finish(dayFirst || validDate(+m[3], +m[1] - 1, +m[2]), m[0]));
   }
-
-  match = lower.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(\d{4}))?\b/);
-  if (!match) {
-    const swapped = lower.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b/);
-    if (swapped) match = [swapped[0], swapped[2], swapped[1], swapped[3]] as any;
-  }
-  if (match) {
-    const day = +match[1];
-    const month = MONTHS[match[2]];
-    if (match[3]) return finish(validDate(+match[3], month, day), match[0]);
+  const monthName = (day: number, monthWord: string, yearWord: string | undefined, text: string): DateResult => {
+    const month = MONTHS[monthWord];
+    if (yearWord) return finish(validDate(+yearWord, month, day), text);
     let date = validDate(today.getUTCFullYear(), month, day);
     if (date && toIso(date) < todayIso) date = validDate(today.getUTCFullYear() + 1, month, day);
-    return finish(date, match[0]);
+    return finish(date, text);
+  };
+  for (const m of lower.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(\d{4}))?\b/g)) {
+    add(m, monthName(+m[1], m[2], m[3], m[0]));
   }
-
-  if (/\btomorrow\b/.test(lower)) {
+  for (const m of lower.matchAll(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b/g)) {
+    add(m, monthName(+m[2], m[1], m[3], m[0]));
+  }
+  for (const m of lower.matchAll(/\btomorrow\b/g)) {
     const date = new Date(today); date.setUTCDate(date.getUTCDate() + 1);
-    return { date: toIso(date), dateText: 'tomorrow' };
+    add(m, { date: toIso(date), dateText: 'tomorrow' });
   }
-  if (/\btoday\b/.test(lower)) return { date: todayIso, dateText: 'today' };
-
-  match = lower.match(/\b(next\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/);
-  if (match) {
-    const target = WEEKDAYS[match[2]];
+  for (const m of lower.matchAll(/\btoday\b/g)) {
+    add(m, { date: todayIso, dateText: 'today' });
+  }
+  for (const m of lower.matchAll(/\b(next\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/g)) {
+    const target = WEEKDAYS[m[2]];
     let delta = (target - today.getUTCDay() + 7) % 7;
-    if (match[1] && delta === 0) delta = 7;
+    if (m[1] && delta === 0) delta = 7;
     const date = new Date(today); date.setUTCDate(date.getUTCDate() + delta);
-    return { date: toIso(date), dateText: match[0] };
+    add(m, { date: toIso(date), dateText: m[0] });
   }
-  return null;
+
+  const picked = pickCandidate(text, candidates);
+  if (!picked) return null;
+  if ('rejected' in picked) return { rejected: true };
+  return picked.value;
 }
 
-type TimeResult = { time: string; timeText: string } | { invalid: string } | null;
+type TimeResult = { time: string; timeText: string } | { invalid: string } | { rejected: true } | null;
 
 function extractTime(text: string): TimeResult {
   const lower = text.toLowerCase();
-  if (/\b(noon|midday)\b/.test(lower)) return { time: '12:00', timeText: 'noon' };
-  if (/\bmidnight\b/.test(lower)) return { time: '00:00', timeText: 'midnight' };
+  // Same correction rules as dates: "3pm nahi 5pm" keeps 5pm, a bare
+  // "3pm nahi" rejects the slot instead of keeping it.
+  const candidates: Array<SlotCandidate<TimeResult>> = [];
+  const add = (m: RegExpMatchArray, result: TimeResult) => {
+    candidates.push({ index: m.index!, end: m.index! + m[0].length, value: result });
+  };
 
-  let match = lower.match(/\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\b/);
-  if (match) {
-    let hour = +match[1];
-    const minute = match[2] ? +match[2] : 0;
-    if (hour < 1 || hour > 12 || minute > 59) return { invalid: match[0] };
-    if (match[3] === 'pm' && hour !== 12) hour += 12;
-    if (match[3] === 'am' && hour === 12) hour = 0;
-    return { time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`, timeText: match[0] };
+  for (const m of lower.matchAll(/\b(noon|midday)\b/g)) add(m, { time: '12:00', timeText: 'noon' });
+  for (const m of lower.matchAll(/\bmidnight\b/g)) add(m, { time: '00:00', timeText: 'midnight' });
+  for (const m of lower.matchAll(/\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\b/g)) {
+    let hour = +m[1];
+    const minute = m[2] ? +m[2] : 0;
+    if (hour < 1 || hour > 12 || minute > 59) { add(m, { invalid: m[0] }); continue; }
+    if (m[3] === 'pm' && hour !== 12) hour += 12;
+    if (m[3] === 'am' && hour === 12) hour = 0;
+    add(m, { time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`, timeText: m[0] });
   }
-  match = lower.match(/\b(?:at\s+)?([01]?\d|2[0-3]):([0-5]\d)\b/);
-  if (match) return { time: `${match[1].padStart(2, '0')}:${match[2]}`, timeText: match[0].replace(/^at\s+/, '') };
-  match = lower.match(/\bat\s+(\d{1,2})(?::(\d{2}))?\b/);
-  if (match) {
-    const hour = +match[1];
-    const minute = match[2] ? +match[2] : 0;
+  for (const m of lower.matchAll(/\b(?:at\s+)?([01]?\d|2[0-3]):([0-5]\d)\b/g)) {
+    add(m, { time: `${m[1].padStart(2, '0')}:${m[2]}`, timeText: m[0].replace(/^at\s+/, '') });
+  }
+  for (const m of lower.matchAll(/\bat\s+(\d{1,2})(?::(\d{2}))?\b/g)) {
+    const hour = +m[1];
+    const minute = m[2] ? +m[2] : 0;
     // Bare "at 3" is ambiguous (am or pm) — ask rather than guess.
-    if (hour > 23 || minute > 59 || (hour >= 1 && hour <= 12)) return { invalid: match[0] };
-    return { time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`, timeText: match[0].replace(/^at\s+/, '') };
+    if (hour > 23 || minute > 59 || (hour >= 1 && hour <= 12)) { add(m, { invalid: m[0] }); continue; }
+    add(m, { time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`, timeText: m[0].replace(/^at\s+/, '') });
   }
-  return null;
+
+  // Overlapping shapes ("at 3pm" also matches bare "at 3"): keep the
+  // longest span at each position, drop candidates inside another.
+  const deduped = candidates
+    .sort((a, b) => a.index - b.index || (b.end - b.index) - (a.end - a.index))
+    .filter((cand, i, all) => !all.some((other, j) =>
+      j !== i && other.index <= cand.index && cand.end <= other.end
+      && (other.end - other.index) > (cand.end - cand.index)));
+
+  const picked = pickCandidate(text, deduped);
+  if (!picked) return null;
+  if ('rejected' in picked) return { rejected: true };
+  return picked.value;
 }
 
 const KNOWN_SERVICES = [
@@ -605,7 +699,7 @@ export function parsePartySize(value: string): number | undefined {
   return size !== undefined && size >= 1 && size <= 100 ? size : undefined;
 }
 
-function extractService(text: string, draft: BookingDraft): void {
+function extractService(text: string, draft: BookingDraft): 'rejected' | undefined {
   // Party size is table-only: a remapped request ("reserve a table
   // for 4" on a clinic tenant) must not carry a table service into
   // an appointment summary.
@@ -628,8 +722,25 @@ function extractService(text: string, draft: BookingDraft): void {
   const labelled = text.match(/\b(?:service|treatment|focus)\s*[:\-]\s*([^.,;]+)/i);
   if (labelled) { draft.service = cleanService(labelled[1]) || draft.service; return; }
 
-  const known = KNOWN_SERVICES.find((service) => text.toLowerCase().includes(service));
-  if (known) { draft.service = known; return; }
+  // Known services by position with correction rules, never list
+  // order: "teeth cleaning nahi haircut" is a haircut, and a bare
+  // "teeth cleaning nahi" rejects the stored service.
+  const lowerText = text.toLowerCase();
+  const knownCandidates: Array<SlotCandidate<string>> = [];
+  for (const service of KNOWN_SERVICES) {
+    let at = lowerText.indexOf(service);
+    while (at !== -1) {
+      knownCandidates.push({ index: at, end: at + service.length, value: service });
+      at = lowerText.indexOf(service, at + service.length);
+    }
+  }
+  // "dental cleaning" contains no shorter known service, but
+  // "check-up"/"checkup" style overlaps must not double-count.
+  const knownPicked = pickCandidate(text, knownCandidates.filter((cand, i, all) =>
+    !all.some((other, j) => j !== i && other.index <= cand.index && cand.end <= other.end
+      && (other.end - other.index) > (cand.end - cand.index))));
+  if (knownPicked && 'value' in knownPicked) { draft.service = knownPicked.value; return; }
+  if (knownPicked && 'rejected' in knownPicked) return 'rejected';
 
   // Demo class: service is the class (plus subject when named), so the
   // team never reads it as a SaaS product demo. Counselling only — a
@@ -723,11 +834,29 @@ export function qualificationSummary(draft: BookingDraft): string {
 
 function applyExtracted(draft: BookingDraft, text: string, now: Date, timezone?: string): BookingField | undefined {
   let invalid: BookingField | undefined;
+  const correction = /\b(nahi|nhi|nahin|not|instead|actually|ki jagah)\b/i.test(text);
 
   const email = extractEmail(text);
   const phone = extractPhone(text);
-  if (email) { draft.email = email; draft.contact = email; }
-  if (phone) { draft.phone = phone; draft.contact = phone; }
+  if (email && 'value' in email) {
+    draft.email = email.value; draft.contact = email.value;
+    // An email correction replaces the phone it corrects; merely
+    // adding an email later keeps both.
+    if (correction && !(phone && 'value' in phone)) draft.phone = undefined;
+  } else if (email && 'rejected' in email && draft.email) {
+    // "yeh mera email nahi hai …" — the stored email is disowned.
+    if (draft.contact === draft.email) draft.contact = draft.phone;
+    draft.email = undefined;
+    invalid = invalid || 'contact';
+  }
+  if (phone && 'value' in phone) {
+    draft.phone = phone.value; draft.contact = phone.value;
+    if (correction && !(email && 'value' in email)) draft.email = undefined;
+  } else if (phone && 'rejected' in phone && draft.phone) {
+    if (draft.contact === draft.phone) draft.contact = draft.email;
+    draft.phone = undefined;
+    invalid = invalid || 'contact';
+  }
 
   const name = extractName(text);
   if (name) draft.name = name;
@@ -735,12 +864,25 @@ function applyExtracted(draft: BookingDraft, text: string, now: Date, timezone?:
   const date = extractDate(text, now, timezone);
   if (date && 'date' in date) { draft.date = date.date; draft.dateText = date.dateText; }
   else if (date && 'invalid' in date) invalid = 'date';
+  else if (date && 'rejected' in date) {
+    // Bare rejection ("Friday nahi"): clear and re-ask, never keep
+    // the slot the visitor just refused.
+    if (draft.date || draft.awaiting === 'date') invalid = 'date';
+    draft.date = undefined; draft.dateText = undefined;
+  }
 
   const time = extractTime(text);
   if (time && 'time' in time) { draft.time = time.time; draft.timeText = time.timeText; }
   else if (time && 'invalid' in time) invalid = invalid || 'time';
+  else if (time && 'rejected' in time) {
+    if (draft.time || draft.awaiting === 'time') invalid = invalid || 'time';
+    draft.time = undefined; draft.timeText = undefined;
+  }
 
-  extractService(text, draft);
+  if (extractService(text, draft) === 'rejected' && draft.service) {
+    draft.service = undefined;
+    invalid = invalid || 'service';
+  }
   extractQualification(text, draft);
   return invalid;
 }
@@ -1008,13 +1150,27 @@ export function advanceBooking(
   }
 
   // Whole-reply answers for the field we just asked about.
+  // A short correction ("nahi Ahmed", "not Ali, Ahmed") replaces a
+  // stored name at any step — previously whole-reply only filled an
+  // empty name, so the wrong name completed the booking (P1-8).
+  const nameCorrection = !isNew
+    ? text.replace(/[.,!?]+$/g, '').trim()
+      .match(/^(?:nahi|nhi|nahin|not|no|actually|sorry)[,\s]+(?:[A-Za-z][A-Za-z'’-]+,\s*)?([A-Za-z][A-Za-z'’-]+(?:\s+[A-Za-z][A-Za-z'’-]+){0,2})$/i)
+    : null;
+  if (nameCorrection && draft.name
+    && !/^(yes|no|ok|okay|sure|tomorrow|today|hello|hi|hey)$/i.test(nameCorrection[1])
+    && !/\b(pricing|prices?|cost|plans?|features?|demo|booking|book|please|thanks|info|information|shipping|delivery|returns?|refund|discount|batao|chahiye)\b/i.test(nameCorrection[1])) {
+    draft.name = nameCorrection[1].trim();
+  }
   if (!isNew && awaitingBefore === 'name' && !draft.name) {
-    const candidate = text.replace(/[.,!?]+$/g, '').trim();
+    const candidate = text.replace(/[.,!?]+$/g, '').trim()
+      .replace(/^(?:nahi|nhi|nahin|not|no|actually|sorry)[,\s]+/i, '');
     // Intent/function words are never a name ("actually just
     // pricing", "just the pricing info" were stored as the name
     // live) — re-prompt instead of completing with garbage.
+    // Greetings neither ("hello" completed as the name, hunt P3-10).
     const intentWords = /\b(actually|just|only|pricing|prices?|cost|plans?|features?|demo|booking|book|instead|rather|wait|please|thanks|info|information|shipping|delivery|returns?|refund|discount|batao|chahiye)\b/i;
-    if (/^[A-Za-z][A-Za-z'’-]+(?:\s+[A-Za-z][A-Za-z'’-]+){0,3}$/.test(candidate) && !/^(yes|no|ok|okay|sure|tomorrow|today)$/i.test(candidate) && !intentWords.test(candidate)) {
+    if (/^[A-Za-z][A-Za-z'’-]+(?:\s+[A-Za-z][A-Za-z'’-]+){0,3}$/.test(candidate) && !/^(yes|no|ok|okay|sure|tomorrow|today|hello|hi|hey|hii+|salam|assalam|aoa|welcome|good morning|good afternoon|good evening)$/i.test(candidate) && !intentWords.test(candidate)) {
       draft.name = candidate;
     } else invalid = invalid || 'name';
   }
@@ -1028,7 +1184,11 @@ export function advanceBooking(
     const partySize = partyAnswer ? parsePartySize(partyAnswer[1]) : undefined;
     const candidate = partyAnswer
       ? (partySize !== undefined ? String(partySize) : undefined)
-      : cleanService(text.replace(/^for\s+/i, ''));
+      // Strip a correction opener: "nahi, haircut" is the haircut,
+      // and "nahi Saturday" is a date answer, never a service named
+      // "nahi Saturday" (P1-8).
+      : cleanService(text.replace(/^for\s+/i, '')
+        .replace(/^(?:nahi|nhi|nahin|not|no|actually|sorry)[,\s]+/i, ''));
     if (candidate && !/^(yes|no|ok|okay|sure|skip|none|later|not sure|idk|dunno)$/i.test(candidate)) {
       draft.service = draft.kind === 'table' && partySize !== undefined
         ? `Table for ${partySize}`
@@ -1067,7 +1227,9 @@ export function advanceBooking(
   draft.updatedAt = now.toISOString();
   const missing = missingBookingFields(draft);
 
-  if (missing.length === 0) {
+  // An invalid/rejected correction must re-prompt, never silently
+  // complete on the old slot the visitor just tried to change.
+  if (missing.length === 0 && !invalid) {
     draft.status = 'requested';
     draft.awaiting = undefined;
     draft.requestedAt = now.toISOString();
