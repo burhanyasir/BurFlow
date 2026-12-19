@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import { processConversationBrain } from '../conversation-brain';
-import { OUT_OF_KNOWLEDGE_REPLY } from '../tenant-grounding';
 import type { ConversationIntelligenceMemory } from '../conversation-intelligence-types';
 
 // Tenant with its own indexed knowledge, LLM unavailable in test env:
@@ -56,9 +55,12 @@ describe('grounded fallback — tenant with knowledge, no LLM', () => {
     expect(reply).toContain('30 days');
   });
 
-  it('laptops declined, no plan recommendation', async () => {
+  it('laptops declined specifically, no plan recommendation', async () => {
+    // Absent-offering existence class (2026-12-19): specific honest
+    // not-in-catalogue decline replaces the generic canned decline.
     const reply = await ask('Do you sell laptops?');
-    expect(reply).toBe(OUT_OF_KNOWLEDGE_REPLY);
+    expect(reply).toMatch(/laptops/i);
+    expect(reply).toMatch(/not in our catalogue|don't have/i);
     expect(reply).not.toMatch(/plan/i);
   });
 });

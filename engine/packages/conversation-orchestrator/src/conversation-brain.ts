@@ -86,7 +86,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, featuresReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, featuresReply, absentOfferingExistenceReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply,
@@ -2636,6 +2636,18 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const ABUSE_PATTERN = /\b(kill yourself|kys|go die|die|worthless|stupid bot|dumb bot|useless bot|idiot|moron)\b/i;
   const COMPETITOR_SPY = /\b(we are (?:a |the )?competitor|we(?:'re| are) building (?:a |the )?(?:competing|similar) product|pricing sheet|pricing document|internal (?:data|info|strategy))\b/i;
   const HANDOFF_PATTERN = /\b(talk to (?:a |the )?(?:human|person|agent|someone|somebody|rep|representative|manager|supervisor)|speak to (?:a |the )?(?:human|person|agent)|connect me with|speak with|human agent|real person|actual person)\b/i;
+  // Roman Urdu is the same handoff intent ("insan se baat karni hai"
+  // got the canned decline live 2026-12-19 14:53 while English
+  // "talk to a human" started lead capture). Person noun + "se baat"
+  // + want/connect verb, generic for every business type. FAQs
+  // ("team kitni bari hai?", "baat karne ka option hai?"), product
+  // questions containing agent/banda, and booking/demo asks carry no
+  // such phrase, so they never enter this flow.
+  const HANDOFF_ROMAN_URDU = /\b(?:kisi\s+)?(?:insan|insaan|banda|bande|banday|team|agent|support|manager|representative)\s+se\s+(?:(?:baat|bat)\s+(?:karni|karna|krni|krna|karao|karwao|kara\s*do|karwa\s*do|kara\s*dein)|connect\s+(?:karo|kar\s*do|karao|karwao|kar\s*dein))\b|\b(?:baat|bat)\s+(?:karni|karna)\s+hai\s+(?:kisi\s+)?(?:insan|insaan|banda|bande|banday|team|agent|support|manager|representative)\s+se\b/i;
+  // A negated handoff ("insan se baat nahi karni, pricing batao" /
+  // "I don't want to talk to a human, pricing please") is a request
+  // for the thing after it, never a handoff.
+  const HANDOFF_NEGATED = /\b(?:baat|bat)\s+(?:nahi|nahin)\s+(?:karni|karna|krni|krna)\b|\b(?:insan|insaan|banda|bande|team|agent)\s+se\s+(?:baat\s+)?(?:nahi|nahin)\b|\b(?:don'?t|do\s+not|never)\s+(?:want\s+to\s+|need\s+to\s+|wish\s+to\s+)?(?:talk|speak|connect)\b|\b(?:don'?t|do\s+not)\s+want\b[^.?!]{0,20}\b(?:human|person|agent)\b/i;
 
   if (ABUSE_PATTERN.test(message)) {
     const abuseResponse = 'I take your feedback seriously. Let me connect you with a team member who can help directly.';
@@ -2667,8 +2679,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
     };
   }
 
-  if (HANDOFF_PATTERN.test(message)) {
-    const handoffResponse = 'Of course! I can connect you with our team. What\'s the best email or phone number to reach you?';
+  if ((HANDOFF_PATTERN.test(message) || HANDOFF_ROMAN_URDU.test(message)) && !HANDOFF_NEGATED.test(message)) {
+    // Same honest flow in the visitor's language: offer to connect
+    // and capture a contact — never claim a human joined/notified.
+    const handoffResponse = HANDOFF_ROMAN_URDU.test(message)
+      ? 'Ji bilkul! Main aap ko hamari team se connect kar sakta hoon. Aap ka best email ya phone number kya hai taake team aap se rabta kar sake?'
+      : 'Of course! I can connect you with our team. What\'s the best email or phone number to reach you?';
     const handoffCiResult = buildMinimalCIResult(memory, message);
     memory.turnCount++;
     memory.turns.push({ turnNumber: memory.turnCount, message, response: handoffResponse, customerIntent: 'leaving', goal: 'finish_conversation', funnelStage: memory.funnelStage, timestamp: Date.now() });
@@ -3029,12 +3045,21 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // continue the thread in every position (live "ok" after pricing
   // and "thanks" both got the generic decline). Yes/no mid-thread
   // can confirm a step, so those stay with their flows.
-  const ackReply = /^(?:ok(?:ay)?|alright|cool|great|nice|perfect|got it|understood|sounds good|thanks?(?: you)?(?: so much)?|thank you|shukriya|theek hai|acha|accha|hmm+|wow)[\s.!?]*$/i.test(message.trim())
+  // Common misspellings/abbreviations of thanks are still acks —
+  // live "thnks" got the canned decline (2026-12-19 fuzz). Whole
+  // message only, so a real question can never be swallowed here.
+  // Intensified thanks ("thanks a lot" live 2026-12-19, "thank you
+  // very much") are the same ack class — whole message only.
+  const thanksAck = /^(?:thanks?(?:\s+(?:you|u))?(?:\s+(?:so much|very much|a lot|alot))?|thank\s?you(?:\s+(?:so much|very much))?|thnks|thnx|thanx|thx|ty|(?:bohat\s+|bahut\s+)?shukriya(?:\s+bohat)?|shukria|meherbani)(?:\s+(?:bhai|bro|yaar|yar|ji|please))?[\s.!?]*$/i.test(message.trim());
+  const ackReply = thanksAck
+    || /^(?:ok(?:ay)?|alright|cool|great|nice|perfect|got it|understood|sounds good|theek hai|acha|accha|hmm+|wow)(?:\s+(?:bhai|bro|yaar|yar|ji|please))?[\s.!?]*$/i.test(message.trim())
     ? (visitorLanguage === 'roman-urdu'
       ? 'Ji bilkul — aur kuch janna hai to bata dein, main yahan hoon.'
-      : historyTexts.length === 0
-        ? 'Hi! Great to meet you. What can I help you with today?'
-        : "Of course — what else would you like to know?")
+      : thanksAck
+        ? "You're welcome — what else would you like to know?"
+        : historyTexts.length === 0
+          ? 'Hi! Great to meet you. What can I help you with today?'
+          : "Of course — what else would you like to know?")
     : null;
   // Emoji/punctuation-only ("👋", "...") is a greeting, not a
   // question — it got the generic decline live (2026-12-18 hunt).
@@ -3253,7 +3278,18 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // "See BurFlow in action >." with no features named).
   if (!declineReply) {
     declineReply = featuresReply(routingMessage, capability,
-      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`);
+      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+      visitorLanguage);
+  }
+
+  // Existence ask for an offering class this tenant does not carry
+  // ("do you sell cat food?" dumped Cat Water Fountain usage live):
+  // honest not-listed answer wins over the nearest retrieval chunk.
+  // Evidenced offerings return null and keep the grounded/LLM path.
+  if (!declineReply && tenantOwnKnowledge) {
+    declineReply = absentOfferingExistenceReply(routingMessage, capability,
+      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+      visitorLanguage);
   }
 
   const groundedFallback = (): string =>

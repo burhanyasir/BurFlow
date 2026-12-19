@@ -232,19 +232,50 @@ export function detectBookingIntent(
   // boilerplate instead of the policy (live 2026-12-18). A negated
   // demo/booking/appointment/table is a decline, not a request —
   // unless a different explicit booking action follows it.
+  // Roman Urdu booking action (live homepage 2026-12-19: "demo
+  // chahiye mujhe" / "demo book karna hai" dumped a retrieval chunk
+  // because every action pattern below was English-only). Generic
+  // for every business type: a kind noun (demo / appointment /
+  // table / counselling / viewing / call) plus a Roman Urdu want /
+  // book verb. Bare "pricing chahiye" / "signup karna hai" carry no
+  // kind noun and never open a flow; FAQ shapes ("demo kya hai?",
+  // "demo conversion rate kya hai?", "demo ki price kya hai?")
+  // carry no want/book verb and stay with the answer path.
+  const RU_KIND = '(?:demo class|trial class|demo|appointment|table|reservation|viewing|counselling|counseling|consultation|call|meeting)';
+  const romanUrduKindAction =
+    new RegExp(`\\b${RU_KIND}\\s+(?:book|schedule|reserve)\\s+(?:karna|karni|karwana|karwani)\\s+hai\\b`).test(text)
+    || new RegExp(`\\b${RU_KIND}\\s+(?:book|schedule|reserve)\\s+(?:kar\\s+dein|kar\\s+den|kar\\s+dijiye|kardo|kar\\s+do)\\b`).test(text)
+    || new RegExp(`\\b(?:${RU_KIND}|booking)\\s+(?:chahiye|chaiye|chahye|chaiey|chahiyay)\\b(?!\\s+(?:tha|thi|thay|hota|hoti)\\b)`).test(text)
+    || new RegExp(`\\b${RU_KIND}\\s+(?:lena|leni|dekhna|dekhni)\\s+hai\\b`).test(text)
+    || /\b(?:demo|appointment|counselling|counseling|consultation|call|meeting)\s+(?:karna|karni)\s+hai\b/.test(text)
+    || /\bdemo\s+(?:dikhao|dikha\s+dein|dikha\s+do)\b/.test(text);
+  const romanUrduBareAction =
+    /\bbooking\s+(?:karni|karna)\s+hai\b/.test(text)
+    || /\bbook\s+(?:karna|karni)\s+hai\b/.test(text)
+    || /\bbook\s+(?:kar\s+dein|kardo|kar\s+do)\b/.test(text);
   const negatedKind = /\bno\s+(demo|booking|appointment|table|reservation|call)\b/.test(text)
     || /\b(don'?t|do not|dont|never)\s+(want|need)\b[^.?!]{0,40}\b(demo|book|booking|appointment|table|call|anything)\b/.test(text)
     || /\bnot\s+(interested in|looking for)\b[^.?!]{0,30}\b(demo|booking|appointment|table|call)\b/.test(text)
-    || /\b(demo|booking|appointment)\s+(nahi|nhi|nahin)\b/.test(text);
+    || /\b(demo class|demo|booking|appointment|table|reservation|counselling|counseling|viewing|call)\s+(nahi|nhi|nahin)\b/.test(text)
+    || /\b(demo class|demo|appointment|table|booking)\s+(book|schedule)\s+(nahi|nhi|nahin)\b/.test(text)
+    || /\bbook\s+(nahi|nhi|nahin)\s+(karna|karni|karne)\b/.test(text);
   if (negatedKind
+    && !romanUrduKindAction
     && !/\b(book|schedule|reserve|arrange)\b[^.?!]*\b(demo class|trial class|appointment|table|reservation|viewing|counselling|counseling|consultation)\b/.test(text)) {
     return null;
   }
-  const explicitKindAction =
-    /\b(book|schedule|reserve|arrange|request|make)\b[^.?!]*\b(demo class|trial class|demo|appointment|table|reservation|viewing|counselling|counseling|consultation)\b/.test(text);
+  const explicitKindAction = romanUrduKindAction
+    || /\b(book|schedule|reserve|arrange|request|make)\b[^.?!]*\b(demo class|trial class|demo|appointment|table|reservation|viewing|counselling|counseling|consultation)\b/.test(text);
   if (/\b(start free|free trial|sign ?up|get started|create (an?|my) account)\b/.test(text) && !explicitKindAction) return null;
   if (/\b(buy|purchase|order)\b[^.?!]*\b(a |the )?book\b/.test(text)) return null;
+  // Buying a book, Roman Urdu word order ("book kharidna hai" read
+  // as the bare English "book ..." action and opened a demo).
+  if (/\bbook\b[^.?!]*\b(kharidna|kharidni|kharidne)\b/.test(text)) return null;
   if (/\b(book|reserve)\b[^.?!]*\b(flight|hotel|taxi|cab|movie|train|bus|ticket)s?\b/.test(text)
+      && !/travel|hotel|tourism/.test((businessType || '').toLowerCase())) return null;
+  // Unrelated travel booking, Roman Urdu word order ("hotel book
+  // karna hai" / "flight book karni hai").
+  if (/\b(flight|hotel|taxi|cab|movie|train|bus|ticket)s?\b[^.?!]*\b(book|reserve)\b/.test(text)
       && !/travel|hotel|tourism/.test((businessType || '').toLowerCase())) return null;
   if (/\breserve\b/.test(text) && !/\b(table|reservation|seat|place|spot)\b/.test(text)
       && /e-?commerce|store|shop|pet|retail/.test((businessType || '').toLowerCase())) return null;
@@ -267,7 +298,7 @@ export function detectBookingIntent(
   const watchDemoAction =
     /^\s*(watch|see|view|show me|play)\s+(a\s+|the\s+|your\s+)?demo\s*[.!?]*$/.test(raw)
     || /\b(i want|i'd like|i would like|can i|could i|let me|please)\b[^.?!]*\b(watch|see|view)\b[^.?!]*\bdemo\b/.test(text);
-  const action = watchDemoAction ||
+  const action = watchDemoAction || romanUrduKindAction || romanUrduBareAction ||
     /\b(i want|i'd like|i would like|i need|can i|could i|please|let me|help me)\b[^.?!]*\b(book|reserve|schedule|arrange|set up|make|request)\b/.test(text) ||
     /^(book|reserve|schedule|arrange|set up|make|request)\b/.test(raw) ||
     /\b(book|reserve|schedule|arrange|set up|make|request)\s+(me|us|a|an|the|my)\b/.test(text) ||
@@ -341,7 +372,7 @@ export function mismatchedBookingBlockedReply(
   const kind = bookingKindForBusinessType(businessType);
   if (!kind || kind === 'none' || kind === 'table') return null;
   const text = ` ${(message || '').trim().toLowerCase()} `;
-  if (!/\b(book|reserve|reservation|table for)\b[^.?!]*\btable\b|\breserve a table\b/.test(text)) return null;
+  if (!/\b(book|reserve|reservation|table for)\b[^.?!]*\btable\b|\breserve a table\b|\btable\s+(book|reserve)\s+(karna|karni|kar\s+dein|kardo|kar\s+do)\b/.test(text)) return null;
   if (!detectBookingIntent(message, undefined)) return null;
   const offer = kind === 'demo'
     ? 'I can help with pricing, features, or booking a demo instead.'
