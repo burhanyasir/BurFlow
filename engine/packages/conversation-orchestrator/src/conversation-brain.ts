@@ -86,7 +86,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, featuresReply, absentOfferingExistenceReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, featuresReply, absentOfferingExistenceReply, installSetupReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply,
@@ -3222,6 +3222,30 @@ buyingIntentDetected: memory.buyingIntentDetected,
     if (scopeOrDeals) declineReply = scopeOrDeals;
   }
 
+  // Install / setup / how-to-get-started ("website par lagana kaise
+  // hai?" canned-declined live 2026-12-19): in-scope for every
+  // business type. Listed setup steps from the tenant's own
+  // knowledge win; otherwise an honest grounded next step in the
+  // visitor's language. Replaces only an empty or generic canned
+  // decline — safety, capability and specific declines keep
+  // precedence, and product how-to-use / negated asks never reach
+  // here as install intent (installSetupReply guards + residual
+  // routing for negations).
+  if (!fillerReply && !clinicSafetyReply(message, visitorLanguage)) {
+    const kbAll = `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`;
+    const signupLink = businessProfile?.cta?.link && /sign\s?up|register|start/i.test(`${businessProfile.cta.label || ''} ${businessProfile.cta.link}`)
+      ? businessProfile.cta.link : '/signup';
+    const installReply = installSetupReply(routingMessage, capability, kbAll, visitorLanguage, { signupLink });
+    const genericCanned = !!declineReply
+      && /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(declineReply);
+    if (installReply && (!declineReply || genericCanned)) {
+      declineReply = installReply;
+      // Verifier grounds numbers (listed free plan) against the
+      // corpus the answer was composed from, dump included.
+      groundingKnowledge = kbAll;
+    }
+  }
+
   // Signup intent on a SaaS tenant: deterministic next step, never a
   // random free-tool chunk that happens to contain the word "free"
   // (live: "start free / sign up" answered "start for free without
@@ -3253,9 +3277,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // though it names a plan — the template answered "How many seats in
   // Pro?" with the price list live. Those turns go to the grounded
   // attribute/extractive/LLM paths instead.
-  const planAttributeAsk = /\b(seats?|team members?|users?|conversations?|documents?|knowledge bases?|websites?|brands?|workspaces?|limits?|included|include|extra|additional|per seat|how many)\b/i.test(message);
+  // Routing message, not the raw one: a negated clause ("website
+  // par nahi lagana, pricing batao") must not trip the websites
+  // attribute guard and swallow the residual pricing ask.
+  const planAttributeAsk = /\b(seats?|team members?|users?|conversations?|documents?|knowledge bases?|websites?|brands?|workspaces?|limits?|included|include|extra|additional|per seat|how many)\b/i.test(routingMessage);
   if (!declineReply && capability.trialDemo && !planAttributeAsk
-    && /\b(pricing|plans?|price|cost)\b/i.test(message)) {
+    && /\b(pricing|plans?|price|cost)\b/i.test(routingMessage)) {
     // Composed from plan pairs listed in this tenant's knowledge —
     // no platform prices baked into the generic brain.
     declineReply = composePlanPricingReply(
