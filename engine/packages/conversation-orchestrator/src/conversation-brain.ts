@@ -3296,10 +3296,15 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Bare price ask, no named item ("rates", "value of product",
   // "rat" — Burhan live 2026-12-19 canned decline): list the
   // tenant's own listed prices or a short clarifier.
-  if (!declineReply) {
+  {
     const kbAll = `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`;
     const barePrice = barePriceAskReply(routingMessage, capability, kbAll, visitorLanguage, historyTexts);
-    if (barePrice) {
+    // Live WagBreeze "price value": a generic canned decline was
+    // already set before this block, so the bare-price answer never
+    // ran. Replace only empty/generic-canned, like install above.
+    const genericCanned = !!declineReply
+      && /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(declineReply);
+    if (barePrice && (!declineReply || genericCanned)) {
       declineReply = barePrice;
       groundingKnowledge = kbAll;
     }
