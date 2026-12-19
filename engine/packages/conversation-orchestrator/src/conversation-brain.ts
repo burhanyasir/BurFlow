@@ -2994,6 +2994,33 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // product terms for retrieval + extractive matching only.
   const historyTexts = (legacyMemory.turns || []).slice(-8)
     .map((t: any) => String(t.message || '').slice(0, 1000)).filter(Boolean);
+  // Product-anchor history: visitor messages plus the product title
+  // phrase from each bot reply, interleaved. A product the BOT
+  // introduced ("garmi ke liye kuch hai?" -> "Dog Cooling Vest …")
+  // was invisible to deterministic memory, so "uska price?" /
+  // "aur 3 ka?" could not bind it (session/memory hunt P1-3). Only
+  // the title phrase rides along — full bot prose dilutes the
+  // extractive term match below its threshold and declines. A reply
+  // naming several products is an ambiguous anchor and contributes
+  // nothing. Used ONLY for product binding (follow-up query,
+  // quantity/size/objection/order anchors) — language detection and
+  // stated-facts recall keep visitor-only history so bot wording
+  // never flips language or becomes a visitor-stated fact.
+  const botAnchorPhrase = (response: string): string => {
+    const phrases = (response.match(
+      /[A-Z][A-Za-z0-9'’-]*(?:\s+(?:[A-Z][A-Za-z0-9'’-]*|&|—|–|-)){1,7}/g) || [])
+      .map((p) => p.replace(/\s+(?:&|—|–|-)$/, '').trim())
+      .filter((p) => (p.match(/[A-Z][A-Za-z0-9'’-]*/g) || []).length >= 2);
+    const strong = phrases.filter((p) =>
+      (p.match(/[A-Z][A-Za-z0-9'’-]*/g) || []).length >= 3);
+    if (strong.length > 1) return '';
+    return (strong[0] || phrases[0] || '').slice(0, 120);
+  };
+  const anchorHistoryTexts = (legacyMemory.turns || []).slice(-8)
+    .flatMap((t: any) => [
+      String(t.message || '').slice(0, 1000),
+      botAnchorPhrase(String(t.response || '')),
+    ]).filter(Boolean);
   // Negated booking/demo ("I don't want to book anything, just
   // tell me vest price"): route on the residual ask, never the
   // negated clause. Original message stays for history/memory.
@@ -3021,7 +3048,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const suppressDemoOffer = negatedIntent.negated
     || isIntentChangeToPricing(message, historyTexts);
   const effectiveQuery = (() => {
-    const base = resolveFollowUpQuery(routingMessage, historyTexts);
+    const base = resolveFollowUpQuery(routingMessage, anchorHistoryTexts);
     // Roman Urdu -> English retrieval synonyms: KB is English, so
     // "mera kutta garmi mein hai" retrieved nothing and declined.
     const syn: Record<string,string> = { kutta:'dog', kutte:'dog', billi:'cat', garmi:'cooling heat summer', thandak:'cooling', heatstroke:'cooling heat', dhona:'wash care', dhulai:'wash care', size:'size measurement chest', qeemat:'price', keemat:'price', kitna:'price how much', kitne:'price how much', delivery:'shipping delivery', wapas:'return exchange', kharab:'faulty damaged', rang:'colour color' };
@@ -3089,7 +3116,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump) {
         const cards = extractProductCards(dump, 96);
-        earlyDeterministic = !!buildQuantityAnswer(routingMessage, cards, visitorLanguage, historyTexts)
+        earlyDeterministic = !!buildQuantityAnswer(routingMessage, cards, visitorLanguage, anchorHistoryTexts)
           || !!buildGroundedExtractiveAnswer(effectiveQuery, dump, visitorLanguage);
         if (earlyDeterministic) groundingKnowledge = dump;
       }
@@ -3758,10 +3785,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // Quantity/pack ask ("What if I buy two vests?"): deterministic
     // total-first answer from typed pack data, never a model
     // per-unit pitch with no total.
-    : quantityAsk ? buildQuantityAnswer(routingMessage, allCards, visitorLanguage, historyTexts, { requirePack: true })
+    : quantityAsk ? buildQuantityAnswer(routingMessage, allCards, visitorLanguage, anchorHistoryTexts, { requirePack: true })
     : salesIntent === 'comparison' ? buildComparisonAnswer(allCards, visitorLanguage, effectiveQuery)
-    : salesIntent === 'size' && (capability.sizing || capability.pet) ? buildSizeAnswer(routingMessage, groundingKnowledge, visitorLanguage, historyTexts)
-    : salesIntent === 'objection' ? buildObjectionAnswer(routingMessage, groundingKnowledge, allCards, visitorLanguage, historyTexts)
+    : salesIntent === 'size' && (capability.sizing || capability.pet) ? buildSizeAnswer(routingMessage, groundingKnowledge, visitorLanguage, anchorHistoryTexts)
+    : salesIntent === 'objection' ? buildObjectionAnswer(routingMessage, groundingKnowledge, allCards, visitorLanguage, anchorHistoryTexts)
     : null
   ) : null;
   // Exchange terms may not be in the ranked chunks for a short
@@ -3800,7 +3827,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump && dump !== groundingKnowledge) {
-        const retry = buildSizeAnswer(routingMessage, dump, visitorLanguage, historyTexts)
+        const retry = buildSizeAnswer(routingMessage, dump, visitorLanguage, anchorHistoryTexts)
           || buildGroundedExtractiveAnswer(effectiveQuery, dump, visitorLanguage);
         // Ranked chunks listed only "S" live; a fuller dump list wins.
         if (retry && sizeCount(retry) > sizeCount(advancedAnswer)) {
@@ -3823,7 +3850,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       ]);
       if (sizeKnowledge) {
         const merged = `${groundingKnowledge}\n${sizeKnowledge}`;
-        const retry = buildSizeAnswer(routingMessage, merged, visitorLanguage, historyTexts)
+        const retry = buildSizeAnswer(routingMessage, merged, visitorLanguage, anchorHistoryTexts)
           || buildGroundedExtractiveAnswer(effectiveQuery, merged, visitorLanguage);
         if (retry && sizeCount(retry) > sizeCount(advancedAnswer)) {
           advancedAnswer = retry;
@@ -3874,11 +3901,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
           if (existing) mergeProductCard(existing, card);
           else allCards.push(card);
         }
-        advancedAnswer = buildQuantityAnswer(routingMessage, allCards, visitorLanguage, historyTexts, { requirePack: true })
+        advancedAnswer = buildQuantityAnswer(routingMessage, allCards, visitorLanguage, anchorHistoryTexts, { requirePack: true })
           // Pack record missing live ("two cooling vests" declined
           // while "vest 2-pack" answered): quantity x listed single
           // is grounded and beats a decline.
-          || buildQuantityAnswer(routingMessage, allCards, visitorLanguage, historyTexts);
+          || buildQuantityAnswer(routingMessage, allCards, visitorLanguage, anchorHistoryTexts);
         if (!advancedAnswer) {
           // Pack variant may live only as a prose/variant unit, not
           // a parsed card (live vest: card carried XS/Single only).
@@ -4262,7 +4289,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // only fires when no pack is evidenced anywhere reachable.
   if (tenantOwnKnowledge && quantityAsk && !advancedAnswer) {
     advancedAnswer = buildQuantityAnswer(
-      routingMessage, allCards, visitorLanguage, historyTexts);
+      routingMessage, allCards, visitorLanguage, anchorHistoryTexts);
     if (advancedAnswer && ['harness', 'bandana', 'hammock', 'fountain',
       'bottle', 'cleaner', 'sprinkler', 'mat'].some((f) =>
       new RegExp(`\\b${f}\\b`, 'i').test(advancedAnswer!)
@@ -4330,7 +4357,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
           if (existing) { existing.compareAtPrice = existing.compareAtPrice || card.compareAtPrice; }
           else if (!seenTitles.has(card.title.toLowerCase())) { merged.push(card); seenTitles.add(card.title.toLowerCase()); }
         }
-        const retry = buildObjectionAnswer(routingMessage, dump, merged, visitorLanguage, historyTexts);
+        const retry = buildObjectionAnswer(routingMessage, dump, merged, visitorLanguage, anchorHistoryTexts);
         if (retry && !/do not have a discount|koi discount/i.test(retry)) { advancedAnswer = retry; groundingKnowledge = dump; }
       }
     } catch {}
@@ -4345,7 +4372,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       const packSaving = dump
-        ? buildStorePackSavingFallback(message, dump, visitorLanguage, historyTexts)
+        ? buildStorePackSavingFallback(message, dump, visitorLanguage, anchorHistoryTexts)
         : null;
       if (packSaving) {
         const savingSentence = packSaving.replace(/^Fair point\.\s*/i, '')
@@ -4386,7 +4413,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
             mergedCards.push(card); seenCardTitles.add(card.title.toLowerCase());
           }
         }
-        const retry = buildObjectionAnswer(routingMessage, `${groundingKnowledge}\n${saleKnowledge}`, mergedCards, visitorLanguage, historyTexts);
+        const retry = buildObjectionAnswer(routingMessage, `${groundingKnowledge}\n${saleKnowledge}`, mergedCards, visitorLanguage, anchorHistoryTexts);
         if (retry && !/do not have a discount|koi discount/i.test(retry)) {
           advancedAnswer = retry;
           allCards = mergedCards;
@@ -4436,7 +4463,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
           : `https://${String((businessProfile as any).domain)}`)
         : undefined);
     orderFlow = buildProductOrderFlow({
-      message: routingMessage, history: historyTexts, cards: allCards,
+      message: routingMessage, history: anchorHistoryTexts, cards: allCards,
       knowledge: groundingKnowledge, language: visitorLanguage,
       capability, storeUrl: profileUrl,
     });
@@ -4869,7 +4896,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // quantity > 1 answer always states the total.
     const guarded = ensureQuantityTotal(
       correctNamedPriceHeadline(enrichedResponse, allCards, routingMessage, visitorLanguage, effectiveQuery),
-      routingMessage, allCards, visitorLanguage, historyTexts, { requirePack: true });
+      routingMessage, allCards, visitorLanguage, anchorHistoryTexts, { requirePack: true });
     if (guarded !== enrichedResponse) {
       enrichedResponse = guarded;
       turnCards = relevantProductCards(allCards, effectiveQuery, enrichedResponse);
@@ -4929,7 +4956,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
           else mergedCards.push(card);
         }
         let rescued = buildQuantityAnswer(
-          routingMessage, mergedCards, visitorLanguage, historyTexts,
+          routingMessage, mergedCards, visitorLanguage, anchorHistoryTexts,
           { requirePack: true });
         if (!rescued) {
           // Binder can still miss on duplicate/thin live records;

@@ -2781,6 +2781,13 @@ function unitHasPrice(text: string): boolean {
 
 const FOLLOW_UP_RE = /\b(2[- ]?pack|two[- ]?pack|pack|bundle|kit|set|it|that|this|one|them|those|size|colou?r|variant)\b/i;
 const GENERIC_FOLLOW_TERMS = new Set(['pack','bundle','kit','set','size','colour','color','variant','price','cost','much']);
+// Pronoun/bare price follow-ups ("uska price?", "its price?",
+// "yeh kitne ka hai?", bare "price?") name no product: without the
+// anchor they declined or asked "which product?" right after the
+// product was discussed (session/memory hunt P1-2). These triggers
+// borrow ONLY when the message carries no distinctive term of its
+// own, so "bandana price?" after vest history still binds bandana.
+const PRICE_FOLLOW_UP_RE = /\b(price|cost|qeemat|keemat|qimat|daam|kitna|kitne|kitni|uska|iska|uski|iski|yeh|woh|its|how much)\b/i;
 
 /**
  * "How much is the 2-pack?" names no product — without the previous
@@ -2801,8 +2808,9 @@ export function resolveFollowUpQuery(message: string, history: string[]): string
     !/^(expensive|pricey|overpriced|cheaper|discount|promo|coupon|offer|offers|special|deal|sale|mehnga|mehenga|mehngi|sasta|bohat|bahut|too|code|any|best)$/.test(t));
   const isObjectionFollowUp = OBJECTION_FOLLOW_UP_RE.test(message)
     && objectionProductTerms.length < 2;
+  const isPriceFollowUp = terms.length === 0 && PRICE_FOLLOW_UP_RE.test(message);
   if ((terms.length >= 2 && !isObjectionFollowUp)
-    || (!FOLLOW_UP_RE.test(message) && !isObjectionFollowUp)) return message;
+    || (!FOLLOW_UP_RE.test(message) && !isObjectionFollowUp && !isPriceFollowUp)) return message;
   const prior = [...(history || [])].reverse()
     .filter((h) => h && h.trim() && h.trim() !== message.trim())
     .slice(0, 4);
