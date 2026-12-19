@@ -429,8 +429,11 @@ export function useOnboardingState() {
         }));
       }
     } catch (err: any) {
+      // Includes empty PDF/DOCX extraction: failed status with the real
+      // reason, never a lingering progress bar or "uploaded".
       updateFileStatus(file.name, {
         status: 'error',
+        progress: 0,
         error: err.message || 'Upload failed',
       });
     }

@@ -6,7 +6,7 @@ import {
   createEmbeddingProviderFromEnv,
   SqliteVectorStore, SqliteKnowledgeStore,
   KnowledgeRetriever, DefaultContextAssembler,
-  TextParser, MarkdownParser, HtmlParser, FaqParser, PdfParser, DocxParser, WebsiteCrawler,
+  TextParser, MarkdownParser, HtmlParser, FaqParser, PdfParser, DocxParser, WebsiteCrawler, looksLikeCorruptedBinary,
 } from '@conversation-engine/knowledge-pipeline';
 import { SourceType, ParsedDocument } from '@conversation-engine/knowledge-pipeline';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
@@ -320,7 +320,10 @@ async function persistProcessedDocument(
     .map((c) => (typeof c?.content === 'string' ? c.content.trim() : ''))
     .filter(Boolean)
     .join('\n\n') || (fallbackText || '').trim();
-  if (!text) return;
+  if (!text) {
+    // Was a silent return: zero chunks looked exactly like success.
+    throw new Error('No readable text could be extracted from this document (0 chunks). Nothing was indexed.');
+  }
   const persisted = await persistCrawledPages({
     db: deps.db,
     tenantId,
@@ -338,12 +341,36 @@ async function persistProcessedDocument(
     { tenantId, documentId, chunkCount: persisted.chunksStored },
     'Persisted uploaded document chunks to kb_chunks',
   );
-  if (persisted.chunksStored > 0) await invalidateKnowledgeCache(tenantId);
+  if (persisted.chunksStored === 0) {
+    throw new Error('Document produced 0 stored chunks. Nothing was indexed.');
+  }
+  await invalidateKnowledgeCache(tenantId);
 }
 
-/** Fire-and-forget wrapper: persistence failure is logged, never fatal to the request. */
+/**
+ * Dedupe fallback text: plain extracted text is safe to persist for any
+ * source type, but raw PDF/ZIP bytes or corrupted binary never are.
+ */
+function plainTextFallback(sourceType: string, content: string): string | undefined {
+  const trimmed = content.trim();
+  if (!trimmed || looksLikeCorruptedBinary(content)) return undefined;
+  if ((sourceType === 'pdf' || sourceType === 'docx')
+    && (trimmed.startsWith('%PDF-') || trimmed.startsWith('PK\x03\x04'))) return undefined;
+  return content;
+}
+
+/**
+ * Fire-and-forget wrapper: failure is never fatal to the request, but it
+ * is no longer silent either — a document that published in the pipeline
+ * and then failed the durable kb_chunks persist is marked 'failed' with
+ * the reason, so the sources list cannot show it as healthy knowledge.
+ * (Processing failures already land in 'failed' inside the pipeline;
+ * failPublishedDocument's published-only guard prevents clobbering a
+ * concurrent duplicate attempt.)
+ */
 function persistProcessedDocumentInBackground(
   deps: KnowledgeRouteDeps,
+  pipeline: KnowledgePipeline,
   tenantId: string,
   documentId: string,
   title: string,
@@ -356,6 +383,8 @@ function persistProcessedDocumentInBackground(
       await invalidateKnowledgeCache(tenantId);
     })
     .catch((err: any) => {
+      const message = err?.message || 'Background document processing/persistence failed';
+      try { pipeline.failPublishedDocument(documentId, message); } catch { /* status stays as-is */ }
       createContextLogger(logger).warn({ err, documentId, tenantId }, 'Background document processing/persistence failed');
     });
 }
@@ -450,6 +479,12 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     if (typeof content !== 'string') {
       return res.status(400).json({ error: 'content must be a string' });
     }
+    if (!content.trim()) {
+      return res.status(400).json({ error: 'content is empty — no readable text was extracted from this document. Nothing was uploaded.' });
+    }
+    if (looksLikeCorruptedBinary(content)) {
+      return res.status(400).json({ error: 'content looks like corrupted binary data. For PDF/DOCX, send the extracted text (the web UI extracts it in the browser), not the raw file bytes.' });
+    }
     const contentBytes = Buffer.byteLength(content, 'utf-8');
     if (contentBytes > MAX_INLINE_CONTENT_BYTES) {
       return res.status(413).json({ error: `Content size ${contentBytes} bytes exceeds maximum ${MAX_INLINE_CONTENT_BYTES} bytes` });
@@ -463,9 +498,9 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
       // Process synchronously in background — the saas-api has no worker to
       // pick up queued items from its in-memory SQLite queue.
       persistProcessedDocumentInBackground(
-        deps, req.user.tenantId, docId, safeFilename,
+        deps, pipeline, req.user.tenantId, docId, safeFilename,
         pipeline.processDocument(docId, content),
-        ['text', 'markdown', 'faq', 'html'].includes(sourceType) ? content : undefined,
+        plainTextFallback(sourceType, content),
       );
 
       const status = pipeline.getQueueStatus(docId);
@@ -516,7 +551,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
       const docId = await pipeline.enqueue(tenantId, 'faq', safeFilename, content);
 
       persistProcessedDocumentInBackground(
-        deps, tenantId, docId, safeFilename,
+        deps, pipeline, tenantId, docId, safeFilename,
         pipeline.processDocument(docId, content),
         content,
       );
@@ -560,6 +595,9 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     if (typeof content !== 'string') {
       return res.status(400).json({ error: 'content must be a string' });
     }
+    if (!content.trim()) {
+      return res.status(400).json({ error: 'content is empty — nothing was uploaded.' });
+    }
     const contentBytes = Buffer.byteLength(content, 'utf-8');
     if (contentBytes > MAX_INLINE_CONTENT_BYTES) {
       return res.status(413).json({ error: `Content size ${contentBytes} bytes exceeds maximum ${MAX_INLINE_CONTENT_BYTES} bytes` });
@@ -573,7 +611,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     try {
       const docId = await pipeline.enqueue(req.user.tenantId, 'faq', safeFilename, content);
       persistProcessedDocumentInBackground(
-        deps, req.user.tenantId, docId, safeFilename,
+        deps, pipeline, req.user.tenantId, docId, safeFilename,
         pipeline.processDocument(docId, content),
         content,
       );
@@ -1063,7 +1101,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
       ]);
       await persistProcessedDocument(
         deps, req.user.tenantId, req.params.id, status.originalName, result.chunks,
-        ['text', 'markdown', 'faq', 'html'].includes(status.sourceType) ? content : undefined,
+        plainTextFallback(status.sourceType, content),
       ).catch((err: any) => {
         createContextLogger(logger).warn({ err, docId: req.params.id }, 'Failed to persist processed document to kb_chunks');
       });
@@ -1080,6 +1118,12 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
         return res.status(504).json({
           error: 'Processing timed out',
           status: updatedStatus?.status || 'processing',
+        });
+      }
+      if (typeof err.message === 'string' && err.message.startsWith('No readable text')) {
+        return res.status(422).json({
+          error: err.message,
+          status: updatedStatus?.status || 'failed',
         });
       }
       res.status(500).json({

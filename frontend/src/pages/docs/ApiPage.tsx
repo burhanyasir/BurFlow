@@ -22,11 +22,11 @@ const ENDPOINTS = [
   {
     endpoint: '/api/knowledge/upload',
     method: 'POST',
-    description: 'Upload a document to be parsed, chunked, embedded, and indexed.',
+    description: 'Upload document text to be chunked, embedded, and indexed. Send extracted plain text as JSON content (for PDF/DOCX, extract the text first — raw file bytes are rejected).',
     curl: `curl -X POST /api/knowledge/upload \\
   -H "Authorization: Bearer sk_YOUR_API_KEY" \\
-  -F "file=@/path/to/document.pdf" \\
-  -F "metadata={\\"title\\":\\"Product Guide\\",\\"category\\":\\"support\\"}"`,
+  -H "Content-Type: application/json" \\
+  -d '{"filename":"price-list.pdf","sourceType":"text","content":"Cooling Vest A$59.95, free shipping."}'`,
   },
   {
     endpoint: '/api/widget/config',

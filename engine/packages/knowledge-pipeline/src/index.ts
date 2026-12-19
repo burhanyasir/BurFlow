@@ -1,4 +1,4 @@
-export { TextParser, MarkdownParser, HtmlParser, FaqParser, CsvFaqParser, PdfParser, DocxParser, WebsiteCrawler, extractJsonLdText, formatShopifyProducts, looksLikePriceTable } from './parsers/parsers';
+export { TextParser, MarkdownParser, HtmlParser, FaqParser, CsvFaqParser, PdfParser, DocxParser, WebsiteCrawler, extractJsonLdText, formatShopifyProducts, looksLikePriceTable, looksLikeCorruptedBinary } from './parsers/parsers';
 export type { CrawlOptions, ShopifyProductRecord } from './parsers/parsers';
 export { ContentNormalizer } from './normalization/normalizer';
 export { ContentChunker } from './chunking/chunker';
