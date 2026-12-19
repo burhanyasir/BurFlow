@@ -86,7 +86,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, featuresReply, absentOfferingExistenceReply, installSetupReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply,
@@ -3282,7 +3282,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // attribute guard and swallow the residual pricing ask.
   const planAttributeAsk = /\b(seats?|team members?|users?|conversations?|documents?|knowledge bases?|websites?|brands?|workspaces?|limits?|included|include|extra|additional|per seat|how many)\b/i.test(routingMessage);
   if (!declineReply && capability.trialDemo && !planAttributeAsk
-    && /\b(pricing|plans?|price|cost)\b/i.test(routingMessage)) {
+    && /\b(pricing|plans?|price|cost|rates|charges)\b/i.test(routingMessage)) {
     // Composed from plan pairs listed in this tenant's knowledge —
     // no platform prices baked into the generic brain.
     declineReply = composePlanPricingReply(
@@ -3293,10 +3293,23 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Vague "best product" ask: deterministic per-vertical answer, never
   // the chunk that merely contains the word "product" (live homepage:
   // FAQ-generation/PDF text). Grounded plan facts only on SaaS.
+  // Bare price ask, no named item ("rates", "value of product",
+  // "rat" — Burhan live 2026-12-19 canned decline): list the
+  // tenant's own listed prices or a short clarifier.
+  if (!declineReply) {
+    const kbAll = `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`;
+    const barePrice = barePriceAskReply(routingMessage, capability, kbAll, visitorLanguage, historyTexts);
+    if (barePrice) {
+      declineReply = barePrice;
+      groundingKnowledge = kbAll;
+    }
+  }
+
   let vagueBestDecline = false;
   if (!declineReply) {
     declineReply = vagueBestProductReply(routingMessage, capability,
-      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`);
+      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+      visitorLanguage);
     vagueBestDecline = !!declineReply;
   }
 
@@ -3328,7 +3341,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // is both faster (milliseconds, no provider budget) and more exact
   // (verbatim price/policy) than a model paraphrase — and it cannot be
   // talked into a handoff template by a slow or cautious provider.
-  const FACTUAL_INTENT_RE = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat|ship|shipping|deliver|delivery|postage|exchange|return|refund|faulty|damaged|cheapest|discount|coupon|total|altogether|combined|stock|available|availability|sell|selling|policy|features?|included|warranty|ingredients|hours|open|pay|payment|checkout|contact|phone|colou?rs?|sizes?|wash|bundle|under|suitable|stay cool)\b/i;
+  const FACTUAL_INTENT_RE = /\b(price|cost|rates|charges|how much|kitna|kitne|kitni|qeemat|keemat|qimat|ship|shipping|deliver|delivery|postage|exchange|return|refund|faulty|damaged|cheapest|discount|coupon|total|altogether|combined|stock|available|availability|sell|selling|policy|features?|included|warranty|ingredients|hours|open|pay|payment|checkout|contact|phone|colou?rs?|sizes?|wash|bundle|under|suitable|stay cool)\b/i;
   let fastFactualAnswer = tenantOwnKnowledge && FACTUAL_INTENT_RE.test(routingMessage)
     ? buildGroundedExtractiveAnswer(effectiveQuery, groundingKnowledge, visitorLanguage)
     : null;
@@ -3407,7 +3420,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       .some((f) => new RegExp(`\\b${f}\\b`, 'i').test(boundPre[0].title)
         && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message));
   const priceNeedsDump = (salesIntent === 'price'
-    || /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat)\b/i.test(message))
+    || /\b(price|cost|rates|charges|how much|kitna|kitne|kitni|qeemat|keemat)\b/i.test(message))
     && (boundPre.length === 0 || isComboBundle(boundPre[0].title) || siblingBound);
   // Bare pack ask ("the 2-pack?") with no product in message or
   // history needs the full catalogue to disambiguate — ranked
