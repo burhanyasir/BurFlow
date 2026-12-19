@@ -3479,7 +3479,13 @@ export function buildGroundedExtractiveAnswer(
     const destMatch = message.match(/\b(?:deliver|ship|send|post|dispatch)(?:s|ed|ing)?\s+(?:to|in)\s+(?:the\s+)?([A-Za-z][A-Za-z'’-]*(\s+[A-Z][A-Za-z'’-]*)*)/)
       || message.match(/^\s*([A-Za-z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:tak|mein|main|ko)\b[^?]*\b(deliver\w*|delivery|ship\w*|bhej\w*|pohnch\w*)/i)
       || message.match(/\b(?:deliver\w*|delivery|ship\w*|bhej\w*)\b[^?]{0,30}?\b([A-Za-z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:tak|mein|main|ko)\b/i)
-      || message.match(/^\s*([A-Za-z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:delivery|deliver\w*|shipping|ship\w*)\b[^?]*\b(hoti|hota|hai|hain|milegi|milega|bhej\w*)\b/i);
+      || message.match(/^\s*([A-Za-z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:delivery|deliver\w*|shipping|ship\w*)\b[^?]*\b(hoti|hota|hai|hain|milegi|milega|bhej\w*)\b/i)
+      // "<Place> deliver karte ho?" — place-first with the Roman
+      // Urdu verb phrase after the English deliver verb; the
+      // shapes above all missed it and the generic free-shipping
+      // copy answered as if Karachi were covered (brain6).
+      || message.match(/^\s*([A-Za-z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:deliver\w*|ship\w*|bhej\w*)\b[^?]*\b(karte|karta|karti|kartay|ho|hain|hai|hoti|hota)\b/i)
+      || message.match(/\b(?:deliver\w*|ship\w*)\s+(?:karte|karta|karti|kartay)\s+(?:ho|hain)\b[^?]*\b([A-Za-z][a-z]+)\s+(?:tak|mein|main|ko)\b/i);
     // Generic core: the shipping scope comes from THIS tenant's
     // knowledge (freeFact.scope / any shipping line), and a named
     // destination is in scope only when the knowledge lists it, it
@@ -3551,8 +3557,8 @@ export function buildGroundedExtractiveAnswer(
         const range = (t?: string) => (t?.match(/\d+\s*(?:-|–|to)\s*\d+/) || t?.match(/\d+/) || [])[0]?.replace(/\s*to\s*/i, '-');
         const unitOf = (t?: string) => /hours/i.test(t || '') ? 'hours'
           : /weeks/i.test(t || '') ? 'haftay' : 'din';
-        if (dispatch && range(dispatch)) parts.push(`Order aam tor par ${range(dispatch)} ${unitOf(dispatch)} mein dispatch ho jata hai.`);
-        if (delivery && range(delivery)) {
+        if (dispatch && range(dispatch) && !destinationOutsideScope) parts.push(`Order aam tor par ${range(dispatch)} ${unitOf(dispatch)} mein dispatch ho jata hai.`);
+        if (delivery && range(delivery) && !destinationOutsideScope) {
           const tracking = trackingPromised && !destinationOutsideScope
             ? ', aur tracking milti hai' : '';
           parts.push(`Dispatch ke baad delivery ka andaza ${range(delivery)} ${unitOf(delivery)} hai${tracking}.`);
@@ -3584,7 +3590,13 @@ export function buildGroundedExtractiveAnswer(
         && /\b(how long|delivery|arrive|when)\b/i.test(message)
         ? 'Tracking is provided once your order is on its way.'
         : null;
-      const rawAnswer = [priceLine, guaranteeLine, scopeLine, ...facts, trackingLine]
+      const scopedFacts = destinationOutsideScope
+        ? facts.map((f) => f.split(/(?<=\.)\s+/)
+            .filter((sent) => !/dispatch|estimated delivery|delivery is \d/i.test(sent))
+            .join(' '))
+          .filter(Boolean)
+        : facts;
+      const rawAnswer = [priceLine, guaranteeLine, scopeLine, ...scopedFacts, trackingLine]
         .filter(Boolean).join(' ');
       // One fact, once: overlapping policy/FAQ/sale chunks restated
       // the same shipping facts in different words two and three
