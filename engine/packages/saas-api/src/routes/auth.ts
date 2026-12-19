@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { UserRepository, TenantRepository, RefreshTokenRepository, WidgetConfigRepository, generateToken, comparePassword, hashPassword, generateVerificationToken, hashToken, SignupEventRepository } from '@conversation-engine/saas-core';
+import { UserRepository, TenantRepository, RefreshTokenRepository, WidgetConfigRepository, generateToken, comparePassword, hashPassword, unusablePasswordHash, generateVerificationToken, hashToken, SignupEventRepository } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { authMiddleware, allowedDomainsForWebsite } from '../middleware/auth';
 import {
@@ -125,11 +125,42 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
   }
 
   function provisionWorkspace(user: { id: string; email: string; name: string }, companyName?: string) {
-    const tenant = tenantRepo.create({
+    // Deterministic first-workspace id + atomic insert: concurrent
+    // first Google sign-ins (or concurrent callbacks after the only
+    // workspace was deleted) previously both saw "no tenant" and each
+    // created one. The loser now adopts the winner's workspace.
+    // `tenant-<32 hex>` fits the tenant-id format routes accept.
+    const { tenant, created } = tenantRepo.createIdempotent({
+      id: `tenant-${user.id.replace(/-/g, '')}`,
       name: companyName || `${user.name}'s Organization`,
       ownerId: user.id,
       notificationEmail: user.email,
     });
+    if (!created) {
+      if (tenant.ownerId === user.id) return tenant;
+      // Deterministic id now belongs to someone else (ownership was
+      // transferred away and membership removed): provision a fresh
+      // workspace instead of binding the session to theirs.
+      const fresh = tenantRepo.create({
+        name: companyName || `${user.name}'s Organization`,
+        ownerId: user.id,
+        notificationEmail: user.email,
+      });
+      widgetConfigRepo?.upsert(fresh.id, {
+        companyName: fresh.name,
+        primaryColor: '#006248',
+        position: 'bottom-right',
+        greeting: 'Hi! What brings you here today?',
+        launcherText: 'Chat with us',
+        starterOptions: [],
+        allowedDomains: [],
+        autoOpen: false,
+        autoOpenDelay: 3,
+      });
+      signupEventRepo?.create({ userId: user.id, email: user.email, name: user.name, companyName });
+      syncConfigToPipeline(fresh.id);
+      return fresh;
+    }
     widgetConfigRepo?.upsert(tenant.id, {
       companyName: tenant.name,
       primaryColor: '#006248',
@@ -433,7 +464,14 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       // survive the password change), then hand the caller a fresh
       // session at the new token version so they stay signed in.
       const rotated = userRepo.incrementTokenVersion(user.id) || user;
-      const tenant = tenantRepo.findByOwner(user.id)[0] || tenantRepo.findByMember(user.id)[0];
+      // Preserve the workspace the session is currently in (verified
+      // against DB membership) instead of silently resetting to the
+      // primary workspace; fall back to primary when unverifiable.
+      const claimTenantId = (req.user as any)?.tenantId as string | undefined;
+      const tenant = (claimTenantId && tenantRepo.roleForUser(claimTenantId, user.id)
+        ? tenantRepo.findById(claimTenantId)
+        : null)
+        || tenantRepo.findByOwner(user.id)[0] || tenantRepo.findByMember(user.id)[0];
       const session = issueSession(rotated, tenant);
       logAuditEvent(createContextLogger(baseLogger), { event: 'password_change', success: true, userId: user.id, ip: req.ip });
       res.json({ message: 'Password updated', token: session.accessToken, refreshToken: session.refreshTokenValue });
@@ -477,7 +515,17 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       // Team-only members own no tenant; fall back to a tenant they belong
       // to so their JWT carries a claim (the tenant guard no longer accepts
       // client-selected tenants for regular tokens).
-      const primaryTenant = tenants[0] || tenantRepo.findByMember(user.id)[0];
+      // Optional tenant hint: refresh tokens are not bound to a workspace,
+      // so without this a user switched into a member/client workspace was
+      // silently reset to their primary workspace on refresh. The hint is
+      // honoured only when DB membership verifies (exact role minted);
+      // otherwise it is ignored and the primary workspace is used.
+      const hintTenantId = typeof (req.body as any)?.tenantId === 'string'
+        ? (req.body as any).tenantId : undefined;
+      const hintedTenant = hintTenantId && tenantRepo.roleForUser(hintTenantId, user.id)
+        ? tenantRepo.findById(hintTenantId)
+        : null;
+      const primaryTenant = hintedTenant || tenants[0] || tenantRepo.findByMember(user.id)[0];
       const role = roleForTenant(user.id, primaryTenant?.id);
 
       // Atomic single-use claim + replacement insert. The old
@@ -661,7 +709,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         user = userRepo.update(user.id, {
           emailVerified: true,
           ...(user.googleSub ? {} : { googleSub }),
-          ...(wasUnverified ? { passwordHash: hashPassword(randomBytes(32).toString('base64url')) } : {}),
+          ...(wasUnverified ? { passwordHash: unusablePasswordHash() } : {}),
           ...(avatarUrl && !user.avatarUrl ? { avatarUrl } : {}),
         }) || user;
         if (wasUnverified) {
@@ -671,19 +719,25 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         tenant = tenantRepo.findByOwner(user.id)[0] || tenantRepo.findByMember(user.id)[0];
         if (!tenant) tenant = provisionWorkspace(user);
       } else {
-        // New account: random unusable password (Google is the login
-        // method; password reset can set one later if wanted).
+        // New account: no usable password (Google is the login method;
+        // password reset can set one later if wanted). The sentinel hash
+        // records that explicitly so destructive-action re-auth can tell
+        // it apart from a user-chosen password.
+        let createdHere = false;
         try {
           user = userRepo.create({ email, password: randomBytes(32).toString('base64url'), name });
+          createdHere = true;
         } catch {
           // Concurrent first sign-ins raced on the unique email/sub:
           // re-resolve instead of 500ing; the winner's account is the
-          // same verified identity.
+          // same verified identity. Do NOT overwrite its password hash:
+          // the winner may be a concurrent password signup.
           user = userRepo.findByGoogleSub(googleSub) || userRepo.findByEmail(email);
           if (!user || (user.googleSub && user.googleSub !== googleSub)) return fail('google_failed');
         }
         user = userRepo.update(user.id, {
           emailVerified: true,
+          ...(createdHere ? { passwordHash: unusablePasswordHash() } : {}),
           ...(user.googleSub ? {} : { googleSub }),
           ...(avatarUrl && !user.avatarUrl ? { avatarUrl } : {}),
         }) || user;

@@ -12,7 +12,34 @@ export function hashPassword(password: string): string {
   return bcrypt.hashSync(password, SALT_ROUNDS);
 }
 
+/**
+ * Explicit "this account has no usable password" marker stored in
+ * users.password_hash (NOT NULL, so a sentinel is used instead of NULL).
+ * Google-created accounts and pre-hijack password rotations used to store
+ * a bcrypt hash of a random discarded password, which is indistinguishable
+ * from a real user-chosen password — destructive-action re-authentication
+ * therefore could not tell "require the password" from "no password was
+ * ever set". New no-password accounts store this sentinel; setting a
+ * password (change/reset) overwrites it with a real bcrypt hash.
+ * Legacy Google accounts still hold a random bcrypt hash and are treated
+ * as password accounts (password reset sets a known password first).
+ */
+export const NO_PASSWORD_HASH_PREFIX = '!no-password!';
+
+export function unusablePasswordHash(): string {
+  return NO_PASSWORD_HASH_PREFIX + randomBytes(24).toString('base64url');
+}
+
+/** True only for a real bcrypt hash a user could know the password for. */
+export function hasUsablePassword(passwordHash: string | null | undefined): boolean {
+  return typeof passwordHash === 'string'
+    && /^\$2[aby]\$\d{2}\$/.test(passwordHash);
+}
+
 export function comparePassword(password: string, hash: string): boolean {
+  // Sentinel / malformed hashes can never match (and must not reach
+  // bcrypt, which may throw on non-bcrypt input).
+  if (!hasUsablePassword(hash)) return false;
   return bcrypt.compareSync(password, hash);
 }
 

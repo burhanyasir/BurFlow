@@ -342,7 +342,7 @@ describe('ownership transfer moves tenants.owner_id', () => {
     teamRepo.add(tId, second.id, second.email, second.name, 'admin', firstId);
     const secondToken = await login(second.email);
 
-    const transfer = await request('POST', '/api/team/transfer', { userId: second.id }, firstToken);
+    const transfer = await request('POST', '/api/team/transfer', { userId: second.id, password: 'password123' }, firstToken);
     expect(transfer.status).toBe(200);
     expect(tenantRepo.findById(tId)!.ownerId).toBe(second.id);
     expect(tenantRepo.roleForUser(tId, second.id)).toBe('owner');
@@ -356,7 +356,7 @@ describe('ownership transfer moves tenants.owner_id', () => {
     // New owner can invite and transfer back.
     const invite = await request('POST', '/api/team/invite', { email: 'after-transfer@test.com', role: 'viewer' }, secondToken);
     expect(invite.status).toBe(201);
-    const back = await request('POST', '/api/team/transfer', { userId: firstId }, secondToken);
+    const back = await request('POST', '/api/team/transfer', { userId: firstId, password: 'password123' }, secondToken);
     expect(back.status).toBe(200);
     expect(tenantRepo.findById(tId)!.ownerId).toBe(firstId);
     expect(tenantRepo.roleForUser(tId, second.id)).toBe('admin');

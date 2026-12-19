@@ -9,6 +9,7 @@ import { requireJsonObject, validateRequiredString, validateRequiredEnum, valida
 import { getEmailService } from '../services/email';
 import { frontendBaseUrl } from '../services/frontend-url';
 import { refuseIfOverPlanLimit } from '../utils/plan-enforcement';
+import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '../utils/reauth';
 
 // Ownership is never granted by invite or role edit — it only moves via
 // POST /transfer, which also updates tenants.owner_id. Allowing an
@@ -352,6 +353,14 @@ export function createTeamRoutes(
     try {
       const tenantId = req.tenantId!;
       const { userId } = req.body;
+
+      // Ownership transfer is irreversible in effect: re-authenticate
+      // so a stolen owner JWT cannot hand the workspace to a member
+      // account the attacker controls.
+      const owner = userRepo.findById(req.user!.sub);
+      if (!owner || !verifyDestructiveConfirmation(owner, req.body)) {
+        return res.status(400).json({ error: DESTRUCTIVE_CONFIRMATION_ERROR });
+      }
 
       const targetMember = teamRepo.findByTenantAndUser(tenantId, userId);
       if (!targetMember) return res.status(404).json({ error: 'Target user is not a member of this tenant' });

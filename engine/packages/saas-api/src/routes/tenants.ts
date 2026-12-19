@@ -8,6 +8,7 @@ import {
   validateOptionalObject, validationError, NAME_MAX, DESCRIPTION_MAX,
 } from '../middleware/validate';
 import { isSafeImageUrl, isHexColor } from '../utils/branding-validation';
+import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '../utils/reauth';
 
 /**
  * settings is stored as a wholesale JSON object, but settings.branding
@@ -228,6 +229,12 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       const tenant = tenantRepo.findById(req.params.id);
       if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
       if (tenant.ownerId !== req.user.sub) return res.status(403).json({ error: 'Access denied' });
+      // Irreversible wipe: re-authenticate like account deletion so a
+      // stolen owner JWT alone cannot delete the workspace.
+      const owner = userRepo.findById(req.user.sub);
+      if (!owner || !verifyDestructiveConfirmation(owner, req.body)) {
+        return res.status(400).json({ error: DESTRUCTIVE_CONFIRMATION_ERROR });
+      }
       tenantRepo.delete(tenant.id);
       // The knowledge pipeline (snapshots/vectors with the full text of
       // the customer's site) lives outside the tenant FK cascade.
