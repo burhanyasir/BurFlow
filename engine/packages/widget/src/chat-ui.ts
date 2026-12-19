@@ -2,6 +2,7 @@ import { WidgetConfig, ChatMessage, ConversationUIState, SmartButton } from './t
 import { streamChat } from './stream-client';
 import { t } from './i18n';
 import { BehaviorTracker, ProactivePrompt } from './behavior';
+import { nextHistoryPollDelayMs, nextConfigPollDelayMs } from './poll-schedule';
 
 /**
  * URL sanitization for every server/tenant-supplied URL the widget renders
@@ -505,9 +506,18 @@ export class ChatWidget {
   private takeoverEventsController: AbortController | null = null;
   private takeoverEventsSubscribed = false;
   /** Polls GET /api/chat/history for operator messages during a human takeover. */
-  private agentPollTimer: ReturnType<typeof setInterval> | null = null;
+  private agentPollTimer: ReturnType<typeof setTimeout> | null = null;
   private agentPollController: AbortController | null = null;
-  private configPollTimer: ReturnType<typeof setInterval> | null = null;
+  private agentPollFailures = 0;
+  private sseConnected = false;
+  private configPollTimer: ReturnType<typeof setTimeout> | null = null;
+  private boundVisibilityPoll = (): void => {
+    // Returning to the tab: catch up on operator messages immediately
+    // instead of waiting out the hidden-tab poll delay.
+    if (typeof document !== 'undefined' && !document.hidden && this.agentPollTimer) {
+      this.pollForAgentMessages();
+    }
+  };
   /** Visible banner shown when the widget cannot reach the backend. */
   private connectionErrorEl: HTMLDivElement | null = null;
   /** True only when the visitor explicitly clicked "Talk to a human" + confirmed dialog.
@@ -931,8 +941,9 @@ export class ChatWidget {
     this.agentPollController = null;
     if (this.placeholderInterval) { clearInterval(this.placeholderInterval); this.placeholderInterval = null; }
     if (this.autoOpenTimer) { clearTimeout(this.autoOpenTimer); this.autoOpenTimer = null; }
-    if (this.agentPollTimer) { clearInterval(this.agentPollTimer); this.agentPollTimer = null; }
-    if (this.configPollTimer) { clearInterval(this.configPollTimer); this.configPollTimer = null; }
+    if (this.agentPollTimer) { clearTimeout(this.agentPollTimer); this.agentPollTimer = null; }
+    if (this.configPollTimer) { clearTimeout(this.configPollTimer); this.configPollTimer = null; }
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.boundVisibilityPoll);
     this.container?.remove();
     this.bubbleEl?.remove();
     this.preOpenPanelEl?.remove();
@@ -960,15 +971,43 @@ export class ChatWidget {
   private startAgentPolling(): void {
     if (this.agentPollTimer) return;
     this.agentPollController = new AbortController();
-    const POLL_INTERVAL_MS = 4000;
-    this.agentPollTimer = setInterval(() => { this.pollForAgentMessages(); }, POLL_INTERVAL_MS);
-    this.pollForAgentMessages();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.boundVisibilityPoll);
+    }
+    // Self-rescheduling timeout (not a fixed interval): cadence follows
+    // visibility / SSE health / takeover state with jitter + failure
+    // backoff — see poll-schedule.ts (load P1-2).
+    const tick = async (): Promise<void> => {
+      const ok = await this.pollForAgentMessages();
+      this.agentPollFailures = ok ? 0 : this.agentPollFailures + 1;
+      if (!this.agentPollController) return; // unmounted mid-poll
+      this.agentPollTimer = setTimeout(tick, nextHistoryPollDelayMs({
+        hidden: typeof document !== 'undefined' && document.hidden,
+        sseConnected: this.sseConnected,
+        panelOpen: this.isOpen,
+        hasConversation: this.messages.some((m) => m.role === 'user'),
+        humanTakeover: this.humanTakeoverRequested,
+        consecutiveFailures: this.agentPollFailures,
+      }));
+    };
+    // Placeholder so re-entry/unmount checks see polling as started
+    // before the first await resolves.
+    this.agentPollTimer = setTimeout(tick, 0);
   }
 
   private startConfigPolling(): void {
     if (this.configPollTimer) return;
-    const CONFIG_POLL_MS = 30000;
-    this.configPollTimer = setInterval(() => { this.fetchRemoteConfig(); }, CONFIG_POLL_MS);
+    const tick = (): void => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        this.fetchRemoteConfig();
+      }
+      this.configPollTimer = setTimeout(tick, nextConfigPollDelayMs({
+        hidden: typeof document !== 'undefined' && document.hidden,
+      }));
+    };
+    this.configPollTimer = setTimeout(tick, nextConfigPollDelayMs({
+      hidden: typeof document !== 'undefined' && document.hidden,
+    }));
   }
 
   /**
@@ -1009,6 +1048,7 @@ export class ChatWidget {
     pending
       .then(async (res) => {
         if (!res?.ok || !res.body) return;
+        this.sseConnected = true;
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -1035,6 +1075,7 @@ export class ChatWidget {
         // SSE is best-effort; the 4s poll covers failures.
       })
       .finally(() => {
+        this.sseConnected = false;
         // Allow a later token refresh / remount to resubscribe, unless a
         // newer subscription has already replaced this one.
         if (this.takeoverEventsController === controller) {
@@ -1095,12 +1136,12 @@ export class ChatWidget {
     return true;
   }
 
-  private async pollForAgentMessages(): Promise<void> {
+  private async pollForAgentMessages(): Promise<boolean> {
     const sessionId = this.config.sessionId;
     // Empty apiUrl means same-origin — relative /api/... URLs resolve against
     // the page origin (Vite proxy in dev, nginx in prod).
     const apiUrl = this.config.apiUrl;
-    if (!sessionId) return;
+    if (!sessionId) return true;
 
     try {
       const headers: Record<string, string> = { Accept: 'application/json' };
@@ -1110,7 +1151,7 @@ export class ChatWidget {
 
       const url = `${apiUrl}/api/chat/history?sessionId=${encodeURIComponent(sessionId)}&after=${this.lastAgentSeq}`;
       const res = await fetch(url, { headers, signal: this.agentPollController?.signal });
-      if (!res?.ok || typeof res.json !== 'function') return;
+      if (!res?.ok || typeof res.json !== 'function') return false;
       const data = await res.json();
       const incoming: Array<{ id: string; content: string; sequenceNumber: number; createdAt: string }> = data?.messages || [];
       let added = 0;
@@ -1122,8 +1163,10 @@ export class ChatWidget {
         this.scrollToBottom();
         this.hideTypingIndicator();
       }
+      return true;
     } catch {
       // Silent — polling must never throw on the page.
+      return false;
     }
   }
 

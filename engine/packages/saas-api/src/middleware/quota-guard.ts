@@ -24,6 +24,11 @@ export function createQuotaGuard(opts: QuotaGuardOptions): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
     const tenantId = req.tenantId;
     if (!tenantId) return next();
+    // Quota counts conversations, which only a chat turn (POST) can
+    // create. GET history/events polls must not pay the subscription +
+    // count sync DB ops — at a 4-20s poll per visitor they were the
+    // dominant blocking load (load P1-1/P1-2, 2026-12-19 hunt).
+    if (req.method === 'GET' || req.method === 'HEAD') return next();
 
     try {
       const plan = opts.getSubscription
