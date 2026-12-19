@@ -86,7 +86,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, verticalCapabilityReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, verticalCapabilityReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply,
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply,
@@ -3393,6 +3393,37 @@ buyingIntentDetected: memory.buyingIntentDetected,
     }
   }
 
+  // AI identity + competitor comparison (live 2026-12-19: identity
+  // canned-declined, competitor ask answered "That's great to
+  // hear!"). Both are knowable/answerable for every business type
+  // from identity + this tenant's listed facts, so they win over a
+  // generic or specific decline; filler/safety/capability replies
+  // (named-competitor SaaS answer included) keep precedence.
+  if (!fillerReply && !capabilityReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    const dump = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
+    const supplement = capability.trialDemo
+      ? burflowProductKnowledge(`${groundingKnowledge}\n${dump}`,
+        `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)
+      : '';
+    const kbAll = `${groundingKnowledge}\n${dump}${supplement ? `\n${supplement}` : ''}`;
+    const identityName = resolveTenantIdentity({
+      ...(businessProfile || {}),
+      companyName: (businessProfile as any)?.companyName || (input as any).companyName,
+    }).name || 'this business';
+    // Identity is knowable with no KB; competitor strengths are not
+    // — without tenant-own knowledge the legacy/default flow (and
+    // its competitor quick replies) keeps the turn.
+    const identityOrCompetitor = aiIdentityReply(routingMessage, capability, identityName, visitorLanguage)
+      || (tenantOwnKnowledge
+        ? competitorComparisonReply(routingMessage, capability, kbAll, visitorLanguage)
+        : null);
+    if (identityOrCompetitor) {
+      declineReply = identityOrCompetitor;
+      groundingKnowledge = kbAll;
+    }
+  }
+
   let vagueBestDecline = false;
   if (!declineReply) {
     declineReply = vagueBestProductReply(routingMessage, capability,
@@ -3403,11 +3434,19 @@ buyingIntentDetected: memory.buyingIntentDetected,
 
   // "See Features" ask: deterministic per-vertical list from
   // KB-evidenced items only (live answer was a weak
-  // "See BurFlow in action >." with no features named).
+  // "See BurFlow in action >." with no features named, then a thin
+  // 2-item list because the homepage crawl misses feature facts the
+  // identity-gated product supplement carries — same corpus the
+  // capability answers already use, never for customer tenants).
   if (!declineReply) {
-    declineReply = featuresReply(routingMessage, capability,
-      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
-      visitorLanguage);
+    const dump = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
+    const supplement = capability.trialDemo
+      ? burflowProductKnowledge(`${groundingKnowledge}\n${dump}`,
+        `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)
+      : '';
+    const kbAll = `${groundingKnowledge}\n${dump}${supplement ? `\n${supplement}` : ''}`;
+    declineReply = featuresReply(routingMessage, capability, kbAll, visitorLanguage);
+    if (declineReply) groundingKnowledge = kbAll;
   }
 
   // Existence ask for an offering class this tenant does not carry

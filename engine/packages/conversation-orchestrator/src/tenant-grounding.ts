@@ -3532,6 +3532,21 @@ export function buildGroundedExtractiveAnswer(
       && !NON_PLACES.has(destination.toLowerCase())
       && !destinationInScope;
     const scopedShipping = !!scopeLabel && !/^(nationwide|worldwide)$/i.test(scopeLabel);
+    // Explicit yes for an in-scope named destination ("Do you ship
+    // to Australia?" answered with free-shipping boilerplate and no
+    // yes/scope live 2026-12-19). Yes only on shipping evidence:
+    // worldwide listed, the destination sits in the tenant's scoped
+    // service area, or a shipping/delivery line names it — a bare
+    // KB mention (office city) never becomes a shipping promise.
+    const destinationYes = !!destination && !destinationOutsideScope
+      && !NON_PLACES.has(destination.toLowerCase())
+      && (worldwideListed
+        || (!!scopeLabel && destination.toLowerCase() === scopeLabel.toLowerCase())
+        || (!!scopeLabel && !!regionOf(destination) && regionOf(destination) === regionOf(scopeLabel))
+        || knowledge.split(/\n+/).some((l) => /\b(ship|shipping|deliver|delivery|postage)\b/i.test(l)
+          && new RegExp(`\\b${destination.replace(/[^A-Za-z' -]/g, '')}\\b`, 'i').test(l)));
+    const destinationLabel = destination
+      ? destination.charAt(0).toUpperCase() + destination.slice(1) : '';
     // Tracking is promised only when the knowledge promises it —
     // a bare "tracking" mention (FAQ/help chunk) appended
     // "tracking milti hai" live with no evidence behind it.
@@ -3548,6 +3563,11 @@ export function buildGroundedExtractiveAnswer(
           parts.push(scopedShipping
             ? `${destination} delivery mere paas listed nahi hai — free shipping sirf ${scopeLabel} ke liye listed hai, is liye main ${destination} delivery ka wada nahi kar sakta.`
             : `${destination} delivery mere paas listed nahi hai, is liye main ${destination} delivery ka wada nahi kar sakta.`);
+        }
+        if (destinationYes) {
+          parts.push(scopedShipping
+            ? `Ji haan — ${destinationLabel} delivery listed hai, aur free shipping sirf ${scopeLabel} ke liye listed hai.`
+            : `Ji haan — ${destinationLabel} delivery listed hai.`);
         }
         if (guaranteeAsk && !kbGuarantees) {
           parts.push('Main delivery ki date ki guarantee nahi de sakta — jo timeframe listed hai woh ye hai.');
@@ -3596,7 +3616,12 @@ export function buildGroundedExtractiveAnswer(
             .join(' '))
           .filter(Boolean)
         : facts;
-      const rawAnswer = [priceLine, guaranteeLine, scopeLine, ...scopedFacts, trackingLine]
+      const yesLine = destinationYes
+        ? (scopedShipping
+          ? `Yes — we ship to ${destinationLabel}. Free shipping is listed for ${scopeLabel} only.`
+          : `Yes — we ship to ${destinationLabel}.`)
+        : null;
+      const rawAnswer = [priceLine, guaranteeLine, yesLine, scopeLine, ...scopedFacts, trackingLine]
         .filter(Boolean).join(' ');
       // One fact, once: overlapping policy/FAQ/sale chunks restated
       // the same shipping facts in different words two and three

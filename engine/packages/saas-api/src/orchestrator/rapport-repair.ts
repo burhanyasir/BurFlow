@@ -63,14 +63,23 @@ const BUSINESS_WORDS = new Set([
 ]);
 
 function hasBusinessIntent(message: string): boolean {
-  const words = message.toLowerCase().split(/\s+/);
+  const words = message.toLowerCase().split(/[^a-z]+/).filter(Boolean);
   let businessWordCount = 0;
   for (const w of words) {
-    if (BUSINESS_WORDS.has(w)) businessWordCount++;
+    // Plurals count too: "compare your prices" carried zero business
+    // words ('prices' !== 'price') and was swallowed as small talk.
+    if (BUSINESS_WORDS.has(w) || BUSINESS_WORDS.has(w.replace(/s$/, ''))) businessWordCount++;
     if (businessWordCount >= 2) return true;
   }
   return false;
 }
+
+// A substantive question that merely CONTAINS a small-talk substring
+// ("How are you better than your competitors? Name them and compare
+// your prices with theirs." -> "That's great to hear!" live on both
+// tenants) is not small talk. Comparison/identity/shipping/feature
+// content always reaches the brain, however the message opens.
+const SUBSTANTIVE_QUESTION = /\b(competitors?|competition|compare|comparison|better than|different from|why choose|prices?|pricing|costs?|ship|shipping|deliver\w*|features?|plans?|human or|ai or|robot|refund|returns?|warranty|discount|size|sizes)\b|\bhow are you\s+(better|different)\b/i;
 
 function matchesAny(message: string, patterns: RegExp[]): boolean {
   const lower = message.trim().toLowerCase();
@@ -79,6 +88,9 @@ function matchesAny(message: string, patterns: RegExp[]): boolean {
 
 function isPureGreeting(message: string): boolean {
   const lower = message.trim().toLowerCase();
+  // "How are you better?" opens like a greeting but asks a real
+  // comparison question — never a pure greeting.
+  if (SUBSTANTIVE_QUESTION.test(message)) return false;
   if (GREETING_PATTERNS.test(lower) || RAPPORT_GREETING_EXTRA.test(lower)) {
     // A greeting carrying a real question ("hi, vest price?") must
     // reach the brain — only short, question-free greetings are pure.
@@ -255,7 +267,10 @@ export function processRapportRepair(message: string, state: OrchestratorState):
     };
   }
 
-  if (SMALL_TALK_PATTERNS.test(message.trim().toLowerCase()) && !hasBusinessIntent(message) && state.turnCount === 0) {
+  if (SMALL_TALK_PATTERNS.test(message.trim().toLowerCase()) && !hasBusinessIntent(message)
+    && !SUBSTANTIVE_QUESTION.test(message)
+    && message.trim().split(/\s+/).length <= 8
+    && state.turnCount === 0) {
     return {
       handled: true,
       strategy: 'greeting',
