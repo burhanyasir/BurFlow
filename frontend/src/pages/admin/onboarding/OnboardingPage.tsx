@@ -119,13 +119,13 @@ export function OnboardingPage() {
       completedSteps: state.data.completedSteps,
     });
     if (state.data.currentStep === 1) {
-      if (!state.data.workspace.tenantId) {
-        try {
-          await state.createWorkspace();
-        } catch (err: any) {
-          addToast(err?.message || 'Failed to create workspace', 'error');
-          return;
-        }
+      // Always persist Step 2 edits: signup auto-creates the tenant,
+      // so "tenant exists" must not skip saving name/website/industry.
+      try {
+        await state.saveWorkspace();
+      } catch (err: any) {
+        addToast(err?.message || 'Failed to save your workspace — your changes were not saved. Try again.', 'error');
+        return;
       }
       state.markStepComplete(1);
     } else if (state.data.currentStep === 4) {

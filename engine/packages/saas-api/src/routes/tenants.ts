@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
-import { TenantRepository, UserRepository, generateToken } from '@conversation-engine/saas-core';
+import { TenantRepository, UserRepository, WidgetConfigRepository, generateToken } from '@conversation-engine/saas-core';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
+import { canonicalBusinessType } from '@conversation-engine/conversation-orchestrator';
 import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import {
@@ -83,8 +84,38 @@ function normalizeWebsite(value: unknown): string | undefined {
   }
 }
 
-export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserRepository, jwtSecret?: string, opts?: { knowledgeDb?: SqlDatabase | null }): Router {
+export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserRepository, jwtSecret?: string, opts?: { knowledgeDb?: SqlDatabase | null; widgetConfigRepo?: WidgetConfigRepository }): Router {
   const router = Router();
+
+  /**
+   * Owner-selected industry is the explicit business type: map it to
+   * the canonical vertical and write it into the widget business
+   * profile marked explicit, so the brain/widget behaviour follows
+   * the owner's choice and a later scan can never overwrite it.
+   * (Previously industry only landed in tenant settings, which the
+   * agent never reads — the scan type, if any, silently won.)
+   * Industries with no canonical vertical (Other, Technology) keep
+   * the industry text and clear any scan-derived type aliases.
+   */
+  function applyExplicitIndustry(tenantId: string, industry: unknown): void {
+    if (!opts?.widgetConfigRepo || typeof industry !== 'string' || !industry.trim()) return;
+    const clean = industry.trim().slice(0, 120);
+    const vertical = canonicalBusinessType({ industry: clean });
+    const existing = opts.widgetConfigRepo.get(tenantId)?.businessProfile || {};
+    const profile: Record<string, unknown> = {
+      ...existing,
+      industry: clean,
+      _businessTypeSource: 'explicit',
+    };
+    if (vertical) {
+      profile.businessType = vertical;
+      profile.business_type = vertical;
+    } else {
+      delete profile.businessType;
+      delete profile.business_type;
+    }
+    opts.widgetConfigRepo.upsert(tenantId, { businessProfile: profile });
+  }
 
   router.get('/', (req: Request, res: Response) => {
     try {
@@ -141,6 +172,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
         // Lead alerts go to the owner until they configure another address.
         notificationEmail: owner?.email || req.user.email,
       });
+      applyExplicitIndustry(tenant.id, industry);
       // Fresh JWT scoped to the new tenant: the caller's existing token is
       // scoped to their previous workspace, so every later onboarding call
       // (knowledge, widget config, verify) would otherwise hit the wrong
@@ -212,6 +244,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
 
       const updated = tenantRepo.update(tenant.id, { name, settings: nextSettings });
       if (!updated) return res.status(500).json({ error: 'Failed to update tenant' });
+      applyExplicitIndustry(tenant.id, industry);
       res.json({ tenant: { id: updated.id, name: updated.name, settings: updated.settings, ...tenantBusiness(updated) } });
     } catch (err: any) {
       createContextLogger(baseLogger).error({ err }, 'Update tenant failed');

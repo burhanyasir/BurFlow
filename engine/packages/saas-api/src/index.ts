@@ -594,7 +594,7 @@ app.patch('/api/conversations/:id/resolve', auth, tenantGuard, staffOrAbove(), (
   }
 });
 
-app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createTenantRoutes(tenantRepo, userRepo, JWT_SECRET, { knowledgeDb: knowledgeDb || db }));
+app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createTenantRoutes(tenantRepo, userRepo, JWT_SECRET, { knowledgeDb: knowledgeDb || db, widgetConfigRepo }));
 // Account deletion is auth-only (no tenant guard): it must work even
 // when the caller's token is scoped to a workspace being deleted.
 app.use('/api/account', auth, createAccountRoutes(userRepo, tenantRepo, { knowledgeDb: knowledgeDb || db }));

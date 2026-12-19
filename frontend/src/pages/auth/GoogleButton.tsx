@@ -7,7 +7,7 @@ import { API_BASE } from '../../lib/api-client';
  * client credentials the button stays honestly disabled instead of
  * sending people into a broken flow.
  */
-export function GoogleButton({ next = '/dashboard' }: { next?: string }) {
+export function GoogleButton({ next = '/dashboard', onBeforeNavigate }: { next?: string; onBeforeNavigate?: () => void }) {
   // Enabled by default: the status check only disables the button when
   // the server explicitly says Google is unconfigured. Starting greyed
   // out made a working button look broken on every page load.
@@ -71,6 +71,7 @@ export function GoogleButton({ next = '/dashboard' }: { next?: string }) {
   return (
     <a
       href={`${API_BASE}/auth/google?next=${encodeURIComponent(next)}`}
+      onClick={() => onBeforeNavigate?.()}
       className={`${baseClass} bg-white hover:border-[var(--color-neutral-300)] hover:shadow-sm active:scale-[0.98]`}
     >
       {icon}
