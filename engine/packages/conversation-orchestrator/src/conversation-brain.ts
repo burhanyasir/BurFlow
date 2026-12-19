@@ -3300,12 +3300,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
   {
     const kbAll = `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`;
     const barePrice = barePriceAskReply(routingMessage, capability, kbAll, visitorLanguage, historyTexts);
-    // Live WagBreeze "price value": a generic canned decline was
-    // already set before this block, so the bare-price answer never
-    // ran. Replace only empty/generic-canned, like install above.
-    const genericCanned = !!declineReply
-      && /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(declineReply);
-    if (barePrice && (!declineReply || genericCanned)) {
+    // Live WagBreeze "price value": a decline was already set
+    // before this block, so the bare-price answer never ran. The
+    // bare pattern is anchored whole-message, so it wins over any
+    // decline except filler/safety/capability replies.
+    if (barePrice && !fillerReply && !capabilityReply
+      && !clinicSafetyReply(message, visitorLanguage)) {
       declineReply = barePrice;
       barePriceReplyText = barePrice;
       groundingKnowledge = kbAll;
