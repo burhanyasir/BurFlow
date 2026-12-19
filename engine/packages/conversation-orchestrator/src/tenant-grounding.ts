@@ -2291,9 +2291,11 @@ export function deterministicDecline(
   // the alternative live was a free-tool chunk dump that merely
   // shared a word (support / website / automatically). When the
   // knowledge does state it, the normal grounded path answers.
-  const attributeDeclines: Array<{ ask: RegExp; evidence: RegExp; en: string; ru: string }> = [
+  const attributeDeclines: Array<{ ask: RegExp; evidence: RegExp; en: string; ru: string; skipWhen?: RegExp }> = [
     {
       ask: /\b(human takeover|human take ?over|take ?over|human (agent|takeover|handoff)|live agent|hand ?off( to (a )?human)?|talk to a human|real person)\b/,
+      // Negated handoff asks for what follows, not takeover.
+      skipWhen: /\b(?:don'?t|do not|never)\s+(?:want to\s+|need to\s+)?(?:talk|speak|connect)\b|\b(?:baat|bat)\s+(?:nahi|nahin)\s+(?:karni|karna)\b/,
       evidence: /\b(human takeover|human take ?over|take over (the )?(chat|conversation)|human handoff|action inbox|live agent|handoff to (a )?human|human agent)\b/i,
       en: "I don't have human takeover listed in the details here, so I won't promise it. I can connect you with the team if you'd like to confirm how handoffs work.",
       ru: 'Mere paas human takeover ki tafseel listed nahi hai, is liye main wada nahi karunga. Team se connect kar dunga agar aap confirm karna chahein.',
@@ -2328,7 +2330,7 @@ export function deterministicDecline(
   ];
   // A combined ask ("human takeover, and support hours?") gets both
   // halves answered, not just the first pattern that matched.
-  const attrHits = attributeDeclines.filter((a) => a.ask.test(m) && !a.evidence.test(kb));
+  const attrHits = attributeDeclines.filter((a) => a.ask.test(m) && !a.evidence.test(kb) && !(a.skipWhen && a.skipWhen.test(m)));
   if (attrHits.length > 0) {
     const joined = attrHits.map((a) => say(a.en, a.ru)).join(' ');
     return isSaas

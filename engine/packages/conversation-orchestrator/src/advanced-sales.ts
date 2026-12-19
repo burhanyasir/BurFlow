@@ -38,6 +38,9 @@ const ROMAN_URDU_WORDS = new Set([
   'hoti', 'raha', 'rahi', 'sakte', 'mangwana', 'bhijwa', 'mein',
   'kitnay', 'hogaya', 'hogayi', 'chahiyay', 'zaroor', 'bilkul',
   'assalam', 'alaikum', 'walaikum', 'chaiye', 'chaiey',
+  // Existence/capability verbs: "dog food bechte ho?" read as
+  // English and got an English reply (2026-12-19 fuzz batch).
+  'bechte', 'bechtay', 'bechty', 'milta', 'milti', 'milte', 'dikhao', 'sakte',
 ]);
 
 /** Markers that also occur in ordinary English ("do it", "can do",
@@ -1441,6 +1444,7 @@ export function featuresReply(
   message: string,
   capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
   knowledge: string,
+  language?: string,
 ): string | null {
   const m = (message || '').trim().toLowerCase();
   const asksFeatures =
@@ -1453,7 +1457,18 @@ export function featuresReply(
     || /\bwhat can (you|it|this) do\b/.test(m)
     || /\bhow does (it|this) (work|learn)\b/.test(m)
     || /\b(chota|chhota|small) business\b/.test(m)
-    || /\bye kaam karega\b/.test(m);
+    || /\bye kaam karega\b/.test(m)
+    // Roman Urdu capability/features asks (live homepage 2026-12-19:
+    // "features batao" got the canned decline that itself says ask
+    // about features). Generic for every business type: the answer
+    // below is still composed only from this tenant's evidenced
+    // offering lines, never a baked-in feature list.
+    || /\b(features?|services?)\b[^?]*\b(batao|bata dein|batain|batayein|dikhao|dikha dein|kya hain|kya hai|kia hain|kia hai)\b/.test(m)
+    || /\b(batao|bata dein|dikhao)\b[^?]*\b(features?|services?)\b/.test(m)
+    || /\b(tum|aap|ap|ye|yeh|is|iss)\s+(kya|kia)\s+(kar|ker)\s+(sakte|saktay|sakta|sakti|sakty)\s+(ho|hai|hain)\b/.test(m)
+    || /\bkya\s+(kar|ker)\s+(sakte|saktay|sakta|sakti)\s+(ho|hai|hain)\b/.test(m)
+    || /\b(aap|ap|tum)\s+(kya|kia)\s+(karte|karty|karta|karti)\s+(ho|hai|hain)\b/.test(m)
+    || /\b(kya|kia)\s+(features?|services?)\s+(hain|hai|milti|milte|dete|deti)\b/.test(m);
   if (!asksFeatures) return null;
   // A store sells products, not services: bare "services?" must not
   // quote the legal chunk that merely contains the word.
@@ -1489,10 +1504,78 @@ export function featuresReply(
       || 'Tell me what you are looking for and I will point you to the right option.';
     return `I do not have a ${noun} listed in the information here, so I will not guess one. ${next}`;
   }
-  const intro = FEATURE_INTRO[vertical]
-    || 'Here is what I can confirm from the information here:';
-  const next = FEATURE_NEXT[vertical];
+  const intro = language === 'roman-urdu'
+    ? 'Ye features yahan listed hain:'
+    : FEATURE_INTRO[vertical]
+      || 'Here is what I can confirm from the information here:';
+  const next = language === 'roman-urdu'
+    ? 'Kisi feature ki tafseel chahiye to bata dein, main check kar dunga.'
+    : FEATURE_NEXT[vertical];
   return `${intro}\n${items.map((item) => `• ${item}`).join('\n')}${next ? `\n${next}` : ''}`;
+}
+
+/**
+ * Existence/availability ask for an offering class this tenant does
+ * not carry ("do you sell cat food?" on a store whose catalogue has
+ * a Cat Water Fountain but no food — live 2026-12-19 dumped the
+ * fountain usage chunk instead of saying cat food is not listed).
+ * Generic for every business type: when a distinctive term of the
+ * asked-for thing appears in none of the tenant's offering titles
+ * (or, with no typed catalogue, nowhere in its knowledge), answer
+ * honestly that it is not listed — never dump the nearest retrieval
+ * chunk that merely shares one word. When every term is evidenced,
+ * return null so the grounded/LLM path answers normally.
+ */
+export function absentOfferingExistenceReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
+  knowledge: string,
+  language?: string,
+): string | null {
+  const m = (message || '').trim().toLowerCase().replace(/[?.!]+$/, '');
+  const phrase =
+    m.match(/\bdo you (?:sell|have|offer|stock|carry)\s+(?:any\s+)?(.+)$/)?.[1]
+    || m.match(/\bhave you got\s+(?:any\s+)?(.+)$/)?.[1]
+    || m.match(/\bis there\s+(?:any\s+)?(.+?)\s+(?:available|in stock)$/)?.[1]
+    // Roman Urdu existence ask, kya on either side ("cat food milta
+    // hai?" live 2026-12-19, "kya cat food milta hai?", "cat food
+    // milta hai kya?" - the last dumped the fountain chunk, the
+    // kya-prefix form named the thing "Kya cat food").
+    || m.match(/^(?:kya\s+|kia\s+)?(.+?)\s+(?:bechte|bechtay|bechty|bechta)\s+ho(?:\s+(?:kya|kia))?$/)?.[1]
+    || m.match(/^(?:kya\s+|kia\s+)?(.+?)\s+(?:milta|milti|milte|milega|milegi)\s+(?:hai|hain)(?:\s+(?:kya|kia))?$/)?.[1]
+    || m.match(/^(?:kya\s+|kia\s+)?(.+?)\s+available\s+(?:hai|hain)(?:\s+(?:kya|kia))?$/)?.[1];
+  if (!phrase) return null;
+  const clean = phrase.replace(/\bplease\b/g, ' ').replace(/^(?:kya|kia)\s+/, '')
+    .replace(/\s+/g, ' ').trim();
+  // Attribute/policy asks ("do you have free shipping / XL size")
+  // and vague need turns ("something for my dog") are not existence
+  // asks for a named offering — grounded paths own them.
+  if (/\b(price|cost|shipping|delivery|discount|size|sizes|colour|color|stock|something|anything|stuff|help|free|offer|offers|deal|deals|sale)\b/.test(clean)) return null;
+  const stop = new Set(['any', 'the', 'a', 'an', 'for', 'my', 'your', 'this', 'that', 'me', 'you', 'in', 'on', 'of', 'to', 'kya', 'kia', 'hai', 'hain', 'bhi']);
+  const terms = clean.split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3 && !stop.has(w));
+  if (terms.length === 0 || terms.length > 4) return null;
+  const cards = extractProductCards(knowledge || '', 96);
+  // Stores: offering titles decide (prose mentioning "food" beside a
+  // fountain must not evidence cat food). Other verticals: the whole
+  // knowledge decides ("do you have an API" on a SaaS tenant).
+  const haystack = capability.ordering && cards.length >= 2
+    ? cards.map((c) => c.title.toLowerCase()).join('\n')
+    : (knowledge || '').toLowerCase();
+  if (!haystack.trim()) return null;
+  const evidenced = (term: string) => {
+    const base = term.replace(/(?:es|s)$/, '');
+    return new RegExp(`\\b${base}(?:e?s)?\\b`).test(haystack)
+      || new RegExp(`\\b${term}\\b`).test(haystack);
+  };
+  if (terms.every(evidenced)) return null;
+  const named = clean.replace(/^(?:a|an|the|any)\s+/, '');
+  if (language === 'roman-urdu') {
+    return `${named.charAt(0).toUpperCase()}${named.slice(1)} yahan listed nahi hai — catalogue mein nahi hai, is liye main guess nahi karunga. Bata dein kis liye chahiye, main qareebi listed option bata dunga.`;
+  }
+  return capability.ordering
+    ? `We don't have ${named} listed here — it's not in our catalogue, so I won't guess. Tell me what you need it for and I'll point you to the closest listed option.`
+    : `I don't have ${named} listed in the information here, so I won't guess. Tell me what you're looking for and I'll point you to the closest listed option.`;
 }
 
 /**
@@ -1700,7 +1783,10 @@ export function saasCapabilityReply(
   // Bare short form included ("Can a human take over?"): requiring
   // an object after "take over" missed the exact live ask while the
   // long form ("take over a conversation") answered.
-  const asksTakeover = /\b(human takeover|human take ?over|take ?over|human (agent|takeover|handoff)|live agent|hand ?off( to (a )?human)?|talk to a human|real person|human (can|to) (take|reply|join))\b/.test(m);
+  // A negated handoff ("I don't want to talk to a human, pricing
+  // please") asks for what follows, not takeover capability.
+  const handoffNegated = /\b(?:don'?t|do not|never)\s+(?:want to\s+|need to\s+)?(?:talk|speak|connect)\b|\b(?:baat|bat)\s+(?:nahi|nahin)\s+(?:karni|karna)\b/.test(m);
+  const asksTakeover = !handoffNegated && /\b(human takeover|human take ?over|take ?over|human (agent|takeover|handoff)|live agent|hand ?off( to (a )?human)?|talk to a human|real person|human (can|to) (take|reply|join))\b/.test(m);
   const asksSupportHours = /\bsupport hours?\b|\bwhen is support (available|open)\b/.test(m);
   if (asksTakeover) {
     if (isBurFlow || /\b(human takeover|take over (the |a )?(chat|conversation)|human handoff|handoff to (a )?human)\b/i.test(kb)) {
