@@ -3234,6 +3234,62 @@ export class LeadRepository {
     return this.findById(id);
   }
 
+  /**
+   * Compare-and-swap metadata merge: the only safe way to write one
+   * slice of the lead metadata JSON blob (booking status, reminder
+   * entries, notification outcomes) without clobbering a concurrent
+   * writer. Booking state lives inside this blob, so a plain
+   * read-modify-write through updateLead resurrects whatever the
+   * writer read before an await — a staff confirm lost to a demo
+   * email outcome, a cancelled booking flipped back to confirmed by
+   * a reminder claim, a sent reminder re-queued.
+   *
+   * Reads the raw stored metadata text, hands a parsed clone to
+   * `mutate`, and writes back only if the stored text is still
+   * exactly what was read (metadata is TEXT on both SQLite and
+   * Postgres, so text equality is a true CAS token — no schema
+   * change needed). On conflict it re-reads and re-runs `mutate`
+   * against the fresh state, up to `maxAttempts`. `mutate` must
+   * therefore be a pure function of the metadata it is given, and
+   * returns null to abort (guard failed: e.g. the booking status it
+   * was about to touch has already changed — the newer state wins).
+   *
+   * Returns the lead as stored after the call (fresh on abort /
+   * exhausted retries, null when the lead does not exist for this
+   * tenant) and whether the mutation was applied.
+   */
+  mergeLeadMetadata(
+    id: string,
+    tenantId: string,
+    mutate: (metadata: Record<string, any>) => Record<string, any> | null,
+    maxAttempts = 3,
+  ): { lead: Lead | null; applied: boolean } {
+    for (let attempt = 0; attempt < Math.max(1, maxAttempts); attempt++) {
+      const row = this.db.prepare('SELECT * FROM leads WHERE id = ? AND tenant_id = ?')
+        .get(id, tenantId) as any;
+      if (!row) return { lead: null, applied: false };
+      const raw: string | null = row.metadata ?? null;
+      let parsed: Record<string, any> = {};
+      if (raw) {
+        try {
+          const value = JSON.parse(raw);
+          if (value && typeof value === 'object' && !Array.isArray(value)) parsed = value;
+        } catch { /* corrupt blob: merge onto {} rather than crash */ }
+      }
+      const next = mutate(parsed);
+      if (next === null) return { lead: this.mapRow(row), applied: false };
+      const result = this.db.prepare(
+        `UPDATE leads SET metadata = ?, updated_at = ?
+         WHERE id = ? AND tenant_id = ?
+           AND (metadata = ? OR (metadata IS NULL AND ? IS NULL))`,
+      ).run(JSON.stringify(next), new Date().toISOString(), id, tenantId, raw, raw);
+      if (result.changes > 0) return { lead: this.findById(id), applied: true };
+      // Lost the race: another writer landed between read and write.
+      // Loop re-reads and re-runs mutate on the fresh state.
+    }
+    return { lead: this.findById(id), applied: false };
+  }
+
   searchLeads(
     tenantId: string,
     params: {

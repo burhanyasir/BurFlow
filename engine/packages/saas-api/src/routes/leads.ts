@@ -22,6 +22,9 @@ import { explainLeadScore } from '../services/lead-scoring';
 import { BOOKING_STATUSES, notifyVisitor } from '../services/booking-lifecycle';
 import { getEmailService, isEmailConfigured } from '../services/email';
 import { runReminderDispatchForTenant, searchAllLeads } from '../services/reminder-dispatch';
+import {
+  mergeLeadMetadata, recordVisitorNotification, findBookingCopy, patchBookingCopies,
+} from '../services/lead-metadata-merge';
 
 const logger = createLogger('saas-api:leads');
 
@@ -472,24 +475,34 @@ export function createLeadRoutes(
           }
         }
       }
-      const metadata: any = { ...(lead.metadata || {}) };
-      // Decide once and write the same object to every stored copy;
-      // deciding each copy separately let their histories diverge.
-      const updatedBooking: any = decide(current);
-      if (Array.isArray(metadata.bookingRequests) && metadata.bookingRequests.length) {
-        metadata.bookingRequests = metadata.bookingRequests.map((b: any) =>
-          b && (b.id || lead.id) === bookingId ? updatedBooking : b);
-      }
-      if (metadata.booking && (metadata.booking.id || lead.id) === bookingId) {
-        metadata.booking = updatedBooking;
-      }
-      if (!updatedBooking) return res.status(404).json({ error: 'Booking request not found' });
-
       // Persist the decision BEFORE notifying: emailing a
       // confirmation that then failed to save told the visitor the
-      // opposite of what the dashboard showed.
-      const persisted = leadRepo.updateLead(lead.id, req.tenantId!, { metadata });
-      if (!persisted) return res.status(404).json({ error: 'Booking request not found' });
+      // opposite of what the dashboard showed. The write is a
+      // compare-and-swap merge on fresh metadata, guarded on the
+      // booking still being in the state the lifecycle checks above
+      // ran against: a concurrent decision (another staff member, a
+      // reminder claim) is never overwritten by this stale copy.
+      let updatedBooking: any = null;
+      let decisionConflict = false;
+      const decision = mergeLeadMetadata(leadRepo, lead.id, req.tenantId!, (metadata) => {
+        const fresh = findBookingCopy(metadata, lead.id, bookingId);
+        if (!fresh) return null;
+        if (fresh.status !== current.status) { decisionConflict = true; return null; }
+        // Decide once and write the same object to every stored
+        // copy; deciding each copy separately let histories diverge.
+        updatedBooking = decide(fresh);
+        patchBookingCopies(metadata, lead.id, bookingId, () => updatedBooking);
+        return metadata;
+      });
+      if (!decision.applied) {
+        if (decisionConflict) {
+          return res.status(409).json({
+            error: 'This booking changed while you were deciding — refresh and try again',
+          });
+        }
+        return res.status(404).json({ error: 'Booking request not found' });
+      }
+      const persisted = decision.lead!;
 
       // Visitor notification: confirm/decline/cancel/reschedule must
       // reach the visitor, not only the dashboard. Outcome recorded
@@ -497,7 +510,7 @@ export function createLeadRoutes(
       if (['confirmed', 'declined', 'cancelled'].includes(status) || slotChanged || declineChanged) {
         let businessName: string | null = null;
         try { businessName = tenantRepo?.findById(req.tenantId!)?.name || null; } catch { /* generic */ }
-        updatedBooking.visitorNotification = await notifyVisitor(
+        const outcome = await notifyVisitor(
           {
             ...updatedBooking,
             email: updatedBooking.email || lead.email || null,
@@ -508,12 +521,24 @@ export function createLeadRoutes(
           new Date(),
           isEmailConfigured(),
         );
-        if (Array.isArray(metadata.bookingRequests)) {
-          metadata.bookingRequests = metadata.bookingRequests.map((b: any) =>
-            b && (b.id || lead.id) === bookingId ? updatedBooking : b);
+        // Merge ONLY the outcome into the fresh booking, and only if
+        // this exact decision is still current. The email await is a
+        // window where another staff member can cancel/reschedule or
+        // a reminder claim can land; writing back the pre-await
+        // metadata resurrected the old status over theirs.
+        const recorded = recordVisitorNotification(
+          leadRepo, lead.id, req.tenantId!, bookingId, outcome, updatedBooking.decidedAt);
+        if (recorded.applied) {
+          updatedBooking = { ...updatedBooking, visitorNotification: outcome };
+          return res.json({ booking: serializeBooking(recorded.lead || persisted, updatedBooking) });
         }
-        if (metadata.booking && (metadata.booking.id || lead.id) === bookingId) metadata.booking = updatedBooking;
-        leadRepo.updateLead(lead.id, req.tenantId!, { metadata });
+        // Newer state won during the await: report what is actually
+        // stored now, not the decision this request made.
+        const freshLead = recorded.lead || leadRepo.findById(lead.id) || persisted;
+        const freshBooking = findBookingCopy(freshLead.metadata, lead.id, bookingId);
+        return res.json({
+          booking: serializeBooking(freshLead, freshBooking || updatedBooking),
+        });
       }
       res.json({ booking: serializeBooking(persisted, updatedBooking) });
     } catch (err: any) {
