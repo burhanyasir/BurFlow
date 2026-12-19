@@ -68,21 +68,26 @@ describe('handoff form dismiss (2026-12-18)', () => {
     expect(styles).toContain('.cw-header { flex-shrink:0');
   });
 
-  it('close X hides the form, returns focus to input, and it does not re-open in the session', async () => {
+  it('close X hides the form and returns focus; explicit re-ask reopens (P1-6, close is not forever)', async () => {
     const input = await openWithForm('sess-dismiss-2');
     (document.querySelector('.cw-handoff-close') as HTMLButtonElement).click();
     const form = document.querySelector('.cw-handoff') as HTMLElement;
     expect(form.style.display).toBe('none');
     expect(document.activeElement).toBe(input);
-    // Another high-intent message must not resurrect the form.
-    input.value = 'Please book a demo for me';
+    // A non-intent message must not resurrect the form...
+    input.value = 'what are your prices?';
     widget!.send();
     await new Promise((r) => setTimeout(r, 50));
     expect(document.querySelector('.cw-handoff-email')).toBeFalsy();
     expect(form.style.display).toBe('none');
+    // ...but explicitly asking again reopens it (hunt P1-6: previously
+    // close meant the form could never appear again in the session).
+    input.value = 'Please book a demo for me';
+    widget!.send();
+    await vi.waitFor(() => expect(document.querySelector('.cw-handoff-email')).toBeTruthy());
   });
 
-  it('continue-chatting dismiss persists across widget instances in the same session', async () => {
+  it('continue-chatting dismiss suppresses auto re-open across instances; explicit ask reopens', async () => {
     await openWithForm('sess-dismiss-3');
     (document.querySelector('.cw-handoff-dismiss') as HTMLButtonElement).click();
     widget?.destroy?.();
@@ -92,9 +97,12 @@ describe('handoff form dismiss (2026-12-18)', () => {
     widget.mount();
     widget.toggle();
     const input = document.querySelector('.cw-input') as HTMLTextAreaElement;
-    input.value = 'Can I book a demo?';
+    input.value = 'what are your prices?';
     widget.send();
     await new Promise((r) => setTimeout(r, 50));
     expect(document.querySelector('.cw-handoff-email')).toBeFalsy();
+    input.value = 'Can I book a demo?';
+    widget.send();
+    await vi.waitFor(() => expect(document.querySelector('.cw-handoff-email')).toBeTruthy());
   });
 });

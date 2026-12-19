@@ -25,7 +25,8 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
 
   // Same key on the stream attempt and the non-stream fallback retry, so
   // a retry after a timeout cannot double-persist the visitor message.
-  body.idempotencyKey = `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  body.idempotencyKey = options.idempotencyKey
+    || `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 
   let completeCalled = false;
   let fallbackTried = false;
