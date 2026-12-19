@@ -51,12 +51,18 @@ const ROMAN_URDU_WORDS = new Set([
   // padega" / "booking chalegi kya" read as English (brain6).
   'karte', 'karta', 'karti', 'kartay', 'lun', 'lunga', 'loonga',
   'padega', 'parega', 'chalegi', 'chalega', 'saal', 'dukaan',
+  // Identity/competitor/duration forms read as English live
+  // (brain8): "tum insan ho ya AI?" answered in English, "tum
+  // dosri websites se better kese ho?" misrouted, "parcel kab tak
+  // ayega?" declined. "ho"/"insan"/"kese" are never English words.
+  'insan', 'insaan', 'ho', 'kese', 'dosri', 'dosre', 'dosra',
+  'dusra', 'behtar', 'farq', 'ayegi', 'aayegi', 'ya',
 ]);
 
 /** Markers that also occur in ordinary English ("do it", "can do",
  *  a name "Kar") — they only count beside a real Roman Urdu word,
  *  never alone in a short message. */
-const ROMAN_URDU_AMBIGUOUS = new Set(['do', 'le', 'kar', 'se', 'par', 'ke', 'ka', 'ki', 'ko', 'bhi', 'tak', 'yr', 'mein']);
+const ROMAN_URDU_AMBIGUOUS = new Set(['do', 'le', 'kar', 'se', 'par', 'ke', 'ka', 'ki', 'ko', 'bhi', 'tak', 'yr', 'mein', 'ya']);
 
 const ROMAN_HINDI_STRONG = new Set([
   'namaste', 'dhanyavaad', 'dhanyavad', 'kripya', 'rupaye', 'rupay',
@@ -966,10 +972,20 @@ export function detectSalesIntent(message: string): SalesIntent {
     || /\b(cheapest|lowest[- ]priced|lowest price|least expensive|most affordable)\b/.test(m)) return 'comparison';
   if (/\b(too expensive|expensive|pricey|overpriced|cheaper|discount|promo|coupon|any offers?|special offer|best deal|on sale|mehnga|mehenga|mehngi)\b/.test(m)) return 'objection';
   if (isOrderIntent(m)) return 'buy';
-  if (/\b(ship|shipping|deliver|delivery|postage|dispatch|arrive)\b/.test(m)) return 'shipping';
+  if (/\b(ship|shipping|shiping|deliver|delivery|postage|dispatch|arrive)\b/.test(m)
+    // Arrival-duration asks with no ship word (brain8).
+    || /\b(parcel|order|package|shipment)\b[^?]{0,30}\b(kab|kitne din|kitna time|how long|when|milega|milegi|ayega|aayega|pohnchega|pohnchegi)\b/.test(m)
+    || /\b(kitne din|kitna time|kab tak)\b[^?]{0,30}\b(milega|milegi|ayega|aayega|pohnchega|pohnchegi|lagega|lagegi)\b/.test(m)) return 'shipping';
   if (/\b(sizes?|sizing|fit|measure|weight|kg|chest|breed)\b/.test(m)) return 'size';
   if (/\b(stock|available|availability|in stock)\b/.test(m)) return 'stock';
-  if (/\b(price|cost|rates|charges|how much|kitna|kitne|kitni|qeemat|keemat|qimat|total|altogether|combined)\b/.test(m) || /\bvalue of\b/.test(m)) return 'price';
+  // Singular "rate" too: "cooling vest ka rate batao" read as a
+  // bare product mention and got the order-flow range + lead ask
+  // instead of the single price (brain8). "rate this/the" is the
+  // verb, not a price ask.
+  if (/\b(price|cost|rates|charges|how much|kitna|kitne|kitni|qeemat|keemat|qimat|daam|padega|parega|total|altogether|combined)\b/
+      .test(m.replace(/\b(kitne|kitna|kitni)\s+(din|time|der)\b/g, ' '))
+    || /\brate\b(?!\s+(this|the|your|it|us)\b)/.test(m)
+    || /\bvalue of\b/.test(m)) return 'price';
   if (/\b(product|vest|hammock|fountain|toy|bandana|mat|bottle)\b/.test(m)) return 'product';
   return 'general';
 }
@@ -1716,7 +1732,12 @@ export function aiIdentityReply(
   const name = (companyName || '').trim() || 'this business';
   const role = capability.trialDemo || capability.vertical === 'saas'
     ? 'AI sales agent' : 'AI sales assistant';
-  if (language === 'roman-urdu') {
+  // Mirror the ask itself: "tum insan ho ya AI?" carries Roman Urdu
+  // identity words even when language detection read it as English
+  // (brain8 — answered in English live).
+  const ruAsk = /\b(insan|insaan)\b/.test(m)
+    || /\b(aap|tum|ap|kya|kia)\b[^?]{0,20}\b(ai|robot|bot|insan|insaan|human)\b[^?]{0,10}\b(hain|ho|hai)\b/.test(m);
+  if (language === 'roman-urdu' || ruAsk) {
     return `Main ${name} ka AI sales assistant hoon — insan nahi hoon. `
       + `Main ${name} ki listed information se jawab deta hoon; agar aap kisi insan se baat karna chahein to bata dein, main aap ko team se connect kar dunga.`;
   }
@@ -1751,14 +1772,30 @@ export function competitorComparisonReply(
     || /\bcompetitors?\b|\bcompetition\b/.test(m)
     || /\b(compare|comparison)\b[^?]{0,40}\b(others?|other\s+(tools?|stores?|companies|brands?|options?|products?)|alternatives?)\b/.test(m)
     || /\b(others?|alternatives?)\b[^?]{0,30}\b(compare|comparison|better|different)\b/.test(m)
-    || /\b(better|different|difference)\b[^?]{0,30}\b(than|from)\b[^?]{0,25}\b(others?|other|competition|alternatives?|the rest)\b/.test(m)
+    || /\b(better|different|difference)\b[^?]{0,30}\b(than|from)\b[^?]{0,25}\b(others?|other|another|competition|alternatives?|the rest)\b/.test(m)
     || /\bhow are you\s+(better|different)\b/.test(m)
     || /\bwhy\s+(should i\s+)?(choose|pick|buy from|go with)\s+(you|us|your)\b/.test(m)
     || /\bwhy choose\s+(you|us)\b/.test(m)
-    || /\b(competitors?|doosri|dusri|doosre|dusre|baki|baaki)\b[^?]{0,30}\b(behtar|compare|kyun|kyon|farq)\b/.test(m)
-    || /\b(behtar|farq)\b[^?]{0,30}\b(competitors?|doosri|dusri|baki|baaki)\b/.test(m)
+    || /\b(another|other)\s+(websites?|stores?|shops?|tools?|companies|brands?|options?)\b[^?]{0,30}\b(better|different|instead|why)\b/.test(m)
+    // Roman Urdu spellings visitors actually type (brain8 live:
+    // "tum dosri websites se better kese ho?" misrouted to the
+    // internal bundle comparison, "dosre stores se kya farq hai?"
+    // declined — dosri/dosre/better/kese were missing).
+    || /\b(competitors?|doosri|dusri|dosri|doosre|dusre|dosre|doosra|dusra|dosra|baki|baaki)\b[^?]{0,30}\b(behtar|better|kese|kaise|compare|kyun|kyon|farq|different)\b/.test(m)
+    || /\b(behtar|better|farq)\b[^?]{0,30}\b(competitors?|doosri|dusri|dosri|doosre|dusre|dosre|baki|baaki)\b/.test(m)
     || /\baap\s+(hi\s+)?kyun\s+(choose|select)\b/.test(m);
   if (!asksCompetitor) return null;
+  // "ye vest dusri vest se better hai?" compares two catalogue
+  // products, not businesses: the other-word modifies a listed
+  // product noun and no business noun is named — internal
+  // comparison owns it.
+  const otherModified = m.match(/\b(?:doosri|dusri|dosri|doosre|dusre|dosre|other|another)\s+([a-z]+)\b/)?.[1];
+  if (otherModified
+    && !/\b(websites?|stores?|shops?|tools?|companies|brands?|options?|competitors?|alternatives?)\b/.test(m)) {
+    const catalogueTerms = new Set(extractProductCards(knowledge || '', 96)
+      .flatMap((c) => titleTerms(c.title).map(stemTerm)));
+    if (catalogueTerms.has(stemTerm(otherModified))) return null;
+  }
   const kb = filterToolPageKnowledge(knowledge || '', message);
   const ru = language === 'roman-urdu';
   const strengths: string[] = [];
@@ -1785,7 +1822,9 @@ export function competitorComparisonReply(
     const ship = freeShippingSentence(analyzeFreeShipping(kb), language);
     if (ship) strengths.push(ship.replace(/\.$/, ''));
     const returns = kb.split(/(?<=[.!])\s+|\n+/)
-      .map((l) => l.replace(/^[\s\-*#>\[\]]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '').trim())
+      // Bracket heading first: stripping "[" alone left the garble
+      // bullet "Returns] Wrong-size exchange..." (brain8 probe).
+      .map((l) => l.replace(/^\s*\[[^\]]{1,80}\]\s*/, '').replace(/^[\s\-*#>]+/, '').trim())
       .find((l) => /\b(exchange within|refund or replacement|returns? within)\b/i.test(l) && l.length <= 160);
     if (returns) strengths.push(returns.replace(/\.$/, ''));
   } else {
@@ -1808,6 +1847,74 @@ export function competitorComparisonReply(
     + (listed
       ? `What is listed here, so you can compare for yourself:\n${listed}\nWant detail on any of these?`
       : "Ask me about what's listed here — prices, products or policies — and I'll tell you exactly what's on offer.");
+}
+
+/**
+ * Free plan / free trial DURATION ask ("free plan hai kya? kitne
+ * din" live 2026-12-19: full plan list, duration unanswered, no
+ * Roman Urdu mirror; "how long is the free plan?" same). Answer
+ * the duration from THIS tenant's knowledge only: quote a listed
+ * trial length ("14-day free trial") when present; when a free
+ * plan is listed with no trial period/end date, say exactly that
+ * — never invent a number of days, never claim "forever". A free
+ * plan ask with no duration word keeps the plan-list path (null).
+ */
+export function freePlanDurationReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
+  knowledge: string,
+  language?: VisitorLanguage,
+): string | null {
+  if (!capability.trialDemo && capability.vertical !== 'saas') return null;
+  const m = (message || '').trim().toLowerCase();
+  if (!/\bfree\s+(plan|trial)\b/.test(m)) return null;
+  const asksDuration = /\b(kitne|kitna|kitni)\s+(din|time|der)\b/.test(m)
+    || /\bhow long\b|\bduration\b|\bexpire[sd]?\b|\bvalid\b|\bkab tak\b/.test(m)
+    || /\b\d+\s*(din|days?)\b/.test(m) && /\b(kya|hai|is|for)\b/.test(m);
+  if (!asksDuration) return null;
+  const kb = filterToolPageKnowledge(knowledge || '', message);
+  const trialDays = kb.match(/\b(\d+)[- ]day free trial\b/i)?.[1]
+    || kb.match(/\bfree trial\b[^.]{0,30}\b(\d+)\s*days?\b/i)?.[1]
+    || kb.match(/\b(\d+)\s*days?\b[^.]{0,20}\bfree trial\b/i)?.[1];
+  const plans = parsePlanPricing(kb);
+  const freePlan = plans.find((pl) => pl.amount === 0)
+    || (/\bfree plan\b/i.test(kb) ? { name: 'Free', amount: 0 } : undefined);
+  const paid = plans.filter((pl) => pl.amount > 0)
+    .map((pl) => `${pl.name} $${fmtPlanAmount(pl.amount)}/month`).join(', ');
+  const ru = language === 'roman-urdu'
+    || /\b(kitne|kitna|hai|kya|din)\b/.test(m);
+  if (ru) {
+    if (trialDays && freePlan) {
+      return `Ji, free plan listed hai — Free $0/month. Free trial ${trialDays} din ka listed hai. `
+        + (paid ? `Paid plans ye hain: ${paid}.` : 'Bata dein konsa plan dekhna hai.');
+    }
+    if (trialDays) {
+      return `Free trial ${trialDays} din ka listed hai. `
+        + (paid ? `Plans ye hain: ${paid}.` : 'Bata dein konsa plan dekhna hai.');
+    }
+    if (freePlan) {
+      return 'Ji, free plan listed hai — Free $0/month. '
+        + 'Is ke saath koi trial period ya end date listed nahi hai — ye monthly plan ke tor par listed hai, kitne din wala trial listed nahi hai. '
+        + (paid ? `Paid plans ye hain: ${paid}.` : 'Bata dein konsa plan dekhna hai.');
+    }
+    return 'Free plan ya free trial ki duration yahan listed nahi hai, is liye main andaza nahi lagaunga. '
+      + (paid ? `Listed plans ye hain: ${paid}.` : 'Plans ke baray mein poochein, main listed tafseel bata dunga.');
+  }
+  if (trialDays && freePlan) {
+    return `Yes — there is a free plan listed at $0/month, and a ${trialDays}-day free trial is listed. `
+      + (paid ? `Paid plans: ${paid}.` : 'Tell me which plan you would like to look at.');
+  }
+  if (trialDays) {
+    return `A ${trialDays}-day free trial is listed. `
+      + (paid ? `Plans: ${paid}.` : 'Tell me which plan you would like to look at.');
+  }
+  if (freePlan) {
+    return 'Yes — there is a free plan listed at $0/month. '
+      + 'No trial period or end date is listed with it — it is listed as a monthly plan, not a set number of trial days. '
+      + (paid ? `Paid plans: ${paid}.` : 'Tell me which plan you would like to look at.');
+  }
+  return "I don't have a free plan or free trial duration listed here, so I won't guess. "
+    + (paid ? `The listed plans are: ${paid}.` : 'Ask me about the plans and I will share what is listed.');
 }
 
 /**
@@ -2948,11 +3055,16 @@ export function namedSinglePriceReply(
   const m = (message || '').toLowerCase();
   if (parseRequestedQuantity(message)) return null;
   if (/\b(bundle|combo|pack)\b/.test(m)) return null;
-  if (!/\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat|daam|rates?|charges?|padega|parega)\b/.test(m)) return null;
+  // "vest kitne din mein milega?" is a delivery-duration ask, not
+  // a price ask — kitne+din/time is never a price signal (brain8).
+  const priceSignal = m.replace(/\b(kitne|kitna|kitni)\s+(din|time|der)\b/g, ' ');
+  if (!/\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat|daam|rates?|charges?|padega|parega)\b/.test(priceSignal)) return null;
   const stop = new Set(['well', 'how', 'much', 'what', 'price', 'cost',
     'the', 'for', 'and', 'please', 'kitna', 'kitne', 'kitni', 'qeemat',
     'keemat', 'hai', 'hain', 'bhai', 'ka', 'ki', 'ke', 'kya', 'h',
-    'is', 'are', 'does', 'single', 'one', 'ek', 'padega', 'parega']);
+    'is', 'are', 'does', 'single', 'one', 'ek', 'padega', 'parega',
+    'rate', 'rates', 'charges', 'charge', 'daam', 'batao', 'bata',
+    'dein', 'batayein', 'batain']);
   const terms = Array.from(new Set(m.replace(/[^a-z0-9 ]/g, ' ')
     .split(/\s+/).filter((w) => w.length > 2 && !stop.has(w))
     .map(stemTerm)));

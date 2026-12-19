@@ -3410,7 +3410,17 @@ export function buildGroundedExtractiveAnswer(
   // first, then dispatch/delivery timeframe, both when present. The
   // generic picker quoted a delivery-time sentence, omitted free
   // shipping, and echoed the FAQ question back at the visitor.
-  if (/\b(ship|shipping|deliver|delivery|postage|dispatch|arrive|arrives)\b/i.test(message)) {
+  // Arrival-duration asks with no ship/delivery word ("parcel kab
+  // tak ayega?", "order kitne din mein milega?", "vest kitne din
+  // mein milega?") canned-declined live 2026-12-19 although the
+  // 7-17 day estimate is listed — same composer, wider gate. The
+  // composer still answers only from listed shipping facts, so a
+  // tenant with none falls through honestly.
+  const shippingDurationAsk =
+    /\b(parcel|order|package|shipment)\b[^?]{0,30}\b(kab|kitne din|kitna time|how long|when|milega|milegi|ayega|aayega|pohnchega|pohnchegi|arrive)\b/i.test(message)
+    || /\b(kitne din|kitna time|how long|kab tak)\b[^?]{0,30}\b(milega|milegi|ayega|aayega|pohnchega|pohnchegi|lagega|lagegi)\b/i.test(message);
+  if (/\b(ship|shipping|shiping|deliver|delivery|postage|dispatch|arrive|arrives)\b/i.test(message)
+    || shippingDurationAsk) {
     const clean = cleanUnits.filter((t) => !/\b(return(?:s|ed|ing)?|exchang\w*|refund\w*)\b/i.test(t));
     // Specific services (COD, express, tracking, international...)
     // are answered only when the knowledge mentions them — a generic
@@ -3440,14 +3450,26 @@ export function buildGroundedExtractiveAnswer(
     // are filtered out above, so 30-day exchange is never quoted as
     // a delivery time.
     const timeUnit = '(?:business days|working days|days|weeks|hours)';
+    // The whole shipping policy is often ONE unit ("free
+    // Australia-wide. Dispatched within 1-3 business days.
+    // Estimated delivery is 7-17 days after dispatch."): excluding
+    // the free-ship unit hid both timeframes and "parcel kab tak
+    // ayega?" answered free-shipping only (brain8). Fall back to
+    // sentences inside the units.
+    const shipSentences = clean.flatMap((t) =>
+      t.split(/(?<=[.!])\s+/).map((s) => s.trim()).filter(Boolean));
     const dispatch = clean.find((t) => t !== freeShip
       && /dispatch(?:ed)?\s+(?:within|in)\s+\d/i.test(t))
       || clean.find((t) => t !== freeShip
         && /dispatch/i.test(t) && !/after dispatch/i.test(t)
-        && new RegExp(`\\d+\\s*(?:-|–|to)?\\s*\\d*\\s*${timeUnit}`, 'i').test(t));
+        && new RegExp(`\\d+\\s*(?:-|–|to)?\\s*\\d*\\s*${timeUnit}`, 'i').test(t))
+      || shipSentences.find((t) => /dispatch(?:ed)?\s+(?:within|in)\s+\d/i.test(t));
     const delivery = clean.find((t) => t !== freeShip && t !== dispatch
       && /(deliver|delivery|arrive)/i.test(t)
-      && new RegExp(`\\d+\\s*(?:-|–|to)\\s*\\d+\\s*${timeUnit}`, 'i').test(t));
+      && new RegExp(`\\d+\\s*(?:-|–|to)\\s*\\d+\\s*${timeUnit}`, 'i').test(t))
+      || shipSentences.find((t) => t !== dispatch
+        && /(deliver|delivery|arrive)/i.test(t)
+        && new RegExp(`\\d+\\s*(?:-|–|to)\\s*\\d+\\s*${timeUnit}`, 'i').test(t));
     const timeframe = dispatch || delivery;
     const shipCost = clean.find((t) => t !== freeShip && t !== timeframe
       && /(shipping|delivery|postage)/i.test(t)
@@ -3517,7 +3539,13 @@ export function buildGroundedExtractiveAnswer(
       'kal', 'aaj', 'parso', 'sham', 'subah', 'kab', 'kitne', 'kitna',
       'delivery', 'deliver', 'shipping', 'ship', 'free', 'express',
       'same', 'cash', 'order', 'parcel', 'package']);
-    const destination = destMatch ? destMatch[1].trim() : null;
+    // Duration words are not destinations: "shiping kitne din mein
+    // ayegi" once parsed destination "Kitne din" and declined with
+    // the garble "Kitne din delivery mere paas listed nahi hai".
+    const rawDestination = destMatch ? destMatch[1].trim() : null;
+    const destination = rawDestination
+      && !/^(kitne|kitna|kitni|kab|din|days?|time|long)\b/i.test(rawDestination)
+      ? rawDestination : null;
     const scopeLabel = freeFact.scope
       || knowledge.split(/\n+/).map((l) => parseShippingScope(l)).find(Boolean)
       || null;
