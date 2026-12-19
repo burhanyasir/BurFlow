@@ -15,20 +15,63 @@
 export type BusinessKind = 'store' | 'booking' | 'saas' | 'unknown';
 
 /**
+ * Canonical backend verticals (engine tenant-grounding.ts
+ * `Vertical` / resolveCapabilityProfile) mapped to the dashboard
+ * kind. This is the shared vocabulary: the onboarding PUT already
+ * stores canonicalBusinessType() output in progress.businessType,
+ * and the widget/brain serve the same vertical, so the dashboard
+ * must derive its gating from that vertical — never re-guess from
+ * the industry label with opposite assumptions. 'beauty' is an
+ * ordering store there (a salon resolves to 'services'); 'pet'
+ * defaults to store because the bare vertical carries no
+ * ordering/booking flags (pet-services booking needs the
+ * capability profile, not this string); 'generic' is honestly
+ * unknown. Keep in lockstep with the engine union.
+ */
+export type CanonicalVertical =
+  | 'pet' | 'beauty' | 'home' | 'saas' | 'restaurant' | 'clinic'
+  | 'real-estate' | 'education' | 'services' | 'ecommerce' | 'generic';
+
+export const VERTICAL_KIND: Record<CanonicalVertical, BusinessKind> = {
+  'pet': 'store',
+  'beauty': 'store',
+  'home': 'store',
+  'saas': 'saas',
+  'restaurant': 'booking',
+  'clinic': 'booking',
+  'real-estate': 'booking',
+  'education': 'booking',
+  'services': 'booking',
+  'ecommerce': 'store',
+  'generic': 'unknown',
+};
+
+/** Dashboard kind for a canonical vertical string, or null when
+ *  the value is not a canonical vertical (free text / legacy). */
+export function kindForVertical(raw?: string | null): BusinessKind | null {
+  if (!raw) return null;
+  const key = raw.toLowerCase().trim().replace(/[\s_]+/g, '-');
+  return (VERTICAL_KIND as Record<string, BusinessKind>)[key] ?? null;
+}
+
+/**
  * Explicit kind for every onboarding industry
- * (onboarding-context.ts INDUSTRIES). This map is the source of
- * truth — regex guessing classified Healthcare / Hospitality /
- * Legal / Technology / Finance as `unknown` (their booking/demo
- * funnel row never showed) and "Beauty" as a store (a salon got
- * cart rows). "Other" is honestly unknown.
- * Keys are normalized: lowercase, single spaces.
+ * (onboarding-context.ts INDUSTRIES), aligned with the canonical
+ * backend vertical each label resolves to (VERTICAL_KIND above)
+ * so owner and visitor surfaces describe the same business.
+ * Regex guessing classified Healthcare / Hospitality / Legal /
+ * Finance as `unknown` (their booking funnel row never showed).
+ * "Other" and bare "Technology" (no backend vertical) are
+ * honestly unknown. Keys are normalized: lowercase, single spaces.
  */
 export const INDUSTRY_KIND: Record<string, BusinessKind> = {
   'pet': 'store',
-  // A beauty business on BurFlow books appointments (salon/spa);
-  // beauty *products* sold online pick E-commerce / say so in
-  // free text, which the fallback below still classifies as store.
-  'beauty': 'booking',
+  // Canonical vertical 'beauty' is an ordering store in the
+  // backend classifier (shade/shipping starters); salon/spa
+  // wording resolves to 'services' there and to booking in the
+  // free-text fallback below. The bare Beauty pick must match
+  // the widget, not promise a booking funnel it never runs.
+  'beauty': 'store',
   'home & living': 'store',
   'saas': 'saas',
   'restaurant': 'booking',
@@ -38,9 +81,12 @@ export const INDUSTRY_KIND: Record<string, BusinessKind> = {
   'services': 'booking',
   'e-commerce': 'store',
   'ecommerce': 'store',
-  // Technology firms sell software / demos / consultations;
-  // the demo row (saas) is the honest funnel step for them.
-  'technology': 'saas',
+  // The backend classifier has no 'technology' vertical: bare
+  // Technology resolves generic (neutral starters, no demo
+  // gate), so a saas demo funnel here would promise what the
+  // widget/brain do not run. Software firms pick SaaS or say
+  // software/platform in free text, which still classifies saas.
+  'technology': 'unknown',
   'finance': 'booking',
   'travel': 'booking',
   'hospitality': 'booking',
@@ -57,20 +103,30 @@ function normalize(raw: string): string {
 // tested before store words so "home services", "beauty salon"
 // and "pet grooming" are booking businesses, not stores.
 const SAAS_EXPLICIT = /\bsaas\b|software|platform/;
-const BOOKING_PHRASE = /salon|spa\b|clinic|dent|hospital|medical|healthcare|health care|grooming|veterinar|\bvet\b|home services?|beauty (salon|spa|studio|services?)|law firm|legal|attorney|hotel|hospitality|finance|financial|insurance|mortgage/;
-const SAAS_FALLBACK = /technology|\btech\b|agency/;
+// Pet-services wording mirrors the backend petServiceType signal
+// (grooming/training/walking/sitting/boarding/daycare, trainer/
+// walker/sitter, veterinary): those tenants book appointments.
+const BOOKING_PHRASE = /salon|spa\b|clinic|dent|hospital|medical|healthcare|health care|grooming|veterinar|\bvet\b|home services?|beauty (salon|spa|studio|services?)|law firm|legal|attorney|hotel|hospitality|finance|financial|insurance|mortgage|\b(pet|dog|cat) (services?|training|walking|sitting|boarding|day ?care)\b|\b(dog|pet) (trainer|walker|sitter)\b/;
 const STORE_FALLBACK = /e-?commerce|retail|\bstore\b|\bshop\b|fashion|grocery|home (&|and) living|home goods|furniture|beauty products?|cosmetics|skincare products?|\bpet\b/;
-const BOOKING_FALLBACK = /restaurant|cafe|consult|services?|education|school|real ?estate|fitness|\bgym\b|\blaw\b|travel|repair|booking|appointment/;
+// Agency is 'services' in the backend classifier (booking/quote),
+// never SaaS; bare tech/technology has no backend vertical and
+// stays unknown rather than promising a demo funnel.
+const BOOKING_FALLBACK = /restaurant|cafe|consult|services?|education|school|real[ -]?estate|fitness|\bgym\b|\blaw\b|travel|repair|booking|appointment|\bagency\b/;
 
 export function classifyBusinessType(raw?: string | null): BusinessKind {
   if (!raw) return 'unknown';
   const t = normalize(raw);
   if (!t) return 'unknown';
+  // Canonical vertical first: stored progress.businessType is
+  // already canonicalBusinessType() output for new tenants
+  // ('home', 'real-estate', 'clinic', ...), and that exact
+  // vertical is what the widget/brain serve.
+  const verticalKind = kindForVertical(t);
+  if (verticalKind) return verticalKind;
   const mapped = INDUSTRY_KIND[t];
   if (mapped) return mapped;
   if (SAAS_EXPLICIT.test(t)) return 'saas';
   if (BOOKING_PHRASE.test(t)) return 'booking';
-  if (SAAS_FALLBACK.test(t)) return 'saas';
   if (STORE_FALLBACK.test(t)) return 'store';
   if (BOOKING_FALLBACK.test(t)) return 'booking';
   return 'unknown';
@@ -91,6 +147,64 @@ export function shouldShowBookingRow(kind: BusinessKind, recordedBookings: numbe
   if (showsBooking(kind)) return true;
   return kind === 'unknown' && recordedBookings > 0;
 }
+
+/**
+ * Whether the visitor funnel shows its product/cart/checkout rows.
+ * Symmetric with shouldShowBookingRow: a store always shows them,
+ * an unknown kind shows them only when product/cart/checkout
+ * events were actually recorded in the window (onboarding skipped
+ * or "Other" must not hide a real store's cart funnel), and a
+ * known booking/saas kind never shows them — recorded store events
+ * on a clinic/SaaS site (e.g. a stray /shop page) do not turn it
+ * into a store; that would be the cross-vertical leak in reverse.
+ */
+export function shouldShowStoreRows(kind: BusinessKind, recordedStoreEvents: number): boolean {
+  if (kind === 'store') return true;
+  return kind === 'unknown' && recordedStoreEvents > 0;
+}
+
+export interface BusinessKindEntry {
+  kind: BusinessKind;
+  raw?: string;
+}
+
+/**
+ * Workspace-scoped cache for the resolved business kind.
+ * The kind belongs to one workspace (scope = tenant id): reading
+ * it under a different scope is a miss, never the previous
+ * workspace's kind. invalidate() is called on every identity
+ * change (workspace switch, logout, login) and notifies mounted
+ * hooks so they refetch instead of keeping stale gating until a
+ * hard reload. generation() lets an in-flight fetch detect that
+ * it was superseded and drop its result.
+ */
+export function createBusinessKindCache() {
+  let entry: { scope: string | null; value: BusinessKindEntry } | null = null;
+  let generation = 0;
+  const listeners = new Set<() => void>();
+  return {
+    get(scope: string | null): BusinessKindEntry | null {
+      return entry && entry.scope === scope ? entry.value : null;
+    },
+    set(scope: string | null, value: BusinessKindEntry): void {
+      entry = { scope, value };
+    },
+    invalidate(): void {
+      entry = null;
+      generation++;
+      listeners.forEach((fn) => fn());
+    },
+    subscribe(fn: () => void): () => void {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    },
+    generation(): number {
+      return generation;
+    },
+  };
+}
+
+export type BusinessKindCache = ReturnType<typeof createBusinessKindCache>;
 
 /**
  * Funnel step as a whole percent of the first step, capped at
