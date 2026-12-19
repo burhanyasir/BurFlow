@@ -96,6 +96,13 @@ export function detectVisitorLanguage(message: string, history: string[] = []): 
   if ((hits >= 2 && strongHits >= 1) || (strongHits >= 1 && words.length <= 4)) {
     return 'roman-urdu';
   }
+  // Sentence-final hai/hain/kya is a Roman Urdu copula/question
+  // particle, never English: "cash on delivery available hai?"
+  // (5 words, one marker) read as English and got an English
+  // reply live (batch 5 residual).
+  if (strongHits >= 1 && ['hai', 'hain', 'kya', 'kia'].includes(words[words.length - 1])) {
+    return 'roman-urdu';
+  }
   // Chip payloads are English by design (intent routing keys off
   // them) while their labels are in the visitor's language: clicking
   // a Roman Urdu chip sent a full English sentence and flipped the
@@ -272,6 +279,14 @@ export function formatMoney(symbol: string, amount: string, suffix?: string, per
   return `${symbol}${value.toFixed(2)}${period ? `/${period}` : ''}`;
 }
 
+/** A bare $0.00 product price is a crawl artifact (cart subtotal /
+ *  unparsed bundle placeholder — quoted live as a "$0.00 bundle"),
+ *  never a sellable price. A zero WITH a billing period is a real
+ *  free plan ("Free $0/month") and stays. */
+export function isZeroArtifactPrice(amount: string, suffix?: string, periodText = ''): boolean {
+  return moneyAmountValue(amount, suffix) === 0 && !moneyPeriodOf(periodText);
+}
+
 /**
  * First current-role amount in a prose line, formatted with its own
  * currency; ranges/from-prices keep their shape. Was/saving/
@@ -286,6 +301,7 @@ function firstCurrentAmount(line: string): string | null {
       .toLowerCase().split(/[.!?\n|;]/).pop() || '';
     const after = line.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + 20).toLowerCase();
     if (/^\s*(off\b|discount\b|saving\b)/.test(after)) continue;
+    if (isZeroArtifactPrice(m[2], m[3], m[4] || '')) continue;
     if (/\b(compare[- ]at|was|rrp|original(?:ly)?|previously|down from|reduced from|list price|old price)\b[^,]{0,32}$/.test(before)
       && !/\b(now|today|price|only)\b[^,]{0,16}$/.test(before)) continue;
     if (/\bsav(?:e|es|ing|ings)\b[^,]{0,24}$/.test(before)
@@ -450,6 +466,7 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
         if (/\b(delivery|shipping|postage|fee|charge|total|order|discount|saving|price|cost)\b/i.test(title)) continue;
         if (title.split(/\s+/).length > 6) title = title.split(/\s+/).slice(-5).join(' ');
         if (!title || byTitle.has(title.toLowerCase())) continue;
+        if (isZeroArtifactPrice(m[3], m[4], m[5] || '')) continue;
         const card: ProductCard = { title: title.slice(0, 90), price: formatMoney(m[2], m[3], m[4], m[5] || '') };
         byTitle.set(title.toLowerCase(), card); cards.push(card);
       }
@@ -469,6 +486,7 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
         if (current.price && !byTitle.has(current.title.toLowerCase())) {
           byTitle.set(current.title.toLowerCase(), current); cards.push(current);
         }
+        if (isZeroArtifactPrice(m[3], m[4], m[5] || '')) continue;
         const card: ProductCard = { title: title.slice(0, 90), price: formatMoney(m[2], m[3], m[4], m[5] || '') };
         byTitle.set(title.toLowerCase(), card); cards.push(card);
       }
@@ -476,6 +494,10 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
     const price = line.match(new RegExp(
       String.raw`^Price:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)(k|m|thousand|million)?(${PERIOD_SUFFIX})`, 'i'));
     if (price) {
+      if (isZeroArtifactPrice(price[2], price[3], price[4] || '')) {
+        pendingVariant = '';
+        continue;
+      }
       const formatted = formatMoney(boundSymbol(price[1], knowledge), price[2], price[3], price[4] || '');
       // Headline range ("Price: AUD 59.95 - AUD 99.95") from a
       // variant-priced product: keep the range as the headline —
@@ -525,7 +547,8 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
     }
     const compare = line.match(new RegExp(
       String.raw`^(?:Compare[- ]at(?: price)?|Was|RRP|Original price):\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)(k|m|thousand|million)?(${PERIOD_SUFFIX})`, 'i'));
-    if (compare && !current.compareAtPrice) {
+    if (compare && !current.compareAtPrice
+      && !isZeroArtifactPrice(compare[2], compare[3], compare[4] || '')) {
       current.compareAtPrice = formatMoney(boundSymbol(compare[1], knowledge), compare[2], compare[3], compare[4] || '');
       continue;
     }
@@ -1788,6 +1811,10 @@ export function installSetupReply(
       if (!/\b(install|setup|embed|snippet|widget code|scan your website|create your account|signup|get started|onboarding)\b/i.test(line)
         && !/\badd (?:it|this|the widget|the agent) to\b/i.test(line)) continue;
       if (/\?|\$\s?\d/.test(line)) continue;
+      // Billing lines mention "setup" ("billed monthly with no
+      // setup fee") but are not setup steps — quoting one as a
+      // step was the live quality residual (2026-12-19).
+      if (/\b(billed|billing|setup fee|cancel anytime|per month|invoice|refund policy)\b/i.test(line)) continue;
       if (/\b(privacy policy|terms|copyright|all rights reserved|calculator|faq generator)\b/i.test(line)) continue;
       const key = line.toLowerCase();
       if (seen.has(key)) continue;
@@ -1861,6 +1888,199 @@ export function installSetupReply(
 }
 
 /**
+ * Booking how-to ask ("demo kaise book karun?" canned-declined and
+ * "how do I book a demo?" dumped the KB line "Book a demo" live on
+ * main d19dd4f). The chat route's booking flow is the primary path
+ * (detectBookingIntent opens the request); this is the brain-level
+ * backstop for callers that reach the brain directly, so the ask
+ * never canned-declines there either. Same intent class for every
+ * business type: the visitor's kind noun wins, else the tenant's
+ * own kind; a store takes no bookings and says so. FAQ shapes
+ * ("demo kya hai?", "how does booking work?"), negations and
+ * cancel/reschedule asks return null. The reply only starts the
+ * request — it never claims a confirmed booking.
+ */
+export function bookingHowToReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean; booking?: boolean },
+  language?: string,
+): string | null {
+  const m = (message || '').trim().toLowerCase()
+    .replace(/\b(kase|kaisay|kesay|kaisy)\b/g, 'kaise');
+  if (!m) return null;
+  if (/\b(cancel|reschedule|change|move)\b/.test(m)
+    || /\bbooking\s+(cancel|khatam)\b/.test(m)) return null;
+  if (/\b(?:nahi|nahin|nhi|mat)\b[^?]{0,25}\b(?:book|booking|demo|appointment)\b/.test(m)
+    || /\b(?:book|booking|demo|appointment)\b[^?]{0,20}\b(?:nahi|nahin|nhi)\b/.test(m)
+    || /\b(?:don'?t|do not|dont|never)\s+(?:want|need)\b[^?]{0,40}\b(?:book|booking|demo|appointment)\b/.test(m)) return null;
+  if (/\bhow does (booking|it) work\b|\bdo you (offer|have)\b[^?]*\b(appointments?|demos?|booking)\b/.test(m)) return null;
+  const KIND = '(demo class|trial class|demo|appointment|table|reservation|viewing|counselling|counseling|consultation)';
+  const howTo =
+    new RegExp(`\\b${KIND}\\s+kaise\\s+(?:book|schedule|reserve)\\b`).test(m)
+    || /\bkaise\s+(?:book|schedule|reserve)\s+(?:karun|karoon|karein|karna|karni|hoga|hogi)\b/.test(m)
+    || new RegExp(`\\bkaise\\s+${KIND}\\s+(?:book|schedule|reserve)\\b`).test(m)
+    || /\bbooking\s+kaise\b/.test(m)
+    || /\bhow\s+(?:do|can|to)\s+(?:i\s+)?(?:book|schedule|reserve)\b/.test(m);
+  if (!howTo) return null;
+  const ru = language === 'roman-urdu';
+  if (capability.ordering && !capability.trialDemo) {
+    return ru
+      ? 'Ye ek store hai — yahan demo ya appointment booking nahi hoti. Main products, prices, sizes, shipping aur returns mein madad kar sakta hoon; bata dein kya chahiye?'
+      : 'This is a store, so demo or appointment bookings are not taken here. I can help with products, prices, sizes, shipping and returns — tell me what you are looking for.';
+  }
+  const noun = m.match(new RegExp(`\\b${KIND}\\b`))?.[1]
+    || (capability.trialDemo ? 'demo' : 'appointment');
+  if (ru) {
+    return `${noun.charAt(0).toUpperCase()}${noun.slice(1)} book karna simple hai — main yahin aap ki ${noun} request start kar deta hoon. `
+      + 'Pehle aap ka naam bata dein? Request team confirm karegi, abhi confirmed nahi hai.';
+  }
+  return `Booking a ${noun} is simple — I can start your ${noun} request right here. `
+    + 'First, what is your name? The team still has to confirm the request, so it is not confirmed yet.';
+}
+
+/**
+ * Named-plan detail ask ("free plan mein kya milta hai?" got only
+ * the plans list, in English, live 2026-12-19). Generic for every
+ * plan-selling tenant: quote only KB lines that tie detail to that
+ * named plan, in the visitor's language. When the KB lists the
+ * plan's price but no inclusions, say exactly that — general
+ * feature lines are never claimed as that plan's inclusions. A
+ * plan the KB does not list is said so, with the listed plans.
+ * Plain pricing asks and stores return null.
+ */
+export function planDetailReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
+  knowledge: string,
+  language?: string,
+): string | null {
+  if (capability.ordering && !capability.trialDemo) return null;
+  const m = (message || '').trim().toLowerCase();
+  const names = 'free|starter|basic|essential|pro|professional|advanced|growth|team|business|plus|premium|scale|enterprise';
+  const named = m.match(new RegExp(`\\b(${names})\\s+(?:plan|package|tier)\\b`))?.[1]
+    || (capability.trialDemo && /\bfree\b[^?]{0,20}\b(?:mein|mai)\b[^?]*\b(?:kya|kia)\b/.test(m) ? 'free' : null);
+  if (!named) return null;
+  const detailAsk = /\b(kya|kia)\b[^?]*\b(milta|milti|milte|milega|hai|hain|shamil)\b/.test(m)
+    || /\b(mein|mai|me)\s+(kya|kia)\b/.test(m)
+    || /\b(include|includes|included|features?|tafseel|details?|benefits?)\b/.test(m)
+    || /\bwhat (do i|does it|is|comes|you get)\b/.test(m)
+    || /\bwhat'?s in\b/.test(m);
+  if (!detailAsk) return null;
+  // Price-only ask for the named plan stays with the pricing path.
+  if (/\b(price|cost|kitna|kitne|kitni|qeemat|keemat)\b/.test(m)
+    && !/\b(milta|milti|include|includes|included|features?|tafseel)\b/.test(m)) return null;
+  const name = named === 'professional' ? 'Pro'
+    : named[0].toUpperCase() + named.slice(1);
+  const kb = filterToolPageKnowledge(knowledge || '', message);
+  const plans = parsePlanPricing(kb);
+  const plan = plans.find((pl) => pl.name.toLowerCase() === name.toLowerCase());
+  if (!plan && !capability.trialDemo && plans.length === 0) return null;
+  const ru = language === 'roman-urdu';
+  // KB lines tying detail to this plan: "<Name> plan ..." sentences,
+  // never the bare price list line.
+  const seen = new Set<string>();
+  const detail: string[] = [];
+  for (const rawLine of kb.split(/\n|(?<=[.!])\s+/)) {
+    const line = rawLine.replace(/^[\s\-*#>]+/, '')
+      .replace(/^\[[^\]]{1,80}\]\s*/, '')
+      .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
+    if (line.length < 15 || line.length > 240) continue;
+    if (!new RegExp(`\\b${name}\\s+plan\\b`, 'i').test(line)) continue;
+    if (/\?/.test(line)) continue;
+    // Pure price/list lines ("Free $0/month", "Plans: Free $0...,
+    // Starter $29...") carry no inclusions.
+    const amounts = line.match(/\$\s?\d/g) || [];
+    if (amounts.length >= 2) continue;
+    if (amounts.length === 1 && line.length < 60) continue;
+    if (/\b(privacy policy|terms|copyright|calculator|faq generator)\b/i.test(line)) continue;
+    const key = line.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    detail.push(line);
+    if (detail.length >= 3) break;
+  }
+  const priceBit = plan ? ` ($${fmtPlanAmount(plan.amount)}/month)` : '';
+  if (detail.length > 0) {
+    return ru
+      ? `${name} plan${priceBit} ke baray mein yahan ye listed hai:\n${detail.map((d) => `• ${d}`).join('\n')}\nChahein to main demo book kar dun ya team se confirm karwa dun?`
+      : `Here is what is listed for the ${name} plan${priceBit}:\n${detail.map((d) => `• ${d}`).join('\n')}\nWant me to book a demo, or connect you with the team?`;
+  }
+  if (plan) {
+    return ru
+      ? `${name} plan${priceBit} listed hai, lekin us mein kya kya included hai, is ki tafseel yahan listed nahi hai — main andaza nahi lagaunga. Chahein to main demo book kar dun ya team se confirm karwa dun?`
+      : `The ${name} plan${priceBit} is listed, but what it includes is not listed in the information here, so I won't guess. Want me to book a demo, or connect you with the team to confirm?`;
+  }
+  const list = plans.map((pl) => `${pl.name} $${fmtPlanAmount(pl.amount)}/month`).join(', ');
+  return ru
+    ? `${name} plan yahan listed nahi hai${list ? ` — listed plans ye hain: ${list}` : ''}. Kisi listed plan ki tafseel chahiye to bata dein, ya main team se connect kar dun?`
+    : `The ${name} plan is not listed here${list ? ` — the listed plans are: ${list}` : ''}. Want details on a listed plan, or shall I connect you with the team?`;
+}
+
+/**
+ * COD / payment-method ask ("cash on delivery available hai?" got
+ * the generic canned English decline live 2026-12-19, and the
+ * English form misrouted to the deals reply on "offer ... on").
+ * Generic for every business type: quote only payment lines the
+ * tenant KB actually lists, in the visitor's language; COD is
+ * claimed only when the KB lists it, and when nothing is listed
+ * say so with an honest next step — never invent a method.
+ * Price/deals asks return null.
+ */
+export function paymentMethodReply(
+  message: string,
+  knowledge: string,
+  language?: string,
+): string | null {
+  const m = (message || '').trim().toLowerCase();
+  const codAsk = /\b(cash on delivery|cod)\b/.test(m)
+    || /\b(delivery|ghar)\b[^?]{0,20}\b(paise|paisay|cash)\b/.test(m);
+  const methodAsk = codAsk
+    || /\bpayment\s+(methods?|options?|kaise|karni|karna)\b/.test(m)
+    || /\bkaise\s+pay\b|\bpay\s+kaise\b|\bpayment\s+kaise\b/.test(m)
+    || /\bhow\s+(can|do)\s+i\s+pay\b|\bwhat\s+payment\b/.test(m)
+    || /\bcard\s+(se|chalta|chalega|chalti)\b/.test(m)
+    || /\b(accept|accepts|lete|leti)\b[^?]{0,30}\b(card|cash|visa|mastercard|paypal)\b/.test(m)
+    || /\bpay\s+(karna|karni|karun)\b[^?]{0,20}\b(kaise|hai)\b/.test(m);
+  if (!methodAsk) return null;
+  const kb = knowledge || '';
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const rawLine of kb.split(/\n|(?<=[.!])\s+/)) {
+    const line = rawLine.replace(/^[\s\-*#>]+/, '')
+      .replace(/^\[[^\]]{1,80}\]\s*/, '')
+      .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
+    if (line.length < 12 || line.length > 220) continue;
+    if (!/\b(accept|payment|checkout|cash on delivery|visa|mastercard|paypal|bank transfer|apple pay|google pay|debit card|credit card)\b/i.test(line)) continue;
+    if (/\?|\b(privacy policy|terms|copyright|calculator|faq generator)\b/i.test(line)) continue;
+    // Product/price lines merely mentioning checkout are not
+    // payment-method facts.
+    if (/^product:/i.test(line) || /\bprice:\s*(?:AUD|A\$|\$)?\s?\d/i.test(line)) continue;
+    const key = line.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    lines.push(line);
+    if (lines.length >= 2) break;
+  }
+  const codListed = lines.some((l) => /\bcash on delivery\b/i.test(l)
+    && !/\b(no|not|nahi|unavailable)\b[^.]{0,25}\bcash on delivery\b/i.test(l)
+    && !/\bcash on delivery\b[^.]{0,25}\b(not|unavailable|nahi)\b/i.test(l));
+  const ru = language === 'roman-urdu';
+  if (codAsk && codListed) {
+    return ru
+      ? `Ji, cash on delivery yahan listed hai: ${lines.join('; ')}. Order karna hai to bata dein, main madad kar dunga.`
+      : `Yes — cash on delivery is listed here: ${lines.join('; ')}. Tell me what you'd like to order and I'll help.`;
+  }
+  if (lines.length > 0) {
+    return ru
+      ? `${codAsk ? 'Cash on delivery yahan listed nahi hai. ' : ''}Listed payment tareeqa ye hai: ${lines.join('; ')}. Aur kuch janna hai to bata dein.`
+      : `${codAsk ? 'Cash on delivery is not listed here. ' : ''}The listed payment options are: ${lines.join('; ')}. Anything else you'd like to know?`;
+  }
+  return ru
+    ? `${codAsk ? 'Cash on delivery ' : 'Payment methods '}yahan listed nahi ${codAsk ? 'hai' : 'hain'}, is liye main andaza nahi lagaunga. Checkout par jo options listed hon wahi available honge — chahein to main team se connect kar dun taake confirm ho jaye?`
+    : `${codAsk ? 'Cash on delivery is' : 'Payment methods are'} not listed in the information here, so I won't guess. The options shown at checkout are the ones available — shall I connect you with the team to confirm?`;
+}
+
+/**
  * SaaS-funnel wording typed on a store tenant ("View Pricing",
  * "See Features", "Start Free", integrations/API asks): a clean
  * scope answer pointing at what this store can do, never a generic
@@ -1903,7 +2123,7 @@ export function dealsReply(
   if (/\b(code|coupon|voucher|promo)\b/.test(m)) return null;
   const dealsAsk = /^(deals?|discounts?|offers?|sale|deals? (&|and) discounts?|any (deals?|discounts?|offers?|sale))[?.!]*$/.test(m)
     || /\b(any|current|latest|today'?s)\b[^?]{0,30}\b(deals?|discounts?|offers?|sale|promotions?)\b/.test(m)
-    || /\b(deals?|discounts?|offers?|promotions?)\b[^?]{0,20}\b(available|running|on|today|now)\b/.test(m);
+    || /\b(deals?|discounts?|offers?|promotions?)\b[^?]{0,20}\b(available|running|on (now|today)|today|now)\b/.test(m);
   if (!dealsAsk) return null;
   const kb = knowledge || '';
   const saleName = kb.match(/\b(Christmas|Boxing Day|Black Friday|Cyber Monday|EOFY|Summer|Winter|Spring|Autumn|Fall|New Year|Easter|Mother'?s Day|Father'?s Day)\s+Sale\b/i)?.[0];
@@ -2609,10 +2829,17 @@ export function buildPetHeatReply(
   language: VisitorLanguage = 'en',
 ): string | null {
   const m = (message || '').toLowerCase();
-  const petHeat = /\b(kutta|kutte|kutti|billi|dog|cat|puppy|kitten|pet)\b[^?]{0,50}\b(garmi|garam|heat|hot|overheat\w*|panting|thanda|cooling|cool)\b/.test(m)
-    || /\b(garmi|garam)\b[^?]{0,40}\b(kutta|kutte|billi|dog|cat|pet)\b/.test(m)
+  const petHeat = /\b(kutta|kutte|kutti|billi|dog|cat|puppy|kitten|pet)\b[^?]{0,50}\b(garmi|garam|heatstroke|heat|hot|overheat\w*|panting|thandak|thanda|thandi|cooling|cool)\b/.test(m)
+    || /\b(garmi|garam|thandak|heatstroke)\b[^?]{0,40}\b(kutta|kutte|billi|dog|cat|pet)\b/.test(m)
     || /\bmy (dog|cat|pet) (is|feels|gets) (too )?(hot|overheated)\b/.test(m);
-  if (!petHeat) return null;
+  // Heat + named cooling product + safety/use ask, no pet word:
+  // "garmi mein vest safe hai?" / "is the cooling vest safe in
+  // the heat?" — same grounded listed option, no safety guarantee
+  // invented beyond what the listing itself claims.
+  const heatSafety = /\b(garmi|garam|heat|hot|heatstroke|thandak)\b/.test(m)
+    && /\b(cooling|vest|bandana|mat)\b/.test(m)
+    && /\b(safe|theek|chalega|chalegi|kaam|use|pehna|pehnana|lagana|works?|ok|chahiye)\b/.test(m);
+  if (!petHeat && !heatSafety) return null;
   // Explicit price/shipping/order/size asks keep their own flows:
   // "kutte ke liye cooling vest, qeemat aur shipping?" and "order
   // the Dog Cooling Vest" are not heat statements.
@@ -2626,6 +2853,16 @@ export function buildPetHeatReply(
       || a.title.length - b.title.length)[0];
   if (!cooling) return null;
   const price = singleVariantPrice(cooling) || cooling.price;
+  if (heatSafety && !petHeat) {
+    if (language === 'roman-urdu') {
+      return `Garmi mein thandak ke liye yahan listed option ${cooling.title} hai — ${price}. `
+        + 'Ye garmi ke liye hi listed hai; pet ki halat theek na lagay to vet se mashwara karein. '
+        + 'Size ke liye pet ka weight (kg) aur chest ka measure bata dein, main sahi size confirm kar dunga.';
+    }
+    return `For cooling in the heat, the listed option here is the ${cooling.title} — ${price}. `
+      + 'It is listed for hot days; if your pet seems unwell, check with a vet. '
+      + "Tell me your pet's weight (kg) and chest measurement and I will confirm the right size.";
+  }
   if (language === 'roman-urdu') {
     return `Garmi mein pet ke liye yahan listed option ${cooling.title} hai — ${price}. `
       + 'Size ke liye pet ka weight (kg) aur chest ka measure bata dein, main sahi size confirm kar dunga. '

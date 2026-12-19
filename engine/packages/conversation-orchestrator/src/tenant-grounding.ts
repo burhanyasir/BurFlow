@@ -1230,8 +1230,14 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
     for (const m of sentence.matchAll(/\b(afterpay|zip pay|klarna|clearpay|affirm|sezzle|laybuy|humm)\b/gi)) {
       if (!new RegExp(`\\b${m[1].replace(/\s+/g, '\\s+')}\\b`, 'i').test(kb)) return true;
     }
-    if (/\bcash on delivery\b|\bCOD\b/i.test(sentence)
-      && !/\bcash on delivery\b|\bCOD\b/i.test(kb)) return true;
+    // A negated mention ("cash on delivery yahan listed nahi hai",
+    // "is not listed here") is the honest decline, not a claim —
+    // without this the verifier replaced the honest COD answer
+    // with the generic canned decline (batch 5 residual).
+    const codClaim = sentence.match(/\bcash on delivery\b|\bCOD\b/i);
+    if (codClaim && !/\bcash on delivery\b|\bCOD\b/i.test(kb)
+      && !isNegatedClaim(sentence, codClaim.index ?? 0)
+      && !/\b(?:cash on delivery|COD)\b[^.]{0,40}\b(?:not|nahi|nahin|unavailable|listed nahi)\b/i.test(sentence)) return true;
     if (/\binterest[- ]free\b[^.]{0,30}\b(?:instalments?|installments?|payments?)\b|\bpay in \d+\b[^.]{0,20}\b(?:instalments?|installments?|payments?)\b|\bbuy now,? pay later\b/i.test(sentence)
       && !/\binterest[- ]free\b|\binstalments?\b|\binstallments?\b|\bbuy now,? pay later\b|\bafterpay\b|\bklarna\b|\bzip pay\b/i.test(kb)) return true;
 

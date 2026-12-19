@@ -195,7 +195,9 @@ describe('false-trigger fixes', () => {
     expect(detectBookingIntent('I want to buy a book')).toBeNull();
     expect(detectBookingIntent('Book a flight to Dubai')).toBeNull();
     expect(detectBookingIntent('Reserve a cooling vest in medium', 'Pet store')).toBeNull();
-    expect(detectBookingIntent('How do I book a viewing?', 'real_estate')).toBeNull();
+    // How-to-book naming a kind opens that kind's flow (live
+    // 2026-12-19 residual); it is not a false trigger.
+    expect(detectBookingIntent('How do I book a viewing?', 'real_estate')).toEqual({ kind: 'viewing' });
     expect(detectBookingIntent('Do you offer counselling?', 'education')).toBeNull();
   });
 

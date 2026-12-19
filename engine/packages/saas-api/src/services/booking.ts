@@ -280,6 +280,21 @@ export function detectBookingIntent(
   if (/\breserve\b/.test(text) && !/\b(table|reservation|seat|place|spot)\b/.test(text)
       && /e-?commerce|store|shop|pet|retail/.test((businessType || '').toLowerCase())) return null;
 
+  // How-to-book ask ("demo kaise book karun?" canned-declined and
+  // "how do I book a demo?" dumped a KB line live on main d19dd4f):
+  // asking how to book IS the booking action, for every business
+  // type — it opens the same request flow the chip opens. FAQ
+  // shapes below (do you offer / how does booking work / price /
+  // availability), bare "how do I book?" with no kind named, and
+  // cancel/reschedule asks stay out.
+  const howToBookAction = !/\b(cancel|reschedule)\b/.test(text)
+    && (new RegExp(`\\bhow\\s+(?:do|can|to)\\s+(?:i\\s+)?(?:book|schedule|reserve)\\s+(?:a\\s+|an\\s+|the\\s+)?${RU_KIND}\\b`).test(text)
+      || new RegExp(`\\b${RU_KIND}\\s+(?:kaise|kase|kaisay)\\s+(?:book|schedule|reserve)\\b`).test(text)
+      || /\b(?:kaise|kase|kaisay)\s+(?:book|schedule|reserve)\s+(?:karun|karoon|karein|karna|karni|hoga|hogi)\b/.test(text)
+      || new RegExp(`\\b(?:kaise|kase|kaisay)\\s+${RU_KIND}\\s+(?:book|schedule|reserve)\\b`).test(text)
+      || new RegExp(`\\b${RU_KIND}\\s+(?:book|schedule|reserve)\\s+(?:kaise|kase|kaisay)\\b`).test(text)
+      || /\bbooking\s+(?:kaise|kase|kaisay)\b/.test(text));
+
   const asksAboutBooking =
     /\b(do you|does|can you tell|how (do|can|to)|what (are|is)|when (are|is)|where)\b[^.?!]*\b(book|booking|appointment|demo|reservation|reserve|viewing|counselling|counseling)\b/.test(text) ||
     /\b(opening hours|available times|availability|how booking works|book online|need to book|booking required|is booking)\b/.test(text);
@@ -298,7 +313,7 @@ export function detectBookingIntent(
   const watchDemoAction =
     /^\s*(watch|see|view|show me|play)\s+(a\s+|the\s+|your\s+)?demo\s*[.!?]*$/.test(raw)
     || /\b(i want|i'd like|i would like|can i|could i|let me|please)\b[^.?!]*\b(watch|see|view)\b[^.?!]*\bdemo\b/.test(text);
-  const action = watchDemoAction || romanUrduKindAction || romanUrduBareAction ||
+  const action = watchDemoAction || romanUrduKindAction || romanUrduBareAction || howToBookAction ||
     /\b(i want|i'd like|i would like|i need|can i|could i|please|let me|help me)\b[^.?!]*\b(book|reserve|schedule|arrange|set up|make|request)\b/.test(text) ||
     /^(book|reserve|schedule|arrange|set up|make|request)\b/.test(raw) ||
     /\b(book|reserve|schedule|arrange|set up|make|request)\s+(me|us|a|an|the|my)\b/.test(text) ||
@@ -306,7 +321,7 @@ export function detectBookingIntent(
     /\b(demo class|trial class|demo|appointment|table|reservation|viewing|counselling|counseling)\s+please\b/.test(text) ||
     /\b(sign me up|enrol me|enroll me)\b[^.?!]*\b(demo class|trial class|counselling|counseling|appointment|viewing)\b/.test(text) ||
     /\b(i want|i'd like|i would like|i need)\b[^.?!]*\b(see|view)\b[^.?!]*\b(property|house|flat|apartment|listing|home)\b/.test(text);
-  if (!action || asksAboutBooking) return null;
+  if (!action || (asksAboutBooking && !howToBookAction)) return null;
 
   // Store verticals take orders, not bookings: every booking-shaped
   // phrase falls through to the normal answer path there.

@@ -86,7 +86,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, paymentMethodReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge,
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply,
@@ -3024,7 +3024,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     const base = resolveFollowUpQuery(routingMessage, historyTexts);
     // Roman Urdu -> English retrieval synonyms: KB is English, so
     // "mera kutta garmi mein hai" retrieved nothing and declined.
-    const syn: Record<string,string> = { kutta:'dog', kutte:'dog', billi:'cat', garmi:'cooling heat summer', dhona:'wash care', dhulai:'wash care', size:'size measurement chest', qeemat:'price', keemat:'price', kitna:'price how much', kitne:'price how much', delivery:'shipping delivery', wapas:'return exchange', kharab:'faulty damaged', rang:'colour color' };
+    const syn: Record<string,string> = { kutta:'dog', kutte:'dog', billi:'cat', garmi:'cooling heat summer', thandak:'cooling', heatstroke:'cooling heat', dhona:'wash care', dhulai:'wash care', size:'size measurement chest', qeemat:'price', keemat:'price', kitna:'price how much', kitne:'price how much', delivery:'shipping delivery', wapas:'return exchange', kharab:'faulty damaged', rang:'colour color' };
     const extra = base.toLowerCase().split(/[^a-z]+/).map(w=>syn[w]).filter(Boolean);
     return extra.length ? `${base} ${[...new Set(extra)].join(' ')}` : base;
   })();
@@ -3216,7 +3216,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Christmas Sale was live. Deterministic scope/sale answers win
   // over a generic decline; safety/filler replies keep precedence.
   if (!fillerReply && !clinicSafetyReply(message, visitorLanguage)) {
-    const scopeOrDeals = storeScopeReply(routingMessage, capability)
+    const scopeOrDeals = paymentMethodReply(routingMessage,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
+      || storeScopeReply(routingMessage, capability)
       || dealsReply(routingMessage, capability,
         `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`);
     if (scopeOrDeals) declineReply = scopeOrDeals;
@@ -3242,6 +3245,33 @@ buyingIntentDetected: memory.buyingIntentDetected,
       declineReply = installReply;
       // Verifier grounds numbers (listed free plan) against the
       // corpus the answer was composed from, dump included.
+      groundingKnowledge = kbAll;
+    }
+  }
+
+  // Booking how-to + named-plan detail (batch 5 residuals, live
+  // d19dd4f): "demo kaise book karun?" canned-declined in the brain
+  // and "free plan mein kya milta hai?" got only the English plans
+  // list. The chat route's booking flow owns the live demo path;
+  // this backstop keeps direct brain callers honest too. Plan
+  // detail quotes only KB lines tied to that plan (BurFlow product
+  // supplement included on the homepage tenant only), in the
+  // visitor's language. Replaces only an empty or generic canned
+  // decline — safety, capability and specific declines keep
+  // precedence.
+  if (!fillerReply && !clinicSafetyReply(message, visitorLanguage)) {
+    const dump = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
+    const supplement = capability.trialDemo
+      ? burflowProductKnowledge(`${groundingKnowledge}\n${dump}`,
+        `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)
+      : '';
+    const kbAll = `${groundingKnowledge}\n${dump}${supplement ? `\n${supplement}` : ''}`;
+    const salesReply = bookingHowToReply(routingMessage, capability, visitorLanguage)
+      || planDetailReply(routingMessage, capability, kbAll, visitorLanguage);
+    const genericCanned = !!declineReply
+      && /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(declineReply);
+    if (salesReply && (!declineReply || genericCanned)) {
+      declineReply = salesReply;
       groundingKnowledge = kbAll;
     }
   }
@@ -3872,7 +3902,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
   if (tenantOwnKnowledge && !advancedAnswer && !fillerReply) {
     // Ranked pool for a Roman Urdu need turn may carry no cooling
     // card live; merge dump cards before composing the reply.
-    if (!allCards.some((c) => c.price && /\\bcooling\\b/i.test(c.title))
+    // A bundle-only cooling pool still needs the dump merge: the
+    // bundle is never the standalone answer (its $0.00 crawl
+    // price was quoted live for a heat-safety ask). The old
+    // double-escaped pattern never matched a title at all.
+    if (!allCards.some((c) => c.price && /\bcooling\b/i.test(c.title) && !isComboBundle(c.title))
       && kbProvider?.getBusinessKnowledge) {
       try {
         const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
@@ -3908,7 +3942,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     && ((salesIntent === 'comparison'
         && (!advancedAnswer || /Which other product should I compare/i.test(advancedAnswer)))
       || (!advancedAnswer && /\\b(kutta|kutte|billi|dog|cat|pet)\\b/i.test(message)
-        && /\\b(garmi|garam|heat|hot|cooling)\\b/i.test(message)))) {
+        && /\\b(garmi|garam|thandak|heatstroke|heat|hot|cooling)\\b/i.test(message)))) {
     try {
       const queries = salesIntent === 'comparison'
         ? message.split(/\\b(?:vs\\.?|versus|and|or)\\b/i)
@@ -4020,6 +4054,24 @@ buyingIntentDetected: memory.buyingIntentDetected,
         groundingKnowledge = `Product: ${exactTitle || terms.join(' ')} | Price: ${price}`;
       }
     }
+    // Named-product price ask the extractive path missed because
+    // need words rode along ("garmi ke liye cooling vest ki price
+    // kitni hai?" canned-declined): headline the bound standalone
+    // card's listed price from the corpus, never a pack/bundle.
+    if (!fastFactualAnswer && !advancedAnswer && !quantityAsk
+      && /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat)\b/i.test(message)) {
+      const bound = bindNamedCards(extractProductCards(corpus, 96), message)
+        .filter((c) => !isComboBundle(c.title) && !packSizeOfCard(c));
+      const card = bound[0];
+      const price = card ? (singleVariantPrice(card) || card.price) : null;
+      if (card && price) {
+        fastFactualAnswer = visitorLanguage === 'roman-urdu'
+          ? `${card.title} ki price ${price} hai.`
+          : `The ${card.title} is ${price}.`;
+        groundingKnowledge = `Product: ${card.title} | Price: ${price}`;
+        declineReply = null;
+      }
+    }
     // comparison / pet-heat still unanswered
     if ((salesIntent === 'comparison'
         || /\b(kutta|kutte|billi)\b/i.test(message)
@@ -4042,7 +4094,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
           declineReply = null;
         }
       } else if (/\b(kutta|kutte|billi|dog|cat|pet)\b/i.test(message)
-        && /\b(garmi|garam|heat|hot|cooling)\b/i.test(message)
+        && /\b(garmi|garam|thandak|heatstroke|heat|hot|cooling)\b/i.test(message)
         && !/\b(price|cost|how much|qeemat|keemat|kitna|kitne|kitni|shipping|order|buy|size)\b/i.test(message)) {
         const price = textPriceFor(['cooling', 'vest'], corpus);
         if (price) {

@@ -48,7 +48,11 @@ describe('booking intent detection', () => {
 
   it('does not hijack questions about booking or unrelated questions', () => {
     expect(detectBookingIntent('Do you offer appointments?')).toBeNull();
-    expect(detectBookingIntent('How do I book a demo?')).toBeNull();
+    // How-to-book naming a kind IS the booking action (live
+    // 2026-12-19: it dumped a KB line / canned-declined instead of
+    // opening the request flow); bare "how do I book?" stays FAQ.
+    expect(detectBookingIntent('How do I book a demo?')).toEqual({ kind: 'demo' });
+    expect(detectBookingIntent('How do I book?')).toBeNull();
     expect(detectBookingIntent('What are your opening hours?')).toBeNull();
     expect(detectBookingIntent('How much is the cooling vest?')).toBeNull();
     expect(advanceBooking(null, 'What is the price?', { now: NOW })).toBeNull();
