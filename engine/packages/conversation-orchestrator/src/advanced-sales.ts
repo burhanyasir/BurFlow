@@ -45,6 +45,8 @@ const ROMAN_URDU_WORDS = new Set([
   // read as English (only "kaise" matched, 6 words) and got an
   // English reply (2026-12-19 fuzz batch 4).
   'ise', 'isay', 'apni', 'apna', 'apne', 'lagana', 'lagayen', 'lagaoon', 'shuru',
+  // "recommend karo" read as English (2026-12-19 rates/recommend).
+  'karo', 'kardein', 'kardo',
 ]);
 
 /** Markers that also occur in ordinary English ("do it", "can do",
@@ -940,13 +942,13 @@ export function detectSalesIntent(message: string): SalesIntent {
   if (/\b(ship|shipping|deliver|delivery|postage|dispatch|arrive)\b/.test(m)) return 'shipping';
   if (/\b(sizes?|sizing|fit|measure|weight|kg|chest|breed)\b/.test(m)) return 'size';
   if (/\b(stock|available|availability|in stock)\b/.test(m)) return 'stock';
-  if (/\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat|total|altogether|combined)\b/.test(m)) return 'price';
+  if (/\b(price|cost|rates|charges|how much|kitna|kitne|kitni|qeemat|keemat|qimat|total|altogether|combined)\b/.test(m) || /\bvalue of\b/.test(m)) return 'price';
   if (/\b(product|vest|hammock|fountain|toy|bandana|mat|bottle)\b/.test(m)) return 'product';
   return 'general';
 }
 
 const TOPIC_PATTERNS: Array<{ topic: SalesIntent; re: RegExp }> = [
-  { topic: 'price', re: /\b(prices?|pricing|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat)\b/i },
+  { topic: 'price', re: /\b(prices?|pricing|cost|rates|charges|how much|kitna|kitne|kitni|qeemat|keemat|qimat)\b/i },
   { topic: 'size', re: /\b(sizes?|sizing|fit|measure|naap)\b/i },
   { topic: 'shipping', re: /\b(ship|shipping|deliver|delivery|postage|pohnch\w*|kitne din)\b/i },
   { topic: 'returns', re: /\b(returns?|exchanges?|refunds?|wapsi|wapas|tabdeel)\b/i },
@@ -1280,11 +1282,74 @@ export function composePlanPricingReply(
     : `Here are the plans: ${list}. Want help choosing, or shall I book a demo?`;
 }
 
+
+/**
+ * Bare price ask with no named item — "rates", "rate?", "value of
+ * product", "charges batao" (Burhan live 2026-12-19: all canned-
+ * declined on the store tenant, plans/pricing wording on SaaS).
+ * Price synonyms are in-scope for every business type: list the
+ * tenant's own listed prices (plans on SaaS, priced catalogue
+ * cards elsewhere) and ask which one — never an invented price,
+ * never the canned decline. "rat" alone is ambiguous: with price
+ * context it reads as rates, otherwise a short clarifier.
+ */
+export function barePriceAskReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean; pet?: boolean },
+  knowledge: string,
+  language?: VisitorLanguage,
+  history: string[] = [],
+): string | null {
+  const m = (message || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const ru = language === 'roman-urdu';
+  const priceContext = /\b(price|pricing|cost|rates?|charges|kitna|kitne|qeemat|keemat|how much)\b/i
+    .test((history || []).slice(-2).join(' '));
+  const ambiguousRat = /^rat[?.!]*$/.test(m);
+  const bare = ambiguousRat
+    || /^(the )?(rates?|prices?|pricing|cost|charges?|value)( of (the |your )?(product|item|plan|service)s?)?( batao| bata dein| bataen| kitna hai| kitne hain| kya hai| kya hain| please)?[?.!]*$/.test(m)
+    || /^(price|rate) value[?.!]*$/.test(m)
+    || /^(product|item|plan|service) (ki|ka) (price|value|qeemat|keemat)( batao| bata dein| kitni hai| kitna hai)?[?.!]*$/.test(m)
+    || /^(what|how much) (is|are) (the )?(rates?|prices?|cost|charges?|value)( of (the |your )?(product|item|plan|service)s?)?[?.!]*$/.test(m);
+  if (!bare) return null;
+  if (ambiguousRat && !priceContext) {
+    return ru
+      ? 'Rates poochh rahe hain? Bata dein kis cheez ki price chahiye, main listed price bata deta hoon.'
+      : 'Are you asking about rates? Tell me which one you mean and I will give you its listed price.';
+  }
+  if (capability.trialDemo || capability.vertical === 'saas') {
+    const plans = composePlanPricingReply(knowledge);
+    if (plans) return plans;
+    return ru
+      ? 'Bata dein konsa plan dekh rahe hain, main us ki listed price bata deta hoon.'
+      : 'Tell me which plan you are looking at and I will give you its listed price.';
+  }
+  const cards = extractProductCards(knowledge || '', 96)
+    .filter((c) => c.title && c.price);
+  const seen = new Set<string>();
+  const priced = cards.filter((c) => {
+    const key = c.title.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 4);
+  if (priced.length) {
+    const list = priced.map((c) => `${c.title} — ${c.price}`).join('; ');
+    return ru
+      ? `Ye listed prices hain: ${list}. Konsi cheez dekh rahe hain? Us ki tafseel bata deta hoon.`
+      : `Here are the listed prices: ${list}. Which one are you looking at? I can share its details.`;
+  }
+  return ru
+    ? 'Bata dein kis cheez ki price chahiye, main listed price bata deta hoon.'
+    : 'Tell me which one you mean and I will give you its listed price.';
+}
+
 export function vagueBestProductReply(
   message: string,
   capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean; pet?: boolean },
   knowledge: string,
+  language?: VisitorLanguage,
 ): string | null {
+  const ru = language === 'roman-urdu';
   const m = (message || '').trim().toLowerCase();
   const vague = /^(the )?(best|top|most popular|popular|recommended|best[- ]selling)( product| plan| option| service| item| one| seller)?[?.!]*$/.test(m)
     || /\b(what|which) (is|are) (the |your )?(best|top|most popular|popular|recommended|best[- ]selling)\b[^?]*\b(product|plan|option|service|item|one|seller)s?\b/.test(m)
@@ -1295,6 +1360,16 @@ export function vagueBestProductReply(
     // Anchored whole-message so "Do you recommend the vest?" (named)
     // is never intercepted.
     || /^(what|which)( one)? (do|would) you recommend( for me)?[?.!]*$/.test(m)
+    // Burhan live 2026-12-19: "which one you recommend" (no do/would),
+    // "which product is best" (reversed), "suggest one",
+    // "recommend karo", "best wala batao" all canned-declined or
+    // dumped the chunk containing "recommend" (privacy policy).
+    || /^(which|what)( one| product| plan| option| item)? (you|u) (recommend|suggest)( for me)?[?.!]*$/.test(m)
+    || /^\bwhich (product|plan|option|item|one|service) is (the )?(best|top|most popular|recommended)\b/.test(m)
+    || /^(please )?(recommend|suggest)( one| something| anything| the best| karo| kar dein| kar do| batao| bata dein)?( for me)?[?.!]*$/.test(m)
+    || /^(best|top) (wala|wali|walay)( batao| bata dein| dikhao)?[?.!]*$/.test(m)
+    || /^(konsa|kaunsa|kon sa) (best|acha|achha|recommend)( hai| wala)?[?.!]*$/.test(m)
+    || /\b(sab se|sub se) (best|acha|achha)\b/.test(m)
     || /^recommend (something|anything|one|the best)( for me)?[?.!]*$/.test(m)
     || /^help me (choose|pick|decide)[?.!]*$/.test(m)
     || /^what should i (buy|get|choose|pick|order)[?.!]*$/.test(m);
@@ -1312,7 +1387,9 @@ export function vagueBestProductReply(
       const free = plans.find((pl) => pl.amount === 0);
       const tail = [others.join(' and '), free ? `with a ${free.name} $0 plan to start` : '']
         .filter(Boolean).join(', ');
-      return `For most teams the ${pick.name} plan ($${fmtPlanAmount(pick.amount)}/month) is the best fit${tail ? `; ${tail}` : ''}. Tell me your website type and visitor volume and I will point you to the right plan — or I can book a demo.`;
+      return ru
+        ? `Zyada tar teams ke liye ${pick.name} plan ($${fmtPlanAmount(pick.amount)}/month) best rehta hai${tail ? `; ${tail}` : ''}. Apni website ki type aur visitors bata dein, main sahi plan bata dunga — ya demo book kar dun?`
+        : `For most teams the ${pick.name} plan ($${fmtPlanAmount(pick.amount)}/month) is the best fit${tail ? `; ${tail}` : ''}. Tell me your website type and visitor volume and I will point you to the right plan — or I can book a demo.`;
     }
     return 'The best fit depends on your website and volume. Tell me what your site sells and roughly how many visitors you get, and I will recommend the right plan — or I can book a demo.';
   }
@@ -1332,11 +1409,18 @@ export function vagueBestProductReply(
     return 'The best listing depends on your budget and area. Tell me both and I will point you to the right properties.';
   }
   if (capability.ordering) {
+    if (ru) {
+      return capability.pet
+        ? 'Bilkul, sahi cheez bata deta hoon — ye dog ke liye hai ya cat ke liye, aur kis kaam ke liye chahiye (cooling, travel, feeding)? Ye bata dein, main sahi product us ki price ke sath recommend kar dunga.'
+        : 'Bilkul, sahi cheez bata deta hoon — aap kya dhoond rahe hain, aur size, budget ya use kya hai? Ye bata dein, main sahi product us ki price ke sath recommend kar dunga.';
+    }
     return capability.pet
       ? 'Happy to point you to the best fit — is it for a dog or a cat, and what do you need it for (cooling, travel, feeding)? Tell me that and I will recommend the right product with its price.'
       : 'Happy to point you to the best fit — what are you shopping for, and any size, budget or use in mind? Tell me that and I will recommend the right product with its price.';
   }
-  return 'Tell me a little more about what you need it for, and I will point you to the best option.';
+  return ru
+    ? 'Thoda sa bata dein ye kis kaam ke liye chahiye, main aap ko best option ki taraf guide kar dunga.'
+    : 'Tell me a little more about what you need it for, and I will point you to the best option.';
 }
 
 
