@@ -5,8 +5,21 @@ import {
   recordVisitorEvents,
   validateVisitorBatch,
 } from '../services/visitor-behavior';
+import { createTtlCache } from '../utils/ttl-cache';
 
 const logger = createLogger('saas-api:visitor-behavior');
+
+/**
+ * 15s TTL cache for the funnel summary, like /analytics/summary.
+ * Results loads the funnel twice (headline + VisitorInsights) and
+ * each uncached read runs ~10 queries including 20k-row scans.
+ * Keyed by tenant|days|compare so tenants never share an entry,
+ * and invalidated for a tenant on every ingest so freshly recorded
+ * visits are never hidden behind a stale entry. (Recorded
+ * lead/booking/sale changes can lag by at most the TTL.)
+ */
+const FUNNEL_CACHE_TTL_MS = 15_000;
+const funnelCache = createTtlCache<unknown>(FUNNEL_CACHE_TTL_MS);
 
 interface BehaviorDb {
   dialect?: string;
@@ -32,6 +45,7 @@ export function createVisitorBehaviorIngestRoutes(db: BehaviorDb): Router {
     if (!result.ok) return res.status(400).json({ error: result.error });
     try {
       const recorded = recordVisitorEvents(db, tenantId, result.batch);
+      funnelCache.deletePrefix(`${tenantId}|`);
       return res.status(202).json({ recorded });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Visitor behavior ingest failed');
@@ -48,10 +62,16 @@ export function visitorFunnelHandler(db: BehaviorDb) {
     if (!tenantId) return res.status(403).json({ error: 'Tenant context required' });
     const days = Number(req.query.days);
     const compare = req.query.compare === '1' || req.query.compare === 'true';
+    // Same normalization getVisitorFunnelSummary applies, so
+    // ?days=30 and no days share one cache entry.
+    const windowDays = Math.max(1, Math.min(90, Math.floor(days) || 30));
+    const cacheKey = `${tenantId}|${windowDays}|${compare ? 1 : 0}`;
     try {
-      return res.json(getVisitorFunnelSummary(
-        db, tenantId, Number.isFinite(days) ? days : 30, new Date(), { compare },
-      ));
+      const cached = funnelCache.get(cacheKey);
+      if (cached !== undefined) return res.json(cached);
+      const summary = getVisitorFunnelSummary(db, tenantId, windowDays, new Date(), { compare });
+      funnelCache.set(cacheKey, summary);
+      return res.json(summary);
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Visitor funnel summary failed');
       return res.status(500).json({ error: 'Failed to load visitor funnel' });
