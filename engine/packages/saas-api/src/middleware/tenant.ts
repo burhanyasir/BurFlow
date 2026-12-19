@@ -34,6 +34,22 @@ function isOwnerPanelUser(user: any): boolean {
     && user.email.toLowerCase() === ownerEmail.toLowerCase();
 }
 
+// Short-TTL positive cache for the upstream-authenticated (widget token
+// / API key) path only: publicChatAuth already resolved the tenant via
+// its own 60s cache, then requireTenant re-read the row with a sync
+// blocking DB op on every chat turn AND every history poll (load P1-1).
+// JWT requests bypass the cache — membership/role must stay fresh.
+// Positive hits only, so a newly created tenant is never masked.
+const tenantRowCache = new Map<string, { tenant: any; ts: number }>();
+const TENANT_ROW_CACHE_TTL_MS = 30_000;
+const TENANT_ROW_CACHE_MAX = 1000;
+
+/** Drop cached tenant rows (tenant delete/suspend, tests). */
+export function invalidateTenantCache(tenantId?: string): void {
+  if (tenantId) tenantRowCache.delete(tenantId);
+  else tenantRowCache.clear();
+}
+
 export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTenants?: boolean }) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const requestedTenantId = req.params.tenantId
@@ -71,7 +87,19 @@ export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTe
     }
     // Ensure req.tenantId is set for downstream handlers (e.g. agent-chat).
     req.tenantId = tenantId;
-    let tenant = tenantRepo.findById(tenantId);
+    const cacheable = !user && !panel;
+    let tenant: any = null;
+    if (cacheable) {
+      const cached = tenantRowCache.get(tenantId);
+      if (cached && Date.now() - cached.ts < TENANT_ROW_CACHE_TTL_MS) tenant = cached.tenant;
+    }
+    if (!tenant) {
+      tenant = tenantRepo.findById(tenantId);
+      if (tenant && cacheable) {
+        if (tenantRowCache.size >= TENANT_ROW_CACHE_MAX) tenantRowCache.clear();
+        tenantRowCache.set(tenantId, { tenant, ts: Date.now() });
+      }
+    }
     if (!tenant) {
       // Public demo tenants may operate before their row is seeded (e.g. the
       // landing-page widget talking to the `burflow-saas` demo tenant on a

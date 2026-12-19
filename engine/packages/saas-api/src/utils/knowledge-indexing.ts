@@ -189,6 +189,67 @@ const CURRENCY_AMOUNT_RE = /(?:A\$|US\$|NZ\$|CA\$|\$|€|£|₹|Rs\.?|AUD|USD|EU
  * blended in — but keyword ranking alone is a complete fallback for
  * deployments with no embedding key.
  */
+// Per-chunk tokenization cache (load P1-3, 2026-12-19 hunt): rankChunks
+// used to re-tokenize every chunk's full content+title+URL on every
+// question, on the shared event-loop thread. Corpus chunks are cached
+// objects reused across questions, so a WeakMap keyed by the chunk
+// object (validated against the exact source strings, so a mutated
+// chunk never serves stale tokens) makes repeat ranking O(query terms).
+// WeakMap entries die with the corpus — no unbounded growth.
+interface ChunkTokenCacheEntry {
+  content: string;
+  title?: string;
+  sourceUrl?: string;
+  tf: Map<string, number>;
+  length: number;
+  contentLower: string;
+  hasCurrencyAmount: boolean;
+  isProductRecord: boolean;
+}
+const chunkTokenCache = new WeakMap<object, ChunkTokenCacheEntry>();
+let rankCacheHits = 0;
+let rankCacheMisses = 0;
+
+/** Cache hit/miss counters (tests + load verification). */
+export function getRankChunksCacheStats(): { hits: number; misses: number } {
+  return { hits: rankCacheHits, misses: rankCacheMisses };
+}
+
+function tokenizeChunk(chunk: RankableChunk): ChunkTokenCacheEntry {
+  const cached = chunkTokenCache.get(chunk);
+  if (cached && cached.content === chunk.content
+    && cached.title === chunk.title && cached.sourceUrl === chunk.sourceUrl) {
+    rankCacheHits++;
+    return cached;
+  }
+  rankCacheMisses++;
+  const tf = new Map<string, number>();
+  const add = (text: string, weight: number) => {
+    for (const term of tokenizeForSearch(text)) {
+      tf.set(term, (tf.get(term) || 0) + weight);
+    }
+  };
+  add(chunk.content, 1);
+  if (chunk.title) add(chunk.title, 3);
+  if (chunk.sourceUrl) {
+    try { add(new URL(chunk.sourceUrl).pathname.replace(/[/\-_]+/g, ' '), 2); } catch { /* ignore */ }
+  }
+  let length = 0;
+  for (const v of tf.values()) length += v;
+  const entry: ChunkTokenCacheEntry = {
+    content: chunk.content,
+    title: chunk.title,
+    sourceUrl: chunk.sourceUrl,
+    tf,
+    length: Math.max(length, 1),
+    contentLower: chunk.content.toLowerCase(),
+    hasCurrencyAmount: CURRENCY_AMOUNT_RE.test(chunk.content),
+    isProductRecord: /^Product:/m.test(chunk.content),
+  };
+  chunkTokenCache.set(chunk, entry);
+  return entry;
+}
+
 export function rankChunks<T extends RankableChunk>(
   query: string,
   chunks: T[],
@@ -199,22 +260,7 @@ export function rankChunks<T extends RankableChunk>(
   const priceIntent = PRICE_INTENT_RE.test(query || '');
   const phrase = (query || '').toLowerCase().replace(/\s+/g, ' ').trim();
 
-  const docs = chunks.map((chunk) => {
-    const tf = new Map<string, number>();
-    const add = (text: string, weight: number) => {
-      for (const term of tokenizeForSearch(text)) {
-        tf.set(term, (tf.get(term) || 0) + weight);
-      }
-    };
-    add(chunk.content, 1);
-    if (chunk.title) add(chunk.title, 3);
-    if (chunk.sourceUrl) {
-      try { add(new URL(chunk.sourceUrl).pathname.replace(/[/\-_]+/g, ' '), 2); } catch { /* ignore */ }
-    }
-    let length = 0;
-    for (const v of tf.values()) length += v;
-    return { chunk, tf, length: Math.max(length, 1) };
-  });
+  const docs = chunks.map((chunk) => ({ chunk, ...tokenizeChunk(chunk) }));
 
   const avgLength = docs.reduce((s, d) => s + d.length, 0) / docs.length;
   const docFreq = new Map<string, number>();
@@ -228,7 +274,7 @@ export function rankChunks<T extends RankableChunk>(
   const B = 0.75;
   const N = docs.length;
 
-  const ranked = docs.map(({ chunk, tf, length }) => {
+  const ranked = docs.map(({ chunk, tf, length, contentLower, hasCurrencyAmount, isProductRecord }) => {
     let keywordScore = 0;
     for (const term of queryTerms) {
       const freq = tf.get(term) || 0;
@@ -237,10 +283,10 @@ export function rankChunks<T extends RankableChunk>(
       const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
       keywordScore += idf * ((freq * (K1 + 1)) / (freq + K1 * (1 - B + B * (length / avgLength))));
     }
-    if (phrase.length >= 8 && chunk.content.toLowerCase().includes(phrase)) {
+    if (phrase.length >= 8 && contentLower.includes(phrase)) {
       keywordScore += 2;
     }
-    if (priceIntent && CURRENCY_AMOUNT_RE.test(chunk.content)) {
+    if (priceIntent && hasCurrencyAmount) {
       keywordScore += 1.5;
       // A priced chunk that also names the asked-about product must beat
       // generic pages that merely mention it (nav/collection text): the
@@ -253,7 +299,7 @@ export function rankChunks<T extends RankableChunk>(
       const namedHits = namedTerms.filter((t) => tf.has(t)).length;
       if (namedTerms.length > 0 && namedHits === namedTerms.length) keywordScore += 4;
       else if (namedHits > 0) keywordScore += 2;
-      if (/^Product:/m.test(chunk.content)) keywordScore += 1.5;
+      if (isProductRecord) keywordScore += 1.5;
     }
     const vectorScore = queryEmbedding && chunk.embedding
       && chunk.embedding.length === queryEmbedding.length
