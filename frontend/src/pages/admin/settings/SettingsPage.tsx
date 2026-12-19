@@ -1486,23 +1486,33 @@ function AuditLogsSection() {
 
 function DangerZoneSection() {
   const { addToast } = useToast();
-  const { tenant, user, logout } = useAuth();
+  const { tenant, logout } = useAuth();
   const navigate = useNavigate();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [workspaceConfirm, setWorkspaceConfirm] = useState('');
   const [confirmAccountDelete, setConfirmAccountDelete] = useState(false);
-  const [accountEmail, setAccountEmail] = useState('');
+  const [accountConfirm, setAccountConfirm] = useState('');
   const [deletingAccount, setDeletingAccount] = useState(false);
+
+  // Destructive actions re-authenticate: password accounts must enter
+  // their password; Google sign-in accounts without a password type
+  // their account email. One input serves both — the server decides
+  // which applies to the account, so both fields are sent.
+  const confirmationBody = (value: string) => ({
+    password: value,
+    confirmEmail: value.trim(),
+  });
 
   const handleDeleteAccount = async () => {
     setDeletingAccount(true);
     try {
-      await apiClient.delete('/account', { confirmEmail: accountEmail.trim() });
+      await apiClient.delete('/account', confirmationBody(accountConfirm));
       addToast('Account deleted', 'success');
       logout();
       navigate('/login', { replace: true });
     } catch {
-      addToast('Failed to delete account — check the email matches your account', 'error');
+      addToast('Failed to delete account — enter your password (Google sign-in without a password: type your account email)', 'error');
       setDeletingAccount(false);
     }
   };
@@ -1511,14 +1521,13 @@ function DangerZoneSection() {
     if (!tenant?.id) return;
     setDeleting(true);
     try {
-      await apiClient.delete(`/tenants/${tenant.id}`);
+      await apiClient.delete(`/tenants/${tenant.id}`, confirmationBody(workspaceConfirm));
       addToast('Workspace deleted', 'success');
       logout();
       navigate('/login', { replace: true });
     } catch {
-      addToast('Failed to delete workspace', 'error');
+      addToast('Failed to delete workspace — enter your password (Google sign-in without a password: type your account email)', 'error');
       setDeleting(false);
-      setConfirmDelete(false);
     }
   };
 
@@ -1543,8 +1552,18 @@ function DangerZoneSection() {
               </div>
               <div className="shrink-0 sm:ml-4">
                 {confirmDelete ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button size="sm" variant="danger" onClick={handleDeleteWorkspace} loading={deleting}>Confirm</Button>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <label htmlFor="settings-delete-workspace-confirm" className="sr-only">Enter your password to confirm workspace deletion (Google sign-in without a password: type your account email)</label>
+                    <input
+                      id="settings-delete-workspace-confirm"
+                      type="password"
+                      autoComplete="current-password"
+                      value={workspaceConfirm}
+                      onChange={(e) => setWorkspaceConfirm(e.target.value)}
+                      placeholder="Password (or account email for Google sign-in)"
+                      className="min-h-11 w-full min-w-0 rounded-xl border border-hairline bg-surface px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground sm:w-64"
+                    />
+                    <Button size="sm" variant="danger" onClick={handleDeleteWorkspace} loading={deleting} disabled={!workspaceConfirm}>Confirm</Button>
                     <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>Cancel</Button>
                   </div>
                 ) : (
@@ -1565,14 +1584,14 @@ function DangerZoneSection() {
               <div className="shrink-0 sm:ml-4">
                 {confirmAccountDelete ? (
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                    <label htmlFor="settings-delete-account-email" className="sr-only">Type your account email to confirm account deletion</label>
+                    <label htmlFor="settings-delete-account-confirm" className="sr-only">Enter your password to confirm account deletion (Google sign-in without a password: type your account email)</label>
                     <input
-                      id="settings-delete-account-email"
-                      type="email"
-                      autoComplete="email"
-                      value={accountEmail}
-                      onChange={(e) => setAccountEmail(e.target.value)}
-                      placeholder={user?.email || 'Type your account email'}
+                      id="settings-delete-account-confirm"
+                      type="password"
+                      autoComplete="current-password"
+                      value={accountConfirm}
+                      onChange={(e) => setAccountConfirm(e.target.value)}
+                      placeholder="Password (or account email for Google sign-in)"
                       className="min-h-11 w-full min-w-0 rounded-xl border border-hairline bg-surface px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground sm:w-64"
                     />
                     <Button
@@ -1580,7 +1599,7 @@ function DangerZoneSection() {
                       variant="danger"
                       onClick={handleDeleteAccount}
                       loading={deletingAccount}
-                      disabled={!user?.email || accountEmail.trim().toLowerCase() !== user.email.toLowerCase()}
+                      disabled={!accountConfirm}
                     >
                       Confirm
                     </Button>

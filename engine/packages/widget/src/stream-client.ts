@@ -29,6 +29,7 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
 
   let completeCalled = false;
   let fallbackTried = false;
+  const ladderStartedAt = Date.now();
 
   const sleep = (ms: number): Promise<void> => new Promise((resolve) => {
     if (signal?.aborted) { resolve(); return; }
@@ -129,8 +130,22 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
     if (retryable && !signal?.aborted) {
       await sleep(4_000);
       if (signal?.aborted) return;
-      const attempt = await jsonAttempt();
+      let attempt = await jsonAttempt();
       if (attempt.ok || signal?.aborted) return;
+      lastStatus = attempt.status;
+      // Fast-failing 502s (instance waking/restarting) exhaust the
+      // 1.5s+4s ladder in ~6s, well before a 12-60s cold wake
+      // finishes. One more attempt after 8s covers that window —
+      // but only when attempts failed fast: if they already burned
+      // most of the 90s UI watchdog on timeouts, settle honestly
+      // instead of starting an attempt the watchdog will cut off.
+      const stillRetryable = lastStatus === undefined || lastStatus === 429 || lastStatus >= 500;
+      if (stillRetryable && Date.now() - ladderStartedAt < 45_000 && !signal?.aborted) {
+        await sleep(8_000);
+        if (signal?.aborted) return;
+        attempt = await jsonAttempt();
+        if (attempt.ok || signal?.aborted) return;
+      }
     }
     if (!signal?.aborted) onError(errorMsg);
   };

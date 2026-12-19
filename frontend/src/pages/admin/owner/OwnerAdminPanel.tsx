@@ -1609,6 +1609,18 @@ export default function OwnerAdminPanel() {
   };
 
   const handleLogout = () => {
+    // Revoke server-side too (bumps token version + revokes refresh
+    // sessions): clearing localStorage alone left a copied owner JWT
+    // valid until its 24h expiry. Fire-and-forget, UI clears at once.
+    try {
+      const token = localStorage.getItem("owner_token");
+      if (token) {
+        fetch(`${API_BASE}/auth/logout`, {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${token}` },
+        }).catch(() => {});
+      }
+    } catch {}
     localStorage.removeItem("owner_token");
     setOwnerUser(null);
   };

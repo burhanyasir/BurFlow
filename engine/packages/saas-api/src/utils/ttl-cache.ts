@@ -6,6 +6,8 @@
 export interface TtlCache<T> {
   get(key: string): T | undefined;
   set(key: string, value: T): void;
+  /** Drop every entry whose key starts with `prefix` (e.g. one tenant). */
+  deletePrefix(prefix: string): void;
   clear(): void;
 }
 
@@ -40,6 +42,11 @@ export function createTtlCache<T>(ttlMs: number, maxEntries = 1000): TtlCache<T>
         const oldest = store.keys().next().value;
         if (oldest === undefined) break;
         store.delete(oldest);
+      }
+    },
+    deletePrefix(prefix: string): void {
+      for (const key of store.keys()) {
+        if (key.startsWith(prefix)) store.delete(key);
       }
     },
     clear(): void {

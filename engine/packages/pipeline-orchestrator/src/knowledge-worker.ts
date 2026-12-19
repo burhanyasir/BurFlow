@@ -41,8 +41,15 @@ export class KnowledgeWorker {
     if (this.running) return;
     this.running = true;
     logger.info({ pollIntervalMs: this.config.pollIntervalMs, maxConcurrency: this.config.maxConcurrency }, 'Knowledge worker started');
-    this.pollTimer = setInterval(() => this.poll(), this.config.pollIntervalMs);
-    this.poll(); // Immediate first poll
+    // poll() is async with DB access: a bare call turns one transient
+    // DB failure into an unhandled rejection, which (Node default)
+    // kills the orchestrator — and the supervisor then took the whole
+    // API down with it, so visitors got a proxy 502 mid-conversation.
+    const safePoll = (): void => {
+      void this.poll().catch((err) => logger.error({ err }, 'Knowledge poll failed'));
+    };
+    this.pollTimer = setInterval(safePoll, this.config.pollIntervalMs);
+    safePoll(); // Immediate first poll
   }
 
   stop(): void {
@@ -68,7 +75,9 @@ export class KnowledgeWorker {
 
     for (const row of rows) {
       this.activeJobs++;
-      this.processItem(row).finally(() => { this.activeJobs--; });
+      void this.processItem(row)
+        .catch((err) => logger.error({ err, documentId: row.document_id }, 'Knowledge item failed'))
+        .finally(() => { this.activeJobs--; });
     }
   }
 

@@ -3,7 +3,7 @@ import { ArrowRight, RefreshCw } from 'lucide-react';
 import { Panel, PanelHead, DashButton } from './ui';
 import { DayBars, HBar } from './charts';
 import { useVisitorFunnel, type VisitorFunnel } from '../../hooks/useConversationIntelligence';
-import { showsBooking, type BusinessKind } from '../../lib/business-kind';
+import { shouldShowBookingRow, funnelPercent, type BusinessKind } from '../../lib/business-kind';
 
 /**
  * Visitor behaviour — the core product, first-class on Home + Results.
@@ -54,7 +54,6 @@ function Bars({ rows, empty }: {
 }
 
 function funnelRows(v: VisitorFunnel, kind: BusinessKind) {
-  const booking = showsBooking(kind);
   const store = kind === 'store';
   const stage = (type: string) => v.stages.find((s) => s.type === type)?.sessions ?? 0;
   const recorded = (type: string) =>
@@ -67,6 +66,11 @@ function funnelRows(v: VisitorFunnel, kind: BusinessKind) {
     rows.push(
       { label: 'Looked at a product', value: seq('product_view') ?? stage('product_view') },
       { label: 'Added to cart', value: seq('add_to_cart') ?? stage('add_to_cart') },
+      // cart_view is collected but is not a sequential-funnel stage
+      // (requiring a cart-page view before checkout would drop
+      // direct-to-checkout sessions), so this row counts sessions
+      // that viewed their cart, from the stage totals.
+      { label: 'Looked at their cart', value: stage('cart_view') },
       { label: 'Reached checkout', value: seq('checkout_view') ?? stage('checkout_view') },
     );
   }
@@ -75,7 +79,10 @@ function funnelRows(v: VisitorFunnel, kind: BusinessKind) {
     { label: 'Sent a message', value: stage('message_sent') },
     { label: store ? 'Left their details / signed up' : 'Shared their details', value: recorded('lead'), note: 'recorded' },
   );
-  if (booking) {
+  // Unknown kind still shows the booking row when bookings were
+  // actually recorded — real data is not hidden because onboarding
+  // never saved a business type. Stores never show it.
+  if (shouldShowBookingRow(kind, recorded('booking'))) {
     rows.push({ label: kind === 'saas' ? 'Asked for a demo' : 'Asked to book', value: recorded('booking'), note: 'recorded' });
   }
   rows.push({ label: 'Bought (sale recorded)', value: recorded('purchase'), note: 'recorded' });
@@ -171,17 +178,24 @@ export default function VisitorInsights({ kind, compact = false }: {
             </h3>
             <p className="mb-3 text-xs text-muted-foreground">
               {store
-                ? 'Cart and checkout are detected on your store pages. “Bought” counts sales recorded in BurFlow — there is no store order feed yet, so real orders may be higher.'
+                ? 'Cart and checkout are detected only on pages where BurFlow chat is installed. If checkout happens on another site — for example Shopify’s own checkout page — BurFlow cannot see it, so “Reached checkout” can stay at zero even when people buy. “Bought” counts sales recorded in BurFlow — there is no store order feed yet, so real orders may be higher.'
                 : '“Recorded” steps are counted from your leads in the same 30 days.'}
             </p>
             <div className="space-y-3">
               {funnel.map((row, i) => (
                 <HBar key={row.label} label={row.label} value={row.value} max={funnelMax}
                   muted={i > 0}
-                  display={funnel[0].value > 0 && i > 0
-                    ? `${row.value} · ${Math.round((row.value / funnel[0].value) * 100)}%`
+                  display={i > 0 && funnelPercent(row.value, funnel[0].value) != null
+                    ? `${row.value} · ${funnelPercent(row.value, funnel[0].value)}%`
                     : String(row.value)} />
               ))}
+              {(v.sequentialTruncated || v.journeysTruncated
+                || v.engagementFunnel?.recordedTruncated
+                || v.engagementFunnel?.sequentialTruncated) && (
+                <p className="pt-1 text-xs text-muted-foreground">
+                  Busy period — these counts may undercount slightly.
+                </p>
+              )}
             </div>
           </div>
 

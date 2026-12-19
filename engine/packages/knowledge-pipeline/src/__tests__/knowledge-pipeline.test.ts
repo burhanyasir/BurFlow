@@ -174,6 +174,25 @@ describe('Document Parsers', () => {
       const doc = await parser.parse(pdfContent, 'doc.pdf', 't-1');
       expect(doc.headings.length).toBeGreaterThanOrEqual(2);
     });
+
+    it('passes extracted plain text through untouched (parens + non-ASCII kept)', async () => {
+      const extracted = 'Cooling Vest (large) — قیمت A$59.95\nFree shipping Australia-wide.';
+      const doc = await parser.parse(extracted, 'prices.pdf', 't-1');
+      expect(doc.content).toBe(extracted);
+    });
+
+    it('raw compressed PDF bytes parse to empty, never structure garbage', async () => {
+      const rawPdf = '%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n' + '\uFFFD'.repeat(200) + '\nendstream\nendobj';
+      const doc = await parser.parse(rawPdf, 'prices.pdf', 't-1');
+      expect(doc.content).toBe('');
+    });
+
+    it('uncompressed PDF text operators are still recovered', async () => {
+      const rawPdf = '%PDF-1.4\nstream\nBT (Cooling Vest) Tj (A$59.95) Tj ET\nendstream';
+      const doc = await parser.parse(rawPdf, 'prices.pdf', 't-1');
+      expect(doc.content).toContain('Cooling Vest');
+      expect(doc.content).toContain('A$59.95');
+    });
   });
 
   describe('DocxParser', () => {
@@ -184,6 +203,18 @@ describe('Document Parsers', () => {
       const doc = await parser.parse(docxXml, 'doc.docx', 't-1');
       expect(doc.content).toContain('Hello from DOCX');
       expect(doc.sourceType).toBe('docx');
+    });
+
+    it('passes extracted plain text through (previously returned empty)', async () => {
+      const extracted = 'Cooling Vest\nPrice A$59.95, free shipping.';
+      const doc = await parser.parse(extracted, 'prices.docx', 't-1');
+      expect(doc.content).toBe(extracted);
+    });
+
+    it('raw DOCX zip bytes parse to empty, never garbage', async () => {
+      const zipBytes = 'PK\x03\x04' + '\uFFFD'.repeat(200);
+      const doc = await parser.parse(zipBytes, 'prices.docx', 't-1');
+      expect(doc.content).toBe('');
     });
   });
 
@@ -989,6 +1020,36 @@ describe('Integration: Knowledge Pipeline', () => {
     const docId = await pipeline.enqueue('t1', 'faq', 'faq.txt', faq);
     const result = await pipeline.processDocument(docId, faq);
     expect(result.knowledgeVersion).toBe(1);
+  });
+
+  it('zero readable chunks fails the document instead of publishing empty', async () => {
+    const zipBytes = 'PK\x03\x04' + '\uFFFD'.repeat(200);
+    const docId = await pipeline.enqueue('t1', 'docx', 'prices.docx', zipBytes);
+    await expect(pipeline.processDocument(docId, zipBytes)).rejects.toThrow('No readable text');
+    const status = pipeline.getQueueStatus(docId);
+    expect(status?.status).toBe('failed');
+    expect(status?.error).toContain('0 chunks');
+  });
+
+  it('extracted DOCX text publishes real chunks end to end', async () => {
+    const extracted = 'Cooling Vest price list. The vest costs A$59.95 with free shipping Australia-wide.';
+    const docId = await pipeline.enqueue('t1', 'docx', 'prices.docx', extracted);
+    const result = await pipeline.processDocument(docId, extracted);
+    expect(result.chunks.length).toBeGreaterThan(0);
+    expect(result.chunks.map(c => c.content).join(' ')).toContain('A$59.95');
+    expect(pipeline.getQueueStatus(docId)?.status).toBe('published');
+  });
+
+  it('failPublishedDocument only transitions published rows', async () => {
+    const docId = await pipeline.enqueue('t1', 'text', 'a.txt', 'Some real knowledge content here.');
+    expect(pipeline.failPublishedDocument(docId, 'persist failed')).toBe(false);
+    expect(pipeline.getQueueStatus(docId)?.status).toBe('queued');
+    await pipeline.processDocument(docId, 'Some real knowledge content here.');
+    expect(pipeline.getQueueStatus(docId)?.status).toBe('published');
+    expect(pipeline.failPublishedDocument(docId, 'persist failed')).toBe(true);
+    const status = pipeline.getQueueStatus(docId);
+    expect(status?.status).toBe('failed');
+    expect(status?.error).toBe('persist failed');
   });
 
   it('rejects unregistered parser type', async () => {

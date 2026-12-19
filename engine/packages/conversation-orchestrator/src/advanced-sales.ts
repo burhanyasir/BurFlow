@@ -38,6 +38,15 @@ const ROMAN_URDU_WORDS = new Set([
   'hoti', 'raha', 'rahi', 'sakte', 'mangwana', 'bhijwa', 'mein',
   'kitnay', 'hogaya', 'hogayi', 'chahiyay', 'zaroor', 'bilkul',
   'assalam', 'alaikum', 'walaikum', 'chaiye', 'chaiey',
+  // Existence/capability verbs: "dog food bechte ho?" read as
+  // English and got an English reply (2026-12-19 fuzz batch).
+  'bechte', 'bechtay', 'bechty', 'milta', 'milti', 'milte', 'dikhao', 'sakte',
+  // Install/start how-to words: "ise apni website pe kaise lagayen?"
+  // read as English (only "kaise" matched, 6 words) and got an
+  // English reply (2026-12-19 fuzz batch 4).
+  'ise', 'isay', 'apni', 'apna', 'apne', 'lagana', 'lagayen', 'lagaoon', 'shuru',
+  // "recommend karo" read as English (2026-12-19 rates/recommend).
+  'karo', 'kardein', 'kardo',
 ]);
 
 /** Markers that also occur in ordinary English ("do it", "can do",
@@ -848,7 +857,13 @@ export function parseNegatedIntent(message: string): NegatedIntent {
     || /^\s*no\s+(?:demo|booking|appointment|table|reservation|call)\b/.test(m)
     || /\bno\s+(?:demo|booking|appointment|table|reservation|call)\s+(?:please|thanks|thank you)\b/.test(m)
     || /\b(?:demo|booking|appointment)\s+(?:nahi|nhi|nahin)\b/.test(m)
-    || /\b(?:don'?t|do not|dont)\s+(?:book|schedule|reserve)\b/.test(m);
+    || /\b(?:don'?t|do not|dont)\s+(?:book|schedule|reserve)\b/.test(m)
+    // Negated install/setup/start ("website par nahi lagana,
+    // pricing batao" canned-declined live 2026-12-19): the residual
+    // clause is the real ask, exactly like negated booking.
+    || /\b(?:don'?t|do not|dont|never)\s+(?:want|need)\b[^.?!]{0,40}\b(?:install|set[-\s]?up|start|sign[-\s]?up|register)\b/.test(m)
+    || /\b(?:website|site|widget|install|setup|start|shuru|lagana|lagaoon)\b[^,;.!?]{0,30}\b(?:nahi|nhi|nahin)\b/.test(m)
+    || /\b(?:nahi|nhi|nahin)\b[^,;.!?]{0,20}\b(?:lagana|lagaoon|install|setup|start|shuru)\b/.test(m);
   if (!negated) return { negated: false, residual: raw };
   // Residual: drop the negated clause (up to the first clause
   // boundary) and any leading "just/please" filler, keeping the
@@ -858,6 +873,14 @@ export function parseNegatedIntent(message: string): NegatedIntent {
   let residual = raw
     .replace(/^\s*no\s+(?:demo|booking|appointment|table|reservation|call)\s*(?:please|thanks|thank you)?\s*[,;.!-]?\s*/i, '')
     .replace(/^\s*(?:demo|booking|appointment)\s+(?:nahi|nhi|nahin)\s*(?:chahiye|chaiye)?\s*[,;.!-]?\s*/i, '');
+  if (residual === raw) {
+    // Negated first clause, real ask after the comma ("website par
+    // nahi lagana, pricing batao" -> "pricing batao").
+    const comma = raw.indexOf(',');
+    if (comma > 0 && /\b(nahi|nhi|nahin|don'?t|do not|dont|never|not|no)\b/i.test(raw.slice(0, comma))) {
+      residual = raw.slice(comma + 1).trim();
+    }
+  }
   if (residual === raw) {
     const clause = raw.match(NEGATED_BOOKING_CLAUSE);
     if (clause && clause.index !== undefined) {
@@ -919,13 +942,13 @@ export function detectSalesIntent(message: string): SalesIntent {
   if (/\b(ship|shipping|deliver|delivery|postage|dispatch|arrive)\b/.test(m)) return 'shipping';
   if (/\b(sizes?|sizing|fit|measure|weight|kg|chest|breed)\b/.test(m)) return 'size';
   if (/\b(stock|available|availability|in stock)\b/.test(m)) return 'stock';
-  if (/\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat|total|altogether|combined)\b/.test(m)) return 'price';
+  if (/\b(price|cost|rates|charges|how much|kitna|kitne|kitni|qeemat|keemat|qimat|total|altogether|combined)\b/.test(m) || /\bvalue of\b/.test(m)) return 'price';
   if (/\b(product|vest|hammock|fountain|toy|bandana|mat|bottle)\b/.test(m)) return 'product';
   return 'general';
 }
 
 const TOPIC_PATTERNS: Array<{ topic: SalesIntent; re: RegExp }> = [
-  { topic: 'price', re: /\b(prices?|pricing|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat)\b/i },
+  { topic: 'price', re: /\b(prices?|pricing|cost|rates|charges|how much|kitna|kitne|kitni|qeemat|keemat|qimat)\b/i },
   { topic: 'size', re: /\b(sizes?|sizing|fit|measure|naap)\b/i },
   { topic: 'shipping', re: /\b(ship|shipping|deliver|delivery|postage|pohnch\w*|kitne din)\b/i },
   { topic: 'returns', re: /\b(returns?|exchanges?|refunds?|wapsi|wapas|tabdeel)\b/i },
@@ -1259,11 +1282,74 @@ export function composePlanPricingReply(
     : `Here are the plans: ${list}. Want help choosing, or shall I book a demo?`;
 }
 
+
+/**
+ * Bare price ask with no named item — "rates", "rate?", "value of
+ * product", "charges batao" (Burhan live 2026-12-19: all canned-
+ * declined on the store tenant, plans/pricing wording on SaaS).
+ * Price synonyms are in-scope for every business type: list the
+ * tenant's own listed prices (plans on SaaS, priced catalogue
+ * cards elsewhere) and ask which one — never an invented price,
+ * never the canned decline. "rat" alone is ambiguous: with price
+ * context it reads as rates, otherwise a short clarifier.
+ */
+export function barePriceAskReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean; pet?: boolean },
+  knowledge: string,
+  language?: VisitorLanguage,
+  history: string[] = [],
+): string | null {
+  const m = (message || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const ru = language === 'roman-urdu';
+  const priceContext = /\b(price|pricing|cost|rates?|charges|kitna|kitne|qeemat|keemat|how much)\b/i
+    .test((history || []).slice(-2).join(' '));
+  const ambiguousRat = /^rat[?.!]*$/.test(m);
+  const bare = ambiguousRat
+    || /^(the )?(rates?|prices?|pricing|cost|charges?|value)( of (the |your )?(product|item|plan|service)s?)?( batao| bata dein| bataen| kitna hai| kitne hain| kya hai| kya hain| please)?[?.!]*$/.test(m)
+    || /^(price|rate) value[?.!]*$/.test(m)
+    || /^(product|item|plan|service) (ki|ka) (price|value|qeemat|keemat)( batao| bata dein| kitni hai| kitna hai)?[?.!]*$/.test(m)
+    || /^(what|how much) (is|are) (the )?(rates?|prices?|cost|charges?|value)( of (the |your )?(product|item|plan|service)s?)?[?.!]*$/.test(m);
+  if (!bare) return null;
+  if (ambiguousRat && !priceContext) {
+    return ru
+      ? 'Rates poochh rahe hain? Bata dein kis cheez ki price chahiye, main listed price bata deta hoon.'
+      : 'Are you asking about rates? Tell me which one you mean and I will give you its listed price.';
+  }
+  if (capability.trialDemo || capability.vertical === 'saas') {
+    const plans = composePlanPricingReply(knowledge);
+    if (plans) return plans;
+    return ru
+      ? 'Bata dein konsa plan dekh rahe hain, main us ki listed price bata deta hoon.'
+      : 'Tell me which plan you are looking at and I will give you its listed price.';
+  }
+  const cards = extractProductCards(knowledge || '', 96)
+    .filter((c) => c.title && c.price);
+  const seen = new Set<string>();
+  const priced = cards.filter((c) => {
+    const key = c.title.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 4);
+  if (priced.length) {
+    const list = priced.map((c) => `${c.title} — ${c.price}`).join('; ');
+    return ru
+      ? `Ye listed prices hain: ${list}. Konsi cheez dekh rahe hain? Us ki tafseel bata deta hoon.`
+      : `Here are the listed prices: ${list}. Which one are you looking at? I can share its details.`;
+  }
+  return ru
+    ? 'Bata dein kis cheez ki price chahiye, main listed price bata deta hoon.'
+    : 'Tell me which one you mean and I will give you its listed price.';
+}
+
 export function vagueBestProductReply(
   message: string,
   capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean; pet?: boolean },
   knowledge: string,
+  language?: VisitorLanguage,
 ): string | null {
+  const ru = language === 'roman-urdu';
   const m = (message || '').trim().toLowerCase();
   const vague = /^(the )?(best|top|most popular|popular|recommended|best[- ]selling)( product| plan| option| service| item| one| seller)?[?.!]*$/.test(m)
     || /\b(what|which) (is|are) (the |your )?(best|top|most popular|popular|recommended|best[- ]selling)\b[^?]*\b(product|plan|option|service|item|one|seller)s?\b/.test(m)
@@ -1274,6 +1360,16 @@ export function vagueBestProductReply(
     // Anchored whole-message so "Do you recommend the vest?" (named)
     // is never intercepted.
     || /^(what|which)( one)? (do|would) you recommend( for me)?[?.!]*$/.test(m)
+    // Burhan live 2026-12-19: "which one you recommend" (no do/would),
+    // "which product is best" (reversed), "suggest one",
+    // "recommend karo", "best wala batao" all canned-declined or
+    // dumped the chunk containing "recommend" (privacy policy).
+    || /^(which|what)( one| product| plan| option| item)? (you|u) (recommend|suggest)( for me)?[?.!]*$/.test(m)
+    || /^\bwhich (product|plan|option|item|one|service) is (the )?(best|top|most popular|recommended)\b/.test(m)
+    || /^(please )?(recommend|suggest)( one| something| anything| the best| karo| kar dein| kar do| batao| bata dein)?( for me)?[?.!]*$/.test(m)
+    || /^(best|top) (wala|wali|walay)( batao| bata dein| dikhao)?[?.!]*$/.test(m)
+    || /^(konsa|kaunsa|kon sa) (best|acha|achha|recommend)( hai| wala)?[?.!]*$/.test(m)
+    || /\b(sab se|sub se) (best|acha|achha)\b/.test(m)
     || /^recommend (something|anything|one|the best)( for me)?[?.!]*$/.test(m)
     || /^help me (choose|pick|decide)[?.!]*$/.test(m)
     || /^what should i (buy|get|choose|pick|order)[?.!]*$/.test(m);
@@ -1291,7 +1387,9 @@ export function vagueBestProductReply(
       const free = plans.find((pl) => pl.amount === 0);
       const tail = [others.join(' and '), free ? `with a ${free.name} $0 plan to start` : '']
         .filter(Boolean).join(', ');
-      return `For most teams the ${pick.name} plan ($${fmtPlanAmount(pick.amount)}/month) is the best fit${tail ? `; ${tail}` : ''}. Tell me your website type and visitor volume and I will point you to the right plan — or I can book a demo.`;
+      return ru
+        ? `Zyada tar teams ke liye ${pick.name} plan ($${fmtPlanAmount(pick.amount)}/month) best rehta hai${tail ? `; ${tail}` : ''}. Apni website ki type aur visitors bata dein, main sahi plan bata dunga — ya demo book kar dun?`
+        : `For most teams the ${pick.name} plan ($${fmtPlanAmount(pick.amount)}/month) is the best fit${tail ? `; ${tail}` : ''}. Tell me your website type and visitor volume and I will point you to the right plan — or I can book a demo.`;
     }
     return 'The best fit depends on your website and volume. Tell me what your site sells and roughly how many visitors you get, and I will recommend the right plan — or I can book a demo.';
   }
@@ -1311,11 +1409,18 @@ export function vagueBestProductReply(
     return 'The best listing depends on your budget and area. Tell me both and I will point you to the right properties.';
   }
   if (capability.ordering) {
+    if (ru) {
+      return capability.pet
+        ? 'Bilkul, sahi cheez bata deta hoon — ye dog ke liye hai ya cat ke liye, aur kis kaam ke liye chahiye (cooling, travel, feeding)? Ye bata dein, main sahi product us ki price ke sath recommend kar dunga.'
+        : 'Bilkul, sahi cheez bata deta hoon — aap kya dhoond rahe hain, aur size, budget ya use kya hai? Ye bata dein, main sahi product us ki price ke sath recommend kar dunga.';
+    }
     return capability.pet
       ? 'Happy to point you to the best fit — is it for a dog or a cat, and what do you need it for (cooling, travel, feeding)? Tell me that and I will recommend the right product with its price.'
       : 'Happy to point you to the best fit — what are you shopping for, and any size, budget or use in mind? Tell me that and I will recommend the right product with its price.';
   }
-  return 'Tell me a little more about what you need it for, and I will point you to the best option.';
+  return ru
+    ? 'Thoda sa bata dein ye kis kaam ke liye chahiye, main aap ko best option ki taraf guide kar dunga.'
+    : 'Tell me a little more about what you need it for, and I will point you to the best option.';
 }
 
 
@@ -1421,6 +1526,12 @@ function extractedOfferingLines(knowledge: string, vertical: string): string[] {
     if (!topicRe.test(line)) continue;
     // Nav/CTA/price-only and platform boilerplate lines are not offerings.
     if (/\b(book now|sign up|start free|add to cart|checkout|privacy policy|terms|copyright|all rights reserved)\b/i.test(line)) continue;
+    // FAQ/tool page fragments are not offerings (live homepage
+    // features list: "What details should I include? Q: ..." and
+    // "SaaS Lead Leak Calculator | BurFlow ...").
+    if (/\?/.test(line) || /\|/.test(line)
+      || /^(q:|question:|what details|how do i|how does)\b/i.test(line)
+      || /\b(calculator|faq generator|free tool)\b/i.test(line)) continue;
     if (/^(https?:\/\/|www\.)/i.test(line)) continue;
     const key = line.toLowerCase();
     if (seen.has(key)) continue;
@@ -1435,6 +1546,7 @@ export function featuresReply(
   message: string,
   capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
   knowledge: string,
+  language?: string,
 ): string | null {
   const m = (message || '').trim().toLowerCase();
   const asksFeatures =
@@ -1447,11 +1559,36 @@ export function featuresReply(
     || /\bwhat can (you|it|this) do\b/.test(m)
     || /\bhow does (it|this) (work|learn)\b/.test(m)
     || /\b(chota|chhota|small) business\b/.test(m)
-    || /\bye kaam karega\b/.test(m);
+    || /\bye kaam karega\b/.test(m)
+    // Roman Urdu capability/features asks (live homepage 2026-12-19:
+    // "features batao" got the canned decline that itself says ask
+    // about features). Generic for every business type: the answer
+    // below is still composed only from this tenant's evidenced
+    // offering lines, never a baked-in feature list.
+    || /\b(features?|services?)\b[^?]*\b(batao|bata dein|batain|batayein|dikhao|dikha dein|kya hain|kya hai|kia hain|kia hai)\b/.test(m)
+    || /\b(batao|bata dein|dikhao)\b[^?]*\b(features?|services?)\b/.test(m)
+    || /\b(tum|aap|ap|ye|yeh|is|iss)\s+(kya|kia)\s+(kar|ker)\s+(sakte|saktay|sakta|sakti|sakty)\s+(ho|hai|hain)\b/.test(m)
+    || /\bkya\s+(kar|ker)\s+(sakte|saktay|sakta|sakti)\s+(ho|hai|hain)\b/.test(m)
+    || /\b(aap|ap|tum)\s+(kya|kia)\s+(karte|karty|karta|karti)\s+(ho|hai|hain)\b/.test(m)
+    || /\b(kya|kia)\s+(features?|services?)\s+(hain|hai|milti|milte|dete|deti)\b/.test(m)
+    // Roman Urdu how-it-works ("ye kaise kaam karta hai?" canned
+    // decline live 2026-12-19) is the same capability class as
+    // English "how does it work" above. Stores excluded: a named
+    // product's how-it-works is usage guidance, not a services list.
+    || (!capability.ordering
+      && /\b(kaise|kase|kaisay)\s+(kaam|kam)\s+(karta|karti|karte|karty)\s+(hai|hain|ho)\b/.test(m));
   if (!asksFeatures) return null;
   // A store sells products, not services: bare "services?" must not
   // quote the legal chunk that merely contains the word.
   if (capability.ordering && !capability.trialDemo) {
+    // Vague help ask ("what can you do for my shop?") is not a
+    // services ask: say what help is on offer here, grounded in
+    // the store scope, and qualify pet vs need.
+    if (/\bwhat can (you|it|this) do\b|\bhow can you help\b|\bwhat do you do\b/.test(m)) {
+      return capability.vertical === 'pet'
+        ? 'I can help you find the right listed product for your pet, and answer on prices, sizes, shipping and returns. Is it for a dog or a cat, and what do you need it for — cooling, travel, or feeding?'
+        : 'I can help you find the right listed product, and answer on prices, sizes, shipping and returns. Tell me what you are looking for and I will point you to the right option.';
+    }
     return 'We sell products here rather than services — tell me what you are looking for and I will point you to the right option, with its price, sizes, shipping and returns.';
   }
   const vertical = capability.trialDemo ? 'saas' : (capability.vertical || 'generic');
@@ -1475,10 +1612,252 @@ export function featuresReply(
       || 'Tell me what you are looking for and I will point you to the right option.';
     return `I do not have a ${noun} listed in the information here, so I will not guess one. ${next}`;
   }
-  const intro = FEATURE_INTRO[vertical]
-    || 'Here is what I can confirm from the information here:';
-  const next = FEATURE_NEXT[vertical];
+  const intro = language === 'roman-urdu'
+    ? 'Ye features yahan listed hain:'
+    : FEATURE_INTRO[vertical]
+      || 'Here is what I can confirm from the information here:';
+  const next = language === 'roman-urdu'
+    ? 'Kisi feature ki tafseel chahiye to bata dein, main check kar dunga.'
+    : FEATURE_NEXT[vertical];
   return `${intro}\n${items.map((item) => `• ${item}`).join('\n')}${next ? `\n${next}` : ''}`;
+}
+
+/**
+ * Existence/availability ask for an offering class this tenant does
+ * not carry ("do you sell cat food?" on a store whose catalogue has
+ * a Cat Water Fountain but no food — live 2026-12-19 dumped the
+ * fountain usage chunk instead of saying cat food is not listed).
+ * Generic for every business type: when a distinctive term of the
+ * asked-for thing appears in none of the tenant's offering titles
+ * (or, with no typed catalogue, nowhere in its knowledge), answer
+ * honestly that it is not listed — never dump the nearest retrieval
+ * chunk that merely shares one word. When every term is evidenced,
+ * return null so the grounded/LLM path answers normally.
+ */
+export function absentOfferingExistenceReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
+  knowledge: string,
+  language?: string,
+): string | null {
+  const m = (message || '').trim().toLowerCase().replace(/[?.!]+$/, '');
+  const phrase =
+    m.match(/\bdo you (?:sell|have|offer|stock|carry)\s+(?:any\s+)?(.+)$/)?.[1]
+    || m.match(/\bhave you got\s+(?:any\s+)?(.+)$/)?.[1]
+    || m.match(/\bis there\s+(?:any\s+)?(.+?)\s+(?:available|in stock)$/)?.[1]
+    // Roman Urdu existence ask, kya on either side ("cat food milta
+    // hai?" live 2026-12-19, "kya cat food milta hai?", "cat food
+    // milta hai kya?" - the last dumped the fountain chunk, the
+    // kya-prefix form named the thing "Kya cat food").
+    || m.match(/^(?:kya\s+|kia\s+)?(.+?)\s+(?:bechte|bechtay|bechty|bechta)\s+ho(?:\s+(?:kya|kia))?$/)?.[1]
+    || m.match(/^(?:kya\s+|kia\s+)?(.+?)\s+(?:milta|milti|milte|milega|milegi)\s+(?:hai|hain)(?:\s+(?:kya|kia))?$/)?.[1]
+    || m.match(/^(?:kya\s+|kia\s+)?(.+?)\s+available\s+(?:hai|hain)(?:\s+(?:kya|kia))?$/)?.[1];
+  if (!phrase) return null;
+  const clean = phrase.replace(/\bplease\b/g, ' ').replace(/^(?:kya|kia)\s+/, '')
+    .replace(/\s+/g, ' ').trim();
+  // Attribute/policy asks ("do you have free shipping / XL size")
+  // and vague need turns ("something for my dog") are not existence
+  // asks for a named offering — grounded paths own them.
+  if (/\b(price|cost|shipping|delivery|discount|size|sizes|colour|color|stock|something|anything|stuff|help|free|offer|offers|deal|deals|sale)\b/.test(clean)) return null;
+  const stop = new Set(['any', 'the', 'a', 'an', 'for', 'my', 'your', 'this', 'that', 'me', 'you', 'in', 'on', 'of', 'to', 'kya', 'kia', 'hai', 'hain', 'bhi']);
+  const terms = clean.split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3 && !stop.has(w));
+  if (terms.length === 0 || terms.length > 4) return null;
+  const cards = extractProductCards(knowledge || '', 96);
+  // Stores: offering titles decide (prose mentioning "food" beside a
+  // fountain must not evidence cat food). Other verticals: the whole
+  // knowledge decides ("do you have an API" on a SaaS tenant).
+  const haystack = capability.ordering && cards.length >= 2
+    ? cards.map((c) => c.title.toLowerCase()).join('\n')
+    : (knowledge || '').toLowerCase();
+  if (!haystack.trim()) return null;
+  const evidenced = (term: string) => {
+    const base = term.replace(/(?:es|s)$/, '');
+    return new RegExp(`\\b${base}(?:e?s)?\\b`).test(haystack)
+      || new RegExp(`\\b${term}\\b`).test(haystack);
+  };
+  if (terms.every(evidenced)) return null;
+  const named = clean.replace(/^(?:a|an|the|any)\s+/, '');
+  if (language === 'roman-urdu') {
+    return `${named.charAt(0).toUpperCase()}${named.slice(1)} yahan listed nahi hai — catalogue mein nahi hai, is liye main guess nahi karunga. Bata dein kis liye chahiye, main qareebi listed option bata dunga.`;
+  }
+  return capability.ordering
+    ? `We don't have ${named} listed here — it's not in our catalogue, so I won't guess. Tell me what you need it for and I'll point you to the closest listed option.`
+    : `I don't have ${named} listed in the information here, so I won't guess. Tell me what you're looking for and I'll point you to the closest listed option.`;
+}
+
+/**
+ * Install / setup / how-to-get-started ask ("website par lagana
+ * kaise hai?" on the SaaS homepage got the canned decline live
+ * 2026-12-19, even when the tenant knowledge listed setup steps).
+ * Same intent class for every business type, never homepage-only:
+ * quote the tenant's own listed setup steps where its knowledge
+ * carries them; otherwise an honest grounded next step in the
+ * visitor's language (signup / demo / team connect on SaaS, the
+ * vertical's real next step elsewhere) — never invented install
+ * steps (no snippet/scan/script claims the knowledge does not
+ * support) and never the canned decline. Product how-to-use and
+ * named-product setup on a store, negated install/start asks, and
+ * demo-booking asks return null so their own flows answer.
+ */
+export function installSetupReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean; booking?: boolean },
+  knowledge: string,
+  language?: string,
+  options?: { signupLink?: string },
+): string | null {
+  // Canonicalise the common misspellings/spellings of the intent
+  // words only ("websit par lagana kase hai", "instal kaise karun"
+  // declined live) — routing copy, the original stays untouched.
+  const m = (message || '').trim().toLowerCase()
+    .replace(/\b(websit|webste|webstie|webite)\b/g, 'website')
+    .replace(/\b(instal|installl|instll)\b/g, 'install')
+    .replace(/\b(kase|kaisay|kesay|kaisy)\b/g, 'kaise')
+    .replace(/\b(lagaoon|lagao|lagaon|lagayen|lagayein|lagani|laganay|lagaun)\b/g, 'lagana')
+    .replace(/\b(shuroo|shuro)\b/g, 'shuru')
+    .replace(/\bset\s+(?:it|this|that|them)\s+up\b/g, 'setup')
+    .replace(/\bset[-\s]up\b/g, 'setup')
+    .replace(/\bsign[-\s]up\b/g, 'signup');
+  if (!m) return null;
+  // Negated install/setup/start asks for what follows, not this.
+  if (/\b(?:nahi|nahin|nhi|mat)\b[^?]{0,25}\b(?:lagana|install|setup|start|shuru)\b/.test(m)
+    || /\b(?:lagana|install|setup|start|shuru)\b[^?]{0,20}\b(?:nahi|nahin|nhi)\b/.test(m)
+    || /\b(?:don'?t|do not|dont|never)\s+(?:want|need)\b[^?]{0,40}\b(?:install|setup|start|signup|register)\b/.test(m)
+    || /\bnot\s+(?:interested|ready)\b[^?]{0,30}\b(?:install|setup|start)\b/.test(m)) return null;
+  // Demo/appointment booking keeps its own flow.
+  if (/\b(demo|appointment|booking|reserve|reservation)\b/.test(m)
+    || /\bbook\s+(kar|karna|karun|karoon)\b/.test(m)) return null;
+  const siteWord = /\b(website|site|widget|chatbot|chat agent)\b/.test(m);
+  // Product how-to-use ("cooling vest kaise use karna hai?") is
+  // usage guidance, not an install flow.
+  if (!siteWord
+    && /\b(use|istemal|pehen|pehna|wash|dhona|dhulai|chalana|chalao)\b/.test(m)
+    && /\b(kaise|how)\b/.test(m)) return null;
+  // A named catalogue product owns its setup/use answer ("fountain
+  // setup kaise karna hai?" must not become a software install).
+  if (!siteWord && capability.ordering) {
+    const stop = new Set(['with', 'wear', 'pack', 'your', 'this', 'that', 'from', 'size']);
+    const named = extractProductCards(knowledge || '', 96)
+      .flatMap((c) => c.title.toLowerCase().split(/[^a-z0-9]+/))
+      .filter((w) => w.length >= 4 && !stop.has(w))
+      .some((w) => new RegExp(`\\b${w}\\b`).test(m));
+    if (named) return null;
+  }
+  // Duration/cost attribute asks ("how long does setup take?",
+  // "setup kitna time lega?") are not how-to asks — grounded
+  // attribute paths own them.
+  if (/\bhow long\b|\bkitna time\b|\bkitni der\b/.test(m)) return null;
+  const installAsk =
+    /\b(?:how|kaise)\b[^?]{0,40}\b(?:install|embed)\b/.test(m)
+    || /\b(?:install|embed)\b[^?]{0,30}\b(?:how|kaise|guide|steps?|process|karna|karun|hoga)\b/.test(m)
+    || /\binstall\s+(?:karna|karun|chahiye|karo|kar dein)\b/.test(m)
+    || /\b(?:add|put|place)\b[^?]{0,40}\b(?:website|site)\b/.test(m)
+    || (/\blagana\b/.test(m) && /\b(?:kaise|website|site|widget|chatbot)\b/.test(m))
+    // Setup how-to shape only: "how do I set this up" (canonicalised
+    // to setup), "setup kaise hoga", "setup guide" — never a bare
+    // setup mention beside an unrelated how ("how much is setup").
+    || /\bhow\s+(?:do|can|to)\b[^?]{0,30}\bsetup\b/.test(m)
+    || /\bsetup\b[^?]{0,20}\b(?:kaise|hoga|karna|karun|guide|steps?|process|batao)\b/.test(m)
+    || /\b(?:show|see|view)\b[^?]{0,20}\bsetup\b/.test(m)
+    || /\bonboarding\b[^?]{0,20}\b(?:kaise|hoga|process|steps?)\b/.test(m)
+    || /\bhow\s+(?:do|can|does)\b[^?]{0,30}\bonboarding\b/.test(m);
+  const startAsk =
+    /\bget(?:ting)?\s+started\b/.test(m)
+    || /\b(?:how|where)\s+(?:do|can|should)\s+i\s+(?:start|begin)\b/.test(m)
+    || /\b(?:start|shuru)\s+(?:kaise|karna|karun|karoon|karo|karein)\b/.test(m)
+    || /\bkaise\s+(?:start|shuru)\b/.test(m)
+    || /\baccount\b[^?]{0,30}\bkaise\b/.test(m)
+    || /\bkaise\b[^?]{0,30}\b(?:account|signup|register)\b/.test(m)
+    || /\b(?:signup|register)\b[^?]{0,20}\bkaise\b/.test(m);
+  if (!installAsk && !startAsk) return null;
+
+  const ru = language === 'roman-urdu';
+  const kb = filterToolPageKnowledge(knowledge || '', message);
+  // The tenant's own listed setup steps win over any template.
+  // Stores keep the scope answer: a product chunk mentioning
+  // "setup" is usage guidance, not software installation.
+  if (!capability.ordering) {
+    const seen = new Set<string>();
+    const steps: string[] = [];
+    for (const rawLine of kb.split(/\n|(?<=[.!])\s+/)) {
+      const line = rawLine.replace(/^[\s\-*#>]+/, '')
+        .replace(/^\[[^\]]{1,80}\]\s*/, '')
+        .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
+      if (line.length < 15 || line.length > 220) continue;
+      if (!/\b(install|setup|embed|snippet|widget code|scan your website|create your account|signup|get started|onboarding)\b/i.test(line)
+        && !/\badd (?:it|this|the widget|the agent) to\b/i.test(line)) continue;
+      if (/\?|\$\s?\d/.test(line)) continue;
+      if (/\b(privacy policy|terms|copyright|all rights reserved|calculator|faq generator)\b/i.test(line)) continue;
+      const key = line.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      steps.push(line);
+      if (steps.length >= 3) break;
+    }
+    if (steps.length > 0) {
+      const intro = ru
+        ? 'Setup ke steps yahan listed hain:'
+        : 'Here is the setup listed in the information here:';
+      const next = capability.trialDemo
+        ? (ru
+          ? 'Chahein to main demo book kar dun ya team se connect kar dun?'
+          : 'Want me to book a demo, or connect you with the team?')
+        : (ru
+          ? 'Aur madad chahiye to bata dein, main team se connect kar dunga.'
+          : 'If you need a hand, I can connect you with the team.');
+      return `${intro}\n${steps.map((s) => `• ${s}`).join('\n')}\n${next}`;
+    }
+  }
+
+  // No listed steps: honest about that on an install ask, then the
+  // grounded next step for this business type — nothing invented.
+  if (capability.trialDemo) {
+    const freeListed = /\bfree\b[^.]{0,40}\$\s?0|\$\s?0[^.]{0,40}\bfree\b|free plan/i.test(kb);
+    const link = options?.signupLink || '/signup';
+    if (ru) {
+      const honest = installAsk
+        ? 'Install/setup ke exact steps yahan listed nahi hain, is liye main andaza nahi lagaunga. '
+        : '';
+      const freeBit = freeListed ? 'Free plan ($0) se shuru kar sakte hain — ' : '';
+      return `${honest}Shuru karne ka next step ye hai: ${freeBit}Start free button se account banayen ya ${link} par jayen, account zaroori hai. `
+        + 'Chahein to main demo book kar dun ya team se connect kar dun taake setup confirm ho jaye?';
+    }
+    const honest = installAsk
+      ? "The exact install/setup steps aren't listed in the information here, so I won't invent them. "
+      : '';
+    const freeBit = freeListed ? 'You can start on the free plan ($0) — ' : '';
+    return `${honest}The grounded next step is: ${freeBit}create your account with the Start free button or at ${link} — an account is required. `
+      + 'Want me to book a demo, or connect you with the team to confirm the setup?';
+  }
+  if (capability.ordering) {
+    if (installAsk) {
+      return ru
+        ? 'Ye ek store hai — yahan website par lagane wala software ya widget setup nahi hai. Main products, prices, sizes, shipping aur returns mein madad kar sakta hoon; bata dein kya chahiye, sahi option bata dunga.'
+        : 'This is a store, so there is no software or widget to install on a website here. I can help with products, prices, sizes, shipping and returns — tell me what you are looking for and I will point you to the right option.';
+    }
+    return ru
+      ? 'Shuru karna simple hai: bata dein kis ke liye chahiye, main listed product aur us ki price, size aur shipping bata dunga, aur order mein bhi madad kar dunga.'
+      : 'Getting started is simple: tell me what you are looking for and I will point you to the right listed product with its price, sizes and shipping, and help you order.';
+  }
+  if (capability.booking) {
+    if (installAsk) {
+      return ru
+        ? 'Yahan website par lagane wala software setup nahi hai — main services ki tafseel aur appointment booking mein madad kar sakta hoon. Bata dein konsi service chahiye?'
+        : 'There is no software to install on a website here — I can help with service details and booking an appointment. Tell me which service you need.';
+    }
+    return ru
+      ? 'Shuru karne ke liye bata dein konsi service chahiye — main us ki tafseel bata kar appointment book karne mein madad kar dunga.'
+      : 'To get started, tell me which service you need — I will share the details and help you book an appointment.';
+  }
+  if (installAsk) {
+    return ru
+      ? 'Setup/onboarding ke exact steps yahan listed nahi hain, is liye main andaza nahi lagaunga. Bata dein aap kya setup karna chahte hain, ya main team se connect kar dun?'
+      : "Here is the honest setup picture: the exact setup/onboarding steps aren't listed in the information here, so I won't invent them. Tell me what you need to set up, or shall I connect you with the team?";
+  }
+  return ru
+    ? 'Shuru karne ke liye bata dein aap ko kya chahiye — main yahan listed tafseel bata dunga, ya team se connect kar dunga?'
+    : 'To get started, tell me what you need — I will share what is listed here, or connect you with the team?';
 }
 
 /**
@@ -1686,7 +2065,10 @@ export function saasCapabilityReply(
   // Bare short form included ("Can a human take over?"): requiring
   // an object after "take over" missed the exact live ask while the
   // long form ("take over a conversation") answered.
-  const asksTakeover = /\b(human takeover|human take ?over|take ?over|human (agent|takeover|handoff)|live agent|hand ?off( to (a )?human)?|talk to a human|real person|human (can|to) (take|reply|join))\b/.test(m);
+  // A negated handoff ("I don't want to talk to a human, pricing
+  // please") asks for what follows, not takeover capability.
+  const handoffNegated = /\b(?:don'?t|do not|never)\s+(?:want to\s+|need to\s+)?(?:talk|speak|connect)\b|\b(?:baat|bat)\s+(?:nahi|nahin)\s+(?:karni|karna)\b/.test(m);
+  const asksTakeover = !handoffNegated && /\b(human takeover|human take ?over|take ?over|human (agent|takeover|handoff)|live agent|hand ?off( to (a )?human)?|talk to a human|real person|human (can|to) (take|reply|join))\b/.test(m);
   const asksSupportHours = /\bsupport hours?\b|\bwhen is support (available|open)\b/.test(m);
   if (asksTakeover) {
     if (isBurFlow || /\b(human takeover|take over (the |a )?(chat|conversation)|human handoff|handoff to (a )?human)\b/i.test(kb)) {
@@ -2216,6 +2598,44 @@ export function freeShippingSentence(
  * when the visitor named something else. "Cheapest" sorts the pool
  * ascending instead of taking catalogue order.
  */
+/** Need-based pet-heat turn ("mera kutta garmi mein hai", "my dog
+ *  is hot"): recommend a listed cooling product from priced cards
+ *  only, in the visitor's language. No cooling card (e.g. SaaS
+ *  tenant) returns null so the vertical decline answers instead —
+ *  never invent a product or a medical claim. */
+export function buildPetHeatReply(
+  message: string,
+  cards: ProductCard[],
+  language: VisitorLanguage = 'en',
+): string | null {
+  const m = (message || '').toLowerCase();
+  const petHeat = /\b(kutta|kutte|kutti|billi|dog|cat|puppy|kitten|pet)\b[^?]{0,50}\b(garmi|garam|heat|hot|overheat\w*|panting|thanda|cooling|cool)\b/.test(m)
+    || /\b(garmi|garam)\b[^?]{0,40}\b(kutta|kutte|billi|dog|cat|pet)\b/.test(m)
+    || /\bmy (dog|cat|pet) (is|feels|gets) (too )?(hot|overheated)\b/.test(m);
+  if (!petHeat) return null;
+  // Explicit price/shipping/order/size asks keep their own flows:
+  // "kutte ke liye cooling vest, qeemat aur shipping?" and "order
+  // the Dog Cooling Vest" are not heat statements.
+  if (/\b(price|cost|how much|qeemat|keemat|kitna|kitne|kitni|shipping|ship|delivery|order|buy|checkout|size|sizes)\b/.test(m)) return null;
+  if (/\b(collapsed|unconscious|seizure|not breathing|choking|bleeding)\b/.test(m)) return null;
+  const cooling = dedupeCards(cards.filter((c) => c.price && !isComboBundle(c.title)
+    && /\bcooling\b/i.test(c.title)
+    && !/\b(harness)\b/i.test(c.title)))
+    .sort((a, b) => (packSizeOf(a.title) ? 1 : 0) - (packSizeOf(b.title) ? 1 : 0)
+      || (/\bvest\b/i.test(b.title) ? 1 : 0) - (/\bvest\b/i.test(a.title) ? 1 : 0)
+      || a.title.length - b.title.length)[0];
+  if (!cooling) return null;
+  const price = singleVariantPrice(cooling) || cooling.price;
+  if (language === 'roman-urdu') {
+    return `Garmi mein pet ke liye yahan listed option ${cooling.title} hai — ${price}. `
+      + 'Size ke liye pet ka weight (kg) aur chest ka measure bata dein, main sahi size confirm kar dunga. '
+      + 'Shipping aur returns ki tafseel bhi bata sakta hoon.';
+  }
+  return `For a pet in the heat, the listed option here is the ${cooling.title} — ${price}. `
+    + "Tell me your pet's weight (kg) and chest measurement and I will confirm the right size. "
+    + 'I can also answer on shipping and returns.';
+}
+
 export function buildComparisonAnswer(
   cards: ProductCard[],
   language: VisitorLanguage = 'en',

@@ -7,6 +7,7 @@ import { createRateLimit } from '../middleware/rate-limit';
 import { getEmailService, isEmailConfigured } from '../services/email';
 import { isValidTimezone } from '../services/booking-calendar';
 import { consentRecord, notifyVisitor } from '../services/booking-lifecycle';
+import { recordVisitorNotification } from '../services/lead-metadata-merge';
 import { randomUUID } from 'crypto';
 
 const logger = createLogger('saas-api:public');
@@ -359,11 +360,12 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
           notifyVisitor(booking, (payload) => getEmailService().send(payload), 'BurFlow', new Date(), isEmailConfigured())
             .then((outcome) => {
               try {
-                const meta: any = { ...((lead.metadata as any) || {}) };
-                const withOutcome = { ...booking, visitorNotification: outcome };
-                meta.booking = withOutcome;
-                meta.bookingRequests = [withOutcome];
-                leadRepo.updateLead(lead.id, salesTenantId, { metadata: meta } as any);
+                // Merge ONLY the outcome into the fresh booking: the
+                // email was in flight while staff may have confirmed
+                // or declined, and writing back the request-time
+                // metadata reverted their decision to `requested`.
+                recordVisitorNotification(
+                  leadRepo, lead.id, salesTenantId, booking.id || lead.id, outcome);
               } catch { /* outcome recording is best-effort */ }
             })
             .catch(() => undefined);

@@ -1,13 +1,7 @@
 import { getEmailService } from './email';
 import { postWebhookJson } from './safe-webhook';
+import { sendWithRetry } from './send-retry';
 import type { SafeWebhookOptions } from './safe-webhook';
-
-/** Error text with URLs stripped: a Slack/custom webhook URL is a
- * bearer secret and fetch errors can embed the full URL. */
-function safeErrorMessage(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.replace(/https?:\/\/\S+/gi, '[url redacted]').slice(0, 300);
-}
 
 export interface LeadAlertPayload {
   tenantId: string;
@@ -32,6 +26,8 @@ export interface MaybeTriggerOptions {
   config?: LeadAlertConfig | null;
   /** Test seam for the SSRF-guarded webhook poster. */
   webhookOpts?: SafeWebhookOptions;
+  /** Alert retry waits (tests shorten); attempts = delays + 1. */
+  retryDelaysMs?: number[];
 }
 
 function buildPayload(
@@ -65,7 +61,11 @@ function alertEmailRecipients(config: LeadAlertConfig): string[] {
 async function dispatchWebhook(url: string, payload: LeadAlertPayload, opts?: SafeWebhookOptions): Promise<void> {
   const response = await postWebhookJson(url, payload, opts);
   if (!response.ok) {
-    console.error(`Lead alert webhook returned ${response.status}`);
+    // Throw (with status) instead of only logging: a swallowed non-ok
+    // made a dead webhook look delivered and blocked any retry.
+    throw Object.assign(
+      new Error(`Lead alert webhook returned ${response.status}`),
+      { status: response.status });
   }
 }
 
@@ -82,7 +82,9 @@ async function dispatchToSlack(webhookUrl: string, payload: LeadAlertPayload, op
   ].filter(Boolean).join('\n');
   const response = await postWebhookJson(webhookUrl, { text }, opts);
   if (!response.ok) {
-    throw new Error(`Slack webhook responded with ${response.status}: ${response.bodyText.slice(0, 200)}`);
+    throw Object.assign(
+      new Error(`Slack webhook responded with ${response.status}: ${response.bodyText.slice(0, 200)}`),
+      { status: response.status });
   }
 }
 
@@ -102,6 +104,9 @@ async function dispatchToEmails(recipients: string[], payload: LeadAlertPayload)
     subject: `Qualified lead alert: ${payload.conversationSummary.slice(0, 80) || payload.tenantId}`,
     text,
     html: `<pre>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre>`,
+    // Same payload object across retries of this trigger, so the key
+    // dedupes retries without suppressing a later alert.
+    idempotencyKey: `lead-alert:${payload.tenantId}:${payload.timestamp}`,
   });
   if (!sent) throw new Error('Email provider rejected the lead alert');
 }
@@ -110,6 +115,9 @@ async function dispatchToEmails(recipients: string[], payload: LeadAlertPayload)
  * Dispatches a qualified lead alert to every channel the tenant configured —
  * Slack, a custom webhook, and alert emails — with non-blocking fallbacks:
  * a failure on one channel never throws and never blocks the chat pipeline.
+ * Each channel retries with bounded backoff in the background
+ * (send-retry.ts); this resolves immediately so an awaited caller is
+ * never held for the whole backoff window.
  * Without tenant config nothing is sent — there is deliberately no global
  * fallback endpoint, which would receive every tenant's lead PII.
  */
@@ -126,24 +134,21 @@ export async function maybeTrigger(
 
   if (!config) return;
 
-  const dispatches: Promise<void>[] = [];
+  // Fire-and-forget with background retries: first attempts start
+  // synchronously, retries continue on unref'd timers, and this
+  // resolves immediately so no caller waits out the backoff window.
+  // sendWithRetry logs every failure (URLs redacted) and the final loss.
   if (config.slackWebhookUrl) {
-    dispatches.push(dispatchToSlack(config.slackWebhookUrl, payload, options?.webhookOpts).catch((error: unknown) => {
-      console.error('Slack lead alert dispatch failed:', safeErrorMessage(error));
-    }));
+    void sendWithRetry('slack', undefined,
+      () => dispatchToSlack(config.slackWebhookUrl!, payload, options?.webhookOpts), options);
   }
   if (config.customWebhookUrl) {
-    dispatches.push(dispatchWebhook(config.customWebhookUrl, payload, options?.webhookOpts).catch((error: unknown) => {
-      console.error('Custom webhook lead alert dispatch failed:', safeErrorMessage(error));
-    }));
+    void sendWithRetry('custom_webhook', undefined,
+      () => dispatchWebhook(config.customWebhookUrl!, payload, options?.webhookOpts), options);
   }
   const recipients = alertEmailRecipients(config);
   if (recipients.length > 0) {
-    dispatches.push(dispatchToEmails(recipients, payload).catch((error: unknown) => {
-      console.error('Lead alert email dispatch failed:', safeErrorMessage(error));
-    }));
-  }
-  if (dispatches.length > 0) {
-    await Promise.allSettled(dispatches);
+    void sendWithRetry('email', undefined,
+      () => dispatchToEmails(recipients, payload), options);
   }
 }

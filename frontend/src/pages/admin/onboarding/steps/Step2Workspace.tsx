@@ -72,8 +72,8 @@ export function Step2Workspace({ data, onChange, onCreateWorkspace }: Props) {
 
         {data.tenantId && (
           <div className="p-4 rounded-xl bg-success-300/20 border border-success-500/30">
-            <p className="text-sm font-medium text-success-500">Workspace created</p>
-            <p className="text-xs text-success-500 mt-1">Workspace created and your website + industry saved to it. Continue to train your sales agent.</p>
+            <p className="text-sm font-medium text-success-500">Workspace ready</p>
+            <p className="text-xs text-success-500 mt-1">Your workspace exists. Edits on this page save when you press Continue — then train your sales agent.</p>
           </div>
         )}
 

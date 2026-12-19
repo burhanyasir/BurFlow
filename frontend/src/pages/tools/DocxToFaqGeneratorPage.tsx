@@ -12,7 +12,7 @@ export default function DocxToFaqGeneratorPage() {
     >
       <FaqSourceTool
         tool={tool}
-        accept=".docx,.doc,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         note={
           <p className="text-xs text-[var(--color-neutral-400)]">
             Upload a .docx file (user guide, onboarding doc, product brief…) and the generator reads its text locally

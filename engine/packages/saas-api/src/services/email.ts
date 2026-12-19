@@ -1,8 +1,61 @@
+import { createLogger, createContextLogger } from '@conversation-engine/logger';
+
+const logger = createLogger('saas-api:email');
+
 export interface EmailPayload {
   to: string;
   subject: string;
   text: string;
   html?: string;
+  /**
+   * Provider dedupe key (Resend Idempotency-Key). Set it on sends that
+   * may be retried after an ambiguous failure (timeout, 5xx): the retry
+   * then cannot double-deliver if the first attempt actually landed.
+   * Must be unique per logical message — reusing one key for a later,
+   * different message would suppress that message inside the provider's
+   * dedupe window.
+   */
+  idempotencyKey?: string;
+}
+
+/**
+ * Hard bound on one provider send. The Resend SDK call had no timeout:
+ * a hung connection stalled the serialised reminder chain for every
+ * tenant and left staff booking requests hanging. 10s matches the
+ * MailerService Resend transport's AbortSignal.timeout(10000).
+ */
+export const EMAIL_SEND_TIMEOUT_MS = 10_000;
+
+export class EmailSendTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`Email send timed out after ${timeoutMs}ms`);
+    this.name = 'EmailSendTimeoutError';
+  }
+}
+
+/**
+ * Race a send against the timeout. The losing promise keeps running in
+ * the background (the SDK exposes no AbortSignal), so callers that
+ * retry must pass an idempotencyKey; its late rejection is swallowed
+ * here so it can never become an unhandled rejection.
+ */
+export async function withSendTimeout<T>(
+  send: () => Promise<T>,
+  timeoutMs: number = EMAIL_SEND_TIMEOUT_MS,
+): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const attempt = Promise.resolve().then(send);
+  attempt.catch(() => { /* late failure after a timeout: already reported */ });
+  try {
+    return await Promise.race([
+      attempt,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new EmailSendTimeoutError(timeoutMs)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export interface EmailService {
@@ -56,13 +109,38 @@ export class ConsoleEmailProvider implements EmailService {
 }
 
 let _instance: EmailService = new ConsoleEmailProvider();
+let _wrapped: EmailService | null = null;
 
 export function setEmailProvider(provider: EmailService): void {
   _instance = provider;
+  _wrapped = null;
 }
 
+/**
+ * The installed provider, with every send time-boxed. Wrapping here —
+ * instead of at each of the dozen call sites — means auth mail, staff
+ * booking notifications, reminders and lead alerts all inherit the
+ * bound, including future callers. A timeout or provider throw resolves
+ * false per the EmailService contract (callers already report false
+ * honestly); it never throws into a request handler.
+ */
 export function getEmailService(): EmailService {
-  return _instance;
+  if (!_wrapped) {
+    const provider = _instance;
+    _wrapped = {
+      async send(payload: EmailPayload): Promise<boolean> {
+        try {
+          return await withSendTimeout(() => provider.send(payload));
+        } catch (err) {
+          createContextLogger(logger).error(
+            { err, to: payload.to, subject: payload.subject },
+            'Email send failed or timed out');
+          return false;
+        }
+      },
+    };
+  }
+  return _wrapped;
 }
 
 /**

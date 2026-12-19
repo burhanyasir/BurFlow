@@ -350,7 +350,8 @@ export function buildCapabilityAnswer(
   }
 
   // Human handoff / takeover (evidence-gated; no response-time promise).
-  if (/\b(human (takeover|handoff|agent)|take ?over|hand ?off|live agent|talk to a human|real person|speak to (a )?(human|person))\b/.test(m)) {
+  if (!/\b(?:don'?t|do not|never)\s+(?:want to\s+|need to\s+)?(?:talk|speak|connect)\b|\b(?:baat|bat)\s+(?:nahi|nahin)\s+(?:karni|karna)\b/.test(m)
+    && /\b(human (takeover|handoff|agent)|take ?over|hand ?off|live agent|talk to a human|real person|speak to (a )?(human|person))\b/.test(m)) {
     if (/\b(human handoff|human takeover|take ?over|action inbox)\b/i.test(kb)) {
       const inbox = /\baction inbox\b/i.test(kb)
         ? ' Conversations that need a person land in the Action Inbox for your team to take over.'

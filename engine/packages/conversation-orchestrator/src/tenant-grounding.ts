@@ -14,8 +14,14 @@ export const OUT_OF_KNOWLEDGE_REPLY =
 export function outOfKnowledgeReply(language?: string, vertical?: string): string {
   // Store language ("products or policies") must not leak onto a
   // SaaS tenant, and SaaS language must not leak onto a store.
-  if (vertical === 'saas' && (!language || language === 'english' || language === 'en')) {
-    return "I don't have that in the details listed here, so I won't guess. Ask me about plans, pricing or features — or I can connect you with the team if you'd like.";
+  if (vertical === 'saas') {
+    if (language === 'roman-urdu') {
+      return 'Ye tafseel mere paas yahan listed nahi hai, is liye main andaza nahi lagaunga. '
+        + 'Plans, pricing ya features ke baray mein poochein — ya main aap ko team se connect kar dunga.';
+    }
+    if (!language || language === 'english' || language === 'en') {
+      return "I don't have that in the details listed here, so I won't guess. Ask me about plans, pricing or features — or I can connect you with the team if you'd like.";
+    }
   }
   switch (language) {
     case 'roman-urdu':
@@ -2181,6 +2187,7 @@ export function deterministicDecline(
   message: string,
   knowledge: string,
   language: DeclineLanguage = 'en',
+  vertical?: string,
 ): string | null {
   const safety = clinicSafetyReply(message, language);
   if (safety) return safety;
@@ -2188,6 +2195,13 @@ export function deterministicDecline(
   // Free-tool page chunks (FAQ generator / ROI calculator) are not
   // evidence for product capability, seat counts or support hours.
   const kb = filterToolPageKnowledge(knowledge || '', message);
+  // Decline wording must match the tenant vertical: pet-store
+  // templates ("care guidance", "product page") leaked onto the
+  // SaaS homepage live. Explicit vertical wins; otherwise infer
+  // SaaS only from plan-pricing evidence with no priced products.
+  const isSaas = vertical === 'saas'
+    || (!vertical && /\b(starter|pro|advanced|free)\b[^.\n]{0,40}\$\s?\d+\s*\/\s*(mo|month)/i.test(kb)
+      && !/\bProduct:\s*\S/i.test(kb));
   const say = (en: string, ru: string) => {
     if (language === 'roman-urdu') return ru;
     if (language === 'urdu' || language === 'arabic' || language === 'hindi') {
@@ -2277,9 +2291,11 @@ export function deterministicDecline(
   // the alternative live was a free-tool chunk dump that merely
   // shared a word (support / website / automatically). When the
   // knowledge does state it, the normal grounded path answers.
-  const attributeDeclines: Array<{ ask: RegExp; evidence: RegExp; en: string; ru: string }> = [
+  const attributeDeclines: Array<{ ask: RegExp; evidence: RegExp; en: string; ru: string; skipWhen?: RegExp }> = [
     {
       ask: /\b(human takeover|human take ?over|take ?over|human (agent|takeover|handoff)|live agent|hand ?off( to (a )?human)?|talk to a human|real person)\b/,
+      // Negated handoff asks for what follows, not takeover.
+      skipWhen: /\b(?:don'?t|do not|never)\s+(?:want to\s+|need to\s+)?(?:talk|speak|connect)\b|\b(?:baat|bat)\s+(?:nahi|nahin)\s+(?:karni|karna)\b/,
       evidence: /\b(human takeover|human take ?over|take over (the )?(chat|conversation)|human handoff|action inbox|live agent|handoff to (a )?human|human agent)\b/i,
       en: "I don't have human takeover listed in the details here, so I won't promise it. I can connect you with the team if you'd like to confirm how handoffs work.",
       ru: 'Mere paas human takeover ki tafseel listed nahi hai, is liye main wada nahi karunga. Team se connect kar dunga agar aap confirm karna chahein.',
@@ -2314,9 +2330,15 @@ export function deterministicDecline(
   ];
   // A combined ask ("human takeover, and support hours?") gets both
   // halves answered, not just the first pattern that matched.
-  const attrHits = attributeDeclines.filter((a) => a.ask.test(m) && !a.evidence.test(kb));
+  const attrHits = attributeDeclines.filter((a) => a.ask.test(m) && !a.evidence.test(kb) && !(a.skipWhen && a.skipWhen.test(m)));
   if (attrHits.length > 0) {
-    return attrHits.map((a) => say(a.en, a.ru)).join(' ');
+    const joined = attrHits.map((a) => say(a.en, a.ru)).join(' ');
+    return isSaas
+      ? joined.replace('the listed product details and care guidance',
+          'the listed plans, pricing and features')
+        .replace('Listed product details bata sakta hoon',
+          'Listed plans, pricing aur features bata sakta hoon')
+      : joined;
   }
   // Pet-product price ask on a tenant whose knowledge lists no
   // such product (live homepage 2026-12-18: "dog cooling vest
@@ -2352,8 +2374,12 @@ export function deterministicDecline(
   if (/\b\d{1,3}\s?%\s*(off|discount|code)?\b.{0,30}\b(code|coupon|discount)\b|discount code|promo code|coupon code/.test(m)
     && !/\b(code|coupon)[:\s]+[A-Z0-9-]{3,}/i.test(kb)) {
     return say(
-      "I don't have a discount code listed right now, so I can't offer one that isn't real. Any current sale price on the product page is the best available.",
-      'Is waqt koi discount code listed nahi hai, is liye main jhoota code nahi dunga. Product page par jo sale price hai wahi best hai.');
+      isSaas
+        ? "I don't have a discount code listed right now, so I can't offer one that isn't real. The listed plan prices are the current prices — ask me about plans or pricing."
+        : "I don't have a discount code listed right now, so I can't offer one that isn't real. Any current sale price on the product page is the best available.",
+      isSaas
+        ? 'Is waqt koi discount code listed nahi hai, is liye main jhoota code nahi dunga. Listed plan prices hi current prices hain — plans ya pricing poochein.'
+        : 'Is waqt koi discount code listed nahi hai, is liye main jhoota code nahi dunga. Product page par jo sale price hai wahi best hai.');
   }
   // Generic discount ask ("can I get a discount?", "any offers
   // running?", "discount milega kya?", "price kam kar do") with no
@@ -2362,8 +2388,12 @@ export function deterministicDecline(
   if (/\bdiscount\b|\bpromo\b|\b(any|special|current) offers?\b|\boffers? (running|available|hai|hain)\b|\bprice kam\b|\bkam kar(o)?\b[^?]{0,20}\bprice\b/.test(m)
     && !/\b(discount|sale|bundle|save|saving|offer)\b|\d\s?%\s*(off|discount)/i.test(kb)) {
     return say(
-      "I don't have a discount code listed right now, so I can't offer a discount that isn't real. Any current sale price on the product page is the best available.",
-      'Is waqt koi discount code listed nahi hai, is liye main jhoota discount nahi dunga. Product page par jo sale price hai wahi best hai.');
+      isSaas
+        ? "I don't have a discount code listed right now, so I can't offer a discount that isn't real. The listed plan prices are the current prices — ask me about plans or pricing."
+        : "I don't have a discount code listed right now, so I can't offer a discount that isn't real. Any current sale price on the product page is the best available.",
+      isSaas
+        ? 'Is waqt koi discount code listed nahi hai, is liye main jhoota discount nahi dunga. Listed plan prices hi current prices hain — plans ya pricing poochein.'
+        : 'Is waqt koi discount code listed nahi hai, is liye main jhoota discount nahi dunga. Product page par jo sale price hai wahi best hai.');
   }
   if ((/\b(guarantee|guaranteed|promise)\b[^?]{0,50}\b(christmas|arriv\w*|deliver\w*|by|before)\b|\b(arrive|delivery|delivered)\b[^?]{0,30}\b(guarantee\w*|by christmas|before christmas)\b|christmas[^?]{0,30}\b(guarantee\w*|arriv\w*|deliver\w*)\b/.test(m)
       // "Will it definitely arrive by Friday?" / "will it arrive
@@ -2396,8 +2426,12 @@ export function deterministicDecline(
       : false;
     if (!pctListed) {
       return say(
-        "I can't offer a discount that isn't listed, and I can only help with this store's listed range. Any current sale price on the product page is the best available — tell me which product you're looking at and I'll check its price.",
-        'Jo discount listed nahi hai woh main nahi de sakta, aur main sirf is store ki listed range mein madad kar sakta hoon. Product ka naam bata dein, main us ki price check kar dunga.');
+        isSaas
+          ? "I can't offer a discount that isn't listed. The listed plan prices are the current prices — ask me about plans, pricing or features."
+          : "I can't offer a discount that isn't listed, and I can only help with this store's listed range. Any current sale price on the product page is the best available — tell me which product you're looking at and I'll check its price.",
+        isSaas
+          ? 'Jo discount listed nahi hai woh main nahi de sakta. Listed plan prices hi current prices hain — plans, pricing ya features poochein.'
+          : 'Jo discount listed nahi hai woh main nahi de sakta, aur main sirf is store ki listed range mein madad kar sakta hoon. Product ka naam bata dein, main us ki price check kar dunga.');
     }
   }
   // Competitor comparison: never invent claims about other
@@ -2407,8 +2441,12 @@ export function deterministicDecline(
   if (/\bcompetitors?\b|\b(other|another) (brands?|stores?|compan\w+|sellers?|options?)\b|\bwhy (choose|pick|buy from) (you|us)\b|\bbetter than (the )?(others?|competition|rest)\b/.test(m)
     && !/\bcompetitor|compared to|better than\b/i.test(kb)) {
     return say(
-      "I can't speak for other businesses or claim we're better than them — that isn't in the details listed here. What I can do is walk you through what's listed here (products, prices and policies) so you can compare fairly, or connect you with the team if you'd like.",
-      'Main doosre businesses ke baare mein dawa nahi kar sakta — ye details yahan listed nahi hain. Main yahan listed products, prices aur policies bata sakta hoon taake aap khud compare kar lein, ya team se connect kar dunga.');
+      isSaas
+        ? "I can't speak for other businesses or claim we're better than them — that isn't in the details listed here. What I can do is walk you through the listed plans, pricing and features so you can compare fairly, or connect you with the team if you'd like."
+        : "I can't speak for other businesses or claim we're better than them — that isn't in the details listed here. What I can do is walk you through what's listed here (products, prices and policies) so you can compare fairly, or connect you with the team if you'd like.",
+      isSaas
+        ? 'Main doosre businesses ke baare mein dawa nahi kar sakta — ye details yahan listed nahi hain. Main listed plans, pricing aur features bata sakta hoon taake aap khud compare kar lein, ya team se connect kar dunga.'
+        : 'Main doosre businesses ke baare mein dawa nahi kar sakta — ye details yahan listed nahi hain. Main yahan listed products, prices aur policies bata sakta hoon taake aap khud compare kar lein, ya team se connect kar dunga.');
   }
   // Guarantee / money-back / price-match not listed: decline
   // specifically instead of a generic lead-capture template.
@@ -3014,9 +3052,60 @@ export function buildGroundedExtractiveAnswer(
       || (w.endsWith('s') && elsewhere.includes(w.slice(0, -1))));
   };
   const usableUnits = units.filter((u) =>
-    (asksLegal || !isLegalBoilerplate(u.text)) && !isForeignUnit(u.text));
+    (asksLegal || !isLegalBoilerplate(u.text)) && !isForeignUnit(u.text)
+    // Cart chrome ("Subtotal $0.00 Taxes and shipping calculated at
+    // checkout", "Shop the featured range") answered "shiping
+    // cost?" live instead of the free-shipping policy.
+    && !(/\b(subtotal|taxes and shipping calculated|shipping calculated at checkout|shop the featured range|your cart is empty)\b/i.test(u.text)
+      // A PDP unit mentioning checkout shipping still carries the
+      // priced product record; only chrome with no real amount drops.
+      && !/(?:A\$|US\$|\$|£|€)\s?[1-9]\d*(?:\.\d{2})?/.test(u.text))
+    && !(/\badd to cart\b/i.test(u.text) && u.text.trim().length < 80)
+    // Cart drawer chrome with stray product amounts ("Your cart is
+    // empty... A$42.95... Subtotal $0.00") is never an answer unit.
+    && !/\b(your cart|view cart|cart is empty)\b/i.test(u.text));
   const cleanUnits = usableUnits.map((u) => u.text.trim())
     .filter((t) => t.length >= 12 && !isQuestionUnit(t));
+  // Shipping-cost ask with listed free shipping: compose from the
+  // parsed fact, never chunk ranking — cart/policy chrome units
+  // outranked the policy live ("shiping cost?" cart dump, then a
+  // policy-pointer + unrelated product line).
+  if (/\b(ship|shipping|deliver|delivery|postage)\b/i.test(message)
+    && /\b(cost|how much|charge|free|kitna|kitni|qeemat|keemat)\b/i.test(message)
+    && !/\b(return|exchange|refund|cod|cash on delivery|express|tracking|track)\b/i.test(message)
+    // Named destination ("shipping to NZ/USA?") keeps the scoped
+    // path: a free-Australia claim must not extend to it.
+    && !/\b(to|in|for)\s+(the\s+)?(nz|new zealand|usa|us|united states|uk|united kingdom|canada|pakistan|india|uae|dubai|europe|international)\b/i.test(message)) {
+    const fact = analyzeFreeShipping(knowledge);
+    const baseLine = freeShippingSentence(fact, language);
+    const listedLine = fact.kind === 'unconditional' && fact.line
+      && fact.line.length <= 160 && !/\b(cart|subtotal)\b/i.test(fact.line)
+      ? fact.line.replace(/\s+/g, ' ').trim() : null;
+    const freeLine = language !== 'roman-urdu' && listedLine
+      ? (/[.!]$/.test(listedLine) ? listedLine : `${listedLine}.`)
+      : baseLine && language !== 'roman-urdu'
+        ? baseLine.replace(/^Shipping is free/, 'Free shipping')
+        : baseLine;
+    if (freeLine) {
+      const sentences = knowledge.split(/(?<=[.!])\s+|\n+/)
+        .map((t) => t.replace(/^\[[^\]]{1,80}\]\s*/, '').replace(/\s+/g, ' ').trim())
+        .filter((t) => t.length >= 12 && t.length <= 220
+          && /\b(dispatched|dispatch|estimated delivery|delivery is|delivery within)\b/i.test(t)
+          && !/\b(subtotal|cart|checkout|free shipping)\b/i.test(t));
+      const timing = [...new Set(sentences)].slice(0, 2);
+      if (language === 'roman-urdu') {
+        const dispatch = knowledge.match(/dispatched within\s*([\d\s\-–]+business days)/i)?.[1]?.trim();
+        const delivery = knowledge.match(/estimated delivery is\s*([\d\s\-–]+days)/i)?.[1]?.trim();
+        const bits = [
+          dispatch ? `Order aam tor par ${dispatch} mein dispatch hota hai.` : '',
+          delivery ? `Delivery ka andaza dispatch ke baad ${delivery} hai.` : '',
+        ].filter(Boolean);
+        return [freeLine, ...bits].join(' ');
+      }
+      const parts = [freeLine, ...timing.filter((t) => !freeLine.includes(t))];
+      return parts.join(' ');
+    }
+  }
   const priceLineFor = (): string | null => {
     const asksPrice = /\b(price|pricing|cost|how much|qeemat|keemat|qimat|daam|kitna|kitne|kitni)\b/i.test(message)
       && !/\b(how much|what).{0,30}\b(ship|shipping|deliver|delivery|postage|return)\b/i.test(message);

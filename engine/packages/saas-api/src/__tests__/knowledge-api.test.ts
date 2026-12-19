@@ -839,13 +839,73 @@ describe('Authorization', () => {
 // EDGE CASES
 // ─────────────────────────────────────────
 describe('Edge Cases', () => {
-  it('upload with empty content succeeds', async () => {
+  it('upload with empty content is rejected honestly, not queued as success', async () => {
     const res = await request('POST', '/api/knowledge/upload', {
       filename: 'empty.txt',
       sourceType: 'text',
       content: '',
     }, userToken);
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('empty');
+  });
+
+  it('upload of corrupted binary (raw PDF/DOCX bytes as text) is rejected', async () => {
+    const res = await request('POST', '/api/knowledge/upload', {
+      filename: 'prices.docx',
+      sourceType: 'docx',
+      content: 'PK\x03\x04' + '\uFFFD'.repeat(300),
+    }, userToken);
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('corrupted binary');
+  });
+
+  it('extracted DOCX text publishes and is searchable', async () => {
+    const marker = 'zebrafish cooling vest price list unique marker';
+    const res = await request('POST', '/api/knowledge/upload', {
+      filename: 'prices.docx',
+      sourceType: 'docx',
+      content: `Cooling Vest ${marker}. The vest costs A$59.95 with free shipping.`,
+    }, userToken);
     expect(res.status).toBe(202);
+    const docId = res.body.documentId;
+    let status = '';
+    for (let i = 0; i < 50 && status !== 'published' && status !== 'failed'; i++) {
+      const poll = await request('GET', `/api/knowledge/sources/${docId}`, undefined, userToken);
+      status = poll.body.source?.status || '';
+      if (status !== 'published' && status !== 'failed') {
+        await new Promise(r => setTimeout(r, 100));
+      }
+    }
+    expect(status).toBe('published');
+    const search = await request('POST', '/api/knowledge/search', {
+      query: 'zebrafish cooling vest',
+      topK: 5,
+      threshold: 0,
+    }, userToken);
+    expect(search.status).toBe(200);
+    expect(JSON.stringify(search.body.results)).toContain('A$59.95');
+  });
+
+  it('raw compressed PDF content ends failed, never published-empty', async () => {
+    const res = await request('POST', '/api/knowledge/upload', {
+      filename: 'scanned.pdf',
+      sourceType: 'pdf',
+      content: '%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n' + 'x'.repeat(64) + '\nendstream\nendobj',
+    }, userToken);
+    expect(res.status).toBe(202);
+    const docId = res.body.documentId;
+    let status = '';
+    let error = '';
+    for (let i = 0; i < 50 && status !== 'published' && status !== 'failed'; i++) {
+      const poll = await request('GET', `/api/knowledge/sources/${docId}`, undefined, userToken);
+      status = poll.body.source?.status || '';
+      error = poll.body.source?.error || '';
+      if (status !== 'published' && status !== 'failed') {
+        await new Promise(r => setTimeout(r, 100));
+      }
+    }
+    expect(status).toBe('failed');
+    expect(error).toContain('No readable text');
   });
 
   it('upload with large content succeeds', async () => {

@@ -1,11 +1,42 @@
 import { Router, Request, Response } from 'express';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 
 const logger = createLogger('saas-api:health');
 
 const SERVICE_NAME = 'saas-api';
 const APP_VERSION = process.env.APP_VERSION || '1.0.0';
+
+/**
+ * Build + memory snapshot for restart/502 correlation. Version alone
+ * ('1.0.0') could not tell a deploy from a crash, and nothing exposed
+ * memory climbing toward the instance limit before an OOM kill.
+ * Render injects RENDER_GIT_COMMIT; only the short SHA is exposed.
+ */
+// Event-loop lag is the freeze signal behind same-process 502s: the
+// sync DB bridge blocks the loop (Atomics.wait), so a stalled op makes
+// the proxy time out while uptime stays continuous. Exposing lag lets
+// a probe distinguish that from a restart or a platform blip.
+const eventLoopDelay = monitorEventLoopDelay({ resolution: 20 });
+eventLoopDelay.enable();
+
+function buildAndMemory(): {
+  commit: string | null; rssMb: number; heapUsedMb: number; heapTotalMb: number;
+  eventLoopLagP95Ms: number; eventLoopLagMaxMs: number;
+} {
+  const mem = process.memoryUsage();
+  const mb = (bytes: number): number => Math.round(bytes / 1024 / 1024);
+  const commit = process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT || '';
+  return {
+    commit: commit ? commit.slice(0, 7) : null,
+    rssMb: mb(mem.rss),
+    heapUsedMb: mb(mem.heapUsed),
+    heapTotalMb: mb(mem.heapTotal),
+    eventLoopLagP95Ms: Math.round(eventLoopDelay.percentile(95) / 1e6),
+    eventLoopLagMaxMs: Math.round(eventLoopDelay.max / 1e6),
+  };
+}
 
 function checkDatabase(db: SqlDatabase): { connected: boolean; latencyMs: number; error?: string } {
   const start = performance.now();
@@ -105,6 +136,7 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
       service: SERVICE_NAME,
       version: APP_VERSION,
       database: databaseConnected ? 'connected' : 'disconnected',
+      ...buildAndMemory(),
       uptime: uptimeSeconds(),
       timestamp: new Date().toISOString(),
     });
@@ -164,6 +196,7 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
       status: allHealthy ? 'ok' : 'degraded',
       service: SERVICE_NAME,
       version: APP_VERSION,
+      ...buildAndMemory(),
       uptime: uptimeSeconds(),
       checks,
       startedAt: new Date(startedAt).toISOString(),

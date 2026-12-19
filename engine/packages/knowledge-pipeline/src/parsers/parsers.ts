@@ -356,6 +356,23 @@ export class CsvFaqParser implements DocumentParser {
   }
 }
 
+/**
+ * True when a string is corrupted binary (e.g. a PDF/DOCX file run through
+ * a UTF-8 text decode) rather than readable extracted text. Such content
+ * must parse to empty so the pipeline marks the document failed — indexing
+ * replacement-character garbage as knowledge is worse than failing.
+ */
+export function looksLikeCorruptedBinary(text: string): boolean {
+  if (!text) return false;
+  const sample = text.slice(0, 8192);
+  let bad = 0;
+  for (const ch of sample) {
+    const code = ch.codePointAt(0) || 0;
+    if (code === 0xfffd || (code < 0x20 && ch !== '\n' && ch !== '\r' && ch !== '\t')) bad += 1;
+  }
+  return bad > 8 && bad / sample.length > 0.02;
+}
+
 export class PdfParser implements DocumentParser {
   supports(sourceType: string): boolean {
     return sourceType === 'pdf';
@@ -390,13 +407,33 @@ export class PdfParser implements DocumentParser {
   }
 
   private extractPdfText(raw: string): string {
-    const step1 = raw
-      .replace(/\(([^)]*)\)/g, '$1')
-      .replace(/\\n/g, '\n')
-      .replace(/\\r/g, '\n')
-      .replace(/[^\x20-\x7E\n\r\t]/g, ' ')
-      .trim();
-    return step1.split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(l => l).join('\n');
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('%PDF-')) {
+      // Raw PDF bytes sent as a string: only uncompressed text-showing
+      // operators are recoverable. FlateDecode streams (almost every
+      // real PDF) cannot be recovered from a UTF-8-decoded string, so
+      // return empty and let the pipeline fail the document honestly
+      // instead of indexing PDF structure garbage. Clients must send
+      // extracted text (the web UI extracts in the browser).
+      const out: string[] = [];
+      const tokenRe = /\((?:\\.|[^()\\])*\)\s*Tj|\[[\s\S]*?\]\s*TJ/g;
+      let match: RegExpExecArray | null;
+      while ((match = tokenRe.exec(raw)) !== null) {
+        const token = match[0];
+        const strings = token.match(/\((?:\\.|[^()\\])*\)/g) || [];
+        const joined = strings
+          .map(s => s.slice(1, -1).replace(/\\([()\\])/g, '$1').replace(/\\n/g, '\n'))
+          .join(token.endsWith('TJ') ? '' : ' ');
+        if (joined.trim()) out.push(joined);
+      }
+      return out.join('\n').trim();
+    }
+    if (looksLikeCorruptedBinary(raw)) return '';
+    // Already-extracted plain text (browser extractor / API caller):
+    // pass through untouched — the old regex stripped parentheses and
+    // every non-ASCII character (e.g. Urdu) from real content.
+    return trimmed.replace(/\r\n/g, '\n');
   }
 }
 
@@ -436,7 +473,25 @@ export class DocxParser implements DocumentParser {
     while ((match = wpRegex.exec(raw)) !== null) {
       textParts.push(match[1]);
     }
-    return textParts.join(' ').replace(/\s+/g, ' ').trim();
+    if (textParts.length > 0) {
+      return textParts.join(' ')
+        .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+        .replace(/\s+/g, ' ').trim();
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    // A real .docx is a ZIP (PK\x03\x04) whose document.xml is compressed;
+    // as a JSON string it is unrecoverable corrupted binary. XML without
+    // any <w:t> likewise has no document text. Both parse to empty so
+    // the pipeline fails the document instead of publishing zero chunks
+    // as success. Clients must send extracted text.
+    if (trimmed.startsWith('PK\x03\x04') || trimmed.startsWith('<') || looksLikeCorruptedBinary(raw)) {
+      return '';
+    }
+    // Already-extracted plain text: pass through (previously this
+    // returned '' because plain text contains no <w:t> tags).
+    return trimmed.replace(/\r\n/g, '\n');
   }
 }
 

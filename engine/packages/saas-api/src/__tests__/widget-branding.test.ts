@@ -223,7 +223,9 @@ describe('widget branding & customization API', () => {
       starterOptions: [],
     }, ownerToken);
     expect(res.status).toBe(200);
-    expect(res.body.config.businessProfile).toEqual({ companyName: 'Branding Corp', industry: 'SaaS' });
+    // Owner-declared industry is marked explicit so a rescan cannot
+    // overwrite the owner's business type (onboarding P1 fix).
+    expect(res.body.config.businessProfile).toEqual({ companyName: 'Branding Corp', industry: 'SaaS', _businessTypeSource: 'explicit' });
     expect(res.body.config.notificationEmail).toBe('leads@test.com');
     expect(res.body.config.notifyThreshold).toBe('sales_qualified_only');
     expect(res.body.config.autoOpen).toBe(true);
