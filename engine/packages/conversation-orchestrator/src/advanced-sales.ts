@@ -37,6 +37,10 @@ const ROMAN_URDU_WORDS = new Set([
   'batain', 'batayein', 'pohnchegi', 'aayega', 'ayega', 'hota',
   'hoti', 'raha', 'rahi', 'sakte', 'mangwana', 'bhijwa', 'mein',
   'kitnay', 'hogaya', 'hogayi', 'chahiyay', 'zaroor', 'bilkul',
+  // Conjunction/both: "XL mat aur fountain dono ka total?" read as
+  // English and totalled/declined in English live (brain25).
+  // aur/dono are never English words.
+  'aur', 'dono', 'donon',
   'assalam', 'alaikum', 'walaikum', 'chaiye', 'chaiey',
   // Existence/capability verbs: "dog food bechte ho?" read as
   // English and got an English reply (2026-12-19 fuzz batch).
@@ -5084,6 +5088,16 @@ export function haggleReply(
       ? `Price match yahan listed nahi hai, is liye main price match ka wada nahi kar sakta.${title && listedPrice ? ` ${title} ki yahan listed price ${listedPrice} hai.` : ''} Jo bachat yahan listed hai woh main bata sakta hoon — pack ya sale options dekh lein.`
       : `Price matching is not listed here, so I can't promise to match another store's price.${title && listedPrice ? ` The ${title} is listed here at ${listedPrice}.` : ''} I can point you to the savings that are listed here, like pack or sale options.`;
   }
+  // No product named and none in history (live brain25: "Temu par
+  // sasta hai, wahi price doge?" — polite no, but no listed price
+  // restated and no next step): never restate a guessed product's
+  // price; ask which product so its own listed price can be
+  // confirmed beside the polite no.
+  if (!title) {
+    return ru
+      ? `Samajh sakta hoon, lekin nahi de sakta — yahan listed price hai, aur main listed price se kam ka wada nahi kar sakta. Konsa product hai? Naam bata dein, main us ki yahan listed price confirm kar dunga aur listed pack/sale bachat bhi bata dunga.`
+      : `I understand, but I can't match that price — the listed price here stands, and I can't promise below it. Which product is it? Tell me the name and I will confirm its listed price here and any listed pack or sale saving.`;
+  }
   return ru
     ? `Samajh sakta hoon, lekin ${title ? `${title} ` : ''}${offer !== null ? `${offer} dollar mein ` : ''}nahi de sakta — yahan listed price${listedPrice ? ` ${listedPrice}` : ''} hai, aur main listed price se kam ka wada nahi kar sakta. Chahein to main listed pack/sale bachat bata dun, ya order mein madad kar dun?`
     : `I understand, but I can't sell ${title ? `the ${title} ` : 'it '}${offer !== null ? `for $${offer} ` : 'below the listed price '}— the listed price here is${listedPrice ? ` ${listedPrice}` : ' the one on the product page'}, and I can't promise below it. Want me to show the listed pack/sale savings, or help you order?`;
@@ -5127,8 +5141,19 @@ export function privacyDataReply(
     .map((l) => l.replace(/^\[[^\]]*]\s*/, '').replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
     .filter((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
       && /\b(data|privacy|personal information)\b/i.test(l)
-      && /\b(stored|storage|encrypted|encryption|never sold|not sold|do not sell|don't sell|secure|security|protected|protection|gdpr|retention|deleted|servers?|hosted)\b/i.test(l)
-      && !/\b(billed|billing|per month|setup fee)\b/i.test(l));
+      && /\b(store|stores|stored|storage|encrypted|encryption|never sell|never sold|not sold|do not sell|don't sell|do not share|not share|secure|securely|security|protected|protection|gdpr|retention|retained|deleted|servers?|hosted|collect|collected)\b/i.test(l)
+      && !/\b(billed|billing|per month|setup fee)\b/i.test(l)
+      // External-links disclaimer is not this tenant's data policy
+      // (live brain25: "If you follow links to sites not affiliated
+      // or controlled by us, you should review their privacy and
+      // security policies…" quoted as the data answer). A line
+      // about other sites' policies evidences nothing about where
+      // this tenant stores customer data.
+      && !/\b(follow links|sites not affiliated|not affiliated or controlled|third[- ]party (sites|links|websites)|review their privacy|not responsible for the privacy|privacy or security of such sites)\b/i.test(l))
+    // Own-handling lines (we store/collect/never sell) outrank
+    // generic privacy mentions whatever order the crawl returned.
+    .sort((a, b) => Number(/\b(we|our)\b[^.]{0,60}\b(store|collect|retain|never sell|do not sell|do not share)\b/i.test(b))
+      - Number(/\b(we|our)\b[^.]{0,60}\b(store|collect|retain|never sell|do not sell|do not share)\b/i.test(a)));
   if (lines.length > 0) {
     const quoted = [...new Set(lines)].slice(0, 2).join('. ');
     return ru
@@ -6074,6 +6099,32 @@ export function bindNamedCards(cards: ProductCard[], message: string): ProductCa
   const headBases = new Set(headCards.map((c) => baseProductTitle(c.title)));
   if (headBases.size === 1) {
     return [...headCards].sort((a, b) => a.title.length - b.title.length);
+  }
+  // Duplicate records of one product under subset titles (live
+  // brain25: "Dog Cooling Vest" beside "Dog Cooling Vest
+  // Australia", both A$59.95, harness excluded by head noun) are
+  // one offer, not an ambiguity — the two-base veto made the
+  // buy-link/greet-info turns ask "konsa product?" / canned-decline
+  // whenever the ranked subset missed the vest and the dump merge
+  // brought both records in. Resolve only when the shortest base's
+  // tokens are a subset of every other base AND every base
+  // evidences the same single price; distinct same-head products
+  // (red vest / blue vest, mats at different prices) stay ambiguous.
+  if (headBases.size > 1) {
+    const bases = [...headBases].sort((a, b) => a.length - b.length);
+    const shortest = bases[0].split(/\s+/).filter(Boolean);
+    const subsetOfAll = bases.every((base) => {
+      const toks = new Set(base.split(/\s+/).filter(Boolean));
+      return shortest.every((t) => toks.has(t));
+    });
+    const singlePrices = new Set(bases.flatMap((base) =>
+      headCards.filter((c) => baseProductTitle(c.title) === base)
+        .map((c) => singleVariantPrice(c)).filter(Boolean)));
+    if (subsetOfAll && singlePrices.size === 1) {
+      return headCards
+        .filter((c) => baseProductTitle(c.title) === bases[0])
+        .sort((a, b) => a.title.length - b.title.length);
+    }
   }
   return [];
 }
@@ -7568,6 +7619,32 @@ function bindForQuantity(
   const top = scored.filter((s) => s.hits === scored[0].hits);
   const topBases = new Set(top.map((s) => baseProductTitle(s.card.title)));
   if (topBases.size === 1) return top.map((s) => s.card);
+  // Named size breaks a same-head tie (live brain25: "XL mat aur
+  // fountain dono ka total?" canned-declined — XL is a title-stop
+  // term, so XL Pet Cooling Mat tied with Snuffle/Litter mats on
+  // "mat" alone and the distinct-price veto nulled the total).
+  // When the segment names a size and exactly one tied base
+  // carries it in its title or variant labels, that is the named
+  // product; no size carrier / several carriers stay ambiguous.
+  const sizeTokens = new Set((text || '').toLowerCase()
+    .replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+    .filter((w) => /^(xs|s|m|l|xl|xxl|small|medium|large)$/.test(w)));
+  if (sizeTokens.size) {
+    const sized = top.filter((s) => {
+      const titleToks = new Set(s.card.title.toLowerCase()
+        .replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean));
+      const variantToks = new Set((s.card.variantPrices || [])
+        .flatMap((vp) => vp.variant.toLowerCase().split(/[^a-z0-9]+/))
+        .filter(Boolean));
+      return [...sizeTokens].some((t) => titleToks.has(t) || variantToks.has(t));
+    });
+    const sizedBases = new Set(sized.map((s) => baseProductTitle(s.card.title)));
+    if (sizedBases.size === 1) {
+      return scored
+        .filter((s) => baseProductTitle(s.card.title) === [...sizedBases][0])
+        .map((s) => s.card);
+    }
+  }
   // A shared category word ("cooling") tying across different base
   // products is ambiguous — decline rather than total the wrong one.
   // But a named HEAD noun breaks the tie: "two vests" is the Dog
@@ -8651,7 +8728,23 @@ export function buildReturnPolicyAnswer(
   const faultyRefund = faulty && /\bfaulty|damaged|defective\b[^.!?]{0,160}\brefund\b/i.test(kb);
   const noChangeOfMind =
     /\b(?:do not|don'?t|no)\b[^.!?]{0,40}\bchange[- ]of[- ]mind refunds?\b/i.test(kb);
-  if (!exchangeDays && !refundDays && !faulty) return null;
+  // Plain return window with no exchange/refund/faulty wording
+  // ("Returns are accepted within 30 days with receipt",
+  // "Unopened items can be returned within 14 days" — brain25
+  // multi-business neighbours): quote the tenant's own sentence
+  // so its condition (receipt/unopened) rides along, never a
+  // bare window stripped of its terms.
+  const returnSentence = kb.split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .find((s) => s.length >= 15 && s.length <= 240 && !/\?$/.test(s)
+      && /\breturns?\b|\breturned\b/i.test(s)
+      && /\bwithin\s+\d+\s*(?:business\s+)?days\b|\b\d+[- ]day\s+returns?\b/i.test(s)
+      && !/\bexchange\b/i.test(s));
+  const returnDays = returnSentence
+    ? (returnSentence.match(/within\s+(\d+)\s*(?:business\s+)?days/i)
+      || returnSentence.match(/(\d+)[- ]day\s+returns?/i))
+    : null;
+  if (!exchangeDays && !refundDays && !faulty && !returnSentence) return null;
 
   // Message-scoped shapes (brain21): a faulty ask leads with the
   // faulty route and the wrong-size postage rule is scoped to
@@ -8685,7 +8778,8 @@ export function buildReturnPolicyAnswer(
         : " The number of days a refund takes to process is not listed here — the team will confirm the exact timing once they have your photo.");
   const askedDays = msg.match(/\b(\d{1,3})\s*(?:din|days?)\b/);
   const windowDays = exchangeDays ? parseInt(exchangeDays[1], 10)
-    : refundDays ? parseInt(refundDays[1], 10) : null;
+    : refundDays ? parseInt(refundDays[1], 10)
+    : returnDays ? parseInt(returnDays[1], 10) : null;
   const lateAsk = askedDays && windowDays !== null
     && parseInt(askedDays[1], 10) > windowDays
     && /\b(return|exchange|refund|wapas)\b/.test(msg);
@@ -8713,6 +8807,8 @@ export function buildReturnPolicyAnswer(
         + `${replacementFree ? ', aur replacement bilkul free bheja jata hai' : ''}.`);
     } else if (refundDays) {
       parts.push(`Refund ${refundDays[1]} din ke andar manga ja sakta hai.`);
+    } else if (returnSentence && returnDays) {
+      parts.push(`Return ${returnDays[1]} din ke andar listed hai: ${returnSentence.replace(/[.:]+$/, '')}.`);
     }
     if (faulty) {
       parts.push(`Item faulty ya damaged aaye to ${faultyPhoto ? 'photo bhej dein, ' : ''}`
@@ -8748,6 +8844,8 @@ export function buildReturnPolicyAnswer(
     }
   } else if (refundDays) {
     parts.push(`Refunds can be requested within ${refundDays[1]} days.`);
+  } else if (returnSentence) {
+    parts.push(returnSentence.replace(/[.:]+$/, '') + '.');
   }
   if (faulty) {
     parts.push(`If your item arrives faulty or damaged, ${faultyPhoto ? 'send us a photo and ' : ''}`
@@ -8761,6 +8859,31 @@ export function buildReturnPolicyAnswer(
   return parts.length ? parts.join(' ') : null;
 }
 
+
+/**
+ * Honest language-matched fallback for a return/refund/faulty ask
+ * when the tenant KB lists no return facts the composer can parse
+ * (live brain25: faulty-refund RU fell to an EN handoff offer and
+ * damaged EN to a shipping answer — the policy chunk was outside
+ * both the ranked subset and the dump slice). Never invents a
+ * window, photo step, or refund timing; the team confirms.
+ */
+export function returnPolicyNotListedReply(
+  message: string,
+  language: VisitorLanguage = 'en',
+): string {
+  const m = (message || '').toLowerCase();
+  const faultyAsk = /\b(faulty|damaged|defective|kharab)\b/.test(m);
+  const timingAsk = /\b(kitne din|kitna time|how many days|how long|kab tak)\b/.test(m);
+  if (language === 'roman-urdu') {
+    return faultyAsk
+      ? `Sach ye hai ke faulty ya damaged item par refund/replacement ki tafseel yahan listed nahi hai${timingAsk ? ' aur refund kitne din mein process hota hai ye muddat bhi listed nahi hai' : ''}, is liye main andaza nahi lagaunga. Team exact process confirm kar degi — chahein to main aap ko team se connect kar dun?`
+      : 'Sach ye hai ke return/refund policy ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga. Team exact process confirm kar degi — chahein to main aap ko team se connect kar dun?';
+  }
+  return faultyAsk
+    ? `Honestly, what happens with a faulty or damaged item${timingAsk ? ' and how many days a refund takes to process' : ''} is not listed in the information here, so I won't guess. The team can confirm the exact process — want me to connect you with them?`
+    : "Honestly, the return and refund policy details are not listed in the information here, so I won't guess. The team can confirm the exact process — want me to connect you with them?";
+}
 
 // ─── Deterministic product / order path ─────────────────────────────
 // Product and order intent previously had no deterministic branch:

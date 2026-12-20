@@ -926,8 +926,16 @@ export function sanitizeComposedAnswer(reply: string, knowledge: string): string
   if (tail && out.slice(0, tail.index).toLowerCase().includes(tail[2].toLowerCase())) {
     out = `${out.slice(0, (tail.index ?? 0) + tail[1].length)}.`;
   }
+  // A deliberate privacy/data answer quotes the tenant's own
+  // listed handling line ("Data/privacy ke baray mein yahan ye
+  // listed hai: We store … never sell your personal
+  // information.") — stripping it as legal boilerplate left only
+  // the "more detail not listed" tail live-shaped (brain25).
+  // Boilerplate stripping still applies to every other reply.
+  const deliberatePrivacyQuote =
+    /^(Data\/privacy ke baray mein yahan ye listed hai|On data and privacy, here is what is listed):/i.test(out);
   const sentenceIsBad = (sentence: string): boolean => {
-    if (LEGAL_BOILERPLATE_RE.test(sentence)) return true;
+    if (!deliberatePrivacyQuote && LEGAL_BOILERPLATE_RE.test(sentence)) return true;
     if (isStockAssertion(sentence)) return true;
     for (const m of sentence.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) {
       if (!exactTokenInKb(m[0], kb) || isForeignContact(m[0], kb)) return true;
@@ -992,6 +1000,12 @@ function isNegatedClaim(sentence: string, claimIndex: number): boolean {
     .replace(/\bnot only\b/i, '');
   if (/\b(nahi|nahin)\b/i.test(head)
     && /\b(listed|available|hai|hain|tha|thi)\b/i.test(head)) return true;
+  // Longer RU honest-decline clause (brain25: "faulty ya damaged
+  // item par refund/replacement ki tafseel aur refund kitne din
+  // mein process hota hai, ye muddat yahan listed nahi hai"):
+  // "listed nahi" sits past the 8-word head window but still in
+  // the claim's own clause — a decline, never a promise.
+  if (/\b(listed|available)\b[^.]{0,30}\b(nahi|nahin)\b/i.test(afterClause)) return true;
   // English post-claim negation ("a money-back guarantee is not
   // listed here", brain24): same honest-decline shape.
   return /\b(is not|isn't|are not|aren't|not|never)\b[^.]{0,20}\b(listed|available|offered)\b/i.test(head);
