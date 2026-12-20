@@ -39,7 +39,7 @@ const PLATFORMS = [
 const CONFIG_OPTIONS = [
   { key: 'data-tenant-id', type: 'string', description: 'Your public tenant slug from the BurFlow dashboard (required). The widget exchanges it for a short-lived token at runtime — no API key or token goes in the snippet.' },
   { key: 'data-api-url', type: 'string (absolute URL)', description: 'BurFlow API origin. Keep the value from your dashboard snippet.' },
-  { key: 'data-primary-color', type: 'string (hex)', description: 'Primary brand color for the widget launcher and header.' },
+  { key: 'data-primary-color', type: 'string (hex)', description: 'Optional fallback colour for the launcher and header, used only until the widget loads and only when no colour is set in your BurFlow dashboard. Dashboard colours always win, and new snippets omit this attribute.' },
   { key: 'data-position', type: '"bottom-right" | "bottom-left"', description: 'Widget position on the page.' },
   { key: 'data-title', type: 'string', description: 'Optional header title override.' },
   { key: 'data-lang', type: 'string', description: 'Optional locale override, e.g. "en".' },

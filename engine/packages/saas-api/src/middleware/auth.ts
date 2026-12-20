@@ -112,7 +112,8 @@ function isDemoTenant(tenant: TenantLike, requestedId?: string): boolean {
 // Only positive hits are cached; a suspended tenant is re-checked
 // within the TTL and stale-served for at most the stale window.
 const tenantCache = new Map<string, { tenant: TenantLike; ts: number }>();
-const widgetConfigCache = new Map<string, { config: { allowedDomains?: unknown }; ts: number }>();
+type WidgetGateConfig = { allowedDomains?: unknown; allowlistRequired?: unknown; widgetPaused?: unknown };
+const widgetConfigCache = new Map<string, { config: WidgetGateConfig; ts: number }>();
 const TENANT_CACHE_TTL_MS = 60_000;
 const TENANT_CACHE_STALE_MS = 15 * 60_000;
 
@@ -206,32 +207,69 @@ export function allowedDomainsForWebsite(websiteUrl: unknown): string[] {
   return [...domains];
 }
 
+/** Operator app host (APP_URL) as an allowlist entry, or null. */
+export function appOriginDomain(): string | null {
+  const appUrl = process.env.APP_URL;
+  if (!appUrl) return null;
+  try {
+    const host = new URL(appUrl).hostname.toLowerCase().replace(/\.$/, '');
+    return host && host !== 'localhost' ? host : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Allowlist seeded at tenant creation (paired with
+ * allowlistRequired=true). Website domains when a usable website is
+ * known; otherwise just the operator app host, so the dashboard
+ * preview works while foreign embeds are refused. Empty only when
+ * neither is known — then the required flag fail-closes mint/chat
+ * until onboarding/owner adds a domain. Never invents a customer
+ * domain.
+ */
+export function initialAllowedDomains(websiteUrl?: unknown): string[] {
+  const seeded = allowedDomainsForWebsite(websiteUrl);
+  if (seeded.length > 0) return seeded;
+  const app = appOriginDomain();
+  return app ? [app] : [];
+}
+
 type OriginCheck =
   | { ok: true }
-  | { ok: false; status: number; error: string };
+  | { ok: false; status: number; error: string; code?: string };
 
 /**
  * Fail-closed origin check for one tenant.
  *
- * Decision for tenants with NO allowlist configured: allow. Legitimate
+ * Legacy tenants with NO allowlist configured: allow. Legitimate
  * embeds may not have configured one yet, and breaking them would take
  * real stores offline; the exposure is bounded by requiring the tenant to
  * exist and be servable (enforced by callers via the tenant repository),
- * short token TTLs, and rate limiting. Once an allowlist IS configured it
- * is strict: a missing/unparseable Origin (e.g. curl) or a non-matching
- * Origin is 403, and a config lookup error is 503 — never an allow.
+ * short token TTLs, and rate limiting.
+ *
+ * Tenants created after the allowlist change carry
+ * allowlistRequired=true (set at creation, never owner-editable):
+ * for them an empty allowlist is 403, so a fresh tenant is never
+ * embeddable from any origin by default. The owner kill-switch
+ * (widgetPaused) refuses mint/chat regardless of the allowlist.
+ * Once an allowlist IS configured it is strict: a missing/unparseable
+ * Origin (e.g. curl) or a non-matching Origin is 403, and a config
+ * lookup error is 503 — never an allow. A missing config row is a
+ * legacy tenant (every creation path now writes one) and stays
+ * allow-all.
  */
 export function checkAllowedOrigin(
   widgetConfigRepo: WidgetConfigRepository,
   tenantId: string,
   req: Request,
 ): OriginCheck {
-  let config: { allowedDomains?: unknown } | null;
+  let config: WidgetGateConfig | null;
   const fresh = widgetConfigCache.get(tenantId);
   if (fresh && Date.now() - fresh.ts < TENANT_CACHE_TTL_MS) {
     config = fresh.config;
   } else try {
-    config = widgetConfigRepo.get(tenantId) as { allowedDomains?: unknown } | null;
+    config = widgetConfigRepo.get(tenantId) as WidgetGateConfig | null;
     if (config) widgetConfigCache.set(tenantId, { config, ts: Date.now() });
   } catch {
     // Serve last-known allowlist during a DB stall; never widen to allow-all.
@@ -242,8 +280,16 @@ export function checkAllowedOrigin(
       return { ok: false, status: 503, error: 'Widget configuration unavailable' };
     }
   }
+  if (config?.widgetPaused === true) {
+    return { ok: false, status: 403, error: 'Widget is paused', code: 'WIDGET_PAUSED' };
+  }
   const allowed = config?.allowedDomains;
-  if (!Array.isArray(allowed) || allowed.length === 0) return { ok: true };
+  if (!Array.isArray(allowed) || allowed.length === 0) {
+    if (config?.allowlistRequired === true) {
+      return { ok: false, status: 403, error: 'Domain not allowed', code: 'ALLOWLIST_NOT_CONFIGURED' };
+    }
+    return { ok: true };
+  }
   const host = requestOriginHost(req);
   if (!host) return { ok: false, status: 403, error: 'Domain not allowed' };
   if (!originMatchesAllowlist(host, allowed as string[])) {
@@ -262,7 +308,7 @@ function validatePublicWidgetTenant(
   widgetConfigRepo: WidgetConfigRepository,
   requestedId: string,
   req: Request,
-): { ok: true; tenantId: string } | { ok: false; status: number; error: string } {
+): { ok: true; tenantId: string } | { ok: false; status: number; error: string; code?: string } {
   let tenant: TenantLike | null;
   try {
     tenant = resolveTenant(tenantRepo, requestedId);
@@ -469,9 +515,10 @@ export function requireTenant(req: Request, res: Response, next: NextFunction) {
  * fallback) — a missing header no longer bypasses it — and lookup errors
  * return 503 instead of allowing. When a tenant repository is supplied the
  * tenant must also exist, be servable, and not be a demo/hardcoded tenant
- * in production. Tenants with no allowlist configured are allowed (see
- * checkAllowedOrigin for the rationale), so legitimate embeds that have not
- * configured domains yet keep working.
+ * in production. Legacy tenants with no allowlist configured are allowed
+ * (see checkAllowedOrigin for the rationale), so legitimate embeds that
+ * have not configured domains yet keep working; allowlistRequired
+ * tenants with an empty list and paused widgets are refused.
  */
 export function requireAllowedOrigin(
   widgetConfigRepo: WidgetConfigRepository,
@@ -485,7 +532,7 @@ export function requireAllowedOrigin(
 
     if (tenantRepo) {
       const result = validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, tenantId, req);
-      if (!result.ok) return res.status(result.status).json({ error: result.error });
+      if (!result.ok) return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
       req.tenantId = result.tenantId;
       return next();
     }
@@ -494,7 +541,7 @@ export function requireAllowedOrigin(
       return res.status(404).json({ error: 'Tenant not found' });
     }
     const origin = checkAllowedOrigin(widgetConfigRepo, tenantId, req);
-    if (!origin.ok) return res.status(origin.status).json({ error: origin.error });
+    if (!origin.ok) return res.status(origin.status).json({ error: origin.error, ...(origin.code ? { code: origin.code } : {}) });
     return next();
   };
 }
@@ -525,7 +572,7 @@ export function guardPublicWidgetRoutes(
       const requestedId = typeof req.query.tenantId === 'string' ? req.query.tenantId : '';
       if (!requestedId) return next(); // route returns the 400 for a missing id
       const result = validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, requestedId, req);
-      if (!result.ok) return res.status(result.status).json({ error: result.error });
+      if (!result.ok) return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
       req.tenantId = result.tenantId;
       return next();
     }
@@ -536,7 +583,7 @@ export function guardPublicWidgetRoutes(
       let requestedId = configById[1];
       try { requestedId = decodeURIComponent(requestedId); } catch { /* keep raw */ }
       const result = validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, requestedId, req);
-      if (!result.ok) return res.status(result.status).json({ error: result.error });
+      if (!result.ok) return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
       req.tenantId = result.tenantId;
       // The route looks config up by the path segment; rewrite a slug to the
       // resolved id so it cannot fall back to demo branding for a real tenant.
@@ -598,7 +645,7 @@ export function guardPublicWidgetRoutes(
       }
       if (!claimedTenantId) return next();
       const result = validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, claimedTenantId, req);
-      if (!result.ok) return res.status(result.status).json({ error: result.error });
+      if (!result.ok) return res.status(result.status).json({ error: result.error, ...(result.code ? { code: result.code } : {}) });
       req.tenantId = result.tenantId;
       return next();
     }

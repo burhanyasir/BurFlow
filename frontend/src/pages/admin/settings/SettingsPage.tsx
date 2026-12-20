@@ -63,18 +63,20 @@ function SettingsEmpty({ icon, title, description, primaryAction }: {
 
 type Tab = SettingsTab;
 
-const TIMEZONES = [
-  'UTC', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles',
-  'Europe/London', 'Europe/Berlin', 'Europe/Paris', 'Asia/Tokyo', 'Asia/Shanghai',
-  'Asia/Kolkata', 'Australia/Sydney', 'Pacific/Auckland',
-].map(tz => ({ value: tz, label: tz }));
-
+// Chat language options are exactly the locales the widget UI ships
+// (engine/packages/widget i18n). 'en' is stored as the default and means
+// auto: the widget follows each visitor's language with English fallback
+// (see resolvePublicLocale server-side). Languages the widget cannot
+// render (ja/zh/ko/ar were offered here before) are not listed — a
+// control that cannot take effect must not be offered.
+// There is deliberately no timezone control: nothing read the stored
+// value (bookings use the visitor's timezone, dashboard dates the
+// browser's), so the select was removed rather than kept as decoration.
 const LANGUAGES = [
-  { value: 'en', label: 'English' }, { value: 'es', label: 'Spanish' },
+  { value: 'en', label: 'Auto — visitor language (English fallback)' },
+  { value: 'es', label: 'Spanish' },
   { value: 'fr', label: 'French' }, { value: 'de', label: 'German' },
   { value: 'it', label: 'Italian' }, { value: 'pt', label: 'Portuguese' },
-  { value: 'ja', label: 'Japanese' }, { value: 'zh', label: 'Chinese' },
-  { value: 'ko', label: 'Korean' }, { value: 'ar', label: 'Arabic' },
 ];
 
 // Category values map to the backend's resourceType filter.
@@ -278,7 +280,6 @@ function WorkspaceSection() {
   const { tenant } = useAuth();
   const [workspaceName, setWorkspaceName] = useState('');
   const [workspaceSlug, setWorkspaceSlug] = useState('');
-  const [timezone, setTimezone] = useState('UTC');
   const [language, setLanguage] = useState('en');
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -292,8 +293,12 @@ function WorkspaceSection() {
         if (cancelled) return;
         setWorkspaceName(t.name || '');
         setWorkspaceSlug(t.slug || '');
-        if (typeof t.settings.timezone === 'string') setTimezone(t.settings.timezone);
-        if (typeof t.settings.language === 'string') setLanguage(t.settings.language);
+        // A stored language the widget cannot render (older options)
+        // falls back to auto instead of showing a blank select.
+        if (typeof t.settings.language === 'string'
+          && LANGUAGES.some(l => l.value === t.settings.language)) {
+          setLanguage(t.settings.language);
+        }
       })
       .catch(() => { if (!cancelled) { setLoadFailed(true); addToast('Failed to load your business details', 'error'); } })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -304,7 +309,7 @@ function WorkspaceSection() {
     if (!tenant?.id || loadFailed) return;
     setSaving(true);
     try {
-      await saveMergedSettings(tenant.id, () => ({ timezone, language }), workspaceName.trim());
+      await saveMergedSettings(tenant.id, () => ({ language }), workspaceName.trim());
       addToast('Business details saved', 'success');
     } catch {
       addToast('Failed to save business details', 'error');
@@ -330,8 +335,10 @@ function WorkspaceSection() {
               {workspaceSlug || '—'}
             </p>
           </div>
-          <Select label="Timezone" options={TIMEZONES} value={timezone} onChange={e => setTimezone(e.target.value)} />
-          <Select label="Language" options={LANGUAGES} value={language} onChange={e => setLanguage(e.target.value)} />
+          <div>
+            <Select label="Chat language" options={LANGUAGES} value={language} onChange={e => setLanguage(e.target.value)} />
+            <p className="mt-1.5 text-xs text-muted-foreground">Language of the chat window on your website. Auto follows each visitor's browser language.</p>
+          </div>
           <Button onClick={handleSave} loading={saving} disabled={loadFailed || !workspaceName.trim()}>Save Changes</Button>
         </div>
         )}
@@ -428,6 +435,7 @@ function BrandingSection() {
               </div>
             </div>
           </div>
+          <p className="text-xs text-muted-foreground">Logo and colours show in the chat window on your website. A colour set on the “Chat on your website” page takes priority over the primary colour here; the secondary colour is the chat accent.</p>
           <Button onClick={handleSave} loading={saving} disabled={loadFailed}>Save Branding</Button>
         </div>
         )}

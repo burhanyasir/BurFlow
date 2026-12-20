@@ -3530,21 +3530,63 @@ export function buildGroundedExtractiveAnswer(
     pushUnit(paysUnit);
     const picked = ordered.slice(0, 3);
     if (picked.length === 0) return null;
+    // Message-scoped shapes (brain21): faulty ask leads with the
+    // faulty route, wrong-size postage scoped to wrong-size
+    // exchange; late-return day count beyond the listed window
+    // gets a direct outside-the-window answer.
+    const exchangeDaysAll = picked.join(' ')
+      .match(/exchange within (\d+) days|(\d+)[- ]day exchange/i);
+    const windowDays = exchangeDaysAll
+      ? parseInt(exchangeDaysAll[1] || exchangeDaysAll[2], 10) : null;
+    const askedDays = message.match(/\b(\d{1,3})\s*(?:din|days?)\b/i);
+    const faultyAsk = /\b(faulty|damaged|defective|kharab)\b/i.test(message);
+    const hasFaulty = /\b(faulty|damaged)\b/i.test(picked.join(' '));
+    if (askedDays && windowDays !== null
+      && parseInt(askedDays[1], 10) > windowDays
+      && /\b(return|exchange|refund|wapas)\b/i.test(message)) {
+      if (language === 'roman-urdu') {
+        return `Nahi — ${askedDays[1]} din listed ${windowDays} din ki window se bahar hai, is liye ${askedDays[1]} din baad return/exchange listed policy mein nahi aata.`
+          + (hasFaulty
+            ? ' Agar item faulty ya damaged hai to woh alag route hai: photo bhej dein, refund ya replacement offer hota hai — team se confirm kar dein.'
+            : '');
+      }
+      return `No — ${askedDays[1]} days is outside the listed ${windowDays}-day window, so a return/exchange after ${askedDays[1]} days is not covered by the listed policy.`
+        + (hasFaulty
+          ? ' If the item is faulty or damaged that is a separate route: send a photo and a refund or replacement is offered — please confirm with the team.'
+          : '');
+    }
     if (language === 'roman-urdu') {
       const parts: string[] = [];
       const priceLine = priceLineFor();
       if (priceLine) parts.push(priceLine);
-      const exchangeDays = picked.join(' ').match(/exchange within (\d+) days|(\d+)[- ]day exchange/i);
+      const exchangeDays = exchangeDaysAll;
+      if (faultyAsk && hasFaulty) {
+        parts.push('Faulty ya damaged item par photo proof ke saath refund ya replacement milta hai.');
+        if (paysUnit && exchangeDays
+          && !/\bfree returns?\b|\bwe (?:cover|pay)/i.test(paysUnit)) {
+          parts.push(`Return postage wali baat sirf size ghalat honay par ${exchangeDays[1] || exchangeDays[2]} din ke andar exchange ke liye hai — faulty case mein team photo dekh kar confirm karegi.`);
+        }
+        return parts.join(' ');
+      }
       if (exchangeDays) parts.push(`Size ghalat ho jaye to ${exchangeDays[1] || exchangeDays[2]} din ke andar exchange ho jata hai.`);
       if (paysUnit && /\bfree returns?\b|\bwe (?:cover|pay)/i.test(paysUnit)) {
         parts.push('Return postage store ki taraf se hai.');
       } else if (paysUnit) {
         parts.push('Return postage aap ko khud dena hota hai.');
       }
-      if (/\b(faulty|damaged)\b/i.test(picked.join(' '))) {
+      if (hasFaulty) {
         parts.push('Faulty ya damaged item par photo proof ke saath refund ya replacement milta hai.');
       }
       if (parts.length > (priceLine ? 1 : 0)) return parts.join(' ');
+    }
+    if (faultyAsk && hasFaulty) {
+      const faultyUnits = picked.filter((t) =>
+        /\b(faulty|damaged|photo proof)\b/i.test(t));
+      if (faultyUnits.length) {
+        return dedupeFactSentences([priceLineFor(),
+          ...faultyUnits.map((t) => (/[.!]$/.test(t) ? t : `${t}.`))]
+          .filter(Boolean).join(' ')) || null;
+      }
     }
     return dedupeFactSentences([priceLineFor(), ...picked.map((t) => (/[.!]$/.test(t) ? t : `${t}.`))]
       .filter(Boolean).join(' ')) || null;

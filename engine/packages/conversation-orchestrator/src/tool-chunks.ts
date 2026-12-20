@@ -17,17 +17,17 @@
 
 /** Visitor is asking about a free tool itself — tool chunks may answer. */
 export function queryAsksAboutTool(message: string): boolean {
-  return /\b(faq generator|generate faqs?|roi calculator|calculate (the )?roi|leaked revenue|free tools?|online tools?|generator tool|calculator tool)\b/i
+  return /\b(faq generator|generate faqs?|roi calculator|calculate (the )?roi|leaked revenue|free tools?|online tools?|generator tool|calculator tool|prompt generator|ai prompts?)\b/i
     .test(message || '')
     || /\b(generator|calculator|converter)\b/i.test(message || '');
 }
 
 const TOOL_LABEL_RE =
-  /\/tools\/|\b(faq generator|roi calculator|leaked revenue|website faq|pdf to faq|docx to faq|html to faq|notion to faq|google docs to faq|webpage to faq|chatbot roi|free tool|online tool)\b/i;
+  /\/tools\/|\b(faq generator|roi calculator|leaked revenue|website faq|pdf to faq|docx to faq|html to faq|notion to faq|google docs to faq|webpage to faq|chatbot roi|free tool|online tool|prompt generator|ai prompt)\b/i;
 
 /** Strong in-body markers of a free-tool page, whatever its title. */
 const TOOL_BODY_RE =
-  /\/tools\/[a-z0-9-]+|\b(faq generator|roi calculator|leaked revenue is|generator crawls|generator combines|generated in your browser|instant demo conversion)\b/i;
+  /\/tools\/[a-z0-9-]+|\b(faq generator|roi calculator|leaked revenue is|generator crawls|generator combines|generated in your browser|instant demo conversion|prompt generator|create high-quality ai prompts|proven frameworks like ape)\b/i;
 
 /**
  * Is this chunk a free-tool page? `label` is the chunk title and/or

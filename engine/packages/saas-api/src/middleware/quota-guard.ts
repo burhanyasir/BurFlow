@@ -9,19 +9,47 @@ export interface QuotaGuardOptions {
   getSubscription?: (tenantId: string) => EntitlementSubscription | null;
   getConversationLimit?: (plan: string) => number;
   fallbackMessage?: string;
+  /**
+   * TTL for the per-tenant monthly-count cache. Default 45s (the
+   * 30-60s band from the 2026-12-20 load hunt, mirroring the 30s
+   * tenant-row cache). 0 disables caching (every POST re-reads).
+   */
+  countCacheTtlMs?: number;
 }
+
+export const DEFAULT_QUOTA_COUNT_CACHE_TTL_MS = 45_000;
+const QUOTA_COUNT_CACHE_MAX = 1000;
+
+export type QuotaGuardHandler = RequestHandler & {
+  /** Drop cached counts (plan change, month reset, tests). */
+  invalidateQuotaCache: (tenantId?: string) => void;
+};
 
 /**
  * Blocks chat traffic with HTTP 429 when the tenant's current-month
  * conversation count has reached the active plan's conversation limit.
  * Unlimited plans (limit >= UNLIMITED_THRESHOLD) pass through.
  */
-export function createQuotaGuard(opts: QuotaGuardOptions): RequestHandler {
+export function createQuotaGuard(opts: QuotaGuardOptions): QuotaGuardHandler {
   const getLimit = opts.getConversationLimit || ((plan: string) => getPlanConfig(plan).conversationLimit);
   const fallbackMessage = opts.fallbackMessage
     || 'We have reached the conversation limit for this workspace this month. Please try again after the reset, or ask your account owner to upgrade the plan.';
+  const countCacheTtlMs = opts.countCacheTtlMs ?? DEFAULT_QUOTA_COUNT_CACHE_TTL_MS;
 
-  return (req: Request, res: Response, next: NextFunction) => {
+  // Monthly-count cache, mirroring the tenant-row cache pattern
+  // (middleware/tenant.ts): the count was a sync DB op on every chat
+  // POST, queueing on the bridge behind every other turn (load P1-3,
+  // 2026-12-20 hunt). Only the count is cached — the subscription is
+  // still read fresh, so plan upgrades/downgrades and entitlement
+  // changes apply immediately. A cached count below the limit may
+  // understate usage by the turns started inside the TTL window
+  // (bounded by the per-tenant chat limiter); a cached count at/over
+  // the limit is always revalidated fresh below, so a month reset or
+  // limit raise unblocks immediately and blocked tenants never wait
+  // out the TTL. Errors are never cached and still fail closed.
+  const countCache = new Map<string, { used: number; ts: number }>();
+
+  const handler = ((req: Request, res: Response, next: NextFunction) => {
     const tenantId = req.tenantId;
     if (!tenantId) return next();
     // Quota counts conversations, which only a chat turn (POST) can
@@ -37,7 +65,17 @@ export function createQuotaGuard(opts: QuotaGuardOptions): RequestHandler {
       const limit = getLimit(plan);
       if (isUnlimited(limit)) return next();
 
-      const used = opts.getCurrentMonthConversations(tenantId);
+      let used: number;
+      const cached = countCacheTtlMs > 0 ? countCache.get(tenantId) : undefined;
+      if (cached && Date.now() - cached.ts < countCacheTtlMs && cached.used < limit) {
+        used = cached.used;
+      } else {
+        used = opts.getCurrentMonthConversations(tenantId);
+        if (countCacheTtlMs > 0) {
+          if (countCache.size >= QUOTA_COUNT_CACHE_MAX) countCache.clear();
+          countCache.set(tenantId, { used, ts: Date.now() });
+        }
+      }
       if (used >= limit) {
         return res.status(429).json({
           error: 'Conversation limit reached for this billing period',
@@ -59,5 +97,11 @@ export function createQuotaGuard(opts: QuotaGuardOptions): RequestHandler {
         message: 'The service is temporarily unable to verify your plan limits. Please try again shortly.',
       });
     }
+  }) as QuotaGuardHandler;
+
+  handler.invalidateQuotaCache = (tenantId?: string) => {
+    if (tenantId) countCache.delete(tenantId);
+    else countCache.clear();
   };
+  return handler;
 }

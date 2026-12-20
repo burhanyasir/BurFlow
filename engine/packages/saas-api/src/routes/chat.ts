@@ -14,6 +14,7 @@ import { effectivePlanId } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { requireJsonObject, MESSAGE_MAX, isValidSessionId } from '../middleware/validate';
 import { createRateLimit } from '../middleware/rate-limit';
+import { CHAT_RATE_LIMIT_WINDOW_MS, CHAT_MAX_MESSAGES_PER_IP, CHAT_RATE_LIMIT_MESSAGE } from '../middleware/chat-load';
 import { openSessionEventStream } from '../services/takeover-events';
 import {
   processConversationBrain,
@@ -40,10 +41,13 @@ import type { DataSourceStore } from '../services/db-connector';
 
 const logger = createLogger('saas-api:chat');
 
-const RATE_LIMIT_WINDOW_MS = 60_000;
-const MAX_MESSAGES_PER_IP_OR_SESSION = 20;
+// Window/IP budget/message are shared with the mount limiter in
+// middleware/chat-load.ts (which rejects abusive POSTs before DB
+// middleware); this in-router limiter remains as defence-in-depth.
+const RATE_LIMIT_WINDOW_MS = CHAT_RATE_LIMIT_WINDOW_MS;
+const MAX_MESSAGES_PER_IP_OR_SESSION = CHAT_MAX_MESSAGES_PER_IP;
 const MAX_MESSAGES_PER_TENANT = 100;
-const RATE_LIMIT_MESSAGE = 'Rate limit exceeded. Please wait a moment before sending another message.';
+const RATE_LIMIT_MESSAGE = CHAT_RATE_LIMIT_MESSAGE;
 
 // Visitor-facing fallback: the widget chat endpoint must never answer a
 // visitor question with a 5xx or an empty bubble (eval Q18 got a Render
@@ -58,10 +62,18 @@ export const CHAT_FALLBACK_SUGGESTED_OPTIONS = [
   'Size help',
 ];
 
+// Per-IP+tenant (not per-IP alone): one tenant's abusive or busy
+// traffic from a shared NAT/office IP must not starve every other
+// tenant's visitors behind that IP, and a spoofed-Origin attacker
+// burning one tenant's budget does not consume the IP budget for
+// unrelated stores. The per-tenant cap below still bounds total
+// tenant burn; this bounds a single source against a single tenant.
+export const chatIpTenantKey = (req: { ip?: string; tenantId?: string }) =>
+  `ip-tenant:${req.ip || 'unknown'}:${req.tenantId || 'unknown'}`;
 const chatClientLimiter = createRateLimit({
   windowMs: RATE_LIMIT_WINDOW_MS,
   max: MAX_MESSAGES_PER_IP_OR_SESSION,
-  keyFn: (req) => `ip:${req.ip || 'unknown'}`,
+  keyFn: chatIpTenantKey,
   message: RATE_LIMIT_MESSAGE,
 });
 
