@@ -5,7 +5,7 @@ import {
   UsageRepository, KnowledgeBaseRepository, KbDocumentRepository,
   ApiKeyRepository, AnalyticsRepository, SubscriptionRepository,
   MessageRepository, LeadRepository, HandoffRequestRepository,
-  TeamMemberRepository, findPlanByWhopPlanId, normalizePlanId, effectivePlanId, getPlanLimits,
+  TeamMemberRepository, WidgetConfigRepository, findPlanByWhopPlanId, normalizePlanId, effectivePlanId, getPlanLimits,
   PAST_DUE_GRACE_DAYS, PAST_DUE_GRACE_ACTION,
 } from '@conversation-engine/saas-core';
 import { parseWhopEvent, whopEventAction } from './whop-webhooks';
@@ -14,6 +14,7 @@ import { validateUUID } from '../middleware/validate';
 import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
 import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
 import { getVisitorFunnelSummary } from '../services/visitor-behavior';
+import { initialAllowedDomains, invalidateWidgetAuthCache } from '../middleware/auth';
 
 const logger = createLogger('saas-api:owner-admin');
 
@@ -38,6 +39,7 @@ export function createOwnerAdminRoutes(
   signupEventRepo: any,
   db: any,
   knowledgeDb?: any,
+  widgetConfigRepo?: WidgetConfigRepository,
 ): Router {
   const router = Router();
 
@@ -527,6 +529,20 @@ export function createOwnerAdminRoutes(
 
       const user = userRepo.create({ email, password, name: name.trim() });
       const tenant = tenantRepo.create({ name: name.trim(), ownerId: user.id });
+      // Operator-created tenant: same fail-closed default as signup —
+      // app-host-only seed + allowlistRequired until the owner adds
+      // their domain (dashboard banner prompts them).
+      if (widgetConfigRepo) {
+        try {
+          widgetConfigRepo.upsert(tenant.id, {
+            companyName: tenant.name,
+            allowedDomains: initialAllowedDomains(undefined),
+            allowlistRequired: true,
+            widgetPaused: false,
+          });
+          invalidateWidgetAuthCache(tenant.id);
+        } catch { /* seed must not fail tenant creation */ }
+      }
 
       const normalizedPlan = plan && VALID_PLANS.includes(plan) ? normalizePlanId(plan) : 'free';
       const now = new Date().toISOString();

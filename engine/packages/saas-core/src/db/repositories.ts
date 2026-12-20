@@ -1418,6 +1418,8 @@ export class WidgetConfigRepository {
     if (data.greeting) { cols.push('greeting'); vals.push(data.greeting); }
     if (data.launcherText) { cols.push('launcher_text'); vals.push(data.launcherText); }
     if (data.allowedDomains) { cols.push('allowed_domains'); vals.push(JSON.stringify(data.allowedDomains)); }
+    if (data.allowlistRequired !== undefined) { cols.push('allowlist_required'); vals.push(data.allowlistRequired ? 1 : 0); }
+    if (data.widgetPaused !== undefined) { cols.push('widget_paused'); vals.push(data.widgetPaused ? 1 : 0); }
     if (data.autoOpen !== undefined) { cols.push('auto_open'); vals.push(data.autoOpen ? 1 : 0); }
     if (data.autoOpenDelay) { cols.push('auto_open_delay'); vals.push(data.autoOpenDelay); }
     if (data.businessProfile !== undefined) { cols.push('business_profile'); vals.push(JSON.stringify(data.businessProfile)); }
@@ -1448,6 +1450,10 @@ export class WidgetConfigRepository {
       companyName: row.company_name, greeting: row.greeting,
       launcherText: row.launcher_text,
       allowedDomains: JSON.parse(row.allowed_domains || '[]'),
+      // Legacy rows (pre-migration-024 / column absent) read as false:
+      // allow-all + not paused, exactly today's behaviour.
+      allowlistRequired: row.allowlist_required === 1 || row.allowlist_required === true,
+      widgetPaused: row.widget_paused === 1 || row.widget_paused === true,
       autoOpen: !!row.auto_open, autoOpenDelay: row.auto_open_delay,
       businessProfile: row.business_profile ? JSON.parse(row.business_profile) : undefined,
       starterOptions: row.starter_options ? JSON.parse(row.starter_options) : undefined,

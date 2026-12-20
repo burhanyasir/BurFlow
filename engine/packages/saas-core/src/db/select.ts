@@ -65,7 +65,7 @@ export function createPrimaryDatabase(opts: CreatePrimaryDatabaseOptions): SqlDa
  * new file in engine/migrations — the migrations test asserts this matches
  * the highest version on disk, so the two cannot drift silently.
  */
-export const LATEST_REQUIRED_MIGRATION = '023';
+export const LATEST_REQUIRED_MIGRATION = '024';
 
 export function assertSaaSMigrationsApplied(db: SqlDatabase): void {
   if (!isPostgresDatabase(db)) return;

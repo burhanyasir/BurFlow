@@ -10,6 +10,7 @@ import {
 } from '../middleware/validate';
 import { isSafeImageUrl, isHexColor } from '../utils/branding-validation';
 import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '../utils/reauth';
+import { initialAllowedDomains, allowedDomainsForWebsite, appOriginDomain, invalidateWidgetAuthCache } from '../middleware/auth';
 
 /**
  * settings is stored as a wholesale JSON object, but settings.branding
@@ -172,6 +173,21 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
         // Lead alerts go to the owner until they configure another address.
         notificationEmail: owner?.email || req.user.email,
       });
+      // Seed the widget allowlist from the workspace website before
+      // any snippet is shown (onboarding Step 2 -> embed step), and
+      // mark the tenant allowlistRequired so an empty list can never
+      // mean embeddable-from-anywhere for a new workspace.
+      if (opts?.widgetConfigRepo) {
+        try {
+          opts.widgetConfigRepo.upsert(tenant.id, {
+            companyName: tenant.name,
+            allowedDomains: initialAllowedDomains(normalizedWebsite),
+            allowlistRequired: true,
+            widgetPaused: false,
+          });
+          invalidateWidgetAuthCache(tenant.id);
+        } catch { /* config seed must not fail workspace creation */ }
+      }
       applyExplicitIndustry(tenant.id, industry);
       // Fresh JWT scoped to the new tenant: the caller's existing token is
       // scoped to their previous workspace, so every later onboarding call
@@ -244,6 +260,24 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
 
       const updated = tenantRepo.update(tenant.id, { name, settings: nextSettings });
       if (!updated) return res.status(500).json({ error: 'Failed to update tenant' });
+      // Onboarding saveWorkspace lands here with the website: seed its
+      // domains before the embed step shows the snippet. Only when the
+      // list is empty or still just the operator app host — an
+      // owner-curated list is never rewritten from here.
+      if (opts?.widgetConfigRepo && normalizedWebsite) {
+        try {
+          const existing = opts.widgetConfigRepo.get(tenant.id);
+          const current = existing?.allowedDomains || [];
+          const app = appOriginDomain();
+          if (current.length === 0 || current.every((d) => d === app)) {
+            const seeded = allowedDomainsForWebsite(normalizedWebsite);
+            if (seeded.length > 0) {
+              opts.widgetConfigRepo.upsert(tenant.id, { allowedDomains: seeded });
+              invalidateWidgetAuthCache(tenant.id);
+            }
+          }
+        } catch { /* seeding is best-effort; owner editor can fix it */ }
+      }
       applyExplicitIndustry(tenant.id, industry);
       res.json({ tenant: { id: updated.id, name: updated.name, settings: updated.settings, ...tenantBusiness(updated) } });
     } catch (err: any) {

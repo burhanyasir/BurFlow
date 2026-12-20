@@ -1,5 +1,4 @@
 import { SITE_URL } from './site.ts';
-import { safeHexColor } from './branding-safe.ts';
 
 /**
  * Single source of truth for every BurFlow widget install snippet
@@ -38,6 +37,12 @@ export type WidgetSnippetPlatform = 'vanilla' | 'react' | 'wordpress' | 'shopify
 export interface WidgetSnippetOptions {
   /** Public tenant identifier (slug) carried by the snippet. */
   tenantId: string;
+  /**
+   * @deprecated No longer emitted into the snippet. A hardcoded
+   * data-primary-color froze the widget colour at install time; the
+   * owner's dashboard colour is fetched at runtime and wins. Kept in the
+   * options shape so existing callers do not break.
+   */
   primaryColor?: string;
   position?: string;
 }
@@ -70,19 +75,16 @@ function normalizePosition(position?: string): 'bottom-right' | 'bottom-left' {
 }
 
 function scriptTag(options: WidgetSnippetOptions): string {
-  // Stored colours from legacy/other-writer rows are only carried into a
-  // customer-pasted snippet when they are plain hex; anything else is
-  // dropped rather than escaped into code/attribute context.
-  const primaryColor = safeHexColor(options.primaryColor);
+  // No data-primary-color: the widget fetches the owner's dashboard
+  // colour at runtime, so colour changes reach installed sites without
+  // re-pasting the snippet. (Legacy snippets that still carry the
+  // attribute keep working — the widget treats it as fallback only.)
   const attrs = [
     `src="${escapeAttr(WIDGET_SCRIPT_URL)}"`,
     `data-tenant-id="${escapeAttr(options.tenantId)}"`,
     `data-api-url="${escapeAttr(WIDGET_API_URL)}"`,
-    primaryColor ? `data-primary-color="${escapeAttr(primaryColor)}"` : null,
     `data-position="${normalizePosition(options.position)}"`,
-  ]
-    .filter(Boolean)
-    .join(' ');
+  ].join(' ');
   return `<script ${attrs}></script>`;
 }
 
@@ -97,7 +99,6 @@ export function buildWidgetSnippet(
   options: WidgetSnippetOptions,
 ): string {
   const tag = scriptTag(options);
-  const primaryColor = safeHexColor(options.primaryColor);
   switch (platform) {
     case 'react':
       return [
@@ -113,9 +114,6 @@ export function buildWidgetSnippet(
         `    script.dataset.burflowWidget = 'true';`,
         `    script.dataset.tenantId = '${escapeSingleQuoted(options.tenantId)}';`,
         `    script.dataset.apiUrl = '${WIDGET_API_URL}';`,
-        ...(primaryColor
-          ? [`    script.dataset.primaryColor = '${escapeSingleQuoted(primaryColor)}';`]
-          : []),
         `    script.dataset.position = '${normalizePosition(options.position)}';`,
         `    document.body.appendChild(script);`,
         `  }, []);`,

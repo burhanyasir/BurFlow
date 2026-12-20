@@ -295,6 +295,7 @@ describe('P0-2 widget verify whitelist', () => {
   it('never returns alert emails or webhook URLs to a widget-token holder', async () => {
     tenantRepo.update(ownerTenantId, { subscriptionStatus: 'active' } as any);
     const patch = await request('PATCH', '/api/widget/config', {
+      allowedDomains: ['dashboard.example.com'],
       greeting: 'Hello there',
       notificationEmail: 'alerts@test.com',
       slackWebhookUrl: 'https://hooks.slack.com/services/T000/B000/SECRET',
@@ -306,7 +307,7 @@ describe('P0-2 widget verify whitelist', () => {
 
     const minted = await request('POST', '/api/widget/token', {}, ownerToken);
     expect(minted.status).toBe(200);
-    const res = await request('POST', '/api/widget/verify', { token: minted.body.token });
+    const res = await request('POST', '/api/widget/verify', { token: minted.body.token }, undefined, { Origin: 'https://dashboard.example.com' });
     expect(res.status).toBe(200);
     expect(res.body.valid).toBe(true);
     expect(res.body.config.greeting).toBe('Hello there');
@@ -326,7 +327,7 @@ describe('P0-2 widget verify whitelist', () => {
 
   it('public config endpoint strips private business-profile fields too', async () => {
     const minted = await request('POST', '/api/widget/token', {}, ownerToken);
-    const res = await request('GET', `/api/widget/config?token=${encodeURIComponent(minted.body.token)}`);
+    const res = await request('GET', `/api/widget/config?token=${encodeURIComponent(minted.body.token)}`, undefined, undefined, { Origin: 'https://dashboard.example.com' });
     expect(res.status).toBe(200);
     const serialized = JSON.stringify(res.body);
     expect(serialized).not.toContain('owner-private@test.com');

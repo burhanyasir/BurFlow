@@ -90,7 +90,7 @@ import {
   ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
   termInText, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
-  singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply,
+  singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply,
   isIntentChangeToPricing,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
@@ -3101,7 +3101,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // message only, so a real question can never be swallowed here.
   // Intensified thanks ("thanks a lot" live 2026-12-19, "thank you
   // very much") are the same ack class — whole message only.
-  const thanksAck = /^(?:thanks?(?:\s+(?:you|u))?(?:\s+(?:so much|very much|a lot|alot))?|thank\s?you(?:\s+(?:so much|very much))?|thnks|thnx|thanx|thx|ty|(?:bohat\s+|bahut\s+)?shukriya(?:\s+bohat)?|shukria|meherbani)(?:\s+(?:bhai|bro|yaar|yar|ji|please))?[\s.!?]*$/i.test(message.trim());
+  const thanksAck = /^(?:thanks?(?:\s+(?:you|u))?|thank\s?you|thnks|thnx|thanx|thx|ty|(?:bohat\s+|bahut\s+)?shukriya|shukria|meherbani)(?:\s+(?:so much|very much|a lot|alot|bohat|bahut))?(?:\s+(?:bhai|bro|yaar|yar|ji|please))?[\s.!?]*$/i.test(message.trim());
   const ackReply = thanksAck
     || /^(?:ok(?:ay)?|alright|cool|great|nice|perfect|got it|understood|sounds good|theek hai|acha|accha|hmm+|wow)(?:\s+(?:bhai|bro|yaar|yar|ji|please))?[\s.!?]*$/i.test(message.trim())
     ? (visitorLanguage === 'roman-urdu'
@@ -3405,7 +3405,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       // hai?" after Pro price, brain20): resolve the feature
       // against the prior plan context + own-KB evidence.
       || followUpFeatureReply(routingMessage, capability, kbAll, visitorLanguage, historyTexts)
-      || planLimitReply(routingMessage, capability, kbAll, visitorLanguage)
+      || planLimitReply(routingMessage, capability, kbAll, visitorLanguage, historyTexts)
       || planComparisonReply(routingMessage, capability, kbAll, visitorLanguage)
       || planDetailReply(routingMessage, capability, kbAll, visitorLanguage);
     const genericCanned = !!declineReply
@@ -4017,8 +4017,27 @@ buyingIntentDetected: memory.buyingIntentDetected,
   const petSafetyReply = tenantOwnKnowledge && petSafetyAsk
     ? petAgeSpeciesSafetyReply(routingMessage, allCards, groundingKnowledge, visitorLanguage)
     : null;
+  // Brain21 composers: medical/vet claim, haggle/price-match,
+  // direct origin, two-product bundle price. Each answers only
+  // from this tenant's listed evidence (honest not-listed
+  // otherwise) and wins over a generic decline / signup template
+  // for the same turn; safety/filler/capability keep precedence.
+  const brain21Reply = tenantOwnKnowledge && !fillerReply && !capabilityReply
+    && !clinicSafetyReply(message, visitorLanguage)
+    ? medicalClaimReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
+      || haggleReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        allCards, visitorLanguage, anchorHistoryTexts)
+      || originReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
+      || bundlePriceReply(routingMessage, allCards, visitorLanguage)
+    : null;
   let advancedAnswer = tenantOwnKnowledge ? (
-    switchReply ? switchReply
+    brain21Reply ? brain21Reply
+    : switchReply ? switchReply
     : petSafetyReply ? petSafetyReply
     // Wrong-size follow-up ("And if the size is wrong?") is an
     // exchange question: policy terms, never the size list.
@@ -4026,7 +4045,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // General return-policy ask: complete terms composed from the
     // tenant's parsed policy facts, never a partial chunk quote
     // with page chrome (live 2026-12-18).
-    : isReturnPolicyAsk(routingMessage) ? buildReturnPolicyAnswer(groundingKnowledge, visitorLanguage)
+    : isReturnPolicyAsk(routingMessage) ? buildReturnPolicyAnswer(groundingKnowledge, visitorLanguage, routingMessage)
     // Quantity/pack ask ("What if I buy two vests?"): deterministic
     // total-first answer from typed pack data, never a model
     // per-unit pitch with no total.
@@ -4045,7 +4064,8 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // and filler replies keep precedence.
   if (advancedAnswer && declineReply && !fillerReply && !capabilityReply
     && !clinicSafetyReply(message, visitorLanguage)
-    && ((switchReply && advancedAnswer === switchReply)
+    && ((brain21Reply && advancedAnswer === brain21Reply)
+      || (switchReply && advancedAnswer === switchReply)
       || (petSafetyReply && advancedAnswer === petSafetyReply)
       || (salesIntent === 'comparison' && advancedAnswer.includes('•')
         && /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(declineReply))
@@ -4073,7 +4093,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump) {
-        advancedAnswer = buildReturnPolicyAnswer(dump, visitorLanguage);
+        advancedAnswer = buildReturnPolicyAnswer(dump, visitorLanguage, routingMessage);
         if (advancedAnswer) groundingKnowledge = `${groundingKnowledge}\n${dump}`;
       }
     } catch {}
@@ -4886,7 +4906,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // with product context. Other deterministic flows above keep
   // precedence; a vague-best clarifying reply yields to real cards.
   let orderFlow: ProductOrderFlow | null = null;
-  if (tenantOwnKnowledge && !advancedAnswer && (!declineReply || vagueBestDecline)) {
+  // Buying intent wins over a generic canned decline (brain21
+  // live: "order kese karun, link do" canned-declined because
+  // the decline table set declineReply before the order flow
+  // could run). Specific declines keep precedence.
+  const genericCannedForOrder = !!declineReply
+    && /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(declineReply);
+  if (tenantOwnKnowledge && !advancedAnswer
+    && (!declineReply || vagueBestDecline || genericCannedForOrder)) {
     const profileUrl = businessProfile?.cta?.link
       || (businessProfile as any)?.websiteUrl || (businessProfile as any)?.website
       || ((businessProfile as any)?.domain
@@ -4907,7 +4934,9 @@ buyingIntentDetected: memory.buyingIntentDetected,
     }
     if (orderFlow) {
       advancedAnswer = orderFlow.reply;
-      if (vagueBestDecline) { declineReply = null; vagueBestDecline = false; }
+      if (vagueBestDecline || genericCannedForOrder) {
+        declineReply = null; vagueBestDecline = false;
+      }
     }
   }
   if (!declineReply && scopeProtectedReply && !quantityAsk && !multiItemAsk
@@ -5358,6 +5387,15 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // ungrounded (live WagBreeze "price value" generic decline).
   const isBarePriceReply = !!barePriceReplyText
     && enrichedResponse === barePriceReplyText;
+  // Brain21 deterministic replies (medical claim / haggle /
+  // origin / bundle) are grounded by construction from tenant
+  // cards/KB + the visitor's own offer/claim words — the
+  // verifier read the visitor's $50 offer and denied 100% claim
+  // as ungrounded platform speech and replaced them with the
+  // generic decline.
+  const isBrain21Reply = !!brain21Reply
+    && (enrichedResponse === brain21Reply
+      || enrichedResponse.includes(brain21Reply.slice(0, 60)));
   const isQuantityReply = (!!quantityAsk || multiItemAsk) && !!advancedAnswer
     && enrichedResponse === advancedAnswer
     && /\d+\.\d{2}/.test(enrichedResponse);
@@ -5457,7 +5495,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
-  if (tenantOwnKnowledge && !isOrderFlowReply && !isFillerReply && !isQuantityReply && !isBarePriceReply) {
+  if (tenantOwnKnowledge && !isOrderFlowReply && !isFillerReply && !isQuantityReply && !isBarePriceReply && !isBrain21Reply) {
     const preVerifyResponse = enrichedResponse;
     enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
     if (enrichedResponse === OUT_OF_KNOWLEDGE_REPLY && preVerifyResponse !== OUT_OF_KNOWLEDGE_REPLY) {
@@ -5562,7 +5600,7 @@ funnelStage: ciResult.funnelStage,
     buttonCTR: Object.fromEntries(Object.entries(telemetrySnapshot.byButton).map(([buttonId, record]) => [buttonId, record.ctr])),
   };
 
-  if (!isOrderFlowReply && !isFillerReply && !isQuantityReply && !isBarePriceReply) enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
+  if (!isOrderFlowReply && !isFillerReply && !isQuantityReply && !isBarePriceReply && !isBrain21Reply) enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
   // Natural qualification on buying intent: one question, once.
   const qualify = tenantOwnBusiness && !declineReply && !orderFlow
     ? qualificationPrompt(message, historyTexts, visitorLanguage, capability) : null;

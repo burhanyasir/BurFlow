@@ -252,6 +252,8 @@ function migrate(db: Database.Database): void {
       greeting TEXT DEFAULT 'Hello! How can I help you today?',
       launcher_text TEXT DEFAULT 'Chat with us',
       allowed_domains TEXT DEFAULT '[]',
+      allowlist_required INTEGER NOT NULL DEFAULT 0,
+      widget_paused INTEGER NOT NULL DEFAULT 0,
       auto_open INTEGER DEFAULT 0,
       auto_open_delay INTEGER DEFAULT 3,
       business_profile TEXT,
@@ -1033,6 +1035,12 @@ function migrate(db: Database.Database): void {
   // widget locale failed on the SQLite backend only).
   try { db.exec(`ALTER TABLE widget_configs ADD COLUMN locale TEXT;`); } catch {}
   try { db.exec(`ALTER TABLE widget_configs ADD COLUMN accent_color TEXT;`); } catch {}
+
+  // Allowlist fail-closed flag + owner kill-switch (migration 024 on
+  // PG). DEFAULT 0 keeps every legacy tenant on today's allow-all
+  // behaviour; only tenants created after this change set the flag.
+  try { db.exec(`ALTER TABLE widget_configs ADD COLUMN allowlist_required INTEGER NOT NULL DEFAULT 0;`); } catch {}
+  try { db.exec(`ALTER TABLE widget_configs ADD COLUMN widget_paused INTEGER NOT NULL DEFAULT 0;`); } catch {}
 
   // KB indexing job queue (migration 011 on PG). There was no SQLite
   // ensure for this table at all, so KbJobQueue enqueue/poll and the

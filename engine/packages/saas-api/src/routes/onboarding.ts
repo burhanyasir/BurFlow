@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { OnboardingProgressRepository, ConversationRepository, MessageRepository, UsageRepository, KbDocumentRepository, KnowledgeBaseRepository, UserRepository, WidgetConfigRepository, TenantRepository } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
-import { authMiddleware, isDemoSeedAllowed, allowedDomainsForWebsite } from '../middleware/auth';
+import { authMiddleware, isDemoSeedAllowed, allowedDomainsForWebsite, appOriginDomain, invalidateWidgetAuthCache } from '../middleware/auth';
 import { requireJsonObject, validateRequiredString, validationError } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
 import { canonicalBusinessType } from '@conversation-engine/conversation-orchestrator';
@@ -96,17 +96,23 @@ export function createOnboardingRoutes(
         // are server-derived only (verify-install, chat, seed endpoint);
         // client claims are ignored.
       });
-      // Seed the widget domain allowlist from the onboarding website when
-      // none is configured yet (signup may not have captured one), so the
-      // widget is not embeddable from any origin by default. A configured
-      // allowlist is never overwritten here.
-      if (widgetConfigRepo && primaryWebsite) {
+      // Seed the widget domain allowlist from the onboarding website
+      // before the embed step shows the snippet (signup/Google may not
+      // have captured one; a fresh tenant may carry only the operator
+      // app host). Uses this request's website or the stored one, so
+      // reaching the embed step always re-checks. An owner-curated
+      // list (anything beyond empty/app-host-only) is never rewritten.
+      const seedWebsite = primaryWebsite || existing.primaryWebsite;
+      if (widgetConfigRepo && seedWebsite) {
         try {
-          const existing = widgetConfigRepo.get(req.user.tenantId!);
-          if (!existing?.allowedDomains?.length) {
-            const seeded = allowedDomainsForWebsite(primaryWebsite);
+          const existingConfig = widgetConfigRepo.get(req.user.tenantId!);
+          const current = existingConfig?.allowedDomains || [];
+          const app = appOriginDomain();
+          if (current.length === 0 || current.every((d) => d === app)) {
+            const seeded = allowedDomainsForWebsite(seedWebsite);
             if (seeded.length > 0) {
               widgetConfigRepo.upsert(req.user.tenantId!, { allowedDomains: seeded });
+              invalidateWidgetAuthCache(req.user.tenantId!);
             }
           }
         } catch (err: any) {

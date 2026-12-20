@@ -6,7 +6,9 @@ import { existsSync, rmSync } from 'fs';
 import { createDatabase, UserRepository, TenantRepository, RefreshTokenRepository, WidgetConfigRepository } from '@conversation-engine/saas-core';
 import { authMiddleware } from '../middleware/auth';
 import { createAuthRoutes } from '../routes/auth';
-import { createWidgetRoutes } from '../routes/widget';
+import {
+  createWidgetRoutes, publicWidgetConfig, resolveEffectiveWidgetColors, resolvePublicLocale,
+} from '../routes/widget';
 import jwt from 'jsonwebtoken';
 
 describe('widget branding & customization API', () => {
@@ -284,5 +286,109 @@ describe('widget branding & customization API', () => {
     const res = await request('GET', `/api/widget/config?token=${widgetToken}`, undefined, undefined, { Origin: 'https://example.com' });
     expect(res.status).toBe(200);
     expect(res.body.companyName).toBe('WagBreeze');
+  });
+
+  // P2-2 (sell-gate hunt 2026-12-20): dead dashboard controls.
+  it('autoDetectTheme off stops detected colours applying; on/unset allows them', () => {
+    const detected = { detectedPrimaryColor: '#abcdef', detectedHeaderBg: '#fedcba' };
+    expect(resolveEffectiveWidgetColors({ ...detected, autoDetectTheme: false }).effectivePrimary).toBe('#006248');
+    expect(resolveEffectiveWidgetColors({ ...detected, autoDetectTheme: false }).effectiveHeaderBg).toBe('#006248');
+    expect(resolveEffectiveWidgetColors({ ...detected, autoDetectTheme: true }).effectivePrimary).toBe('#abcdef');
+    expect(resolveEffectiveWidgetColors({ ...detected, autoDetectTheme: true }).effectiveHeaderBg).toBe('#fedcba');
+    // Unset matches the dashboard toggle default (on) and column default.
+    expect(resolveEffectiveWidgetColors(detected).effectivePrimary).toBe('#abcdef');
+    // Owner colours win regardless of the toggle.
+    const owner = { ...detected, primaryColor: '#123123', customHeaderBg: '#0f172a' };
+    expect(resolveEffectiveWidgetColors({ ...owner, autoDetectTheme: true }).effectivePrimary).toBe('#123123');
+    expect(resolveEffectiveWidgetColors({ ...owner, autoDetectTheme: false }).effectiveHeaderBg).toBe('#0f172a');
+    expect(resolveEffectiveWidgetColors({ ...owner, autoDetectTheme: false }).ownerPrimaryColor).toBe('#123123');
+    // No owner colour -> ownerPrimaryColor absent, so a legacy embed
+    // colour can still serve as fallback in the widget.
+    expect(resolveEffectiveWidgetColors(detected).ownerPrimaryColor).toBeUndefined();
+  });
+
+  it('Settings branding is a fallback for logo/primary/secondary; widget values win', () => {
+    const branding = {
+      logoUrl: 'https://cdn.example.com/settings-logo.png',
+      primaryColor: '#123abc',
+      secondaryColor: '#654321',
+      language: 'es',
+    };
+    const fromSettings: any = publicWidgetConfig({}, false, branding);
+    expect(fromSettings.logoUrl).toBe('https://cdn.example.com/settings-logo.png');
+    expect(fromSettings.ownerPrimaryColor).toBe('#123abc');
+    expect(fromSettings.effectivePrimary).toBe('#123abc');
+    expect(fromSettings.accentColor).toBe('#654321');
+    expect(fromSettings.locale).toBe('es');
+
+    const widgetWins: any = publicWidgetConfig({
+      logoUrl: 'https://cdn.example.com/widget-logo.png',
+      primaryColor: '#006248',
+      accentColor: '#111111',
+      locale: 'fr',
+    }, false, branding);
+    expect(widgetWins.logoUrl).toBe('https://cdn.example.com/widget-logo.png');
+    expect(widgetWins.ownerPrimaryColor).toBe('#006248');
+    expect(widgetWins.accentColor).toBe('#111111');
+    expect(widgetWins.locale).toBe('fr');
+
+    // Unsafe stored branding never reaches visitors.
+    const unsafe: any = publicWidgetConfig({}, false, {
+      logoUrl: 'javascript:alert(1)', primaryColor: 'red;}', secondaryColor: 'url(x)',
+    });
+    expect(unsafe.logoUrl).toBeUndefined();
+    expect(unsafe.ownerPrimaryColor).toBeUndefined();
+    expect(unsafe.accentColor).toBeUndefined();
+  });
+
+  it('chat language: en/unset/unsupported means auto, supported forces locale', () => {
+    expect(resolvePublicLocale({}, { language: 'es' })).toBe('es');
+    expect(resolvePublicLocale({}, { language: 'en' })).toBeUndefined();
+    expect(resolvePublicLocale({}, { language: 'ja' })).toBeUndefined();
+    expect(resolvePublicLocale({}, {})).toBeUndefined();
+    expect(resolvePublicLocale({ locale: 'de' }, { language: 'es' })).toBe('de');
+  });
+
+  it('public GET serves Settings branding logo/accent/language and honours autoDetect off', async () => {
+    const tenant = tenantRepoRef.findByOwner((jwt.decode(ownerToken) as any).sub)[0];
+    tenantRepoRef.update(tenant.id, {
+      settings: {
+        language: 'es',
+        branding: {
+          companyName: 'WagBreeze',
+          logoUrl: 'https://cdn.example.com/settings-logo.png',
+          primaryColor: '#123abc',
+          secondaryColor: '#654321',
+        },
+      },
+    } as any);
+    // Owner never picked a widget colour; scanner detected one, but the
+    // owner turned auto-detect off, so Settings primary must apply.
+    widgetConfigRepo.upsert(tenant.id, {
+      primaryColor: null, customPrimaryColor: null, customHeaderBg: null,
+      logoUrl: null, accentColor: null,
+      detectedPrimaryColor: '#abcdef', detectedHeaderBg: '#fedcba',
+      autoDetectTheme: false,
+    } as any);
+    // Direct repo writes bypass the route's 60s config cache; a real
+    // dashboard save invalidates it, so do the same here.
+    const bust = await request('PATCH', '/api/widget/config', { autoDetectTheme: false }, ownerToken);
+    expect(bust.status).toBe(200);
+    const res = await request('GET', `/api/widget/config?token=${widgetToken}`, undefined, undefined, { Origin: 'https://example.com' });
+    expect(res.status).toBe(200);
+    expect(res.body.logoUrl).toBe('https://cdn.example.com/settings-logo.png');
+    expect(res.body.accentColor).toBe('#654321');
+    expect(res.body.ownerPrimaryColor).toBe('#123abc');
+    expect(res.body.effectivePrimary).toBe('#123abc');
+    expect(res.body.effectiveHeaderBg).toBe('#123abc');
+    expect(res.body.locale).toBe('es');
+
+    // Same via the no-token public endpoint.
+    const pub = await request('GET', `/api/widget/config/${tenant.slug}`, undefined, undefined, { Origin: 'https://example.com' });
+    expect(pub.status).toBe(200);
+    expect(pub.body.logoUrl).toBe('https://cdn.example.com/settings-logo.png');
+    expect(pub.body.accentColor).toBe('#654321');
+    expect(pub.body.ownerPrimaryColor).toBe('#123abc');
+    expect(pub.body.locale).toBe('es');
   });
 });
