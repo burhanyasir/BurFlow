@@ -3462,12 +3462,16 @@ export class WebsiteScanRepository {
     return row ? this.mapRow(row) : null;
   }
 
-  listDueScans(nowIso: string): WebsiteScan[] {
+  listDueScans(nowIso: string, limit = 20): WebsiteScan[] {
+    // Bounded + oldest-first: an unbounded due list let one tick queue
+    // every tenant's rescan behind the slowest crawl (scanner P1-1).
+    const capped = Math.max(1, Math.min(100, Math.floor(limit) || 20));
     const rows = this.db.prepare(
       `SELECT * FROM website_scans
        WHERE next_scan_at IS NOT NULL AND next_scan_at <= ? AND status IN ('queued','completed','failed')
-       ORDER BY next_scan_at ASC`
-    ).all(nowIso) as any[];
+       ORDER BY next_scan_at ASC, created_at ASC
+       LIMIT ?`
+    ).all(nowIso, capped) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
@@ -3535,10 +3539,21 @@ export class WebsiteScanRepository {
   }
 
   markFailed(id: string, error: string): void {
-    const now = new Date().toISOString();
+    const now = new Date();
+    // Advance next_scan_at on failure (scanner P1-1): leaving it in the
+    // past made the 60s scheduler re-crawl a failing site every tick
+    // forever, starving other tenants. Scheduled scans retry after a
+    // backoff shorter than their cadence (daily -> 6h, weekly -> 24h)
+    // so a transient outage still recovers the same day/week; manual
+    // scans clear the due time and never auto-retry.
+    const row = this.db.prepare('SELECT schedule FROM website_scans WHERE id = ?').get(id) as any;
+    const backoffMs = row?.schedule === 'daily' ? 6 * 60 * 60 * 1000
+      : row?.schedule === 'weekly' ? 24 * 60 * 60 * 1000
+      : null;
+    const nextScanAt = backoffMs === null ? null : new Date(now.getTime() + backoffMs).toISOString();
     this.db.prepare(
-      `UPDATE website_scans SET status = 'failed', last_error = ?, completed_at = ?, updated_at = ? WHERE id = ?`
-    ).run(error, now, now, id);
+      `UPDATE website_scans SET status = 'failed', last_error = ?, completed_at = ?, next_scan_at = ?, updated_at = ? WHERE id = ?`
+    ).run(error, now.toISOString(), nextScanAt, now.toISOString(), id);
   }
 
   updateSchedule(id: string, schedule: ScanSchedule, nextScanAt?: string): void {
@@ -3594,6 +3609,16 @@ export class ScannedPageRepository {
   listByScan(scanId: string): ScannedPage[] {
     const rows = this.db.prepare(
       'SELECT * FROM scanned_pages WHERE scan_id = ? ORDER BY crawled_at ASC'
+    ).all(scanId) as any[];
+    return rows.map(r => this.mapRow(r));
+  }
+
+  /** Page metadata only (no full content) for status polling (P2-5). */
+  listMetadataByScan(scanId: string): ScannedPage[] {
+    const rows = this.db.prepare(
+      `SELECT id, scan_id, tenant_id, url, title, content_hash, status,
+              crawled_at, created_at, updated_at
+       FROM scanned_pages WHERE scan_id = ? ORDER BY crawled_at ASC`
     ).all(scanId) as any[];
     return rows.map(r => this.mapRow(r));
   }

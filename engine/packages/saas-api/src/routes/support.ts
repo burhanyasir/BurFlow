@@ -436,29 +436,37 @@ export function createSupportRoutes(
           leadRepo: new LeadRepository(db),
           onHandoffCreated: (handoff, conversation) => {
             try {
+              // No early return when the widget config row is missing:
+              // tenant/team fallback below is exactly for that tenant.
               const wc = widgetConfigRepo.get(tenantId);
-              if (!wc) return;
-              const config: LeadNotificationConfig = {
-                notificationEmail: wc.notificationEmail,
-                slackWebhookUrl: wc.slackWebhookUrl,
-                customWebhookUrl: wc.customWebhookUrl,
-                alertEmails: wc.alertEmails,
-                notifyThreshold: wc.notifyThreshold,
-              };
               const tenant = tenantRepo.findById(tenantId);
+              const tenantSettings: Record<string, unknown> =
+                (tenant?.settings && typeof tenant.settings === 'object') ? tenant.settings as any : {};
+              const config: LeadNotificationConfig = {
+                notificationEmail: wc?.notificationEmail,
+                slackWebhookUrl: wc?.slackWebhookUrl
+                  || (typeof tenantSettings.slackWebhookUrl === 'string' && tenantSettings.slackWebhookUrl
+                    ? tenantSettings.slackWebhookUrl : undefined),
+                customWebhookUrl: wc?.customWebhookUrl,
+                alertEmails: wc?.alertEmails,
+                notifyThreshold: wc?.notifyThreshold,
+                emailLeadAlerts: tenantSettings.emailLeadAlerts !== false,
+              };
               const teamEmails = teamMemberRepo ? teamMemberRepo.findByTenant(tenantId).map(m => m.email) : [];
               dispatchLeadAlerts(mailer, {
                 config,
                 tenantNotificationEmail: tenant?.notificationEmail,
                 teamEmails,
+                // A human was explicitly requested: never suppressed
+                // by the sales-qualified lead-alert threshold.
+                bypassThreshold: true,
                 lead: {
                   id: handoff.id,
                   tenantId,
                   sessionId,
                   conversationId: conversation.id,
-                  email: 'visitor',
-                  name: 'Website Visitor',
-                  leadScore: 100,
+                  // Honest fields only: no invented email/score.
+                  name: 'Website Visitor (human requested)',
                   buyingIntent: 'high',
                   source: 'widget_handoff',
                   createdAt: now,

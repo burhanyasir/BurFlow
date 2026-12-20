@@ -385,7 +385,13 @@ export interface PersistCrawledPagesResult {
   chunksStored: number;
   pagesStored: number;
   embeddedChunks: number;
+  /** Chunks dropped by the per-crawl budget (P1-3); 0 normally. */
+  chunksTruncated: number;
 }
+
+/** Per-crawl chunk budgets (scanner P1-3), mirroring the scanner caps. */
+export const MAX_PERSIST_CHUNKS_PER_CRAWL = 8_000;
+export const MAX_PERSIST_CHUNKS_PER_PAGE = 500;
 
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (c) => '\\' + c);
@@ -822,12 +828,28 @@ export async function persistCrawledPages(
 ): Promise<PersistCrawledPagesResult> {
   const { db, tenantId } = opts;
 
-  // Group by sourceUrl, chunking each page.
+  // Group by sourceUrl, chunking each page, under per-page and
+  // per-crawl chunk budgets so embedding/DB cost is bounded (P1-3).
+  // Pages past the total cap are skipped entirely, keeping any
+  // previously stored chunks for them.
   const bySource = new Map<string, { title: string; chunks: Array<{ content: string; metadata: Record<string, unknown> }> }>();
+  let plannedChunks = 0;
+  let chunksTruncated = 0;
   for (const page of opts.pages) {
     if (!page.sourceUrl || !page.content?.trim()) continue;
-    const pieces = chunkPageText(page.content);
+    let pieces = chunkPageText(page.content);
+    if (pieces.length > MAX_PERSIST_CHUNKS_PER_PAGE) {
+      chunksTruncated += pieces.length - MAX_PERSIST_CHUNKS_PER_PAGE;
+      pieces = pieces.slice(0, MAX_PERSIST_CHUNKS_PER_PAGE);
+    }
+    const room = MAX_PERSIST_CHUNKS_PER_CRAWL - plannedChunks;
+    if (room <= 0) { chunksTruncated += pieces.length; continue; }
+    if (pieces.length > room) {
+      chunksTruncated += pieces.length - room;
+      pieces = pieces.slice(0, room);
+    }
     if (pieces.length === 0) continue;
+    plannedChunks += pieces.length;
     let entry = bySource.get(page.sourceUrl);
     if (!entry) {
       entry = { title: page.title || '', chunks: [] };
@@ -838,21 +860,27 @@ export async function persistCrawledPages(
       entry.chunks.push({ content: piece, metadata: page.metadata || {} });
     }
   }
-  if (bySource.size === 0) return { chunksStored: 0, pagesStored: 0, embeddedChunks: 0 };
+  if (bySource.size === 0) return { chunksStored: 0, pagesStored: 0, embeddedChunks: 0, chunksTruncated };
 
   // Embed everything up front; a provider failure must not lose the
   // knowledge itself — chunks then rely on keyword ranking.
   const allChunks = [...bySource.values()].flatMap((e) => e.chunks);
   let embeddings: Array<number[] | null> = allChunks.map(() => null);
   if (opts.embedTexts) {
-    try {
-      const vectors = await opts.embedTexts(allChunks.map((c) => c.content));
-      embeddings = allChunks.map((_, i) => {
-        const v = vectors[i];
-        return Array.isArray(v) && v.length > 0 ? v : null;
-      });
-    } catch {
-      embeddings = allChunks.map(() => null);
+    // Batched (64) instead of one unbounded embedding array; a failed
+    // batch degrades only those chunks to keyword ranking.
+    const EMBED_BATCH = 64;
+    for (let i = 0; i < allChunks.length; i += EMBED_BATCH) {
+      const batch = allChunks.slice(i, i + EMBED_BATCH);
+      try {
+        const vectors = await opts.embedTexts(batch.map((c) => c.content));
+        batch.forEach((_, j) => {
+          const v = vectors[j];
+          embeddings[i + j] = Array.isArray(v) && v.length > 0 ? v : null;
+        });
+      } catch {
+        // embeddings stay null for this batch
+      }
     }
   }
 
@@ -901,7 +929,13 @@ export async function persistCrawledPages(
     ).run(entry.chunks.length, now, documentId, tenantId);
   }
 
-  return { chunksStored, pagesStored: bySource.size, embeddedChunks };
+  if (chunksTruncated > 0) {
+    console.warn(
+      `[knowledge-indexing] crawl for tenant ${tenantId} truncated: ${chunksTruncated} chunk(s) ` +
+      `beyond the per-crawl budget (${MAX_PERSIST_CHUNKS_PER_CRAWL}) were not indexed.`,
+    );
+  }
+  return { chunksStored, pagesStored: bySource.size, embeddedChunks, chunksTruncated };
 }
 
 /**

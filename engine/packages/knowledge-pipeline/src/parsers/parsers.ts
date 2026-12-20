@@ -783,7 +783,16 @@ export async function parseSitemapUrl(
   fetchImpl?: typeof fetch,
   headers: Record<string, string> = {},
   allowPrivateHosts = false,
+  rootHost?: string,
 ): Promise<string[]> {
+  // P2-2: child sitemaps are fetched only when same-site (host or
+  // www/apex) as the site being crawled — checked BEFORE any fetch,
+  // so a sitemap index cannot make BurFlow GET third-party URLs.
+  const siteKey = (h: string) => h.toLowerCase().replace(/^www\./, '');
+  let effectiveRootHost = rootHost;
+  if (!effectiveRootHost) {
+    try { effectiveRootHost = new URL(sitemapUrl).hostname; } catch { effectiveRootHost = ''; }
+  }
   if (depth > 3 || budget.remaining <= 0) return [];
   const urls: string[] = [];
   try {
@@ -793,25 +802,33 @@ export async function parseSitemapUrl(
     // before blog/page sitemaps, and only a bounded number of them, so
     // a huge sitemap index cannot eat the whole crawl job.
     const childSitemaps: string[] = [];
+    let sawSitemapIndex = false;
     const sitemapRegex = /<sitemap[^>]*>[\s\S]*?<loc[^>]*>([^<]+)<\/loc>[\s\S]*?<\/sitemap>/gi;
     let match: RegExpExecArray | null;
     while ((match = sitemapRegex.exec(xml)) !== null) {
-      childSitemaps.push(match[1].trim());
+      sawSitemapIndex = true;
+      const child = match[1].trim().replace(/&amp;/gi, '&');
+      try {
+        const parsed = new URL(child);
+        if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+          || siteKey(parsed.hostname) !== siteKey(effectiveRootHost || '')) continue;
+      } catch { continue; }
+      childSitemaps.push(child);
     }
-    if (childSitemaps.length > 0) {
+    if (sawSitemapIndex) {
       const rank = (u: string) => /product/i.test(u) ? 0 : /collection|categor/i.test(u) ? 1 : /page/i.test(u) ? 2 : 3;
       childSitemaps.sort((a, b) => rank(a) - rank(b));
       for (const child of childSitemaps) {
         if (budget.remaining <= 0 || budget.childSitemapsLeft <= 0) break;
         budget.childSitemapsLeft--;
-        const childUrls = await parseSitemapUrl(child, depth + 1, budget, fetchImpl, headers, allowPrivateHosts);
+        const childUrls = await parseSitemapUrl(child, depth + 1, budget, fetchImpl, headers, allowPrivateHosts, effectiveRootHost);
         urls.push(...childUrls);
       }
       return [...new Set(urls)].slice(0, 1000);
     }
     const urlRegex = /<loc[^>]*>([^<]+)<\/loc>/gi;
     while ((match = urlRegex.exec(xml)) !== null && budget.remaining > 0) {
-      const href = match[1].trim();
+      const href = match[1].trim().replace(/&amp;/gi, '&');
       if (href.startsWith('http')) {
         urls.push(href);
         budget.remaining--;
@@ -846,7 +863,15 @@ export interface CrawlOptions {
   fetchImpl?: typeof fetch;
   /** Test/dev seam: allow private hosts and skip DNS validation. */
   allowPrivateHosts?: boolean;
+  /** Whole-crawl wall-clock budget override (default 120s). */
+  wallClockBudgetMs?: number;
+  /** Cap on total extracted document text per crawl (chars). */
+  maxTotalTextChars?: number;
 }
+
+/** Max links taken from one page (scanner P1-2: link-farm pages). */
+export const CRAWLER_MAX_LINKS_PER_PAGE = 500;
+export const CRAWLER_MAX_TOTAL_TEXT_CHARS = 16_000_000;
 
 function normalizeUrl(urlStr: string): string {
   try {
@@ -1320,7 +1345,10 @@ export class WebsiteCrawler implements WebCrawler {
     const onProgress = options?.onProgress;
     const concurrency = Math.min(Math.max(options?.concurrency ?? 4, 1), 8);
     const wallClockStart = Date.now();
-    const WALL_CLOCK_BUDGET_MS = 120000;
+    const WALL_CLOCK_BUDGET_MS = options?.wallClockBudgetMs ?? 120000;
+    const maxTotalTextChars = options?.maxTotalTextChars ?? CRAWLER_MAX_TOTAL_TEXT_CHARS;
+    let totalTextChars = 0;
+    let budgetTruncated = false;
     this.activeOptions = options || {};
 
     try {
@@ -1369,12 +1397,15 @@ export class WebsiteCrawler implements WebCrawler {
       }
 
       const visited = new Set<string>();
+      // P1-2: bounded queue/seen — a link-farm site cannot grow them
+      // without limit while only maxPages will ever be fetched.
+      const visitedCap = Math.max(50, Math.min(1_000, maxPages * 5));
       const results: ParsedDocument[] = [];
       const queue = PriorityQueue<{ url: string; depth: number; score: number }>((a, b) => b.score - a.score);
       const parser = new HtmlParser();
       const enqueue = (itemUrl: string, depth: number, score: number) => {
         const key = normalizeUrl(itemUrl);
-        if (visited.has(key)) return;
+        if (visited.has(key) || visited.size >= visitedCap) return;
         visited.add(key);
         queue.push({ url: itemUrl, depth, score });
       };
@@ -1461,9 +1492,29 @@ export class WebsiteCrawler implements WebCrawler {
         );
         for (const doc of batchDocs) {
           if (!doc) continue;
+          const room = maxTotalTextChars - totalTextChars;
+          if (room <= 0) { budgetTruncated = true; continue; }
+          if (doc.content.length > room) {
+            doc.content = doc.content.slice(0, room);
+            budgetTruncated = true;
+          }
+          totalTextChars += doc.content.length;
           results.push(doc);
           if (onProgress) onProgress(results.length, queue.size());
         }
+        if (budgetTruncated) break;
+      }
+      if (budgetTruncated) {
+        options?.onWarning?.(
+          `Crawl stopped at its text budget (${maxTotalTextChars} characters) after ${results.length} page(s); ` +
+          'the rest of the site was not read this crawl.',
+        );
+      } else if (queue.size() > 0 && results.length < maxPages
+        && Date.now() - wallClockStart > WALL_CLOCK_BUDGET_MS) {
+        options?.onWarning?.(
+          `Crawl stopped at its ${Math.round(WALL_CLOCK_BUDGET_MS / 1000)}s time budget after ${results.length} page(s); ` +
+          'the rest of the site was not read this crawl.',
+        );
       }
       const pages = results.slice(0, maxPages);
 
@@ -1521,18 +1572,23 @@ export class WebsiteCrawler implements WebCrawler {
 
   private extractLinks(html: string, baseUrl: string): string[] {
     const links: string[] = [];
+    const seenLinks = new Set<string>();
     const regex = /<a[^>]+href=["']([^"']+)["']/gi;
     let match: RegExpExecArray | null;
     while ((match = regex.exec(html)) !== null) {
-      const href = match[1];
+      if (links.length >= CRAWLER_MAX_LINKS_PER_PAGE) break;
+      const href = match[1].replace(/&amp;/gi, '&');
       if (/^(mailto:|tel:|javascript:|#)/.test(href)) continue;
       if (/\.(pdf|zip|png|jpg|jpeg|gif|svg|ico|css|js|woff|woff2|ttf|eot)$/i.test(href)) continue;
       try {
         const absolute = new URL(href, baseUrl).href;
-        if (absolute.startsWith('http')) links.push(absolute);
+        if (absolute.startsWith('http') && !seenLinks.has(absolute)) {
+          seenLinks.add(absolute);
+          links.push(absolute);
+        }
       } catch {}
     }
-    return [...new Set(links)];
+    return links;
   }
 
   private extractNavLinks(html: string): Set<string> {
@@ -1543,6 +1599,7 @@ export class WebsiteCrawler implements WebCrawler {
       const linkRegex = /<a[^>]+href=["']([^"']+)["']/gi;
       let linkMatch: RegExpExecArray | null;
       while ((linkMatch = linkRegex.exec(navMatch[2])) !== null) {
+        if (navLinks.size >= CRAWLER_MAX_LINKS_PER_PAGE) break;
         try {
           const path = new URL(linkMatch[1], 'http://x').pathname;
           navLinks.add(path);
@@ -1565,9 +1622,39 @@ type PriorityQueue<T> = {
 };
 
 function PriorityQueue<T>(comparator: (a: T, b: T) => number): PriorityQueue<T> {
+  // Real binary heap (P1-2): push/pop are O(log n); the old version
+  // re-sorted the whole array on every push and shift()ed on pop.
   const heap: T[] = [];
-  const push = (item: T) => { heap.push(item); heap.sort(comparator); };
-  const pop = () => heap.shift();
+  const push = (item: T) => {
+    heap.push(item);
+    let i = heap.length - 1;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (comparator(heap[i], heap[parent]) >= 0) break;
+      [heap[i], heap[parent]] = [heap[parent], heap[i]];
+      i = parent;
+    }
+  };
+  const pop = (): T | undefined => {
+    if (heap.length === 0) return undefined;
+    const top = heap[0];
+    const last = heap.pop() as T;
+    if (heap.length > 0) {
+      heap[0] = last;
+      let i = 0;
+      for (;;) {
+        const left = i * 2 + 1;
+        const right = left + 1;
+        let best = i;
+        if (left < heap.length && comparator(heap[left], heap[best]) < 0) best = left;
+        if (right < heap.length && comparator(heap[right], heap[best]) < 0) best = right;
+        if (best === i) break;
+        [heap[i], heap[best]] = [heap[best], heap[i]];
+        i = best;
+      }
+    }
+    return top;
+  };
   const size = () => heap.length;
   return { push, pop, size };
 }

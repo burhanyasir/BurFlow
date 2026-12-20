@@ -330,6 +330,8 @@ export function createLeadRoutes(
         leadRepo,
         send: (payload) => getEmailService().send(payload),
         emailConfigured: isEmailConfigured,
+        replyToForTenant: (tenantId) => tenantRepo?.findById(tenantId)?.notificationEmail,
+        businessNameForTenant: (tenantId) => tenantRepo?.findById(tenantId)?.name,
       }, req.tenantId!);
       res.json(result);
     } catch (err: any) {
@@ -509,7 +511,13 @@ export function createLeadRoutes(
       // honestly (sent/failed/no_email/not_configured) on the booking.
       if (['confirmed', 'declined', 'cancelled'].includes(status) || slotChanged || declineChanged) {
         let businessName: string | null = null;
-        try { businessName = tenantRepo?.findById(req.tenantId!)?.name || null; } catch { /* generic */ }
+        let replyTo: string | null = null;
+        try {
+          const tenant = tenantRepo?.findById(req.tenantId!);
+          businessName = tenant?.name || null;
+          // Visitor replies land in the tenant inbox, not BurFlow's.
+          replyTo = tenant?.notificationEmail || null;
+        } catch { /* generic */ }
         const outcome = await notifyVisitor(
           {
             ...updatedBooking,
@@ -520,6 +528,7 @@ export function createLeadRoutes(
           businessName,
           new Date(),
           isEmailConfigured(),
+          { replyTo },
         );
         // Merge ONLY the outcome into the fresh booking, and only if
         // this exact decision is still current. The email await is a

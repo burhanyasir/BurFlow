@@ -81,6 +81,11 @@ export interface ReminderDispatchDeps {
   now?: () => Date;
   /** Per-send timeout override (tests); defaults to EMAIL_SEND_TIMEOUT_MS. */
   sendTimeoutMs?: number;
+  /** Tenant inbox visitor replies land in (Reply-To). Without it the
+   *  reminder copy does not invite an email reply. */
+  replyToForTenant?: (tenantId: string) => string | null | undefined;
+  /** Tenant display name for reminder copy. */
+  businessNameForTenant?: (tenantId: string) => string | null | undefined;
 }
 
 export interface ReminderDispatchResult {
@@ -251,7 +256,9 @@ async function dispatchForTenant(
           continue;
         }
         const payload = buildReminderEmail(
-          { ...booking, email: booking.email || lead.email || null });
+          { ...booking, email: booking.email || lead.email || null },
+          deps.businessNameForTenant?.(tenantId),
+          { replyTo: deps.replyToForTenant?.(tenantId) });
         if (!payload) {
           // Phone-only visitor: no email reminder exists to send.
           const dueAtUtc = reminder.dueAtUtc;

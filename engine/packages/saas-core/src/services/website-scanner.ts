@@ -34,6 +34,14 @@ export interface ScannerOptions {
   locale?: string;
   /** Tenant currency, e.g. 'AUD' — sent as storefront currency cookie. */
   currency?: string;
+  /** Per-scan wall-clock deadline override (ms). Default scales with pageLimit. */
+  scanDeadlineMs?: number;
+  /** Cap on total extracted page text per scan (chars). */
+  maxTotalTextChars?: number;
+  /** Cap on total chunks indexed per scan. */
+  maxTotalChunks?: number;
+  /** Max scans crawling at once in this process (global semaphore). */
+  maxConcurrentScans?: number;
 }
 
 export interface ScanStartOptions {
@@ -134,22 +142,42 @@ export function extractTitle(html: string): string {
   return titleMatch[1].replace(MULTI_WHITESPACE, ' ').trim();
 }
 
-export function extractLinks(html: string, base: string): string[] {
+/** Max links taken from one page (scanner P1-2: link-farm pages). */
+export const MAX_LINKS_PER_PAGE = 500;
+/** Queue/seen cap as a multiple of the page limit (scanner P1-2). */
+export const QUEUE_CAP_MULTIPLE = 5;
+export const MAX_TOTAL_TEXT_CHARS = 16_000_000;
+export const MAX_TOTAL_CHUNKS = 8_000;
+export const MAX_CHUNKS_PER_PAGE = 500;
+export const DEFAULT_MAX_CONCURRENT_SCANS = 3;
+
+export function extractLinks(html: string, base: string, limit = MAX_LINKS_PER_PAGE): string[] {
   const links: string[] = [];
+  const seenLinks = new Set<string>();
   let match: RegExpExecArray | null;
   LINK_PATTERN.lastIndex = 0;
   while ((match = LINK_PATTERN.exec(html)) !== null) {
-    const raw = match[1].trim();
+    if (links.length >= limit) break;
+    const raw = match[1].trim().replace(/&amp;/gi, '&');
     if (!raw || raw.startsWith('javascript:') || raw.startsWith('mailto:') || raw.startsWith('tel:') || raw.startsWith('#')) continue;
     try {
       const resolved = new URL(raw, base);
       resolved.hash = '';
-      links.push(resolved.toString());
+      const href = resolved.toString();
+      if (seenLinks.has(href)) continue;
+      seenLinks.add(href);
+      links.push(href);
     } catch {
       // ignore malformed links
     }
   }
   return links;
+}
+
+/** Same site for sitemap fetches: identical host, or www/apex pair. */
+export function isSameSiteHost(url: URL, root: URL): boolean {
+  const key = (h: string) => h.toLowerCase().replace(/^www\./, '');
+  return key(url.hostname) === key(root.hostname);
 }
 
 export function isSameOrigin(url: URL, root: URL): boolean {
@@ -250,13 +278,108 @@ export interface CrawlDetailedResult {
   failures: number;
   /** URLs that answered 404/410: absence is proven, sweep may proceed. */
   gone: number;
+  /** True when a budget (deadline/text cap) cut the crawl short: absence
+   *  in this crawl is NOT proof a baseline page is deleted. */
+  truncated: boolean;
+}
+
+interface QueueItem { url: string; depth: number; priority: number; seq: number }
+
+/** Binary max-heap by (priority desc, depth asc, insertion order).
+ *  Replaces re-sorting the whole queue every batch of 4 (P1-2). */
+export class CrawlQueue {
+  private heap: QueueItem[] = [];
+  private seq = 0;
+  get size(): number { return this.heap.length; }
+  private before(a: QueueItem, b: QueueItem): boolean {
+    if (a.priority !== b.priority) return a.priority > b.priority;
+    if (a.depth !== b.depth) return a.depth < b.depth;
+    return a.seq < b.seq;
+  }
+  push(url: string, depth: number, priority: number): void {
+    const item: QueueItem = { url, depth, priority, seq: this.seq++ };
+    const heap = this.heap;
+    heap.push(item);
+    let i = heap.length - 1;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (!this.before(heap[i], heap[parent])) break;
+      [heap[i], heap[parent]] = [heap[parent], heap[i]];
+      i = parent;
+    }
+  }
+  pop(): QueueItem | undefined {
+    const heap = this.heap;
+    if (heap.length === 0) return undefined;
+    const top = heap[0];
+    const last = heap.pop()!;
+    if (heap.length > 0) {
+      heap[0] = last;
+      let i = 0;
+      for (;;) {
+        const left = i * 2 + 1;
+        const right = left + 1;
+        let best = i;
+        if (left < heap.length && this.before(heap[left], heap[best])) best = left;
+        if (right < heap.length && this.before(heap[right], heap[best])) best = right;
+        if (best === i) break;
+        [heap[i], heap[best]] = [heap[best], heap[i]];
+        i = best;
+      }
+    }
+    return top;
+  }
 }
 
 export class WebsiteScannerService {
+  // Global (per-process) scan semaphore + per-tenant single-flight
+  // (P1-3): parallel startScan calls used to run unbounded concurrent
+  // crawls because cancelRunning only flips a DB flag. One scanner
+  // instance serves the API process and one the orchestrator, so
+  // instance state is the process cap. Cross-process exclusion still
+  // needs a DB lease (P2-7, not in this batch).
+  private activeScans = 0;
+  private scanWaiters: Array<() => void> = [];
+  private tenantChains = new Map<string, Promise<void>>();
+
   constructor(
     private deps: ScannerDeps,
     private options: ScannerOptions = {},
   ) {}
+
+  private async acquireScanSlot(): Promise<() => void> {
+    const max = Math.max(1, Math.min(8, this.options.maxConcurrentScans || DEFAULT_MAX_CONCURRENT_SCANS));
+    if (this.activeScans >= max) {
+      if (this.scanWaiters.length >= 100) {
+        throw new Error('Scan queue is full right now; please retry in a few minutes.');
+      }
+      await new Promise<void>((resolve) => this.scanWaiters.push(resolve));
+    }
+    this.activeScans += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.activeScans -= 1;
+      this.scanWaiters.shift()?.();
+    };
+  }
+
+  /** Serialize scans per tenant; other tenants proceed in parallel. */
+  private async withTenantLock<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.tenantChains.get(tenantId) || Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>((resolve) => { release = resolve; });
+    const chain = previous.then(() => mine);
+    this.tenantChains.set(tenantId, chain);
+    await previous.catch(() => undefined);
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.tenantChains.get(tenantId) === chain) this.tenantChains.delete(tenantId);
+    }
+  }
 
   startScan(tenantId: string, rootUrl: string, opts: ScanStartOptions = {}): WebsiteScan {
     if (isPrivateHost(validateRootUrl(rootUrl).hostname) && !this.options.allowPrivateHosts) {
@@ -297,6 +420,29 @@ export class WebsiteScannerService {
     const scan = this.deps.scanRepo.findById(scanId);
     if (!scan) throw new Error(`Scan ${scanId} not found`);
     if (scan.status === 'cancelled') return scan;
+    // Tenant lock first, then the global slot, so a queued same-tenant
+    // scan never holds a global slot while waiting (no deadlock).
+    return this.withTenantLock(scan.tenantId, async () => {
+      let release: (() => void) | undefined;
+      try {
+        release = await this.acquireScanSlot();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.deps.scanRepo.markFailed(scanId, message);
+        return this.deps.scanRepo.findById(scanId)!;
+      }
+      try {
+        return await this.runScanLocked(scanId);
+      } finally {
+        release();
+      }
+    });
+  }
+
+  private async runScanLocked(scanId: string): Promise<WebsiteScan> {
+    const scan = this.deps.scanRepo.findById(scanId);
+    if (!scan) throw new Error(`Scan ${scanId} not found`);
+    if (scan.status === 'cancelled') return scan;
 
     this.deps.scanRepo.markRunning(scanId);
 
@@ -320,13 +466,14 @@ export class WebsiteScannerService {
       // once marked, the next scan's baseline excludes them and their
       // chunks could never be swept. Keep them in the baseline until
       // a complete crawl proves deletion.
-      if (!this.canSweepDeletedPages(scan, crawled, statusByUrl, detailed.failures)) {
+      if (!this.canSweepDeletedPages(scan, crawled, statusByUrl, detailed.failures + (detailed.truncated ? 1 : 0))) {
         for (const [url, status] of [...statusByUrl.entries()]) {
           if (status === 'deleted') statusByUrl.delete(url);
         }
       }
       this.persistPageStates(scan, statusByUrl, crawled);
-      const chunksIndexed = await this.syncKnowledgeBase(scan, crawled, statusByUrl);
+      const sync = await this.syncKnowledgeBase(scan, crawled, statusByUrl);
+      const chunksIndexed = sync.chunksWritten;
       const chunksSwept = this.sweepDeletedPages(scan, crawled, statusByUrl);
       if (chunksIndexed > 0 || chunksSwept > 0) {
         try { this.deps.onKnowledgeChanged?.(scan.tenantId); } catch { /* cache TTL will expire */ }
@@ -369,7 +516,10 @@ export class WebsiteScannerService {
         counts,
         // Surface non-fatal warnings on the completed scan (shown in
         // the dashboard) instead of dropping them after the crawl.
-        warning: detailed.warnings.length > 0 ? `Warning: ${detailed.warnings.join(' ')}` : undefined,
+        warning: (() => {
+          const all = [...detailed.warnings, ...(sync.warning ? [sync.warning] : [])];
+          return all.length > 0 ? `Warning: ${all.join(' ')}` : undefined;
+        })(),
         brandTone,
         primaryCtas,
         confidenceScore,
@@ -377,14 +527,18 @@ export class WebsiteScannerService {
       });
       return this.deps.scanRepo.findById(scanId)!;
     } catch (err) {
+      // A scan cancelled/superseded mid-crawl keeps its cancelled
+      // status; markFailed would overwrite it (and reschedule it).
+      const current = this.deps.scanRepo.findById(scanId);
+      if (current?.status === 'cancelled') return current;
       const message = err instanceof Error ? err.message : String(err);
       this.deps.scanRepo.markFailed(scanId, message);
       return this.deps.scanRepo.findById(scanId)!;
     }
   }
 
-  async processDueScans(nowIso = new Date().toISOString()): Promise<WebsiteScan[]> {
-    const due = this.deps.scanRepo.listDueScans(nowIso);
+  async processDueScans(nowIso = new Date().toISOString(), limit = 20): Promise<WebsiteScan[]> {
+    const due = this.deps.scanRepo.listDueScans(nowIso, limit);
     const results: WebsiteScan[] = [];
     for (const scan of due) {
       results.push(await this.runScan(scan.id));
@@ -428,6 +582,8 @@ export class WebsiteScannerService {
     pageLimit: number,
     fetchImpl: typeof fetch,
     timeoutMs: number,
+    deadlineAt?: number,
+    isCancelled?: () => boolean,
   ): Promise<string[]> {
     const cap = Math.max(5, Math.ceil(pageLimit * 0.75));
     const collected: string[] = [];
@@ -437,32 +593,43 @@ export class WebsiteScannerService {
     // a capped body. redirect:'follow' + res.text() let a sitemap bounce
     // the scanner into private hosts or stream an unbounded body.
     const fetchText = (url: string): Promise<string | null> =>
-      this.fetchHtml(fetchImpl, url, timeoutMs, false, true);
+      this.fetchHtml(fetchImpl, url, timeoutMs, false, true, deadlineAt);
 
     const parseLocs = (xml: string): string[] => {
       const locs: string[] = [];
       const re = /<loc[^>]*>([^<]+)<\/loc>/gi;
       let m: RegExpExecArray | null;
-      while ((m = re.exec(xml)) !== null) locs.push(m[1].trim());
+      while ((m = re.exec(xml)) !== null) locs.push(m[1].trim().replace(/&amp;/gi, '&'));
       return locs;
     };
 
     for (const path of ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']) {
-      if (collected.length > 0) break;
+      if (collected.length > 0 || isCancelled?.()) break;
       const xml = await fetchText(`${root.origin}${path}`);
       if (!xml) continue;
-      const childSitemaps = [...xml.matchAll(/<sitemap[^>]*>[\s\S]*?<loc[^>]*>([^<]+)<\/loc>[\s\S]*?<\/sitemap>/gi)]
-        .map((m) => m[1].trim());
-      if (childSitemaps.length > 0) {
+      const rawChildSitemaps = [...xml.matchAll(/<sitemap[^>]*>[\s\S]*?<loc[^>]*>([^<]+)<\/loc>[\s\S]*?<\/sitemap>/gi)];
+      const childSitemaps = rawChildSitemaps
+        .map((m) => m[1].trim().replace(/&amp;/gi, '&'))
+        // P2-2: same-site (host or www/apex) check BEFORE fetching a
+        // child sitemap — a sitemap index must not make BurFlow GET
+        // arbitrary third-party URLs.
+        .filter((child) => {
+          try {
+            const parsed = new URL(child);
+            return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+              && isSameSiteHost(parsed, root);
+          } catch { return false; }
+        });
+      if (rawChildSitemaps.length > 0) {
         const rank = (u: string) => /product/i.test(u) ? 0 : /collection|categor/i.test(u) ? 1 : /page/i.test(u) ? 2 : 3;
         childSitemaps.sort((a, b) => rank(a) - rank(b));
         for (const child of childSitemaps.slice(0, 8)) {
-          if (collected.length >= 1000) break;
+          if (collected.length >= 1000 || isCancelled?.()) break;
           const childXml = await fetchText(child);
-          if (childXml) collected.push(...parseLocs(childXml));
+          if (childXml) collected.push(...parseLocs(childXml).slice(0, 1000 - collected.length));
         }
       } else {
-        collected.push(...parseLocs(xml));
+        collected.push(...parseLocs(xml).slice(0, 1000));
       }
     }
 
@@ -489,18 +656,32 @@ export class WebsiteScannerService {
     const fetchImpl = this.options.fetchImpl || globalThis.fetch;
     const timeoutMs = this.options.timeoutMs || 10_000;
     const concurrency = Math.min(Math.max(this.options.concurrency || 4, 1), 8);
+    // P1-3 total budgets: wall-clock deadline (scales with page limit,
+    // hard-capped), total extracted text, bounded queue/seen.
+    const deadlineMs = this.options.scanDeadlineMs
+      || Math.min(600_000, Math.max(120_000, 120_000 + scan.pageLimit * 1_000));
+    const deadlineAt = Date.now() + deadlineMs;
+    const maxTotalTextChars = this.options.maxTotalTextChars || MAX_TOTAL_TEXT_CHARS;
+    const seenCap = Math.max(50, Math.min(2_500, scan.pageLimit * QUEUE_CAP_MULTIPLE));
+    const warnings: string[] = [];
+    let truncated = false;
+    let totalTextChars = 0;
+    const remainingMs = () => deadlineAt - Date.now();
 
     const seen = new Set<string>();
-    const queue: { url: string; depth: number; priority: number }[] = [];
+    const queue = new CrawlQueue();
     const enqueue = (url: string, depth: number) => {
-      if (seen.has(url)) return;
+      if (seen.has(url) || seen.size >= seenCap) return;
       seen.add(url);
-      queue.push({ url, depth, priority: this.urlPriority(url) });
+      queue.push(url, depth, this.urlPriority(url));
     };
     // Homepage always first; sitemap seeds are capped/prioritised.
     enqueue(scan.rootUrl, 0);
     if (scan.maxDepth > 0) {
-      for (const seed of await this.sitemapSeedUrls(root, scan.pageLimit, fetchImpl, timeoutMs)) {
+      for (const seed of await this.sitemapSeedUrls(
+        root, scan.pageLimit, fetchImpl, timeoutMs, deadlineAt,
+        () => this.deps.scanRepo.findById(scan.id)?.status === 'cancelled',
+      )) {
         enqueue(seed, 1);
       }
     }
@@ -508,12 +689,40 @@ export class WebsiteScannerService {
     const failures = new Map<string, string>();
     let goneCount = 0;
 
-    while (queue.length > 0 && pages.length < scan.pageLimit) {
-      queue.sort((a, b) => b.priority - a.priority || a.depth - b.depth);
-      const batch = queue.splice(0, Math.min(concurrency, scan.pageLimit - pages.length));
+    while (queue.size > 0 && pages.length < scan.pageLimit) {
+      // A scan cancelled/superseded mid-crawl stops at the next batch
+      // instead of burning the full crawl (and, with per-tenant
+      // single-flight, blocking its replacement scan).
+      if (this.deps.scanRepo.findById(scan.id)?.status === 'cancelled') {
+        truncated = true;
+        break;
+      }
+      if (remainingMs() <= 0) {
+        truncated = true;
+        warnings.push(
+          `Scan stopped at its ${Math.round(deadlineMs / 1000)}s time budget after ${pages.length} page(s); ` +
+          'the rest of the site was not read this scan.',
+        );
+        break;
+      }
+      if (totalTextChars >= maxTotalTextChars) {
+        truncated = true;
+        warnings.push(
+          `Scan stopped at its text budget (${maxTotalTextChars} characters) after ${pages.length} page(s); ` +
+          'the rest of the site was not read this scan.',
+        );
+        break;
+      }
+      const batch: QueueItem[] = [];
+      while (batch.length < Math.min(concurrency, scan.pageLimit - pages.length)) {
+        const item = queue.pop();
+        if (!item) break;
+        batch.push(item);
+      }
+      if (batch.length === 0) break;
       const fetched = await Promise.all(batch.map(async (item) => {
         try {
-          const result = await this.fetchHtmlDetailed(fetchImpl, item.url, timeoutMs);
+          const result = await this.fetchHtmlDetailed(fetchImpl, item.url, timeoutMs, false, false, deadlineAt);
           const html = result.text;
           if (html === null) {
             // 404/410 proves the page is gone; a block, timeout or
@@ -549,8 +758,16 @@ export class WebsiteScannerService {
       }));
 
       for (const page of fetched) {
-        if (page && page.text.trim()) pages.push(page);
-        else if (page) failures.set(page.url, 'no readable text');
+        if (page && page.text.trim()) {
+          const room = maxTotalTextChars - totalTextChars;
+          if (room <= 0) { truncated = true; continue; }
+          if (page.text.length > room) {
+            page.text = page.text.slice(0, room);
+            truncated = true;
+          }
+          totalTextChars += page.text.length;
+          pages.push(page);
+        } else if (page) failures.set(page.url, 'no readable text');
       }
       onProgress?.({ pages: mergeDuplicatePages(pages), discovered: seen.size, failures: failures.size });
     }
@@ -563,11 +780,12 @@ export class WebsiteScannerService {
 
     // Shopify-style product feed: labelled product records with exact
     // prices/variants/availability, in addition to crawled pages.
-    const warnings: string[] = [];
     try {
-      const feedText = await this.fetchHtml(
-        fetchImpl, `${root.origin}/products.json?limit=250`, timeoutMs, true,
-      );
+      const feedText = remainingMs() > 0
+        ? await this.fetchHtml(
+          fetchImpl, `${root.origin}/products.json?limit=250`, timeoutMs, true, false, deadlineAt,
+        )
+        : null;
       if (feedText && feedText.trim().startsWith('{')) {
         const currency = this.options.currency || process.env.CRAWL_CURRENCY;
         const allRecords = formatShopifyProducts(JSON.parse(feedText), root.origin, currency);
@@ -593,7 +811,7 @@ export class WebsiteScannerService {
       // Product records always refresh (prices change); pages only when
       // already known, matching update-mode semantics.
       const kept = pages.filter(p => existingUrls.has(p.url) || /^Product:/m.test(p.text));
-      return { pages: kept, warnings, discovered: seen.size, failures: failures.size, gone: goneCount };
+      return { pages: kept, warnings, discovered: seen.size, failures: failures.size, gone: goneCount, truncated };
     }
 
     const productUrls = new Set(pages.map((p) => p.url));
@@ -603,6 +821,7 @@ export class WebsiteScannerService {
       discovered: Math.max(seen.size, productUrls.size),
       failures: failures.size,
       gone: goneCount,
+      truncated,
     };
   }
 
@@ -612,8 +831,9 @@ export class WebsiteScannerService {
     timeoutMs: number,
     acceptJson = false,
     acceptXml = false,
+    deadlineAt?: number,
   ): Promise<string | null> {
-    return (await this.fetchHtmlDetailed(fetchImpl, url, timeoutMs, acceptJson, acceptXml)).text;
+    return (await this.fetchHtmlDetailed(fetchImpl, url, timeoutMs, acceptJson, acceptXml, deadlineAt)).text;
   }
 
   private async fetchHtmlDetailed(
@@ -622,6 +842,7 @@ export class WebsiteScannerService {
     timeoutMs: number,
     acceptJson = false,
     acceptXml = false,
+    deadlineAt?: number,
   ): Promise<{ text: string | null; status?: number }> {
     const MAX_REDIRECTS = 5;
     const MAX_RESPONSE_BYTES = 5 * 1024 * 1024; // 5MB
@@ -649,8 +870,12 @@ export class WebsiteScannerService {
       }
       visitedUrls.add(currentUrl);
 
+      // Per-hop timeout also bounded by the whole-scan deadline, so a
+      // redirect chain cannot outlive the scan budget hop by hop.
+      const hopTimeoutMs = deadlineAt ? Math.min(timeoutMs, deadlineAt - Date.now()) : timeoutMs;
+      if (hopTimeoutMs <= 0) return { text: null };
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const timer = setTimeout(() => controller.abort(), hopTimeoutMs);
       try {
         // S5: Manual redirect handling to re-validate each target.
         // Default path pins the connection to the validated addresses
@@ -855,7 +1080,7 @@ export class WebsiteScannerService {
     scan: WebsiteScan,
     pages: CrawlPage[],
     statusByUrl: Map<string, ScannedPageStatus>,
-  ): Promise<number> {
+  ): Promise<{ chunksWritten: number; chunksTruncated: number; warning?: string }> {
     const host = new URL(scan.rootUrl).hostname;
     let kb = this.deps.kbRepo.listByTenant(scan.tenantId)
       .find(k => k.name === `Website: ${host}`) || null;
@@ -868,24 +1093,49 @@ export class WebsiteScannerService {
       return status === 'added' || status === 'updated';
     });
 
+    // P1-3 chunk budgets: per page and per scan, so one huge page (or
+    // 500 of them) cannot create unbounded chunks/embedding cost.
+    // Overflow is counted and warned, never silently dropped. Pages
+    // past the total cap keep their previous chunks (not deleted).
+    const maxTotalChunks = this.options.maxTotalChunks || MAX_TOTAL_CHUNKS;
     const byUrl = new Map<string, { title: string; chunks: string[] }>();
+    let plannedChunks = 0;
+    let chunksTruncated = 0;
     for (const page of changed) {
-      const pieces = chunkText(page.text, 1200, 100).filter((c) => c.trim());
+      let pieces = chunkText(page.text, 1200, 100).filter((c) => c.trim());
+      if (pieces.length > MAX_CHUNKS_PER_PAGE) {
+        chunksTruncated += pieces.length - MAX_CHUNKS_PER_PAGE;
+        pieces = pieces.slice(0, MAX_CHUNKS_PER_PAGE);
+      }
+      const room = maxTotalChunks - plannedChunks;
+      if (room <= 0) { chunksTruncated += pieces.length; continue; }
+      if (pieces.length > room) {
+        chunksTruncated += pieces.length - room;
+        pieces = pieces.slice(0, room);
+      }
       if (pieces.length === 0) continue;
       let entry = byUrl.get(page.url);
       if (!entry) { entry = { title: page.title, chunks: [] }; byUrl.set(page.url, entry); }
       entry.chunks.push(...pieces);
+      plannedChunks += pieces.length;
     }
 
     const allChunks = [...byUrl.values()].flatMap((e) => e.chunks);
     let embeddings: Array<number[] | null> = allChunks.map(() => null);
     if (this.deps.embedTexts && allChunks.length > 0) {
-      try {
-        const vectors = await this.deps.embedTexts(allChunks);
-        embeddings = allChunks.map((_, i) =>
-          Array.isArray(vectors[i]) && vectors[i].length > 0 ? vectors[i] : null);
-      } catch {
-        embeddings = allChunks.map(() => null);
+      // Batched embedding calls (64) instead of one unbounded array;
+      // a failed batch degrades those chunks to keyword ranking only.
+      const EMBED_BATCH = 64;
+      for (let i = 0; i < allChunks.length; i += EMBED_BATCH) {
+        const batch = allChunks.slice(i, i + EMBED_BATCH);
+        try {
+          const vectors = await this.deps.embedTexts(batch);
+          batch.forEach((_, j) => {
+            embeddings[i + j] = Array.isArray(vectors[j]) && vectors[j].length > 0 ? vectors[j] : null;
+          });
+        } catch {
+          // embeddings stay null for this batch
+        }
       }
     }
 
@@ -919,6 +1169,13 @@ export class WebsiteScannerService {
       .filter((d) => (d.status as string) !== 'deleted');
     const hasChunks = liveDocs.some((d) => (d.chunkCount || 0) > 0) || chunksWritten > 0;
     this.deps.kbRepo.updateStatus(kb.id, hasChunks ? 'completed' : 'pending', liveDocs.length);
-    return chunksWritten;
+    return {
+      chunksWritten,
+      chunksTruncated,
+      warning: chunksTruncated > 0
+        ? `Indexing truncated: ${chunksTruncated} chunk(s) beyond the per-scan budget ` +
+          `(${maxTotalChunks} chunks, ${MAX_CHUNKS_PER_PAGE} per page) were not indexed.`
+        : undefined,
+    };
   }
 }

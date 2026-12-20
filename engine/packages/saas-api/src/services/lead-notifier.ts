@@ -1,5 +1,8 @@
 import { Lead, MailerService } from '@conversation-engine/saas-core';
-import { getEmailService, sanitizeEmailSubject, withSendTimeout } from './email';
+import { createLogger, createContextLogger } from '@conversation-engine/logger';
+import { getEmailService, isEmailConfigured, resolveReplyTo, sanitizeEmailSubject, withSendTimeout } from './email';
+
+const logger = createLogger('saas-api:lead-notifier');
 import { sendWithRetry } from './send-retry';
 import type { SendRetryOptions } from './send-retry';
 import { frontendBaseUrl } from './frontend-url';
@@ -56,8 +59,8 @@ export function buildSlackBlocks(lead: Lead): Record<string, unknown> {
   if (lead.email) fields.push({ type: 'mrkdwn', text: `*Email:* ${escapeSlackMrkdwn(lead.email)}` });
   if (lead.phone) fields.push({ type: 'mrkdwn', text: `*Phone:* ${escapeSlackMrkdwn(lead.phone)}` });
   if (lead.company) fields.push({ type: 'mrkdwn', text: `*Company:* ${escapeSlackMrkdwn(lead.company)}` });
-  fields.push({ type: 'mrkdwn', text: `*Score:* ${lead.leadScore}/100` });
-  fields.push({ type: 'mrkdwn', text: `*Status:* ${lead.qualificationStatus.replace('_', ' ')}` });
+  if (typeof lead.leadScore === 'number') fields.push({ type: 'mrkdwn', text: `*Score:* ${lead.leadScore}/100` });
+  if (lead.qualificationStatus) fields.push({ type: 'mrkdwn', text: `*Status:* ${lead.qualificationStatus.replace('_', ' ')}` });
 
   return {
     blocks: [
@@ -88,8 +91,8 @@ export function buildLeadEmailHtml(lead: Lead): string {
     lead.email && ['Email', lead.email],
     lead.phone && ['Phone', lead.phone],
     lead.company && ['Company', lead.company],
-    ['Lead Score', `${lead.leadScore}/100`],
-    ['Qualification Status', lead.qualificationStatus.replace('_', ' ')],
+    typeof lead.leadScore === 'number' && ['Lead Score', `${lead.leadScore}/100`],
+    lead.qualificationStatus && ['Qualification Status', lead.qualificationStatus.replace('_', ' ')],
   ].filter(Boolean) as [string, string][];
 
   const rowsHtml = rows.map(([label, value]) => `
@@ -152,14 +155,16 @@ export async function sendEmailNotification(recipientEmail: string, lead: Lead):
     lead.email && `Email: ${lead.email}`,
     lead.phone && `Phone: ${lead.phone}`,
     lead.company && `Company: ${lead.company}`,
-    `Lead Score: ${lead.leadScore}/100`,
-    `Qualification Status: ${lead.qualificationStatus}`,
+    typeof lead.leadScore === 'number' && `Lead Score: ${lead.leadScore}/100`,
+    lead.qualificationStatus && `Qualification Status: ${lead.qualificationStatus}`,
     '',
     `View session: ${sessionUrl(lead)}`,
   ].filter(Boolean).join('\n');
 
   const sent = await getEmailService().send({
     to: recipientEmail,
+    // Owner hitting Reply reaches the visitor, not the sender mailbox.
+    replyTo: resolveReplyTo(lead.email),
     subject,
     text,
     html: buildLeadEmailHtml(lead),
@@ -241,7 +246,15 @@ export function dispatchLeadNotifications(config: LeadNotificationConfig | null 
   // Settings > Notifications toggle: explicit false suppresses lead
   // alert emails on EVERY dispatch path (dispatchLeadAlerts already
   // honoured it; this fallback path silently ignored it).
-  const recipients = config!.emailLeadAlerts === false ? [] : alertEmailRecipients(config!);
+  let recipients = config!.emailLeadAlerts === false ? [] : alertEmailRecipients(config!);
+  if (recipients.length > 0 && !isEmailConfigured()) {
+    // Console provider resolves true without delivering: counting this
+    // as dispatched hid a broken alert path. Visible skip instead.
+    createContextLogger(logger).error(
+      { leadId: lead.id, tenantId: lead.tenantId, recipients: recipients.length },
+      'Lead alert email NOT sent — no real email provider configured (console only)');
+    recipients = [];
+  }
   for (const recipient of recipients) {
     dispatched += 1;
     void sendWithRetry('email', lead.id,
@@ -325,9 +338,15 @@ export function dispatchLeadAlerts(
     conversationSummary?: string;
     webhookOpts?: SafeWebhookOptions;
     retryDelaysMs?: number[];
+    /**
+     * Human-handoff alerts: a visitor explicitly asking for a person
+     * must reach the owner even when lead alerts are thresholded to
+     * sales-qualified only (the handoff lead has no score/qualification).
+     */
+    bypassThreshold?: boolean;
   },
 ): number {
-  if (!opts.config || (opts.config.notifyThreshold === 'sales_qualified_only' && opts.lead.qualificationStatus !== 'sales_qualified')) {
+  if (!opts.config || (!opts.bypassThreshold && opts.config.notifyThreshold === 'sales_qualified_only' && opts.lead.qualificationStatus !== 'sales_qualified')) {
     return 0;
   }
   let dispatched = 0;
@@ -336,7 +355,13 @@ export function dispatchLeadAlerts(
     alertEmails: opts.config.alertEmails,
     teamEmails: opts.teamEmails,
   });
-  if (recipients.length > 0 && opts.config.emailLeadAlerts !== false) {
+  if (recipients.length > 0 && opts.config.emailLeadAlerts !== false && mailer.isConfigured === false) {
+    // Console mailer resolves success without delivering and the retry
+    // layer saw success: the alert vanished with no error anywhere.
+    createContextLogger(logger).error(
+      { leadId: opts.lead.id, tenantId: opts.lead.tenantId, recipients: recipients.length },
+      'Lead alert email NOT sent — mailer not configured (console transport only)');
+  } else if (recipients.length > 0 && opts.config.emailLeadAlerts !== false) {
     dispatched += recipients.length;
     void sendWithRetry('email', opts.lead.id, () => sendLeadAlertEmails(mailer, recipients, opts.lead, {
       tenantName: opts.tenantName,

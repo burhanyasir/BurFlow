@@ -469,32 +469,32 @@ export function bookingFollowupCopy(kind?: string | null): { subject: string; li
     case 'demo':
       return {
         subject: 'Following up on your demo request',
-        line: 'you sent a demo request — it is not confirmed yet, as the team still needs to check availability. Reply with times that suit you and a real person will confirm or suggest another time.',
+        line: 'you sent a demo request — it is not confirmed yet, as the team still needs to check availability. Message us again with times that suit you and a real person will confirm or suggest another time.',
       };
     case 'appointment':
       return {
         subject: 'Following up on your appointment request',
-        line: 'you sent an appointment request — it is not confirmed yet, as the team still needs to check availability. Reply here if your preferred time has changed, and a real person will confirm or suggest another time.',
+        line: 'you sent an appointment request — it is not confirmed yet, as the team still needs to check availability. Message us again if your preferred time has changed, and a real person will confirm or suggest another time.',
       };
     case 'table':
       return {
         subject: 'Following up on your table reservation request',
-        line: 'you sent a table reservation request — the table is not confirmed yet, as the team still needs to check availability. Reply here if your party size or preferred time has changed, and a real person will confirm or suggest another time.',
+        line: 'you sent a table reservation request — the table is not confirmed yet, as the team still needs to check availability. Message us again if your party size or preferred time has changed, and a real person will confirm or suggest another time.',
       };
     case 'viewing':
       return {
         subject: 'Following up on your viewing request',
-        line: 'you sent a viewing request — it is not confirmed yet, and property availability is not confirmed here. Reply here if your preferred time has changed, and a real person will confirm or suggest another time.',
+        line: 'you sent a viewing request — it is not confirmed yet, and property availability is not confirmed here. Message us again if your preferred time has changed, and a real person will confirm or suggest another time.',
       };
     case 'counselling':
       return {
         subject: 'Following up on your counselling request',
-        line: 'you sent a counselling request — it is not confirmed yet, and a seat and the exact fee are not confirmed here. Reply here if your preferred time has changed, and a real person will confirm or suggest another time.',
+        line: 'you sent a counselling request — it is not confirmed yet, and a seat and the exact fee are not confirmed here. Message us again if your preferred time has changed, and a real person will confirm or suggest another time.',
       };
     default:
       return {
         subject: 'Following up on your booking request',
-        line: 'you sent a booking request — it is not confirmed yet, as the team still needs to check availability. Reply here if anything has changed, and a real person will confirm or suggest another time.',
+        line: 'you sent a booking request — it is not confirmed yet, as the team still needs to check availability. Message us again if anything has changed, and a real person will confirm or suggest another time.',
       };
   }
 }
@@ -570,7 +570,10 @@ export function planFollowups(
       consent: consentOf(lead),
       requiresApproval: true,
       subject: bookingCopy?.subject || 'Following up on your enquiry',
-      draft: `${hello} ${reasonLine[reason] || reasonLine.needs_followup}\n\nReply here and a real person will pick it up. If you would rather not hear from us, reply STOP and we will close this out.`,
+      // No "reply STOP": email replies had no inbound handling, so an
+      // opt-out by reply was never recorded and follow-ups continued.
+      // STOP is honoured in chat/WhatsApp (isStopMessage); say that.
+      draft: `${hello} ${reasonLine[reason] || reasonLine.needs_followup}\n\nMessage us again and a real person will pick it up. If you would rather not hear from us, reply STOP in the chat and we will close this out.`,
       dueAt: dueAt.toISOString(),
     });
   }

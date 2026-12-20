@@ -9,10 +9,26 @@ export interface MailMessage {
    * message; SMTP has no equivalent and ignores it.
    */
   idempotencyKey?: string;
+  /** Where a human reply lands (lead alerts: the visitor's address).
+   *  Without it owner replies went to the global sender mailbox. */
+  replyTo?: string;
 }
 
 export interface MailTransport {
   sendEmail(message: MailMessage): Promise<void>;
+  /**
+   * False only for the console transport, which resolves success
+   * without delivering. Lead-alert dispatch gates on this so a
+   * not-configured stack is a visible skip, never a silent "sent".
+   * Injected transports default to configured.
+   */
+  configured?: boolean;
+}
+
+const REPLY_TO_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+export function validReplyTo(value: string | null | undefined): string | undefined {
+  const email = String(value || '').trim();
+  return REPLY_TO_RE.test(email) ? email : undefined;
 }
 
 export interface SmtpConfig {
@@ -254,6 +270,7 @@ export function createNodemailerSmtpTransport(
       });
       await transporter.sendMail({
         from: from || config.user || 'BurFlow <onboarding@resend.dev>',
+        ...(validReplyTo(message.replyTo) ? { replyTo: validReplyTo(message.replyTo) } : {}),
         to: message.to,
         subject: message.subject,
         html: message.html,
@@ -277,6 +294,7 @@ function loadNodemailer(): NodemailerLike {
 export function createResendTransport(config: ResendConfig): MailTransport {
   const from = config.from || process.env.EMAIL_FROM || 'BurFlow <onboarding@resend.dev>';
   return {
+    configured: true,
     async sendEmail(message: MailMessage): Promise<void> {
       const res = await fetch(RESEND_API_URL, {
         method: 'POST',
@@ -287,6 +305,7 @@ export function createResendTransport(config: ResendConfig): MailTransport {
         },
         body: JSON.stringify({
           from,
+          ...(validReplyTo(message.replyTo) ? { reply_to: validReplyTo(message.replyTo) } : {}),
           to: message.to,
           subject: message.subject,
           html: message.html,
@@ -304,6 +323,8 @@ export function createResendTransport(config: ResendConfig): MailTransport {
 
 export function createConsoleMailTransport(): MailTransport {
   return {
+    // Resolves without delivering: dispatch must gate on this.
+    configured: false,
     async sendEmail(message: MailMessage): Promise<void> {
       // Never log email bodies (may carry lead details / links).
       console.log('=== Mailer (console transport, body not logged) ===');
@@ -328,6 +349,11 @@ export class MailerService {
     return this.options.fromEmail;
   }
 
+  /** False when only the console transport exists (nothing delivers). */
+  get isConfigured(): boolean {
+    return this.options.transport.configured !== false;
+  }
+
   async send(message: MailMessage): Promise<void> {
     await this.options.transport.sendEmail({ ...message, subject: sanitizeSubject(message.subject) });
   }
@@ -340,6 +366,7 @@ export class MailerService {
       conversationSummary?: string;
       subject?: string;
       idempotencyKey?: string;
+      replyTo?: string;
     },
   ): Promise<void> {
     // Resend/SMTP reject the whole batch on one malformed address.
@@ -352,6 +379,8 @@ export class MailerService {
     await this.send({
       to: Array.isArray(recipients) ? clean : clean[0],
       subject,
+      // Owner hitting Reply reaches the visitor, not the sender mailbox.
+      replyTo: validReplyTo(opts.replyTo) || validReplyTo(opts.lead.email),
       idempotencyKey: opts.idempotencyKey,
       html,
       text: [
@@ -413,8 +442,11 @@ export class MailerService {
   /**
    * Environment-driven factory:
    * 1. SMTP via nodemailer (MAILER_SMTP_HOST/MAILER_SMTP_PORT + MAILER_SMTP_USER/MAILER_SMTP_PASS)
-   * 2. Resend API (RESEND_API_KEY)
-   * 3. Console fallback (development)
+   * 2. Resend API (RESEND_API_KEY, then legacy SENDGRID_API_KEY — the
+   *    same precedence the auth-mail stack in saas-api uses; without
+   *    it a SENDGRID-only deployment silently console-"sent" every
+   *    lead alert while auth mail worked)
+   * 3. Console fallback (development; isConfigured=false)
    */
   static fromEnv(env: NodeJS.ProcessEnv = process.env): MailerService {
     // EMAIL_FROM is the documented sender for all transactional mail
@@ -438,9 +470,10 @@ export class MailerService {
       });
     }
 
-    if (env.RESEND_API_KEY) {
+    const resendKey = env.RESEND_API_KEY || env.SENDGRID_API_KEY;
+    if (resendKey) {
       return new MailerService({
-        transport: createResendTransport({ apiKey: env.RESEND_API_KEY, from: fromEmail }),
+        transport: createResendTransport({ apiKey: resendKey, from: fromEmail }),
         fromEmail,
         appUrl: env.APP_URL,
       });

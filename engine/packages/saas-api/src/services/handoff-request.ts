@@ -95,9 +95,13 @@ export function requestHandoff(
       },
     });
     leadId = lead.id;
-    // Alert on first creation, or when contact details first arrive
-    // for an existing pending request — not on every repeat submit.
-    if (isNew) {
+    // Alert when the lead is first created OR the handoff itself is
+    // newly created. A visitor who left contact details earlier in
+    // the chat (lead exists) and only then asks for a human produced
+    // NO alert before — the owner never learned. Repeat submits of
+    // the same pending handoff still alert only once (created=false
+    // and isNew=false).
+    if (isNew || created) {
       try {
         deps.onLeadCaptured?.(lead, input.message || 'Visitor requested a handoff from the widget.');
       } catch { /* alert failure must not lose the handoff */ }
