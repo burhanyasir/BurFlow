@@ -3352,16 +3352,23 @@ export class LeadRepository {
     source: LeadSource;
     metadata?: Record<string, unknown>;
   }): { lead: Lead; isNew: boolean; qualificationChanged: boolean } {
-    // Dedup by tenant-scoped email when the session is new: a returning
-    // visitor (new session, same email) created a duplicate lead and a
-    // duplicate team notification every time. The merged lead adopts
-    // the new session so booking-draft restore by session still works.
-    const existing = this.findBySession(data.tenantId, data.sessionId)
-      || (data.email ? this.findByEmail(data.tenantId, data.email) : null);
+    // Session is the only identity an unauthenticated widget/booking/
+    // handoff submission proves. An email address typed into a public
+    // form is unverified: falling back to findByEmail let any visitor
+    // who knew (or guessed) a customer's email overwrite that lead's
+    // session/conversation linkage, phone, name, company and booking
+    // metadata with their own — a lead/booking hijack. So a new
+    // session NEVER merges into an email-matched lead. It creates its
+    // own lead (flagged below as an unverified possible duplicate for
+    // staff review); merging requires proof of email ownership, which
+    // no current caller supplies. Same-session updates are unchanged,
+    // so booking-draft restore, handoff repeats and in-session lead
+    // capture keep working exactly as before.
+    const existing = this.findBySession(data.tenantId, data.sessionId);
     if (existing) {
       // bookingRequests is append-only history: a shallow metadata
-      // merge from a session that never saw earlier requests (merged
-      // by email) silently deleted them. Union by booking id.
+      // merge from a turn that never saw earlier requests silently
+      // deleted them. Union by booking id.
       const priorRequests = Array.isArray((existing.metadata as any)?.bookingRequests)
         ? (existing.metadata as any).bookingRequests : [];
       const nextRequests = Array.isArray((data.metadata as any)?.bookingRequests)
@@ -3374,6 +3381,15 @@ export class LeadRepository {
         for (const r of priorRequests) if (r?.id) byId.set(r.id, r);
         for (const r of nextRequests) if (r?.id) byId.set(r.id, r);
         mergedMetadata.bookingRequests = [...byId.values()];
+      }
+      // Provenance flags are server-set (see create path below): an
+      // incoming metadata blob must not forge or clear them.
+      delete mergedMetadata.unverifiedEmailMatch;
+      delete mergedMetadata.possibleDuplicateOfLeadId;
+      if ((existing.metadata as any)?.unverifiedEmailMatch) {
+        mergedMetadata.unverifiedEmailMatch = true;
+        mergedMetadata.possibleDuplicateOfLeadId =
+          (existing.metadata as any).possibleDuplicateOfLeadId;
       }
       const updated = this.update(existing.id, {
         sessionId: data.sessionId,
@@ -3393,7 +3409,18 @@ export class LeadRepository {
         qualificationChanged: updated!.qualificationStatus !== existing.qualificationStatus,
       };
     }
-    const created = this.create(data);
+    // New session: if the (unverified) email matches an existing lead
+    // in this tenant, record that provenance on the NEW lead so staff
+    // can review/merge manually — the matched lead is left untouched.
+    const metadata: Record<string, unknown> = { ...(data.metadata || {}) };
+    delete metadata.unverifiedEmailMatch;
+    delete metadata.possibleDuplicateOfLeadId;
+    const emailMatch = data.email ? this.findByEmail(data.tenantId, data.email) : null;
+    if (emailMatch) {
+      metadata.unverifiedEmailMatch = true;
+      metadata.possibleDuplicateOfLeadId = emailMatch.id;
+    }
+    const created = this.create({ ...data, metadata });
     return { lead: created, isNew: true, qualificationChanged: true };
   }
 

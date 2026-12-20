@@ -975,11 +975,13 @@ export function createChatRoutes(
           // must be stored before we tell the visitor it was sent.
           if (!turn.cancelled && (draft.name || draft.contact)) {
             try {
-              // Prior by session, else by email: the repo merges a
-              // returning visitor by email, and seeding CRM from an
-              // empty prior would clobber that lead's team state.
-              const prior = leadOptions?.leadRepo?.findBySession(tenantId!, convSessionId)
-                || (draft.email ? leadOptions?.leadRepo?.findByEmail(tenantId!, draft.email) : null);
+              // Prior by session ONLY. The draft email is unverified
+              // visitor input: seeding bookingRequests/CRM/duplicate
+              // state from an email-matched lead would copy another
+              // customer's booking history into this session's lead
+              // (and the repo no longer merges by email — see
+              // LeadRepository.upsertBySession).
+              const prior = leadOptions?.leadRepo?.findBySession(tenantId!, convSessionId);
               const priorRequests: any[] = Array.isArray((prior?.metadata as any)?.bookingRequests)
                 ? (prior!.metadata as any).bookingRequests : [];
               // Double-submit / re-booking the identical slot minutes

@@ -197,7 +197,11 @@ afterAll(() => {
 });
 
 describe('lead dedup + booking lifecycle (batch I)', () => {
-  it('same email in a new session merges into one tenant lead (case-insensitive)', () => {
+  it('same email in a new session does NOT merge (unverified email is not identity)', () => {
+    // Regression (tenant P1, 2026-12-20): email-merge let any visitor
+    // overwrite an existing customer's lead by typing their email.
+    // A new session now gets its own lead, flagged as an unverified
+    // possible duplicate; the original lead is untouched.
     const first = leadRepo.upsertBySession({
       tenantId, sessionId: 'sess-1', email: 'Dup@Example.com', name: 'Dup',
       qualificationStatus: 'unqualified', leadScore: 10, buyingIntent: 'low', source: 'chat',
@@ -208,14 +212,22 @@ describe('lead dedup + booking lifecycle (batch I)', () => {
       qualificationStatus: 'sales_qualified', leadScore: 90, buyingIntent: 'high', source: 'chat',
       metadata: { bookingRequests: [{ id: 'bk_2', status: 'requested' }] },
     });
-    expect(second.isNew).toBe(false);
-    expect(second.lead.id).toBe(first.lead.id);
+    expect(second.isNew).toBe(true);
+    expect(second.lead.id).not.toBe(first.lead.id);
     expect(second.lead.email).toBe('dup@example.com');
     expect(second.lead.sessionId).toBe('sess-2');
-    // Earlier booking history survives the merge.
-    expect((second.lead.metadata as any).bookingRequests.map((r: any) => r.id).sort())
-      .toEqual(['bk_1', 'bk_2']);
-    expect(leadRepo.findByEmail(tenantId, 'DUP@EXAMPLE.COM')?.id).toBe(first.lead.id);
+    expect((second.lead.metadata as any).unverifiedEmailMatch).toBe(true);
+    expect((second.lead.metadata as any).possibleDuplicateOfLeadId).toBe(first.lead.id);
+    // No booking history copied across sessions.
+    expect((second.lead.metadata as any).bookingRequests.map((r: any) => r.id))
+      .toEqual(['bk_2']);
+    // Original lead completely untouched.
+    const original = leadRepo.findById(first.lead.id)!;
+    expect(original.sessionId).toBe('sess-1');
+    expect(original.name).toBe('Dup');
+    expect(original.leadScore).toBe(10);
+    expect((original.metadata as any).bookingRequests.map((r: any) => r.id))
+      .toEqual(['bk_1']);
     // Tenant scoping: same email elsewhere is a different lead.
     expect(leadRepo.findByEmail('other-tenant', 'dup@example.com')).toBeNull();
   });
