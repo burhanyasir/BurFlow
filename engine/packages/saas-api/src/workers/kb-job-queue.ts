@@ -26,6 +26,22 @@ export interface KbJob {
   updatedAt: string;
 }
 
+/**
+ * Identifies one claim of a job. A lease reclaim increments
+ * retry_count and the next claim rewrites started_at, so a zombie
+ * attempt (timed out / presumed dead but still running) never
+ * matches the current attempt's fence and cannot write progress,
+ * completion, or failure over the retry that replaced it.
+ */
+export interface KbJobAttemptFence {
+  startedAt: string | null;
+  retryCount: number;
+}
+
+export function attemptFence(job: KbJob): KbJobAttemptFence {
+  return { startedAt: job.startedAt, retryCount: job.retryCount };
+}
+
 export interface EnqueueCrawlJobOpts {
   tenantId: string;
   websiteUrl: string;
@@ -192,12 +208,34 @@ export class KbJobQueue {
 
   // ── Complete / Fail ───────────────────────────────────────────
 
-  markCompleted(jobId: string, result: Record<string, unknown>): void {
+  /**
+   * True only while `fence` is still the live claim: job running,
+   * same started_at, same retry_count. Workers check this before
+   * any knowledge write (persist/sweep) so a superseded attempt
+   * cannot write over its own retry.
+   */
+  isCurrentAttempt(jobId: string, fence: KbJobAttemptFence): boolean {
+    const row = this.db.prepare(
+      `SELECT id FROM kb_jobs
+       WHERE id = ? AND status = 'running' AND started_at IS NOT DISTINCT FROM ? AND retry_count = ?`,
+    ).get(jobId, fence.startedAt, fence.retryCount) as { id: string } | undefined;
+    return !!row;
+  }
+
+  markCompleted(jobId: string, result: Record<string, unknown>, fence?: KbJobAttemptFence): boolean {
     const now = new Date().toISOString();
-    this.db.prepare(
-      `UPDATE kb_jobs SET status = 'completed', result = ?, completed_at = ?, updated_at = ? WHERE id = ? AND status = 'running'`
-    ).run(JSON.stringify(result), now, now, jobId);
-    createContextLogger(baseLogger).info({ jobId }, 'Job completed');
+    const res = fence
+      ? this.db.prepare(
+        `UPDATE kb_jobs SET status = 'completed', result = ?, completed_at = ?, updated_at = ?
+         WHERE id = ? AND status = 'running' AND started_at IS NOT DISTINCT FROM ? AND retry_count = ?`,
+      ).run(JSON.stringify(result), now, now, jobId, fence.startedAt, fence.retryCount) as { changes?: number }
+      : this.db.prepare(
+        `UPDATE kb_jobs SET status = 'completed', result = ?, completed_at = ?, updated_at = ? WHERE id = ? AND status = 'running'`,
+      ).run(JSON.stringify(result), now, now, jobId) as { changes?: number };
+    const applied = (res.changes ?? 0) > 0;
+    if (applied) createContextLogger(baseLogger).info({ jobId }, 'Job completed');
+    else createContextLogger(baseLogger).warn({ jobId }, 'markCompleted ignored — attempt superseded');
+    return applied;
   }
 
   /**
@@ -205,18 +243,49 @@ export class KbJobQueue {
    * job so status endpoints can surface it before completion. Stored in
    * the result column; markCompleted overwrites it with the final result.
    */
-  updateProgress(jobId: string, progress: Record<string, unknown>): void {
+  updateProgress(jobId: string, progress: Record<string, unknown>, fence?: KbJobAttemptFence): void {
     try {
-      this.db.prepare(
-        `UPDATE kb_jobs SET result = ?, updated_at = ? WHERE id = ? AND status = 'running'`
-      ).run(JSON.stringify(progress), new Date().toISOString(), jobId);
+      if (fence) {
+        // Fenced: a superseded attempt must not heartbeat the lease
+        // (updated_at) of the retry that replaced it.
+        this.db.prepare(
+          `UPDATE kb_jobs SET result = ?, updated_at = ?
+           WHERE id = ? AND status = 'running' AND started_at IS NOT DISTINCT FROM ? AND retry_count = ?`,
+        ).run(JSON.stringify(progress), new Date().toISOString(), jobId, fence.startedAt, fence.retryCount);
+      } else {
+        this.db.prepare(
+          `UPDATE kb_jobs SET result = ?, updated_at = ? WHERE id = ? AND status = 'running'`,
+        ).run(JSON.stringify(progress), new Date().toISOString(), jobId);
+      }
     } catch { /* progress is best-effort */ }
   }
 
-  markFailed(jobId: string, error: string, opts?: { permanent?: boolean }): void {
+  /**
+   * Shutdown release: the worker is stopping, the job did not fail.
+   * Back to pending due immediately WITHOUT burning a retry attempt
+   * (frequent deploys must not exhaust a job's retries). Fenced so a
+   * superseded attempt cannot release its replacement.
+   */
+  releaseForShutdown(jobId: string, fence: KbJobAttemptFence): boolean {
+    const now = new Date().toISOString();
+    const res = this.db.prepare(
+      `UPDATE kb_jobs
+       SET status = 'pending', error_message = ?, next_retry_at = ?, started_at = NULL, updated_at = ?
+       WHERE id = ? AND status = 'running' AND started_at IS NOT DISTINCT FROM ? AND retry_count = ?`,
+    ).run('Interrupted by worker shutdown; will resume', now, now, jobId, fence.startedAt, fence.retryCount) as { changes?: number };
+    return (res.changes ?? 0) > 0;
+  }
+
+  markFailed(jobId: string, error: string, opts?: { permanent?: boolean; fence?: KbJobAttemptFence }): boolean {
     const log = createContextLogger(baseLogger);
     const job = this.getById(jobId);
-    if (!job || job.status !== 'running') return;
+    if (!job || job.status !== 'running') return false;
+    if (opts?.fence && (job.startedAt !== opts.fence.startedAt || job.retryCount !== opts.fence.retryCount)) {
+      log.warn({ jobId }, 'markFailed ignored — attempt superseded');
+      return false;
+    }
+    const fenceSql = opts?.fence ? ' AND started_at IS NOT DISTINCT FROM ? AND retry_count = ?' : '';
+    const fenceArgs = opts?.fence ? [opts.fence.startedAt, opts.fence.retryCount] : [];
 
     // Deterministic failures (e.g. crawl produced zero chunks) will not
     // fix themselves on retry — fail visibly at once instead of hiding
@@ -227,20 +296,27 @@ export class KbJobQueue {
       const nextRetry = new Date(Date.now() + backoffMs).toISOString();
       const now = new Date().toISOString();
 
-      this.db.prepare(
+      const res = this.db.prepare(
         `UPDATE kb_jobs
          SET status = 'pending', error_message = ?, retry_count = retry_count + 1,
              next_retry_at = ?, updated_at = ?
-         WHERE id = ? AND status = 'running'`
-      ).run(error, nextRetry, now, jobId);
-
-      log.warn({ jobId, retryCount: job.retryCount + 1, nextRetry }, 'Job failed — scheduling retry');
+         WHERE id = ? AND status = 'running'${fenceSql}`,
+      ).run(error, nextRetry, now, jobId, ...fenceArgs) as { changes?: number };
+      if ((res.changes ?? 0) > 0) {
+        log.warn({ jobId, retryCount: job.retryCount + 1, nextRetry }, 'Job failed — scheduling retry');
+        return true;
+      }
+      return false;
     } else {
       const now = new Date().toISOString();
-      this.db.prepare(
-        `UPDATE kb_jobs SET status = 'failed', error_message = ?, completed_at = ?, updated_at = ? WHERE id = ? AND status = 'running'`
-      ).run(error, now, now, jobId);
-      log.error({ jobId, error }, 'Job failed permanently after max retries');
+      const res = this.db.prepare(
+        `UPDATE kb_jobs SET status = 'failed', error_message = ?, completed_at = ?, updated_at = ? WHERE id = ? AND status = 'running'${fenceSql}`,
+      ).run(error, now, now, jobId, ...fenceArgs) as { changes?: number };
+      if ((res.changes ?? 0) > 0) {
+        log.error({ jobId, error }, 'Job failed permanently after max retries');
+        return true;
+      }
+      return false;
     }
   }
 
