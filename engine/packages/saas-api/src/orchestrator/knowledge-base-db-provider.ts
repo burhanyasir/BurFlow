@@ -656,32 +656,62 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
 
   private buildDump(chunks: TenantChunk[]): string {
     const perChunkCap = 2000;
-    // Prioritise policy/product chunks: newest-first dump filled the
-    // 10k budget with nav/home chunks and buried shipping/returns.
+    // Prioritise shipping/returns + labelled product records: the
+    // dump is the brain's rescue corpus when ranked retrieval
+    // misses, so the decisive facts (single-variant price,
+    // shipping scope) must survive its budget on a real catalogue.
+    // Live failure (brain9): a generic /policy/ priority put ~17
+    // privacy-policy chunks first, then PDP prose (its URL matches
+    // /product/ and its copy mentions variants), and the labelled
+    // product records — the only chunks carrying Single-variant
+    // prices — never reached the 36k dump at all.
     const priority = (c: TenantChunk) => {
+      const t = `${c.title} ${c.sourceUrl}`.toLowerCase();
+      // Legal boilerplate is never a sales fact: privacy/terms/
+      // cookie pages rank last, below even free-tool pages.
+      if (/privacy|terms|cookie|legal|accessibility/.test(t)
+        && !/ship|deliver|return|exchange|refund/.test(t)) return 7;
       // Free-tool pages (FAQ generator / ROI calculator) rank last:
       // they are marketing utilities, not product knowledge, and
       // crowded real chunks out of the dump budget live.
-      if (isToolPageChunk(`${c.title} ${c.sourceUrl}`, c.content)) return 4;
-      const t = `${c.title} ${c.sourceUrl}`.toLowerCase();
-      if (/ship|deliver|return|exchange|refund|policy|faq/.test(t)) return 0;
-      // Pack/variant product records first: quantity and variant
-      // answers read them from the dump, and the budget crowded
-      // the vest 2-Pack variant out behind plain product pages.
+      if (isToolPageChunk(`${c.title} ${c.sourceUrl}`, c.content)) return 6;
+      if (/ship|deliver|return|exchange|refund|faq/.test(t)) return 0;
+      // Labelled records (feed/JSON-LD "Product:" lines) carry the
+      // exact variant prices; PDP prose about the same product
+      // does not, so records outrank prose whatever the URL says.
+      const labelled = /(^|\n)Product:\s/i.test(c.content);
+      // A record split across chunks leaves its priced variant
+      // lines in a chunk with no "Product:" head — those lines
+      // are the single/pack prices, so they rank with records.
+      const pricedVariants = /Variant:[^\n]*\|\s*Price:/i.test(c.content);
+      if (pricedVariants || (labelled && /\b(2[- ]?pack|variant:)/i.test(c.content))) return 1;
+      if (labelled) return 2;
       if (/product|item|service|menu|pricing|plan/.test(t)
-        && /\b(2[- ]?pack|variant:)/i.test(c.content)) return 1;
-      if (/product|item|service|menu|pricing|plan/.test(t)) return 2;
-      return 3;
+        && /\b(2[- ]?pack|variant:)/i.test(c.content)) return 3;
+      if (/product|item|service|menu|pricing|plan/.test(t)) return 4;
+      return 5;
     };
     const ordered = [...chunks].sort((a, b) => priority(a) - priority(b));
-    const parts = ordered.map((c) =>
-      this.formatChunk(c, c.content.length > perChunkCap
+    // Per-source cap + skip-on-overflow: one long page (privacy,
+    // a guide) must not eat the whole budget, and one oversized
+    // chunk must not stop smaller decisive chunks behind it from
+    // filling the remaining budget.
+    const kept: string[] = [];
+    const perSource = new Map<string, number>();
+    let total = 0;
+    for (const c of ordered) {
+      const source = c.sourceUrl || c.title || '';
+      if ((perSource.get(source) || 0) >= 3) continue;
+      const part = this.formatChunk(c, c.content.length > perChunkCap
         ? sliceChunkToBudget(c.content, c.title || '', perChunkCap)
-        : c.content),
-    );
-    // Factual extractive matching runs over this dump; a 10k budget
-    // crowded priced product chunks out behind policy pages.
-    return this.assemble(parts, 36_000);
+        : c.content);
+      const partLen = part.length + (kept.length > 0 ? 2 : 0);
+      if (total + partLen > 36_000) continue;
+      kept.push(part);
+      total += partLen;
+      perSource.set(source, (perSource.get(source) || 0) + 1);
+    }
+    return kept.join('\n\n');
   }
 
   private async embedQuery(query: string): Promise<number[] | null> {
