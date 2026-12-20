@@ -72,3 +72,22 @@ describe('batch J — pipeline document identity and rescan replacement', () => 
     db.close();
   });
 });
+
+describe('bg-jobs P1-2 worker-claimed processing', () => {
+  it('claimed mode processes a row the worker already claimed; unclaimed duplicate is rejected', async () => {
+    const db = new Database(':memory:');
+    const pipeline = makePipeline(db);
+    const docId = await pipeline.enqueue('tenant-1', 'text', 'claimed.txt', 'Claimed cooling vest content');
+    // Worker claim: queued -> processing before pre-work.
+    db.prepare("UPDATE knowledge_queue SET status = 'processing' WHERE document_id = ?").run(docId);
+    // A second unclaimed caller cannot steal it.
+    await expect(pipeline.processDocument(docId, 'Claimed cooling vest content'))
+      .rejects.toThrow(/already being processed/);
+    const { chunks } = await pipeline.processDocument(
+      docId, 'Claimed cooling vest content', undefined, undefined, { claimed: true });
+    expect(chunks.length).toBeGreaterThan(0);
+    const row = db.prepare('SELECT status FROM knowledge_queue WHERE document_id = ?').get(docId) as any;
+    expect(row.status).toBe('published');
+    db.close();
+  });
+});

@@ -444,7 +444,12 @@ export class WebsiteScannerService {
     if (!scan) throw new Error(`Scan ${scanId} not found`);
     if (scan.status === 'cancelled') return scan;
 
-    this.deps.scanRepo.markRunning(scanId);
+    // Conditional claim: another process/tick may already own this
+    // scan (or it was cancelled / is not due). Losing the claim is
+    // not an error — return the current row without crawling.
+    if (!this.deps.scanRepo.markRunning(scanId)) {
+      return this.deps.scanRepo.findById(scanId)!;
+    }
 
     try {
       const detailed = await this.crawlDetailed(scan, (progress) => {
@@ -538,6 +543,9 @@ export class WebsiteScannerService {
   }
 
   async processDueScans(nowIso = new Date().toISOString(), limit = 20): Promise<WebsiteScan[]> {
+    // Un-stick scans left 'crawling' by a crash/deploy before listing
+    // due work, or that tenant's recurring scan never runs again.
+    try { this.deps.scanRepo.reclaimStaleCrawling(new Date(nowIso)); } catch { /* reclaim is best-effort per tick */ }
     const due = this.deps.scanRepo.listDueScans(nowIso, limit);
     const results: WebsiteScan[] = [];
     for (const scan of due) {
