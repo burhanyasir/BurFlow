@@ -191,7 +191,7 @@ export const TOOLS: ToolDefinition[] = [
       { q: 'What can I chat with?', a: 'Any public webpage URL or a block of pasted text — reports, articles, transcripts, policy docs, and more.' },
       { q: 'What do the quick actions do?', a: '“Generate Executive Summary” distills the key points, “Extract Key FAQs” surfaces likely questions, and “List Action Items” pulls out actionable next steps from the text.' },
       { q: 'Is my data stored?', a: 'No. Text is analyzed locally in your browser and never leaves your machine.' },
-      { q: 'What is the question limit?', a: 'Unlimited for this tool. For AI chat on your own website with your knowledge base, try BurFlow — free for 100 messages a month.' },
+      { q: 'What is the question limit?', a: 'Unlimited for this tool. For AI chat on your own website with your knowledge base, try BurFlow — free for 100 conversations a month.' },
     ],
   }),
   live({

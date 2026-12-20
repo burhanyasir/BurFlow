@@ -1,4 +1,4 @@
-import { useState, useMemo, type FormEvent } from 'react';
+import { useState, useMemo, useEffect, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { SEO } from '../../components/SEO';
 import { AuthLayout } from './AuthLayout';
@@ -7,6 +7,7 @@ import { useToast } from '../../components/ui/Toast';
 import { GoogleButton, AuthDivider } from './GoogleButton';
 import { planIntentFromSearchParams, postSignupPathForPlan, planDisplayName } from '../../lib/plan-intent';
 import { stashPendingScannedSite, writeScannedSiteCarry } from '../../lib/scanned-site';
+import { API_BASE } from '../../lib/api-client';
 
 function PasswordStrength({ password }: { password: string }) {
   const strength = useMemo(() => {
@@ -96,6 +97,24 @@ export default function SignupPage() {
   // account's own scoped onboarding key (see handleSubmit). Writing a
   // global key here leaked it into whichever account used this browser
   // next (audit P0).
+  // Same gate as pricing/landing: only a server-confirmed configured
+  // checkout may be promised here. While checkout is unconfigured (or
+  // unknown), the banner must say activation request, not checkout —
+  // promising checkout that does not exist breaks the first impression.
+  const [checkoutConfigured, setCheckoutConfigured] = useState(false);
+  useEffect(() => {
+    if (!planIntent) return;
+    let cancelled = false;
+    fetch(`${API_BASE}/public/billing-config`)
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (!cancelled && data && data.checkoutConfigured === true) {
+          setCheckoutConfigured(true);
+        }
+      })
+      .catch(() => { /* unknown — keep activation-request wording */ });
+    return () => { cancelled = true; };
+  }, [planIntent?.plan, planIntent?.interval]);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -158,7 +177,10 @@ export default function SignupPage() {
         <div className="mb-4 rounded-[var(--radius-md)] border border-[var(--color-accent-600)]/40 bg-[var(--color-accent-600)]/10 px-3 py-2.5 text-sm text-[var(--color-neutral-900)]">
           You chose the <span className="font-semibold">{planDisplayName(planIntent.plan)}</span> plan
           ({planIntent.interval === 'year' ? 'annual' : 'monthly'}). Your account starts on the Free
-          plan — after signup you'll land on billing to complete {planDisplayName(planIntent.plan)} checkout.
+          plan — after signup you'll land on billing to{' '}
+          {checkoutConfigured
+            ? <>complete {planDisplayName(planIntent.plan)} checkout.</>
+            : <>submit your {planDisplayName(planIntent.plan)} activation request for owner review. No payment is collected yet.</>}
         </div>
       )}
       {normalizedScannedUrl && (

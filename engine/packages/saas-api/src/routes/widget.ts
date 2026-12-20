@@ -535,7 +535,24 @@ export function originAllowedForDomains(origin: string, allowedDomains: unknown)
   });
 }
 
-export function publicWidgetConfig(config: any): Record<string, unknown> | null {
+/**
+ * White-label footer gate. Advanced (legacy: enterprise) sells
+ * "remove all BurFlow branding", and the stored flag lives on
+ * whiteLabelBranding.hideBranding (agency branding route). Both must
+ * hold: the tenant opted in AND is on the white-label tier — or is an
+ * agency client workspace whose parent agency is. Any admin can set
+ * the stored flag via the branding route, so the plan check here is
+ * what stops a Free/Starter/Pro tenant hiding attribution for free.
+ * Always returns a boolean: the widget merges config polls and drops
+ * null/undefined keys, so omitting the field could never un-hide.
+ */
+export function resolveHideBranding(tenant: any, parentTenant?: any): boolean {
+  if (!tenant || tenant.whiteLabelBranding?.hideBranding !== true) return false;
+  const whiteLabelPlan = (plan: unknown) => plan === 'advanced' || plan === 'enterprise';
+  return whiteLabelPlan(tenant.plan) || whiteLabelPlan(parentTenant?.plan);
+}
+
+export function publicWidgetConfig(config: any, hideBranding = false): Record<string, unknown> | null {
   if (!config || typeof config !== 'object') return null;
   // Read-time sanitization, not just write-time: other writers (scanner,
   // onboarding, seeds, legacy rows) upsert config directly, so a stored
@@ -568,6 +585,7 @@ export function publicWidgetConfig(config: any): Record<string, unknown> | null 
     customPrimaryColor: publicHexColor(config.customPrimaryColor),
     customHeaderBg: publicHexColor(config.customHeaderBg),
     autoDetectTheme: typeof config.autoDetectTheme === 'boolean' ? config.autoDetectTheme : undefined,
+    hideBranding: hideBranding === true,
   };
 }
 
@@ -1005,7 +1023,7 @@ export function createWidgetRoutes(
         return res.status(401).json({ error: 'Invalid or expired widget token' });
       }
       const config = getConfigCached(payload.tenantId);
-      res.json({ valid: true, tenantId: payload.tenantId, config: publicWidgetConfig(config) });
+      res.json({ valid: true, tenantId: payload.tenantId, config: publicWidgetConfig(config, hideBrandingFor(payload.tenantId)) });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Widget token verification failed');
       res.status(500).json({ error: 'Failed to verify widget token' });
@@ -1021,6 +1039,11 @@ export function createWidgetRoutes(
   function resolveTenantRecord(idOrSlug: string): any {
     try { return tenantRepo?.findById(idOrSlug) || tenantRepo?.findBySlug(idOrSlug) || null; }
     catch { return null; }
+  }
+  function hideBrandingFor(idOrSlug: string): boolean {
+    const tenant = resolveTenantRecord(idOrSlug);
+    const parent = tenant?.parentTenantId ? resolveTenantRecord(tenant.parentTenantId) : null;
+    return resolveHideBranding(tenant, parent);
   }
   async function configForTenant(idOrSlug: string): Promise<{ tenantId: string; config: any }> {
     let config = await getConfigCachedAsync(idOrSlug);
@@ -1120,6 +1143,7 @@ export function createWidgetRoutes(
         customPrimaryColor: publicHexColor(config.customPrimaryColor),
         customHeaderBg: publicHexColor(config.customHeaderBg),
         autoDetectTheme: typeof config.autoDetectTheme === 'boolean' ? config.autoDetectTheme : undefined,
+        hideBranding: hideBrandingFor(tenantId),
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Widget config fetch failed');
@@ -1190,6 +1214,7 @@ export function createWidgetRoutes(
         customPrimaryColor: publicHexColor(config.customPrimaryColor),
         customHeaderBg: publicHexColor(config.customHeaderBg),
         autoDetectTheme: typeof config.autoDetectTheme === 'boolean' ? config.autoDetectTheme : undefined,
+        hideBranding: hideBrandingFor(tenantId),
       });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Failed to fetch public widget config');

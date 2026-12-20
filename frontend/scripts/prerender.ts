@@ -1,3 +1,9 @@
+// WARNING: do not commit this script's output. Snapshots written into
+// public/ freeze the hashed bundle name at generation time; once the
+// bundle hash changes they serve dead pages (Dec-2026: 37 tool pages
+// referenced a 404 bundle). scripts/check-public-snapshots.mjs fails
+// the build if such a snapshot is committed. Real prerendering must
+// run at build time against the current dist output.
 import { TOOLS } from '../src/data/toolsData';
 import { execSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs';

@@ -156,7 +156,7 @@ export default function AlternativesPage() {
                     <td className="py-3 font-semibold text-[var(--color-accent-600)]">BurFlow</td>
                     <td className="py-3">$0/mo</td>
                     <td className="py-3">Automatic (website scan)</td>
-                    <td className="py-3">100 messages/mo</td>
+                    <td className="py-3">100 conversations/mo</td>
                   </tr>
                   <tr><td className="py-3">Intercom</td><td className="py-3">$39/seat/mo</td><td className="py-3">Manual bot builder</td><td className="py-3">14-day trial</td></tr>
                   <tr><td className="py-3">Drift</td><td className="py-3">$2,500+/mo</td><td className="py-3">Enterprise implementation</td><td className="py-3">No</td></tr>

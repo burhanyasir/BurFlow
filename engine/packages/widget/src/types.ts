@@ -31,6 +31,10 @@ export interface WidgetConfig {
   proactiveEnabled?: boolean;
   /** Site-provided consent state for behavior signals. */
   behaviorConsent?: 'granted' | 'denied';
+  /** White-label (Advanced): hide the "Powered by BurFlow" footer.
+   *  Server-computed from plan + stored branding flag; the widget
+   *  only honours the boolean it is given. Default false. */
+  hideBranding?: boolean;
 }
 
 export interface ChatMessage {

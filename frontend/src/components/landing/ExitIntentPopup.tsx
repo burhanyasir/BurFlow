@@ -45,6 +45,7 @@ export function ExitIntentPopup() {
     e.preventDefault();
     if (!url || url === 'https://' || !email.trim()) return;
 
+    const websiteUrl = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
     setIsSubmitting(true);
     setSubmitError('');
     try {
@@ -55,7 +56,7 @@ export function ExitIntentPopup() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: email.trim() || undefined,
-          websiteUrl: url,
+          websiteUrl,
           source: 'scan',
         }),
       });
@@ -109,9 +110,9 @@ export function ExitIntentPopup() {
               You're all set!
             </h3>
             <p className="mt-3 text-[var(--color-neutral-500)]">
-              Request received. We'll scan your website and email you how your autonomous AI
-              sales agent would help your visitors request demos your team confirms. No scan has run yet —
-              this is a request, not instant results.
+              Request received. Your website and email are saved for our team to review —
+              no scan has run yet and no results email is on its way. Want to see it sooner?
+              You can start setup yourself right now, free.
             </p>
             <Link
               to="/signup"
@@ -126,14 +127,16 @@ export function ExitIntentPopup() {
           <>
             <div className="mb-6">
               <span className="inline-block rounded-full bg-[var(--color-accent-600)]/10 px-3 py-1 text-xs font-semibold text-[var(--color-accent-600)]">
-                Free website scan
+                Free website review
               </span>
               <h3 className="mt-3 text-2xl font-bold text-[var(--color-neutral-900)]">
                 Don't lose another visitor
               </h3>
               <p className="mt-2 text-[var(--color-neutral-500)]">
-                Request a free website scan and we'll email you how a digital sales employee
-                would help turn your traffic into qualified demo requests — no card required.
+                Leave your website and email and our team will review how a digital sales
+                employee would help turn your traffic into qualified demo requests.
+                This saves a review request — it does not run an instant scan or send
+                automated results. No card required.
               </p>
             </div>
 
@@ -144,7 +147,9 @@ export function ExitIntentPopup() {
                 </label>
                 <input
                   id="exit-url"
-                  type="url"
+                  type="text"
+                  inputMode="url"
+                  autoComplete="url"
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                   placeholder="https://yourcompany.com"
@@ -155,7 +160,7 @@ export function ExitIntentPopup() {
 
               <div>
                 <label htmlFor="exit-email" className="block text-sm font-medium text-[var(--color-neutral-700)] mb-1">
-                  Email <span className="text-[var(--color-neutral-400)]">(where we send the scan)</span>
+                  Email <span className="text-[var(--color-neutral-400)]">(so our team can reply)</span>
                 </label>
                 <input
                   id="exit-email"
@@ -179,13 +184,13 @@ export function ExitIntentPopup() {
                 disabled={isSubmitting || !url || url === 'https://' || !email.trim()}
                 className="w-full rounded-xl bg-[var(--color-accent-600)] px-6 py-3 text-sm font-semibold text-white transition-all hover:-translate-y-0.5 hover:shadow-lg disabled:pointer-events-none disabled:opacity-60"
               >
-                {isSubmitting ? 'Sending request...' : 'Request my free scan →'}
+                {isSubmitting ? 'Sending request...' : 'Request my free review →'}
               </button>
             </form>
 
             <div className="mt-4 flex flex-wrap items-center justify-center gap-4 text-xs text-[var(--color-neutral-400)]">
               <span>✓ No credit card</span>
-              <span>✓ Results by email</span>
+              <span>✓ Reviewed by our team</span>
             </div>
           </>
         )}
