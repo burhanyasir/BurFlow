@@ -227,7 +227,21 @@ export function processRapportRepair(message: string, state: OrchestratorState):
   // booking/order step in the brain, so those only short-circuit
   // as an opener; pure discourse markers short-circuit any turn.
   if (FILLER_PATTERNS.test(message.trim())) {
-    const affirmation = /^(?:ok(?:ay)?|alright|yeah|yep|yes|nope|no|sure|cool|great|nice)[\s.!?]*$/i.test(message.trim());
+    // Ack words are acknowledgements on every turn, fresh
+    // session included (brain20 live: "ok" opener on the
+    // homepage got "Great to meet you" from here, pre-empting
+    // the brain's ack — the widget greeting was already shown).
+    // Greeting words still greet; yes/no/sure mid-conversation
+    // can confirm a booking/order step in the brain.
+    if (/^(?:ok(?:ay)?|alright|cool|great|nice)[\s.!?]*$/i.test(message.trim())) {
+      return {
+        handled: true,
+        strategy: 'greeting',
+        mood: 'positive',
+        response: "Got it — what else would you like to know?",
+      };
+    }
+    const affirmation = /^(?:yeah|yep|yes|nope|no|sure)[\s.!?]*$/i.test(message.trim());
     if (!affirmation || state.turnCount === 0) {
       return {
         handled: true,

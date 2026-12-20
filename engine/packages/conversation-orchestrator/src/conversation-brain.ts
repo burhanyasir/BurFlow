@@ -87,7 +87,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
   termInText, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply,
@@ -3358,6 +3358,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // snippet steps appear where the crawl lists none.
     const supplement = capability.trialDemo
       && (/\bhow long\b|\bkitna time\b|\bkitni der\b/i.test(routingMessage)
+        // Chat-button / coding-difficulty install asks (brain20
+        // live mixed decline) ground their embed steps in the
+        // supplement; a plain lagana ask keeps its old corpus.
+        || /\bchat\s+(?:wala\s+)?(?:button|icon)\b|\bchat\s+(?:lagana|lagau|lagaoon)\b|\bcoding\b/i.test(routingMessage)
         || /\b(shopify|wordpress|wix|squarespace|webflow|woocommerce|magento|bigcommerce|steps?|step by step|embed|snippet)\b/i.test(routingMessage))
       ? burflowProductKnowledge(`${groundingKnowledge}\n${dump}`,
         `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)
@@ -3397,6 +3401,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
     const kbAll = `${groundingKnowledge}\n${dump}${supplement ? `\n${supplement}` : ''}`;
     const salesReply = bookingHowToReply(routingMessage, capability, visitorLanguage)
       || verticalCapabilityReply(routingMessage, capability, kbAll, visitorLanguage)
+      // Follow-up feature ask ("aur usme leads wala feature
+      // hai?" after Pro price, brain20): resolve the feature
+      // against the prior plan context + own-KB evidence.
+      || followUpFeatureReply(routingMessage, capability, kbAll, visitorLanguage, historyTexts)
       || planLimitReply(routingMessage, capability, kbAll, visitorLanguage)
       || planComparisonReply(routingMessage, capability, kbAll, visitorLanguage)
       || planDetailReply(routingMessage, capability, kbAll, visitorLanguage);
@@ -5609,9 +5617,11 @@ funnelStage: ciResult.funnelStage,
     || enrichedResponse === OUT_OF_KNOWLEDGE_REPLY || finalGuard.blocked;
   const citations = finalDecline
     ? [] : extractCitations(groundingKnowledge, turnCards, effectiveQuery || message);
+  const substantiveScopeAnswerEarly = !!scopeProtectedReply
+    && enrichedResponse.includes(scopeProtectedReply.slice(0, 40));
   if (finalDecline) {
     turnCards = [];
-    quickReplies = starterReplies();
+    if (!substantiveScopeAnswerEarly) quickReplies = starterReplies();
     uiState.suggestedActions = quickReplies.map((qr: any) => ({
       id: qr.id, label: qr.label, action: qr.action,
       payload: qr.payload, variant: qr.variant,
@@ -5627,7 +5637,13 @@ funnelStage: ciResult.funnelStage,
   const optionClaimOk = (option: string): boolean =>
     !/(%|\$|€|£|\bfree\b|\boff\b|\bcode\b|\bsave\b|\bdiscount\b)/i.test(option)
     || replaceUngroundedPlatformSpeech(option, groundingKnowledge) !== OUT_OF_KNOWLEDGE_REPLY;
-  const groundedSuggestedOptions = finalDecline
+  // A substantive deterministic answer (shipping windows, care,
+  // warranty — scopeProtectedReply) is not a decline for chips:
+  // the widened delivery composer (brain20) otherwise replaced
+  // contextual chips with generic starters ("Check a price").
+  const substantiveScopeAnswer = !!scopeProtectedReply
+    && enrichedResponse.includes(scopeProtectedReply.slice(0, 40));
+  const groundedSuggestedOptions = finalDecline && !substantiveScopeAnswer
     ? sanitizeSuggestedOptions(capability.starters).slice(0, 5)
     : tenantOwnBusiness
       ? sanitizeSuggestedOptions([

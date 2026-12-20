@@ -2446,11 +2446,21 @@ export function installSetupReply(
   // Canonicalise the common misspellings/spellings of the intent
   // words only ("websit par lagana kase hai", "instal kaise karun"
   // declined live) — routing copy, the original stays untouched.
+  // Chat-button synonyms (brain20 live: "website par chat wala
+  // button kese lagau, coding ayegi kya?" canned-declined — no
+  // platform named, no widget word, "kese"/"lagau" spellings).
+  // The visitor's chat button/icon IS the widget ask.
+  const chatButtonAsk = /\bchat\s+(?:wala\s+)?(?:button|icon)\b/i.test(message || '')
+    || /\bchat\s+(?:lagana|lagau|lagaoon|lagao)\b/i.test(message || '');
+  const codingAsk = /\b(coding|code\s+(?:karna|karni|likhna|ayegi|aayegi)|developer\s+chahiye|technical\s+knowledge)\b/i.test(message || '')
+    || /\bdo i need to code\b/i.test(message || '');
   const m = (message || '').trim().toLowerCase()
     .replace(/\b(websit|webste|webstie|webite)\b/g, 'website')
     .replace(/\b(instal|installl|instll)\b/g, 'install')
-    .replace(/\b(kase|kaisay|kesay|kaisy)\b/g, 'kaise')
-    .replace(/\b(lagaoon|lagao|lagaon|lagayen|lagayein|lagani|laganay|lagaun)\b/g, 'lagana')
+    .replace(/\b(kase|kaisay|kesay|kaisy|kese|kaisey)\b/g, 'kaise')
+    .replace(/\b(lagaoon|lagao|lagaon|lagayen|lagayein|lagani|laganay|lagaun|lagau|lagaaun)\b/g, 'lagana')
+    .replace(/\bchat\s+(?:wala\s+)?(?:button|icon)\b/g, 'widget')
+    .replace(/\bchat\s+lagana\b/g, 'widget lagana')
     .replace(/\b(shuroo|shuro)\b/g, 'shuru')
     .replace(/\bset\s+(?:it|this|that|them)\s+up\b/g, 'setup')
     .replace(/\bset[-\s]up\b/g, 'setup')
@@ -2578,7 +2588,12 @@ export function installSetupReply(
   // Numbered steps only for a platform-named or steps-asked
   // install ask; a generic "website par lagana kaise hai?" keeps
   // the listed-steps quote / honest next-step shapes.
+  // Chat-button / coding-difficulty asks are steps asks too
+  // (brain20): "chat wala button kese lagau, coding ayegi kya?"
+  // wants the listed embed steps and an honest coding answer.
+  // A plain "website par lagana kaise hai?" keeps its old shape.
   const stepsIntent = /\b(steps?|step by step)\b/.test(m)
+    || chatButtonAsk || codingAsk
     || /\b(shopify|wordpress|wix|squarespace|webflow|woocommerce|magento|bigcommerce)\b/.test(m);
   if (installAsk && stepsIntent && !capability.ordering
     && /\b(embed|snippet)\b/i.test(kb)) {
@@ -2633,13 +2648,19 @@ export function installSetupReply(
       ? 'Store/site refresh karke check karen ke widget nazar aa raha hai, phir ek test sawal pooch kar jawab verify karen'
       : 'Refresh your store/site, check the widget appears, and ask it a test question to verify the answers');
     const difficulty = /\bmushkil\b/.test(m);
+    // Coding difficulty answered from the listed embed evidence:
+    // pasting the snippet is the whole technical step listed.
     const intro = ru
-      ? (difficulty
-        ? `Mushkil nahi hai — ${platform ? `${platform} par ` : ''}widget embed snippet se lagta hai. Steps ye hain:`
-        : `${platform ? `${platform} par ` : ''}widget embed snippet se lagta hai. Steps ye hain:`)
-      : (difficulty
-        ? `It is not difficult — the widget is added${platform ? ` to ${platform}` : ''} with the embed snippet. Here are the steps:`
-        : `The widget is added${platform ? ` to ${platform}` : ''} with the embed snippet. Here are the steps:`);
+      ? (codingAsk
+        ? `Coding zyada nahi ayegi — sirf embed snippet paste karna hai, ${platform ? `${platform} par ` : ''}widget usi se lagta hai. Steps ye hain:`
+        : difficulty
+          ? `Mushkil nahi hai — ${platform ? `${platform} par ` : ''}widget embed snippet se lagta hai. Steps ye hain:`
+          : `${platform ? `${platform} par ` : ''}widget embed snippet se lagta hai. Steps ye hain:`)
+      : (codingAsk
+        ? `You don't need to write code — you just paste the embed snippet and the widget is added${platform ? ` to ${platform}` : ''}. Here are the steps:`
+        : difficulty
+          ? `It is not difficult — the widget is added${platform ? ` to ${platform}` : ''} with the embed snippet. Here are the steps:`
+          : `The widget is added${platform ? ` to ${platform}` : ''} with the embed snippet. Here are the steps:`);
     const nativeBit = nativeDenied
       ? (ru
         ? `\nNative ${platform} app/integration listed nahi hai — listed tareeqa yehi embed snippet hai.`
@@ -2678,9 +2699,18 @@ export function installSetupReply(
       if (steps.length >= 3) break;
     }
     if (steps.length > 0) {
-      const intro = ru
+      const codingBit = codingAsk
+        ? (steps.some((s) => /\b(embed|snippet)\b/i.test(s))
+          ? (ru
+            ? 'Coding zyada nahi ayegi — listed tareeqa embed snippet paste karna hai. '
+            : "You don't need to write code — the listed way is pasting the embed snippet. ")
+          : (ru
+            ? 'Coding kitni ayegi, ye yahan listed nahi hai. '
+            : 'How much coding it needs is not listed here. '))
+        : '';
+      const intro = codingBit + (ru
         ? 'Setup ke steps yahan listed hain:'
-        : 'Here is the setup listed in the information here:';
+        : 'Here is the setup listed in the information here:');
       const next = capability.trialDemo
         ? (ru
           ? 'Chahein to main demo book kar dun ya team se connect kar dun?'
@@ -2701,15 +2731,19 @@ export function installSetupReply(
       const honest = installAsk
         ? 'Install/setup ke exact steps yahan listed nahi hain, is liye main andaza nahi lagaunga. '
         : '';
+      const codingBit = codingAsk
+        ? 'Coding kitni ayegi, ye bhi yahan listed nahi hai. ' : '';
       const freeBit = freeListed ? 'Free plan ($0) se shuru kar sakte hain — ' : '';
-      return `${honest}Shuru karne ka next step ye hai: ${freeBit}Start free button se account banayen ya ${link} par jayen, account zaroori hai. `
+      return `${honest}${codingBit}Shuru karne ka next step ye hai: ${freeBit}Start free button se account banayen ya ${link} par jayen, account zaroori hai. `
         + 'Chahein to main demo book kar dun ya team se connect kar dun taake setup confirm ho jaye?';
     }
     const honest = installAsk
       ? "The exact install/setup steps aren't listed in the information here, so I won't invent them. "
       : '';
+    const codingBitEn = codingAsk
+      ? 'How much coding it needs is not listed here either. ' : '';
     const freeBit = freeListed ? 'You can start on the free plan ($0) — ' : '';
-    return `${honest}The grounded next step is: ${freeBit}create your account with the Start free button or at ${link} — an account is required. `
+    return `${honest}${codingBitEn}The grounded next step is: ${freeBit}create your account with the Start free button or at ${link} — an account is required. `
       + 'Want me to book a demo, or connect you with the team to confirm the setup?';
   }
   if (capability.ordering) {
@@ -2733,9 +2767,13 @@ export function installSetupReply(
       : 'To get started, tell me which service you need — I will share the details and help you book an appointment.';
   }
   if (installAsk) {
+    const codingBit = codingAsk
+      ? (ru ? ' Coding kitni ayegi, ye bhi yahan listed nahi hai.'
+        : ' How much coding it needs is not listed here either.')
+      : '';
     return ru
-      ? 'Setup/onboarding ke exact steps yahan listed nahi hain, is liye main andaza nahi lagaunga. Bata dein aap kya setup karna chahte hain, ya main team se connect kar dun?'
-      : "Here is the honest setup picture: the exact setup/onboarding steps aren't listed in the information here, so I won't invent them. Tell me what you need to set up, or shall I connect you with the team?";
+      ? `Setup/onboarding ke exact steps yahan listed nahi hain, is liye main andaza nahi lagaunga.${codingBit} Bata dein aap kya setup karna chahte hain, ya main team se connect kar dun?`
+      : `Here is the honest setup picture: the exact setup/onboarding steps aren't listed in the information here, so I won't invent them.${codingBit} Tell me what you need to set up, or shall I connect you with the team?`;
   }
   return ru
     ? 'Shuru karne ke liye bata dein aap ko kya chahiye — main yahan listed tafseel bata dunga, ya team se connect kar dunga?'
@@ -2807,16 +2845,46 @@ export function warrantyReply(
   const m = (message || '').toLowerCase();
   if (!/\b(warranty|guarantee|garanti)\b/.test(m)) return null;
   if (/\b(total|buy|order|checkout)\b/.test(m)) return null;
-  const ru = language === 'roman-urdu';
-  const line = (knowledge || '').split(/\n+/)
+  const ru = language === 'roman-urdu'
+    || /\b(garanti|hai kya|kya)\b/.test(m);
+  // Guarantee vs warranty are different promises (brain20: a
+  // guarantee ask was answered as warranty). Each asked term is
+  // answered from its own listed line; a listed warranty never
+  // stands in for an unlisted guarantee, and vice versa.
+  const asksGuarantee = /\b(guarantee|garanti)\b/.test(m);
+  const asksWarranty = /\bwarranty\b/.test(m);
+  const lines = (knowledge || '').split(/\n+/)
     .map((l) => l.replace(/^\[[^\]]*\]\s*/, '').trim())
-    .find((l) => /\b(warranty|guarantee)\b/i.test(l)
-      && !/no warranty|without warranty/i.test(l)
-      && l.length <= 240);
-  if (line) {
-    return ru
-      ? `Warranty ke baray mein yahan ye listed hai: ${line}`
-      : `On warranty, here is what is listed: ${line}`;
+    .filter((l) => l.length <= 240
+      && !/\b(no|without|not)\s+(warranty|guarantee)\b/i.test(l));
+  const guaranteeLine = lines.find((l) => /\bguarantee\b/i.test(l));
+  const warrantyLine = lines.find((l) => /\bwarranty\b/i.test(l));
+  if (guaranteeLine || warrantyLine) {
+    const parts: string[] = [];
+    if (asksGuarantee) {
+      parts.push(guaranteeLine
+        ? (ru
+          ? `Garanti ke baray mein yahan ye listed hai: ${guaranteeLine}`
+          : `On guarantee, here is what is listed: ${guaranteeLine}`)
+        : (ru
+          ? 'Garanti yahan listed nahi hai, is liye main garanti ka wada nahi kar sakta.'
+          : "A guarantee isn't listed here, so I can't promise a guarantee."));
+    }
+    if (asksWarranty || (asksGuarantee && !guaranteeLine && warrantyLine)) {
+      parts.push(warrantyLine
+        ? (ru
+          ? `${asksGuarantee && !guaranteeLine ? 'Warranty alag cheez hai aur ' : ''}warranty ke baray mein yahan ye listed hai: ${warrantyLine}`
+          : `${asksGuarantee && !guaranteeLine ? 'A warranty is a different thing, and ' : ''}on warranty, here is what is listed: ${warrantyLine}`)
+        : (ru
+          ? 'Warranty yahan listed nahi hai, is liye main koi muddat confirm nahi kar sakta.'
+          : "A warranty isn't listed here, so I can't confirm any warranty period."));
+    }
+    if (asksWarranty && !warrantyLine && guaranteeLine && !asksGuarantee) {
+      parts.push(ru
+        ? `Garanti alag cheez hai aur garanti ke baray mein yahan ye listed hai: ${guaranteeLine}`
+        : `A guarantee is a different thing, and on guarantee, here is what is listed: ${guaranteeLine}`);
+    }
+    return parts.join(' ');
   }
   // Faulty/damaged route (brain17 probe 67): "colour fade ya
   // stitching khul jaye to warranty hai?" got warranty-not-listed
@@ -2831,9 +2899,14 @@ export function warrantyReply(
       ? ` Lekin faulty ya damaged item ka listed route ye hai: photo bhej dein, refund ya replacement offer hota hai — aap ke case par ye lagega ya nahi, team photo dekh kar confirm karegi.`
       : ` The listed faulty/damaged route is: send a photo and a refund or replacement is offered — whether it covers your case is for the team to confirm from the photo.`)
     : '';
+  const askedLabel = asksGuarantee && asksWarranty
+    ? (ru ? 'Garanti ya warranty' : 'A guarantee or warranty')
+    : asksGuarantee
+      ? (ru ? 'Garanti' : 'A guarantee')
+      : (ru ? 'Warranty' : 'A warranty');
   return ru
-    ? `Warranty yahan listed nahi hai, is liye main koi muddat confirm nahi kar sakta.${faultyBit} Product page ya team se confirm kar dein.`
-    : `A warranty isn't listed here, so I can't confirm any warranty period.${faultyBit} Please check the product page or ask the team.`;
+    ? `${askedLabel} yahan listed nahi hai, is liye main koi muddat ya wada confirm nahi kar sakta.${faultyBit} Product page ya team se confirm kar dein.`
+    : `${askedLabel} isn't listed here, so I can't confirm any period or promise.${faultyBit} Please check the product page or ask the team.`;
 }
 
 /**
@@ -2893,6 +2966,203 @@ export function verticalCapabilityReply(
   return ru
     ? `${feature} yahan listed features mein nahi hai, is liye main is ka wada nahi kar sakta. Listed features aur plans bata dun, ya demo mein team se confirm kar dein?`
     : `${feature} is not among the features listed here, so I can't promise it. I can share the listed features and plans, or the team can confirm it on a demo.`;
+}
+
+/**
+ * Follow-up feature ask ("aur usme leads wala feature hai?" after
+ * a Pro price answer canned-declined live, brain20, although the
+ * features list confirms lead CRM): the visitor points back at
+ * the plan/product just discussed and names one feature. Generic
+ * feature matrix for every business type — the feature is
+ * answered only from this tenant's own KB evidence; plan-wise
+ * inclusion is claimed only when the KB ties the feature to
+ * that plan's own segment, a feature listed only with another
+ * plan is said plainly, and an unlisted feature is never
+ * invented. Price/how-to/install asks return null (their flows
+ * own those).
+ */
+const FOLLOW_UP_FEATURES: Array<{
+  key: string; ask: RegExp; evidence: RegExp; en: string; ru: string;
+}> = [
+  { key: 'leads', ask: /\b(leads?|lead capture|crm)\b/,
+    evidence: /\b(lead capture|captures? leads?|lead crm|crm pipeline|follow[- ]?ups? and lead|qualif\w+ leads?|lead (management|pipeline|webhooks?|alerts?))\b|capture[^.\n]{0,40}\bleads?\b/i,
+    en: 'leads / lead CRM', ru: 'leads / lead CRM wala feature' },
+  { key: 'booking', ask: /\b(booking|bookings|reservation|reservations|appointment|appointments)\b/,
+    evidence: /\b(booking|reservation|appointment)s?\b/i,
+    en: 'booking', ru: 'booking wala feature' },
+  { key: 'analytics', ask: /\b(analytics|reporting|dashboard metrics|insights)\b/,
+    evidence: /\b(analytics|reporting|insights dashboard)\b/i,
+    en: 'analytics and reporting', ru: 'analytics wala feature' },
+  { key: 'whatsapp', ask: /\bwhatsapp\b/,
+    evidence: /\bwhatsapp\b/i,
+    en: 'WhatsApp channel', ru: 'WhatsApp channel' },
+  { key: 'integrations', ask: /\b(integrations?|api|webhooks?)\b/,
+    evidence: /\b(integrations?|api access|rest api|api keys?|webhooks?)\b/i,
+    en: 'integrations / API access', ru: 'integrations / API wala feature' },
+  { key: 'handoff', ask: /\b(human handoff|handoff|take ?over|human takeover)\b/,
+    evidence: /\b(human handoff|handoff to|take ?over|human takeover)\b/i,
+    en: 'human handoff', ru: 'human handoff wala feature' },
+  { key: 'followups', ask: /\bfollow[- ]?ups?\b/,
+    evidence: /\bfollow[- ]?ups?\b/i,
+    en: 'follow-ups', ru: 'follow-ups wala feature' },
+  { key: 'widget', ask: /\b(chat widget|widget|embed)\b/,
+    evidence: /\b(chat widget|embeddable|embed snippet|widget embed)\b/i,
+    en: 'embeddable chat widget', ru: 'chat widget' },
+  { key: 'scan', ask: /\b(website scan|site scan|scan)\b/,
+    evidence: /\b(scan(s|ned|ning)? your website|website scan)\b/i,
+    en: 'website scan', ru: 'website scan wala feature' },
+  { key: 'branding', ask: /\b(custom branding|white[- ]label|branding)\b/,
+    evidence: /\b(custom branding|white[- ]label)\b/i,
+    en: 'custom branding', ru: 'custom branding wala feature' },
+  { key: 'support', ask: /\b(priority support|dedicated support|email support|community support|support tiers?)\b/,
+    evidence: /\b(priority support|dedicated support|email support|community support)\b/i,
+    en: 'support', ru: 'support' },
+  { key: 'workspaces', ask: /\b(workspaces?|multi[- ]tenant|multiple (websites|brands|stores))\b/,
+    evidence: /\b(multi[- ]tenant|multi[- ]workspace|workspaces?)\b/i,
+    en: 'workspaces', ru: 'workspaces wala feature' },
+];
+
+export function followUpFeatureReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
+  knowledge: string,
+  language?: string,
+  historyTexts: string[] = [],
+): string | null {
+  const m = (message || '').trim().toLowerCase();
+  if (!m) return null;
+  // Price / how-to / install / negation shapes keep their flows.
+  if (/\b(price|cost|kitna|kitne ka|qeemat|kaise|how do|how to|setup|install|lagana|lagau)\b/.test(m)) return null;
+  if (/\b(nahi chahiye|don't want|do not want|not interested)\b/.test(m)) return null;
+  const feature = FOLLOW_UP_FEATURES.find((f) => f.ask.test(m));
+  if (!feature) return null;
+  const followUpMarker = /^(aur|and|also)\b/.test(m)
+    || /\b(usme|us mein|isme|is mein|usmain|what about|bhi hai|bhi hain|wala feature|wali feature)\b/.test(m);
+  // Existence shape only: a bare have/has ("I have a Shopify
+  // store and need help with customer support") is not a
+  // feature ask (replay regression).
+  const existenceAsk = /\b(hai|hain|milta|milti|milega|milegi|includes?|included|available|chalega|chalegi|works?|support karta|support karti)\b/.test(m)
+    || /\b(do you have|does it have|does this have|is there|are there|has it)\b/.test(m)
+    || /\bfeature\b/.test(m);
+  if (!followUpMarker && !existenceAsk) return null;
+  // A store follow-up with no feature word and no follow-up
+  // marker is a product question, not a feature-matrix ask.
+  if (capability.ordering && !capability.trialDemo
+    && !followUpMarker && !/\bfeature\b/.test(m)) return null;
+
+  // Named third-party platform asks keep their platform/
+  // competitor path ("integrations with Intercom?").
+  if (/\b(intercom|hubspot|salesforce|zapier|slack|stripe|zendesk|drift|tidio|calendly|mailchimp|oberlo)\b/.test(m)) return null;
+  const ru = language === 'roman-urdu'
+    || /\b(aur|usme|isme|hai|wala|bhi)\b/.test(m);
+  const kb = filterToolPageKnowledge(knowledge || '', message);
+  // No tenant knowledge to evidence anything from: never replace
+  // a substantive draft with a composed not-listed shell.
+  if (kb.trim().length < 40) return null;
+  const label = ru ? feature.ru : feature.en;
+  const plans = parsePlanPricing(kb);
+  const planNames = plans.map((p) => p.name);
+  // Context plan: named in this message, else the last plan the
+  // visitor named in history ("Pro plan price?" -> "aur usme…").
+  const namedIn = (text: string): string | undefined => {
+    let found: string | undefined; let bestAt = -1;
+    for (const name of planNames) {
+      const re = new RegExp(`\\b${name}\\b`, 'gi');
+      let mm: RegExpExecArray | null;
+      while ((mm = re.exec(text)) !== null) {
+        if (mm.index > bestAt) { bestAt = mm.index; found = name; }
+      }
+    }
+    return found;
+  };
+  const contextPlan = namedIn(message)
+    || [...historyTexts].reverse().map(namedIn).find(Boolean);
+
+  // Plan-tied evidence: feature inside a plan's own segment
+  // (price anchor to next anchor, cut at any other plan's name
+  // so a later plan list never bleeds across), or on a line
+  // naming that plan beside the feature.
+  const tiedPlans = new Set<string>();
+  const anchorRe = new RegExp(
+    `\\b(${planNames.join('|')})\\b(?:\\s+plan)?\\s*[:\\-–]?\\s*\\$\\s?\\d`,
+    'gi');
+  const anchors: Array<{ name: string; start: number; end: number }> = [];
+  if (planNames.length) {
+    for (const a of kb.matchAll(anchorRe)) {
+      anchors.push({
+        name: planNames.find((n) => n.toLowerCase() === a[1].toLowerCase()) || a[1],
+        start: a.index ?? 0, end: (a.index ?? 0) + a[0].length,
+      });
+    }
+  }
+  for (let i = 0; i < anchors.length; i++) {
+    let segment = kb.slice(anchors[i].end, anchors[i + 1]?.start ?? anchors[i].end + 700);
+    const chunkBreak = segment.search(/\n\s*\[[^\]]{1,80}\]/);
+    if (chunkBreak >= 0) segment = segment.slice(0, chunkBreak);
+    for (const other of planNames) {
+      if (other === anchors[i].name) continue;
+      const at = segment.search(new RegExp(`\\b${other}\\b`, 'i'));
+      if (at >= 0) segment = segment.slice(0, at);
+    }
+    if (feature.evidence.test(segment)) tiedPlans.add(anchors[i].name);
+  }
+  for (const rawLine of kb.split(/\n|(?<=[.!])\s+/)) {
+    const line = rawLine.replace(/^[\s\-*#>]+/, '')
+      .replace(/^\[[^\]]{1,80}\]\s*/, '').replace(/\s+/g, ' ').trim();
+    if (line.length < 12 || line.length > 320 || /\?/.test(line)) continue;
+    if (!feature.evidence.test(line)) continue;
+    const linePlans = planNames.filter((n) =>
+      new RegExp(`\\b${n}\\s+(?:plan|package|tier)\\b`, 'i').test(line));
+    // A line tying the feature to exactly the named plan(s):
+    // "Basic plan includes lead capture." A line naming every
+    // plan beside a limit list ties it to none of them alone.
+    if (linePlans.length >= 1 && linePlans.length < planNames.length) {
+      for (const n of linePlans) tiedPlans.add(n);
+    }
+  }
+
+  const evidenced = feature.evidence.test(kb);
+  const caveatLine = kb.split(/\n|(?<=[.!])\s+/)
+    .find((l) => feature.evidence.test(l)
+      && /\b(not self-serve|operator-configured|not available|no native)\b/i.test(l));
+  const caveat = caveatLine && evidenced
+    ? (ru
+      ? ' Ek note: ye self-serve listed nahi hai — setup team ki taraf se configure hota hai, demo mein confirm kar dein.'
+      : ' One note: it is not listed as self-serve — setup is configured by the team, so confirm it on a demo.')
+    : '';
+
+  if (contextPlan && tiedPlans.has(contextPlan)) {
+    return ru
+      ? `Ji, ${label} ${contextPlan} plan ke saath listed hai.${caveat}`
+      : `Yes — ${label} is listed with the ${contextPlan} plan.${caveat}`;
+  }
+  if (contextPlan && tiedPlans.size > 0) {
+    const others = [...tiedPlans].join(', ');
+    return ru
+      ? `${label} ${others} plan ke saath listed hai; ${contextPlan} plan ke saath listed nahi hai, is liye main ${contextPlan} ke liye is ka wada nahi kar sakta. Demo ya team se confirm kar dein ke aap ke liye konsa plan sahi rahega.`
+      : `${label} is listed with the ${others} plan; it is not listed with the ${contextPlan} plan, so I can't promise it on ${contextPlan}. The team can confirm the right plan on a demo.`;
+  }
+  if (evidenced) {
+    if (contextPlan) {
+      return ru
+        ? `Ji, ${label} yahan listed features mein hai. Plan-wise ye listed nahi hai ke ye sirf ${contextPlan} plan mein hai ya har plan mein, is liye main ${contextPlan} ke liye alag se wada nahi karunga — demo mein team se confirm kar dein.${caveat}`
+        : `Yes — ${label} is among the features listed here. Which plans include it is not listed plan-by-plan, so I won't promise it for the ${contextPlan} plan specifically — the team can confirm on a demo.${caveat}`;
+    }
+    return ru
+      ? `Ji, ${label} yahan listed features mein hai.${caveat}`
+      : `Yes — ${label} is among the features listed here.${caveat}`;
+  }
+  // Booking-kind conditional capability (brain19 class): the
+  // agent can take a request in chat when configured, without
+  // inventing that this tenant lists it.
+  if (feature.key === 'booking' && capability.trialDemo) {
+    return ru
+      ? 'Ji, chat se booking/reservation request li ja sakti hai — agent visitor ka naam, time aur tafseel le kar team ko bhej deta hai, jab workspace mein booking configure ho. Lekin yahan listed features mein booking naam se listed nahi hai, is liye main is ka wada nahi kar sakta — demo mein team se confirm kar dein.'
+      : 'Yes — the agent can take a booking/reservation request in chat, capturing the visitor\'s name, time and details for the team, when the workspace is configured for bookings. Booking is not listed by name among the features here, so I can\'t promise it — the team can confirm the setup on a demo.';
+  }
+  return ru
+    ? `${label} yahan listed nahi hai — listed features mein nahi hai, is liye main is ka wada nahi kar sakta. Listed features ya plans bata dun, ya demo mein team se confirm kar dein?`
+    : `${label} is not among the features listed here, so I can't promise it. I can share the listed features and plans, or the team can confirm it on a demo.`;
 }
 
 /**
@@ -3158,24 +3428,67 @@ export function deliveryEstimateReply(
   // language; a bare ship-to chip keeps its own path.
   // Shipping context required: exchange "kitne din mein batana
   // hoga" is a returns-window ask, not delivery days.
-  const daysAsk = (/\b(kitny|kitne|kitni|how many|how long)\b[^?]{0,30}\b(din|days?|time|der)\b/.test(m)
-      && /\b(ship|shipping|shiping|deliver|delivery|pohch|pohnch|arriv|parcel|order)\w*\b/.test(m)
+  // EN typo parity (brain20 live: "do u ship to Brisbane, how
+  // long nd cost?" got free+dispatch only, 7-17 window missing —
+  // "how long" carried no days word and "cost" no shipping noun
+  // beside it). How-long / cost beside any shipping context is
+  // the same days+charges ask in every language/spelling.
+  const shipContext = /\b(ship|shipping|shiping|shippng|deliver|delivery|pohch|pohnch|arriv|parcel|postage)\w*\b/.test(m)
+    || /\btak\b/.test(m);
+  const daysAsk = (/\b(kitny|kitne|kitni|how many|how long|hw long)\b[^?]{0,30}\b(din|days?|time|der)\b/.test(m)
+      && shipContext
       && !/\b(exchange|return|refund|warranty|batana|inform)\b/.test(m))
+    || (/\b(how long|hw long)\b/.test(m) && shipContext
+      && !/\b(exchange|return|refund|warranty|setup|install|booking)\b/.test(m))
+    || (/\bkitna time\b[^?]{0,30}\b(lagega|lagegi|lagta|lagti)\b/.test(m) && shipContext)
     || /\b(pohchny|pohnchny|pohanch|pohnch\w*|arriv\w*|delivery time|shipping time)\b/.test(m)
-    || /\b(shiping|shipping|delivery|postage)\s+(charges?|cost|fee)\b/.test(m);
+    || /\b(shiping|shipping|delivery|postage)\s+(charges?|cost|fee)\b/.test(m)
+    || (/\b(ship|shipping|shiping|deliver|delivery|postage)\b[^?]{0,40}\b(cost|charges?|fee|kitna|kitne|how much)\b/.test(m)
+      && !/\b(exchange|return|refund)\b/.test(m))
+    || (/\bhow much\b[^?]{0,30}\b(ship|shipping|shiping|deliver|delivery|postage)\b/.test(m)
+      && !/\b(exchange|return|refund)\b/.test(m));
   if (!datedAsk && !daysAsk) return null;
+  // Combined product-price + shipping ask ("How much is the
+  // cooling vest and is shipping free?"): the price half owns
+  // the turn and the shipping half rides along there — this
+  // composer must not swallow the price (brain20 regression).
+  if (/\b(how much is|price of|kitna hai|rate kia|rate kya)\b/.test(m)
+    && !/\b(shipping|delivery|postage)\s+(cost|fee|charges?)\b/.test(m)
+    && !/\bhow much is (?:the )?(shipping|delivery|postage)\b/.test(m)
+    && !/\bhow long\b/.test(m)) return null;
   const kb = knowledge || '';
   const dispatch = kb.match(/dispatch(?:ed)?[^.\n]{0,40}?within\s+(\d+\s*-\s*\d+)\s*business days/i)?.[1]
     || kb.match(/(\d+\s*-\s*\d+)\s*business days[^.\n]{0,30}dispatch/i)?.[1];
-  const delivery = kb.match(/delivery[^.\n]{0,40}?(\d+\s*-\s*\d+)\s*days/i)?.[1];
+  // Generic listed windows for every ordering tenant, not only
+  // the dispatch+days shape: "Furniture delivery takes 5-10
+  // business days. Delivery fee is A$19." / "Delivery takes
+  // 45-60 minutes. Delivery fee is A$4.95" (multi-business
+  // regression when the how-long shape widened).
+  const deliveryMatch = kb.match(/delivery[^.\n]{0,40}?(\d+\s*-\s*\d+)\s*(business days|days|minutes|mins|hours|hrs)\b/i)
+    || kb.match(/\btakes?\s+(\d+\s*-\s*\d+)\s*(business days|days|minutes|mins|hours|hrs)\b/i);
+  const delivery = deliveryMatch?.[1];
+  const deliveryUnit = (deliveryMatch?.[2] || 'days').toLowerCase();
+  const feeMatch = kb.match(/\b(?:shipping|delivery|postage)\s+(?:fee|charge|cost)\s+is\s+(A\$|US\$|NZ\$|\$|£|€)\s?(\d[\d,]*(?:\.\d{1,2})?)/i)
+    || kb.match(/\b(?:shipping|delivery|postage)\s+is\s+(A\$|US\$|NZ\$|\$|£|€)\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
+  const fee = feeMatch ? `${feeMatch[1]}${feeMatch[2]}` : null;
+  const trackingListed = /\btracking\b[^.\n]{0,40}\b(provided|included|available|sent|shared)\b/i.test(kb)
+    || /\b(provided|included)\b[^.\n]{0,20}\btracking\b/i.test(kb);
   const ru = language === 'roman-urdu'
     || /\b(kitny|kitne|din|lagengy|pohchny|pohnchny|tak)\b/.test(m)
       && /\b(kitny|lagengy|pohchny|pohnchny)\b/.test(m);
+  const ruUnit = deliveryUnit.startsWith('minute') || deliveryUnit === 'mins'
+    ? 'minute' : deliveryUnit.startsWith('hour') || deliveryUnit === 'hrs'
+      ? 'ghante' : 'din';
   const windows = [
     dispatch ? (ru ? `dispatch aam tor par ${dispatch.replace(/\s/g, '')} business days mein hota hai`
       : `dispatch is usually within ${dispatch.replace(/\s/g, '')} business days`) : '',
-    delivery ? (ru ? `dispatch ke baad delivery ka andaza ${delivery.replace(/\s/g, '')} din hai`
-      : `estimated delivery is ${delivery.replace(/\s/g, '')} days after dispatch`) : '',
+    delivery ? (ru
+      ? (dispatch
+        ? `dispatch ke baad delivery ka andaza ${delivery.replace(/\s/g, '')} ${ruUnit} hai`
+        : `delivery ka listed andaza ${delivery.replace(/\s/g, '')} ${ruUnit} hai`)
+      : (dispatch
+        ? `estimated delivery is ${delivery.replace(/\s/g, '')} ${deliveryUnit} after dispatch`
+        : `listed delivery time is ${delivery.replace(/\s/g, '')} ${deliveryUnit}`)) : '',
   ].filter(Boolean).join(', ');
   if (datedAsk) {
     return ru
@@ -3188,8 +3501,17 @@ export function deliveryEstimateReply(
   const scope = scopeLine ? parseShippingScope(scopeLine) : undefined;
   const city = Object.keys(CITY_COUNTRY).find((c) =>
     new RegExp(`\\b${c}\\b`).test(m));
+  // Generic city (brain20): a capitalised destination the map
+  // does not know ("ship to Geelong, how long nd cost?") still
+  // gets the listed scope + windows — geography is never
+  // invented for it, the listed scope decides.
+  const genericCity = !city
+    ? ((message || '').match(/\b(?:ship|deliver|send)(?:ping)?\s+to\s+([A-Z][a-z]+(?:\s[A-Z][a-z]+)?)\b/)?.[1]
+      || (message || '').match(/\b([A-Z][a-z]+)\s+tak\b/)?.[1]
+      || null)
+    : null;
   const cityName = city
-    ? city.replace(/\b\w/g, (ch) => ch.toUpperCase()) : null;
+    ? city.replace(/\b\w/g, (ch) => ch.toUpperCase()) : genericCity;
   if (city && scope && CITY_COUNTRY[city].toLowerCase() !== scope.toLowerCase()) {
     return ru
       ? `${cityName} tak delivery yahan listed nahi hai — shipping sirf ${scope} ke liye listed hai, is liye main ${cityName} ke dinon ya charges ka wada nahi kar sakta.`
@@ -3199,16 +3521,36 @@ export function deliveryEstimateReply(
     ? (ru
       ? `${cityName} ${scope} mein hai, is liye wahan bhi yehi listed shipping lagegi. `
       : `${cityName} is in ${scope}, so the same listed shipping applies there. `)
+    : genericCity && scope
+      ? (ru
+        ? `${genericCity} ke liye alag se listed nahi hai — shipping ${scope} ke delivery addresses ke liye listed hai, agar aap ka address ${scope} mein hai to yehi listed shipping lagegi. `
+        : `${genericCity} is not listed separately — shipping is listed for ${scope} delivery addresses, so if your address is in ${scope} the same listed shipping applies. `)
+      : '';
+  // Nothing shipping-shaped listed at all: keep the extractive/
+  // decline paths rather than a composed not-listed shell.
+  if (!windows && !fee && !ship && !scope) return null;
+  const shipSentence = ship && !ru
+    ? ship.replace(/^Shipping is free/i, 'Free shipping is listed')
+    : ship;
+  const feeBit = fee
+    ? (ru ? `Delivery/shipping fee ${fee} listed hai. `
+      : `The listed delivery/shipping fee is ${fee}. `)
     : '';
-  const shipBit = ship ? `${ship} ` : (ru
-    ? 'Shipping charges ki tafseel yahan listed nahi hai. '
-    : 'Shipping charges are not listed here. ');
+  const shipBit = shipSentence
+    ? `${fee && !shipSentence.includes(fee) ? feeBit : ''}${shipSentence} `
+    : feeBit || (ru
+      ? 'Shipping charges ki tafseel yahan listed nahi hai. '
+      : 'Shipping charges are not listed here. ');
   const daysBit = windows
     ? (ru ? `Dinon ka listed andaza ye hai: ${windows}.`
       : `The listed timing estimate is: ${windows}.`)
     : (ru ? 'Delivery ke din yahan listed nahi hain, is liye main andaza nahi lagaunga.'
       : 'Delivery days are not listed here, so I will not guess.');
-  return `${cityBit}${shipBit}${daysBit}`;
+  const trackingBit = trackingListed
+    ? (ru ? ' Tracking bhi listed hai — dispatch ke baad tracking milti hai.'
+      : ' Tracking is provided once your order is dispatched.')
+    : '';
+  return `${cityBit}${shipBit}${daysBit}${trackingBit}`;
 }
 
 /**
@@ -3278,6 +3620,16 @@ export function planLimitReply(
     let segment = kb.slice(anchors[i].end, anchors[i + 1]?.start ?? anchors[i].end + 700);
     const chunkBreak = segment.search(/\n\s*\[[^\]]{1,80}\]/);
     if (chunkBreak >= 0) segment = segment.slice(0, chunkBreak);
+    // The LAST plan's segment runs on into the next list
+    // (brain20: "Plans: … Advanced $99/month. Conversations
+    // per month: Free plan 100…, Starter plan 3,000…" answered
+    // Advanced with Free's 100). Cut the segment at any other
+    // plan's name — a neighbour's limit never bleeds across.
+    for (const other of plans) {
+      if (other.name.toLowerCase() === planName.toLowerCase()) continue;
+      const at = segment.search(new RegExp(`\\b${other.name}\\b`, 'i'));
+      if (at >= 0) segment = segment.slice(0, at);
+    }
     return segment.slice(0, 700);
   };
   const limitOf = (planName: string): { amount: string; unit: string } | null => {
@@ -3297,8 +3649,16 @@ export function planLimitReply(
       if (at < 0) continue;
       // Search from the plan's own name: a line listing every
       // plan's limit ("Free plan 100…, Starter plan 3,000…") must
-      // never answer Starter with Free's 100.
-      const hit = line.slice(at).match(
+      // never answer Starter with Free's 100. Cut at the next
+      // other plan's name too, so a plan named without a limit
+      // never borrows its neighbour's.
+      let ownSlice = line.slice(at + planName.length);
+      for (const other of plans) {
+        if (other.name.toLowerCase() === planName.toLowerCase()) continue;
+        const otherAt = ownSlice.search(new RegExp(`\\b${other.name}\\b`, 'i'));
+        if (otherAt >= 0) ownSlice = ownSlice.slice(0, otherAt);
+      }
+      const hit = ownSlice.match(
         /(\d[\d,]*)\s*(conversations?|messages?|chats?)\b(\s*(?:\/\s*(?:mo|month)|per month|monthly))?/i);
       if (hit) return { amount: hit[1], unit: hit[2].toLowerCase() };
     }
@@ -3999,8 +4359,13 @@ export function shippingHalfReply(
     || /\b(kitny|lagengy|pohchny|pohnchny)\b/.test(m);
   // Days half of a combined ask ("...aur Sydney tak kitny din
   // lagengy?"): listed dispatch/delivery windows ride along.
-  const daysAsk = (/\b(kitny|kitne|kitni|how many|how long)\b[^?]{0,30}\b(din|days?|time|der)\b/.test(m)
+  const daysAsk = (/\b(kitny|kitne|kitni|how many|how long|hw long)\b[^?]{0,30}\b(din|days?|time|der)\b/.test(m)
       && !/\b(exchange|return|refund|warranty|batana)\b/.test(m))
+    // EN typo parity (brain20 Brisbane): bare "how long" beside
+    // a shipping ask carries both windows, no days word needed.
+    || (/\b(how long|hw long)\b/.test(m)
+      && !/\b(exchange|return|refund|warranty|setup|install|booking)\b/.test(m))
+    || (/\bkitna time\b[^?]{0,30}\b(lagega|lagegi|lagta|lagti)\b/.test(m))
     || /\b(pohchny|pohnchny|pohanch|pohnch\w*)\b/.test(m);
   const dispatch = kb.match(/dispatch(?:ed)?[^.\n]{0,40}?within\s+(\d+\s*-\s*\d+)\s*business days/i)?.[1]
     || kb.match(/(\d+\s*-\s*\d+)\s*business days[^.\n]{0,30}dispatch/i)?.[1];
