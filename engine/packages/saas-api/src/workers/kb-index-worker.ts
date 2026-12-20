@@ -9,7 +9,7 @@ import {
 } from '@conversation-engine/knowledge-pipeline';
 import type { ParsedDocument } from '@conversation-engine/knowledge-pipeline';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
-import { KbJobQueue, type KbJob } from './kb-job-queue';
+import { KbJobQueue, attemptFence, type KbJob } from './kb-job-queue';
 import { persistCrawledPages, embeddingProviderFromEnv, embeddingModelLabel, sweepStaleCrawlPagesDetailed, sweepBlockReason, sweepBlockedWarning, sweepMassDeleteWarning, SWEEP_FAILED_WARNING } from '../utils/knowledge-indexing';
 
 /** Deterministic crawl failure: retrying will not produce chunks. */
@@ -24,9 +24,17 @@ const baseLogger = createLogger('saas-api:kb-index-worker');
 
 // ─── Configuration ────────────────────────────────────────────────
 
-const POLL_INTERVAL_MS = parseInt(process.env.KB_WORKER_POLL_INTERVAL_MS || '15000', 10);
-const MAX_CONCURRENCY = parseInt(process.env.KB_WORKER_MAX_CONCURRENCY || '2', 10);
-const JOB_TIMEOUT_MS = parseInt(process.env.KB_WORKER_JOB_TIMEOUT_MS || '180000', 10); // 3 min per job
+/** Env number with fallback + clamp: a typo'd value (NaN/0/negative)
+ *  must not silently break polling, concurrency, or the job timeout. */
+export function parseWorkerEnvInt(raw: string | undefined, fallback: number, min: number, max: number): number {
+  const parsed = parseInt(raw || '', 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(parsed, min), max);
+}
+
+const POLL_INTERVAL_MS = parseWorkerEnvInt(process.env.KB_WORKER_POLL_INTERVAL_MS, 15_000, 1_000, 300_000);
+const MAX_CONCURRENCY = parseWorkerEnvInt(process.env.KB_WORKER_MAX_CONCURRENCY, 2, 1, 16);
+const JOB_TIMEOUT_MS = parseWorkerEnvInt(process.env.KB_WORKER_JOB_TIMEOUT_MS, 180_000, 10_000, 1_800_000); // 3 min per job
 
 // ─── Worker Dependencies ─────────────────────────────────────────
 
@@ -40,6 +48,8 @@ export interface KbIndexWorkerDeps {
   knowledgeDb?: SqlDatabase;
   embeddingApiKey?: string;
   embeddingDimension?: number;
+  /** Per-job timeout override (tests / ops); default env or 3 min. */
+  jobTimeoutMs?: number;
 }
 
 // ─── Worker Class ─────────────────────────────────────────────────
@@ -95,12 +105,15 @@ export class KbIndexWorker {
       clearInterval(this.cleanupTimer);
       this.cleanupTimer = null;
     }
-    // Abort any in-flight jobs
+    // Abort any in-flight jobs. Reason 'shutdown' lets processJob
+    // release the job without burning a retry. activeJobs is NOT
+    // cleared here: each entry is removed by processJob only when
+    // the underlying work has actually settled, so status/concurrency
+    // accounting stays honest while zombies wind down.
     for (const [jobId, ac] of this.activeJobs) {
-      ac.abort();
+      ac.abort('shutdown');
       createContextLogger(baseLogger).info({ jobId }, 'Aborted in-flight job during shutdown');
     }
-    this.activeJobs.clear();
     createContextLogger(baseLogger).info('KB index worker stopped');
   }
 
@@ -172,58 +185,95 @@ export class KbIndexWorker {
     const log = createContextLogger(baseLogger);
     const ac = new AbortController();
     this.activeJobs.set(job.id, ac);
-
-    const timeout = setTimeout(() => ac.abort(), JOB_TIMEOUT_MS);
+    const fence = attemptFence(job);
+    const timeoutMs = this.deps.jobTimeoutMs ?? JOB_TIMEOUT_MS;
+    const timeout = setTimeout(() => ac.abort('timeout'), timeoutMs);
+    if (timeout.unref) timeout.unref();
 
     try {
       log.info({ jobId: job.id, tenantId: job.tenantId, url: job.websiteUrl }, 'Processing crawl job');
 
-      const result = await Promise.race([
-        this.executeCrawlJob(job, ac.signal),
-        this.waitForAbort(ac.signal, job.id),
-      ]);
-
-      clearTimeout(timeout);
-      this.activeJobs.delete(job.id);
+      // No Promise.race against the abort: the previous race marked
+      // the job failed (retry scheduled) and released the concurrency
+      // slot while the crawl kept running as a zombie, later
+      // persisting/sweeping knowledge concurrently with its own
+      // retry. The signal now reaches the crawler fetches, and we
+      // await the work until it actually settles before recording
+      // any outcome or freeing the slot — a retry can therefore
+      // never overlap the attempt it replaces.
+      const result = await this.executeCrawlJob(job, ac.signal);
 
       if (ac.signal.aborted) {
-        this.queue.markFailed(job.id, 'Job timed out');
+        this.recordAbort(job, ac.signal, timeoutMs);
         return;
       }
 
-      this.queue.markCompleted(job.id, result);
-      log.info({ jobId: job.id, chunkCount: result.chunkCount }, 'Job completed successfully');
+      const applied = this.queue.markCompleted(job.id, result, fence);
+      if (applied) {
+        log.info({ jobId: job.id, chunkCount: result.chunkCount }, 'Job completed successfully');
+      } else {
+        log.warn({ jobId: job.id }, 'Job finished but attempt was superseded — completion not recorded');
+      }
     } catch (err: any) {
-      clearTimeout(timeout);
-      this.activeJobs.delete(job.id);
-
+      if (ac.signal.aborted) {
+        this.recordAbort(job, ac.signal, timeoutMs);
+        return;
+      }
       const msg = err?.message || String(err);
       log.error({ jobId: job.id, err: msg }, 'Job failed');
       this.queue.markFailed(job.id, msg.slice(0, 2000), {
         permanent: err instanceof ZeroChunksError,
+        fence,
       });
+    } finally {
+      clearTimeout(timeout);
+      // Slot freed only after the underlying work settled (above).
+      this.activeJobs.delete(job.id);
     }
   }
 
-  private async waitForAbort(signal: AbortSignal, jobId: string): Promise<never> {
-    return new Promise((_, reject) => {
-      signal.addEventListener('abort', () => {
-        reject(new Error(`Job ${jobId} aborted`));
-      }, { once: true });
-    });
+  /** Outcome for an aborted attempt, fenced on this attempt only. */
+  private recordAbort(job: KbJob, signal: AbortSignal, timeoutMs: number): void {
+    const log = createContextLogger(baseLogger);
+    const fence = attemptFence(job);
+    if (signal.reason === 'shutdown') {
+      // Deploy/restart is not a job failure: release for immediate
+      // resume without burning a retry attempt.
+      const released = this.queue.releaseForShutdown(job.id, fence);
+      log.info({ jobId: job.id, released }, 'Job interrupted by shutdown — released without retry burn');
+      return;
+    }
+    const secs = Math.round(timeoutMs / 1000);
+    log.error({ jobId: job.id, timeoutMs }, 'Job timed out — crawl aborted, recording failure after settle');
+    this.queue.markFailed(
+      job.id,
+      `Job timed out after ${secs}s; crawl was aborted before completing. ` +
+      'The site may be slow or blocking crawlers — it will retry with backoff.',
+      { fence },
+    );
   }
 
   /**
    * Core crawl → chunk → embed → store pipeline.
    * Extracted from knowledge.ts POST /crawl background logic.
    */
-  private async executeCrawlJob(
+  protected async executeCrawlJob(
     job: KbJob,
     signal: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const log = createContextLogger(baseLogger);
     const tenantId = job.tenantId;
     const url = job.websiteUrl!;
+    const fence = attemptFence(job);
+    // Fence every knowledge write: if this attempt timed out, was
+    // shut down, or its lease was reclaimed and a retry claimed the
+    // job, this (zombie) attempt must not persist or sweep.
+    const assertCurrentAttempt = (phase: string) => {
+      if (signal.aborted) throw new Error(`Job aborted before ${phase}`);
+      if (!this.queue.isCurrentAttempt(job.id, fence)) {
+        throw new Error(`Job attempt superseded before ${phase}; discarding stale crawl results`);
+      }
+    };
 
     // 1. Validate URL
     let parsedUrl: URL;
@@ -250,6 +300,7 @@ export class KbIndexWorker {
     const crawler = new WebsiteCrawler();
     const crawlWarnings: string[] = [];
     const docs = await crawler.crawl(url, tenantId, {
+      signal,
       onWarning: (warning: string) => { crawlWarnings.push(warning); },
       respectRobotsTxt: true,
       maxDepth: job.maxDepth,
@@ -260,7 +311,7 @@ export class KbIndexWorker {
       onProgress: (pagesCrawled: number, queueRemaining: number) => {
         this.queue.updateProgress(job.id, {
           phase: 'crawling', pagesCrawled, queueRemaining, chunksStored: 0,
-        });
+        }, fence);
       },
     });
 
@@ -275,7 +326,7 @@ export class KbIndexWorker {
     log.info({ jobId: job.id, pagesFound: docs.length }, 'Crawl complete, processing pages');
     this.queue.updateProgress(job.id, {
       phase: 'indexing', pagesCrawled: docs.length, queueRemaining: 0, chunksStored: 0,
-    });
+    }, fence);
 
     // 3. Process through the pipeline (chunk + embed + snapshot store).
     // Each page is enqueued under its OWN url/content — previously every
@@ -286,7 +337,7 @@ export class KbIndexWorker {
     let failed = 0;
 
     for (const doc of docs) {
-      if (signal.aborted) throw new Error('Job aborted during processing');
+      assertCurrentAttempt('indexing');
       const sourceUrl = (doc.metadata?.sourceUrl as string) || url;
       try {
         // Hash the page content (not just its URL) so a changed page
@@ -303,12 +354,14 @@ export class KbIndexWorker {
       this.queue.updateProgress(job.id, {
         phase: 'indexing', pagesCrawled: docs.length, queueRemaining: 0,
         chunksStored: 0, pagesProcessed: processed + failed,
-      });
+      }, fence);
     }
 
     // 4. Persist ~1200-char chunks (with embeddings when a real provider
     // is configured) to kb_chunks on the primary database, replacing
-    // each page's previous chunks by sourceUrl.
+    // each page's previous chunks by sourceUrl. Fenced: a timed-out /
+    // superseded attempt discards its crawl instead of writing it.
+    assertCurrentAttempt('persist');
     const persisted = await persistCrawledPages({
       db: this.deps.db,
       tenantId,
@@ -345,6 +398,12 @@ export class KbIndexWorker {
     if (sweepBlocked) {
       log.info({ jobId: job.id, sweepBlocked }, 'Stale crawl sweep skipped');
       sweepWarning = sweepBlockedWarning(sweepBlocked);
+    } else if (signal.aborted || !this.queue.isCurrentAttempt(job.id, fence)) {
+      // Persist finished but the attempt was superseded meanwhile:
+      // sweeping from a stale page list could delete pages the
+      // current attempt just stored. Skip; the retry sweeps.
+      log.warn({ jobId: job.id }, 'Stale crawl sweep skipped — attempt superseded after persist');
+      sweepWarning = 'Stale-page sweep skipped because this crawl attempt was superseded; the retry will reconcile deleted pages.';
     } else {
       try {
         const sweep = sweepStaleCrawlPagesDetailed(this.deps.db, tenantId, url,

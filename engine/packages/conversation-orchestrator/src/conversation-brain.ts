@@ -88,7 +88,7 @@ import {
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
   ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
-  termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
+  termInText, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply,
   isIntentChangeToPricing,
@@ -3108,9 +3108,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
       ? 'Ji bilkul — aur kuch janna hai to bata dein, main yahan hoon.'
       : thanksAck
         ? "You're welcome — what else would you like to know?"
-        : historyTexts.length === 0
-          ? 'Hi! Great to meet you. What can I help you with today?'
-          : "Of course — what else would you like to know?")
+        // "ok" is an acknowledgement continuing the thread (the
+        // widget greeting was already shown), never a fresh
+        // "Great to meet you" greeting (brain19 live partial).
+        : 'Got it — what else would you like to know?')
     : null;
   // Emoji/punctuation-only ("👋", "...") is a greeting, not a
   // question — it got the generic decline live (2026-12-18 hunt).
@@ -3351,8 +3352,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // FAQ chunk (brain16 setup-time pricing dump). How-to asks
     // keep their existing corpus/answer shape.
     const dump = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
+    // Supplement grounds setup-duration and platform/steps
+    // install asks (embed variants live there, brain19); a
+    // generic start/install ask keeps its existing corpus so no
+    // snippet steps appear where the crawl lists none.
     const supplement = capability.trialDemo
-      && /\bhow long\b|\bkitna time\b|\bkitni der\b/i.test(routingMessage)
+      && (/\bhow long\b|\bkitna time\b|\bkitni der\b/i.test(routingMessage)
+        || /\b(shopify|wordpress|wix|squarespace|webflow|woocommerce|magento|bigcommerce|steps?|step by step|embed|snippet)\b/i.test(routingMessage))
       ? burflowProductKnowledge(`${groundingKnowledge}\n${dump}`,
         `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)
       : '';
@@ -3362,7 +3368,9 @@ buyingIntentDetected: memory.buyingIntentDetected,
     const installReply = installSetupReply(routingMessage, capability, kbAll, visitorLanguage, { signupLink });
     const genericCanned = !!declineReply
       && /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(declineReply);
-    if (installReply && (!declineReply || genericCanned)) {
+    const stepsReply = !!installReply && /^1\. /m.test(installReply)
+      && !/\b(api|pricing|price|plans?|leads?|analytics|webhooks?)\b/i.test(routingMessage);
+    if (installReply && (!declineReply || genericCanned || stepsReply)) {
       declineReply = installReply;
       // Verifier grounds numbers (listed free plan) against the
       // corpus the answer was composed from, dump included.
@@ -4585,7 +4593,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         `${message} ${historyTexts.join(' ')}`.toLowerCase()
           .replace(/[^a-z ]/g, ' ').split(/\s+/)
           .filter((w) => w.length > 2
-            && !/^(what|buy|two|three|four|five|six|seven|eight|nine|ten|dogs|dog|cat|cats|for|and|the|how|much|price|cost|want|need|total|please|get|pack|kitne|kitna|kitni|qeemat|keemat|hai|hain|chahiye|mujhe|liye|do|teen|char|paanch|panch|are|is|does|will|would|can|could|per|each|one|ones|lun|lunga|loonga|hoga|hogi|bhai|karte|karta)$/.test(w))
+            && !/^(what|buy|two|three|four|five|six|seven|eight|nine|ten|dogs|dog|cat|cats|for|and|the|how|much|price|cost|want|need|total|please|get|pack|kitne|kitna|kitni|qeemat|keemat|hai|hain|chahiye|mujhe|liye|do|teen|char|paanch|panch|are|is|does|will|would|can|could|per|each|one|ones|lun|lunga|loonga|hoga|hogi|bhai|karte|karta|rate|kia|kya|aur|tak|shipping|shiping|free|charges|charge|delivery)$/.test(w))
           .map((w) => /(?:sses|shes|ches|xes|zes)$/.test(w) ? w.slice(0, -2)
             : /ss$/.test(w) ? w : w.replace(/s$/, ''))));
       const dump = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
@@ -4666,10 +4674,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
             .find((c) => !isComboBundle(c.title)
               && !siblingForms.some((f) => new RegExp(`\\b${f}\\b`, 'i').test(c.title)
                 && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message)));
-          const productName = boundCard?.title.split(/\s+[—–-]\s+/)[0] || namedTerms.join(' ');
+          // Never echo visitor words as the product name (live
+          // garble: "ye vest rate kia aur shipping free kya
+          // sydney tak 2-pack hai", brain19) — bound card title
+          // cleaned, or no name at all.
+          const productName = boundCard ? cleanDisplayTitle(boundCard.title) : '';
           advancedAnswer = visitorLanguage === 'roman-urdu'
-            ? `${qtyNamesRu[quantityAsk] || quantityAsk} ka total ${found.price} hai — ye ${productName} ${quantityAsk}-pack hai.`
-            : `${qtyNamesEn[quantityAsk] || quantityAsk} would be ${found.price} in total — that's the ${productName} ${quantityAsk}-pack.`;
+            ? `${qtyNamesRu[quantityAsk] || quantityAsk} ka total ${found.price} hai — ye ${productName ? `${productName} ` : ''}${quantityAsk}-pack hai.`
+            : `${qtyNamesEn[quantityAsk] || quantityAsk} would be ${found.price} in total — that's the ${productName ? `${productName} ` : ''}${quantityAsk}-pack.`;
           groundingKnowledge = corpus;
         }
       }
@@ -5353,7 +5365,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       const naming = `${message} ${historyTexts.join(' ')}`.toLowerCase()
         .replace(/[^a-z ]/g, ' ').split(/\s+/)
         .filter((w) => w.length > 2
-          && !/^(what|buy|two|three|four|five|six|seven|eight|nine|ten|dogs|dog|cat|cats|for|and|the|how|much|price|cost|want|need|total|please|get|pack|altogether|combined|are|is|kitne|kitna|kitni|qeemat|keemat|hai|hain|chahiye|mujhe|liye|do|teen|char|paanch|panch|lun|lunga|loonga|hoga|hogi|bhai|karte|karta)$/.test(w))
+          && !/^(what|buy|two|three|four|five|six|seven|eight|nine|ten|dogs|dog|cat|cats|for|and|the|how|much|price|cost|want|need|total|please|get|pack|altogether|combined|are|is|kitne|kitna|kitni|qeemat|keemat|hai|hain|chahiye|mujhe|liye|do|teen|char|paanch|panch|lun|lunga|loonga|hoga|hogi|bhai|karte|karta|rate|kia|kya|aur|tak|shipping|shiping|free|charges|charge|delivery)$/.test(w))
         .map((w) => /(?:sses|shes|ches|xes|zes)$/.test(w) ? w.slice(0, -2)
           : /ss$/.test(w) ? w : w.replace(/s$/, ''));
       const packQuery = naming.length
@@ -5417,10 +5429,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
                   'cleaner', 'sprinkler', 'mat'].some((f) =>
                   new RegExp(`\\b${f}\\b`, 'i').test(c.title)
                   && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message)));
-            const productName = boundCard?.title.split(/\s+[—–-]\s+/)[0] || naming.join(' ') || 'item';
+            const productName = boundCard ? cleanDisplayTitle(boundCard.title) : '';
             rescued = visitorLanguage === 'roman-urdu'
-              ? `${qtyNamesRu[quantityAsk] || quantityAsk} ka total ${currency}${amount} hai — ye ${productName} ${quantityAsk}-pack hai.`
-              : `${qtyNamesEn[quantityAsk] || quantityAsk} would be ${currency}${amount} in total — that's the ${productName} ${quantityAsk}-pack.`;
+              ? `${qtyNamesRu[quantityAsk] || quantityAsk} ka total ${currency}${amount} hai — ye ${productName ? `${productName} ` : ''}${quantityAsk}-pack hai.`
+              : `${qtyNamesEn[quantityAsk] || quantityAsk} would be ${currency}${amount} in total — that's the ${productName ? `${productName} ` : ''}${quantityAsk}-pack.`;
             groundingKnowledge = `${groundingKnowledge}\n${corpusText}`;
           }
         }
@@ -5557,15 +5569,18 @@ funnelStage: ciResult.funnelStage,
   // combined shipping question ("2 pack rate + Sydney shipping
   // free?"). Append once when the final reply has a price and
   // never mentions shipping/delivery.
-  if (tenantOwnKnowledge && /\b(ship|shipping|deliver|delivery|postage)\b/i.test(routingMessage)
+  if (tenantOwnKnowledge && /\b(ship|shipping|shiping|deliver|delivery|postage)\b/i.test(routingMessage)
     && /\d+\.\d{2}/.test(enrichedResponse)
-    && !/\b(shipping|delivery|dispatch)\b/i.test(enrichedResponse)) {
+    // A substantive shipping statement, not a bare echo of the
+    // visitor's words ("shipping free kya sydney tak" in the
+    // garbled live reply suppressed this append, brain19).
+    && !/(free shipping (is|listed|hai)|shipping (is )?(free|listed)|shipping free hai|delivery (is )?listed|dispatch|shipping lagegi)/i.test(enrichedResponse)) {
     const shipHalf = shippingHalfReply(routingMessage,
       `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
       visitorLanguage);
     if (shipHalf) enrichedResponse = `${enrichedResponse} ${shipHalf}`;
   }
-  enrichedResponse = stripPageBoilerplate(enrichedResponse);
+  enrichedResponse = decodeHtmlEntities(stripPageBoilerplate(enrichedResponse));
   // A demo the visitor just declined is never re-offered in the
   // same reply ("I don't want a demo, just pricing" -> pricing
   // list ending "shall I book a demo?" live).

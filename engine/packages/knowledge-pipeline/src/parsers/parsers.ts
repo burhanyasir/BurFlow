@@ -867,6 +867,13 @@ export interface CrawlOptions {
   wallClockBudgetMs?: number;
   /** Cap on total extracted document text per crawl (chars). */
   maxTotalTextChars?: number;
+  /**
+   * Caller cancellation (job timeout / worker shutdown). Aborting
+   * stops in-flight fetches and the crawl loop; crawl() then throws
+   * instead of returning partial pages, so a timed-out job can never
+   * persist/sweep knowledge after being marked failed.
+   */
+  signal?: AbortSignal;
 }
 
 /** Max links taken from one page (scanner P1-2: link-farm pages). */
@@ -1144,8 +1151,14 @@ export class WebsiteCrawler implements WebCrawler {
       if (!(await this.validateUrlPublic(currentUrl))) return null;
 
       await this.rateLimit(hostname);
+      if (this.activeOptions.signal?.aborted) return null;
 
       const controller = new AbortController();
+      // Caller cancellation (job timeout/shutdown) aborts the fetch
+      // immediately instead of letting it run to its own deadline.
+      const callerSignal = this.activeOptions.signal;
+      const onCallerAbort = () => controller.abort();
+      callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
       // Total deadline covers headers AND body. Previously the timer
       // was cleared as soon as headers arrived, so a slow-drip body
       // (1 byte/8s) hung the crawl worker indefinitely.
@@ -1232,10 +1245,13 @@ export class WebsiteCrawler implements WebCrawler {
         }
         return { ok: response.ok, status: response.status, contentType, body, redirected };
       } catch {
-        this.recordHostFailure(hostname);
+        // A caller abort is not the host's fault — don't trip its
+        // circuit breaker for our own timeout/shutdown.
+        if (!callerSignal?.aborted) this.recordHostFailure(hostname);
         return null;
       } finally {
         clearTimeout(totalTimer);
+        callerSignal?.removeEventListener('abort', onCallerAbort);
       }
     }
     return null;
@@ -1350,6 +1366,10 @@ export class WebsiteCrawler implements WebCrawler {
     let totalTextChars = 0;
     let budgetTruncated = false;
     this.activeOptions = options || {};
+    const throwIfAborted = () => {
+      if (options?.signal?.aborted) throw new Error('Crawl aborted by caller');
+    };
+    throwIfAborted();
 
     try {
       if (!options?.allowPrivateHosts && WebsiteCrawler.isPrivateUrl(url)) {
@@ -1474,6 +1494,7 @@ export class WebsiteCrawler implements WebCrawler {
       // Parallel fetch with bounded concurrency; each page fetch has its
       // own timeout (perPageTimeoutMs) inside fetchWithLimits.
       while (queue.size() > 0 && results.length < maxPages) {
+        throwIfAborted();
         if (Date.now() - wallClockStart > WALL_CLOCK_BUDGET_MS) break;
         const batch: Array<{ url: string; depth: number; score: number }> = [];
         while (batch.length < concurrency && queue.size() > 0
@@ -1516,6 +1537,7 @@ export class WebsiteCrawler implements WebCrawler {
           'the rest of the site was not read this crawl.',
         );
       }
+      throwIfAborted();
       const pages = results.slice(0, maxPages);
 
       // Shopify-style product feed: labelled product records with exact
@@ -1564,6 +1586,7 @@ export class WebsiteCrawler implements WebCrawler {
         } catch { /* not a Shopify storefront — pages already crawled */ }
       }
 
+      throwIfAborted();
       return pages;
     } finally {
       this.activeOptions = {};
