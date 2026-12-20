@@ -2515,7 +2515,11 @@ export class ChatWidget {
       btn.addEventListener('mouseleave', () => { btn.style.transform = ''; btn.style.boxShadow = ''; });
       btn.addEventListener('click', () => {
         if (this.isStreaming) return;
-        if (action === 'navigate' && payload && this.openSafeUrl(payload)) {
+        // Store widgets never follow platform funnel navigation, even
+        // from a stale backend chip: fall back to asking in chat.
+        const funnelOnStore = action === 'navigate' && this.isStoreWidget()
+          && /sign ?up|trial|demo/i.test(`${label} ${payload}`);
+        if (!funnelOnStore && action === 'navigate' && payload && this.openSafeUrl(payload)) {
         } else {
           if (this.inputEl) this.inputEl.value = payload || label;
           this.clearUiState();
@@ -2623,14 +2627,20 @@ export class ChatWidget {
     const firstAssistantEl = this.messagesEl.querySelector('.cw-message-assistant') as HTMLDivElement;
     if (!firstAssistantEl) return;
 
-    // Build starter chips as SmartButtons
+    // Build starter chips as SmartButtons. On the SaaS tenant the funnel
+    // starters (Start Free / Watch Demo / Book a Demo) are actions, not
+    // chat questions: they navigate to /signup, matching the server
+    // quick replies. Pricing/features starters stay chat answers.
+    // Store/other tenants never get funnel navigation.
     const starterButtons: SmartButton[] = starters.map((text, i) => {
       const category = this.config.suggestedActions?.[i]?.category || (i === 0 ? 'guidance' : i === 1 ? 'demo' : 'plans');
+      const funnel = this.isSaasWidget() && !this.isStoreWidget()
+        && /^\s*(start free|watch demo|book a demo|book demo|get started free)\s*$/i.test(text);
       return {
         id: `starter-${i}`,
         label: text,
-        action: 'send_text' as const,
-        payload: text,
+        action: funnel ? 'navigate' as const : 'send_text' as const,
+        payload: funnel ? '/signup' : text,
         variant: i === 0 ? 'primary' as const : 'secondary' as const,
         category,
       };
@@ -2780,10 +2790,12 @@ export class ChatWidget {
         }
         break;
       case 'navigate':
-        this.openSafeUrl(button.payload);
-        break;
       case 'open_modal':
-        this.openSafeUrl(button.payload);
+        if (this.isStoreWidget() && /sign ?up|trial|demo/i.test(`${button.label} ${button.payload}`)) {
+          if (this.inputEl) { this.inputEl.value = button.label; this.send(); }
+        } else {
+          this.openSafeUrl(button.payload);
+        }
         break;
       default:
         if (button.payload) {
@@ -2819,22 +2831,33 @@ export class ChatWidget {
     const label = typeof cta.label === 'string' ? cta.label : undefined;
     const link = typeof cta.link === 'string' ? cta.link : undefined;
     if (!label || !link) return null;
+    const safe = sanitizeWidgetUrl(link);
+    if (!safe) return null;
     // Store widgets never render platform funnel CTAs, even if a stale
     // backend response sends one.
-    const storeType = canonicalWidgetTypeText(this.businessProfile);
-    const storeHost = typeof location !== 'undefined' && /myshopify/.test(location.hostname);
-    if ((/ecommerce|retail|store|shop|petsupplies|^pet$|^beauty$|^home$/.test(storeType) || storeHost)
+    if (this.isStoreWidget()
       && /trial|demo|pricing plan|sign ?up/i.test(`${label} ${link}`)) return null;
 
     const wrapper = document.createElement('div');
     wrapper.style.cssText = 'display:flex;justify-content:center;';
 
-    const btn = document.createElement('button');
-    btn.type = 'button';
+    // A real anchor, not a button + window.open: same-origin funnel
+    // links (Start Free -> /signup) navigate the same tab and cannot be
+    // eaten by popup blockers; cross-origin links open a new tab.
+    const btn = document.createElement('a');
     btn.className = 'cw-cta';
+    btn.href = safe;
     btn.textContent = label;
-    btn.style.cssText = `width:100%;padding:10px 14px;min-height:44px;border:none;border-radius:10px;background:${this.config.primaryColor || '#006248'};color:#fff;font-weight:700;cursor:pointer;font-size:13px;`;
-    btn.addEventListener('click', () => { if (isHighIntentLeadMessage(label)) this.maybeShowHandoffForm({ explicit: true }); this.openSafeUrl(link); });
+    try {
+      const parsed = new URL(safe);
+      if (/^https?:$/.test(parsed.protocol)
+        && typeof window !== 'undefined' && parsed.origin !== window.location.origin) {
+        btn.target = '_blank';
+        btn.rel = 'noopener noreferrer';
+      }
+    } catch { /* sanitized href stays same-tab */ }
+    btn.style.cssText = `display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;padding:10px 14px;min-height:44px;border:none;border-radius:10px;background:${this.config.primaryColor || '#006248'};color:#fff;font-weight:700;cursor:pointer;font-size:13px;text-decoration:none;text-align:center;`;
+    btn.addEventListener('click', () => { if (isHighIntentLeadMessage(label)) this.maybeShowHandoffForm({ explicit: true }); });
     wrapper.appendChild(btn);
     return wrapper;
   }
@@ -3146,11 +3169,38 @@ export class ChatWidget {
     return sanitizeWidgetUrl(url) !== null;
   }
 
+  /** Store/ecommerce widget: platform funnel navigation (signup/demo/
+   *  trial) must never fire here, even if a stale backend response or
+   *  starter list carries one. */
+  private isStoreWidget(): boolean {
+    const type = canonicalWidgetTypeText(this.businessProfile);
+    const storeHost = typeof location !== 'undefined' && /myshopify/.test(location.hostname);
+    return /ecommerce|retail|store|shop|petsupplies|^pet$|^beauty$|^home$/.test(type) || storeHost;
+  }
+
+  private isSaasWidget(): boolean {
+    return /saas|software|b2b|platform/.test(canonicalWidgetTypeText(this.businessProfile));
+  }
+
   /** Open only an allowlisted, parser-normalized URL; returns false (and
-   *  opens nothing) for javascript:/data:/vbscript: and friends. */
+   *  opens nothing) for javascript:/data:/vbscript: and friends.
+   *  Same-origin destinations (the SaaS funnel: /signup) navigate the
+   *  SAME tab: window.open('_blank') is silently dropped by popup
+   *  blockers and in-app browsers, which left the homepage "Start Free"
+   *  CTA dead for visitors (live report 2026-12-20). Cross-origin
+   *  product/order links keep opening a new tab so the host store page
+   *  stays put. */
   private openSafeUrl(url: string | undefined | null): boolean {
     const safe = sanitizeWidgetUrl(url);
     if (!safe) return false;
+    try {
+      const parsed = new URL(safe);
+      if (parsed.protocol === 'mailto:' || parsed.protocol === 'tel:'
+        || (typeof window !== 'undefined' && parsed.origin === window.location.origin)) {
+        window.location.assign(safe);
+        return true;
+      }
+    } catch { /* fall through to new-tab open */ }
     window.open(safe, '_blank', 'noopener,noreferrer');
     return true;
   }
