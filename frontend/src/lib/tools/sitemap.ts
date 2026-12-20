@@ -221,22 +221,6 @@ export async function findSitemap(origin: string): Promise<{ url: string; status
   return results;
 }
 
-/** Generates likely site URLs from a domain (demo-mode crawl when CORS blocks real crawling). */
-export function demoCrawl(origin: string): string[] {
-  const root = origin.endsWith('/') ? origin.slice(0, -1) : origin;
-  return [
-    `${root}/`,
-    `${root}/about`,
-    `${root}/features`,
-    `${root}/pricing`,
-    `${root}/blog`,
-    `${root}/contact`,
-    `${root}/docs`,
-    `${root}/terms`,
-    `${root}/privacy`,
-  ];
-}
-
 function xmlHeader(): string {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n`;
 }

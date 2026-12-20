@@ -65,17 +65,43 @@ export function createRateLimit(options: RateLimitOptions) {
   }, 60000);
   if (cleanup.unref) cleanup.unref();
 
-  function evictIfNeeded(now: number): void {
-    if (store.size < maxKeys) return;
+  // Shared bucket for brand-new keys when the store is full of live,
+  // near-limit entries that must not be evicted (see below).
+  let overflow: RateLimitEntry | null = null;
+
+  /**
+   * Make room for a new key without resetting live buckets.
+   *
+   * Previously the oldest-inserted live entries were evicted, so an
+   * attacker flooding distinct keys (IPs/emails — 10k one-shot requests)
+   * evicted ANY existing bucket, including their own login bucket at
+   * the cap, resetting it to zero. Now: expired entries go first, then
+   * a batch of the LOWEST-count live entries (one-shot flood keys are
+   * count 1; a bucket worth protecting is near its cap). Entries at or
+   * over half the cap are never evicted — if the store is full of
+   * those, new keys share the overflow bucket instead, so a flood can
+   * at worst throttle other brand-new keys, never reset a live limit.
+   * Returns false when no room could be made (use overflow).
+   */
+  function evictIfNeeded(now: number): boolean {
+    if (store.size < maxKeys) return true;
     for (const [key, entry] of store) {
       if (entry.resetAt <= now) store.delete(key);
-      if (store.size < maxKeys) return;
     }
-    // Still full of live entries: evict oldest-inserted (Map order).
-    for (const key of store.keys()) {
+    if (store.size < maxKeys) return true;
+    const protectedAt = max <= 1 ? 1 : Math.max(2, Math.ceil(max / 2));
+    const candidates = [...store.entries()]
+      .filter(([, entry]) => entry.count < protectedAt)
+      .sort((a, b) => a[1].count - b[1].count || a[1].resetAt - b[1].resetAt);
+    // Evict a batch so the sort is amortized under a sustained flood.
+    const batch = Math.max(1, Math.floor(maxKeys / 10));
+    let evicted = 0;
+    for (const [key] of candidates) {
+      if (evicted >= batch && store.size < maxKeys) break;
       store.delete(key);
-      if (store.size < maxKeys) return;
+      evicted++;
     }
+    return store.size < maxKeys;
   }
 
   return (req: Request, res: Response, next: NextFunction) => {
@@ -87,9 +113,16 @@ export function createRateLimit(options: RateLimitOptions) {
     let entry = store.get(key);
 
     if (!entry || entry.resetAt <= now) {
-      evictIfNeeded(now);
-      entry = { count: 0, resetAt: now + windowMs };
-      store.set(key, entry);
+      if (entry) store.delete(key);
+      if (evictIfNeeded(now)) {
+        entry = { count: 0, resetAt: now + windowMs };
+        store.set(key, entry);
+      } else {
+        if (!overflow || overflow.resetAt <= now) {
+          overflow = { count: 0, resetAt: now + windowMs };
+        }
+        entry = overflow;
+      }
     }
 
     if (entry.count >= max) {

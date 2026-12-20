@@ -6,6 +6,7 @@ import { useAnalytics, useSessions, useVisitorFunnel } from '../../../hooks/useC
 import { PageHead, DashButton, Panel, EmptyState } from '../../../components/dash/ui';
 import { BigNumber, DayBars, HBar, Donut, UsageBar, TrendChip } from '../../../components/dash/charts';
 import { useBusinessKind, showsBooking } from '../../../lib/business-kind';
+import { rateOrNull } from '../dashboard/dashboardMetrics';
 import { apiClient } from '../../../lib/api-client';
 import { BarChart3, AlertTriangle, RefreshCw } from 'lucide-react';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
@@ -110,8 +111,8 @@ export default function AnalyticsDashboard() {
   const avgConfidence = measured.length > 0
     ? Math.round(measured.reduce((sum, s) => sum + (s as any).confidence, 0) / measured.length)
     : null;
-  const usefulPct = typeof data?.qualificationCompletionRate === 'number' ? data.qualificationCompletionRate : null;
-  const handoffPct = typeof data?.handoffRate === 'number' ? data.handoffRate : null;
+  const usefulPct = rateOrNull(data?.qualificationCompletionRate, data?.totalSessions);
+  const handoffPct = rateOrNull(data?.handoffRate, data?.totalSessions);
 
   // One visitor funnel only: VisitorInsights below owns "how far
   // visitors got". This page used to render a second funnel from

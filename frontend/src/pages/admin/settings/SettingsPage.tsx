@@ -95,10 +95,14 @@ const EVENT_TYPE_OPTIONS = [
 // them here would promise deliveries that never happen.
 const WEBHOOK_EVENTS = ['lead.captured', 'lead.qualified'];
 
+// Labels match what the API actually enforces (2026-12-21): read = chat
+// history/events, write = send messages + create data, admin = write plus
+// pipeline admin/knowledge APIs. Workspace management itself always
+// requires a dashboard login — no API key can do it.
 const API_KEY_PERMISSIONS = [
-  { value: 'read', label: 'Read — view conversations and analytics' },
+  { value: 'read', label: 'Read — view chat history and events' },
   { value: 'write', label: 'Write — send messages and create data' },
-  { value: 'admin', label: 'Admin — full workspace management' },
+  { value: 'admin', label: 'Admin — write plus admin/knowledge APIs' },
 ];
 
 interface TeamMember {
@@ -714,7 +718,7 @@ function ApiKeysSection() {
                 ))}
               </div>
             </div>
-            <Button onClick={handleCreate} loading={creating} disabled={!newKeyName}>Generate Key</Button>
+            <Button onClick={handleCreate} loading={creating} disabled={!newKeyName || newKeyPerms.length === 0}>Generate Key</Button>
 
           </div>
         )}

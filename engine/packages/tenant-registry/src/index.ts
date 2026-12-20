@@ -12,6 +12,40 @@ export interface TenantRegistryEntry {
 
 export type TenantRegistryRole = 'admin' | 'operator' | 'service' | 'end-user';
 
+/**
+ * API-key permissions, mirroring saas-core (this package cannot import it):
+ * read = GET surfaces, write = chat/data creation (implies read),
+ * admin = pipeline admin/knowledge management (implies write).
+ * Stored permissions win; legacy rows synced before permissions existed
+ * keep role-implied access (admin role -> admin, others -> read+write,
+ * which is exactly the chat access they always had — but no longer the
+ * admin/knowledge access every key silently had).
+ */
+export type ApiKeyPermissionName = 'read' | 'write' | 'admin';
+
+export function normalizeRegistryPermissions(value: unknown): ApiKeyPermissionName[] | null {
+  const list = typeof value === 'string' ? (() => { try { return JSON.parse(value); } catch { return null; } })() : value;
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const out: ApiKeyPermissionName[] = [];
+  for (const entry of list) {
+    if (entry !== 'read' && entry !== 'write' && entry !== 'admin') return null;
+    if (!out.includes(entry)) out.push(entry);
+  }
+  return out.length > 0 ? out : null;
+}
+
+export function registryApiKeyCan(
+  role: string | null | undefined,
+  stored: unknown,
+  needed: ApiKeyPermissionName,
+): boolean {
+  const perms = normalizeRegistryPermissions(stored)
+    ?? (role === 'admin' ? ['read', 'write', 'admin'] as ApiKeyPermissionName[] : ['read', 'write'] as ApiKeyPermissionName[]);
+  if (needed === 'read') return perms.length > 0;
+  if (needed === 'write') return perms.includes('write') || perms.includes('admin');
+  return perms.includes('admin');
+}
+
 export interface ApiKeyRecord {
   keyHash: string;
   keyPrefix: string;
@@ -46,7 +80,7 @@ function normalizeRegistryExpiry(expiresAt: string | null | undefined): string |
 export interface TenantRegistry {
   lookupTenant(tenantId: string): Promise<TenantRegistryEntry | null>;
   resolveApiKey(keyHash: string): Promise<string | null>;
-  validateApiKey(rawKey: string): Promise<{ tenantId: string; role: TenantRegistryRole } | null>;
+  validateApiKey(rawKey: string): Promise<{ tenantId: string; role: TenantRegistryRole; permissions: ApiKeyPermissionName[] | null } | null>;
   health(): Promise<StoreHealth>;
 }
 
@@ -93,6 +127,9 @@ export class SqliteTenantRegistry implements TenantRegistry {
     // side can revoke exactly this pipeline copy (legacy rows synced
     // before this column are matched by key prefix instead).
     try { this.db.exec('ALTER TABLE api_keys ADD COLUMN saas_key_id TEXT'); } catch {}
+    // API-key permissions synced from the SaaS side; NULL = legacy row
+    // (role-implied access, see registryApiKeyCan).
+    try { this.db.exec('ALTER TABLE api_keys ADD COLUMN permissions TEXT'); } catch {}
   }
 
   async lookupTenant(tenantId: string): Promise<TenantRegistryEntry | null> {
@@ -119,12 +156,12 @@ export class SqliteTenantRegistry implements TenantRegistry {
     return row.tenant_id ?? null;
   }
 
-  async validateApiKey(rawKey: string): Promise<{ tenantId: string; role: TenantRegistryRole } | null> {
+  async validateApiKey(rawKey: string): Promise<{ tenantId: string; role: TenantRegistryRole; permissions: ApiKeyPermissionName[] | null } | null> {
     if (!rawKey || rawKey.length < 8) return null;
     const prefix = rawKey.substring(0, 8);
     const candidates = this.db.prepare(
-      'SELECT key_hash, salt, tenant_id, role, expires_at FROM api_keys WHERE key_prefix = ? AND revoked_at IS NULL'
-    ).all(prefix) as Array<{ key_hash: string; salt: string; tenant_id: string; role: string; expires_at: string | null }>;
+      'SELECT key_hash, salt, tenant_id, role, expires_at, permissions FROM api_keys WHERE key_prefix = ? AND revoked_at IS NULL'
+    ).all(prefix) as Array<{ key_hash: string; salt: string; tenant_id: string; role: string; expires_at: string | null; permissions: string | null }>;
 
     for (const candidate of candidates) {
       const computedHash = createHash('sha256').update(candidate.salt + rawKey).digest('hex');
@@ -138,7 +175,7 @@ export class SqliteTenantRegistry implements TenantRegistry {
           'SELECT status FROM tenant_registry WHERE tenant_id = ?'
         ).get(candidate.tenant_id) as any;
         if (tenant && tenant.status === 'active') {
-          return { tenantId: candidate.tenant_id, role: candidate.role as TenantRegistryRole };
+          return { tenantId: candidate.tenant_id, role: candidate.role as TenantRegistryRole, permissions: normalizeRegistryPermissions(candidate.permissions) };
         }
         return null;
       }
@@ -168,7 +205,7 @@ export class SqliteTenantRegistry implements TenantRegistry {
     `).run(tenantId, status);
   }
 
-  seedApiKey(tenantId: string, rawKey: string, label?: string, role: TenantRegistryRole = 'end-user', expiresAt?: string | null, saasKeyId?: string | null): { keyHash: string; salt: string } {
+  seedApiKey(tenantId: string, rawKey: string, label?: string, role: TenantRegistryRole = 'end-user', expiresAt?: string | null, saasKeyId?: string | null, permissions?: ApiKeyPermissionName[] | null): { keyHash: string; salt: string } {
     // Throws on an unparseable expiry instead of seeding a key that
     // would never expire. Re-seeding the same key (sync/rotation) also
     // refreshes its expiry via INSERT OR REPLACE.
@@ -199,9 +236,10 @@ export class SqliteTenantRegistry implements TenantRegistry {
     const hash = createHash('sha256').update(salt + rawKey).digest('hex');
     const prefix = rawKey.substring(0, 8);
     this.db.prepare(`
-      INSERT OR REPLACE INTO api_keys (key_hash, key_prefix, salt, tenant_id, role, label, created_at, expires_at, saas_key_id)
-      VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?, ?)
-    `).run(hash, prefix, salt, tenantId, role, label ?? null, normalizedExpiry, saasKeyId ?? null);
+      INSERT OR REPLACE INTO api_keys (key_hash, key_prefix, salt, tenant_id, role, label, created_at, expires_at, saas_key_id, permissions)
+      VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?)
+    `).run(hash, prefix, salt, tenantId, role, label ?? null, normalizedExpiry, saasKeyId ?? null,
+      permissions ? JSON.stringify(permissions) : null);
     return { keyHash: hash, salt };
   }
 

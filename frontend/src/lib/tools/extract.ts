@@ -179,15 +179,22 @@ export function extractBodyText(html: string): string {
   return (doc.body?.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 6000);
 }
 
-/** Tries to fetch a public URL's main text. Returns null when blocked by CORS. */
-export async function fetchUrlText(url: string): Promise<string | null> {
+/** Tries to fetch a public URL's raw HTML. Returns null when blocked by CORS. */
+export async function fetchUrlHtml(url: string): Promise<string | null> {
   try {
     const res = await fetch(url, { mode: 'cors' });
     if (!res.ok) return null;
     const html = await res.text();
-    const text = extractBodyText(html);
-    return text.length >= 20 ? text : null;
+    return html.trim().length > 0 ? html : null;
   } catch {
     return null;
   }
+}
+
+/** Tries to fetch a public URL's main text. Returns null when blocked by CORS. */
+export async function fetchUrlText(url: string): Promise<string | null> {
+  const html = await fetchUrlHtml(url);
+  if (html === null) return null;
+  const text = extractBodyText(html);
+  return text.length >= 20 ? text : null;
 }

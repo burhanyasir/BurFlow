@@ -30,7 +30,7 @@ export interface ChatStreamPipelineResult {
 
 export interface ChatStreamDeps {
   validate: (body: unknown) => { errors: string[] };
-  resolveTenant: (headers: Record<string, string>) => Promise<string | null>;
+  resolveTenant: (headers: Record<string, string>) => Promise<{ tenantId: string } | { forbidden: true } | null>;
   ensureSession: (tenantId: string, providedSessionId: string) => Promise<string>;
   runTurn: (input: {
     message: string;
@@ -67,11 +67,16 @@ export function createChatStreamHandler(deps: ChatStreamDeps) {
       const { message, sessionId } = (req.body || {}) as { message: string; sessionId?: string };
       const headers = req.headers as Record<string, string>;
 
-      const resolvedTenant = await deps.resolveTenant(headers);
-      if (!resolvedTenant) {
+      const resolved = await deps.resolveTenant(headers);
+      if (!resolved) {
         res.status(401).json({ error: 'Valid API key required' });
         return;
       }
+      if ('forbidden' in resolved) {
+        res.status(403).json({ error: 'This API key does not have write permission', code: 'API_KEY_PERMISSION_DENIED' });
+        return;
+      }
+      const resolvedTenant = resolved.tenantId;
 
       const providedSessionId = sessionId || (req.headers['x-session-id'] as string) || '';
       const effectiveSessionId = await deps.ensureSession(resolvedTenant, providedSessionId);

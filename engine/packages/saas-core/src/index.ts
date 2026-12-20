@@ -49,8 +49,11 @@ export {
   generateApiKey, verifyApiKey, generateId, slugify,
   generateVerificationToken, generateResetToken, isExpired,
   isApiKeyExpired, normalizeApiKeyExpiry,
+  API_KEY_PERMISSIONS, defaultApiKeyPermissions,
+  normalizeApiKeyPermissions, effectiveApiKeyPermissions, apiKeyCan,
   hashToken,
 } from './auth';
+export type { ApiKeyPermissionName } from './auth';
 export { LeadService } from './services/lead-service';
 export type { LeadServiceHooks, LeadUpsertResult, UpsertLeadInput } from './services/lead-service';
 export { WhatsAppClient, WhatsAppNotConfiguredError, chunkWhatsAppText, WHATSAPP_TEXT_MAX } from './services/whatsapp-client';

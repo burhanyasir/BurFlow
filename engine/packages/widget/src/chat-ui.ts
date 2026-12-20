@@ -3,6 +3,7 @@ import { streamChat, CHAT_BUSY_MESSAGE } from './stream-client';
 import { t } from './i18n';
 import { BehaviorTracker, ProactivePrompt } from './behavior';
 import { nextHistoryPollDelayMs, nextConfigPollDelayMs } from './poll-schedule';
+import { isSafeCustomCss } from './custom-css';
 
 /**
  * URL sanitization for every server/tenant-supplied URL the widget renders
@@ -1192,17 +1193,11 @@ export class ChatWidget {
 
     let style = document.getElementById('cw-widget-custom') as HTMLStyleElement | null;
     const rawCss = this.config.customCss || '';
-    // Sanitize CSS: strip dangerous patterns that could exfiltrate data or inject content
-    const css = rawCss
-      .replace(/url\s*\([^)]*\)/gi, 'url()')           // Block url() — data exfiltration vector
-      .replace(/image-set\s*\([^)]*\)/gi, 'none')      // String-form image-set() bypasses url() strip
-      .replace(/cross-fade\s*\([^)]*\)/gi, 'none')
-      .replace(/@font-face\s*\{[^}]*\}/gi, '')
-      .replace(/expression\s*\([^)]*\)/gi, '')           // Block IE expression()
-      .replace(/@import\b[^;{]*/gi, '')                  // Block @import
-      .replace(/behavior\s*:/gi, '')                      // Block IE behavior
-      .replace(/javascript\s*:/gi, '')                    // Block javascript:
-      .replace(/-moz-binding\s*:/gi, '');                 // Block Firefox XBL binding
+    // Custom CSS lands in the host page <head>: only widget-scoped CSS
+    // without external-resource vectors is applied, dropped whole
+    // otherwise (regex-stripping was bypassable via CSS escapes such as
+    // `\75 rl(...)`, and unscoped selectors redress the host page).
+    const css = isSafeCustomCss(rawCss) ? rawCss : '';
     if (css.trim()) {
       if (!style) {
         style = document.createElement('style');

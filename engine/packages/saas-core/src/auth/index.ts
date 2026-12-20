@@ -132,6 +132,66 @@ export function normalizeApiKeyExpiry(expiresAt: string | null | undefined): str
   return new Date(t).toISOString();
 }
 
+/**
+ * API-key permissions (2026-12-21 P1: the dashboard offered Read/Write/Admin
+ * checkboxes but no auth path ever read them, so a read-only key could send
+ * chat messages and write data). One semantics for every service:
+ * - read:  GET surfaces (chat history/events)
+ * - write: send messages / create data (chat, handoff, visitor behavior);
+ *          implies read
+ * - admin: pipeline admin/knowledge management; implies write + read.
+ *          Workspace management itself still requires a dashboard login —
+ *          no API key reaches tenant/team/billing routes.
+ *
+ * Stored permissions win when present. Keys issued before permissions were
+ * stored (empty/missing) keep the access their role always implied, so
+ * existing server-to-server integrations do not break on upgrade; new keys
+ * always store an explicit list (see the create route).
+ */
+export type ApiKeyPermissionName = 'read' | 'write' | 'admin';
+export const API_KEY_PERMISSIONS: readonly ApiKeyPermissionName[] = ['read', 'write', 'admin'];
+
+export function defaultApiKeyPermissions(role: string | null | undefined): ApiKeyPermissionName[] {
+  return role === 'admin' ? ['read', 'write', 'admin'] : ['read', 'write'];
+}
+
+/** Normalize a stored/caller permissions value; null when not a valid list. */
+export function normalizeApiKeyPermissions(value: unknown): ApiKeyPermissionName[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const out: ApiKeyPermissionName[] = [];
+  for (const entry of value) {
+    // Tolerate the legacy object shape { resource, actions: [...] }.
+    const names = typeof entry === 'string'
+      ? [entry]
+      : (entry && typeof entry === 'object' && Array.isArray((entry as any).actions)
+        ? (entry as any).actions : null);
+    if (!names) return null;
+    for (const name of names) {
+      if (!API_KEY_PERMISSIONS.includes(name)) return null;
+      if (!out.includes(name)) out.push(name);
+    }
+  }
+  return out.length > 0 ? out : null;
+}
+
+export function effectiveApiKeyPermissions(
+  role: string | null | undefined,
+  stored: unknown,
+): ApiKeyPermissionName[] {
+  return normalizeApiKeyPermissions(stored) ?? defaultApiKeyPermissions(role);
+}
+
+export function apiKeyCan(
+  role: string | null | undefined,
+  stored: unknown,
+  needed: ApiKeyPermissionName,
+): boolean {
+  const perms = effectiveApiKeyPermissions(role, stored);
+  if (needed === 'read') return perms.length > 0;
+  if (needed === 'write') return perms.includes('write') || perms.includes('admin');
+  return perms.includes('admin');
+}
+
 export function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }

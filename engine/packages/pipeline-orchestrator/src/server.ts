@@ -1,7 +1,7 @@
 import express from 'express';
 import { runPipeline, PipelineDeps } from './pipeline';
 import { authenticateRequest, requireRole, TenantRegistryRole } from './auth';
-import { SqliteTenantRegistry } from '@conversation-engine/tenant-registry';
+import { SqliteTenantRegistry, registryApiKeyCan, normalizeRegistryPermissions } from '@conversation-engine/tenant-registry';
 import { SqliteSessionStore, isValidSessionId } from '@conversation-engine/session-store';
 import { FileConfigStore, defaultTenantConfig } from '@conversation-engine/config-store';
 import { SqliteDedupStore } from '@conversation-engine/dedup-store';
@@ -393,7 +393,9 @@ app.get('/api/metrics/prometheus', (_req, res) => {
 });
 
 // Resolve tenant from API key for session creation
-async function resolveTenant(headers: Record<string, string>): Promise<string | null> {
+async function resolveTenant(
+  headers: Record<string, string>,
+): Promise<{ tenantId: string } | { forbidden: true } | null> {
   const authHeader = headers['authorization'] || '';
   const apiKey = authHeader.startsWith('Bearer ')
     ? authHeader.slice(7).trim()
@@ -401,7 +403,10 @@ async function resolveTenant(headers: Record<string, string>): Promise<string | 
 
   if (!apiKey) return null;
   const result = await tenantRegistry.validateApiKey(apiKey);
-  return result?.tenantId ?? null;
+  if (!result) return null;
+  // Chat is a write: a read-only key must not send messages (2026-12-21 P1).
+  if (!registryApiKeyCan(result.role, result.permissions, 'write')) return { forbidden: true };
+  return { tenantId: result.tenantId };
 }
 
 // Pipeline entry
@@ -418,11 +423,16 @@ app.post('/api/chat', async (req, res) => {
     const headers = req.headers as Record<string, string>;
 
     // Resolve tenant from API key (single auth call)
-    const resolvedTenant = await resolveTenant(headers);
-    if (!resolvedTenant) {
+    const resolved = await resolveTenant(headers);
+    if (!resolved) {
       metrics.increment('pipeline.auth.failures');
       return res.status(401).json({ success: false, error: 'Valid API key required', traceId, stage: 'auth', timestamp: new Date().toISOString() });
     }
+    if ('forbidden' in resolved) {
+      metrics.increment('pipeline.auth.failures');
+      return res.status(403).json({ success: false, error: 'This API key does not have write permission', code: 'API_KEY_PERMISSION_DENIED', traceId, stage: 'auth', timestamp: new Date().toISOString() });
+    }
+    const resolvedTenant = resolved.tenantId;
 
     // Resolve or create session
     const providedSessionId = sessionId || (req.headers['x-session-id'] as string) || '';
@@ -539,6 +549,12 @@ app.use('/api/admin', (req, _res, next) => {
     if (!result || result.tenantId !== tenantId) {
       return _res.status(403).json({ error: 'Invalid API key for tenant' });
     }
+    // Admin/knowledge management needs an admin key (2026-12-21 P1: any
+    // key — read-only or end-user — opened these routes). Legacy keys
+    // keep role-implied access: only role=admin passes.
+    if (!registryApiKeyCan(result.role, result.permissions, 'admin')) {
+      return _res.status(403).json({ error: 'Admin API key required', code: 'API_KEY_PERMISSION_DENIED' });
+    }
     next();
   }).catch(() => _res.status(500).json({ error: 'Auth check failed' }));
 });
@@ -553,6 +569,12 @@ app.use('/api/knowledge', (req, _res, next) => {
   tenantRegistry.validateApiKey(apiKey).then(result => {
     if (!result || result.tenantId !== tenantId) {
       return _res.status(403).json({ error: 'Invalid API key for tenant' });
+    }
+    // Admin/knowledge management needs an admin key (2026-12-21 P1: any
+    // key — read-only or end-user — opened these routes). Legacy keys
+    // keep role-implied access: only role=admin passes.
+    if (!registryApiKeyCan(result.role, result.permissions, 'admin')) {
+      return _res.status(403).json({ error: 'Admin API key required', code: 'API_KEY_PERMISSION_DENIED' });
     }
     next();
   }).catch(() => _res.status(500).json({ error: 'Auth check failed' }));
@@ -613,7 +635,7 @@ app.post('/api/internal/sync-key', express.json(), async (req, res) => {
       return res.status(401).json({ error: auth.reason });
     }
 
-    const { tenantId, apiKey, label, role, expiresAt, keyId } = req.body;
+    const { tenantId, apiKey, label, role, expiresAt, keyId, permissions } = req.body;
     if (!tenantId || !apiKey) {
       return res.status(400).json({ error: 'tenantId and apiKey are required' });
     }
@@ -623,9 +645,16 @@ app.post('/api/internal/sync-key', express.json(), async (req, res) => {
       && (typeof expiresAt !== 'string' || !Number.isFinite(new Date(expiresAt).getTime()))) {
       return res.status(400).json({ error: 'expiresAt must be a valid date/time' });
     }
+    // Permissions travel with the synced copy; a malformed list is a 400,
+    // never silently widened to role-implied access.
+    const normalizedPermissions = permissions === undefined || permissions === null
+      ? null : normalizeRegistryPermissions(permissions);
+    if (permissions !== undefined && permissions !== null && !normalizedPermissions) {
+      return res.status(400).json({ error: 'permissions must be a non-empty list of read, write, admin' });
+    }
     tenantRegistry.seedTenant(tenantId, 'active');
     tenantRegistry.seedApiKey(tenantId, apiKey, label || 'synced', role || 'end-user', expiresAt ?? null,
-      typeof keyId === 'string' && keyId ? keyId : null);
+      typeof keyId === 'string' && keyId ? keyId : null, normalizedPermissions);
     res.json({ success: true });
   } catch (err: any) {
     logger.error({ err }, 'Failed to sync API key');
@@ -794,6 +823,26 @@ if (require.main === module) {
   const server = app.listen(PORT, () => {
     logger.info({ port: PORT }, 'Conversation Engine started');
   });
+  // Proxy-safe keep-alive, same values as saas-api http-server.ts:
+  // Node's 5s default lets pooled proxy sockets go stale and reset
+  // under the next request (visitor-facing 502, load test 2026-12-20).
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  // Bound complete-request receipt (Node default 300s) and log
+  // malformed/aborted connections instead of dropping them silently
+  // — same observability fix as saas-api http-server.ts.
+  server.requestTimeout = 120_000;
+  server.on('clientError', (err, socket) => {
+    logger.warn({ err }, 'HTTP clientError (malformed/aborted connection)');
+    if (socket.writable && !socket.destroyed) {
+      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+    } else {
+      socket.destroy();
+    }
+  });
+  server.on('error', (err) => {
+    logger.error({ err, port: PORT }, 'HTTP server error');
+  });
 
   // ─── Graceful Shutdown ────────────────────────────────────
   function shutdown(signal: string) {
@@ -802,11 +851,24 @@ if (require.main === module) {
       logger.info('Forcing shutdown');
       process.exit(1);
     }, 10000).unref();
+    // Drop idle pooled keep-alive sockets so close() is not held
+    // until the force-exit (65s keep-alive vs 10s force timer).
+    // Sweep repeatedly: a socket busy at shutdown becomes idle when
+    // its response finishes and then holds close() (Node 24).
+    const sweepIdle = () => {
+      if (typeof server.closeIdleConnections === 'function') {
+        server.closeIdleConnections();
+      }
+    };
+    const sweepTimer = setInterval(sweepIdle, 250);
+    sweepTimer.unref();
     server.close(() => {
       clearTimeout(forceExit);
+      clearInterval(sweepTimer);
       logger.info('HTTP server closed');
       process.exit(0);
     });
+    sweepIdle();
   }
 
   process.on('SIGTERM', () => shutdown('SIGTERM'));

@@ -4,6 +4,7 @@ import { createLogger, createContextLogger, logAuditEvent } from '@conversation-
 import { requireJsonObject, validateEmail, validateRequiredString, validationError, PASSWORD_MIN, PASSWORD_MAX } from '../middleware/validate';
 import { getEmailService, tokenIssuedWithinCooldown } from '../services/email';
 import { frontendBaseUrl } from '../services/frontend-url';
+import { purgePrehijackPersistence, type PrehijackPurgeDeps } from '../services/prehijack-purge';
 
 const baseLogger = createLogger('saas-api:auth-password-reset');
 
@@ -11,7 +12,7 @@ const baseLogger = createLogger('saas-api:auth-password-reset');
 // issued-at time for the per-recipient resend cooldown.
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
 
-export function createPasswordResetRoutes(userRepo: UserRepository, refreshTokenRepo?: RefreshTokenRepository): Router {
+export function createPasswordResetRoutes(userRepo: UserRepository, refreshTokenRepo?: RefreshTokenRepository, prehijackDeps?: PrehijackPurgeDeps): Router {
   const router = Router();
 
   router.post('/forgot-password', requireJsonObject, (req: Request, res: Response) => {
@@ -64,7 +65,7 @@ export function createPasswordResetRoutes(userRepo: UserRepository, refreshToken
     }
   });
 
-  router.post('/reset-password', requireJsonObject, (req: Request, res: Response) => {
+  router.post('/reset-password', requireJsonObject, async (req: Request, res: Response) => {
     try {
       const { token, password } = req.body;
 
@@ -83,16 +84,42 @@ export function createPasswordResetRoutes(userRepo: UserRepository, refreshToken
         return res.status(400).json({ error: 'Reset token has expired' });
       }
 
+      // A reset link is delivered to the mailbox, so completing a reset
+      // proves mailbox ownership exactly like the verification link:
+      // mark the account verified and retire any verification token.
+      // (Previously the account stayed unverified after a reset, so a
+      // victim claiming a squatted account remained "unverified" and,
+      // with REQUIRE_EMAIL_VERIFICATION on, locked out.)
+      const wasUnverified = !user.emailVerified;
       userRepo.update(user.id, {
         passwordHash: hashPassword(password),
         resetToken: null,
         resetTokenExpiry: null,
+        emailVerified: true,
+        verificationToken: null,
+        verificationTokenExpiry: null,
       });
       // A reset may mean the account was compromised: revoke every
       // refresh session and bump the token version so outstanding
       // access JWTs die immediately instead of at their 7-day expiry.
       refreshTokenRepo?.revokeAllForUser(user.id);
       userRepo.incrementTokenVersion(user.id);
+      if (wasUnverified && prehijackDeps) {
+        // Pre-hijack claim: persistence a squatter planted with the
+        // unverified signup session (API keys, accomplice member,
+        // pending invites, exfil webhooks) must not survive the
+        // mailbox owner taking the account over. Fail closed on a
+        // purge error and restore the unverified flag so a retry
+        // (fresh reset link) runs the purge instead of looking like
+        // a normal verified reset.
+        try {
+          await purgePrehijackPersistence(prehijackDeps, user.id, user.email);
+        } catch (err: any) {
+          createContextLogger(baseLogger).error({ err, userId: user.id }, 'Pre-hijack persistence purge failed on password reset');
+          try { userRepo.update(user.id, { emailVerified: false }); } catch { /* logged above */ }
+          return res.status(500).json({ error: 'Failed to reset password' });
+        }
+      }
 
       logAuditEvent(createContextLogger(baseLogger), { event: 'reset_password', success: true, userId: user.id });
       res.json({ message: 'Password has been reset successfully' });

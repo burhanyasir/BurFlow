@@ -3,8 +3,8 @@ import { Copy, FileUp, Link2, Sparkles } from 'lucide-react';
 import type { ToolDefinition } from '../../data/toolsData';
 import { track } from '../../lib/analytics';
 import { useToast } from '../../components/ui/Toast';
-import { generateFaqsFromText, generateFaqsFromTopic, faqsToMarkdown, extractTopic, type FaqPair } from '../../lib/tools/faq';
-import { extractTextFromFile, fetchUrlText } from '../../lib/tools/extract';
+import { generateFaqsFromText, faqsToMarkdown, type FaqPair } from '../../lib/tools/faq';
+import { extractBodyText, extractTextFromFile, fetchUrlText } from '../../lib/tools/extract';
 
 interface FaqSourceToolProps {
   tool: ToolDefinition;
@@ -38,7 +38,11 @@ export default function FaqSourceTool({ tool, maxUrls = 1, accept = '*', urlPlac
     const pairs = generateFaqsFromText(trimmed, count);
     setFaqs(pairs);
     track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'generate_faqs', count, source: label });
-    addToast(`Generated ${pairs.length} FAQs`, 'success');
+    if (pairs.length === 0) {
+      addToast('No FAQ-worthy sentences found in that source — try a longer section with clear statements. Nothing was invented.', 'error');
+    } else {
+      addToast(`Generated ${pairs.length} FAQs`, 'success');
+    }
   };
 
   const handleGenerate = async (e: FormEvent) => {
@@ -50,7 +54,7 @@ export default function FaqSourceTool({ tool, maxUrls = 1, accept = '*', urlPlac
       return;
     }
     if (text.length > 0) {
-      generate(text, 'pasted text');
+      generate(/<[a-z][\s\S]*>/i.test(text) ? extractBodyText(text) : text, 'pasted text');
       return;
     }
     setBusy(true);
@@ -63,16 +67,14 @@ export default function FaqSourceTool({ tool, maxUrls = 1, accept = '*', urlPlac
         }
         const fetched = await fetchUrlText(url);
         if (fetched) combined += `${fetched}\n\n`;
-        else addToast(`Could not fetch ${url} (cross-origin blocked) — using the domain as a topic instead.`, 'error');
+        else addToast(`Could not fetch ${url} (cross-origin blocked).`, 'error');
       }
       if (combined.trim().length >= 20) {
         generate(combined, validUrls.join(', '));
       } else {
-        const topic = extractTopic(validUrls.join(' '));
-        const pairs = generateFaqsFromTopic(topic === 'your product' ? 'your product' : topic, count);
-        setFaqs(pairs);
-        track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'generate_faqs', count, source: 'topic_fallback' });
-        addToast(`Used "${topic}" as the topic (the URL was blocked)`, 'success');
+        // Never invent FAQs about a page we could not read.
+        setFaqs([]);
+        addToast('Could not read that URL from your browser — paste the source text or upload a file instead. No FAQs were generated.', 'error');
       }
     } finally {
       setBusy(false);
@@ -200,8 +202,8 @@ export default function FaqSourceTool({ tool, maxUrls = 1, accept = '*', urlPlac
         {note ?? (
           <div className="mt-6 rounded-2xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-100)]/50 p-4 text-xs leading-relaxed text-[var(--color-neutral-500)]">
             <p>
-              Some websites block cross-origin requests from the browser — if a URL can&apos;t be fetched, the
-              generator falls back to a topic-based question set. Pasting the source text always works, and never
+              Some websites block cross-origin requests from the browser — if a URL can&apos;t be fetched, no FAQs are
+              invented from it. Pasting the source text always works, and never
               leaves your machine.
             </p>
           </div>

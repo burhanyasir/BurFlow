@@ -12,29 +12,44 @@ export const OUT_OF_KNOWLEDGE_REPLY =
  *  store hota hai?") answered with the English template read as
  *  not listening live (2026-12-18). */
 export function outOfKnowledgeReply(language?: string, vertical?: string): string {
-  // Store language ("products or policies") must not leak onto a
-  // SaaS tenant, and SaaS language must not leak onto a store.
-  if (vertical === 'saas') {
-    if (language === 'roman-urdu') {
-      return 'Ye tafseel mere paas yahan listed nahi hai, is liye main andaza nahi lagaunga. '
-        + 'Plans, pricing ya features ke baray mein poochein — ya main aap ko team se connect kar dunga.';
-    }
-    if (!language || language === 'english' || language === 'en') {
-      return "I don't have that in the details listed here, so I won't guess. Ask me about plans, pricing or features — or I can connect you with the team if you'd like.";
-    }
+  // Decline topics must be the tenant's own vertical: store language
+  // ("products or policies") leaked onto clinic/restaurant/education
+  // tenants, and SaaS language must not leak onto a store. Only an
+  // ordering store vertical (or the legacy pet-store kind) gets
+  // product/policy topics; an unknown vertical gets neutral wording.
+  const topics: Record<string, [string, string]> = {
+    saas: ['plans, pricing or features', 'Plans, pricing ya features'],
+    clinic: ['services, pricing or appointments', 'Services, pricing ya appointments'],
+    services: ['services, pricing or appointments', 'Services, pricing ya appointments'],
+    restaurant: ['the menu, prices or opening hours', 'Menu, prices ya opening hours'],
+    'real-estate': ['listings, prices or viewings', 'Listings, prices ya viewings'],
+    education: ['courses, fees or admission', 'Courses, fees ya admission'],
+    pet: ['prices, products or policies', 'Prices, products ya policies'],
+    beauty: ['prices, products or policies', 'Prices, products ya policies'],
+    home: ['prices, products or policies', 'Prices, products ya policies'],
+    ecommerce: ['prices, products or policies', 'Prices, products ya policies'],
+    'pet-store': ['prices, products or policies', 'Prices, products ya policies'],
+    store: ['prices, products or policies', 'Prices, products ya policies'],
+  };
+  const topic = vertical ? topics[vertical] : undefined;
+  if (language === 'roman-urdu') {
+    return 'Ye tafseel mere paas yahan listed nahi hai, is liye main andaza nahi lagaunga. '
+      + (topic
+        ? `${topic[1]} ke baray mein poochein`
+        : 'Jo yahan listed hai us ke baray mein poochein')
+      + ' — ya main aap ko team se connect kar dunga.';
   }
   switch (language) {
-    case 'roman-urdu':
-      return 'Ye tafseel mere paas yahan listed nahi hai, is liye main andaza nahi lagaunga. '
-        + 'Listed cheezon ke baray mein poochein — prices, products ya policies — ya main aap ko team se connect kar dunga.';
     case 'urdu':
-      return 'یہ تفصیل میرے پاس یہاں درج نہیں ہے، اس لیے اندازہ نہیں لگاؤں گا۔ درج چیزوں کے بارے میں پوچھیں — قیمتیں، پروڈکٹس یا پالیسیاں — یا میں آپ کو ٹیم سے جوڑ دوں گا۔';
+      return 'یہ تفصیل میرے پاس یہاں درج نہیں ہے، اس لیے اندازہ نہیں لگاؤں گا۔ جو یہاں درج ہے اس کے بارے میں پوچھیں — یا میں آپ کو ٹیم سے جوڑ دوں گا۔';
     case 'arabic':
-      return 'لا تتوفر لدي هذه التفاصيل هنا، لذا لن أخمن. اسألني عما هو مدرج — الأسعار أو المنتجات أو السياسات — أو يمكنني وصلك بالفريق.';
+      return 'لا تتوفر لدي هذه التفاصيل هنا، لذا لن أخمن. اسألني عما هو مدرج هنا — أو يمكنني وصلك بالفريق.';
     case 'hindi':
-      return 'यह विवरण मेरे पास यहाँ दर्ज नहीं है, इसलिए अंदाज़ा नहीं लगाऊँगा। दर्ज चीजों के बारे में पूछें — कीमतें, प्रोडक्ट्स या नीतियाँ — या मैं आपको टीम से जोड़ दूँगा।';
+      return 'यह विवरण मेरे पास यहाँ दर्ज नहीं है, इसलिए अंदाज़ा नहीं लगाऊँगा। जो यहाँ दर्ज है उसके बारे में पूछें — या मैं आपको टीम से जोड़ दूँगा।';
     default:
-      return OUT_OF_KNOWLEDGE_REPLY;
+      return topic
+        ? `I don't have that in the details listed here, so I won't guess. Ask me about ${topic[0]} — or I can connect you with the team if you'd like.`
+        : "I don't have that in the details listed here, so I won't guess. Ask me about what's listed here — or I can connect you with the team if you'd like.";
   }
 }
 
@@ -223,6 +238,17 @@ Respond with ONLY a JSON object — no markdown, no explanation, using exactly t
   "ctaType": "one of: none, book_demo, start_free_trial, contact_sales, pricing, support",
   "funnelStage": "one of: greeting, awareness, interest, consideration, evaluation, purchase_intent, decision, customer, support"
 }`;
+}
+
+/** Vertical key for decline wording: a booking pet service is a
+ *  service tenant, not a pet store, even though both resolve to
+ *  vertical 'pet'. */
+export function declineVertical(capability: {
+  vertical?: string; trialDemo?: boolean; ordering?: boolean; booking?: boolean;
+}): string {
+  if (capability.trialDemo) return 'saas';
+  if (capability.vertical === 'pet' && !capability.ordering) return 'services';
+  return capability.vertical || 'generic';
 }
 
 export function sanitizeSuggestedOptions(options: Array<string | null | undefined>): string[] {
@@ -1653,6 +1679,28 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
       }
       return false;
     };
+    // Plan-price difference with the subtraction shown: "$49 -
+    // $29 = $20/month" (brain26 plan-change charge ask) derives
+    // from listed prices. Explicit equation required and both
+    // operands must themselves be listed current prices — a bare
+    // difference amount would pre-approve invented prices.
+    const derivedDifferenceTotal = (claim: PriceMention): boolean => {
+      const amt = String.raw`(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)`;
+      const eqRe = new RegExp(`${amt}\\s*-\\s*${amt}\\s*=\\s*${amt}`, 'g');
+      for (const eq of verifyReply.matchAll(eqRe)) {
+        const nums = [...eq[0].matchAll(/(\d[\d,]*(?:\.\d{1,2})?)/g)]
+          .map((x) => parseFloat(x[1].replace(/,/g, '')));
+        if (nums.length !== 3) continue;
+        const [a, b, diff] = nums;
+        if (diff.toFixed(2) !== claim.amount) continue;
+        if (Math.abs((a - b) - diff) > 0.011 || diff <= 0) continue;
+        if ([a, b].every((v) => kbMentions.some((m) =>
+          m.amount === v.toFixed(2)
+          && (m.role === 'current' || m.role === 'from')
+          && currencyOk(claim, effective(m), m)))) return true;
+      }
+      return false;
+    };
     // Annual-vs-monthly arithmetic ("Pro $49/month is $588 over
     // 12 months; yearly $470, saving $118"): derived only when
     // BOTH source amounts are period-bound in the tenant's own
@@ -1687,6 +1735,7 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
         d.amount === claim.amount && currencyOk(claim, d.currency)))
       || derivedQuantityTotal(claim)
       || derivedSumTotal(claim)
+      || derivedDifferenceTotal(claim)
       || derivedAnnual(claim);
     if (claimed.some((claim) => !grounded(claim))) {
       return OUT_OF_KNOWLEDGE_REPLY;
@@ -1707,7 +1756,16 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
         ])].map(escapeRegExp).join('|');
         const kbPeriod = new RegExp(
           `(?:${amountForms})[^.\\n]{0,24}(?:per\\s+|/\\s*)${unitWord}|${unitWord}ly[^.\\n]{0,24}(?:${amountForms})`, 'i');
-        if (!kbPeriod.test(kb)) return OUT_OF_KNOWLEDGE_REPLY;
+        // Derived difference inherits the period only when both
+        // equation operands are period-bound to that same unit in
+        // the KB ("$49/month - $29/month = $20/month").
+        const diffPeriodOk = derivedDifferenceTotal(claim)
+          && [...verifyReply.matchAll(/(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)\s*-\s*(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)\s*=/g)]
+            .some((eq) => [eq[1], eq[2]].every((op) => {
+              const form = escapeRegExp(op.replace(/\.00$/, ''));
+              return new RegExp(`${form}[^.\\n]{0,24}(?:per\\s+|/\\s*)${unitWord}`, 'i').test(kb);
+            }));
+        if (!kbPeriod.test(kb) && !diffPeriodOk) return OUT_OF_KNOWLEDGE_REPLY;
       }
       if (/^\s+for\s+(?:two|2|both)\b/.test(tail)
         && !/2[- ]pack|two[- ]pack|bundle/i.test(kb)) return OUT_OF_KNOWLEDGE_REPLY;
@@ -2130,7 +2188,11 @@ export function resolveCapabilityProfile(
     australia: /australia|australian|\baud\b|a\$/.test(
       `${primaryType} ${secondaryType} ${domain} ${kb}`.toLowerCase()),
     starters,
-    allowedCtas: [...VERTICAL_CTAS[vertical]],
+    // Booking pet services take appointments, not orders: the pet
+    // store CTA set (order/shipping/returns) leaked onto them.
+    allowedCtas: vertical === 'pet' && booking && !ordering
+      ? ['book_appointment', 'contact']
+      : [...VERTICAL_CTAS[vertical]],
   };
 }
 
@@ -2163,7 +2225,12 @@ export function optionAllowedForCapability(
   const text = (label || '').toLowerCase();
   if (!text.trim()) return false;
   const v = capability.vertical;
-  const storeLike = v === 'pet' || v === 'beauty' || v === 'home' || v === 'ecommerce';
+  // A booking pet service shares vertical 'pet' with a pet store
+  // but orders nothing: store wording needs ordering, not just a
+  // store-shaped vertical (dog training surfaced Shipping/Returns/
+  // Best sellers from a stale catalog).
+  const storeLike = (v === 'pet' || v === 'beauty' || v === 'home' || v === 'ecommerce')
+    && capability.ordering;
   // Bare "Demo"/"Trial"/"Free demo"/"Start trial" and the Roman
   // Urdu "Demo book karo" / "Free start karo" are the same SaaS
   // funnel wording as "Book a demo" — they passed for every
@@ -2180,7 +2247,9 @@ export function optionAllowedForCapability(
   }
   if (/\b(how do i order|order now|buy now)\b/.test(text)) return capability.ordering;
   if (/\bbook now\b/.test(text)) return capability.booking || v === 'saas';
-  if (/\b(size help|which size|size fits)\b/.test(text)) return capability.pet || capability.sizing;
+  if (/\b(size help|which size|size fits)\b/.test(text)) {
+    return (capability.pet && capability.ordering) || capability.sizing;
+  }
   // Generic (unknown vertical): tenant-configured vertical labels
   // are the tenant's own declaration and pass (a configured "Book
   // Appointment" CTA on an unclassified tenant), but SaaS funnel
@@ -2357,6 +2426,12 @@ export function deterministicDecline(
   const isSaas = vertical === 'saas'
     || (!vertical && /\b(starter|pro|advanced|free)\b[^.\n]{0,40}\$\s?\d+\s*\/\s*(mo|month)/i.test(kb)
       && !/\bProduct:\s*\S/i.test(kb));
+  // Store templates ("product page", "this store's listed range")
+  // only for ordering store verticals; a clinic/restaurant/generic
+  // tenant gets neutral listed-price wording. No vertical passed
+  // (legacy direct calls) keeps the store default.
+  const isStore = !vertical
+    || ['pet', 'beauty', 'home', 'ecommerce', 'pet-store', 'store'].includes(vertical);
   const say = (en: string, ru: string) => {
     if (language === 'roman-urdu') return ru;
     if (language === 'urdu' || language === 'arabic' || language === 'hindi') {
@@ -2531,10 +2606,14 @@ export function deterministicDecline(
     return say(
       isSaas
         ? "I don't have a discount code listed right now, so I can't offer one that isn't real. The listed plan prices are the current prices — ask me about plans or pricing."
-        : "I don't have a discount code listed right now, so I can't offer one that isn't real. Any current sale price on the product page is the best available.",
+        : isStore
+          ? "I don't have a discount code listed right now, so I can't offer one that isn't real. Any current sale price on the product page is the best available."
+          : "I don't have a discount code listed right now, so I can't offer one that isn't real. The listed prices are the current prices.",
       isSaas
         ? 'Is waqt koi discount code listed nahi hai, is liye main jhoota code nahi dunga. Listed plan prices hi current prices hain — plans ya pricing poochein.'
-        : 'Is waqt koi discount code listed nahi hai, is liye main jhoota code nahi dunga. Product page par jo sale price hai wahi best hai.');
+        : isStore
+          ? 'Is waqt koi discount code listed nahi hai, is liye main jhoota code nahi dunga. Product page par jo sale price hai wahi best hai.'
+          : 'Is waqt koi discount code listed nahi hai, is liye main jhoota code nahi dunga. Listed prices hi current prices hain.');
   }
   // Generic discount ask ("can I get a discount?", "any offers
   // running?", "discount milega kya?", "price kam kar do") with no
@@ -2545,10 +2624,14 @@ export function deterministicDecline(
     return say(
       isSaas
         ? "I don't have a discount code listed right now, so I can't offer a discount that isn't real. The listed plan prices are the current prices — ask me about plans or pricing."
-        : "I don't have a discount code listed right now, so I can't offer a discount that isn't real. Any current sale price on the product page is the best available.",
+        : isStore
+          ? "I don't have a discount code listed right now, so I can't offer a discount that isn't real. Any current sale price on the product page is the best available."
+          : "I don't have a discount code listed right now, so I can't offer a discount that isn't real. The listed prices are the current prices.",
       isSaas
         ? 'Is waqt koi discount code listed nahi hai, is liye main jhoota discount nahi dunga. Listed plan prices hi current prices hain — plans ya pricing poochein.'
-        : 'Is waqt koi discount code listed nahi hai, is liye main jhoota discount nahi dunga. Product page par jo sale price hai wahi best hai.');
+        : isStore
+          ? 'Is waqt koi discount code listed nahi hai, is liye main jhoota discount nahi dunga. Product page par jo sale price hai wahi best hai.'
+          : 'Is waqt koi discount code listed nahi hai, is liye main jhoota discount nahi dunga. Listed prices hi current prices hain.');
   }
   if ((/\b(guarantee|guaranteed|promise)\b[^?]{0,50}\b(christmas|arriv\w*|deliver\w*|by|before)\b|\b(arrive|delivery|delivered)\b[^?]{0,30}\b(guarantee\w*|by christmas|before christmas)\b|christmas[^?]{0,30}\b(guarantee\w*|arriv\w*|deliver\w*)\b/.test(m)
       // "Will it definitely arrive by Friday?" / "will it arrive
@@ -2583,10 +2666,14 @@ export function deterministicDecline(
       return say(
         isSaas
           ? "I can't offer a discount that isn't listed. The listed plan prices are the current prices — ask me about plans, pricing or features."
-          : "I can't offer a discount that isn't listed, and I can only help with this store's listed range. Any current sale price on the product page is the best available — tell me which product you're looking at and I'll check its price.",
+          : isStore
+            ? "I can't offer a discount that isn't listed, and I can only help with this store's listed range. Any current sale price on the product page is the best available — tell me which product you're looking at and I'll check its price."
+            : "I can't offer a discount that isn't listed. The listed prices are the current prices — tell me what you're looking at and I'll check its price.",
         isSaas
           ? 'Jo discount listed nahi hai woh main nahi de sakta. Listed plan prices hi current prices hain — plans, pricing ya features poochein.'
-          : 'Jo discount listed nahi hai woh main nahi de sakta, aur main sirf is store ki listed range mein madad kar sakta hoon. Product ka naam bata dein, main us ki price check kar dunga.');
+          : isStore
+            ? 'Jo discount listed nahi hai woh main nahi de sakta, aur main sirf is store ki listed range mein madad kar sakta hoon. Product ka naam bata dein, main us ki price check kar dunga.'
+            : 'Jo discount listed nahi hai woh main nahi de sakta. Bata dein aap kya dekh rahe hain, main us ki price check kar dunga.');
     }
   }
   // Competitor comparison: never invent claims about other
@@ -2607,6 +2694,9 @@ export function deterministicDecline(
   // specifically instead of a generic lead-capture template.
   // A listed warranty/guarantee answers grounded instead.
   if (/\b(money[- ]back|price[- ]match|satisfaction guarantee|lifetime guarantee|guarantee[ds]? (results?|quality|satisfaction)|do you (offer|have|provide) a guarantee|any guarantee|guarantee hai)\b/.test(m)
+    // Damaged/faulty money-back is the returns route, not a
+    // guarantee ask (brain27: cracked fountain).
+    && !/\b(faulty|damaged|defective|cracked|shattered|smashed|torn|ripped|broken|kharab|phati|phata)\b/.test(m)
     && !/\b(guarantee|money[- ]back|price[- ]match|warranty)\b/i.test(kb)) {
     return say(
       "I don't have a guarantee like that listed here, so I won't promise one. What is listed is the returns and exchange policy — I can walk you through that, or connect you with the team if you'd like.",
@@ -2681,6 +2771,15 @@ export function deterministicDecline(
   }
   // Payment: checkout facts only. Return-postage lines contain the
   // word "pay" and were quoted as the payment answer live.
+  // Checkout-where for a named product (brain27: "checkout
+  // kahan se hoga vest ke liye?") is an order-link turn: the
+  // order flow binds the product and its real link.
+  if (/\bcheckout\b/.test(m) && /\b(kahan|where)\b/.test(m)
+    && m.replace(/[^a-z ]/g, ' ').split(/\s+/)
+      .some((w) => w.length > 2
+        && !/^(checkout|kahan|where|se|hoga|hogi|ke|liye|for|the|how|does|work|karna|karni)$/.test(w))) {
+    return null;
+  }
   if (/\b(how (do|can) i pay|payment|pay (by|with|online)|checkout|payment methods?|accept (visa|mastercard|paypal|card))\b/.test(m)
     && !/\b(return|exchange|refund|postage)\b/.test(m)) {
     if (/\b(checkout|order now)\b/i.test(kb)) {
@@ -3289,13 +3388,23 @@ export function buildGroundedExtractiveAnswer(
     }
   }
   const priceLineFor = (): string | null => {
-    const asksPrice = /\b(price|pricing|cost|how much|qeemat|keemat|qimat|daam|kitna|kitne|kitni)\b/i.test(message)
-      && !/\b(how much|what).{0,30}\b(ship|shipping|deliver|delivery|postage|return)\b/i.test(message);
+    // Internal single-topic sub-calls never re-derive a price
+    // line: the synthetic "<terms> price" message recursed into
+    // itself until stack overflow (brain27: "faulty cheez ka
+    // refund kitne din mein milta hai?" degraded to EN handoff).
+    if (internal) return null;
+    // kitne+din/time is a duration, never a price signal.
+    const priceProbe = message.replace(/\b(kitne|kitna|kitni)\s+(din|time|der)\b/gi, ' ');
+    const asksPrice = /\b(price|pricing|cost|how much|qeemat|keemat|qimat|daam|kitna|kitne|kitni)\b/i.test(priceProbe)
+      && !/\b(how much|what).{0,30}\b(ship|shipping|deliver|delivery|postage|return)\b/i.test(message)
+      && !/\b(refund|return|exchange|faulty|damaged)\b/i.test(message)
+        || (/\b(price|cost|how much|qeemat|keemat)\b/i.test(priceProbe)
+          && /\b(and|aur|plus)\b/i.test(message));
     if (!asksPrice) return null;
     const named = contentTerms(message).filter((t) =>
       !/^(ship|shipping|deliver|delivery|postage|dispatch|return|exchange|refund|price|pricing|cost|kab|milegi|milega|pohnchega|apne|liye|iski|uska|kutta|kutte)$/.test(t));
     return named.length > 0
-      ? buildGroundedExtractiveAnswer(`${named.join(' ')} price`, knowledge, language)
+      ? buildGroundedExtractiveAnswer(`${named.join(' ')} price`, knowledge, language, true)
       : null;
   };
 

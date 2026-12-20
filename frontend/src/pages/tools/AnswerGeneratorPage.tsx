@@ -9,12 +9,12 @@ export default function AnswerGeneratorPage() {
   return (
     <GenericToolWrapper
       tool={tool}
-      subtitle="Get a clear, well-structured answer to any question — quick, balanced, or detailed."
+      subtitle="Turn a question into a structured answer outline — a drafting template to fill in with verified facts, not a knowledge source."
     >
       <TextGeneratorTool
         tool={tool}
         template={ANSWER_GENERATOR}
-        resultLabel="Answer"
+        resultLabel="Answer outline (template — fill in verified facts)"
       />
     </GenericToolWrapper>
   );

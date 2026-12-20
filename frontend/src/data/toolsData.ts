@@ -273,7 +273,7 @@ export const TOOLS: ToolDefinition[] = [
   live({
     slug: 'answer-generator',
     name: 'AI Answer Generator',
-    shortDescription: 'Get quick, accurate answers to any query — for research, problem-solving, or satisfying curiosity.',
+    shortDescription: 'Turn any question into a structured answer outline you can fill in — a drafting template, not a knowledge source.',
     category: 'ai-generators',
     badges: ['Free'],
     icon: 'text-quote',
@@ -285,7 +285,7 @@ export const TOOLS: ToolDefinition[] = [
     faqs: [
       { q: 'What depth options are available?', a: 'Quick (2–3 sentences), Balanced (one paragraph), or Detailed with a practical example.' },
       { q: 'Is the answer generator free?', a: 'Yes — free with no sign-up and no usage limits.' },
-      { q: 'Where do the answers come from?', a: 'Answers are generated locally from structured knowledge patterns — they work offline and are private by design.' },
+      { q: 'Where do the answers come from?', a: 'This tool produces a structured outline template locally in your browser — it has no knowledge source and does not know the factual answer. Use it to draft, then fill in verified facts.' },
       { q: 'Can I use the answers in my work?', a: 'Yes — answers are provided as research starting points and are yours to use and verify.' },
     ],
   }),
@@ -417,7 +417,7 @@ export const TOOLS: ToolDefinition[] = [
     },
     faqs: [
       { q: 'How many pages can I use as sources?', a: 'Up to 3 URLs. The generator combines them into one question set covering what, how, pricing, setup, and support.' },
-      { q: 'What if a URL is blocked?', a: 'The generator falls back to a topic-based question set derived from your domain name.' },
+      { q: 'What if a URL is blocked?', a: 'No FAQs are invented from the domain name. Paste the page text or upload a file instead — that path always works.' },
       { q: 'Do the FAQs include pricing questions?', a: 'Yes — pricing, setup, and support questions are part of the standard question set when detected on the source pages.' },
       { q: 'Can I generate FAQs for my competitors?', a: 'Yes — running your competitors\' pages through the generator reveals the questions they answer, useful for positioning research.' },
     ],
@@ -551,7 +551,7 @@ export const TOOLS: ToolDefinition[] = [
     faqs: [
       { q: 'Does the Notion page need to be public?', a: 'Yes — share with "Anyone with the link". If Notion blocks browser fetching, paste the page text instead.' },
       { q: 'Is this free?', a: 'Yes — free with no sign-up and no usage limits.' },
-      { q: 'Does it work with Notion databases?', a: 'Public database views that render as pages can work; blocked views fall back to the demo conversion.' },
+      { q: 'Does it work with Notion databases?', a: 'Public database views that render as pages can work; if Notion blocks browser fetching, paste the page text instead — nothing is invented.' },
       { q: 'Can I use the FAQs for a help center?', a: 'Yes — the output is ready to adapt into your help center or docs site.' },
     ],
   }),
@@ -741,10 +741,10 @@ export const TOOLS: ToolDefinition[] = [
       description: 'Convert any public Notion page to clean, structured Markdown — headings, lists, callouts, code blocks. Free.',
     },
     faqs: [
-      { q: 'Does the page need to be public?', a: 'Yes — share it with "Anyone with the link" first. If Notion blocks browser fetching, a demo conversion is shown.' },
+      { q: 'Does the page need to be public?', a: 'Yes — share it with "Anyone with the link" first. If Notion blocks browser fetching, you will see an error and can paste the page content instead.' },
       { q: 'Is the conversion free?', a: 'Yes — free with no sign-up.' },
       { q: 'What Notion content converts?', a: 'Headings, paragraphs, bullet and numbered lists, to-dos, quotes, callouts, and code blocks.' },
-      { q: 'Why does a demo conversion sometimes appear?', a: 'Some pages block browser-side fetching. When that happens, a representative demo conversion is shown so you can preview the output format.' },
+      { q: 'What if the page cannot be fetched?', a: 'Some pages block browser-side fetching. When that happens the tool shows an error instead of invented output — paste the page content into the tool and it converts that.' },
     ],
   }),
   live({
@@ -760,7 +760,7 @@ export const TOOLS: ToolDefinition[] = [
       description: 'Convert any public Google Doc to clean, structured Markdown — headings, tables, and lists preserved. Free.',
     },
     faqs: [
-      { q: 'Does the document need to be public?', a: 'Yes — set sharing to "Anyone with the link can view". If Google blocks browser fetching, a demo conversion is shown.' },
+      { q: 'Does the document need to be public?', a: 'Yes — set sharing to "Anyone with the link can view". If Google blocks browser fetching, you will see an error and can paste the document content instead.' },
       { q: 'Are tables and lists preserved?', a: 'Yes — headings, lists, and tables convert to standard Markdown.' },
       { q: 'Can I convert a shared Google Doc without downloading?', a: 'Yes — paste the share link and the converter reads the published content directly, no download or export needed.' },
       { q: 'Is there a sign-up?', a: 'No sign-up, no uploads — the conversion happens in your browser.' },

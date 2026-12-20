@@ -27,12 +27,16 @@ export default function SitemapFinderPage() {
     try {
       const results = await findSitemap(origin);
       const found = results.filter((r) => r.status === 'found');
+      const blocked = results.filter((r) => r.status === 'blocked');
+      // Blocked is not "not found": the browser could not check at all.
       const lines = found.length > 0
         ? [`Sitemap found for ${origin}\n`, ...found.map((r) => `- ${r.url}`)]
-        : [`No sitemap found for ${origin} at the usual locations:\n`, ...sitemapCandidates(origin).map((c) => `- ${c}`)];
+        : blocked.length === results.length
+          ? [`Could not check ${origin} from your browser — the site blocks cross-origin requests, so this is not proof that no sitemap exists.\n`, 'Usual locations to try manually:', ...sitemapCandidates(origin).map((c) => `- ${c}`)]
+          : [`No sitemap found for ${origin} at the usual locations:\n`, ...sitemapCandidates(origin).map((c) => `- ${c}`)];
       setOutput(lines.join('\n'));
-      track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'find_sitemap', found: found.length });
-      addToast(found.length > 0 ? `Found ${found.length} sitemap${found.length > 1 ? 's' : ''}` : 'No sitemap found at the usual locations', found.length > 0 ? 'success' : 'error');
+      track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'find_sitemap', found: found.length, blocked: blocked.length });
+      addToast(found.length > 0 ? `Found ${found.length} sitemap${found.length > 1 ? 's' : ''}` : blocked.length === results.length ? 'Could not check — site blocks browser requests' : 'No sitemap found at the usual locations', found.length > 0 ? 'success' : 'error');
     } finally {
       setBusy(false);
     }

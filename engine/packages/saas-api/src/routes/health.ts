@@ -143,7 +143,7 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
   });
 
   // GET /live — Kubernetes liveness alias
-  router.get('/live', (_req: Request, res: Response) => {
+  router.get(['/live', '/health/live'], (_req: Request, res: Response) => {
     res.status(200).json({
       status: 'alive',
       service: SERVICE_NAME,
@@ -153,7 +153,7 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
   });
 
   // GET /ready — Readiness probe (database connectivity + process uptime)
-  router.get('/ready', async (_req: Request, res: Response) => {
+  router.get(['/ready', '/health/ready'], async (_req: Request, res: Response) => {
     const dbResult = await probe();
     if (dbResult.connected) {
       res.status(200).json({

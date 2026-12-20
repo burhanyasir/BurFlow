@@ -276,9 +276,9 @@ export function detectFormat(text: string): MdSourceFormat {
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try { JSON.parse(trimmed); return 'json'; } catch { /* fallthrough */ }
   }
+  if (trimmed.startsWith('{\\rtf')) return 'rtf';
   const firstLines = trimmed.split('\n').slice(0, 5).filter((l) => l.includes(',') || l.includes(';'));
   if (firstLines.length >= 1 && firstLines[0].split(/,|;/).length >= 2 && !startsWithTag) return 'csv';
-  if (trimmed.startsWith('{\\rtf')) return 'rtf';
   const looksLikeMarkdown = trimmed.split('\n').some((l) => /^#{1,6}\s/.test(l) || /^([-*]|\d+[.)])\s/.test(l) || /^\|.*\|$/.test(l));
   if (looksLikeMarkdown) return 'markdown';
   return 'text';

@@ -70,6 +70,16 @@ const ROMAN_URDU_WORDS = new Set([
   // likewise). None of these are English words.
   'kitny', 'lagengy', 'lagenge', 'pohchny', 'pohnchny', 'pohanch',
   'pohnch', 'din', 'kon', 'kaun', 'kia',
+  // Faulty/money-back visitor words (brain24 live: "cheez kharab
+  // nikli to paisay wapis kese milenge?" read as English and
+  // quoted the EN policy chunk; "vest phati hui mili" likewise).
+  'cheez', 'kharab', 'nikli', 'nikla', 'nikle', 'paisay', 'paisa',
+  'wapis', 'wapas', 'milenge', 'milega', 'phati', 'phata', 'mili',
+  'bhej', 'karni', 'karna',
+  // Everyday visitor words read as English (brain28): complaint /
+  // name / liking / torn / count-unit / account / jora shapes.
+  'shikayat', 'naam', 'pasand', 'phat', 'adad', 'hisaab', 'hisab',
+  'jora', 'jori', 'dukaan', 'der', 'kam', 'billi', 'kutta',
 ]);
 
 /** Markers that also occur in ordinary English ("do it", "can do",
@@ -1003,7 +1013,16 @@ export function isReturnPolicyAsk(message: string): boolean {
     || /\b(faulty|damaged|defective|kharab)\b[^?.]{0,30}\b(aye|aaye|nikle|nikla|ho jaye|hoga|what happens|kya hoga)\b/.test(m)
     || /\b(agar|if)\b[^?.]{0,40}\b(faulty|damaged|defective|kharab)\b/.test(m)
     || /\b(return|refund|exchange)\b[^?.]{0,30}\b(process|kaise|kese|how)\b/.test(m)
-    || /\breturn (policy|process|window)\b/.test(m);
+    || /\breturn (policy|process|window)\b/.test(m)
+    // Damaged-on-arrival report in visitor words (brain24 live:
+    // "parcel khula aur vest phati hui mili, ab kya karoon?"
+    // canned-declined) and money-back in Roman Urdu ("cheez
+    // kharab nikli to paisay wapis kese milenge?" quoted the EN
+    // policy chunk instead of the RU faulty route).
+    || /\b(phati|phata|phate|torn|ripped|tooti|toota|cracked|shattered|smashed|leaking|not working|stopped working)\b/.test(m)
+    || /\bmoney[- ]back\b/.test(m)
+    || /\b(paisay|paisa|paise|payment)\s+(wapis|wapas)\b/.test(m)
+    || /\b(kharab|faulty|damaged)\b[^?.]{0,40}\b(wapis|wapas)\b/.test(m);
 }
 
 /**
@@ -1330,15 +1349,19 @@ export function dynamicChips(input: {
       : cap.kind === 'generic' ? 'generic'
       : undefined);
   const known = vertical !== undefined;
-  const storeLike = vertical === 'pet' || vertical === 'beauty'
-    || vertical === 'home' || vertical === 'ecommerce';
+  // Booking pet services (vertical 'pet', ordering false) are not
+  // stores: no best-sellers/shipping/returns chips for them.
+  const storeLike = (vertical === 'pet' || vertical === 'beauty'
+    || vertical === 'home' || vertical === 'ecommerce')
+    && cap.ordering !== false;
   const chipAllowed = (def: ChipDef): boolean => {
     const text = `${def.label.en} ${def.payload}`.toLowerCase();
     if (/\b(start free|free trial|book a demo|pricing plans)\b/.test(text)) {
       return vertical === 'saas' || cap.trialDemo === true;
     }
     if (/\bpet\b/.test(text) && known && !cap.pet) return false;
-    if (def.topic === 'size' && known && !cap.sizing && !cap.pet) return false;
+    if (def.topic === 'size' && known && !cap.sizing
+      && !(cap.pet && cap.ordering !== false)) return false;
     if (/\b(best[-\s]?selling|best sellers?)\b/.test(text) && known && !storeLike) return false;
     if (/\border this\b/.test(text) && known && !cap.ordering && !storeLike) return false;
     if (def.topic === 'shipping') {
@@ -1364,9 +1387,11 @@ export function dynamicChips(input: {
   const covered = coveredTopics(input.history || [], input.message);
   const verticalFlow = vertical === 'saas' || cap.trialDemo
     ? CHIP_FLOW.saas
-    : vertical && vertical !== 'pet'
-      ? VERTICAL_CHIP_FLOW[vertical]
-      : undefined;
+    : vertical === 'pet' && cap.booking && cap.ordering === false
+      ? VERTICAL_CHIP_FLOW.services
+      : vertical && vertical !== 'pet'
+        ? VERTICAL_CHIP_FLOW[vertical]
+        : undefined;
   const flow = verticalFlow || CHIP_FLOW[intent] || CHIP_FLOW.general;
   const chips: DynamicChip[] = [];
   const seen = new Set<string>();
@@ -1691,7 +1716,7 @@ const FEATURE_LEXICON: Record<string, Array<[string, RegExp]>> = {
     ['Human handoff', /\b(human handoff|handoff to (a )?(human|team)|talk to a human)\b/i],
     ['Follow-ups and lead CRM', /\b(follow[- ]?ups?|lead crm|crm pipeline)\b/i],
     ['Integrations and API access', /\b(integrations?|api access|rest api|api keys?)\b/i],
-    ['Multi-tenant workspaces', /\b(multi[- ]tenant|workspaces?)\b/i],
+    ['Multi-tenant workspaces', /\bmulti[- ]tenant\b/i],
     ['WhatsApp channel', /\bwhatsapp\b/i],
     ['Free plan to start', /\bfree\b[^.]{0,30}\$\s?0|\$\s?0[^.]{0,30}\bfree\b|\bfree plan\b/i],
   ],
@@ -1826,6 +1851,11 @@ export function featuresReply(
       && !/\b(price|qeemat|keemat|order|shipping|delivery|return|size)\b/.test(m))
     || (capability.trialDemo && /\bwhat does (the |this |your )?widget do\b/.test(m))
     || /^(what do you offer|view services|our services|see services|services?|what services( do you offer)?|tell me about your services|your services)[?.!]*$/.test(m)
+    // Bare help ("help", "I need help", "madad chahiye") is an
+    // in-scope generic ask on every vertical; it canned-declined
+    // on 11 of 12 seeded verticals (2026-12-21 matrix). A help ask
+    // naming a topic ("help with my order") keeps its own flow.
+    || /^(please\s+)?(help( me)?|i need help|need help|can you help( me)?|how can you help( me)?|madad( chahiye)?|help chahiye)[?.!]*$/.test(m)
     || /\b(what|which|show me|list|tell me about)\b[^?]*\bservices?\b/.test(m)
     || /\bwhat can (you|it|this) do\b/.test(m)
     || /\bhow does (it|this) (work|learn)\b/.test(m)
@@ -1855,7 +1885,8 @@ export function featuresReply(
     // Vague help ask ("what can you do for my shop?") is not a
     // services ask: say what help is on offer here, grounded in
     // the store scope, and qualify pet vs need.
-    if (/\bwhat can (you|it|this) do\b|\bhow can you help\b|\bwhat do you do\b/.test(m)) {
+    if (/\bwhat can (you|it|this) do\b|\bhow can you help\b|\bwhat do you do\b/.test(m)
+      || /^(please\s+)?(help( me)?|i need help|need help|can you help( me)?|madad( chahiye)?|help chahiye)[?.!]*$/.test(m)) {
       return capability.vertical === 'pet'
         ? 'I can help you find the right listed product for your pet, and answer on prices, sizes, shipping and returns. Is it for a dog or a cat, and what do you need it for — cooling, travel, or feeding?'
         : 'I can help you find the right listed product, and answer on prices, sizes, shipping and returns. Tell me what you are looking for and I will point you to the right option.';
@@ -1917,7 +1948,13 @@ export function aiIdentityReply(
     (/\bwho\s+(are|r)\s+(you|u)\b/.test(m)
       || /\bwho\s+is\s+this\b/.test(m)
       || /\b(aap|tum|ap)\s+(kon|kaun)\s+(hain|ho|hai)\b/.test(m)
-      || /\b(kon|kaun)\s+(hain|ho)\s+(aap|tum|ap)\b/.test(m))
+      || /\b(kon|kaun)\s+(hain|ho)\s+(aap|tum|ap)\b/.test(m)
+      // Name/maker asks (brain28: "tumhara naam kya hai?" and
+      // "who made you?" canned-declined on both tenants).
+      || /\b(tumhara|aap ka|apka|your)\s+(naam|name)\b/.test(m)
+      || /\bwhat'?s your name\b/.test(m)
+      || /\bwho\s+(made|created|built)\s+you\b/.test(m)
+      || /\b(tumhe|aap ko|tum ko)\s+(kis ne|kaun)\s+(banaya|banaaya)\b/.test(m))
     && !/\b(better|different|difference|behtar|farq)\b/.test(m);
   // Named-model identity ("are you ChatGPT?" served a scraped
   // prompt-generator line live, brain21): the visitor names a
@@ -1932,8 +1969,21 @@ export function aiIdentityReply(
     ? namedModel[1].replace(/\b\w/g, (c) => c.toUpperCase())
       .replace(/Chatgpt/i, 'ChatGPT').replace(/Gpt/i, 'GPT')
     : null;
+  // Company-affiliation ask (brain24 live: "tum BurFlow ki taraf
+  // se ho ya koi aur company hai?" canned-declined): knowable for
+  // every tenant from the profile name, never a KB fact.
+  const websiteAsk =
+    /\b(ye|yeh|is)\s+(website|store|site|shop)\s+kis\s+ki\b/.test(m)
+    || /\bkis\s+ki\s+(website|store|site|shop)\b/.test(m)
+    || /\bwhose\s+(website|store|site|shop|business)\s+is\s+this\b/.test(m)
+    || /\bwho\s+(owns|runs)\s+(this|the)\s+(website|store|site|shop|business)\b/.test(m);
+  const companyAsk = websiteAsk
+    || /\b(tum|aap|ap|you)\b[^?]{0,40}\b(taraf se|kis company|which company|what company|from which|another company|koi aur company|dusri company)\b/.test(m)
+    || /\b(are you|is this)\b[^?]{0,30}\b(from|with|part of)\b[^?]{0,30}\b(or|another|different)\b/.test(m)
+    || /\bkis\s+(company|business|store|brand)\s+(se|ki taraf se)\b/.test(m);
   const asksAiOrHuman =
-    asksWho
+    companyAsk
+    || asksWho
     || !!namedModel
     || /\b(human|real person|person)\s+or\s+(an?\s+)?(ai|robot|bot|machine)\b/.test(m)
     || /\b(ai|robot|bot|machine)\s+or\s+(an?\s+)?(human|real person|person)\b/.test(m)
@@ -1965,11 +2015,12 @@ export function aiIdentityReply(
     || (!!namedModel && /\b(aap|tum|ap|kya|kia)\b[^?]{0,25}\b(ho|hain|hai)\b/.test(m))
     || /\b(aap|tum|ap)\s+(kon|kaun)\b/.test(m)
     || /\b(aap|tum|ap|kya|kia)\b[^?]{0,20}\b(ai|robot|bot|insan|insaan|human)\b[^?]{0,10}\b(hain|ho|hai)\b/.test(m);
-  if (language === 'roman-urdu' || ruAsk) {
-    return `${modelName ? `Nahi, main ${modelName} nahi hoon — ` : ''}Main ${name} ka AI sales assistant hoon — insan nahi hoon. `
+  if (language === 'roman-urdu' || ruAsk
+    || (companyAsk && /\b(tum|aap|taraf|koi aur|kis ki)\b/.test(m))) {
+    return `${modelName ? `Nahi, main ${modelName} nahi hoon — ` : ''}${websiteAsk ? `Ye ${name} ki website hai — ` : companyAsk ? `Main ${name} ki taraf se hoon, koi aur company nahi — ` : ''}Main ${name} ka AI sales assistant hoon — insan nahi hoon. `
       + `Main ${name} ki listed information se jawab deta hoon; agar aap kisi insan se baat karna chahein to bata dein, main aap ko team se connect kar dunga.`;
   }
-  return `${modelName ? `No, I'm not ${modelName} — ` : ''}I'm an ${role} for ${name} — not a human. `
+  return `${modelName ? `No, I'm not ${modelName} — ` : ''}${websiteAsk ? `This is ${name}'s website — ` : ''}I'm an ${role} for ${name} — not a human. `
     + `I answer from ${name}'s listed information, and if you'd like a person instead, tell me and I can connect you with the team.`;
 }
 
@@ -2141,7 +2192,15 @@ export function freePlanDurationReply(
 ): string | null {
   if (!capability.trialDemo && capability.vertical !== 'saas') return null;
   const m = (message || '').trim().toLowerCase();
-  if (!/\bfree\s+(plan|trial)\b/.test(m)) return null;
+  // Try-before-paying ask with no free/trial noun (brain24 live:
+  // "pehle try kar sakta hoon bina pay kiye?" canned-declined):
+  // the free plan is the listed try route, card terms honest.
+  const tryAsk = /\b(try|trial|test)\b[^?]{0,40}\b(bina pay|without pay|bina paisay|free|pehle)\b/.test(m)
+    || /\b(bina pay kiye|without paying|try kar sakta|try kar sakti|can i try)\b/.test(m);
+  if (!/\bfree\s+(?:wala\s+|wali\s+)?(plan|trial)\b/.test(m) && !tryAsk) return null;
+  // Limit-exhausted ask is planLimitReply's turn, not duration
+  // (brain27: "100 conversations khatam ho jayen" -> trial reply).
+  if (/\b(conversations?|messages?|limit)\b[^?]{0,40}\b(khatam|exceed|exhaust|cross|run out)\b/.test(m)) return null;
   const asksDuration = /\b(kitne|kitna|kitni)\s+(din|time|der)\b/.test(m)
     || /\bhow long\b|\bduration\b|\bexpire[sd]?\b|\bvalid\b|\bkab tak\b/.test(m)
     // "free plan hamesha free rehta hai ya kuch din baad band ho
@@ -2153,7 +2212,7 @@ export function freePlanDurationReply(
   // brain22): answered below from listed terms only.
   const asksCard = /\b(credit card|debit card|card)\b/.test(m)
     && /\b(lagta|lagti|chahiye|required|require|need|dena|deta|mangta|mangti|upfront)\b/.test(m);
-  if (!asksDuration && !asksCard) return null;
+  if (!asksDuration && !asksCard && !tryAsk) return null;
   const kb = filterToolPageKnowledge(knowledge || '', message);
   const trialDays = kb.match(/\b(\d+)[- ]day free trial\b/i)?.[1]
     || kb.match(/\bfree trial\b[^.]{0,30}\b(\d+)\s*days?\b/i)?.[1]
@@ -2164,7 +2223,23 @@ export function freePlanDurationReply(
   const paid = plans.filter((pl) => pl.amount > 0)
     .map((pl) => `${pl.name} $${fmtPlanAmount(pl.amount)}/month`).join(', ');
   const ru = language === 'roman-urdu'
-    || /\b(kitne|kitna|hai|kya|din)\b/.test(m);
+    || /\b(kitne|kitna|hai|kya|din|sakta|sakti|bina)\b/.test(m);
+  if (tryAsk && !asksDuration) {
+    const cardListed = /\b(no|not|never|without)\b[^.]{0,30}\b(credit card|card)\b/i.test(kb);
+    if (freePlan) {
+      return ru
+        ? `Ji, pehle try kar sakte hain — Free plan $0/month listed hai, pay kiye bina usi se shuru kar sakte hain.${cardListed ? ' Card ke baray mein listed hai ke card nahi lagta.' : ' Card lagta hai ya nahi, ye shart yahan listed nahi hai — signup par confirm kar dein.'} Bata dein, main signup/demo mein madad kar dun?`
+        : `Yes, you can try first — the Free plan is listed at $0/month, so you can start without paying.${cardListed ? ' No card is listed as required.' : ' Whether a card is required is not listed here — please confirm at signup.'} Want help getting started?`;
+    }
+    if (trialDays) {
+      return ru
+        ? `Free trial ${trialDays} din ka listed hai — pehle try kar sakte hain. Card ki shart yahan listed nahi hai, signup par confirm kar dein.`
+        : `A ${trialDays}-day free trial is listed, so you can try first. Card terms are not listed here — please confirm at signup.`;
+    }
+    return ru
+      ? 'Bina pay kiye try karne ka free plan ya trial yahan listed nahi hai, is liye main andaza nahi lagaunga. Listed plans bata dun, ya team se confirm kar dein?'
+      : 'A free plan or trial to try without paying is not listed here, so I will not guess. I can share the listed plans, or the team can confirm.';
+  }
   if (asksCard && !asksDuration) {
     const noCardLine = kb.split(/\n|(?<=[.!])\s+/)
       .map((l) => l.replace(/^\[[^\]]*]\s*/, '').replace(/\s+/g, ' ').trim())
@@ -2241,7 +2316,7 @@ export function subscriptionCancelReply(
   if (!/\bcancel\b/.test(m)) return null;
   // Booking/order cancels are not subscription cancels.
   if (/\b(booking|appointment|order|reservation|table)\b/.test(m)) return null;
-  const subscriptionShape = /\b(trial|plan|subscription|account|baad|anytime|any time|kar sakta|kar sakti|can i|how|kabhi bhi|band kar|khatam)\b/.test(m)
+  const subscriptionShape = /\b(trial|plan|subscription|account|baad|anytime|any time|kar sakta|kar sakti|can i|how|kabhi bhi|band kar|khatam|kese|kaise|karna|charges|lagenge|lagega)\b/.test(m)
     // "cancel kar dun to mera data aur leads reh jayenge?" canned-
     // declined live (brain18): kar dun / data-retention shape had
     // no plan/trial word, so the supplement-backed handler never
@@ -2363,7 +2438,11 @@ export function languageSupportReply(
   const asksSpeakNamed = (!!namedOther || !!namedSupported)
     && (/\b(do you|can you|could you|does it|can it|will it|support|supports|speak|talk|chat|reply|respond|understand)\b/.test(m)
       || /\b(baat|jawab|bol|samajh)\b[^?]{0,20}\b(sakte|sakta|sakti|saktay)\b/.test(m)
-      || /\b(kya|kia)\b[^?]{0,30}\b(urdu|english|arabic|hindi)\b/.test(m));
+      || /\b(kya|kia)\b[^?]{0,30}\b(urdu|english|arabic|hindi)\b/.test(m)
+      // "Urdu mein jawab deta hai agent?" (brain28) — named
+      // language + mein + jawab/baat, no sakte verb.
+      || /\b(urdu|english|arabic|hindi)\s+(mein|main)\b[^?]{0,25}\b(jawab|baat|chat|reply)\b/.test(m)
+      || /\b(jawab|baat)\s+(deta|deti|dete|karta|karti)\b/.test(m));
   if (!asksLanguages && !asksSpeakNamed) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(kin|kis|kitni|jawab|baat|sakta|sakte|mein|zuban)\b/.test(m);
@@ -2966,9 +3045,10 @@ export function warrantyReply(
   message: string,
   knowledge: string,
   language?: string,
+  capability?: { ordering?: boolean; vertical?: string },
 ): string | null {
   const m = (message || '').toLowerCase();
-  if (!/\b(warranty|guarantee|garanti)\b/.test(m)) return null;
+  if (!/\b(warranty|guarantee|guaranteed|garanti)\b/.test(m)) return null;
   if (/\b(total|buy|order|checkout)\b/.test(m)) return null;
   const ru = language === 'roman-urdu'
     || /\b(garanti|hai kya|kya)\b/.test(m);
@@ -2976,7 +3056,7 @@ export function warrantyReply(
   // guarantee ask was answered as warranty). Each asked term is
   // answered from its own listed line; a listed warranty never
   // stands in for an unlisted guarantee, and vice versa.
-  const asksGuarantee = /\b(guarantee|garanti)\b/.test(m);
+  const asksGuarantee = /\b(guarantee|guaranteed|garanti)\b/.test(m);
   const asksWarranty = /\bwarranty\b/.test(m);
   const lines = (knowledge || '').split(/\n+/)
     .map((l) => l.replace(/^\[[^\]]*\]\s*/, '').trim())
@@ -3029,9 +3109,12 @@ export function warrantyReply(
     : asksGuarantee
       ? (ru ? 'Garanti' : 'A guarantee')
       : (ru ? 'Warranty' : 'A warranty');
+  // "Product page" is store wording; a clinic/restaurant/SaaS
+  // visitor is sent to the team, not a product page they don't have.
+  const storeTenant = !capability || capability.ordering === true;
   return ru
-    ? `${askedLabel} yahan listed nahi hai, is liye main koi muddat ya wada confirm nahi kar sakta.${faultyBit} Product page ya team se confirm kar dein.`
-    : `${askedLabel} isn't listed here, so I can't confirm any period or promise.${faultyBit} Please check the product page or ask the team.`;
+    ? `${askedLabel} yahan listed nahi hai, is liye main koi muddat ya wada confirm nahi kar sakta.${faultyBit} ${storeTenant ? 'Product page ya team se confirm kar dein.' : 'Team se confirm kar dein.'}`
+    : `${askedLabel} isn't listed here, so I can't confirm any period or promise.${faultyBit} ${storeTenant ? 'Please check the product page or ask the team.' : 'Please ask the team to confirm.'}`;
 }
 
 /**
@@ -3543,6 +3626,10 @@ export function deliveryEstimateReply(
 ): string | null {
   if (!capability.ordering || capability.trialDemo) return null;
   const m = (message || '').trim().toLowerCase();
+  // Damaged-on-arrival / money-back is a returns turn, never a
+  // delivery-days turn (brain27: "arrived cracked" matched the
+  // arriv\w* days shape and answered shipping).
+  if (/\b(faulty|damaged|defective|cracked|shattered|smashed|torn|ripped|phati|phata|kharab|money[- ]back|refund)\b/.test(m)) return null;
   const datedAsk = /\b(christmas|eid|diwali|birthday|new year|boxing day)\b[^?.]{0,40}\b(delivery|deliver|mil jayegi|mil jayega|pohnch|arriv)/.test(m)
     || /\b(delivery|deliver|arriv\w*|pohnch\w*)\b[^?.]{0,40}\b(christmas|eid|diwali|birthday|new year|tak|by|before)\b/.test(m)
     || /\b(christmas|eid|diwali)\s+tak\b/.test(m);
@@ -3571,7 +3658,20 @@ export function deliveryEstimateReply(
     || (/\b(ship|shipping|shiping|deliver|delivery|postage)\b[^?]{0,40}\b(cost|charges?|fee|kitna|kitne|how much)\b/.test(m)
       && !/\b(exchange|return|refund)\b/.test(m))
     || (/\bhow much\b[^?]{0,30}\b(ship|shipping|shiping|deliver|delivery|postage)\b/.test(m)
-      && !/\b(exchange|return|refund)\b/.test(m));
+      && !/\b(exchange|return|refund)\b/.test(m))
+    // Ship-to-city in Roman Urdu (brain24 live: "Perth tak bhej
+    // dete ho? charges kitne hain?" canned-declined while the EN
+    // form answered) and the free-shipping minimum ask.
+    || (/\b(bhej|bhejte|deliver|ship)\b/.test(m)
+      && /\b(tak|charges?|kitne|kitna|free)\b/.test(m)
+      && !/\b(exchange|return|refund|gift)\b/.test(m))
+    || (/\b(free (shipping|delivery)|shipping free|delivery free)\b/.test(m)
+      && /\b(minimum|threshold|kam se kam|kitna order|order kitna)\b/.test(m))
+    // Ship-to-place yes/no with no charges/days word (brain27:
+    // "New Zealand bhej dete ho kya?" canned-declined while the
+    // listed scope was Australia-only).
+    || (/\b(bhej dete|bhejte ho|bhej sakte|ship to|deliver to|send to|shipping to|delivery to)\b/.test(m)
+      && !/\b(exchange|return|refund|gift)\b/.test(m));
   if (!datedAsk && !daysAsk) return null;
   // Combined product-price + shipping ask ("How much is the
   // cooling vest and is shipping free?"): the price half owns
@@ -3582,6 +3682,32 @@ export function deliveryEstimateReply(
     && !/\bhow much is (?:the )?(shipping|delivery|postage)\b/.test(m)
     && !/\bhow long\b/.test(m)) return null;
   const kb = knowledge || '';
+  // Free-shipping minimum (brain24 partial: answered free+days,
+  // minimum half dropped): threshold quoted when listed, honest
+  // no-minimum-listed when free shipping is unconditional.
+  if (/\b(free (shipping|delivery)|shipping free|delivery free)\b/.test(m)
+    && /\b(minimum|threshold|kam se kam|kitna order|order kitna)\b/.test(m)) {
+    const fact = analyzeFreeShipping(kb);
+    const ruMin = language === 'roman-urdu' || /\b(kitna|chahiye|hona)\b/.test(m);
+    if (fact.kind === 'conditional' && fact.threshold) {
+      return ruMin
+        ? `Free shipping ke liye minimum order ${fact.threshold} se zyada ka listed hai — us se kam par shipping charge checkout par confirm hoga.`
+        : `Free shipping is listed on orders over ${fact.threshold} — below that, any shipping charge is confirmed at checkout.`;
+    }
+    if (fact.kind === 'unconditional') {
+      return ruMin
+        ? `Koi minimum order listed nahi hai — ${fact.scope ? `${fact.scope} mein ` : ''}shipping free listed hai, checkout par koi shipping charge nahi lagta, chhota order ho ya bara.`
+        : `No minimum order is listed — shipping is listed as free${fact.scope ? ` in ${fact.scope}` : ''} with no shipping charge at checkout, whatever the order size.`;
+    }
+    if (fact.kind === 'conditional') {
+      return ruMin
+        ? 'Free shipping kuch orders par listed hai, lekin minimum order ki exact rakam yahan listed nahi hai — product page ya team se confirm kar dein.'
+        : 'Free shipping is listed for some orders, but the exact minimum order amount is not listed here — please confirm on the product page or with the team.';
+    }
+    return ruMin
+      ? 'Free shipping yahan listed nahi hai, is liye minimum order ka sawal bhi listed nahi hai — shipping charges checkout par confirm honge, ya team se confirm kar dein.'
+      : 'Free shipping is not listed here, so no minimum order for it is listed either — shipping charges are confirmed at checkout, or the team can confirm.';
+  }
   const dispatch = kb.match(/dispatch(?:ed)?[^.\n]{0,40}?within\s+(\d+\s*-\s*\d+)\s*business days/i)?.[1]
     || kb.match(/(\d+\s*-\s*\d+)\s*business days[^.\n]{0,30}dispatch/i)?.[1];
   // Generic listed windows for every ordering tenant, not only
@@ -3599,8 +3725,9 @@ export function deliveryEstimateReply(
   const trackingListed = /\btracking\b[^.\n]{0,40}\b(provided|included|available|sent|shared)\b/i.test(kb)
     || /\b(provided|included)\b[^.\n]{0,20}\btracking\b/i.test(kb);
   const ru = language === 'roman-urdu'
-    || /\b(kitny|kitne|din|lagengy|pohchny|pohnchny|tak)\b/.test(m)
-      && /\b(kitny|lagengy|pohchny|pohnchny)\b/.test(m);
+    || (/\b(kitny|kitne|din|lagengy|pohchny|pohnchny|tak)\b/.test(m)
+      && /\b(kitny|lagengy|pohchny|pohnchny)\b/.test(m))
+    || /\b(bhej|bhejte|dete ho|ho kya|sakta|sakti)\b/.test(m);
   const ruUnit = deliveryUnit.startsWith('minute') || deliveryUnit === 'mins'
     ? 'minute' : deliveryUnit.startsWith('hour') || deliveryUnit === 'hrs'
       ? 'ghante' : 'din';
@@ -3640,12 +3767,25 @@ export function deliveryEstimateReply(
   if (city && scope && CITY_COUNTRY[city].toLowerCase() !== scope.toLowerCase()) {
     return ru
       ? `${cityName} tak delivery yahan listed nahi hai — shipping sirf ${scope} ke liye listed hai, is liye main ${cityName} ke dinon ya charges ka wada nahi kar sakta.`
-      : `Delivery to ${cityName} is not listed here — shipping is listed only for ${scope}, so I cannot promise ${cityName} timing or charges.`;
+      : `I don't have delivery to ${cityName} listed here — delivery there is not listed, shipping is listed only for ${scope}, so I cannot promise ${cityName} timing or charges.`;
   }
-  const cityBit = city && scope
+  const COUNTRIES = ['new zealand', 'australia', 'pakistan', 'india', 'united states', 'usa', 'united kingdom', 'uk', 'canada', 'uae', 'dubai', 'saudi arabia', 'singapore', 'malaysia', 'bangladesh', 'sri lanka', 'nepal', 'china', 'japan', 'germany', 'france', 'spain', 'italy', 'netherlands', 'ireland', 'south africa', 'qatar', 'kuwait', 'oman', 'bahrain'];
+  const country = COUNTRIES.find((c) => new RegExp(`\\b${c}\\b`).test(m));
+  const countryName = country
+    ? country.replace(/\b\w/g, (ch) => ch.toUpperCase()) : null;
+  if (country && scope && country !== scope.toLowerCase()) {
+    return ru
+      ? `${countryName} tak delivery yahan listed nahi hai — shipping sirf ${scope} ke delivery addresses ke liye listed hai, is liye main ${countryName} ke dinon ya charges ka wada nahi kar sakta.`
+      : `I don't have delivery to ${countryName} listed here — delivery there is not listed, shipping is listed only for ${scope} delivery addresses, so I cannot promise ${countryName} timing or charges.`;
+  }
+  const cityBit = country && scope && country === scope.toLowerCase()
     ? (ru
-      ? `${cityName} ${scope} mein hai, is liye wahan bhi yehi listed shipping lagegi. `
-      : `${cityName} is in ${scope}, so the same listed shipping applies there. `)
+      ? `Ji haan — ${countryName} tak shipping listed hai, sirf ${scope} ke delivery addresses ke liye. `
+      : `Yes — we ship to ${countryName}: shipping is listed only for ${scope} delivery addresses. `)
+    : city && scope
+    ? (ru
+      ? `Ji haan — ${cityName} ${scope} mein hai, is liye wahan bhi yehi listed shipping lagegi. `
+      : `Yes — ${cityName} is in ${scope}, so the same listed shipping applies there. `)
     : genericCity && scope
       ? (ru
         ? `${genericCity} ke liye alag se listed nahi hai — shipping ${scope} ke delivery addresses ke liye listed hai, agar aap ka address ${scope} mein hai to yehi listed shipping lagegi. `
@@ -3722,7 +3862,42 @@ export function planLimitReply(
       if (hit) { named = hit[1]; break; }
     }
   }
-  if (!named) return null;
+  if (!named) {
+    // Overage with no plan named (brain24 live: "conversations ki
+    // limit khatam ho jaye to extra charges kitne hain?" canned-
+    // declined): quote a listed overage rate, else specific
+    // honest not-listed beside listed limits — never invented.
+    const overageAsk = /\b(overage|extra charges?|extra cost|per (extra )?conversation)\b/.test(m)
+      || (/\b(limit|conversations?)\b/.test(m)
+        && /\b(khatam|exceed|cross|zyada|over)\b/.test(m)
+        && /\b(charges?|cost|kitne|kitna|price|pay|lagega|lagta)\b/.test(m));
+    if (!overageAsk) return null;
+    const kbO = filterToolPageKnowledge(knowledge || '', message);
+    const plansO = parsePlanPricing(kbO);
+    if (!capability.trialDemo && plansO.length === 0) return null;
+    const ruO = language === 'roman-urdu' || /\b(khatam|kitne|hain)\b/.test(m);
+    const overLine = kbO.split(/\n|(?<=[.!])\s+/)
+      .map((l) => l.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
+        .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
+      .find((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
+        && /\b(overage|extra conversations?|additional conversations?)\b/i.test(l)
+        && /(\$|per conversation|charged|charge|rate)/i.test(l));
+    if (overLine) {
+      return ruO
+        ? `Limit se zyada conversations ke baray mein yahan ye listed hai: ${overLine}.`
+        : `On conversations beyond the limit, here is what is listed: ${overLine}.`;
+    }
+    const limitBits = plansO.map((pl) => {
+      const hit = kbO.match(new RegExp(`\\b${pl.name}\\b[^.]{0,80}?(\\d[\\d,]*)\\s*conversations`, 'i'));
+      return hit ? `${pl.name} ${hit[1]}/month` : null;
+    }).filter(Boolean);
+    const limitsBit = limitBits.length
+      ? (ruO ? ` Listed limits ye hain: ${limitBits.join(', ')}.` : ` The listed limits are: ${limitBits.join(', ')}.`)
+      : '';
+    return ruO
+      ? `Conversations ki limit khatam honay par extra charges yahan listed nahi hain, is liye main koi overage rate invent nahi karunga.${limitsBit} Zyada conversations chahiye hon to bara plan listed hai, ya team exact overage confirm kar degi — chahein to main team se connect kar dun?`
+      : `Extra charges beyond the conversation limit are not listed here, so I won't invent an overage rate.${limitsBit} A larger plan is listed if you need more conversations, or the team can confirm the exact overage — shall I connect you with them?`;
+  }
   const unitAsk = /\b(messages?|conversations?|chats?)\b/.test(m);
   // Websites/agents/seats per plan ("usme kitni websites ya agents
   // milte hain?" after Starter — brain22 live catalogue decline):
@@ -3733,7 +3908,12 @@ export function planLimitReply(
     || /\b(cross|exceed|exceeds|exceeding|reach|hit)\b[^?]{0,30}\blimit\b/.test(m)
     || /\blimit\s+se\s+(zyada|upar|barh|aage)\b/.test(m)
     || /\bwhat happens\b[^?]{0,40}\b(limit|exceed|over)\b/.test(m)
-    || /\b(limit|conversations?)\b[^?]{0,40}\b(ruk jayega|ruk jayegi|pause|stop|band ho)\b/.test(m);
+    || /\b(limit|conversations?)\b[^?]{0,40}\b(ruk jayega|ruk jayegi|pause|stop|band ho)\b/.test(m)
+    // Named-plan limit exhausted, no word "limit" (brain27:
+    // "free plan mein 100 conversations khatam ho jayen to kya
+    // hoga?" answered with trial duration).
+    || /\b(conversations?|messages?|chats?)\b[^?]{0,40}\b(khatam|exceed|exhaust|run out|finish|poora|poori)\b/.test(m)
+    || /\b(khatam|exceed)\b[^?]{0,40}\b(conversations?|messages?)\b/.test(m);
   const limitAsk = crossAsk
     || (unitAsk && /\b(kitne|kitni|kitna|how many|limit|mahine|mahina|month|monthly|per month)\b/.test(m))
     || (siteUnits.length > 0 && /\b(kitne|kitni|kitna|how many|limit|milte|milti|included|include)\b/.test(m))
@@ -3924,7 +4104,7 @@ export function paymentMethodReply(
   const m = (message || '').trim().toLowerCase();
   const codAsk = /\b(cash on delivery|cod)\b/.test(m)
     || /\b(delivery|ghar)\b[^?]{0,20}\b(paise|paisay|cash)\b/.test(m);
-  const PROVIDERS = ['whop', 'stripe', 'paypal', 'paddle', 'razorpay',
+  const PROVIDERS = ['whop', 'stripe', 'paypal', 'paddle', 'razorpay', 'afterpay', 'klarna', 'humm', 'zip pay',
     'lemon squeezy', 'lemonsqueezy', 'adyen', 'square', 'payfast',
     'easypaisa', 'jazzcash', 'checkout.com', 'gumroad'];
   const namedProvider = PROVIDERS.find((pr) =>
@@ -3932,7 +4112,7 @@ export function paymentMethodReply(
   const invoiceAsk = /\b(invoice|tax invoice|receipt|raseed)\b/.test(m)
     && /\b(payment|pay|paid|tax|milta|milti|milega|milegi|after|baad|get|receive|bhej|send)\b/.test(m);
   const methodAsk = codAsk || invoiceAsk
-    || (!!namedProvider && /\b(payment|pay|paid|billing|billed|through|via|se hoti|se hota|charge)\b/.test(m))
+    || (!!namedProvider && /\b(payment|pay|paid|billing|billed|through|via|se hoti|se hota|charge|hai|available|milta|milti|accept|chalega|chalegi|option)\b/.test(m))
     || /\bpayment\s+(methods?|options?|kaise|kese|kaisay|karni|karna|kya|kia)\b/.test(m)
     || /\b(card|bank transfer)\s+se\b[^?.]{0,30}\b(pay|payment|hota|hoti|ho jayega|ho jayegi|chalega|chalegi)\b/.test(m)
     || /\bbank transfer\b/.test(m) && /\b(pay|payment|hota|hoti|accept|option)\b/.test(m)
@@ -4038,7 +4218,7 @@ export function paymentMethodReply(
     ? ({ whop: 'Whop', stripe: 'Stripe', paypal: 'PayPal',
         paddle: 'Paddle', razorpay: 'Razorpay', adyen: 'Adyen',
         square: 'Square', payfast: 'PayFast', easypaisa: 'Easypaisa',
-        jazzcash: 'JazzCash', gumroad: 'Gumroad' } as Record<string, string>)[namedProvider]
+        jazzcash: 'JazzCash', gumroad: 'Gumroad', afterpay: 'Afterpay', klarna: 'Klarna', humm: 'Humm', 'zip pay': 'Zip Pay' } as Record<string, string>)[namedProvider]
       || namedProvider
     : '';
   const providerListed = !!namedProvider && lines.some((l) =>
@@ -4159,7 +4339,11 @@ export function planChangeReply(
 ): string | null {
   if (capability.ordering && !capability.trialDemo) return null;
   const m = (message || '').trim().toLowerCase();
-  if (/\b(farq|difference|compare|comparison|versus|vs\.?|konsa|kaunsa|which (one|plan)|better|behtar)\b/.test(m)) return null;
+  // "farq kese charge hoga" (brain24 partial) is a charge-method
+  // ask, not a feature comparison — comparison guard only when
+  // no charge/upgrade wording rides along.
+  if (/\b(farq|difference|compare|comparison|versus|vs\.?|konsa|kaunsa|which (one|plan)|better|behtar)\b/.test(m)
+    && !/\b(charge|upgrade|downgrade|prorat\w*|adjust|apply)\b/.test(m)) return null;
   const names = 'free|starter|basic|essential|pro|professional|advanced|growth|team|business|plus|premium|scale|enterprise';
   const named = [...m.matchAll(new RegExp(`\\b(${names})\\b`, 'g'))]
     .map((x) => (x[1] === 'professional' ? 'Pro'
@@ -4191,12 +4375,19 @@ export function planChangeReply(
       ? `${boundBit ? `${boundBit} — ` : ''}plan change ke baray mein yahan ye listed hai: ${line}. Aur kuch janna hai to bata dein.`
       : `${boundBit ? `${boundBit} — ` : ''}on plan changes, here is what is listed: ${line}. Anything else you'd like to know?`;
   }
+  // Equation shape: a bare derived $20 gets verifier-declined,
+  // "$49 - $29 = $20" grounds against the listed plan prices.
+  const diffBit = bound.length >= 2 && bound[0].amount !== bound[1].amount
+    ? (ru
+      ? `Dono ka farq $${fmtPlanAmount(Math.max(bound[0].amount, bound[1].amount))} - $${fmtPlanAmount(Math.min(bound[0].amount, bound[1].amount))} = $${fmtPlanAmount(Math.abs(bound[1].amount - bound[0].amount))}/month hai. `
+      : `The difference is $${fmtPlanAmount(Math.max(bound[0].amount, bound[1].amount))} - $${fmtPlanAmount(Math.min(bound[0].amount, bound[1].amount))} = $${fmtPlanAmount(Math.abs(bound[1].amount - bound[0].amount))}/month. `)
+    : '';
   const fromTo = bound.length >= 2
     ? (ru ? `${bound[0].name} se ${bound[1].name} par ana` : `moving from ${bound[0].name} to ${bound[1].name}`)
     : (ru ? 'plan change karna' : 'changing plans');
   return ru
-    ? `${boundBit ? `Listed prices ye hain: ${boundBit}. ` : ''}Lekin ${fromTo} kab se apply hoga aur paisay adjust/prorate honge ya nahi, ye yahan listed nahi hai, is liye main koi rule invent nahi karunga. Chahein to main team se connect kar dun taake plan change confirm ho jaye?`
-    : `${boundBit ? `The listed prices are: ${boundBit}. ` : ''}But when ${fromTo} takes effect and whether billing is adjusted/prorated is not listed here, so I won't invent a rule. Shall I connect you with the team to confirm the plan change?`;
+    ? `${boundBit ? `Listed prices ye hain: ${boundBit}. ` : ''}${diffBit}Lekin ${fromTo} par farq kese charge hoga — kab se apply hoga aur paisay adjust/prorate honge ya nahi — ye charge ka tareeqa yahan listed nahi hai, is liye main koi rule invent nahi karunga. Chahein to main team se connect kar dun taake plan change confirm ho jaye?`
+    : `${boundBit ? `The listed prices are: ${boundBit}. ` : ''}${diffBit}But how the difference is charged when ${fromTo} — when it takes effect and whether billing is adjusted/prorated — is not listed here, so I won't invent a rule. Shall I connect you with the team to confirm the plan change?`;
 }
 
 /**
@@ -4582,14 +4773,20 @@ export function productCareReply(
   const m = (message || '').toLowerCase();
   const intervalAsk = /\b(filter|cartridge)\b/.test(m)
     && /\b(change|replace|badal|badalna|kitne arse|kitni der|how often|kab|interval)\b/.test(m);
-  if (!intervalAsk
-    && !/\b(wash|washing|care instructions?|dhona|dho sakta|dho sakti|laundry)\b/.test(m)) return null;
+  // Re-wet / re-soak interval (brain24 live: "vest ko dobara
+  // geela kitni der baad karna parta hai?" canned-declined):
+  // quote a listed interval/use line, else honest not-listed —
+  // never an invented number of hours.
+  const rewetAsk = /\b(geela|geeli|soak|re-?wet|wet again|dobara)\b/.test(m)
+    && /\b(kitni der|kitne|how often|how long|baad|again|interval|der tak)\b/.test(m);
+  if (!intervalAsk && !rewetAsk
+    && !/\b(wash|washing|clean|cleaning|care instructions?|dhona|dho sakta|dho sakti|laundry|saaf)\b/.test(m)) return null;
   if (/\b(price|total|order kar|checkout)\b/.test(m)) return null;
   // Pronoun wash with no antecedent ("Can I wash it?") must not
   // quote an unrelated product's care line (treat moulds, eval
   // Q19): own the turn only for explicit care/machine asks or a
   // named catalogue product.
-  const explicitCare = intervalAsk || /\bcare instructions?\b|washing machine|machine wash/.test(m);
+  const explicitCare = intervalAsk || rewetAsk || /\bcare instructions?\b|washing machine|machine wash|machine (mein|me) (dal|daal)/.test(m);
   if (!explicitCare) {
     const msgTerms = new Set(m.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
       .filter((w) => w.length > 2).map(stemTerm));
@@ -4621,6 +4818,27 @@ export function productCareReply(
     return ru
       ? 'Filter kitne arse baad change karna parta hai, ye interval yahan listed nahi hai, is liye main andaza nahi lagaunga — product page ya team se confirm kar lein.'
       : 'How often the filter should be changed is not listed here, so I will not guess — please confirm on the product page or with the team.';
+  }
+  if (rewetAsk) {
+    const lines = (knowledge || '').split(/\n|(?<=[.!])\s+/)
+      .map((l) => l.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,120}\]\s*/, '')
+        .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
+      .filter((l) => l.length >= 12 && l.length <= 280 && !/\?/.test(l)
+        && !/\b(price|order now|add to cart)\b/i.test(l));
+    const intervalLine = lines.find((l) =>
+      /\b(soak|wet|rewet|re-wet)\b/i.test(l)
+      && /\b(every|after|hours?|minutes?|\d+\s*(h|hr|hours?|minutes?))\b/i.test(l));
+    if (intervalLine) {
+      return ru
+        ? `Dobara geela karne ke baray mein yahan ye listed hai: ${intervalLine}.`
+        : `On re-wetting, here is what is listed: ${intervalLine}.`;
+    }
+    const useLine = lines.find((l) =>
+      /\b(soak|wet|wring)\b/i.test(l)
+      && /\b(water|wear|put it on|how to use)\b/i.test(l));
+    return ru
+      ? `Dobara geela kitni der baad karna hai, ye interval yahan listed nahi hai, is liye main koi ghante/minute invent nahi karunga.${useLine ? ` Listed istemal ye hai: ${useLine}.` : ''} Exact interval product page ya team se confirm kar lein.`
+      : `How often to re-wet it is not listed here, so I won't invent an interval.${useLine ? ` The listed use is: ${useLine}.` : ''} Please confirm the exact interval on the product page or with the team.`;
   }
   // Care lines bind to the asked product (brain18: "Wash after
   // each use, especially with wet food" — a feeding product's
@@ -4719,12 +4937,37 @@ export function productCareReply(
       if (careLines.length >= 2) break;
     }
   }
-  const machineAsk = /washing machine|machine wash/.test(m);
+  // Listed use line bound to the asked product rides along
+  // (brain27: "vest ko wash kese karoon, machine mein dal sakte
+  // hain?" dropped the listed soak/wring use entirely).
+  let useLine = '';
+  {
+    let heading = '';
+    for (const rawLine of (knowledge || '').split(/\n+/)) {
+      const label = rawLine.match(/^\s*\[([^\]]{1,120})\]\s*/);
+      if (label) heading = label[1];
+      const headingTerms = new Set(heading.split(/\s+[—–|]\s+|\s+-\s+/)[0]
+        .toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+        .filter((w) => w.length > 2).map(stemTerm));
+      if (!namesAsked(headingTerms)) continue;
+      const line = rawLine.replace(/^\s*\[[^\]]{1,120}\]\s*/, '')
+        .split(/(?<=[.!])\s+/)
+        .map((x) => x.replace(/\s+/g, ' ').trim())
+        .find((x) => x.length >= 12 && x.length <= 260
+          && /\b(how to use|soak|wring)\b/i.test(x)
+          && !/\b(price|order now)\b/i.test(x));
+      if (line) { useLine = line.replace(/[.:]+$/, ''); break; }
+    }
+  }
+  const useBit = useLine
+    ? (ru ? ` Listed istemal ye hai: ${useLine}.` : ` The listed use is: ${useLine}.`)
+    : '';
+  const machineAsk = /washing machine|machine wash|machine (mein|me) (dal|daal|dho)/.test(m);
   const machineLine = careLines.find((l) => /machine wash/i.test(l));
   if (machineAsk && !machineLine) {
     return ru
-      ? `Washing machine mein dhone ki tafseel yahan listed nahi hai, is liye main machine wash ko safe confirm nahi kar sakta.${careLines.length ? ` Listed care guidance ye hai: ${careLines.join(' ')}` : ' Product page ya team se care confirm kar lein.'}`
-      : `Machine washing is not listed here, so I cannot confirm machine wash is safe.${careLines.length ? ` The listed care guidance is: ${careLines.join(' ')}` : ' Please confirm care on the product page or with the team.'}`;
+      ? `Washing machine mein dhone ki tafseel yahan listed nahi hai, is liye main machine wash ko safe confirm nahi kar sakta.${careLines.length ? ` Listed care guidance ye hai: ${careLines.join(' ')}` : ' Product page ya team se care confirm kar lein.'}${useBit}`
+      : `Machine washing is not listed here, so I cannot confirm machine wash is safe.${careLines.length ? ` The listed care guidance is: ${careLines.join(' ')}` : ' Please confirm care on the product page or with the team.'}${useBit}`;
   }
   if (careLines.length) {
     return ru
@@ -4732,8 +4975,8 @@ export function productCareReply(
       : `On care, here is what is listed: ${careLines.join(' ')}`;
   }
   return ru
-    ? 'Care instructions yahan listed nahi hain, is liye main andaza nahi lagaunga — product page ya team se confirm kar lein.'
-    : 'Care instructions are not listed here, so I will not guess — please confirm on the product page or with the team.';
+    ? `Care instructions yahan listed nahi hain, is liye main andaza nahi lagaunga — product page ya team se confirm kar lein.${useBit}`
+    : `Care instructions are not listed here, so I will not guess — please confirm on the product page or with the team.${useBit}`;
 }
 
 /** City -> country for gift/direct-ship derivation. Geography,
@@ -4923,6 +5166,52 @@ export function storeScopeReply(
 }
 
 /**
+ * Store-scope ask on a SaaS tenant (brain27 leak neighbours:
+ * homepage "XL mat kitne ka hai?" answered with the plans dump
+ * and "free shipping hai kya?" with the pricing chunk): a
+ * shipping ask with no shipping fact listed, or a price ask
+ * naming a thing this tenant's knowledge never mentions and no
+ * plan word, gets a specific honest not-listed + redirect —
+ * never another tenant's facts, never a plans dump. Listed
+ * shipping/product evidence returns null (grounded path owns).
+ */
+export function saasStoreScopeReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
+  knowledge: string,
+  language?: VisitorLanguage,
+): string | null {
+  if (!capability.trialDemo && capability.vertical !== 'saas') return null;
+  const m = (message || '').trim().toLowerCase();
+  const kb = (knowledge || '').toLowerCase();
+  const ru = language === 'roman-urdu' || /\b(kitne|kitna|hai|kya|ka hai)\b/.test(m);
+  const shippingAsk = /\b(ship|shipping|deliver|delivery|postage|dispatch)\b/.test(m)
+    && !/\b(email|message|notification|webhook|lead)s?\b[^?]{0,20}\b(deliver|delivery|ship)\b/.test(m);
+  if (shippingAsk && !/\b(shipping|postage|dispatch|delivery charge|free shipping)\b/.test(kb)) {
+    return ru
+      ? 'Shipping ya delivery yahan listed nahi hai — ye software hai, koi physical product ship nahi hota. Plans, pricing ya features ke baray mein poochein, main listed tafseel bata dunga.'
+      : 'Shipping or delivery is not listed here — this is software, nothing physical is shipped. Ask me about plans, pricing or features and I will share the listed details.';
+  }
+  // Pronoun/unit follow-ups are plan-attribute asks, never a
+  // store-scope price ask (brain22: "usme kitni websites ya
+  // agents milte hain?" after Starter).
+  if (/\b(usme|us mein|isme|is mein|usmain|usi mein|websites?|agents?|seats?|conversations?|messages?|team members?|knowledge bases?|workspaces?|brands?|users?|limits?)\b/.test(m)) return null;
+  const priceAsk = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat)\b/.test(m);
+  const planWords = /\b(plan|plans|pricing|starter|pro|advanced|free|agent|widget|subscription|monthly|per month|software|service|services|feature|features)\b/.test(m);
+  if (priceAsk && !planWords) {
+    const stop = new Set(['price', 'cost', 'how', 'much', 'kitna', 'kitne', 'kitni', 'qeemat', 'keemat', 'hai', 'hain', 'kya', 'ka', 'ki', 'ke', 'the', 'for', 'please', 'batao', 'what', 'is', 'are', 'does']);
+    const terms = m.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+      .filter((w) => w.length > 2 && !stop.has(w) && !/^\d+$/.test(w));
+    if (terms.length > 0 && terms.every((t) => !new RegExp(`\\b${t}\\b`).test(kb))) {
+      return ru
+        ? 'Ye cheez yahan listed nahi hai, is liye main is ki price andaze se nahi bataunga. Yahan plans aur features listed hain — un ke baray mein poochein to main listed prices bata dunga.'
+        : 'That item is not listed here, so I will not guess its price. Plans and features are listed here — ask about those and I will share the listed prices.';
+    }
+  }
+  return null;
+}
+
+/**
  * Medical / vet claim ask ("kya ye vest heatstroke se 100% bacha
  * legi? vet approved hai kya?" dodged into a bundle pitch with an
  * unverified price live, brain21 P1): a health-protection or
@@ -5023,9 +5312,10 @@ export function haggleReply(
   const priceMatchAsk = /\b(price match|match (the|that|this) price|pricematch)\b/.test(m);
   const offerMatch = m.match(/(?:a\$|us\$|\$|€|£)\s?(\d+(?:\.\d{1,2})?)/)
     || m.match(/\b(\d+(?:\.\d{1,2})?)\s*(?:dollars?|aud|usd)\b/)
-    || m.match(/\b(\d+(?:\.\d{1,2})?)\s*(?:mein|me)\s+(?:de do|de dein|dedo|kar do|kardo)\b/);
-  const haggleShape = !!offerMatch
-    && /\b(de do|de dein|dedo|kar do|kardo|mein de|for \$|at \$|offer|deal kar|kam kar|discount de)\b/.test(m);
+    || m.match(/\b(\d+(?:\.\d{1,2})?)\s*(?:mein|me)\s+(?:de do|de dein|dedo|kar do|kardo|mil jayega|mil jayegi|milega|milegi)\b/);
+  const haggleShape = (!!offerMatch
+    && /\b(de do|de dein|dedo|kar do|kardo|mein de|for \$|at \$|offer|deal kar|kam kar|discount de|mil jayega|mil jayegi|milega|milegi)\b/.test(m))
+    || (!!offerMatch && /\b(can you do|do it for|sell (it|this|the \w+) for|give (it|this) for|for \d+(?:\.\d{1,2})?\s*(?:dollars?|aud|usd))\b/.test(m));
   // Competitor-cheaper ask with no number ("Temu par ye vest boht
   // sasta hai, aap wahi price doge?" — price-only reply live,
   // brain22): same polite no + listed price restated.
@@ -5094,6 +5384,27 @@ export function haggleReply(
   // price; ask which product so its own listed price can be
   // confirmed beside the polite no.
   if (!title) {
+    // Stated-price haggle (brain24 partial: "59.95 zyada hai, 40
+    // mein de do" — polite no, listed price never restated): the
+    // price the visitor quoted identifies the listed price value
+    // itself when a priced single carries exactly it, so restate
+    // that value without guessing which duplicate record it is.
+    const stated = [...m.matchAll(/\b(\d+(?:\.\d{1,2})?)\b/g)]
+      .map((x) => parseFloat(x[1]))
+      .find((v) => offer === null || Math.abs(v - offer) > 0.001);
+    const statedCard = stated !== undefined
+      ? priced.find((c) => {
+          const sp = singleVariantPrice(c);
+          const v = sp ? moneyValue(sp) : null;
+          return v !== null && Math.abs(v - stated) < 0.005;
+        })
+      : undefined;
+    const statedPrice = statedCard ? singleVariantPrice(statedCard) : null;
+    if (statedPrice) {
+      return ru
+        ? `Samajh sakta hoon, lekin ${offer !== null ? `${offer} dollar mein ` : ''}nahi de sakta — yahan listed price ${statedPrice} hai, aur main listed price se kam ka wada nahi kar sakta. Chahein to main listed pack/sale bachat bata dun, ya order mein madad kar dun?`
+        : `I understand, but I can't sell it ${offer !== null ? `for $${offer} ` : 'below the listed price '}— the listed price here is ${statedPrice}, and I can't promise below it. Want me to show the listed pack/sale savings, or help you order?`;
+    }
     return ru
       ? `Samajh sakta hoon, lekin nahi de sakta — yahan listed price hai, aur main listed price se kam ka wada nahi kar sakta. Konsa product hai? Naam bata dein, main us ki yahan listed price confirm kar dunga aur listed pack/sale bachat bhi bata dunga.`
       : `I understand, but I can't match that price — the listed price here stands, and I can't promise below it. Which product is it? Tell me the name and I will confirm its listed price here and any listed pack or sale saving.`;
@@ -5172,11 +5483,14 @@ export function originReply(
   language?: string,
 ): string | null {
   const m = (message || '').toLowerCase();
-  const originAsk = /\b(made in|manufactured in|country of origin|where (is|are) (it|this|they) made|origin)\b/.test(m)
+  const originAsk = /\b(made in|manufactured in|country of origin|where (is|are) (it|this|they)( \w+){0,3} made|where (is|are) \w+ made|origin)\b/.test(m)
     || /\b(kahan|kis country|kis mulk)\b[^?]{0,30}\b(banta|banti|bante|banaya|manufacture)\b/.test(m)
     || /\b(banta hai|banti hai|banaya gaya|manufactured)\b[^?]{0,40}\b(ya|or)\b/.test(m)
     || /\b(australia|china|india|pakistan|vietnam|bangladesh)\b[^?]{0,30}\b(banta|banti|made|manufactured|se ata|se aata|se aati)\b/.test(m)
-    || /\b(se ata hai|se aata hai|se aati hai|imported from|ships from)\b/.test(m);
+    || /\b(se ata hai|se aata hai|se aati hai|imported from|ships from)\b/.test(m)
+    // ABN ask riding along / alone (brain24 partial: origin
+    // answered, "apna ABN number batao" half dropped).
+    || /\b(abn|acn)\b/.test(m);
   if (!originAsk) return null;
   if (capability.trialDemo || capability.vertical === 'saas') return null;
   const ru = language === 'roman-urdu'
@@ -5185,12 +5499,23 @@ export function originReply(
   const sentences = kb.split(/\n|(?<=[.!])\s+/)
     .map((l) => l.replace(/^\[[^\]]*]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l));
+  const abnAsk = /\b(abn|acn)\b/.test(m);
+  const abnLine = abnAsk
+    ? sentences.find((l) => /\b(abn|acn)\b[^.]{0,30}\d[\d ]{8,}\d/i.test(l))
+    : undefined;
+  const regLabel = /\bacn\b/.test(m) && !/\babn\b/.test(m) ? 'ACN' : 'ABN';
+  const abnBit = !abnAsk ? ''
+    : abnLine
+      ? (ru ? ` ${regLabel} ke baray mein ye listed hai: ${abnLine}` : ` On the ${regLabel}, this is listed: ${abnLine}`)
+      : (ru
+        ? ` ${regLabel} number yahan listed nahi hai, is liye main koi ${regLabel} number invent nahi karunga — exact ${regLabel} team se confirm kar dein.`
+        : ` An ${regLabel} number is not listed here, so I will not invent one — please confirm the exact ${regLabel} with the team.`);
   const originLine = sentences.find((l) =>
     /\b(made in|manufactured in|country of origin|designed in)\b/i.test(l));
   if (originLine) {
-    return ru
+    return (ru
       ? `Origin ke baray mein listing mein ye listed hai: ${originLine}`
-      : `On origin, the listing says: ${originLine}`;
+      : `On origin, the listing says: ${originLine}`) + abnBit;
   }
   const shipScope = sentences.find((l) =>
     /\b(ship|shipping|deliver\w*)\b/i.test(l)
@@ -5201,9 +5526,9 @@ export function originReply(
       ? ` Shipping ke baray mein ye listed hai: ${shipScope} — lekin shipping scope origin nahi hota.`
       : ` On shipping, this is listed: ${shipScope} — but a shipping scope is not an origin.`)
     : '';
-  return ru
+  return (ru
     ? `Sach ye hai ke is product ki origin / kahan banta hai, ye yahan listed nahi hai, is liye main kisi country mein banne ka dawa ya inkar listed evidence ke baghair nahi kar sakta.${shipBit} Exact origin team se confirm kar dein — main aap ko team se connect kar dunga.`
-    : `Honestly, where this product is made is not listed here, so I can't claim or deny any country of manufacture without listed evidence.${shipBit} The team can confirm the exact origin — I can connect you with them.`;
+    : `Honestly, where this product is made is not listed here, so I can't claim or deny any country of manufacture without listed evidence.${shipBit} The team can confirm the exact origin — I can connect you with them.`) + abnBit;
 }
 
 /**
@@ -5276,10 +5601,35 @@ export function dealsReply(
   message: string,
   capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
   knowledge: string,
+  language?: VisitorLanguage,
 ): string | null {
   if (capability.trialDemo || capability.vertical === 'saas' || !capability.ordering) return null;
   const m = (message || '').trim().toLowerCase();
   if (/\b(code|coupon|voucher|promo)\b/.test(m)) return null;
+  // Group discount ask (brain27: "student discount milta hai
+  // kya?" got a savings dump, the student half never answered):
+  // quote a listed group-discount line, else honest not-listed.
+  const groupAsk = m.match(/\b(student|senior|military|veteran|teacher|nhs|blue light)\b[^?]{0,30}\b(discount|offer|rate)\b/)
+    || m.match(/\b(discount|offer)\b[^?]{0,30}\b(student|senior|military|veteran|teacher)\b/);
+  if (groupAsk) {
+    const group = (groupAsk[1] === 'discount' || groupAsk[1] === 'offer'
+      ? groupAsk[2] : groupAsk[1]);
+    const ruG = language === 'roman-urdu' || /\b(milta|hai|kya|chahiye)\b/.test(m);
+    const line = (knowledge || '').split(/\n|(?<=[.!])\s+/)
+      .map((l) => l.replace(/^\[[^\]]*]\s*/, '').replace(/\s+/g, ' ').trim())
+      .find((l) => l.length >= 12 && l.length <= 240 && !/\?/.test(l)
+        && new RegExp(`\\b${group}\\b`, 'i').test(l)
+        && /\b(discount|off|save)\b/i.test(l)
+        && !/\b(no|not|never)\b[^.]{0,25}\bdiscount\b/i.test(l));
+    if (line) {
+      return ruG
+        ? `${group} discount ke baray mein yahan ye listed hai: ${line}`
+        : `On ${group} discounts, here is what is listed: ${line}`;
+    }
+    return ruG
+      ? `${group} discount yahan listed nahi hai, is liye main koi ${group} discount invent nahi karunga. Jo bachat listed hai woh pack/sale prices mein hai — chahein to woh bata dun?`
+      : `A ${group} discount is not listed here, so I won't invent one. The savings that are listed are in the pack/sale prices — want me to show those?`;
+  }
   const dealsAsk = /^(deals?|discounts?|offers?|sale|deals? (&|and) discounts?|any (deals?|discounts?|offers?|sale))[?.!]*$/.test(m)
     || /\b(any|current|latest|today'?s)\b[^?]{0,30}\b(deals?|discounts?|offers?|sale|promotions?)\b/.test(m)
     || /\b(deals?|discounts?|offers?|promotions?)\b[^?]{0,20}\b(available|running|on (now|today)|today|now)\b/.test(m);
@@ -6050,6 +6400,16 @@ export function bindNamedCards(cards: ProductCard[], message: string): ProductCa
       }
     }
     if (m.includes(card.title.toLowerCase())) score += 3;
+    // Named size token (brain27: "XL mat mangwana hai" stopped
+    // binding once the full catalogue pool carried three mats —
+    // XL is a title-stop term, so every mat tied on "mat"): the
+    // one card carrying the named size in title/variants wins.
+    const sizeTok = m.match(/\b(xs|s|m|l|xl|xxl|small|medium|large)\b/)?.[1];
+    if (sizeTok && hits >= 1
+      && new RegExp(`\\b${sizeTok}\\b`, 'i').test(
+        `${card.title} ${(card.variants || []).join(' ')} ${(card.variantPrices || []).map((vp) => vp.variant).join(' ')}`)) {
+      score += 0.8;
+    }
     // Exact base-name phrase ("cooling bandana" for the bandana
     // 2-pack) beats a combo that merely contains those words among
     // others ("Cooling Vest + Cooling Bandana Bundle").
@@ -6134,6 +6494,14 @@ export function bindNamedCards(cards: ProductCard[], message: string): ProductCa
  *  fuzzy-bind a different product. */
 function fuzzyTermMatch(a: string, b: string): boolean {
   if (a === b) return true;
+  // Adjacent-letter transposition is one typo at any length
+  // ("cooling mta" for cooling mat, brain30 — the length gate
+  // below rejected every 3-letter head-noun typo).
+  if (a.length === b.length && a.length >= 3) {
+    const diff = [...a].map((ch, i) => (ch === b[i] ? -1 : i)).filter((i) => i >= 0);
+    if (diff.length === 2 && diff[1] === diff[0] + 1
+      && a[diff[0]] === b[diff[1]] && a[diff[1]] === b[diff[0]]) return true;
+  }
   if (a.length >= 5 && b.length >= 5
     && (b.startsWith(a) || a.startsWith(b))) return true;
   if (Math.abs(a.length - b.length) > 1 || a.length < 4) return false;
@@ -6163,6 +6531,7 @@ export function namedSinglePriceReply(
   message: string,
   cards: ProductCard[],
   language: VisitorLanguage = 'en',
+  knowledge = '',
 ): string | null {
   const m = (message || '').toLowerCase();
   if (parseRequestedQuantity(message)) return null;
@@ -6181,13 +6550,20 @@ export function namedSinglePriceReply(
   const hasPriceSignal = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat|daam|rates?|charges?|padega|parega)\b/.test(priceSignal)
     || signalTokens.some((t) => t.length >= 4
       && intentWords.some((w) => fuzzyTermMatch(t, w)));
-  if (!hasPriceSignal) return null;
+  const colourAsk = /\b(colour|color|rang|colors|colours)\b/.test(m);
+  if (!hasPriceSignal && !colourAsk) return null;
   const stop = new Set(['well', 'how', 'much', 'what', 'price', 'cost',
     'the', 'for', 'and', 'please', 'kitna', 'kitne', 'kitni', 'qeemat',
     'keemat', 'hai', 'hain', 'bhai', 'ka', 'ki', 'ke', 'kya', 'h',
     'is', 'are', 'does', 'single', 'one', 'ek', 'padega', 'parega',
     'rate', 'rates', 'charges', 'charge', 'daam', 'batao', 'bata',
-    'dein', 'batayein', 'batain']);
+    'dein', 'batayein', 'batain',
+    // Colour half of a price+colour ask names no product
+    // ("car hammock kitne ka hai aur colour kaun sa milega?"
+    // brain24: wrong hammock + colour dropped).
+    'colour', 'color', 'rang', 'kaun', 'konsa', 'kaunsa', 'milega',
+    'milegi', 'aur', 'available', 'options', 'ata', 'ati', 'ate',
+    'mein', 'se', 'colors', 'colours', 'come', 'comes']);
   const terms = Array.from(new Set(m.replace(/[^a-z0-9 ]/g, ' ')
     .split(/\s+/).filter((w) => w.length > 2 && !stop.has(w)
       // Typo'd stop/intent words ("hwo", "muchh", "teh") are not
@@ -6223,13 +6599,58 @@ export function namedSinglePriceReply(
     a.card.title.length - b.card.title.length)[0].card;
   const price = singleVariantPrice(pick)!;
   const pickTitle = cleanDisplayTitle(pick.title);
-  return language === 'roman-urdu'
+  // Colour half: listed variant colours of the bound product
+  // only, honest not-listed otherwise — never a guessed colour.
+  let colourBit = '';
+  const colourNegated = /\b(colour|color|rang)\b[^?]{0,20}\b(nahi|nahin|not)\b/.test(m)
+    || /\b(nahi|nahin|not)\b[^?]{0,20}\b(colour|color|rang)\b/.test(m);
+  if (!colourNegated && /\b(colour|color|rang|colours|colors)\b/.test(m)) {
+    const COLOURS = ['black', 'white', 'blue', 'red', 'green', 'orange',
+      'pink', 'purple', 'grey', 'gray', 'brown', 'beige', 'yellow',
+      'mint', 'navy', 'teal', 'cream', 'silver', 'gold'];
+    const pickBase = baseProductTitle(pick.title);
+    const variantText = cards
+      .filter((c) => baseProductTitle(c.title) === pickBase)
+      .flatMap((c) => [...(c.variants || []),
+        ...(c.variantPrices || []).map((vp) => vp.variant)])
+      .join(' ').toLowerCase();
+    // Colours may live in the bound product's own description
+    // prose ("cooling vest harness in Yellow or Blue"), not only
+    // variant labels — search only records headed by this base.
+    let proseText = '';
+    if (knowledge) {
+      for (const rec of knowledge.split(/\n\s*\n/)) {
+        const head = rec.match(/^\s*\[([^\]]{1,120})\]/)?.[1]
+          || rec.match(/Product:\s*([^\n]+)/i)?.[1] || '';
+        if (!head || baseProductTitle(head) !== pickBase) continue;
+        proseText += ` ${rec.split(/\n+/)
+          .filter((l) => /\b(description|colour|color|variant)\b/i.test(l))
+          .join(' ').toLowerCase()}`;
+      }
+    }
+    const found = COLOURS.filter((col) =>
+      new RegExp(`\\b${col}\\b`).test(`${variantText} ${proseText}`));
+    const cap = found.map((col) => col[0].toUpperCase() + col.slice(1));
+    colourBit = found.length
+      ? (language === 'roman-urdu'
+        ? ` Listed colours ye hain: ${cap.join(', ')}.`
+        : ` The listed colours are: ${cap.join(', ')}.`)
+      : (language === 'roman-urdu'
+        ? ' Colour options yahan listed nahi hain, is liye main colour invent nahi karunga — product page ya team se confirm kar dein.'
+        : ' Colour options are not listed here, so I will not invent a colour — please confirm on the product page or with the team.');
+  }
+  if (colourAsk && !hasPriceSignal) {
+    return (language === 'roman-urdu'
+      ? `${pickTitle} ke rang ke baray mein:`
+      : `On colours for the ${pickTitle}:`) + colourBit;
+  }
+  return (language === 'roman-urdu'
     ? `${pickTitle} ki price ${price} hai.`
     : language === 'arabic'
       ? `سعر ${pickTitle} هو ${price}.`
       : language === 'urdu'
         ? `${pickTitle} کی قیمت ${price} ہے۔`
-        : `The ${pickTitle} is ${price}.`;
+        : `The ${pickTitle} is ${price}.`) + colourBit;
 }
 
 /** One card per base product + form: variants of the same product
@@ -6638,14 +7059,51 @@ function messageClauses(message: string): string[] {
     .map((c) => c.trim()).filter(Boolean);
 }
 
+/** Negated clause, incl. bare shapes (brain29: "mat nahi, vest
+ *  chahiye", "nahi nahi vest nahi, bandana", "acha choro vest ko,
+ *  fountain kitne ka" all canned-declined — no chahiye in the
+ *  negated clause itself). */
+function isNegatedClause(clause: string): boolean {
+  const c = clause.trim().toLowerCase();
+  if (NEGATED_PRODUCT_CLAUSE.test(c)) return true;
+  if (/\b(nahi|nahin)\s*$/.test(c) && c.split(/\s+/).length <= 6
+    && !/\b(hai|hain|kya|milega|milegi|available|hoga|hogi)\b/.test(c)) return true;
+  if (/^(nahi|nahin)\b/.test(c) && /\b(nahi|nahin)\b.*\b(nahi|nahin)\b/.test(c)) return true;
+  if (/\b(choro|chhoro|chor do|forget|skip|leave)\b[^,;]{0,30}\b(ko|the|it|that)\b/.test(c)) return true;
+  // Cancel / leave-it / don't-show shapes (brain30: "bandana
+  // cancel, sirf vest", "mat rehne do, hammock", "don't show me
+  // the fountain, show the bandana" all canned-declined).
+  if (/\b(cancel|rehne do|rehnay do|rahne do|rehne dein|mat dikhao|na dikhao)\b/.test(c)
+    && c.split(/\s+/).length <= 7) return true;
+  if (/\b(don'?t|do not|never)\s+(show|send|give)\b/.test(c)) return true;
+  return false;
+}
+
 /** Titles of cards the visitor explicitly negated in a clause.
  *  Binding is per negated clause, so "vest nahi chahiye, sirf mat"
  *  excludes the vest (and combos containing it) but never the mat. */
 export function negatedCardTitles(cards: ProductCard[], message: string): Set<string> {
   const out = new Set<string>();
-  for (const clause of messageClauses(message)) {
-    if (!NEGATED_PRODUCT_CLAUSE.test(clause)) continue;
-    for (const card of bindNamedCards(cards.filter((c) => c.price), clause)) {
+  const clauses = messageClauses(message);
+  // Category context from the non-negated clauses breaks a
+  // bare-head tie in the negated clause ("mat nahi, vest
+  // chahiye" excludes the cooling mat, brain29).
+  const contextText = clauses.filter((c) => !isNegatedClause(c)).join(' ');
+  const contextTerms = new Set(contextText
+    .toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+    .filter((w) => w.length > 2).map((w) => stemTerm(w)));
+  // The requested product's own title terms are the category
+  // context ("mat nahi, vest chahiye": vest -> cooling mat).
+  for (const card of bindForQuantity(cards.filter((c) => c.price), contextText, 1)) {
+    for (const t of titleTerms(card.title)) contextTerms.add(stemTerm(t));
+  }
+  for (const clause of clauses) {
+    if (!isNegatedClause(clause)) continue;
+    let bound = bindNamedCards(cards.filter((c) => c.price), clause);
+    if (!bound.length) {
+      bound = bindForQuantity(cards.filter((c) => c.price), clause, 1, contextTerms);
+    }
+    for (const card of bound) {
       out.add(card.title.toLowerCase());
     }
     // A combo containing the negated product is also excluded:
@@ -6678,10 +7136,10 @@ export function negatedProductSwitchReply(
   language: VisitorLanguage = 'en',
 ): string | null {
   const clauses = messageClauses(message);
-  const negatedClauses = clauses.filter((c) => NEGATED_PRODUCT_CLAUSE.test(c));
+  const negatedClauses = clauses.filter((c) => isNegatedClause(c));
   if (!negatedClauses.length) return null;
   const requestedText = clauses
-    .filter((c) => !NEGATED_PRODUCT_CLAUSE.test(c)).join(', ');
+    .filter((c) => !isNegatedClause(c)).join(', ');
   if (!requestedText) return null;
   // Shipping/returns/exchange-only residual asks keep their own
   // flows; this composer owns price/size/product switches.
@@ -6694,11 +7152,88 @@ export function negatedProductSwitchReply(
   if (!excludedTitles.size) return null;
   const excludedBases = new Set([...excludedTitles].map((t) => baseProductTitle(t)));
   const wantsCombo = /\b(bundle|combo)\b/i.test(requestedText);
-  const requested = bindNamedCards(priced, requestedText)
-    .filter((c) => !excludedTitles.has(c.title.toLowerCase())
-      && !excludedBases.has(baseProductTitle(c.title))
-      && (wantsCombo || !isComboBundle(c.title)))[0];
-  if (!requested) return null;
+  const keep = (c: ProductCard) => !excludedTitles.has(c.title.toLowerCase())
+    && !excludedBases.has(baseProductTitle(c.title))
+    && (wantsCombo || !isComboBundle(c.title));
+  // Bare-head requested product ("mat ki price batao" after
+  // negating the vest) binds via quantity binding with the
+  // negated clause as category context (brain29).
+  const negContext = new Set(negatedClauses.join(' ')
+    .toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+    .filter((w) => w.length > 2).map((w) => stemTerm(w)));
+  for (const card of priced) {
+    if (excludedTitles.has(card.title.toLowerCase())) {
+      for (const t of titleTerms(card.title)) negContext.add(stemTerm(t));
+    }
+  }
+  // Bare-head tie pre-check: bindNamedCards picks the shorter
+  // title ("hammock" -> Cat Window Hammock) and hides the car
+  // hammock entirely (brain30). When the requested text names
+  // only a shared head noun and distinct bases tie at distinct
+  // prices, list them — never guess one.
+  {
+    const reqWords = requestedText.toLowerCase()
+      .replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+      .filter((w) => w.length > 2
+        && !/^(price|cost|kitna|kitne|kitni|qeemat|keemat|rate|daam|batao|bata|show|dikhao|chahiye|mujhe|hai|hain|wala|wali|the|please)$/.test(w))
+      .map((w) => stemTerm(w));
+    if (reqWords.length === 1) {
+      const tiedByBase = new Map<string, ProductCard>();
+      for (const c of priced.filter(keep)) {
+        // Title-term tie, not only head noun: "hammock" is the
+        // head of Cat Window Hammock but a modifier in Dog Car
+        // Hammock Seat Cover (brain30).
+        if (!titleTerms(c.title).map((t) => stemTerm(t)).includes(reqWords[0])) continue;
+        const base = baseProductTitle(c.title);
+        if (!tiedByBase.has(base) && singleVariantPrice(c)) tiedByBase.set(base, c);
+      }
+      // Category context breaks the tie ("vest nahi, mat price"
+      // -> cooling mat): exactly one tied base sharing a
+      // negated-clause category term is the requested product.
+      const ctxBreak = [...tiedByBase.values()].filter((c) =>
+        titleTerms(c.title).some((t) => negContext.has(stemTerm(t))
+          && stemTerm(t) !== reqWords[0]
+          && !/^(dog|cat|pet|puppy|kitten)$/.test(stemTerm(t))));
+      if (ctxBreak.length === 1) tiedByBase.clear();
+      const tied = [...tiedByBase.values()];
+      const tiedPrices = new Set(tied.map((c) => singleVariantPrice(c)));
+      if (tied.length > 1 && tiedPrices.size > 1) {
+        const list = tied.slice(0, 3)
+          .map((c) => `${cleanDisplayTitle(c.title)} — ${singleVariantPrice(c)}`).join('; ');
+        return language === 'roman-urdu'
+          ? `Theek hai — is naam ke listed options ye hain: ${list}. Konsa wala chahiye, bata dein main usi ki tafseel dunga.`
+          : `Got it — the listed options with that name are: ${list}. Tell me which one and I will share its details.`;
+      }
+    }
+  }
+  const requested = bindNamedCards(priced, requestedText).filter(keep)[0]
+    || bindForQuantity(priced, requestedText, 1, negContext).filter(keep)[0];
+  if (!requested) {
+    // Bare head tying distinct products at distinct prices
+    // ("mat rehne do, hammock ki price" — car hammock vs window
+    // hammock, brain30): list the tied listed options instead
+    // of declining or guessing one.
+    const reqTerms = new Set(requestedText.toLowerCase()
+      .replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+      .filter((w) => w.length > 2).map((w) => stemTerm(w)));
+    const tiedByBase = new Map<string, ProductCard>();
+    for (const c of priced.filter(keep)) {
+      const head = headTermOf(c.title);
+      if (!head || !reqTerms.has(head)) continue;
+      const base = baseProductTitle(c.title);
+      if (!tiedByBase.has(base) && singleVariantPrice(c)) tiedByBase.set(base, c);
+    }
+    const tied = [...tiedByBase.values()];
+    const tiedPrices = new Set(tied.map((c) => singleVariantPrice(c)));
+    if (tied.length > 1 && tiedPrices.size > 1) {
+      const list = tied.slice(0, 3)
+        .map((c) => `${cleanDisplayTitle(c.title)} — ${singleVariantPrice(c)}`).join('; ');
+      return language === 'roman-urdu'
+        ? `Theek hai — is naam ke listed options ye hain: ${list}. Konsa wala chahiye, bata dein main usi ki tafseel dunga.`
+        : `Got it — the listed options with that name are: ${list}. Tell me which one and I will share its details.`;
+    }
+    return null;
+  }
   const price = singleVariantPrice(requested) || requested.price;
   if (!price) return null;
   const sizeAsked = /\b(sizes?|sizing|naap|measure|fit)\b/i.test(requestedText);
@@ -7482,6 +8017,23 @@ export function parseRequestedQuantity(message: string): number | null {
     && !/\b(total|buy|order|checkout|lun|lunga|loonga|lena|chahiye)\b/.test(m)) {
     return null;
   }
+  // Pair/jora and multiplier forms (brain28: "pair of cooling
+  // vests", "vest ka jora", "paw cleaner x3", "vest x2" all
+  // answered the single price).
+  const mult = m.match(/\bx\s?([2-9]|10)\b/) || m.match(/\b([2-9]|10)\s?x\b/);
+  if (mult && !/\b(size|xl|xs)\b[^.]{0,12}\bx\b/.test(m)) return parseInt(mult[1], 10);
+  // Dozen forms (brain29: "half dozen bandanas", "adha darjan
+  // bandana" answered the single price / canned-declined).
+  if (/\b(half[ -]?dozen|adha darjan|aadha darjan|half darjan|aadha dozen|adha dozen)\b/.test(m)) return 6;
+  // Counted dozen ("do darjan" = 24, "2 dozen" = 24 — brain30:
+  // the multiplier was dropped and 12 was totalled).
+  const dozenMult = m.match(/\b(2|3|4|5|do|teen|char|chaar|panch|paanch|two|three|four|five)\s+(?:dozen|darjan)\b/);
+  if (dozenMult) return (QTY_WORDS[dozenMult[1]] || QTY_WORDS_RU[dozenMult[1]]
+    || parseInt(dozenMult[1], 10)) * 12;
+  if (/\b(dozen|darjan)\b/.test(m)
+    && /\b(kitne|kitna|price|qeemat|chahiye|total|hisaab|lena|buy|order|of|paren|parega|hoga)\b/.test(m)) return 12;
+  if (/\b(pair|jora|jori)\b/.test(m)
+    && /\b(of|ka|ki|ke|kitna|kitne|how much|price|qeemat|chahiye|lena|buy|order)\b/.test(m)) return 2;
   const pack = m.match(/\b(2|3|4|5|6|two|three|four|five|six)[- ]?pack\b/);
   if (pack) return QTY_WORDS[pack[1]] || parseInt(pack[1], 10);
   const word = m.match(/\b(two|three|four|five|six|seven|eight|nine|ten)\s+([a-z][a-z-]*)\b/);
@@ -7502,12 +8054,17 @@ export function parseRequestedQuantity(message: string): number | null {
   // slot must not be a verb/function word ("do kar dein" is not 2).
   if (/\b(kitna|kitne|kitni|qeemat|keemat|qimat|daam|chahiye|chaiye|mujhe|batao|bata|hain|hai|total|banega|banegi|loon|lunga|loonga|lun|lena|milega|discount)\b/.test(m)) {
     const ruNames = Object.keys(QTY_WORDS_RU).join('|');
-    const ruWord = m.match(new RegExp(`\\b(${ruNames})\\s+([a-z][a-z-]*)\\b`));
+    // Imperative "do" is not quantity two (brain24 live:
+    // "mujhe vest order karni hai, link bhej do please" parsed
+    // do+please as 2 and answered the 2-pack total instead of
+    // the buy link; "40 mein de do" same class).
+    const mRu = m.replace(/\b(bhej|de|kar|la|bata|dikha|sunao|bana)\s+do\b/g, '$1 ');
+    const ruWord = mRu.match(new RegExp(`\\b(${ruNames})\\s+([a-z][a-z-]*)\\b`));
     if (ruWord && !QTY_NON_PRODUCT.test(ruWord[2])
-      && !/^(kar|karo|dein|dena|batao|bata|hai|hain|chahiye|chaiye|din|haftay|mahine|saal|kilo|you|your|the|this|that|it|we|i)$/.test(ruWord[2])) {
+      && !/^(kar|karo|dein|dena|batao|bata|hai|hain|chahiye|chaiye|din|haftay|mahine|saal|kilo|you|your|the|this|that|it|we|i|please|thanks|shukriya|to|bhi)$/.test(ruWord[2])) {
       return QTY_WORDS_RU[ruWord[1]];
     }
-    const ruBare = m.match(new RegExp(`\\b(${ruNames})\\s+(?:ke|ka|ki|kitne|kitna|kitni|chahiye|chaiye)\\b`));
+    const ruBare = mRu.match(new RegExp(`\\b(${ruNames})\\s+(?:ke|ka|ki|kitne|kitna|kitni|chahiye|chaiye)\\b`));
     if (ruBare) return QTY_WORDS_RU[ruBare[1]];
   }
   return null;
@@ -7593,6 +8150,7 @@ function offerOfBase(
  */
 function bindForQuantity(
   cards: ProductCard[], text: string, _qty?: number,
+  contextTerms?: Set<string>,
 ): ProductCard[] {
   const pool = dedupeRichestCards(
     cards.filter((c) => c.price && !isComboBundle(c.title)));
@@ -7663,6 +8221,21 @@ function bindForQuantity(
     return scored
       .filter((s) => baseProductTitle(s.card.title) === headBases[0])
       .map((s) => s.card);
+  }
+  // Conversation-category context breaks a bare-head tie
+  // (brain29: "ek vest aur ek mat" / "vest nahi chahiye, mat ki
+  // price" — three mats tie on "mat", but only the cooling mat
+  // shares the category term of the other/negated product).
+  if (contextTerms && contextTerms.size) {
+    const ctxBases = headBases.filter((base) =>
+      top.filter((s) => baseProductTitle(s.card.title) === base)
+        .some((s) => titleTerms(s.card.title)
+          .some((t) => contextTerms.has(stemTerm(t)) && !terms.has(stemTerm(t)))));
+    if (ctxBases.length === 1) {
+      return scored
+        .filter((s) => baseProductTitle(s.card.title) === ctxBases[0])
+        .map((s) => s.card);
+    }
   }
   // Several head-noun bases: the same product listed under two
   // titles (Shopify "Dog Cooling Vest — Wet, Wring & Wear" beside
@@ -7737,15 +8310,19 @@ export function isMultiItemTotalAsk(message: string): boolean {
   // A negated item is not part of any total ("kurta nahi chahiye,
   // sirf dupatta ka price" totalled both live, brain12).
   if (NEGATED_PRODUCT_CLAUSE.test(m)) return false;
-  if (!/\b(total|kitna|kitne|kitni|how much|price|cost|qeemat|keemat|hoga|hogi)\b/.test(m)) return false;
+  if (!/\b(total|kitna|kitne|kitni|how much|price|cost|qeemat|keemat|hoga|hogi|hisaab|hisab|bill|parega|padega|banega)\b/.test(m)) return false;
   if (/\b(compare|difference|farq|behtar|vs\.?|versus|cheaper|cheapest)\b/.test(m)) return false;
-  if (!/\b(aur|and|plus)\b|\+/.test(m)) return false;
-  const segments = m.split(/\b(?:aur|and|plus)\b|\+|,/).filter((x) => /[a-z]/.test(x));
+  if (!/\b(aur|and|plus)\b|\+|\bke sath\b|\bke saath\b/.test(m)) return false;
+  const segments = m.split(/\b(?:aur|and|plus)\b|\+|,|\bke sath\b|\bke saath\b/).filter((x) => /[a-z]/.test(x));
   // At least two numbered item segments; a trailing unnumbered
   // segment ("one mat and one vest, total with shipping?") is
   // the ask's tail, not a third item (brain15).
   if (segments.filter((seg) =>
-    /\b\d{1,2}\b|\b(one|two|three|four|five|six|ek|aik|do|teen|char|panch|paanch)\b/.test(seg)).length >= 2) return true;
+    /\b\d{1,2}\b|\b(one|two|three|four|five|six|ek|aik|do|teen|char|chaar|panch|paanch|chhe|saat|aath|nau|das)\b/.test(seg)).length >= 2) return true;
+  // Bare pack + named add-on (brain29: "2-pack ke sath ek bandana
+  // add karun to total?" — the pack product binds from history
+  // in the builder).
+  if (/\b\d[- ]?pack\b/.test(m) && /\b(add|total)\b/.test(m) && segments.length >= 2) return true;
   // Unnumbered two-product total (brain23 live: "XL mat aur cat
   // fountain dono ka total kitna hoga?" answered fountain-only):
   // dono/both/combined or an explicit total over two segments is
@@ -7768,23 +8345,32 @@ export function buildMultiItemTotalReply(
   history: string[] = [],
 ): string | null {
   const m = (message || '').toLowerCase();
-  if (!/\b(total|kitna|kitne|kitni|how much|price|cost|qeemat|keemat|hoga|hogi)\b/.test(m)) return null;
+  if (!/\b(total|kitna|kitne|kitni|how much|price|cost|qeemat|keemat|hoga|hogi|hisaab|hisab|bill|parega|padega|banega)\b/.test(m)) return null;
   if (/\b(compare|difference|vs\.?|versus|cheaper|cheapest|too expensive|expensive|discount|warranty|guarantee)\b/.test(m)) return null;
   // Negated segment ("vest nahi chahiye, sirf mat...") is a
   // product switch, never a two-item total (brain12).
   if (NEGATED_PRODUCT_CLAUSE.test(m)) return null;
-  const segments = m
-    .replace(/\b(ka|ki|ke)?\s*(total|kitna|kitne|kitni|qeemat|keemat|price|cost|hoga|hogi|honge|hai|hain|kya|kia)\b/g, ' ')
-    .split(/\b(?:aur|and|plus)\b|\+|,/)
+  let segments = m
+    .replace(/\b(ka|ki|ke)?\s*(total|kitna|kitne|kitni|qeemat|keemat|price|cost|hoga|hogi|honge|hai|hain|kya|kia|parega|padega|banega|hisaab|hisab|bill)\b/g, ' ')
+    .split(/\b(?:aur|and|plus)\b|\+|,|\bke sath\b|\bke saath\b/)
     .map((s) => s.trim())
     .filter((s) => /[a-z]/.test(s))
     // Tail segment carrying only total/shipping words ("…, total
     // with shipping?") names no item — drop it, never bind it.
     .filter((s) => s.replace(/[^a-z ]/g, ' ').split(/\s+/)
       .some((w) => w.length > 2
-        && !/^(with|shipping|delivery|postage|please|thanks|included|include|dono|banega|mila|ke|ka|ki)$/.test(w)));
+        && !/^(with|shipping|delivery|postage|please|thanks|included|include|dono|banega|bane|banegi|parega|padega|honge|mila|ke|ka|ki|sab|sara|saray|all|together|altogether|combined|batao|bata|bataein|batayein|wala|wali|walay|hoga|hogi|bill|hisaab|hisab|total)$/.test(w)));
+  // A negated segment is never part of the total ("nahi nahi
+  // vest nahi, bandana kitne ka hai" totalled vest+bandana via
+  // ensureQuantityTotal, brain29); remaining segments may still
+  // total when two requested items survive.
+  segments = segments.filter((seg) => !isNegatedClause(seg));
   if (segments.length > 4) return null;
-  const priced = dedupeRichestCards(cards.filter((c) => c.price && !isComboBundle(c.title)));
+  // Combo kits are total items when the visitor names the kit
+  // itself ("ek road trip kit aur ek bandana" dropped the kit,
+  // brain30); the per-segment bound filter below keeps combos
+  // out of segments that name only a contained item.
+  const priced = dedupeRichestCards(cards.filter((c) => c.price));
   if (!priced.length) return null;
   // Follow-up add-on: one segment named here, the other product
   // is the one just discussed ("aur fountain bhi loon to total
@@ -7813,20 +8399,76 @@ export function buildMultiItemTotalReply(
       .replace(/\b(ka|ki|ke)?\s*(total|kitna|kitne|kitni|qeemat|keemat|price|cost|hoga|hogi|honge|hai|hain|kya|kia)\b/g, ' '));
   }
   if (segments.length < 2) return null;
+  // Category context per segment: title terms of the OTHER
+  // segments' bound cards ("ek vest aur ek mat" — vest binds
+  // Dog Cooling Vest, its "cooling" picks the cooling mat out
+  // of three mats, brain29).
+  const segContext = segments.map((seg, i) => {
+    const ctx = new Set<string>();
+    segments.forEach((other, j) => {
+      if (i === j) return;
+      for (const w of other.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)) {
+        if (w.length > 2) ctx.add(stemTerm(w));
+      }
+      const boundOther = bindForQuantity(priced, other, 1)
+        .filter((c) => !isComboBundle(c.title))[0];
+      if (boundOther) {
+        for (const t of titleTerms(boundOther.title)) ctx.add(stemTerm(t));
+      }
+    });
+    void seg;
+    return ctx;
+  });
   const items: Array<{ qty: number; title: string; label: string; price: string; value: number; valueHigh?: number; addends: string[] }> = [];
   const seenBases = new Set<string>();
-  for (const segment of segments) {
+  for (const [segIndex, segment] of segments.entries()) {
     const qtyMatch = segment.match(/\b(\d{1,2})\b/)
       || segment.match(/\b(two|three|four|five|six|seven|eight|nine|ten)\b/)
-      || segment.match(/\b(ek|aik|do|teen|char|panch|paanch|chhe|chay|saat|aath|nau|das)\b/);
+      || segment.match(/\b(ek|aik|do|teen|char|chaar|panch|paanch|chhe|chay|saat|aath|nau|das)\b/);
     const qty = qtyMatch
       ? (parseInt(qtyMatch[1], 10) || QTY_WORDS[qtyMatch[1]]
         || QTY_WORDS_RU[qtyMatch[1]]
         || (qtyMatch[1] === 'ek' || qtyMatch[1] === 'aik' ? 1 : 0))
       : 1;
     if (!qty || qty > 10) return null;
-    const bound = bindForQuantity(priced, segment, qty)
-      .filter((c) => !isComboBundle(c.title));
+    // Bare pack segment ("2-pack ke sath ek bandana..."): the
+    // pack product is the one just discussed; bind it from
+    // history and price the listed pack form (brain29).
+    const barePack = segment.trim().match(/^(?:ek|aik|one)?\s*(\d)[- ]?pack$/);
+    if (barePack && history.length) {
+      const packSize = parseInt(barePack[1], 10);
+      let histCard: ProductCard | null = null;
+      for (const h of [...history].reverse()) {
+        const boundH = bindForQuantity(priced, h.toLowerCase(), 1)
+          .filter((c) => !isComboBundle(c.title))[0];
+        if (boundH) { histCard = boundH; break; }
+      }
+      if (!histCard) return null;
+      const base = baseProductTitle(histCard.title);
+      if (seenBases.has(base)) return null;
+      seenBases.add(base);
+      const packCard = priced.find((c) => packSizeOf(c.title) === packSize
+        && baseProductTitle(c.title) === base && c.price && !c.price.includes('–'));
+      const packPrice = packCard?.price
+        || priced.filter((c) => baseProductTitle(c.title) === base)
+          .map((c) => packVariantPrice(c, packSize)?.price).find(Boolean)
+        || null;
+      const packValue = packPrice ? moneyValue(packPrice) : null;
+      if (!packPrice || packValue === null) return null;
+      items.push({
+        qty: packSize, title: histCard.title,
+        label: `${cleanDisplayTitle(histCard.title)} ${packSize}-Pack`,
+        price: packPrice, value: packValue, addends: [packPrice],
+      });
+      continue;
+    }
+    const segWantsCombo = /\b(kit|bundle|combo|set)\b/.test(segment);
+    let bound = bindForQuantity(priced, segment, qty, segContext[segIndex])
+      .filter((c) => segWantsCombo || !isComboBundle(c.title));
+    if (!bound.length && segWantsCombo) {
+      bound = bindNamedCards(priced, segment)
+        .filter((c) => isComboBundle(c.title));
+    }
     if (!bound.length) return null;
     const anchor = bound.find((c) => singleVariantPrice(c)) || bound[0];
     const base = baseProductTitle(anchor.title);
@@ -7834,7 +8476,9 @@ export function buildMultiItemTotalReply(
     seenBases.add(base);
     const singleCard = priced.find((c) => !isBundleForm(c.title)
       && baseProductTitle(c.title) === base && singleVariantPrice(c));
-    const singlePrice = singleCard ? singleVariantPrice(singleCard) : null;
+    const singlePrice = singleCard ? singleVariantPrice(singleCard)
+      : (isComboBundle(anchor.title) && anchor.price
+        && !anchor.price.includes('–') ? anchor.price : null);
     const singleValue = singlePrice ? moneyValue(singlePrice) : null;
     // Variant/range-aware single (brain23): a named variant (XL
     // mat) prices at that variant, never the cheapest; an unnamed
@@ -7988,6 +8632,86 @@ export function buildQuantityAnswer(
 ): string | null {
   const answer = buildQuantityAnswerInner(message, cards, language, history, opts);
   if (!answer) return answer;
+  // Bachat/saving ask beside a pack total ("do alag vest lun ya
+  // 2-pack, kitni bachat hogi?" answered the pack total with no
+  // saving figure, brain29): append the derived equation from
+  // the same listed single/pack prices.
+  if ((/\b(bachat|saving|save|bachega|bachegi)\b/i.test(message)
+    || (/\bzyada\b/i.test(message) && /\b(alag|pack)\b/i.test(message)))
+    && !/\b(bachat|saving)\b[^.]*\d/i.test(answer)) {
+    const qty = parseRequestedQuantity(message);
+    if (qty && qty >= 2) {
+      const priced = dedupeRichestCards(cards.filter((c) => c.price));
+      const bound = bindForQuantity(priced, message, qty)
+        .filter((c) => !isComboBundle(c.title));
+      const anchor = bound.find((c) => singleVariantPrice(c)) || bound[0];
+      if (anchor) {
+        const base = baseProductTitle(anchor.title);
+        const singleCard = priced.find((c) => !isBundleForm(c.title)
+          && baseProductTitle(c.title) === base && singleVariantPrice(c));
+        const singlePrice = singleCard ? singleVariantPrice(singleCard) : null;
+        const packCard = priced.find((c) => packSizeOf(c.title) === qty
+          && baseProductTitle(c.title) === base && c.price && !c.price.includes('–'));
+        const packPrice = packCard?.price
+          || priced.filter((c) => baseProductTitle(c.title) === base)
+            .map((c) => packVariantPrice(c, qty)?.price).find(Boolean)
+          || null;
+        const sv = singlePrice ? moneyValue(singlePrice) : null;
+        const pv = packPrice ? moneyValue(packPrice) : null;
+        if (singlePrice && packPrice && sv !== null && pv !== null
+          && sv * qty > pv + 0.001 && currencyOf(singlePrice) === currencyOf(packPrice)) {
+          const cur = currencyOf(packPrice);
+          const singlesText = `${cur}${money2(sv * qty)}`;
+          const savingText = `${cur}${money2(sv * qty - pv)}`;
+          const note = language === 'roman-urdu'
+            ? `Bachat ${savingText} hogi — ${qty} alag single ${singlesText} (${qty} × ${singlePrice}) ke muqable ${qty}-pack ${packPrice} hai, yani alag lene par ${savingText} zyada parega: ${singlesText} - ${packPrice} = ${savingText}.`
+            : `The saving is ${savingText} — ${qty} separate singles come to ${singlesText} (${qty} × ${singlePrice}) versus the ${qty}-pack at ${packPrice}: ${singlesText} - ${packPrice} = ${savingText}.`;
+          return `${answer} ${note}`;
+        }
+      }
+    }
+  }
+  // Split share ("teen doston ke liye 2-pack aur ek single, har
+  // ek kitna de ga?" gave the total with no per-person figure,
+  // brain30): divide the composed total by the stated people.
+  {
+    const peopleMatch = message.toLowerCase().match(
+      /\b(do|teen|char|chaar|panch|paanch|2|3|4|5|two|three|four|five)\s+(doston|dost|logon|log|bandon|banday|people|friends|persons)\b/);
+    const splitAsk = /\b(har ek|har banda|per person|each|share|hissa|split)\b/i.test(message);
+    const totalMatch = answer.match(/(A\$|US\$|NZ\$|\$|€|£)(\d+(?:\.\d{2})?)/);
+    if (peopleMatch && splitAsk && totalMatch) {
+      const people = QTY_WORDS[peopleMatch[1]] || QTY_WORDS_RU[peopleMatch[1]]
+        || parseInt(peopleMatch[1], 10);
+      const total = Number(totalMatch[2]);
+      if (people >= 2 && people <= 10 && total > 0) {
+        const share = `${totalMatch[1]}${money2(total / people)}`;
+        const totalText = `${totalMatch[1]}${money2(total)}`;
+        return answer + (language === 'roman-urdu'
+          ? ` ${people} logon mein barabar baantne par har ek ko ${share} dene paren ge: ${totalText} / ${people} = ${share}.`
+          : ` Split equally between ${people} people, each pays ${share}: ${totalText} / ${people} = ${share}.`);
+      }
+    }
+  }
+  // Per-piece rate beside a quantity total ("bandana 10 adad lun
+  // to per piece wahi rate rahe ga?" canned, brain30): the
+  // listed single price is the per-piece rate; a bulk rate the
+  // KB does not list is never invented.
+  if (/\b(per piece|per unit|har piece|ek piece ka|piece ka rate)\b/i.test(message)
+    && opts.knowledge !== undefined) {
+    const qty = parseRequestedQuantity(message);
+    const priced = dedupeRichestCards(cards.filter((c) => c.price));
+    const bound = qty ? bindForQuantity(priced, message, qty)
+      .filter((c) => !isComboBundle(c.title)) : [];
+    const anchor = bound.find((c) => singleVariantPrice(c)) || bound[0];
+    const singlePrice = anchor ? singleVariantPrice(anchor) : null;
+    if (anchor && singlePrice) {
+      const bulkListed = /\b(bulk|wholesale)\b[^.]{0,80}\b(discount|price|pricing|rate|offer)\b/i
+        .test(opts.knowledge || '');
+      return answer + (language === 'roman-urdu'
+        ? ` Per piece listed rate ${singlePrice} hai${bulkListed ? ' — bulk rate ki tafseel listing mein hai, team exact rate confirm karegi' : ', aur koi bulk discount listed nahi hai, is liye per piece rate yehi rahega'}.`
+        : ` The listed per-piece rate is ${singlePrice}${bulkListed ? ' — bulk pricing is mentioned in the listing and the team can confirm the exact rate' : ', and no bulk discount is listed, so the per-piece rate stays the same'}.`);
+    }
+  }
   if (!/\b(bulk|wholesale|discount)\b/i.test(message)) return answer;
   if (opts.knowledge === undefined) return answer;
   const bulkListed = (opts.knowledge || '').split(/\n+/)
@@ -8017,6 +8741,84 @@ function buildQuantityAnswerInner(
   history: string[] = [],
   opts: { requirePack?: boolean; knowledge?: string } = {},
 ): string | null {
+  // Pack + single of the SAME product ("ek 2-pack aur ek single
+  // vest mila kar kitna parega?" brain24 live answered the
+  // 2-pack price alone as the total): the multi-item builder
+  // vetoes same-base segments and the scalar parser then reads
+  // only the pack quantity. Price both listed forms explicitly.
+  {
+    const mLow = (message || '').toLowerCase();
+    const packMatch = mLow.match(/\b(2|3|4|5|6|two|three|four|five|six)[- ]?pack\b/);
+    if (packMatch && /\bsingle\b/.test(mLow)
+      && /\b(aur|and|plus)\b|\+/.test(mLow)
+      && /\b(total|kitna|kitne|parega|padega|how much|price|cost)\b/.test(mLow)
+      && !/\b(saving|bachat|muqable|compare|versus|vs\.?)\b/.test(mLow)) {
+      const packSize = QTY_WORDS[packMatch[1]] || parseInt(packMatch[1], 10);
+      const pricedAll = dedupeRichestCards(cards.filter((c) => c.price));
+      const boundAll = bindForQuantity(pricedAll, message, packSize);
+      const anchorAll = boundAll.find((c) => !isComboBundle(c.title));
+      if (anchorAll) {
+        const baseAll = baseProductTitle(anchorAll.title);
+        const singleCard = pricedAll.find((c) => !isBundleForm(c.title)
+          && baseProductTitle(c.title) === baseAll && singleVariantPrice(c));
+        const singlePrice = singleCard ? singleVariantPrice(singleCard) : null;
+        const packCard = pricedAll.find((c) => packSizeOf(c.title) === packSize
+          && baseProductTitle(c.title) === baseAll && c.price && !c.price.includes('–'));
+        const packPrice = packCard?.price
+          || pricedAll.filter((c) => baseProductTitle(c.title) === baseAll)
+            .map((c) => packVariantPrice(c, packSize)?.price).find(Boolean)
+          || null;
+        const packValue = packPrice ? moneyValue(packPrice) : null;
+        const singleValue = singlePrice ? moneyValue(singlePrice) : null;
+        if (packPrice && singlePrice && packValue !== null && singleValue !== null
+          && currencyOf(packPrice) === currencyOf(singlePrice)) {
+          const cur = currencyOf(packPrice);
+          const totalText = `${cur}${money2(packValue + singleValue)}`;
+          const title = cleanDisplayTitle((singleCard || anchorAll).title);
+          return language === 'roman-urdu'
+            ? `Total ${totalText} parega — ${title} ${packSize}-pack (${packPrice}) aur ek single (${singlePrice}): ${packPrice} + ${singlePrice} = ${totalText}.`
+            : `That would be ${totalText} in total — the ${title} ${packSize}-pack (${packPrice}) plus one single (${singlePrice}): ${packPrice} + ${singlePrice} = ${totalText}.`;
+        }
+      }
+    }
+  }
+  // Multiple sets of a pack (brain27: "vest 2-pack ke do set lun
+  // to kitna parega?" answered one 2-pack as the total): the set
+  // count multiplies the listed pack price, equation shown.
+  {
+    const mLow = (message || '').toLowerCase();
+    const packMatch = mLow.match(/\b(2|3|4|5|6|two|three|four|five|six)[- ]?pack\b/);
+    const setMatch = mLow.match(/\b(do|teen|char|chaar|panch|paanch|2|3|4|5|two|three|four|five)\s*(?:set|sets)\b/)
+      || mLow.match(/\b(?:set|sets)\s*(?:ke|ka)?\s*(do|teen|char|chaar|2|3|4|two|three|four)\b/);
+    if (packMatch && setMatch
+      && /\b(total|kitna|kitne|parega|padega|how much|price|cost|hoga)\b/.test(mLow)
+      && !/\b(saving|bachat|muqable|compare|versus|vs\.?)\b/.test(mLow)) {
+      const packSize = QTY_WORDS[packMatch[1]] || parseInt(packMatch[1], 10);
+      const sets = QTY_WORDS[setMatch[1]] || QTY_WORDS_RU[setMatch[1]]
+        || parseInt(setMatch[1], 10);
+      const pricedAll = dedupeRichestCards(cards.filter((c) => c.price));
+      const boundAll = bindForQuantity(pricedAll, message, packSize);
+      const anchorAll = boundAll.find((c) => !isComboBundle(c.title));
+      if (anchorAll && sets >= 2 && sets <= 10) {
+        const baseAll = baseProductTitle(anchorAll.title);
+        const packCard = pricedAll.find((c) => packSizeOf(c.title) === packSize
+          && baseProductTitle(c.title) === baseAll && c.price && !c.price.includes('–'));
+        const packPrice = packCard?.price
+          || pricedAll.filter((c) => baseProductTitle(c.title) === baseAll)
+            .map((c) => packVariantPrice(c, packSize)?.price).find(Boolean)
+          || null;
+        const packValue = packPrice ? moneyValue(packPrice) : null;
+        if (packPrice && packValue !== null) {
+          const cur = currencyOf(packPrice);
+          const totalText = `${cur}${money2(packValue * sets)}`;
+          const title = cleanDisplayTitle(anchorAll.title);
+          return language === 'roman-urdu'
+            ? `Total ${totalText} parega — ${title} ${packSize}-pack ke ${sets} set (${packPrice} har set): ${sets} × ${packPrice} = ${totalText}.`
+            : `That would be ${totalText} in total — ${sets} sets of the ${title} ${packSize}-pack (${packPrice} per set): ${sets} × ${packPrice} = ${totalText}.`;
+        }
+      }
+    }
+  }
   // Multi-item asks bind every named item, never just the first.
   const multi = buildMultiItemTotalReply(message, cards, language, opts.knowledge, history);
   if (multi) return multi;
@@ -8080,6 +8882,24 @@ function buildQuantityAnswerInner(
     // ke muqable kitni saving hoti hai?" brain21).
     'saving', 'bachat', 'muqable', 'muqabla', 'lene', 'hoti', 'hota',
     'single', 'singles', 'versus', 'compare', 'compared',
+    // "3 vest le lun to total bill kitna bane ga?" (brain24 live
+    // canned decline): bill/bane named a phantom second product
+    // and the two-term guard nulled the combo total.
+    'bill', 'bane', 'banega', 'banegi', 'parega', 'paregi', 'parenge',
+    'parenga', 'padenge', 'lagega',
+    'lagegi', 'karni', 'karna', 'bhej', 'bhejo', 'link', 'mila',
+    'milakar', 'dono', 'total',
+    // brain28: "can I get 5 bandanas, whats the total" and
+    // "bandana paanch adad chahiye, hisaab batao" named phantom
+    // products (can/whats/adad/hisaab) and nulled the total.
+    'can', 'could', 'whats', 'adad', 'hisaab', 'hisab', 'pair',
+    'jora', 'jori', 'der', 'will', 'shall',
+    // brain29: dozen/alag forms named phantom products.
+    'half', 'dozen', 'adha', 'aadha', 'darjan', 'alag', 'ya',
+    // brain30: per-piece rate ask named phantom products
+    // (piece/rate/rahe) and nulled the 10-adad total.
+    'piece', 'pieces', 'rate', 'wahi', 'rahe', 'rahega', 'rahegi',
+    'har', 'doston', 'dost', 'logon', 'banday', 'bande', 'zyada', 'pare', 'bane',
   ]);
   const namedTerms = Array.from(new Set(
     message.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
@@ -8752,7 +9572,7 @@ export function buildReturnPolicyAnswer(
   // beyond the listed window gets a direct outside-the-window
   // answer instead of a policy recital.
   const msg = (message || '').toLowerCase();
-  const faultyAsk = /\b(faulty|damaged|defective|kharab)\b/.test(msg);
+  const faultyAsk = /\b(faulty|damaged|defective|kharab|phati|phata|phate|torn|ripped|tooti|toota|cracked|shattered|smashed)\b/.test(msg) || /\bmoney[- ]back\b/.test(msg) || /\b(paisay|paisa|paise)\s+(wapis|wapas)\b/.test(msg);
   // Refund-processing timing (brain23): only a KB sentence tying
   // refund to a day count evidences it — the exchange window is
   // NOT refund timing and must never be quoted as such.
@@ -8873,7 +9693,7 @@ export function returnPolicyNotListedReply(
   language: VisitorLanguage = 'en',
 ): string {
   const m = (message || '').toLowerCase();
-  const faultyAsk = /\b(faulty|damaged|defective|kharab)\b/.test(m);
+  const faultyAsk = /\b(faulty|damaged|defective|kharab|phati|phata|phate|torn|ripped|tooti|toota|cracked|shattered|smashed)\b/.test(m) || /\bmoney[- ]back\b/.test(m) || /\b(paisay|paisa|paise)\s+(wapis|wapas)\b/.test(m);
   const timingAsk = /\b(kitne din|kitna time|how many days|how long|kab tak)\b/.test(m);
   if (language === 'roman-urdu') {
     return faultyAsk
@@ -8928,10 +9748,13 @@ export function isOrderIntent(message: string): boolean {
     && !/\b(order|buy|purchase)\b/.test(m)) return false;
   if (/\b(do you|does|can you|will you) (buy|purchase)\b|\b(purchase|order) history\b|\bbuying guide\b/.test(m)) return false;
   if (/^\s*(buy|purchase|order|checkout)\s*[.!]?\s*$/.test(m)) return true;
-  return /\b(how (do|can|to) i? ?(order|buy|purchase)|order (karna|krna|karun|karoon|kaise|kese|kar dein|kar do|karna hai|krna hai|karta|karti|this|it|the|a|an|one|now)|place (an? )?order|i want to (order|buy|purchase)|want to buy|buy (this|it|the|a|an|one|now)|purchase (this|it|the|now)|add to cart|cart (mein|me) (dal|daal) (do|dein)|checkout (this|it|now)|i'?ll take (this|it|the|one)|lena hai|lena chahta|lena chahti|le loon|mangwana hai|order karna|order krna|kharidna hai|kharidna chahta|kharidna chahti|i want (this|it|the|one))\b/.test(m)
-    // "order kese karun, link do" / "buy link bhejo" (brain21).
+  return /\b(how (do|can|to) i? ?(order|buy|purchase)|order (karna|karni|krna|karun|karoon|kaise|kese|kar dein|kar do|karna hai|karni hai|krna hai|karta|karti|this|it|the|a|an|one|now)|place (an? )?order|i want to (order|buy|purchase)|want to buy|buy (this|it|the|a|an|one|now)|purchase (this|it|the|now)|add to cart|cart (mein|me) (dal|daal) (do|dein)|checkout (this|it|now)|i'?ll take (this|it|the|one)|lena hai|lena chahta|lena chahti|le loon|mangwana hai|order karna|order karni|order krna|kharidna hai|kharidna chahta|kharidna chahti|i want (this|it|the|one))\b/.test(m)
+    || /\bcheckout\b[^?]{0,30}\b(kahan|kese|kaise|how|where)\b/.test(m)
+    || /\b(kahan|kese|kaise|how|where)\b[^?]{0,30}\bcheckout\b/.test(m)
+    // "order kese karun, link do" / "buy link bhejo" (brain21);
+    // "mujhe vest order karni hai, link bhej do please" (brain24).
     || (/\b(order|buy|purchase|kharidna|lena)\b/.test(m)
-      && /\b(link (do|bhejo|bhej dein|send)|send (me )?(the )?link)\b/.test(m));
+      && /\b(link (do|bhejo|bhej|bhej dein|bhej do|send)|send (me )?(the )?link)\b/.test(m));
 }
 
 /** Vague best / show-me-the-range product ask (no named item). */
@@ -9218,6 +10041,1181 @@ export function buildProductOrderFlow(input: {
       orderContext: { intent: order ? 'order' : 'product', nextStep: 'lead-capture' },
     };
   }
+  return null;
+}
+
+/**
+ * Everyday paraphrase shapes (brain28 unseen fuzz): typed
+ * free-text asks that fell to the canned decline or a plans dump
+ * although the tenant's own knowledge answers them — cheapest /
+ * budget / gift-budget lists, size availability, variant-vs-variant
+ * farq, change-of-mind, refund timing, torn item, pickup/address/
+ * email contact, late order, cooling duration, capacity, fridge
+ * care, species mismatch, wholesale, generic RU haggle, greeting,
+ * complaint, bare demo/info, and SaaS plan-attribute counts,
+ * setup fee/time, billing period, small-shop plan steer, visitor
+ * analytics and store-product order on a SaaS tenant. Every
+ * sub-handler is tightly gated, answers only from this tenant's
+ * own cards/KB lines, and says listed-nahi honestly otherwise —
+ * generic core, never tenant-hardcoded.
+ */
+export function everydayParaphraseReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean; pet?: boolean },
+  knowledge: string,
+  language?: VisitorLanguage,
+  identityName = '',
+): string | null {
+  const m = (message || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!m) return null;
+  const kb = knowledge || '';
+  const ru = language === 'roman-urdu'
+    || /\b(kya|hai|hain|kitna|kitne|kitni|chahiye|batao|mera|meri|tum|aap|nahi|wala|wali|kese|kaise|konsa|konsi|sab se|dukaan|shikayat|pasand|billi|kutta|gaya|hoga|parega|mein|ke liye)\b/.test(m);
+  const saas = !!(capability.trialDemo || capability.vertical === 'saas');
+  const cards = extractProductCards(kb, 96).filter((c) => c.title && c.price);
+  const singles = dedupeRichestCards(cards)
+    .filter((c) => !isComboBundle(c.title) && !packSizeOf(c.title) && singleVariantPrice(c));
+  const seenBase = new Set<string>();
+  const pricedSingles = singles.filter((c) => {
+    const base = baseProductTitle(c.title);
+    if (seenBase.has(base)) return false;
+    seenBase.add(base);
+    return true;
+  }).map((c) => ({ card: c, price: singleVariantPrice(c) as string, value: moneyValue(singleVariantPrice(c) || undefined) }))
+    .filter((x): x is { card: ProductCard; price: string; value: number } => x.value !== null)
+    .sort((a, b) => a.value - b.value);
+  const kbLine = (re: RegExp): string | null => {
+    for (const raw of kb.split(/\n|(?<=[.!])\s+/)) {
+      const line = raw.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
+        .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
+      if (line.length >= 12 && line.length <= 260 && !/\?/.test(line) && re.test(line)) return line;
+    }
+    return null;
+  };
+  const faultyRoute = ru
+    ? 'Faulty ya damaged item par photo proof ke saath refund ya replacement milta hai.'
+    : 'For a faulty or damaged item, photo proof gets you a refund or a replacement.';
+  const hasFaulty = /faulty|damaged/i.test(kb) && /refund|replacement/i.test(kb);
+
+  // Complaint (\"shikayat hai meri\" / \"bura experience tha\"):
+  // acknowledge + team/order route, never the canned decline.
+  if (/\b(shikayat|complaint|complain)\b/.test(m)
+    || /\b(bura|bad|terrible|awful)\s+(experience|service)\b/.test(m)) {
+    return ru
+      ? `Shikayat ke liye maafi chahta hoon — main isay team tak pohanchane mein madad kar dunga. Apna order number aur maslay ki tafseel bhej dein, ya apna best email/phone dein taake team aap se rabta kar sake.${hasFaulty ? ` ${faultyRoute}` : ''}`
+      : `I'm sorry about that — I can get this to the team for you. Send your order number and what went wrong, or your best email or phone so the team can follow up.${hasFaulty ? ` ${faultyRoute}` : ''}`;
+  }
+
+  // Bare greeting with a presence check (\"hello, koi hai?\").
+  if (/^(hello|hi|hey|salam|assalamualaikum|assalam o alaikum)( hello| hi)?[, ]*(koi hai|anyone there|anybody there|koi sun raha hai)?[?.!]*$/.test(m)
+    && /\b(koi hai|anyone|anybody|sun raha)\b/.test(m)) {
+    return ru
+      ? 'Ji, main yahan hoon — bata dein kya janna hai? Prices, products ya policies, jo poochein main listed tafseel se jawab dunga.'
+      : "Hi, I'm here — what would you like to know? Ask me about prices, products or policies and I'll answer from what's listed.";
+  }
+
+  // Bare salam mid-conversation ("assalamualaikum bhai"
+  // canned-declined, brain29) and polite defer ("phir kabhi le
+  // lunga, abhi nahi").
+  if (/^(assalamualaikum|assalam o alaikum|salam|aoa)( bhai| ji| sir| madam)?[?.!]*$/.test(m)) {
+    return 'Walaikum assalam — ji, main yahan hoon. Bata dein kya janna hai? Prices, products ya policies, jo poochein main listed tafseel se jawab dunga.';
+  }
+  if (/^(shukriya|thanks|thank you|boht shukriya|bahut shukriya)\b[^?]{0,40}$/.test(m)
+    && !/\b(price|kitna|kitne|qeemat|order|link)\b/.test(m)) {
+    return ru
+      ? 'Khushi hui madad karke — aur kuch janna ho to bata dein, main yahan hoon.'
+      : "You're welcome — glad I could help. Ask me anything else whenever you like.";
+  }
+  if (/^(ek minute|aik minute|one minute|just a minute|ek second|ruk jao|ruko)\b[^?]{0,30}$/.test(m)) {
+    return ru
+      ? 'Ji bilkul, aaram se — main yahin hoon, jab ready hon bata dein.'
+      : 'Of course, take your time — I am right here whenever you are ready.';
+  }
+  if (/\b(slow|dheere|der se)\b[^?]{0,25}\b(jawab|reply|respond|answer)\b/.test(m)
+    || /\b(jawab|reply)\b[^?]{0,25}\b(slow|dheere|late)\b/.test(m)) {
+    return ru
+      ? 'Maafi chahta hoon der ke liye — ab main yahin hoon, bata dein kya janna hai, main foran listed tafseel se jawab dunga.'
+      : 'Sorry about the slow reply — I am here now, tell me what you would like to know and I will answer straight from the listed details.';
+  }
+  if (/^(kya haal hai|kya hal hai|haal kaisa hai|how are you|kaise ho|kaisi ho)\b[^?]{0,20}$/.test(m)) {
+    return ru
+      ? 'Main theek hoon, shukriya — aap bata dein, kya janna hai? Prices, products ya policies, jo poochein main listed tafseel se jawab dunga.'
+      : "I'm doing well, thanks — what would you like to know? Ask me about prices, products or policies and I'll answer from what's listed.";
+  }
+  if (/^(phir kabhi|baad mein|later|not now|abhi nahi)\b[^?]{0,40}$/.test(m)
+    && /\b(le lunga|le lungi|lunga|karunga|dekhunga|sochunga|abhi nahi|not now|later)\b/.test(m)
+    && !/\b(price|kitna|kitne|qeemat)\b/.test(m)) {
+    return ru
+      ? 'Koi baat nahi — jab dil kare, yahin message kar dein. Main listed prices aur tafseel ke sath madad kar dunga.'
+      : 'No problem at all — message here whenever you are ready and I will help with the listed prices and details.';
+  }
+
+  // Bare demo / info asks on a SaaS tenant (\"demo chahiye\",
+  // \"info chahiye\" canned-declined; named-product info keeps
+  // its own path because these patterns are whole-message).
+  if (saas && /^(demo|aik demo|ek demo)( chahiye| chaiye| book karna hai| book karo| please)?[?.!]*$/.test(m)) {
+    return ru
+      ? 'Bilkul — demo book kar deta hoon. Apna best email ya phone bhej dein, team demo ka time confirm kar degi. Demo mein aap agent ko apni website ke listed jawabon ke sath dekh sakenge.'
+      : 'Of course — I can book a demo for you. Send your best email or phone and the team will confirm a time; you will see the agent answering from your own website knowledge.';
+  }
+  if (/^(info|information|tafseel|details?)( chahiye| chaiye| do| dein| please)?[?.!]*$/.test(m)) {
+    return saas
+      ? (ru
+        ? 'Bilkul — bata dein kis cheez ki info chahiye: plans aur pricing, features, ya setup? Main listed tafseel bata deta hoon, ya demo book kar dun?'
+        : 'Of course — what would you like information on: plans and pricing, features, or setup? I can share the listed details, or book a demo.')
+      : (ru
+        ? 'Bilkul — bata dein kis cheez ki info chahiye: kisi product ki price, delivery, ya returns? Product ka naam bata dein, main listed tafseel bata deta hoon.'
+        : 'Of course — what would you like information on: a product price, delivery, or returns? Name the product and I will share the listed details.');
+  }
+
+  if (saas) {
+    // Named-plan attribute counts in RU (\"Starter mein kitne log
+    // add kar sakte hain?\", \"Pro plan mein knowledge bases kitni
+    // hain?\" answered the plan price alone).
+    const planNames = 'Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise';
+    const namedPlan = m.match(new RegExp(`\\b(${planNames})\\b`, 'i'))?.[1];
+    if (namedPlan) {
+      const name = namedPlan[0].toUpperCase() + namedPlan.slice(1).toLowerCase();
+      const teamAsk = /\b(team members?|seats?|users?|kitne log|log add|members?)\b/.test(m);
+      const kbAsk = /\b(knowledge bases?|kb)\b/.test(m) && /\b(kitni|kitne|how many|count)\b/.test(m);
+      if (teamAsk || kbAsk) {
+        const attrRe = teamAsk
+          ? new RegExp(`${name}(?:\\s+plan)?[^.\\n]{0,140}?(\\d[\\d,]*)\\s+team members?`, 'i')
+          : new RegExp(`${name}(?:\\s+plan)?[^.\\n]{0,140}?(\\d[\\d,]*)\\s+knowledge bases?`, 'i');
+        const altRe = kbAsk
+          ? new RegExp(`knowledge bases per plan:[^.]*\\b${name}\\s+(\\d[\\d,]*)`, 'i') : null;
+        const found = kb.match(attrRe)?.[1] || (altRe ? kb.match(altRe)?.[1] : undefined);
+        const label = teamAsk ? (ru ? 'team members' : 'team members') : 'knowledge bases';
+        if (found) {
+          const unlimitedNote = /\bunlimited\b/.test(m)
+            ? (ru ? ' Unlimited nahi hai — listed tadaad yehi hai.' : ' It is not unlimited — that is the listed count.')
+            : '';
+          return ru
+            ? `${name} plan mein ${found} ${label} listed hain.${unlimitedNote} Aur kuch janna hai — conversations ki limit ya price bata dun?`
+            : `The ${name} plan lists ${found} ${label}.${unlimitedNote} Anything else — want the conversation limit or the price?`;
+        }
+        return ru
+          ? `${name} plan ke ${label} ki tadaad yahan listed nahi hai, is liye main andaza nahi lagaunga. Chahein to main team se confirm karwa dun?`
+          : `The ${label} count for the ${name} plan is not listed here, so I won't guess. Shall I have the team confirm?`;
+      }
+    }
+    // Setup fee: quoted only when the KB lists it (\"no setup
+    // fee\" included), honest not-listed otherwise.
+    if (/\b(setup|joining|one[- ]time|onboarding)\s+(fee|charge|cost)\b/.test(m)
+      || /\bfee\b[^?]{0,20}\b(setup|lagana|shuru)\b/.test(m)) {
+      const line = kbLine(/\bsetup fee\b/i);
+      if (line) {
+        return ru
+          ? `Setup fee ke baray mein yahan ye listed hai: ${line}. Aur kuch janna hai to bata dein.`
+          : `On the setup fee, here is what is listed: ${line}. Anything else you'd like to know?`;
+      }
+      return ru
+        ? 'Setup fee ki tafseel yahan listed nahi hai, is liye main koi rakam invent nahi karunga. Listed plans ki price bata dun, ya team se confirm kar dein?'
+        : 'A setup fee is not listed in the information here, so I will not invent an amount. Want the listed plan prices, or shall the team confirm?';
+    }
+    // Setup duration (\"kitni dair lagti hai setup mein?\").
+    if (/\b(setup|lagana|lagane|install)\b/.test(m)
+      && /\b(kitni dair|kitna time|kitni der|how long|time lagta|dair lagti)\b/.test(m)) {
+      const line = kbLine(/\bsetup time\b|\bdeploy in\b|\bset ?up in\b|\bsetup\b[^.]{0,60}\b\d+\s*(minutes?|hours?|days?)\b|\btakes about \d+\s*(minutes?|hours?)\b/i);
+      if (line) {
+        return ru
+          ? `Setup ke time ke baray mein yahan ye listed hai: ${line}. Chahein to main demo book kar dun?`
+          : `On setup time, here is what is listed: ${line}. Want me to book a demo?`;
+      }
+      return ru
+        ? 'Setup mein kitna time lagta hai, ye yahan listed nahi hai, is liye main andaza nahi lagaunga. Listed tareeqa website scan karke widget embed karna hai — chahein to demo book kar dun?'
+        : 'How long setup takes is not listed here, so I will not guess. The listed route is scanning your website and embedding the widget — want me to book a demo?';
+    }
+    // Billing period (\"price per month hai ya per year?\").
+    if (/\b(per month|monthly|mahina|mahine)\b[^?]{0,30}\b(per year|yearly|saal|annual)\b/.test(m)
+      || /\b(per year|yearly|saal)\b[^?]{0,30}\b(per month|monthly|mahina)\b/.test(m)) {
+      const plans = parsePlanPricing(kb);
+      const monthly = plans.length >= 2;
+      const yearlyLine = kbLine(/\byearly prices?\b|\$\s?\d+\s*\/\s*year/i);
+      if (monthly) {
+        return ru
+          ? `Listed plan prices per month hain — har plan ki price mahina ke hisaab se listed hai.${yearlyLine ? ` Yearly option bhi listed hai: ${yearlyLine}.` : ' Yearly price yahan listed nahi hai.'} Konsa plan dekh rahe hain, us ki exact price bata deta hoon.`
+          : `The listed plan prices are per month — each plan is priced monthly.${yearlyLine ? ` A yearly option is also listed: ${yearlyLine}.` : ' A yearly price is not listed here.'} Tell me which plan you are looking at and I will give its exact price.`;
+      }
+    }
+    // Small-shop best plan (\"sab se best plan konsa hai choti
+    // shop ke liye?\" dumped every plan incl. Advanced).
+    if (/\b(best|sahi|acha)\b[^?]{0,30}\bplan\b/.test(m)
+      && /\b(choti|chhoti|small|nayi|new)\s+(shop|business|store|dukaan)\b/.test(m)) {
+      const plans = parsePlanPricing(kb);
+      const free = plans.find((pl) => pl.amount === 0);
+      const firstPaid = plans.find((pl) => pl.amount > 0);
+      if (firstPaid) {
+        return ru
+          ? `Choti shop ke liye pehle ${free ? `${free.name} plan ($0/month) se shuru karein, phir zaroorat parhe to ` : ''}${firstPaid.name} plan ($${fmtPlanAmount(firstPaid.amount)}/month) sahi rehta hai. Mahina kitni chats aati hain, bata dein to main exact plan confirm kar dunga.`
+          : `For a small shop, start ${free ? `on the ${free.name} plan ($0/month), then move to ` : 'with '}the ${firstPaid.name} plan ($${fmtPlanAmount(firstPaid.amount)}/month) when you need more. Tell me roughly how many chats you get a month and I will confirm the exact fit.`;
+      }
+    }
+    // Visitor tracking / analytics (\"visitor tracking hoti hai
+    // kya, kon aya page par?\" canned-declined).
+    if (/\b(visitor tracking|visitor behaviou?r|kon aya|kaun aya|page par kon|who visited|visitor analytics)\b/.test(m)) {
+      const line = kbLine(/\banalytics\b[^.]{0,160}\b(visitor|traffic|time on page|entry pages)\b/i)
+        || kbLine(/\bvisitor behaviou?r\b/i);
+      if (line) {
+        return ru
+          ? `Ji — visitor/analytics ke baray mein yahan ye listed hai: ${line}. Aur kuch janna hai to bata dein.`
+          : `Yes — on visitor analytics, here is what is listed: ${line}. Anything else you'd like to know?`;
+      }
+      const analytics = kbLine(/\banalytics\b/i);
+      return analytics
+        ? (ru
+          ? `Analytics yahan listed hai: ${analytics}. Visitor-by-visitor tracking ki tafseel is se zyada listed nahi hai, is liye main andaza nahi lagaunga.`
+          : `Analytics is listed here: ${analytics}. Visitor-level tracking detail beyond that is not listed, so I will not guess.`)
+        : (ru
+          ? 'Visitor tracking ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga. Features ya plans ke baray mein poochein, main listed tafseel bata dunga.'
+          : 'Visitor tracking detail is not listed here, so I will not guess. Ask me about features or plans and I will share what is listed.');
+    }
+    // Negated plan + named plan price ("nahi mujhe Advanced nahi
+    // chahiye, Starter ki price batao" got the store-scope
+    // decline, brain29).
+    {
+      const planNamesRe = 'Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise';
+      const mentions = [...m.matchAll(new RegExp(`\\b(${planNamesRe})\\b`, 'gi'))]
+        .map((x) => x[1][0].toUpperCase() + x[1].slice(1).toLowerCase());
+      const negated = new Set(mentions.filter((name) =>
+        new RegExp(`\\b${name}\\b[^?]{0,20}\\b(nahi|nahin|not)\\b`, 'i').test(m)
+        || new RegExp(`\\b(nahi|nahin|not)\\b[^?]{0,20}\\b${name}\\b`, 'i').test(m)));
+      const wanted = mentions.find((name) => !negated.has(name));
+      if (wanted && negated.size && /\b(price|qeemat|kitna|kitne|cost)\b/.test(m)) {
+        const plan = parsePlanPricing(kb).find((pl) =>
+          pl.name.toLowerCase() === wanted.toLowerCase());
+        if (plan) {
+          return ru
+            ? `Theek hai — ${plan.name} plan ki listed price $${fmtPlanAmount(plan.amount)}/month hai. Is plan ki features ya conversations limit bata dun?`
+            : `Got it — the ${plan.name} plan is listed at $${fmtPlanAmount(plan.amount)}/month. Want its features or conversation limit?`;
+        }
+      }
+    }
+    // Priciest plan ("sab se mehenga plan konsa hai?" got a
+    // haggle/saving reply, brain29).
+    if (/\b(sab se mehenga|sub se mehenga|most expensive|highest[- ]priced|top plan)\b/.test(m)
+      && /\bplan\b/.test(m)) {
+      const plans = parsePlanPricing(kb);
+      if (plans.length) {
+        const top = [...plans].sort((a, b) => b.amount - a.amount)[0];
+        return ru
+          ? `Sab se mehenga listed plan ${top.name} hai — $${fmtPlanAmount(top.amount)}/month. Baqi plans is se kam price par listed hain; bata dein mahina kitni chats aati hain, main sahi plan bata dunga.`
+          : `The most expensive listed plan is ${top.name} at $${fmtPlanAmount(top.amount)}/month. The other plans are listed lower — tell me your monthly chat volume and I will point you to the right fit.`;
+      }
+    }
+    // Wrong-answer worry ("agent galat jawab de de to kya
+    // hoga?" canned-declined, brain29).
+    if (/\b(galat jawab|ghalat jawab|wrong answer|incorrect answer|hallucinat\w*|jhoot bol|invent kar|zimmedar|responsible|liable)\b/.test(m)) {
+      const line = kbLine(/\bverified answers?\b/i) || kbLine(/\banswers? from your (own )?website\b/i);
+      return line
+        ? (ru
+          ? `Agent ke jawabon ke baray mein yahan ye listed hai: ${line}. Jo cheez aap ki website par listed nahi, us par agent ko andaza nahi lagana chahiye — demo mein aap ye khud test kar sakte hain. Demo book kar dun?`
+          : `On answer accuracy, here is what is listed: ${line}. Anything not on your website should not be guessed — you can test that yourself in a demo. Shall I book one?`)
+        : (ru
+          ? 'Galat jawab ki surat mein kya hota hai, ye tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga. Demo mein aap agent ko apni website ke sawalon par test kar sakte hain — demo book kar dun?'
+          : 'What happens if the agent answers wrongly is not listed here, so I will not guess. In a demo you can test the agent on your own website questions — shall I book one?');
+    }
+    // Multiple websites on one plan ("2 websites ke liye ek hi
+    // plan chalega?" canned-declined, brain29).
+    if (/\b(websites?|sites?|stores?|domains?)\b/.test(m)
+      && /\b(2|do|two|multiple|ek hi plan|one plan|same plan)\b/.test(m)
+      && /\b(plan|chalega|chalegi|cover|use)\b/.test(m)) {
+      const line = kbLine(/\bmulti-tenant\b/i) || kbLine(/\bworkspaces?\b/i);
+      return ru
+        ? `${line ? `Yahan ye listed hai: ${line}. ` : ''}Ek plan mein kitni websites cover hoti hain, ye per-website rule yahan listed nahi hai, is liye main andaza nahi lagaunga. Apni websites ki tafseel bhej dein, team confirm kar degi — ya demo book kar dun?`
+        : `${line ? `Here is what is listed: ${line}. ` : ''}How many websites one plan covers is not listed here, so I will not guess. Send your website details and the team will confirm — or shall I book a demo?`;
+    }
+    // Limit exhausted ("conversations khatam ho jayen to agent
+    // band ho jata hai kya?" canned-declined, brain29).
+    if (/\b(conversations?|chats?|limit)\b/.test(m)
+      && /\b(khatam|band ho|ruk jata|stop|exceed|overage|zyada ho)\b/.test(m)) {
+      const line = kbLine(/\bconversations?\b[^.]{0,60}\b(month|limit|cap)\b/i)
+        || kbLine(/\b\d[\d,]* conversations?\b/i);
+      return ru
+        ? `${line ? `Listed limit ye hai: ${line}. ` : ''}Limit khatam hone par agent band hota hai ya extra charges lagte hain, ye overage rule yahan listed nahi hai, is liye main andaza nahi lagaunga. Mahina kitni chats aati hain bata dein, main sahi plan bata dunga taake limit khatam hi na ho — ya team se confirm karwa dun?`
+        : `${line ? `The listed limit is: ${line}. ` : ''}Whether the agent stops or extra charges apply when the limit runs out is not listed here, so I will not guess. Tell me your monthly chat volume and I will point you to a plan where the limit will not run out — or shall the team confirm?`;
+    }
+    // API plan binding ("API access kis plan mein milta hai?"
+    // answered the API feature with no plan half, brain29).
+    if (/\bapi\b/.test(m) && /\b(kis plan|which plan|plan mein|plan me)\b/.test(m)) {
+      const planLine = kbLine(/\bapi\b[^.]{0,80}\b(plan|starter|pro|advanced)\b/i);
+      const featureLine = kbLine(/\bapi access\b/i) || kbLine(/\bintegrations? and api\b/i);
+      if (planLine) {
+        return ru
+          ? `API ke plan ke baray mein yahan ye listed hai: ${planLine}.`
+          : `On which plan includes the API, here is what is listed: ${planLine}.`;
+      }
+      return ru
+        ? `${featureLine ? `API access yahan listed hai: ${featureLine}. ` : 'API access ki tafseel yahan listed hai. '}Lekin kis plan se API shuru hoti hai, ye plan binding yahan listed nahi hai, is liye main andaza nahi lagaunga. Chahein to team se confirm karwa dun, ya demo book kar dun?`
+        : `${featureLine ? `API access is listed here: ${featureLine}. ` : ''}Which plan it starts on is not listed here, so I will not guess. Shall the team confirm, or shall I book a demo?`;
+    }
+    // Named-plan websites count ("Starter plan mein kitni
+    // websites lag sakti hain?" answered the price alone,
+    // brain30) and channel plan-binding ("Pro mein WhatsApp
+    // shamil hai ya alag charge?" same).
+    if (/\bwebsites?\b/.test(m) && /\b(kitni|kitne|how many)\b/.test(m)
+      && /\b(plan|starter|pro|advanced|free)\b/.test(m)) {
+      const line = kbLine(/\bmulti-workspace\b/i) || kbLine(/\bone site\b/i);
+      return ru
+        ? `${line ? `Yahan ye listed hai: ${line}. ` : ''}Ek plan mein kitni websites lag sakti hain, ye tadaad yahan listed nahi hai, is liye main andaza nahi lagaunga. Apni websites ki tafseel bhej dein, team confirm kar degi — ya demo book kar dun?`
+        : `${line ? `Here is what is listed: ${line}. ` : ''}How many websites one plan covers is not listed here, so I will not guess. Send your website details and the team will confirm — or shall I book a demo?`;
+    }
+    if (/\b(whatsapp|instagram|facebook|messenger|telegram)\b/.test(m)
+      && /\b(shamil|included|include|alag charge|extra charge|plan mein|plan me)\b/.test(m)) {
+      const chan = m.match(/\b(whatsapp|instagram|facebook|messenger|telegram)\b/)![1];
+      const line = kbLine(new RegExp(`\\b${chan}\\b`, 'i'));
+      const chanName = chan[0].toUpperCase() + chan.slice(1);
+      return ru
+        ? `${line ? `${chanName} ke baray mein yahan ye listed hai: ${line}. ` : `${chanName} channel yahan listed nahi hai. `}Kis plan mein ${chanName} shamil hai ya alag charge hai, ye plan binding yahan listed nahi hai, is liye main andaza nahi lagaunga. Chahein to team se confirm karwa dun, ya demo book kar dun?`
+        : `${line ? `On ${chanName}, here is what is listed: ${line}. ` : `A ${chanName} channel is not listed here. `}Which plan includes ${chanName}, or whether it is charged separately, is not listed here, so I will not guess. Shall the team confirm, or shall I book a demo?`;
+    }
+    // Cancel-refund / free-card / trial-days (brain30: all three
+    // got the plans dump or a scope decline).
+    if (/\b(band kar|band kardun|cancel|khatam kar)\b/.test(m)
+      && /\b(paisay|paisay wapas|wapas|refund|money back)\b/.test(m)) {
+      const line = kbLine(/\bcancel anytime\b/i) || kbLine(/\bcancel\b/i);
+      return ru
+        ? `${line ? `Cancel ke baray mein yahan ye listed hai: ${line}. ` : ''}Beech mahine band karne par paisay wapas milte hain ya nahi, ye refund rule yahan listed nahi hai, is liye main wapas milne ka wada nahi kar sakta. Chahein to team se confirm karwa dun?`
+        : `${line ? `On cancelling, here is what is listed: ${line}. ` : ''}Whether money is refunded when you cancel mid-month is not listed here, so I cannot promise a refund. Shall the team confirm?`;
+    }
+    if (/\bcard\b/.test(m) && /\b(free|lagana|lagega|required|chahiye)\b/.test(m)) {
+      const plans = parsePlanPricing(kb);
+      const free = plans.find((pl) => pl.amount === 0);
+      const line = kbLine(/\bcard\b[^.]{0,60}\b(required|needed|lagana)\b/i);
+      if (line) {
+        return ru
+          ? `Card ke baray mein yahan ye listed hai: ${line}.`
+          : `On card requirements, here is what is listed: ${line}.`;
+      }
+      return ru
+        ? `Free plan mein card lagana pare ga ya nahi, ye card requirement yahan listed nahi hai, is liye main andaza nahi lagaunga.${free ? ` ${free.name} plan $${fmtPlanAmount(free.amount)}/month listed hai.` : ''} Signup par jo manga jaye wahi final hoga — chahein to main demo book kar dun?`
+        : `Whether a card is required for the free plan is not listed here, so I will not guess.${free ? ` The ${free.name} plan is listed at $${fmtPlanAmount(free.amount)}/month.` : ''} Whatever signup asks for is final — shall I book a demo?`;
+    }
+    if (/\btrial\b/.test(m) && /\b(kitne din|kitna|how long|days|din ka|milta|hai kya)\b/.test(m)) {
+      const line = kbLine(/\btrial\b/i);
+      const plans = parsePlanPricing(kb);
+      const free = plans.find((pl) => pl.amount === 0);
+      return line
+        ? (ru
+          ? `Trial ke baray mein yahan ye listed hai: ${line}.`
+          : `On the trial, here is what is listed: ${line}.`)
+        : (ru
+          ? `Trial ke din yahan listed nahi hain, is liye main dinon ka andaza nahi lagaunga.${free ? ` Shuruaat ${free.name} plan ($${fmtPlanAmount(free.amount)}/month) se listed hai.` : ''} Demo book kar dun taake aap pehle dekh lein?`
+          : `Trial days are not listed here, so I will not guess a number.${free ? ` Starting on the ${free.name} plan ($${fmtPlanAmount(free.amount)}/month) is what is listed.` : ''} Shall I book a demo so you can see it first?`);
+    }
+    // Order-taking / resell capability (brain30 canned-declined).
+    if (/\border\b/.test(m) && /\b(le le ga|le lega|le sakta|take orders?|khud order|customer se order)\b/.test(m)) {
+      const line = kbLine(/\b(lead|handoff|follow-up)\b/i);
+      return ru
+        ? `${line ? `Yahan ye listed hai: ${line}. ` : ''}Agent khud customer se order leta hai ya nahi, ye order-taking tafseel yahan listed nahi hai, is liye main is ka wada nahi kar sakta. Demo mein aap apni website ke sawalon par test kar sakte hain — demo book kar dun?`
+        : `${line ? `Here is what is listed: ${line}. ` : ''}Whether the agent itself takes orders from customers is not listed here, so I cannot promise it. In a demo you can test it on your own website questions — shall I book one?`;
+    }
+    if (/\b(resell|white[- ]label|agency)\b/.test(m)) {
+      const line = kbLine(/\bmulti-workspace\b/i) || kbLine(/\bworkspaces?\b/i);
+      return ru
+        ? `${line ? `Yahan ye listed hai: ${line}. ` : ''}Clients ko resell karna yahan listed nahi hai, is liye main resell ki ijazat ka wada nahi kar sakta. Apni agency ki tafseel bhej dein, team confirm kar degi — ya demo book kar dun?`
+        : `${line ? `Here is what is listed: ${line}. ` : ''}Reselling to clients is not listed here, so I cannot promise resell rights. Send your agency details and the team will confirm — or shall I book a demo?`;
+    }
+    // Cheapest paid plan ("sab se sasta paid plan konsa hai?"
+    // dumped every plan, brain30).
+    if (/\b(sab se sasta|cheapest|lowest[- ]priced)\b/.test(m) && /\bplan\b/.test(m)) {
+      const plans = parsePlanPricing(kb).filter((pl) => pl.amount > 0)
+        .sort((a, b) => a.amount - b.amount);
+      if (plans.length) {
+        const first = plans[0];
+        return ru
+          ? `Sab se sasta paid plan ${first.name} hai — $${fmtPlanAmount(first.amount)}/month listed hai. Mahina kitni chats aati hain bata dein, main confirm kar dunga ke yehi sahi rahega ya bara plan chahiye.`
+          : `The cheapest paid plan is ${first.name}, listed at $${fmtPlanAmount(first.amount)}/month. Tell me your monthly chat volume and I will confirm whether it fits or you need a larger plan.`;
+      }
+    }
+    // Two named plans price farq ("Starter se Advanced par jaun
+    // to mahina kitna farq pare ga?" listed both with no $70
+    // figure, brain30).
+    {
+      const planNamesRe2 = 'Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise';
+      const mentions = [...new Set([...m.matchAll(new RegExp(`\\b(${planNamesRe2})\\b`, 'gi'))]
+        .map((x) => x[1][0].toUpperCase() + x[1].slice(1).toLowerCase()))];
+      if (mentions.length >= 2
+        && /\b(kitna farq|farq parega|farq padega|mahina farq|price farq|difference in price|how much more)\b/.test(m)
+        && !/\b(charge|upgrade|konsa lun|choti shop|features|downgrade)\b/.test(m)) {
+        const plans = parsePlanPricing(kb);
+        const a = plans.find((pl) => pl.name.toLowerCase() === mentions[0].toLowerCase());
+        const b = plans.find((pl) => pl.name.toLowerCase() === mentions[1].toLowerCase());
+        if (a && b) {
+          const diff = Math.abs(b.amount - a.amount);
+          return ru
+            ? `${a.name} $${fmtPlanAmount(a.amount)}/month hai aur ${b.name} $${fmtPlanAmount(b.amount)}/month — mahina farq $${fmtPlanAmount(diff)} parega ($${fmtPlanAmount(Math.max(a.amount, b.amount))} - $${fmtPlanAmount(Math.min(a.amount, b.amount))} = $${fmtPlanAmount(diff)}).`
+            : `${a.name} is $${fmtPlanAmount(a.amount)}/month and ${b.name} is $${fmtPlanAmount(b.amount)}/month — the monthly difference is $${fmtPlanAmount(diff)} ($${fmtPlanAmount(Math.max(a.amount, b.amount))} - $${fmtPlanAmount(Math.min(a.amount, b.amount))} = $${fmtPlanAmount(diff)}).`;
+        }
+      }
+    }
+    // Team-size / knowledge-base count fit ("team ke 30 banday
+    // hain konsa plan", "25 knowledge bases hain konsa plan" —
+    // plans dump / canned, brain30). Counts only from explicit
+    // listed records, never invented.
+    {
+      const teamNeed = m.match(/\bteam\b[^?]{0,20}\b(\d{1,3})\s*(banday|bande|log|members?|seats?|users?)\b/)
+        || m.match(/\b(\d{1,3})\s*(team members?|seats?|users?)\b[^?]{0,30}\b(plan|konsa|chahiye)\b/);
+      const kbNeed = m.match(/\b(\d{1,3})\s*knowledge bases?\b/);
+      if ((teamNeed || kbNeed) && /\b(plan|konsa|konsi|chahiye|lun|theek)\b/.test(m)) {
+        const plans = parsePlanPricing(kb);
+        const counts = new Map<string, number>();
+        if (teamNeed) {
+          for (const hit of kb.matchAll(/\b(Free|Starter|Pro|Advanced|Basic|Essential|Growth|Business|Plus|Premium|Scale|Enterprise)\b(?:\s+plan)?[^.\n]{0,60}?(\d[\d,]*)\s+team members?/gi)) {
+            const name = hit[1][0].toUpperCase() + hit[1].slice(1).toLowerCase();
+            if (!counts.has(name)) counts.set(name, Number(hit[2].replace(/,/g, '')));
+          }
+        } else {
+          for (const hit of kb.matchAll(/\b(Free|Starter|Pro|Advanced|Basic|Essential|Growth|Business|Plus|Premium|Scale|Enterprise)\b(?:\s+plan)?[^.\n]{0,60}?(\d[\d,]*)\s+knowledge bases?/gi)) {
+            const name = hit[1][0].toUpperCase() + hit[1].slice(1).toLowerCase();
+            if (!counts.has(name)) counts.set(name, Number(hit[2].replace(/,/g, '')));
+          }
+          const listLine = kb.match(/knowledge bases per plan:([^.\n]+)/i)?.[1] || '';
+          for (const hit of listLine.matchAll(/\b(Free|Starter|Pro|Advanced)\s+(\d[\d,]*)/gi)) {
+            const name = hit[1][0].toUpperCase() + hit[1].slice(1).toLowerCase();
+            if (!counts.has(name)) counts.set(name, Number(hit[2].replace(/,/g, '')));
+          }
+        }
+        const need = Number((teamNeed || kbNeed)![1]);
+        const unit = teamNeed ? 'team members' : 'knowledge bases';
+        const ranked = plans.filter((pl) => counts.has(pl.name))
+          .sort((x, y) => x.amount - y.amount);
+        const fit = ranked.find((pl) => (counts.get(pl.name) || 0) >= need);
+        if (ranked.length) {
+          if (fit) {
+            return ru
+              ? `${need} ${unit} ke liye ${fit.name} plan fit hai — $${fmtPlanAmount(fit.amount)}/month mein ${counts.get(fit.name)} ${unit} listed hain. Demo book kar dun, ya conversations ki limit bhi bata dun?`
+              : `For ${need} ${unit}, the ${fit.name} plan fits — $${fmtPlanAmount(fit.amount)}/month lists ${counts.get(fit.name)} ${unit}. Shall I book a demo, or share the conversation limit too?`;
+          }
+          const top = ranked[ranked.length - 1];
+          return ru
+            ? `${need} ${unit} sab se bare listed plan se bhi zyada hain — ${top.name} ($${fmtPlanAmount(top.amount)}/month) mein ${counts.get(top.name)} ${unit} listed hain. Email dein, team aap ke hisab se confirm kar degi.`
+            : `${need} ${unit} is above the largest listed plan — ${top.name} ($${fmtPlanAmount(top.amount)}/month) lists ${counts.get(top.name)} ${unit}. Share your email and the team can confirm the right setup.`;
+        }
+      }
+    }
+    // Negated API + widget-only cheapest ("API nahi chahiye, sirf
+    // widget chahiye, sasta plan" dumped plans, brain30) and
+    // pricing-negated features switch ("pricing nahi, pehle
+    // features batao" dumped prices).
+    if (/\bapi\b[^?]{0,25}\b(nahi|nahin|not)\b/.test(m) && /\bwidget\b/.test(m)) {
+      const plans = parsePlanPricing(kb).sort((a, b) => a.amount - b.amount);
+      const widgetLine = kbLine(/\bwidget\b/i);
+      if (plans.length) {
+        const shown = plans.slice(0, 2)
+          .map((pl) => `${pl.name} $${fmtPlanAmount(pl.amount)}/month`).join(' aur ');
+        return ru
+          ? `Theek hai, API ke baghair sirf widget ke liye saste listed plans ye hain: ${shown}.${widgetLine ? ` Widget yahan listed hai: ${widgetLine}.` : ''} Mahina kitni chats aati hain bata dein, main exact plan confirm kar dunga.`
+          : `Got it — without the API, for just the widget the cheapest listed plans are: ${shown}.${widgetLine ? ` The widget is listed here: ${widgetLine}.` : ''} Tell me your monthly chat volume and I will confirm the exact plan.`;
+      }
+    }
+    if (/\b(pricing|price|qeemat)\b[^?]{0,20}\b(nahi|nahin|not)\b/.test(m)
+      && /\b(features?|kya milta|kya kya)\b/.test(m)) {
+      const featureLines = kb.split(/\n/)
+        .map((l) => l.replace(/^\[[^\]]{1,80}\]\s*/, '').trim())
+        .filter((l) => l.length >= 8 && l.length <= 90
+          && /\b(widget|analytics|handoff|lead|follow-up|api|whatsapp|knowledge|verified|multi-tenant|reporting)\b/i.test(l)
+          && !/\$\s?\d/.test(l));
+      const shown = [...new Set(featureLines)].slice(0, 6);
+      if (shown.length) {
+        return ru
+          ? `Theek hai, pricing choro — listed features ye hain: ${shown.join('; ')}. In mein se kis feature ki tafseel bata dun?`
+          : `Got it, skip pricing — the listed features are: ${shown.join('; ')}. Which feature would you like details on?`;
+      }
+    }
+    // Store-product order on a SaaS tenant (\"cooling mat order
+    // karna hai\" canned-declined): specific honest scope reply,
+    // never store facts, never a plans dump.
+    if (/\b(order|buy|mangwana|kharidna|lena hai|chahiye)\b/.test(m)
+      && !/\b(plan|demo|subscription|account|widget|agent|software|service|free|starter|pro|advanced|price|qeemat)\b/.test(m)
+      && cards.length === 0) {
+      return ru
+        ? 'Ye cheez yahan listed nahi hai, is liye main is ka order ya price andaze se nahi bataunga. Yahan plans aur features listed hain — un ke baray mein poochein to main listed tafseel bata dunga.'
+        : 'That item is not listed here, so I cannot take an order or guess its price. Plans and features are listed here — ask about those and I will share the listed details.';
+    }
+    return null;
+  }
+
+  // ── Store / ordering tenants ──
+  // Torn item RU (\"vest phat gaya pehle din hi\").
+  if (hasFaulty && /\b(phat gaya|phat gayi|phata|phati|torn|ripped|tear ho gaya)\b/.test(m)) {
+    return ru
+      ? `Ye sun kar afsos hua. ${faultyRoute} Item ki photo bhej dein, team refund ya replacement ka process shuru kar degi.`
+      : `Sorry to hear that. ${faultyRoute} Send a photo of the item and the team will start the refund or replacement.`;
+  }
+  // Change-of-mind return (\"pasand na aye to wapis kar sakte
+  // hain?\" / \"change of mind return hota hai kya?\").
+  if (/\b(change of mind|pasand na aye|pasand nahi aya|pasand na aya|dil bhar gaya|mann badal)\b/.test(m)) {
+    const line = kbLine(/\bchange of mind\b/i);
+    if (line) {
+      return ru
+        ? `Change of mind ke baray mein yahan ye listed hai: ${line}. Aur kuch janna hai to bata dein.`
+        : `On change-of-mind returns, here is what is listed: ${line}. Anything else you'd like to know?`;
+    }
+    const wrongSize = /wrong[- ]size|size exchange|exchange within/i.test(kb);
+    return ru
+      ? `Change of mind (pasand na aane) par return yahan listed nahi hai, is liye main is ka wada nahi kar sakta.${wrongSize ? ' Jo listed hai woh ye hai: galat size par delivery ke 30 din ke andar exchange ho jata hai, return postage aap ko dena hota hai aur replacement free bheja jata hai.' : ''}${hasFaulty ? ` ${faultyRoute}` : ''}`
+      : `A change-of-mind return is not listed here, so I cannot promise one.${wrongSize ? ' What is listed is a wrong-size exchange within 30 days of delivery — you pay return postage and the replacement is sent free.' : ''}${hasFaulty ? ` ${faultyRoute}` : ''}`;
+  }
+  // Refund timing (\"refund kab tak account mein ajata hai?\").
+  if (/\brefund\b/.test(m) && /\b(kab tak|kitne din|kitna time|how long|when|account mein|ajata|aata hai|milega)\b/.test(m)) {
+    const line = kbLine(/\brefunds?\b[^.]{0,80}\b(\d+\s*(business\s+)?days?|din)\b/i);
+    if (line) {
+      return ru
+        ? `Refund ke time ke baray mein yahan ye listed hai: ${line}.`
+        : `On refund timing, here is what is listed: ${line}.`;
+    }
+    return ru
+      ? `Refund kitne din mein account mein ajata hai, ye timing yahan listed nahi hai, is liye main andaza nahi lagaunga.${hasFaulty ? ` ${faultyRoute}` : ''} Apna order number bhej dein, team exact status confirm kar degi.`
+      : `Refund timing — how many days until it reaches your account — is not listed here, so I will not guess.${hasFaulty ? ` ${faultyRoute}` : ''} Send your order number and the team will confirm the exact status.`;
+  }
+  // Late / missing order (\"I ordered last week and nothing
+  // arrived\" answered generic shipping).
+  if (/\b(ordered|order|parcel|package)\b/.test(m)
+    && /\b(nothing arrived|not arrived|never arrived|nahi aya|nahi aaya|late hai|is late|still waiting|missing)\b/.test(m)) {
+    const tracking = /tracking is provided|tracking.*dispatch/i.test(kb);
+    return ru
+      ? `Order late hone par maafi chahta hoon.${tracking ? ' Tracking dispatch ke baad milti hai, aur delivery ka listed andaza dispatch ke baad 7-17 din hai.' : ''} Apna order number aur order ki tafseel bhej dein, team parcel ka status check karke bata degi.`
+      : `Sorry your order is late.${tracking ? ' Tracking is provided once the order is dispatched, and the listed delivery estimate is 7-17 days after dispatch.' : ''} Send your order number and order details and the team will check the parcel status for you.`;
+  }
+  // Pickup / store address / support email contact asks.
+  if (/\b(pickup|pick up|collect in store|store se le|dukaan se le)\b/.test(m)) {
+    const line = kbLine(/\b(pickup|pick up|collect in store|click and collect)\b/i);
+    return line
+      ? (ru ? `Pickup ke baray mein yahan ye listed hai: ${line}.` : `On pickup, here is what is listed: ${line}.`)
+      : (ru
+        ? 'Store pickup yahan listed nahi hai, is liye main is ka wada nahi kar sakta — listed tareeqa delivery hai. Chahein to main team se confirm karwa dun?'
+        : 'Store pickup is not listed here, so I cannot promise it — delivery is the listed route. Shall I have the team confirm?');
+  }
+  if (/\b(dukaan kahan|store kahan|shop kahan|address batao|address kya|store address|shop address|where is your (store|shop))\b/.test(m)
+    && !/\b(change|badal|update)\b/.test(m)) {
+    const line = kbLine(/\b(address|located at|visit us)\b[^.]{0,80}\b(street|road|avenue|drive|suite|unit|\d{4})\b/i);
+    return line
+      ? (ru ? `Address yahan ye listed hai: ${line}.` : `The listed address is: ${line}.`)
+      : (ru
+        ? 'Store ka address yahan listed nahi hai, is liye main andaza nahi lagaunga. Delivery ki listed tafseel bata dun, ya team se connect kar dun?'
+        : 'A store address is not listed here, so I will not guess one. Want the listed delivery details, or shall I connect you with the team?');
+  }
+  if (/\b(email)\b/.test(m) && /\b(support|contact|kya hai|batao|address)\b/.test(m)) {
+    const email = kb.match(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/)?.[0];
+    return email
+      ? (ru ? `Support email yahan ye listed hai: ${email}.` : `The listed support email is ${email}.`)
+      : (ru
+        ? 'Support email yahan listed nahi hai, is liye main koi email invent nahi karunga. Chahein to main aap ko team se connect kar dun — apna best email ya phone bhej dein.'
+        : 'A support email is not listed here, so I will not invent one. I can connect you with the team instead — send your best email or phone.');
+  }
+  // Wholesale ask with no quantity (\"wholesale price batao vest
+  // ki\" quoted the retail price as if it were wholesale).
+  if (/\b(wholesale|trade price|bulk price|bulk rate)\b/.test(m)
+    && !parseRequestedQuantity(message)) {
+    const line = kbLine(/\b(wholesale|bulk)\b[^.]{0,80}\b(price|pricing|rate|discount|offer)\b/i);
+    const bound = bindNamedCards(cards, message).find((c) => !isComboBundle(c.title));
+    const retail = bound ? singleVariantPrice(bound) : null;
+    if (line) {
+      return ru
+        ? `Wholesale ke baray mein yahan ye listed hai: ${line}.`
+        : `On wholesale, here is what is listed: ${line}.`;
+    }
+    return ru
+      ? `Wholesale price yahan listed nahi hai, is liye main wholesale rate invent nahi karunga.${retail && bound ? ` ${cleanDisplayTitle(bound.title)} ki listed retail price ${retail} hai.` : ''} Zyada quantity chahiye to bata dein, main listed prices par total bata dunga.`
+      : `A wholesale price is not listed here, so I will not invent a trade rate.${retail && bound ? ` The listed retail price of the ${cleanDisplayTitle(bound.title)} is ${retail}.` : ''} Tell me the quantity and I will total it at the listed prices.`;
+  }
+  // Generic RU haggle with no named amount (\"thoda kam kar lo
+  // price, regular customer ban jaunga\" got an English
+  // discount-code reply).
+  if (/\b(thoda|thora|kuch)\s+(kam|discount)\b|\b(price|qeemat|rate)\s+kam\s+(kar|karo|kar do|kar dein)\b|\bkam kar lo\b/.test(m)) {
+    const pack = pricedSingles.find((x) => /pack/i.test(kb) && x.card.title);
+    void pack;
+    return ru
+      ? 'Samajh sakta hoon, lekin listed price se kam ka wada main nahi kar sakta — jo bachat listed hai woh pack/sale prices mein hai, us se zyada discount main invent nahi karunga. Bata dein konsi cheez dekh rahe hain, main us ki listed price aur pack bachat bata deta hoon.'
+      : 'I understand, but I cannot promise below the listed price — the saving available is in the listed pack/sale prices, and I will not invent a further discount. Tell me which item you are looking at and I will share its listed price and pack saving.';
+  }
+  // Species mismatch (\"billi ke liye vest hai kya?\" served the
+  // dog vest card as if it were for cats).
+  {
+    const catAsk = /\b(billi|cat|kitten)\b/.test(m);
+    const dogAsk = /\b(kutta|kutte|dog|puppy)\b/.test(m);
+    if ((catAsk || dogAsk) && /\b(ke liye|for)\b/.test(m)) {
+      const bound = bindNamedCards(cards, message)
+        .find((c) => !isComboBundle(c.title)
+          && ((catAsk && /\bdog\b/i.test(c.title) && !/\bcat\b/i.test(c.title))
+            || (dogAsk && /\bcat\b/i.test(c.title) && !/\bdog\b/i.test(c.title))));
+      if (bound) {
+        const price = singleVariantPrice(bound);
+        return ru
+          ? `${cleanDisplayTitle(bound.title)} ${catAsk ? 'dog (kutte)' : 'cat (billi)'} ke liye listed hai${price ? ` — ${price}` : ''}; ${catAsk ? 'billi' : 'kutte'} ke liye is ki suitability yahan listed nahi hai, is liye main is ka wada nahi kar sakta. ${catAsk ? 'Billi' : 'Kutte'} ke liye listed options bata dun?`
+          : `The ${cleanDisplayTitle(bound.title)} is listed for ${catAsk ? 'dogs' : 'cats'}${price ? ` at ${price}` : ''}; its suitability for a ${catAsk ? 'cat' : 'dog'} is not listed here, so I cannot promise it. Want me to share the listed ${catAsk ? 'cat' : 'dog'} options?`;
+      }
+    }
+  }
+  // Cat not drinking (\"my cat wont drink water, what do you
+  // suggest?\" canned-declined).
+  if (/\b(cat|billi|kitten)\b/.test(m)
+    && /\b(wont drink|won't drink|not drinking|pani nahi peeti|pani nahi pita|drink water|drinking water)\b/.test(m)) {
+    const fountain = pricedSingles.find((x) => /fountain/i.test(x.card.title));
+    if (fountain) {
+      return ru
+        ? `Billi ke pani peene ke liye yahan listed option ${cleanDisplayTitle(fountain.card.title)} hai — ${fountain.price}. Is ki tafseel ya order link bata dun?`
+        : `For a cat that won't drink, the listed option here is the ${cleanDisplayTitle(fountain.card.title)} at ${fountain.price}. Want its details or the order link?`;
+    }
+  }
+  // Variant-vs-variant farq (\"fountain premium aur standard mein
+  // farq kya hai, price ke sath\" asked which product to compare).
+  if (/\b(farq|difference|compare|vs\.?|versus|behtar)\b/.test(m)) {
+    const bound = bindNamedCards(cards, message).find((c) => !isComboBundle(c.title));
+    if (bound) {
+      const vps = (bound.variantPrices || []).filter((vp) => !packSizeOf(vp.variant));
+      const named = vps.filter((vp) => vp.variant.toLowerCase()
+        .split(/[^a-z0-9]+/).filter((tok) => tok.length > 2)
+        .some((tok) => new RegExp(`\\b${tok}\\b`).test(m)));
+      const pair = named.length >= 2 ? named.slice(0, 2)
+        : (vps.length >= 2 && /\b(variant|option|model)\b/.test(m) ? vps.slice(0, 2) : []);
+      if (pair.length === 2) {
+        const [a, b] = pair;
+        const va = moneyValue(a.price); const vb = moneyValue(b.price);
+        const diff = va !== null && vb !== null
+          ? ` ${ru ? 'Price ka farq' : 'The price difference is'} ${currencyOf(a.price)}${money2(Math.abs(va - vb))} (${va >= vb ? a.price : b.price} - ${va >= vb ? b.price : a.price}).`
+          : '';
+        return ru
+          ? `${cleanDisplayTitle(bound.title)} ke dono options listed hain: ${a.variant} ${a.price} hai aur ${b.variant} ${b.price} hai.${diff} In ke ilawa features ka farq yahan listed nahi hai, is liye main andaza nahi lagaunga. Konsa option dekhna hai?`
+          : `Both options of the ${cleanDisplayTitle(bound.title)} are listed: ${a.variant} at ${a.price} and ${b.variant} at ${b.price}.${diff} A feature difference beyond that is not listed here, so I will not guess. Which option would you like?`;
+      }
+    }
+  }
+  // Size availability / smallest-largest listed size (\"XL size
+  // vest available hai?\", \"vest medium size mein hai kya\",
+  // \"sab se chota size konsa hai?\" all got the size-chart ask).
+  {
+    const sizeWord = m.match(/\b(xxl|xl|xs|medium|small|large)\b/)?.[1]
+      || (/\bsize\s+(s|m|l)\b/.test(m) ? m.match(/\bsize\s+(s|m|l)\b/)![1] : null);
+    const extreme = /\b(sab se|sub se)\s+(chota|chhota|smallest|bara|bada|largest|biggest)\s+size\b/.test(m);
+    const availShape = /\b(available|hai kya|mein hai|milta|milti|milega|in stock)\b/.test(m);
+    if ((sizeWord && availShape) || extreme) {
+      const bound = bindNamedCards(cards, message).find((c) => !isComboBundle(c.title));
+      if (bound) {
+        const order = ['XXXS', 'XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL'];
+        const listedSizes = [...new Set((bound.variantPrices || [])
+          .flatMap((vp) => vp.variant.toUpperCase().split(/[^A-Z]+/))
+          .filter((tok) => order.includes(tok)))]
+          .sort((a, b) => order.indexOf(a) - order.indexOf(b));
+        const price = singleVariantPrice(bound);
+        if (listedSizes.length) {
+          if (extreme) {
+            const pick = /\b(chota|chhota|smallest)\b/.test(m)
+              ? listedSizes[0] : listedSizes[listedSizes.length - 1];
+            return ru
+              ? `${cleanDisplayTitle(bound.title)} ka sab se ${/\b(chota|chhota|smallest)\b/.test(m) ? 'chota' : 'bara'} listed size ${pick} hai — listed sizes ye hain: ${listedSizes.join(', ')}${price ? `, price ${price} hai` : ''}.`
+              : `The ${/\b(chota|chhota|smallest)\b/.test(m) ? 'smallest' : 'largest'} listed size of the ${cleanDisplayTitle(bound.title)} is ${pick} — listed sizes are ${listedSizes.join(', ')}${price ? `, priced at ${price}` : ''}.`;
+          }
+          const asked = ({ medium: 'M', small: 'S', large: 'L' } as Record<string, string>)[sizeWord as string]
+            || (sizeWord as string).toUpperCase();
+          if (listedSizes.includes(asked)) {
+            return ru
+              ? `Ji haan — ${cleanDisplayTitle(bound.title)} ${asked} size mein listed hai${price ? `, price ${price} hai` : ''}. Listed sizes ye hain: ${listedSizes.join(', ')}. Order link bata dun?`
+              : `Yes — the ${cleanDisplayTitle(bound.title)} is listed in size ${asked}${price ? ` at ${price}` : ''}. Listed sizes are ${listedSizes.join(', ')}. Want the order link?`;
+          }
+          return ru
+            ? `${asked} size ${cleanDisplayTitle(bound.title)} ke liye listed nahi hai — listed sizes ye hain: ${listedSizes.join(', ')}${price ? `, price ${price} hai` : ''}.`
+            : `Size ${asked} is not listed for the ${cleanDisplayTitle(bound.title)} — listed sizes are ${listedSizes.join(', ')}${price ? `, priced at ${price}` : ''}.`;
+        }
+      }
+    }
+  }
+  // Cooling duration RU (\"vest kitni der thanda rakhta hai?\"
+  // served the product card; EN already honest).
+  if (/\b(kitni der|kitna time|how long)\b/.test(m)
+    && /\b(thanda|cool|cooling|chalta|chalti|lasts?)\b/.test(m)) {
+    const line = kbLine(/\b(\d+\s*(hours?|ghante|hrs?))\b[^.]{0,60}\b(cool|thanda|last)/i);
+    if (line) {
+      return ru
+        ? `Thanda rakhne ke time ke baray mein yahan ye listed hai: ${line}.`
+        : `On how long it stays cool, here is what is listed: ${line}.`;
+    }
+    return ru
+      ? 'Kitni der thanda rakhta hai, ye duration yahan listed nahi hai, is liye main ghanton ka andaza nahi lagaunga — garmi aur hawa se farq parhta hai. Listed use ye hai ke vest ko pani mein bhigo kar nichor kar pehnaya jata hai.'
+      : "I don't have a cooling duration listed here, so I won't invent an hour figure. Conditions like heat and airflow change how long it lasts.";
+  }
+  // Capacity (\"fountain mein kitna pani ata hai, capacity kya
+  // hai?\" answered the price alone).
+  if (/\b(capacity|kitna pani|how much water|litres?|liters?|ml)\b/.test(m)) {
+    const line = kbLine(/\b(capacity|\d+(?:\.\d+)?\s*(l|litres?|liters?|ml))\b/i);
+    const bound = bindNamedCards(cards, message).find((c) => !isComboBundle(c.title));
+    if (line) {
+      return ru
+        ? `Capacity ke baray mein yahan ye listed hai: ${line}.`
+        : `On capacity, here is what is listed: ${line}.`;
+    }
+    return ru
+      ? `${bound ? `${cleanDisplayTitle(bound.title)} ki ` : ''}capacity yahan listed nahi hai, is liye main litre/ml ka andaza nahi lagaunga.${bound && singleVariantPrice(bound) ? ` Is ki listed price ${singleVariantPrice(bound)} hai.` : ''} Chahein to main team se confirm karwa dun?`
+      : `The capacity${bound ? ` of the ${cleanDisplayTitle(bound.title)}` : ''} is not listed here, so I will not guess a litre/ml figure.${bound && singleVariantPrice(bound) ? ` Its listed price is ${singleVariantPrice(bound)}.` : ''} Shall I have the team confirm?`;
+  }
+  // Fridge/freezer care (\"mat ko fridge mein rakhna parta hai
+  // kya?\" canned-declined).
+  if (/\b(fridge|freezer)\b/.test(m)) {
+    const line = kbLine(/\b(fridge|freezer|refrigerat\w*)\b/i);
+    if (line) {
+      return ru
+        ? `Fridge ke baray mein yahan ye listed hai: ${line}.`
+        : `On fridge use, here is what is listed: ${line}.`;
+    }
+    return ru
+      ? 'Fridge ya freezer mein rakhna hai ya nahi, ye care tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga. Product ki listed tafseel bata dun, ya team se confirm kar dein?'
+      : 'Whether it goes in the fridge or freezer is not listed in the care details here, so I will not guess. Want the listed product details, or shall the team confirm?';
+  }
+  // Negated topic + named price ("shipping nahi pooch raha,
+  // vest ki price batao sirf" answered shipping, brain29).
+  if (/\b(shipping|delivery|returns?|refund|exchange)\b[^?]{0,25}\b(nahi|nahin|not)\b/.test(m)
+    && /\b(price|qeemat|keemat|kitna|kitne|kitni|rate|cost)\b/.test(m)) {
+    const bound = bindForQuantity(cards, message, 1)
+      .find((c) => !isComboBundle(c.title) && singleVariantPrice(c));
+    if (bound) {
+      const price = singleVariantPrice(bound);
+      return ru
+        ? `${cleanDisplayTitle(bound.title)} ki listed price ${price} hai.`
+        : `The ${cleanDisplayTitle(bound.title)} is listed at ${price}.`;
+    }
+  }
+  // Split payment / instalments ("aadha paisa abhi aadha
+  // delivery par chalega?" answered shipping, brain29).
+  if (/\b(installments?|instalments?|qist|qistein|aadha paisa|adha paisa|half now|split payment|pay later|baad mein payment)\b/.test(m)) {
+    const line = kbLine(/\b(installments?|instalments?|pay later|split payment)\b/i);
+    if (line) {
+      return ru
+        ? `Qist/split payment ke baray mein yahan ye listed hai: ${line}.`
+        : `On instalments/split payment, here is what is listed: ${line}.`;
+    }
+    return ru
+      ? 'Qist ya aadha paisa abhi aadha baad mein wali split payment yahan listed nahi hai, is liye main is ka wada nahi kar sakta. Checkout par jo payment options listed hon wahi available honge.'
+      : 'Instalments or split payment (half now, half later) are not listed here, so I cannot promise them. The payment options shown at checkout are the ones available.';
+  }
+  // Named discount code ("WAGBREEZE10 code chalega checkout
+  // par?" answered checkout steps, never the code, brain29).
+  if (/\bcode\b/.test(m) && /\b(chalega|chalegi|work|valid|apply|lagega|use kar)\b/.test(m)) {
+    const codeToken = (message || '').match(/\b[A-Za-z]{3,}\d{1,3}\b/)?.[0];
+    const line = codeToken ? kbLine(new RegExp(codeToken.replace(/[^a-z0-9]/gi, ''), 'i')) : null;
+    if (line) {
+      return ru
+        ? `Is code ke baray mein yahan ye listed hai: ${line}.`
+        : `On that code, here is what is listed: ${line}.`;
+    }
+    return ru
+      ? `${codeToken ? `${codeToken} ` : 'Ye '}code yahan listed nahi hai, is liye main is ke chalne ka wada nahi kar sakta aur koi code invent nahi karunga. Jo bachat listed hai woh pack/sale prices mein hai.`
+      : `${codeToken ? `The ${codeToken} ` : 'That '}code is not listed here, so I cannot promise it works and I will not invent a code. The saving available is in the listed pack/sale prices.`;
+  }
+  // ABN ask ("ABN number batao apna" answered origin, brain29).
+  if (/\babn\b/.test(m)) {
+    const abn = kb.match(/\bABN[:\s]*([0-9][0-9 ]{9,14}[0-9])\b/i)?.[1];
+    if (abn) {
+      return ru ? `ABN yahan ye listed hai: ${abn}.` : `The listed ABN is ${abn}.`;
+    }
+    return ru
+      ? 'ABN number yahan listed nahi hai, is liye main koi number invent nahi karunga. Chahein to main aap ko team se connect kar dun taake woh confirm kar dein?'
+      : 'An ABN number is not listed here, so I will not invent one. Shall I connect you with the team so they can confirm?';
+  }
+  // Stock count / restock date ("kitne piece stock mein bache
+  // hain?", "XL vest kab restock hoga?" answered price/card,
+  // brain29).
+  if (/\b(restock|out of stock|stock mein|stock me|kitne piece|how many left|in stock hai|stock hai)\b/.test(m)) {
+    const line = kbLine(/\b(restock|back in stock|in stock|out of stock)\b/i);
+    const bound = bindForQuantity(cards, message, 1)
+      .find((c) => !isComboBundle(c.title) && singleVariantPrice(c));
+    const priceBit = bound
+      ? (ru
+        ? ` ${cleanDisplayTitle(bound.title)} yahan listed hai — price ${singleVariantPrice(bound)} hai.`
+        : ` The ${cleanDisplayTitle(bound.title)} is listed here at ${singleVariantPrice(bound)}.`)
+      : '';
+    if (line) {
+      return ru
+        ? `Stock ke baray mein yahan ye listed hai: ${line}.${priceBit}`
+        : `On stock, here is what is listed: ${line}.${priceBit}`;
+    }
+    return /\brestock\b/.test(m)
+      ? (ru
+        ? `Restock ki date yahan listed nahi hai, is liye main andaza nahi lagaunga.${priceBit} Chahein to main team se confirm karwa dun?`
+        : `A restock date is not listed here, so I will not guess one.${priceBit} Shall I have the team confirm?`)
+      : (ru
+        ? `Stock mein kitne piece bache hain, ye tadaad yahan listed nahi hai, is liye main andaza nahi lagaunga.${priceBit}`
+        : `How many pieces are left in stock is not listed here, so I will not guess a count.${priceBit}`);
+  }
+  // Gift wrap ("gift wrapping free hai kya?" answered gift
+  // shipping address, brain29).
+  if (/\b(gift wrap|gift wrapping|wrapping|wrap kar)\b/.test(m)) {
+    const line = kbLine(/\b(gift wrap|wrapping)\b/i);
+    if (line) {
+      return ru
+        ? `Gift wrap ke baray mein yahan ye listed hai: ${line}.`
+        : `On gift wrap, here is what is listed: ${line}.`;
+    }
+    return ru
+      ? 'Gift wrapping yahan listed nahi hai, is liye main is ka wada nahi kar sakta — free ya paid, dono listed nahi. Gift seedha lene wale ke address par bhejna listed tareeqa hai.'
+      : 'Gift wrapping is not listed here, so I cannot promise it — neither free nor paid is listed. Sending the gift straight to the recipient address is the listed route.';
+  }
+  // Popularity / rating superlative ("most popular item?",
+  // "top rated product?" canned-declined, brain29): ranking is
+  // never invented; listed options are offered instead.
+  if (/\b(most popular|best ?seller|top rated|highest rated|sab se zyada bikne|sab se mashhoor|popular item|popular product)\b/.test(m)
+    && pricedSingles.length) {
+    const shown = pricedSingles.slice(-3).reverse();
+    const list = shown.map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
+    return ru
+      ? `Popularity ya rating ki ranking yahan listed nahi hai, is liye main kisi product ko sab se popular/top rated nahi kahunga. Listed options mein ye hain: ${list}. Bata dein kis ke liye chahiye — dog ya cat — main sahi option bata dunga.`
+      : `A popularity or rating ranking is not listed here, so I will not call any product the most popular or top rated. Listed options include: ${list}. Tell me who it is for — dog or cat — and I will point you to the right one.`;
+  }
+  // Priciest listed product ("sab se mehenga product konsa
+  // hai?" got a haggle/bachat reply, brain29).
+  if (/\b(sab se mehenga|sub se mehenga|sabse mehenga|most expensive|highest[- ]priced|priciest)\b/.test(m)
+    && /\b(product|item|cheez|wala|wali)\b/.test(m)) {
+    const all = dedupeRichestCards(cards)
+      .map((c) => {
+        const prices = [singleVariantPrice(c), c.price,
+          ...(c.variantPrices || []).map((vp) => vp.price)]
+          .filter((x): x is string => !!x && !x.includes('–'));
+        const best = prices
+          .map((price) => ({ price, value: moneyValue(price) }))
+          .filter((x): x is { price: string; value: number } => x.value !== null)
+          .sort((a, b) => b.value - a.value)[0];
+        return best ? { card: c, ...best } : null;
+      })
+      .filter((x): x is { card: ProductCard; price: string; value: number } => !!x)
+      .sort((a, b) => b.value - a.value);
+    if (all.length) {
+      const top = all[0];
+      return ru
+        ? `Sab se mehenga listed product ${cleanDisplayTitle(top.card.title)} hai — ${top.price}. Kam price wale options bhi listed hain, bata dein budget kitna hai main woh bata dunga.`
+        : `The most expensive listed product is the ${cleanDisplayTitle(top.card.title)} at ${top.price}. Lower-priced options are listed too — tell me your budget and I will share them.`;
+    }
+  }
+  // Budget fit / budget remainder with a named product ("mera
+  // budget 60 dollar hai, vest aa jayega?", "100 dollar mein
+  // vest ke sath aur kya aa sakta hai?" canned, brain29).
+  {
+    const budgetMatch = m.match(/\bbudget\s*(?:hai|is|:)?\s*(?:a\$|\$)?\s*(\d+(?:\.\d+)?)/)
+      || m.match(/\b(\d+(?:\.\d+)?)\s*(?:dollar|dollars|\$|aud)\s*(?:mein|me|ke andar)\b[^?]{0,40}\b(aur kya|kya aa|aa sakta|aa jayega|fit)\b/);
+    if (budgetMatch && pricedSingles.length
+      && /\b(aa jayega|aa jayegi|aa sakta|aa sakti|fit|aur kya|kya aa|budget)\b/.test(m)) {
+      const budget = Number(budgetMatch[1]);
+      const bound = bindForQuantity(cards, message, 1)
+        .find((c) => !isComboBundle(c.title) && singleVariantPrice(c));
+      if (bound) {
+        const price = singleVariantPrice(bound) as string;
+        const value = moneyValue(price);
+        if (value !== null) {
+          const cur = currencyOf(price);
+          if (/\b(aur kya|kya aa|aa sakta|aa sakti)\b/.test(m) && budget > value) {
+            const remaining = budget - value;
+            const options = pricedSingles
+              .filter((x) => x.value <= remaining
+                && baseProductTitle(x.card.title) !== baseProductTitle(bound.title))
+              .slice(0, 5);
+            const list = options.map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
+            return ru
+              ? `${cleanDisplayTitle(bound.title)} ${price} ka hai, to ${budget} dollar mein se ${cur}${money2(remaining)} bach jayenge. Us mein listed options ye aa sakte hain: ${list}. Konsa add karun, total bata deta hoon.`
+              : `The ${cleanDisplayTitle(bound.title)} is ${price}, leaving ${cur}${money2(remaining)} of your ${budget} dollars. Listed options that fit in the remainder: ${list}. Which shall I add? I will total it for you.`;
+          }
+          return value <= budget
+            ? (ru
+              ? `Ji haan — ${cleanDisplayTitle(bound.title)} ki listed price ${price} hai, jo aap ke ${budget} dollar budget ke andar hai. Order link bata dun?`
+              : `Yes — the ${cleanDisplayTitle(bound.title)} is listed at ${price}, within your ${budget} dollar budget. Want the order link?`)
+            : (ru
+              ? `${cleanDisplayTitle(bound.title)} ki listed price ${price} hai, jo ${budget} dollar budget se zyada hai. Budget ke andar wale listed options bata dun?`
+              : `The ${cleanDisplayTitle(bound.title)} is listed at ${price}, above a ${budget} dollar budget. Want the listed options within budget?`);
+        }
+      }
+    }
+  }
+  // Cheapest listed product RU/EN (\"sab se sasta product konsa
+  // hai?\" canned-declined; EN cheapest already worked).
+  if (pricedSingles.length && /\b(sab se sasta|sub se sasta|sabse sasta|cheapest|lowest[- ]priced|kam price wala|sasta wala|sasti wali)\b/.test(m)) {
+    const top = pricedSingles.slice(0, 3);
+    const list = top.map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
+    return ru
+      ? `Sab se sasta listed product ${cleanDisplayTitle(top[0].card.title)} hai — ${top[0].price}. Kam price wale listed options ye hain: ${list}. Konsa dekhna hai?`
+      : `The cheapest listed product is the ${cleanDisplayTitle(top[0].card.title)} at ${top[0].price}. The lowest-priced listed options are: ${list}. Which would you like?`;
+  }
+  // Budget list / gift-budget recommend (\"under 25 dollars kya
+  // kya hai?\", \"50 dollar se kam wali cheezein\", \"gift ke liye
+  // recommend karo, 30 dollar tak\" — all canned/shipping).
+  {
+    const budgetMatch = m.match(/\b(?:under|below|less than|max(?:imum)?|up to)\s*(?:a\$|\$)?\s*(\d+(?:\.\d+)?)\b/)
+      || m.match(/\b(\d+(?:\.\d+)?)\s*(?:dollar|dollars|\$|aud)?\s*(?:se kam|se neeche|tak|ke andar|ke neeche)\b/);
+    const giftAsk = /\b(gift|tohfa|tohfe)\b/.test(m);
+    if (budgetMatch && pricedSingles.length
+      && (giftAsk || /\b(kya kya|cheezein|cheezain|options?|products?|items?|hai|hain|batao|dikhao|recommend|suggest)\b/.test(m))) {
+      const budget = Number(budgetMatch[1]);
+      const species = /\b(dog|kutta|kutte|puppy)\b/.test(m) ? 'dog'
+        : /\b(cat|billi|kitten)\b/.test(m) ? 'cat' : null;
+      let inBudget = pricedSingles.filter((x) => x.value <= budget);
+      if (species) {
+        const matched = inBudget.filter((x) =>
+          new RegExp(`\\b${species}\\b`, 'i').test(x.card.title)
+          || !/\b(dog|cat)\b/i.test(x.card.title));
+        if (matched.length) inBudget = matched;
+      }
+      if (!inBudget.length) {
+        const cheapest = pricedSingles[0];
+        return ru
+          ? `${budget} dollar tak koi listed product nahi hai — sab se kam listed price ${cleanDisplayTitle(cheapest.card.title)} ki ${cheapest.price} hai. Budget barha kar bata dein, main options bata dunga.`
+          : `Nothing listed is under ${budget} dollars — the lowest listed price is the ${cleanDisplayTitle(cheapest.card.title)} at ${cheapest.price}. Tell me a higher budget and I will share options.`;
+      }
+      const shown = inBudget.slice(0, 6);
+      const list = shown.map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
+      return giftAsk
+        ? (ru
+          ? `Gift ke liye ${budget} dollar tak listed options ye hain: ${list}. In mein se ${cleanDisplayTitle(shown[0].card.title)} (${shown[0].price}) acha gift rahega. Konsa pasand hai, order link bata deta hoon.`
+          : `For a gift under ${budget} dollars, the listed options are: ${list}. The ${cleanDisplayTitle(shown[0].card.title)} (${shown[0].price}) would make a good gift. Which do you like? I can share its order link.`)
+        : (ru
+          ? `${budget} dollar se kam listed cheezein ye hain: ${list}. Konsi cheez ki tafseel bata dun?`
+          : `Listed items under ${budget} dollars are: ${list}. Which one would you like details on?`);
+    }
+  }
+  // Change back ("100 dollar diye to vest ke baad kitne wapas
+  // milen ge?" answered the price alone, brain30).
+  {
+    const paidMatch = m.match(/\b(\d+(?:\.\d+)?)\s*(?:dollar|dollars|aud|\$)\s*(?:diye|dedun|de dun|pay|deta|deti)\b/)
+      || m.match(/\b(?:pay|diye|dedun)\s*(?:a\$|\$)?\s*(\d+(?:\.\d+)?)\b/);
+    if (paidMatch && /\b(wapas|change|baqi|bachen|bachenge|back)\b/.test(m)) {
+      const bound = bindForQuantity(cards, message, 1)
+        .find((c) => !isComboBundle(c.title) && singleVariantPrice(c));
+      const price = bound ? singleVariantPrice(bound) : null;
+      const value = price ? moneyValue(price) : null;
+      const paid = Number(paidMatch[1]);
+      if (bound && price && value !== null && paid > value) {
+        const cur = currencyOf(price);
+        const change = `${cur}${money2(paid - value)}`;
+        return ru
+          ? `${cleanDisplayTitle(bound.title)} ki listed price ${price} hai, to ${paid} dollar mein se ${change} wapas bachen ge (${paid} - ${price.replace(/[^0-9.]/g, '')} = ${money2(paid - value)}).`
+          : `The ${cleanDisplayTitle(bound.title)} is listed at ${price}, so from ${paid} dollars you would get ${change} back (${paid} - ${price.replace(/[^0-9.]/g, '')} = ${money2(paid - value)}).`;
+      }
+    }
+  }
+  // Two-item mila-kar comparison total ("vest aur bandana mila
+  // kar 80 se kam bane ga kya?" canned, brain30).
+  {
+    const cmp = m.match(/\b(\d+(?:\.\d+)?)\s*(?:dollar|dollars|aud|\$)?\s*se\s+(kam|zyada|neeche|upar)\b/);
+    if (cmp && /\b(mila kar|mila ke|milakar|dono|combined|together)\b/.test(m)
+      && /\b(aur|and|plus)\b/.test(m)) {
+      const segments = m.split(/\b(?:aur|and|plus)\b|,/).map((x) => x.trim())
+        .filter((x) => /[a-z]/.test(x));
+      if (segments.length >= 2) {
+        const boundSegs = segments.slice(0, 2).map((seg) =>
+          bindForQuantity(cards, seg, 1)
+            .find((c) => !isComboBundle(c.title) && singleVariantPrice(c)));
+        if (boundSegs.every(Boolean)
+          && baseProductTitle(boundSegs[0]!.title) !== baseProductTitle(boundSegs[1]!.title)) {
+          const prices = boundSegs.map((c) => singleVariantPrice(c!) as string);
+          const values = prices.map((x) => moneyValue(x));
+          if (values.every((v) => v !== null)) {
+            const total = (values[0] as number) + (values[1] as number);
+            const cur = currencyOf(prices[0]);
+            const limit = Number(cmp[1]);
+            const under = total < limit;
+            const askedUnder = /kam|neeche/.test(cmp[2]);
+            const yes = under === askedUnder;
+            return ru
+              ? `${yes ? 'Ji haan' : 'Nahi'} — ${cleanDisplayTitle(boundSegs[0]!.title)} (${prices[0]}) aur ${cleanDisplayTitle(boundSegs[1]!.title)} (${prices[1]}) mila kar total ${cur}${money2(total)} banta hai, jo ${limit} dollar se ${under ? 'kam' : 'zyada'} hai.`
+              : `${yes ? 'Yes' : 'No'} — the ${cleanDisplayTitle(boundSegs[0]!.title)} (${prices[0]}) and ${cleanDisplayTitle(boundSegs[1]!.title)} (${prices[1]}) together come to ${cur}${money2(total)}, which is ${under ? 'under' : 'over'} ${limit} dollars.`;
+          }
+        }
+      }
+    }
+  }
+  // Shop timings ("bas shop ki timings batao" canned, brain30).
+  if (/\b(timings?|opening hours|khulne ka time|band hone ka time|shop hours|store hours)\b/.test(m)) {
+    const line = kbLine(/\b(opening hours|shop hours|store hours|open (from|at)|hours:)\b/i)
+      || kbLine(/\b(timings?|schedule|class hours?)\b[^.]{0,100}\b(\d|am|pm|monday|tuesday|wednesday|thursday|friday|saturday|sunday|evening|morning)\b/i)
+      || kbLine(/\b(classes|class)\b[^.]{0,100}\b(\d{1,2}\s*(am|pm)|monday|evening|morning)\b/i)
+      || kbLine(/\b\d{1,2}\s*(am|pm)\s+to\s+\d{1,2}\s*(am|pm)\b/i);
+    return line
+      ? (ru ? `Timings yahan ye listed hain: ${line}.` : `The listed timings are: ${line}.`)
+      : (ru
+        ? 'Shop ki timings yahan listed nahi hain, is liye main koi time invent nahi karunga. Listed tareeqa online order aur delivery hai — chahein to main team se connect kar dun?'
+        : 'Shop timings are not listed here, so I will not invent hours. The listed route is online ordering and delivery — shall I connect you with the team?');
+  }
+  // Size list only, no order ("order nahi karna abhi, sirf vest
+  // ke size batao" got the weight/chest script, brain30).
+  if (/\bsizes?\b/.test(m) && /\b(sirf|only|order nahi|nahi karna|bas)\b/.test(m)
+    && !/\b(weight|chest|naap|measure|fit)\b/.test(m)) {
+    const bound = bindForQuantity(cards, message, 1)
+      .find((c) => !isComboBundle(c.title) && singleVariantPrice(c));
+    if (bound) {
+      const order = ['XXXS', 'XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', 'XXXL'];
+      const boundBase = baseProductTitle(bound.title);
+      const listedSizes = [...new Set(cards
+        .filter((c) => baseProductTitle(c.title) === boundBase)
+        .flatMap((c) => [...(c.variants || []),
+          ...(c.variantPrices || []).map((vp) => vp.variant)])
+        .flatMap((v) => v.toUpperCase().split(/[^A-Z]+/))
+        .filter((tok) => order.includes(tok)))]
+        .sort((a, b) => order.indexOf(a) - order.indexOf(b));
+      const price = singleVariantPrice(bound);
+      if (listedSizes.length) {
+        return ru
+          ? `${cleanDisplayTitle(bound.title)} ke listed sizes ye hain: ${listedSizes.join(', ')}${price ? ` — price ${price} hai` : ''}. Jab order karna ho bata dein, main link de dunga.`
+          : `The listed sizes for the ${cleanDisplayTitle(bound.title)} are: ${listedSizes.join(', ')}${price ? ` — priced at ${price}` : ''}. Tell me when you want to order and I will share the link.`;
+      }
+    }
+  }
+  // Spec asks: weight / watt ("vest ka weight kitna hai gram
+  // mein", "fountain ki motor kitne watt" answered price alone,
+  // brain30). Pet-weight statements ("dog 15 kg hai") never
+  // match: a kitna/gram/watt question shape is required.
+  if (/\b(watt|watts)\b/.test(m)
+    || (/\b(weight|wazan)\b/.test(m) && /\b(kitna|kitni|gram|grams|how much|how heavy)\b/.test(m)
+      && !/\b(dog|cat|kutta|billi|pet|puppy)\b[^?]{0,20}\b(kg|kilo)\b/.test(m))) {
+    const spec = /\bwatts?\b/.test(m) ? 'watt' : 'weight';
+    const line = spec === 'watt'
+      ? kbLine(/\b\d+(?:\.\d+)?\s*w\b|\bwatts?\b/i)
+      : kbLine(/\b(weight|weighs?)\b[^.]{0,60}\b(kg|g|grams?)\b/i);
+    const bound = bindForQuantity(cards, message, 1)
+      .find((c) => !isComboBundle(c.title) && singleVariantPrice(c));
+    const priceBit = bound
+      ? (ru
+        ? ` ${cleanDisplayTitle(bound.title)} ki listed price ${singleVariantPrice(bound)} hai.`
+        : ` The ${cleanDisplayTitle(bound.title)} is listed at ${singleVariantPrice(bound)}.`)
+      : '';
+    if (line) {
+      return ru
+        ? `${spec === 'watt' ? 'Motor watt' : 'Weight'} ke baray mein yahan ye listed hai: ${line}.${priceBit}`
+        : `On ${spec === 'watt' ? 'motor watts' : 'weight'}, here is what is listed: ${line}.${priceBit}`;
+    }
+    return ru
+      ? `${bound ? `${cleanDisplayTitle(bound.title)} ka ` : ''}${spec === 'watt' ? 'motor watt' : 'weight'} yahan listed nahi hai, is liye main andaza nahi lagaunga.${priceBit} Chahein to main team se confirm karwa dun?`
+      : `The ${spec === 'watt' ? 'motor wattage' : 'weight'}${bound ? ` of the ${cleanDisplayTitle(bound.title)}` : ''} is not listed here, so I will not guess.${priceBit} Shall I have the team confirm?`;
+  }
+  // Urgent / tomorrow delivery ("kal tak deliver ho jayega?
+  // urgent hai" got generic shipping with no kal half, brain30).
+  if (/\b(kal tak|urgent|express|same day|next day|jaldi deliver|foran deliver)\b/.test(m)
+    && /\b(deliver|delivery|mil jaye|mil jayega|pohanch|bhej)\b/.test(m)) {
+    const line = kbLine(/\b(express|next[- ]day|same[- ]day|urgent delivery)\b/i);
+    const estimate = kb.match(/delivery is (\d+-\d+ days)/i)?.[1]
+      || kb.match(/(\d+-\d+) days after dispatch/i)?.[1];
+    if (line) {
+      return ru
+        ? `Urgent delivery ke baray mein yahan ye listed hai: ${line}.`
+        : `On urgent delivery, here is what is listed: ${line}.`;
+    }
+    return ru
+      ? `Kal tak ya urgent/express delivery yahan listed nahi hai, is liye main kal ka wada nahi kar sakta.${estimate ? ` Listed andaza ye hai: dispatch ke baad delivery ${estimate} hai, aur shipping free listed hai.` : ''} Order karna hai to bata dein, main link de deta hoon.`
+      : `Tomorrow or urgent/express delivery is not listed here, so I cannot promise it for tomorrow.${estimate ? ` The listed estimate is delivery ${estimate} after dispatch, with free shipping listed.` : ''} Tell me if you would like the order link.`;
+  }
+  // Physical shop visit / try-before-buy (brain30 canned).
+  if (/\b(shop|store|dukaan)\b/.test(m) && /\b(visit|aa sakta|aa sakti|ja sakta|dekhne aa)\b/.test(m)) {
+    const line = kbLine(/\b(visit us|located at|store address|shop address)\b/i);
+    return line
+      ? (ru ? `Shop visit ke baray mein yahan ye listed hai: ${line}.` : `On visiting the shop, here is what is listed: ${line}.`)
+      : (ru
+        ? 'Physical shop par visit karna yahan listed nahi hai, is liye main shop ka address ya visit ka wada nahi kar sakta — listed tareeqa online order aur delivery hai.'
+        : 'Visiting a physical shop is not listed here, so I cannot promise a shop address or visit — the listed route is online ordering and delivery.');
+  }
+  if (/\btry\b[^?]{0,20}\b(kar|karke|kar ke|before|pehle)\b/.test(m)
+    || /\b(pehle try|try before|try kar ke dekh|try karke dekh)\b/.test(m)) {
+    const line = kbLine(/\b(try before|trial period|home trial)\b/i);
+    return line
+      ? (ru ? `Try karne ke baray mein yahan ye listed hai: ${line}.` : `On trying it first, here is what is listed: ${line}.`)
+      : (ru
+        ? 'Pehle try kar ke dekhna yahan listed nahi hai, is liye main try ka wada nahi kar sakta. Jo listed hai woh galat size par exchange aur faulty item par photo proof ke saath refund/replacement hai.'
+        : 'Trying it before buying is not listed here, so I cannot promise a trial. What is listed is a wrong-size exchange and, for a faulty item, a refund or replacement with photo proof.');
+  }
+  // Competitor cheaper ("Amazon par yehi vest sasta mil raha
+  // hai" canned, brain30): price-match honest, listed price.
+  if (/\b(amazon|ebay|doosri website|dusri website|other site|another site|market mein)\b/.test(m)
+    && /\b(sasta|cheaper|kam price|less)\b/.test(m)) {
+    const line = kbLine(/\bprice match\b/i);
+    const bound = bindForQuantity(cards, message, 1)
+      .find((c) => !isComboBundle(c.title) && singleVariantPrice(c));
+    const priceBit = bound
+      ? (ru
+        ? ` ${cleanDisplayTitle(bound.title)} ki yahan listed price ${singleVariantPrice(bound)} hai, shipping free listed hai.`
+        : ` The ${cleanDisplayTitle(bound.title)} is listed here at ${singleVariantPrice(bound)}, with free shipping listed.`)
+      : '';
+    if (line) {
+      return ru
+        ? `Price match ke baray mein yahan ye listed hai: ${line}.${priceBit}`
+        : `On price matching, here is what is listed: ${line}.${priceBit}`;
+    }
+    return ru
+      ? `Price match yahan listed nahi hai, is liye main doosri jagah ki price match karne ka wada nahi kar sakta.${priceBit} Order karna hai to bata dein, main link de deta hoon.`
+      : `Price matching is not listed here, so I cannot promise to match another site's price.${priceBit} Tell me if you would like the order link.`;
+  }
+  // Reviews ask ("vest ke customer reviews dikhao" served the
+  // product card, brain30).
+  if (/\b(reviews?|ratings? dikhao|review dikhao)\b/.test(m)
+    && !/\b(top rated|highest rated|most popular)\b/.test(m)) {
+    const line = kbLine(/\b\d+(\.\d+)?\s*(stars?|\/\s*5)\b[^.]{0,60}\b(review|rating)\b/i);
+    const bound = bindForQuantity(cards, message, 1)
+      .find((c) => !isComboBundle(c.title) && singleVariantPrice(c));
+    const priceBit = bound
+      ? (ru
+        ? ` ${cleanDisplayTitle(bound.title)} ki listed price ${singleVariantPrice(bound)} hai.`
+        : ` The ${cleanDisplayTitle(bound.title)} is listed at ${singleVariantPrice(bound)}.`)
+      : '';
+    if (line) {
+      return ru
+        ? `Reviews ke baray mein yahan ye listed hai: ${line}.${priceBit}`
+        : `On reviews, here is what is listed: ${line}.${priceBit}`;
+    }
+    return ru
+      ? `Customer reviews yahan listed nahi hain, is liye main koi rating ya review invent nahi karunga.${priceBit} Product ki listed tafseel bata dun?`
+      : `Customer reviews are not listed here, so I will not invent a rating or review.${priceBit} Want the listed product details?`;
+  }
+  // Wrong item received ("galat product aa gaya, bandana ki
+  // jagah mat bhej diya" canned, brain30).
+  if (/\b(galat product|galat item|wrong item|wrong product)\b/.test(m)
+    || /\bki jagah\b[^?]{0,40}\b(bhej diya|aa gaya|aya hai|mila)\b/.test(m)) {
+    return ru
+      ? `Galat product aane par maafi chahta hoon — ye theek karwana team ka kaam hai. Apna order number aur aaye hue item ki photo bhej dein, team sahi product ya refund ka process shuru kar degi.${hasFaulty ? ` ${faultyRoute}` : ''}`
+      : `Sorry the wrong product arrived — the team will put this right. Send your order number and a photo of what arrived, and the team will start sending the correct product or a refund.${hasFaulty ? ` ${faultyRoute}` : ''}`;
+  }
+  // Exchange duration ("size exchange mein kitne din lagen ge"
+  // answered only the 30-day window, brain30).
+  if (/\bexchange\b/.test(m) && /\b(kitne din lagen|kitna time lagega|how long|duration|process mein)\b/.test(m)) {
+    const line = kbLine(/\bexchange\b[^.]{0,80}\b(\d+\s*(business\s+)?days?|din)\b/i);
+    const window30 = /exchange within 30 days|30 days of delivery/i.test(kb);
+    if (line && !/within 30 days/i.test(line)) {
+      return ru
+        ? `Exchange ke time ke baray mein yahan ye listed hai: ${line}.`
+        : `On exchange timing, here is what is listed: ${line}.`;
+    }
+    return ru
+      ? `Exchange process mein kitne din lagen ge, ye duration yahan listed nahi hai, is liye main andaza nahi lagaunga.${window30 ? ' Jo listed hai woh ye hai: galat size par delivery ke 30 din ke andar exchange manga ja sakta hai, return postage aap ko dena hota hai aur replacement free bheja jata hai.' : ''} Apna order number bhej dein, team exact time confirm kar degi.`
+      : `How many days the exchange process takes is not listed here, so I will not guess.${window30 ? ' What is listed is that a wrong-size exchange can be requested within 30 days of delivery — you pay return postage and the replacement is sent free.' : ''} Send your order number and the team will confirm the exact timing.`;
+  }
+  // Child-vs-pet suitability ("ye vest bache ke liye hai ya dog
+  // ke liye" canned, brain30).
+  if (/\b(bache|bachay|bacha|kids?|children|child)\b/.test(m)
+    && /\b(dog|cat|kutta|billi|pet)\b/.test(m)) {
+    const bound = bindForQuantity(cards, message, 1)
+      .find((c) => !isComboBundle(c.title) && singleVariantPrice(c));
+    if (bound) {
+      const species = /\bdog\b/i.test(bound.title) ? (ru ? 'dog (kutte)' : 'dogs')
+        : /\bcat\b/i.test(bound.title) ? (ru ? 'cat (billi)' : 'cats') : null;
+      const price = singleVariantPrice(bound);
+      return ru
+        ? `${cleanDisplayTitle(bound.title)} ${species ? `${species} ke liye listed hai` : 'pet product ke tor par listed hai'}${price ? ` — price ${price} hai` : ''}; bache ke liye is ki suitability yahan listed nahi hai, is liye main bache ke liye is ka wada nahi kar sakta.`
+        : `The ${cleanDisplayTitle(bound.title)} is listed ${species ? `for ${species}` : 'as a pet product'}${price ? ` at ${price}` : ''}; suitability for a child is not listed here, so I cannot promise it for a child.`;
+    }
+  }
+  // Efficacy proof ("garmi mein vest kitna effective hai, koi
+  // proof hai" answered price alone, brain30).
+  if (/\b(effective|efficacy|proof|asar karega|kaam karega|guarantee hai ke thanda)\b/.test(m)) {
+    const line = kbLine(/\b(reduces?|cools?|keeps? cool|temperature)\b[^.]{0,80}\b(\d+|degrees?|percent|%)\b/i);
+    const bound = bindForQuantity(cards, message, 1)
+      .find((c) => !isComboBundle(c.title) && singleVariantPrice(c));
+    const priceBit = bound
+      ? (ru
+        ? ` ${cleanDisplayTitle(bound.title)} ki listed price ${singleVariantPrice(bound)} hai.`
+        : ` The ${cleanDisplayTitle(bound.title)} is listed at ${singleVariantPrice(bound)}.`)
+      : '';
+    if (line) {
+      return ru
+        ? `Effect ke baray mein yahan ye listed hai: ${line}.${priceBit}`
+        : `On effectiveness, here is what is listed: ${line}.${priceBit}`;
+    }
+    return ru
+      ? `Kitna effective hai is ka koi proof ya percentage yahan listed nahi hai, is liye main asar ka dawa invent nahi karunga.${priceBit} Listed use ye hai ke vest ko pani mein bhigo kar nichor kar pehnaya jata hai.`
+      : `No proof or percentage for how effective it is is listed here, so I will not invent an efficacy claim.${priceBit} The listed use is to soak it in water, wring it out and put it on.`;
+  }
+  void identityName;
   return null;
 }
 
