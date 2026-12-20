@@ -87,7 +87,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
   termInText, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply,
@@ -4154,6 +4154,48 @@ buyingIntentDetected: memory.buyingIntentDetected,
         if (advancedAnswer) groundingKnowledge = `${groundingKnowledge}\n${dump}`;
       }
     } catch {}
+  }
+  // Policy facts still missing (live brain25: faulty-refund RU ->
+  // EN handoff, damaged EN -> shipping answer; the faulty chunk
+  // sat outside ranked subset AND dump slice): one targeted
+  // policy retrieval, then an honest language-matched not-listed
+  // reply — never a shipping answer or a wrong-language handoff
+  // for a faulty/refund ask. A generic canned decline computed
+  // from the thin ranked subset must not outrank the composed
+  // policy answer either. Not gated on capability.ordering:
+  // capability resolves from the ranked subset, where a
+  // shipping-only pool reads ordering=false for a real store.
+  // SaaS refund keeps its own scope reply + trialDemo gate.
+  if (tenantOwnKnowledge && isReturnPolicyAsk(routingMessage)
+    && (!advancedAnswer
+      || (/\b(faulty|damaged|defective|kharab)\b/i.test(routingMessage)
+        && !/\b(faulty|damaged)\b/i.test(advancedAnswer)))) {
+    if (kbProvider?.getRelevantKnowledge) {
+      try {
+        const policyKnowledge = await Promise.race([
+          kbProvider.getRelevantKnowledge(
+            'faulty damaged refund replacement photo return policy',
+            tenantId || 'default'),
+          new Promise<string>((resolve) => setTimeout(() => resolve(''), 1_400)),
+        ]);
+        if (policyKnowledge) {
+          const merged = `${groundingKnowledge}\n${policyKnowledge}`;
+          const retry = buildReturnPolicyAnswer(merged, visitorLanguage, routingMessage);
+          if (retry && (!advancedAnswer || /\b(faulty|damaged)\b/i.test(retry))) {
+            advancedAnswer = retry;
+            groundingKnowledge = merged;
+          }
+        }
+      } catch {}
+    }
+    if (!advancedAnswer && !capability.trialDemo) {
+      advancedAnswer = returnPolicyNotListedReply(routingMessage, visitorLanguage);
+    }
+  }
+  if (advancedAnswer && declineReply && !fillerReply && !capabilityReply
+    && (isReturnPolicyAsk(routingMessage) || isWrongSizeAsk(routingMessage))
+    && /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(declineReply)) {
+    declineReply = null;
   }
   // Size-list ask: ranked chunks may carry no variant lines, so the
   // qualifying ask answered with no sizes at all live (eval Q14).
