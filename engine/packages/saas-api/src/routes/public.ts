@@ -357,7 +357,8 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
           // Record the honest outcome on the booking (not_configured
           // when only the console provider exists), same as staff
           // confirm/decline notifications.
-          notifyVisitor(booking, (payload) => getEmailService().send(payload), 'BurFlow', new Date(), isEmailConfigured())
+          notifyVisitor(booking, (payload) => getEmailService().send(payload), 'BurFlow', new Date(), isEmailConfigured(),
+            { replyTo: process.env.SALES_NOTIFY_EMAIL || process.env.EMAIL_REPLY_TO })
             .then((outcome) => {
               try {
                 // Merge ONLY the outcome into the fresh booking: the
@@ -386,6 +387,7 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
         ].filter(Boolean).join('\n');
         getEmailService().send({
           to: notifyTo,
+          replyTo: normalizedEmail || undefined,
           subject: `New ${source} lead from BurFlow site`,
           text: summary,
           html: `<pre>${summary.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre>`,
@@ -518,7 +520,9 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
         const re = new RegExp(`<${tag}[^>]*\\s${attr}=["']([^"']*)["'][^>]*>`, 'gi');
         const results: string[] = [];
         let m: RegExpExecArray | null;
-        while ((m = re.exec(html))) results.push(m[1].trim());
+        // Cap during extraction, not after (scanner P1-2): a link-farm
+        // page must not build an unbounded array first.
+        while ((m = re.exec(html)) && results.length < 500) results.push(m[1].trim());
         return results;
       };
 

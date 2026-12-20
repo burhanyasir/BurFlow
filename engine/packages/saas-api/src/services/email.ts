@@ -16,6 +16,62 @@ export interface EmailPayload {
    * dedupe window.
    */
   idempotencyKey?: string;
+  /**
+   * Where a human reply should land. Visitor-facing mail (booking,
+   * reminder, follow-up) sets this to the tenant's own inbox and
+   * owner alerts set it to the visitor's address; without it replies
+   * went to the global BurFlow sender and the tenant never saw them
+   * (including "reply STOP" opt-outs no one recorded). Providers fall
+   * back to EMAIL_REPLY_TO env when a payload carries none.
+   */
+  replyTo?: string;
+}
+
+const REPLY_TO_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+
+/** First syntactically valid single address from candidates (each may
+ *  be a comma-separated list, e.g. widget notificationEmail). Header
+ *  injection / malformed values are dropped, never forwarded. */
+export function firstValidEmail(
+  ...candidates: Array<string | string[] | null | undefined>
+): string | undefined {
+  for (const candidate of candidates) {
+    const values = Array.isArray(candidate) ? candidate : [candidate];
+    for (const value of values) {
+      for (const part of String(value || '').split(',')) {
+        const email = part.trim();
+        if (REPLY_TO_RE.test(email)) return email;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Reply-To resolution: explicit per-tenant/per-message candidates
+ *  first, then the operator-wide EMAIL_REPLY_TO env. Undefined means
+ *  no honest reply path exists — templates must not invite replies. */
+export function resolveReplyTo(
+  ...candidates: Array<string | string[] | null | undefined>
+): string | undefined {
+  return firstValidEmail(...candidates, process.env.EMAIL_REPLY_TO);
+}
+
+/**
+ * Can the configured sender deliver to arbitrary customers? Resend's
+ * onboarding sender (onboarding@resend.dev) only delivers to the
+ * Resend account owner, and an unset/malformed EMAIL_FROM falls back
+ * to it — so key-configured is NOT customer-deliverable. A non-
+ * resend.dev sender still needs its domain verified in Resend
+ * (SPF/DKIM, an ops step); this only rules out the known-undeliverable
+ * shapes so boot/health can say so instead of failing per-email.
+ */
+export function isCustomerDeliverableSender(
+  from: string | null | undefined = process.env.EMAIL_FROM,
+): boolean {
+  const value = String(from || '').trim();
+  if (!value || /resend\.dev/i.test(value)) return false;
+  const match = value.match(/<([^<>]+)>/) || value.match(/^(\S+@\S+)$/);
+  return !!match && REPLY_TO_RE.test(match[1].trim());
 }
 
 /**
@@ -101,6 +157,7 @@ export class ConsoleEmailProvider implements EmailService {
     // links. Metadata only, in every environment.
     console.log('=== Email Service (console provider, body not logged) ===');
     console.log(`To: ${payload.to}`);
+    if (payload.replyTo) console.log(`Reply-To: ${payload.replyTo}`);
     console.log(`Subject: ${payload.subject}`);
     console.log(`Body: ${payload.text.length} chars (redacted)`);
     console.log('=== End Email ===');

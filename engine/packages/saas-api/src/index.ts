@@ -77,7 +77,7 @@ import { createHardeningRoutes } from './routes/hardening';
 import { validateUUID } from './middleware/validate';
 import { errorHandler, requestContextMiddleware, createNotFoundHandler } from './middleware/structured-error';
 import { createQuotaGuard } from './middleware/quota-guard';
-import { setEmailProvider, getEmailService, isEmailConfigured } from './services/email';
+import { setEmailProvider, getEmailService, isEmailConfigured, isCustomerDeliverableSender, resolveReplyTo } from './services/email';
 import { startReminderScheduler } from './services/reminder-dispatch';
 import { ResendEmailProvider } from './services/resend-email';
 import { createAnalyticsRoutes } from './routes/analytics';
@@ -179,11 +179,15 @@ if (RESEND_API_KEY) {
   // be rejected by the provider — say so loudly at every boot instead
   // of letting it fail silently per-email.
   const emailFrom = process.env.EMAIL_FROM || '';
-  if (NODE_ENV === 'production' && (!emailFrom || emailFrom.includes('resend.dev'))) {
+  if (NODE_ENV === 'production' && !isCustomerDeliverableSender(emailFrom)) {
     logger.error(
-      { emailFrom: emailFrom || '(unset)' },
-      'EMAIL_FROM is unset or on resend.dev — Resend will only deliver to the account owner. Verify a sending domain in Resend and set EMAIL_FROM to an address on it, or customer auth/invite email will not arrive.',
+      { emailFrom: emailFrom || '(unset)', emailDeliverableToCustomers: false },
+      'EMAIL_FROM is unset, malformed or on resend.dev — Resend will only deliver to the account owner. Verify a sending domain in Resend and set EMAIL_FROM to an address on it, or customer auth/invite/booking email will not arrive. NOT sell-ready until this is set.',
     );
+  } else if (NODE_ENV === 'production') {
+    logger.info(
+      { emailDeliverableToCustomers: true, replyToConfigured: !!resolveReplyTo() },
+      'Email sender is on a non-resend.dev domain (domain must be verified in Resend); per-tenant Reply-To is wired, EMAIL_REPLY_TO is the operator fallback');
   }
 } else if (NODE_ENV === 'production') {
   throw new Error('RESEND_API_KEY is required in production for sending auth emails (signup, password reset, verification). Set RESEND_API_KEY (SENDGRID_API_KEY is accepted as a legacy fallback).');
@@ -804,7 +808,10 @@ app.use('/api/webhooks/whatsapp', createWhatsAppRoutes({
   kbProvider: chatKbProvider,
   // leadRepo is required for WhatsApp STOP recording and multi-turn
   // booking draft restore; without it both silently no-oped in prod.
-  leadOptions: { leadService, leadRepo, webhookRepo, webhookDeliveryRepo, getNotificationConfig: (tenantId) => widgetConfigRepo.get(tenantId) },
+  // notifyLeadCaptured = same resolver as chat (tenant email + team
+  // fallback + Settings toggle/Slack); raw widget config alone left
+  // default tenants with no WhatsApp lead alert at all.
+  leadOptions: { leadService, leadRepo, webhookRepo, webhookDeliveryRepo, notifyLeadCaptured, getNotificationConfig: (tenantId) => widgetConfigRepo.get(tenantId) },
   widgetConfigRepo,
   whatsappClient: process.env.WHATSAPP_PHONE_NUMBER_ID && process.env.WHATSAPP_TOKEN
     ? new WhatsAppClient({ phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID, token: process.env.WHATSAPP_TOKEN })
@@ -1014,6 +1021,10 @@ if (require.main === module) {
         leadRepo,
         send: (payload) => getEmailService().send(payload),
         emailConfigured: isEmailConfigured,
+        replyToForTenant: (tenantId) =>
+          widgetConfigRepo.get(tenantId)?.notificationEmail
+          || tenantRepo.findById(tenantId)?.notificationEmail,
+        businessNameForTenant: (tenantId) => tenantRepo.findById(tenantId)?.name,
         listTenantIds: () => (db.prepare('SELECT id FROM tenants').all() as Array<{ id: string }>).map((r) => r.id),
       });
       if (reminderSchedulerTimer) {

@@ -5,7 +5,7 @@
  * Honesty: a notification is only "sent" when the provider accepted it;
  * callers record the returned outcome, never assume it.
  */
-import { sanitizeEmailSubject, type EmailPayload } from './email';
+import { resolveReplyTo, sanitizeEmailSubject, type EmailPayload } from './email';
 
 export const BOOKING_STATUSES = [
   'requested', 'confirmed', 'declined', 'cancelled', 'completed', 'no_show',
@@ -43,13 +43,22 @@ function slotLine(b: LifecycleBooking): string {
   return parts.length ? parts.join(' ') : 'the time you requested';
 }
 
+export interface VisitorMailOptions {
+  /** Tenant inbox a visitor reply should land in. When no honest
+   *  reply path exists (no tenant inbox, no EMAIL_REPLY_TO), copy
+   *  must not invite an email reply nobody will read. */
+  replyTo?: string | null;
+}
+
 /** Visitor email for a booking decision/lifecycle change, or null when
  *  there is no email address to send to (phone-only visitors are recorded
  *  as no_email by the caller, never claimed notified). */
 export function buildVisitorNotification(
   booking: LifecycleBooking,
   businessName?: string | null,
+  opts: VisitorMailOptions = {},
 ): EmailPayload | null {
+  const replyTo = resolveReplyTo(opts.replyTo);
   const to = booking.email || (booking.contact && booking.contact.includes('@') ? booking.contact : null);
   if (!to) return null;
   const label = kindLabel(booking.kind);
@@ -65,20 +74,20 @@ export function buildVisitorNotification(
         : null;
       if (from && from !== slot) {
         subject = `Your ${label} has been rescheduled — ${slot}`;
-        body = `${hi}\n\nYour ${label} with ${biz} has been rescheduled from ${from} to ${slot}${booking.service ? ` (${booking.service})` : ''}.\n\nIf the new time does not work, just reply to this email or message us again.\n\nSee you then.`;
+        body = `${hi}\n\nYour ${label} with ${biz} has been rescheduled from ${from} to ${slot}${booking.service ? ` (${booking.service})` : ''}.\n\nIf the new time does not work, ${replyTo ? 'just reply to this email or message us again' : 'message us again'}.\n\nSee you then.`;
       } else {
         subject = `Your ${label} is confirmed — ${slot}`;
-        body = `${hi}\n\nGood news: ${biz} has confirmed your ${label} for ${slot}${booking.service ? ` (${booking.service})` : ''}.\n\nIf you need to reschedule or cancel, just reply to this email or message us again.\n\nSee you then.`;
+        body = `${hi}\n\nGood news: ${biz} has confirmed your ${label} for ${slot}${booking.service ? ` (${booking.service})` : ''}.\n\nIf you need to reschedule or cancel, ${replyTo ? 'just reply to this email or message us again' : 'message us again'}.\n\nSee you then.`;
       }
       break;
     }
     case 'declined':
       subject = `About your ${label} request — ${slot}`;
-      body = `${hi}\n\nSorry, ${biz} could not confirm your ${label} for ${slot}.${booking.declineReason ? ` Reason: ${booking.declineReason}` : ''}\n\nReply with another time that suits you and we will check it.`;
+      body = `${hi}\n\nSorry, ${biz} could not confirm your ${label} for ${slot}.${booking.declineReason ? ` Reason: ${booking.declineReason}` : ''}\n\n${replyTo ? 'Reply with another time that suits you' : 'Message us again with another time that suits you'} and we will check it.`;
       break;
     case 'cancelled':
       subject = `Your ${label} has been cancelled — ${slot}`;
-      body = `${hi}\n\nYour ${label} for ${slot} has been cancelled. If this was a mistake, reply to this email and we will rebook you.`;
+      body = `${hi}\n\nYour ${label} for ${slot} has been cancelled. If this was a mistake, ${replyTo ? 'reply to this email' : 'message us again'} and we will rebook you.`;
       break;
     case 'requested': {
       const from = booking.rescheduledFrom
@@ -96,7 +105,7 @@ export function buildVisitorNotification(
     default:
       return null;
   }
-  return { to, subject: sanitizeEmailSubject(subject), text: body };
+  return { to, ...(replyTo ? { replyTo } : {}), subject: sanitizeEmailSubject(subject), text: body };
 }
 
 export interface NotificationOutcome {
@@ -116,8 +125,9 @@ export async function notifyVisitor(
   businessName?: string | null,
   now: Date = new Date(),
   emailConfigured: boolean = true,
+  opts: VisitorMailOptions = {},
 ): Promise<NotificationOutcome> {
-  const payload = buildVisitorNotification(booking, businessName);
+  const payload = buildVisitorNotification(booking, businessName, opts);
   if (!payload) return { channel: 'none', status: 'no_email', at: now.toISOString(), forStatus: booking.status };
   if (!emailConfigured) return { channel: 'email', status: 'not_configured', at: now.toISOString(), forStatus: booking.status };
   try {
@@ -155,15 +165,21 @@ export function dueReminders(booking: LifecycleBooking, now: Date = new Date()):
   });
 }
 
-export function buildReminderEmail(booking: LifecycleBooking, businessName?: string | null): EmailPayload | null {
+export function buildReminderEmail(
+  booking: LifecycleBooking,
+  businessName?: string | null,
+  opts: VisitorMailOptions = {},
+): EmailPayload | null {
   const to = booking.email || (booking.contact && booking.contact.includes('@') ? booking.contact : null);
   if (!to) return null;
+  const replyTo = resolveReplyTo(opts.replyTo);
   const label = kindLabel(booking.kind);
   const biz = businessName?.trim() || 'the team';
   return {
     to,
+    ...(replyTo ? { replyTo } : {}),
     subject: sanitizeEmailSubject(`Reminder: your ${label} — ${slotLine(booking)}`),
-    text: `${booking.name ? `Hi ${booking.name},` : 'Hi,'}\n\nReminder from ${biz}: your ${label} is scheduled for ${slotLine(booking)}${booking.service ? ` (${booking.service})` : ''}.\n\nNeed to reschedule or cancel? Reply to this email.`,
+    text: `${booking.name ? `Hi ${booking.name},` : 'Hi,'}\n\nReminder from ${biz}: your ${label} is scheduled for ${slotLine(booking)}${booking.service ? ` (${booking.service})` : ''}.\n\nNeed to reschedule or cancel? ${replyTo ? 'Reply to this email.' : 'Message us again.'}`,
   };
 }
 

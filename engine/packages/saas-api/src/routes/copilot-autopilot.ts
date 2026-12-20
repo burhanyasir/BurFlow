@@ -385,7 +385,14 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       if (state.channel === 'email') {
         if (!lead.email) return res.status(409).json({ error: 'Lead has no email address' });
         const send = deps.sendEmail || ((payload: EmailPayload) => getEmailService().send(payload));
-        const sent = await send({ to: lead.email, subject: state.subject || 'Following up on your enquiry', text: draft });
+        const tenant = deps.tenantRepo.findById(req.tenantId!);
+        const wc = deps.widgetConfigRepo.get(req.tenantId!);
+        const sent = await send({
+          to: lead.email,
+          // Visitor reply lands in the tenant inbox, not BurFlow's.
+          replyTo: wc?.notificationEmail || tenant?.notificationEmail || undefined,
+          subject: state.subject || 'Following up on your enquiry', text: draft,
+        });
         if (sent === false) throw new Error('Email provider rejected the send');
         deps.leadRepo.update(lead.id, {
           metadata: {

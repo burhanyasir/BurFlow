@@ -198,7 +198,14 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
       }
 
       if (result.isNew || (result.qualificationChanged && result.lead.qualificationStatus === 'sales_qualified')) {
-        if (leadOptions.getNotificationConfig) {
+        // Shared resolver first (tenant notificationEmail + team
+        // fallback + Settings toggle/Slack, same as chat). The raw
+        // widget-config path alone meant a default tenant — no
+        // dashboard UI sets those fields — got NO alert for
+        // WhatsApp leads, silently.
+        if (leadOptions.notifyLeadCaptured) {
+          leadOptions.notifyLeadCaptured(result.lead, { message: input.message });
+        } else if (leadOptions.getNotificationConfig) {
           const notificationConfig = leadOptions.getNotificationConfig(input.tenantId);
           dispatchLeadNotifications(notificationConfig, result.lead);
         }

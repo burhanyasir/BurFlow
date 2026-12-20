@@ -93,7 +93,9 @@ export function createWebsiteScannerRoutes(deps: WebsiteScannerRouteDeps): Route
         // knowledge dashboard).
         return res.json({ scan: null, pages: [], chunk_count: 0 });
       }
-      const pages = deps.pageRepo.listByScan(scan.id);
+      // Metadata only: full page content made every status poll a
+      // multi-MB payload (P2-5); the dashboard needs counts/status.
+      const pages = deps.pageRepo.listMetadataByScan(scan.id);
       let chunkCount: number | undefined;
       try { chunkCount = deps.chunkRepo?.countByTenant(tenantId); } catch { chunkCount = undefined; }
       res.json({ scan, pages, chunk_count: chunkCount });

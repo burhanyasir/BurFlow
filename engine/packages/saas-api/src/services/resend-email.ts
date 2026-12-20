@@ -1,5 +1,5 @@
 import { Resend } from 'resend';
-import { EmailPayload, EmailService, sanitizeEmailSubject } from './email';
+import { EmailPayload, EmailService, resolveReplyTo, sanitizeEmailSubject } from './email';
 import { createLogger } from '@conversation-engine/logger';
 
 const logger = createLogger('saas-api:resend-email');
@@ -50,6 +50,9 @@ export class ResendEmailProvider implements EmailService {
       const { data, error } = await Promise.race([
         this.resend.emails.send({
           from: this.from,
+          // Per-tenant/per-message Reply-To, else EMAIL_REPLY_TO env;
+          // omitted entirely when neither exists (no fake reply path).
+          ...(resolveReplyTo(payload.replyTo) ? { replyTo: resolveReplyTo(payload.replyTo) } : {}),
           to: [payload.to],
           subject: sanitizeEmailSubject(payload.subject),
           text: payload.text,
