@@ -90,7 +90,7 @@ import {
   ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
   termInText, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
-  singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply,
+  singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply,
   isIntentChangeToPricing,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
@@ -2680,7 +2680,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
     };
   }
 
-  if ((HANDOFF_PATTERN.test(message) || HANDOFF_ROMAN_URDU.test(message)) && !HANDOFF_NEGATED.test(message)) {
+  // Identity question, not a handoff request ("am I talking to a
+  // real person?" / "kya main kisi insaan se baat kar raha hoon?"
+  // — brain22): aiIdentityReply owns it downstream.
+  const IDENTITY_QUESTION = /\bam i\s+(talking|speaking|chatting)\s+(to|with)\s+(an?\s+)?(real\s+)?(person|human)\b/i.test(message)
+    || /\b(kya|kia)\s+main\b[^?]{0,30}\b(insaan|insan)\b[^?]{0,20}\b(baat|bat)\s+(kar|ker)\s+(raha|rahi)\b/i.test(message);
+  if ((HANDOFF_PATTERN.test(message) || HANDOFF_ROMAN_URDU.test(message)) && !HANDOFF_NEGATED.test(message) && !IDENTITY_QUESTION) {
     // Same honest flow in the visitor's language: offer to connect
     // and capture a contact — never claim a human joined/notified.
     const handoffResponse = HANDOFF_ROMAN_URDU.test(message)
@@ -3101,13 +3106,45 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // message only, so a real question can never be swallowed here.
   // Intensified thanks ("thanks a lot" live 2026-12-19, "thank you
   // very much") are the same ack class — whole message only.
-  const thanksAck = /^(?:thanks?(?:\s+(?:you|u))?|thank\s?you|thnks|thnx|thanx|thx|ty|(?:bohat\s+|bahut\s+)?shukriya|shukria|meherbani)(?:\s+(?:so much|very much|a lot|alot|bohat|bahut))?(?:\s+(?:bhai|bro|yaar|yar|ji|please))?[\s.!?]*$/i.test(message.trim());
-  const ackReply = thanksAck
-    || /^(?:ok(?:ay)?|alright|cool|great|nice|perfect|got it|understood|sounds good|theek hai|acha|accha|hmm+|wow)(?:\s+(?:bhai|bro|yaar|yar|ji|please))?[\s.!?]*$/i.test(message.trim())
+  // Thanks/ack COMBINATIONS are the same class (brain22 live:
+  // "shukriya bhai, boht help ho gayi", "theek hai, samajh gaya",
+  // "thanks, that was helpful" all canned-declined — the anchored
+  // single-phrase regexes above never matched a two-part ack).
+  // Strip every ack phrase; only when nothing substantive remains
+  // is it a pure ack, so "shukriya, lekin vest ki price kya hai?"
+  // still answers the price question.
+  const ACK_PHRASES = [
+    /\b(?:boht|bohat|bahut|bht)\s+(?:help|madad)\s+(?:ho\s+)?(?:gayi|gai|gyi)\b/g,
+    /\b(?:help|madad)\s+(?:ho\s+)?(?:gayi|gai|gyi)\b/g,
+    /\bthat\s+(?:was|is)\s+(?:very\s+|really\s+|so\s+)?helpful\b/g,
+    /\bthat\s+helps(?:\s+a\s+lot)?\b/g,
+    /\b(?:very|really|so)\s+helpful\b/g,
+    /\bhelpful\b/g,
+    /\bsamajh\s+(?:aa\s+)?(?:gaya|gayi|gya|gyi|aaya|aya)\b/g,
+    /\bthanks?(?:\s+(?:you|u))?\b/g,
+    /\bthank\s?you\b/g,
+    /\b(?:thnks|thnx|thanx|thx|ty)\b/g,
+    /\b(?:shukriya|shukria|meherbani)\b/g,
+    /\btheek\s+(?:hai|ha|he)\b/g,
+    /\b(?:ok(?:ay)?|alright|cool|great|nice|perfect|got it|understood|sounds good|acha|accha|hmm+|wow)\b/g,
+    /\b(?:so much|very much|a lot|alot|bohat|bahut|boht|bht)\b/g,
+    /\b(?:bhai|bro|yaar|yar|ji|please)\b/g,
+  ];
+  const ackStripped = ACK_PHRASES.reduce(
+    (s, re) => s.replace(re, ' '), message.trim().toLowerCase());
+  const pureAck = /[a-z]/.test(message.trim().toLowerCase())
+    && !/[a-z0-9]/.test(ackStripped);
+  const thanksAck = pureAck
+    && /\b(?:thanks?|thank\s?you|thnks|thnx|thanx|thx|ty|shukriya|shukria|meherbani|helpful|helps|help ho|madad)\b/i
+      .test(message.trim());
+  const ackReply = pureAck
     ? (visitorLanguage === 'roman-urdu'
-      ? 'Ji bilkul — aur kuch janna hai to bata dein, main yahan hoon.'
+        || /\b(?:shukriya|shukria|samajh|theek hai|bhai|madad)\b/i.test(message)
+      ? (thanksAck
+        ? 'Ji bilkul, bohat khushi hui madad karke — aur kuch janna hai to bata dein, main yahan hoon.'
+        : 'Ji bilkul — aur kuch janna hai to bata dein, main yahan hoon.')
       : thanksAck
-        ? "You're welcome — what else would you like to know?"
+        ? "You're welcome — glad that helped. What else would you like to know?"
         // "ok" is an acknowledgement continuing the thread (the
         // widget greeting was already shown), never a fresh
         // "Great to meet you" greeting (brain19 live partial).
@@ -3120,7 +3157,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Whole-message greetings ("assalam o alaikum" canned-declined
   // live, brain6; "hello"/"hi" likewise) are conversation openers,
   // never retrieval questions. Salaam gets its reply in kind.
-  const salaamGreeting = /^(?:assalam(?:u| o|u alaikum| o alaikum)|salaam|asalam o alaikum|walaikum assalam)(?:\s+(?:bhai|bro|yaar|yar|ji))?[\s.!?]*$/i.test(message.trim());
+  const salaamGreeting = /^(?:assalam(?:u| o|u alaikum| o alaikum)|sala+a*m|asalam o alaikum|walaikum assalam|aoa)(?:\s+(?:bhai|bro|yaar|yar|ji))?[\s.!?]*$/i.test(message.trim());
   const plainGreeting = /^(?:hello|hey|good (?:morning|afternoon|evening))(?:\s+(?:there|bhai|bro|yaar|yar|ji))?[\s.!?]*$/i.test(message.trim());
   const greetingReply = salaamGreeting
     ? 'Wa alaikum assalam! Main yahan hoon — aap kya janna chahte hain?'
@@ -3532,6 +3569,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
       || (!(responseText || '').trim()
         || /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(responseText)
         ? languageSupportReply(routingMessage, capability, visitorLanguage)
+        : null)
+      // Privacy/data ask (brain22 live canned decline): listed
+      // privacy/storage facts only, honest not-listed otherwise.
+      || (tenantOwnKnowledge
+        ? privacyDataReply(routingMessage, capability, kbAll, visitorLanguage)
         : null)
       || (tenantOwnKnowledge
         ? competitorComparisonReply(routingMessage, capability, kbAll, visitorLanguage)
@@ -4563,13 +4605,16 @@ buyingIntentDetected: memory.buyingIntentDetected,
         && (/\b(kutta|kutte|billi|dog|cat|pet)\b/i.test(message)
           || /\b(cooling|vest|bandana|mat)\b/i.test(message))
         && /\b(garmi|garam|thandak|heatstroke|heat|hot)\b/i.test(message)
+        // Sick-pet symptom asks keep the medical composer — this
+        // pitch must never overwrite it (brain22 live vomit ask).
+        && !/\b(ulti|vomit\w*|dast|diarrhea|diarrhoea|bukhar|fever|khansi|cough\w*|behosh|beemar|bimar|sick|unwell)\b/i.test(message)
         && !/\b(price|cost|how much|qeemat|keemat|kitna|kitne|kitni|shipping|order|buy|size)\b/i.test(message)) {
         const price = textPriceFor(['cooling', 'vest'], corpus);
         if (price) {
           const exactTitle = corpus.match(/Product:\s*([^|\n]*cooling vest[^|\n]*)/i)?.[1]?.trim() || 'cooling vest';
           advancedAnswer = visitorLanguage === 'roman-urdu'
-            ? `Garmi mein pet ke liye yahan listed option ${exactTitle} hai — ${price}. Size ke liye pet ka weight (kg) aur chest ka measure bata dein, main sahi size confirm kar dunga.`
-            : `For a pet in the heat, the listed option here is the ${exactTitle} — ${price}. Tell me your pet's weight (kg) and chest measurement and I will confirm the right size.`;
+            ? `Garmi mein pet ke liye yahan listed option ${exactTitle} hai — ${price}. Size ke liye pet ka weight (kg) aur chest ka measure bata dein, team dono se sahi size confirm kar degi.`
+            : `For a pet in the heat, the listed option here is the ${exactTitle} — ${price}. Tell me your pet's weight (kg) and chest measurement and the team will confirm the right size from both.`;
           groundingKnowledge = `Product: ${exactTitle} | Price: ${price}`;
           declineReply = null;
         }

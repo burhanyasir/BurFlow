@@ -96,6 +96,13 @@ function isPureGreeting(message: string): boolean {
     // reach the brain — only short, question-free greetings are pure.
     if (hasBusinessIntent(message)) return false;
     if (/\b(price|cost|shipping|delivery|size|order|buy|book|demo|trial|plan|product|vest|refund|return)\b/i.test(lower)) return false;
+    // A greeting carrying a real question ("salam, BurFlow short
+    // mein kya karta hai?" answered with a generic EN greeting
+    // live, brain22) must reach the brain.
+    if (/\b(kya|kia|what|how|kaise|kese|kyun|kyon|when|where|which|kitna|kitne|kitni|batao|bata dein)\b/i.test(lower)) return false;
+    // Greeting + info ask ("salam, fountain ki info chahiye",
+    // brain23) is substantive, never a pure greeting.
+    if (/\b(info|information|details?|chahiye|chaiye|baray|baare|about)\b/i.test(lower)) return false;
     if (message.split(/\s+/).length > 8) return false;
     return true;
   }
@@ -125,8 +132,12 @@ function getGreetingResponse(message: string): string {
   if (FAREWELL_PATTERNS.test(lower)) {
     return "Take care! Feel free to reach out anytime.";
   }
-  if (/^good (morning|afternoon|evening|day)\b/i.test(lower)) {
-    return "Good morning! How can I help you today?";
+  const timeOfDay = lower.match(/^good (morning|afternoon|evening|day)\b/i);
+  if (timeOfDay) {
+    // Echo the visitor's own time-of-day — the server clock is
+    // not the visitor's ("Good morning!" at 18:57 PKT live).
+    const part = timeOfDay[1].toLowerCase();
+    return `Good ${part}! How can I help you today?`;
   }
   return "Hi! Great to meet you. What can I help you with today?";
 }
