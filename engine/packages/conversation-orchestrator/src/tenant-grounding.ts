@@ -91,6 +91,57 @@ export function resolveTenantIdentity(
   return { name, domain: domain || (companyName ? '' : name) };
 }
 
+/**
+ * Visitor-facing business name (brain10): live, the identity
+ * answer named the workspace "gg" — the widget companyName had
+ * been provisioned from the workspace slug, while the store's
+ * real name sat in its own KB chunk labels and profile
+ * description. A placeholder-like companyName (very short, or
+ * slug-shaped) that appears nowhere in the tenant's own
+ * knowledge/description/domain is not evidence of the business
+ * name; derive the display name from that tenant evidence
+ * instead — description lead, then the most frequent KB label
+ * brand suffix ("[Shipping policy — WagBreeze Australia]").
+ * A real short brand ("HP") evidenced in its KB keeps its name.
+ * Generic for every tenant; nothing hardcoded.
+ */
+export function resolveDisplayBusinessName(
+  profile?: TenantGroundingProfile | Record<string, unknown> | null,
+  knowledge = '',
+): string {
+  const rec = (profile || {}) as Record<string, unknown>;
+  const identity = resolveTenantIdentity(profile);
+  const companyName = pickString(rec, ['companyName', 'company_name']);
+  if (!companyName) return identity.name;
+  const description = pickString(rec, ['description']);
+  const evidence = `${knowledge || ''}\n${description}\n${identity.domain}`.toLowerCase();
+  const evidenced = new RegExp(
+    `\\b${companyName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i',
+  ).test(evidence);
+  const placeholderLike = companyName.length <= 3
+    || /^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(companyName)
+    || /^[a-z]{1,4}\d*$/.test(companyName);
+  if (evidenced || !placeholderLike) return companyName;
+  // Description lead: "WagBreeze Australia — pet summer essentials".
+  const lead = description.split(/\s+[—–|]\s+|\s+-\s+/)[0]?.trim() || '';
+  if (/^[A-Z][\w&'.]*(?:\s+[A-Z][\w&'.]*){0,3}$/.test(lead)
+    && lead.toLowerCase() !== companyName.toLowerCase()) {
+    return lead;
+  }
+  // Most frequent KB label brand suffix.
+  const counts = new Map<string, number>();
+  for (const match of (knowledge || '').matchAll(/\[([^\]]{1,120})\]/g)) {
+    const suffix = match[1].split(/\s+[—–]\s+/).pop()?.trim() || '';
+    if (suffix && suffix !== match[1].trim()
+      && /^[A-Z][\w&'.]*(?:\s+[A-Z][\w&'.]*){0,3}$/.test(suffix)) {
+      counts.set(suffix, (counts.get(suffix) || 0) + 1);
+    }
+  }
+  const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+  if (best) return best[0];
+  return identity.domain || 'this business';
+}
+
 export function buildGroundedSystemPrompt(input: {
   businessProfile?: TenantGroundingProfile | Record<string, unknown> | null;
   businessContext: string;
@@ -314,6 +365,10 @@ export interface PriceMention {
   index: number;
   end: number;
   role: PriceRole;
+  /** Written "Rs"/"rupees": used for both INR and PKR, so it must
+   *  ground against either — parsing it as INR only made a PKR
+   *  tenant's "Rs 2999" claim fail against KB "PKR 2999" (brain11). */
+  ambiguousRupee?: boolean;
 }
 
 const CURRENCY_ISO: Record<string, string> = {
@@ -327,7 +382,7 @@ const CURRENCY_ISO: Record<string, string> = {
 };
 const ISO_SYMBOL: Record<string, string> = {
   AUD: 'A$', USD: 'US$', NZD: 'NZ$', CAD: 'CA$', HKD: 'HK$',
-  EUR: '€', GBP: '£', INR: '₹', PKR: 'Rs ', DOLLAR: '$',
+  EUR: '€', GBP: '£', INR: '₹', PKR: 'PKR ', DOLLAR: '$',
 };
 const DOLLAR_FAMILY = new Set(['AUD', 'USD', 'NZD', 'CAD', 'HKD', 'DOLLAR']);
 
@@ -388,13 +443,14 @@ export function priceMentions(text: string): PriceMention[] {
   const src = normalizeSpelledNumbers(text || '');
   const mentions: PriceMention[] = [];
   const seenDigitAt = new Set<number>();
-  const push = (raw: string, currency: string | null, digitAt: number, end: number) => {
+  const push = (raw: string, currency: string | null, digitAt: number, end: number, token = '') => {
     if (seenDigitAt.has(digitAt)) return;
     seenDigitAt.add(digitAt);
     const amount = normalizeAmount(raw);
     mentions.push({
       amount, value: parseFloat(amount), currency,
       index: digitAt, end, role: priceRoleAt(src, digitAt, end),
+      ambiguousRupee: ['rs', 'rupee', 'rupees'].includes(token) || undefined,
     });
   };
   const currencyRe = /(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|¥|Rs\.?|AUD|USD|EUR|GBP|PKR|INR|NZD|CAD|HKD)\s?(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s?(dollars?|bucks?|quid|yen|aud|usd|eur|gbp|pkr|inr|nzd|cad|hkd|rupees?|euros?|pounds?)\b/gi;
@@ -405,14 +461,14 @@ export function priceMentions(text: string): PriceMention[] {
     // Word-boundary guard: "$99" inside "A$99.95" is one mention, and
     // a currency token glued to a word ("x$50") is not a price.
     if (m[1] && /[A-Za-z]/.test(src[(m.index ?? 0) - 1] || '')) continue;
-    push(raw, CURRENCY_ISO[token] || 'DOLLAR', digitAt, (m.index ?? 0) + m[0].length);
+    push(raw, CURRENCY_ISO[token] || 'DOLLAR', digitAt, (m.index ?? 0) + m[0].length, token);
   }
   const labelledRe = /\b(price|compare[- ]at(?: price)?|was|rrp|original price|sale price|current price)\s*:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)/gi;
   for (const m of src.matchAll(labelledRe)) {
     const digitAt = (m.index ?? 0) + m[0].lastIndexOf(m[3]);
     const token = (m[2] || '').toLowerCase().replace(/\.$/, '');
     push(m[3], token ? (CURRENCY_ISO[token] || token.toUpperCase()) : null,
-      digitAt, (m.index ?? 0) + m[0].length);
+      digitAt, (m.index ?? 0) + m[0].length, token);
   }
   // Range tail with no currency of its own: "A$49.95–69.95",
   // "A$49.95 to 69.95" — inherits the head mention's currency/role.
@@ -921,7 +977,21 @@ function isNegatedClaim(sentence: string, claimIndex: number): boolean {
   const clause = before.split(/[,;:—–]|\bbut\b|\bhowever\b/i).pop() || '';
   const tail = clause.trim().split(/\s+/).filter(Boolean).slice(-7).join(' ')
     .replace(/\bnot only\b/i, '');
-  return /\b(no|not|never|none|without|cannot|can't|can not|don't|do not|doesn't|does not|isn't|is not|aren't|won't|will not|unable to)\b/i.test(tail);
+  if (/\b(no|not|never|none|without|cannot|can't|can not|don't|do not|doesn't|does not|isn't|is not|aren't|won't|will not|unable to|nahi|nahin)\b/i.test(tail)) {
+    return true;
+  }
+  // Roman Urdu negation follows the claim ("koi discount code
+  // listed nahi hai", "sale price nahi hai"): the honest RU
+  // no-code decline was verifier-killed into the canned decline
+  // live because only pre-claim English negation counted
+  // (brain12). Clause-scoped like the pre-claim check: negation
+  // within a few words after the claim, same clause only.
+  const afterClause = sentence.slice(claimIndex)
+    .split(/[,;:—–]|\bbut\b|\bhowever\b|\blekin\b/i)[0] || '';
+  const head = afterClause.trim().split(/\s+/).filter(Boolean).slice(0, 8).join(' ')
+    .replace(/\bnot only\b/i, '');
+  return /\b(nahi|nahin)\b/i.test(head)
+    && /\b(listed|available|hai|hain|tha|thi)\b/i.test(head);
 }
 
 /** Markdown emphasis/code markers and newlines are formatting, not
@@ -1016,6 +1086,13 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
     const claimedCodes: Array<{ code: string; index: number }> = [];
     for (const m of sentence.matchAll(/\b(?:use|using|enter|apply|with)?\s*(?:discount\s+|promo\s+|coupon\s+|voucher\s+)?(?:codes?|coupon|voucher|promo)\b[:\s"']*(?:(?:is|are|listed|works?)\b[:\s"']*){0,2}([A-Za-z0-9][A-Za-z0-9_-]{2,24})\b/gi)) {
       if (/^(is|are|for|to|at|the|a|an|listed|available|checkout|works|today|now)$/i.test(m[1])) continue;
+      // A code token carries a digit or is shouted in caps; a plain
+      // lowercase word after "code" ("koi code invent nahi
+      // karunga", "code of conduct") is prose, not a claimed code
+      // — it verifier-killed the honest RU no-code answer live
+      // (brain12). Claiming a code exists at all is still checked
+      // by the existence branch below.
+      if (!/\d/.test(m[1]) && m[1] !== m[1].toUpperCase()) continue;
       claimedCodes.push({ code: m[1], index: m.index ?? 0 });
     }
     // Conjoined codes after the first: "code REAL10 or FAKE90",
@@ -1449,9 +1526,15 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
     const soleCurrency = explicitCurrencies.length === 1 ? explicitCurrencies[0] : null;
     const effective = (m: PriceMention): string | null =>
       m.currency === null ? soleCurrency : m.currency;
-    const currencyOk = (claim: PriceMention, knownCurrency: string | null): boolean => {
+    const currencyOk = (claim: PriceMention, knownCurrency: string | null, known?: PriceMention): boolean => {
       if (!claim.currency || !knownCurrency) return true;
       if (claim.currency === knownCurrency) return true;
+      // "Rs"/"rupees" is written for both INR and PKR: an Rs claim
+      // grounds against a PKR (or INR) KB amount, and a PKR/INR
+      // claim grounds against an Rs KB amount. Amount+role must
+      // still match exactly — only the ambiguous token is forgiven.
+      if (claim.ambiguousRupee && (knownCurrency === 'INR' || knownCurrency === 'PKR')) return true;
+      if (known?.ambiguousRupee && (claim.currency === 'INR' || claim.currency === 'PKR')) return true;
       // A bare $ is generic dollar shorthand; an explicit A$/US$/€
       // claim against a different explicit currency is a mismatch.
       if (claim.currency === 'DOLLAR') return DOLLAR_FAMILY.has(knownCurrency);
@@ -1519,7 +1602,7 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
         const sourceAmount = source.toFixed(2);
         if (kbMentions.some((m) => m.amount === sourceAmount
           && (m.role === 'current' || m.role === 'from')
-          && currencyOk(claim, effective(m)))) return true;
+          && currencyOk(claim, effective(m), m))) return true;
       }
       return false;
     };
@@ -1542,14 +1625,14 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
         if (addends.every((a) => kbMentions.some((m) =>
           m.amount === a.toFixed(2)
           && (m.role === 'current' || m.role === 'from')
-          && currencyOk(claim, effective(m))))) return true;
+          && currencyOk(claim, effective(m), m)))) return true;
       }
       return false;
     };
     const grounded = (claim: PriceMention): boolean =>
       kbMentions.some((m) => m.amount === claim.amount
         && roleOk(claim.role, m.role)
-        && currencyOk(claim, effective(m)))
+        && currencyOk(claim, effective(m), m))
       || (claim.role === 'saving' && derived.some((d) =>
         d.amount === claim.amount && currencyOk(claim, d.currency)))
       || derivedQuantityTotal(claim)
@@ -1618,7 +1701,7 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
             ? sentenceClaims[ci + 1].index : lower.length;
           // A list delimiter ends this claim's naming context: the
           // next bullet's variant/product must not bind this price.
-          const afterClaim = lower.slice(claim.end, clauseEnd).split(/[•;|]/)[0];
+          const afterClaim = lower.slice(claim.end, clauseEnd).split(/[•;|\n]|\.(?=\s|$)/)[0];
           const clause = (lower.slice(clauseStart, claim.index) + afterClaim)
             .replace(/extra[- ]large/g, 'extralarge');
           clauseStart = claim.end;
@@ -1659,15 +1742,30 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
           // Stop at a list delimiter: in a comparison list the next
           // bullet names a different product, and scoring it bound
           // this bullet's price to that product.
-          const after = lower.slice(claim.end, afterEnd).split(/[•;|]/)[0];
+          // The next sentence names its own product ("Kam price
+          // Dog Cooling Vest ki hai" after the mat bullet): scoring
+          // across the boundary bound the mat's price to the vest
+          // and declined the whole comparison (brain12).
+          const after = lower.slice(claim.end, afterEnd).split(/[•;|\n]|\.(?=\s|$)/)[0];
           clauseStart = claim.end;
+          // After-text naming ("39.95 for the vest") only binds
+          // when no product is named before the amount: in a
+          // comparison the next line/sentence names the OTHER
+          // product ("• XL Pet Cooling Mat — A$64.95\nKam price
+          // Dog Cooling Vest ki hai..."), and its five title words
+          // outscored the mat's own two, declining the whole
+          // grounded comparison (brain12).
+          const rawScored = pricedProducts.map((product) => ({
+            product,
+            beforeHits: product.words.filter((word) =>
+              new RegExp(`\\b${escapeRegExp(word)}\\b`).test(clause)).length,
+            afterHits: product.words.filter((word) =>
+              new RegExp(`\\b${escapeRegExp(word)}\\b`).test(after)).length,
+          }));
+          const anyBefore = rawScored.some((s) => s.beforeHits > 0);
           let bestHits = 0;
-          const scored = pricedProducts.map((product) => {
-            const beforeHits = product.words.filter((word) =>
-              new RegExp(`\\b${escapeRegExp(word)}\\b`).test(clause)).length;
-            const afterHits = product.words.filter((word) =>
-              new RegExp(`\\b${escapeRegExp(word)}\\b`).test(after)).length;
-            const hits = beforeHits * 2 + afterHits;
+          const scored = rawScored.map(({ product, beforeHits, afterHits }) => {
+            const hits = beforeHits * 2 + (anyBefore ? 0 : afterHits);
             if (hits > bestHits) bestHits = hits;
             return { product, hits };
           });
@@ -2651,6 +2749,11 @@ const STOP_WORDS = new Set([
   // product and the priced unit never matched live.
   'kya', 'kis', 'koi', 'mein', 'hota', 'hoti', 'hote', 'raha', 'rahi',
   'gaya', 'gayi', 'karna', 'karo', 'dein', 'dena', 'wala', 'wale', 'walay',
+  // "trial ke baad cancel kar sakta hun?" — baad/sakta/hun left as
+  // content terms made the extractive gate decline a listed cancel
+  // fact (brain10).
+  'baad', 'sakta', 'sakti', 'sakte', 'hun', 'hoon', 'kar', 'karte',
+  'karta', 'karti', 'kia', 'bhai', 'yar', 'yaar',
   // Negation/discourse filler — never content terms ("just tell me
   // vest price" matches on vest+price alone).
   'just', 'anything', 'something', 'dont', 'actually', 'really', 'thanks',
@@ -2673,6 +2776,7 @@ const INTENT_SYNONYMS: Array<{ test: RegExp; terms: string[] }> = [
   { test: /\b(use|using|how to|wear|apply)\b/i, terms: ['wet', 'wring', 'wear', 'use', 'apply'] },
   { test: /\b(features?|included|includes|what.*get)\b/i, terms: ['includes', 'included', 'features', 'feature'] },
   { test: /\b(policy|warranty|guarantee)\b/i, terms: ['policy', 'warranty', 'guarantee', 'return', 'exchange'] },
+  { test: /\b(cancel|cancellation|trial|subscription)\b/i, terms: ['cancel', 'trial', 'subscription', 'billing'] },
 ];
 
 function contentTerms(text: string): string[] {
@@ -3095,9 +3199,12 @@ export function buildGroundedExtractiveAnswer(
     const listedLine = fact.kind === 'unconditional' && fact.line
       && fact.line.length <= 160 && !/\b(cart|subtotal)\b/i.test(fact.line)
       ? fact.line.replace(/\s+/g, ' ').trim() : null;
-    const freeLine = language !== 'roman-urdu' && listedLine
+    // Arabic/Urdu-script visitors get the localized composed line
+    // (with scope), never the English listed line (brain13).
+    const localized = language === 'roman-urdu' || language === 'arabic' || language === 'urdu';
+    const freeLine = !localized && listedLine
       ? (/[.!]$/.test(listedLine) ? listedLine : `${listedLine}.`)
-      : baseLine && language !== 'roman-urdu'
+      : baseLine && !localized
         ? baseLine.replace(/^Shipping is free/, 'Free shipping')
         : baseLine;
     if (freeLine) {
@@ -3107,14 +3214,24 @@ export function buildGroundedExtractiveAnswer(
           && /\b(dispatched|dispatch|estimated delivery|delivery is|delivery within)\b/i.test(t)
           && !/\b(subtotal|cart|checkout|free shipping)\b/i.test(t));
       const timing = [...new Set(sentences)].slice(0, 2);
-      if (language === 'roman-urdu') {
+      if (localized) {
         const dispatch = knowledge.match(/dispatched within\s*([\d\s\-–]+business days)/i)?.[1]?.trim();
         const delivery = knowledge.match(/estimated delivery is\s*([\d\s\-–]+days)/i)?.[1]?.trim();
-        const bits = [
-          dispatch ? `Order aam tor par ${dispatch} mein dispatch hota hai.` : '',
-          delivery ? `Delivery ka andaza dispatch ke baad ${delivery} hai.` : '',
-        ].filter(Boolean);
-        return [freeLine, ...bits].join(' ');
+        const bits = language === 'arabic'
+          ? [
+            dispatch ? `تُشحن الطلبات عادة خلال ${dispatch}.` : '',
+            delivery ? `التوصيل التقديري بعد الشحن هو ${delivery}.` : '',
+          ]
+          : language === 'urdu'
+            ? [
+              dispatch ? `آرڈر عام طور پر ${dispatch} میں ڈسپیچ ہوتا ہے۔` : '',
+              delivery ? `ڈیلیوری کا اندازہ ڈسپیچ کے بعد ${delivery} ہے۔` : '',
+            ]
+            : [
+              dispatch ? `Order aam tor par ${dispatch} mein dispatch hota hai.` : '',
+              delivery ? `Delivery ka andaza dispatch ke baad ${delivery} hai.` : '',
+            ];
+        return [freeLine, ...bits.filter(Boolean)].join(' ');
       }
       const parts = [freeLine, ...timing.filter((t) => !freeLine.includes(t))];
       return parts.join(' ');
@@ -3498,7 +3615,7 @@ export function buildGroundedExtractiveAnswer(
     // missed tak/no-postposition asks live, so the generic
     // free-shipping copy answered as if it covered Karachi while
     // the English form scoped honestly. Lowercase places count.
-    const destMatch = message.match(/\b(?:deliver|ship|send|post|dispatch)(?:s|ed|ing)?\s+(?:to|in)\s+(?:the\s+)?([A-Za-z][A-Za-z'’-]*(\s+[A-Z][A-Za-z'’-]*)*)/)
+    let destMatch = message.match(/\b(?:deliver|ship|send|post|dispatch)(?:s|ed|ing)?\s+(?:to|in)\s+(?:the\s+)?([A-Za-z][A-Za-z'’-]*(\s+[A-Z][A-Za-z'’-]*)*)/)
       || message.match(/^\s*([A-Za-z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:tak|mein|main|ko)\b[^?]*\b(deliver\w*|delivery|ship\w*|bhej\w*|pohnch\w*)/i)
       || message.match(/\b(?:deliver\w*|delivery|ship\w*|bhej\w*)\b[^?]{0,30}?\b([A-Za-z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:tak|mein|main|ko)\b/i)
       || message.match(/^\s*([A-Za-z][a-z]+(\s+[A-Z][a-z]+)?)\s+(?:delivery|deliver\w*|shipping|ship\w*)\b[^?]*\b(hoti|hota|hai|hain|milegi|milega|bhej\w*)\b/i)
@@ -3538,10 +3655,22 @@ export function buildGroundedExtractiveAnswer(
       'anywhere', 'everywhere', 'here', 'there',
       'kal', 'aaj', 'parso', 'sham', 'subah', 'kab', 'kitne', 'kitna',
       'delivery', 'deliver', 'shipping', 'ship', 'free', 'express',
-      'same', 'cash', 'order', 'parcel', 'package']);
+      'same', 'cash', 'order', 'parcel', 'package', 'ghar', 'din',
+      'time', 'der', 'hafta', 'mahina', 'saal']);
     // Duration words are not destinations: "shiping kitne din mein
     // ayegi" once parsed destination "Kitne din" and declined with
     // the garble "Kitne din delivery mere paas listed nahi hai".
+    // Unanchored place + postposition ("kya aap Australia mein
+    // delivery karte hain?" — the normalized Urdu-script form,
+    // brain10): destination sits mid-sentence, not place-first.
+    // Capitalized or known-region places only, so a product word
+    // before "mein" never becomes a destination.
+    if (!destMatch) {
+      const unanchored = message.match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?|[a-z]+)\s+(?:mein|main|tak|ko|Mein|Tak)\b[^?]*\b([Dd]eliver\w*|[Dd]elivery|[Ss]hip\w*|bhej\w*|pohnch\w*)/);
+      if (unanchored && (/^[A-Z]/.test(unanchored[1]) || regionOf(unanchored[1]))) {
+        destMatch = unanchored;
+      }
+    }
     const rawDestination = destMatch ? destMatch[1].trim() : null;
     const destination = rawDestination
       && !/^(kitne|kitna|kitni|kab|din|days?|time|long)\b/i.test(rawDestination)
@@ -3582,7 +3711,10 @@ export function buildGroundedExtractiveAnswer(
       .test(knowledge);
     if (facts.length > 0 || guaranteeAsk || destinationOutsideScope) {
       const priceLine = priceLineFor();
-      if (language === 'roman-urdu') {
+      // Urdu-script asks reach here via routing normalization
+      // (brain10); a Roman Urdu mirror answers them in their own
+      // language instead of an English chunk dump.
+      if (language === 'roman-urdu' || language === 'urdu') {
         // Fully Roman Urdu: translate the known fact shapes, keep the
         // exact numbers from the chunks, never leak English sentences.
         const parts: string[] = [];
@@ -3600,7 +3732,16 @@ export function buildGroundedExtractiveAnswer(
         if (guaranteeAsk && !kbGuarantees) {
           parts.push('Main delivery ki date ki guarantee nahi de sakta — jo timeframe listed hai woh ye hai.');
         }
-        const shipSentence = freeShip ? freeShippingSentence(freeFact, language) : null;
+        // Qualify free shipping with the evidenced scope even
+        // when the free-shipping line itself carries none ("We
+        // ship within Australia... Shipping is free") — an
+        // unqualified free line after an out-of-scope decline
+        // read as covering Karachi live (brain9).
+        const shipSentence = freeShip
+          ? freeShippingSentence(
+            freeFact.scope || !scopeLabel ? freeFact : { ...freeFact, scope: scopeLabel },
+            language === 'urdu' ? 'roman-urdu' : language)
+          : null;
         if (shipSentence) parts.push(shipSentence);
         const range = (t?: string) => (t?.match(/\d+\s*(?:-|–|to)\s*\d+/) || t?.match(/\d+/) || [])[0]?.replace(/\s*to\s*/i, '-');
         const unitOf = (t?: string) => /hours/i.test(t || '') ? 'hours'

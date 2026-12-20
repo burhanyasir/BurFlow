@@ -14,7 +14,7 @@ import { validateId, validationError, validateRequiredString, LABEL_MAX } from '
 import { UnansweredQuestionRepository, BrandExtractor, WidgetConfigRepository, assertPublicUrl, SsrfBlockedError } from '@conversation-engine/saas-core';
 import Groq from 'groq-sdk';
 import { INSTRUCTION_HIERARCHY, quarantineUntrusted, hasInstructionInjection } from '@conversation-engine/conversation-orchestrator';
-import { applyBrandAdaptation, explicitBusinessType } from '../services/scan-brand-adapter';
+import { applyBrandAdaptation, explicitBusinessType, shouldScanReplaceCompanyName } from '../services/scan-brand-adapter';
 import { persistCrawledPages, embeddingProviderFromEnv, embeddingModelLabel, retrievalMode, backfillChunkEmbeddings, rankChunks, deserializeEmbedding, deleteKnowledgeEverywhere, sweepStaleCrawlPagesDetailed, sweepBlockReason, sweepBlockedWarning, sweepMassDeleteWarning, SWEEP_FAILED_WARNING } from '../utils/knowledge-indexing';
 import { adminOrOwner } from '../middleware/roles';
 import {
@@ -875,8 +875,21 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
             if (!existingConfig?.starterOptions || existingConfig.starterOptions.length === 0) {
               updatePayload.starterOptions = starterOptions;
             }
-            if (companyNameUpdate && !existingConfig?.companyName) updatePayload.companyName = companyNameUpdate;
-            if (greetingUpdate && !existingConfig?.greeting) updatePayload.greeting = greetingUpdate;
+            const crawledText = docs.slice(0, 12)
+              .map(d => `${d.title || ''}\n${(d.content || '').slice(0, 4000)}`).join('\n');
+            const replaceCompanyName = shouldScanReplaceCompanyName(
+              existingConfig?.companyName, companyNameUpdate, crawledText);
+            if (companyNameUpdate && replaceCompanyName) updatePayload.companyName = companyNameUpdate;
+            // Greeting follows the same provenance: replace only an
+            // empty, signup-seeded generic, or placeholder-named
+            // greeting — never an owner-written one.
+            const existingGreeting = (existingConfig?.greeting || '').trim();
+            if (greetingUpdate && (!existingGreeting
+              || existingGreeting === 'Hi! What brings you here today?'
+              || (replaceCompanyName && existingConfig?.companyName
+                && existingGreeting.includes(existingConfig.companyName)))) {
+              updatePayload.greeting = greetingUpdate;
+            }
             if (brandProfileUpdate) {
               const existing = wcr.get(tenantId)?.businessProfile || {};
               updatePayload.businessProfile = { ...existing, ...brandProfileUpdate };
