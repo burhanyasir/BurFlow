@@ -990,8 +990,11 @@ function isNegatedClaim(sentence: string, claimIndex: number): boolean {
     .split(/[,;:—–]|\bbut\b|\bhowever\b|\blekin\b/i)[0] || '';
   const head = afterClause.trim().split(/\s+/).filter(Boolean).slice(0, 8).join(' ')
     .replace(/\bnot only\b/i, '');
-  return /\b(nahi|nahin)\b/i.test(head)
-    && /\b(listed|available|hai|hain|tha|thi)\b/i.test(head);
+  if (/\b(nahi|nahin)\b/i.test(head)
+    && /\b(listed|available|hai|hain|tha|thi)\b/i.test(head)) return true;
+  // English post-claim negation ("a money-back guarantee is not
+  // listed here", brain24): same honest-decline shape.
+  return /\b(is not|isn't|are not|aren't|not|never)\b[^.]{0,20}\b(listed|available|offered)\b/i.test(head);
 }
 
 /** Markdown emphasis/code markers and newlines are formatting, not
@@ -1299,7 +1302,14 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
         && !/\bfull refund\b|\bmoney[- ]back\b|\brefund\b[^.]{0,60}\b(?:not happy|change of mind|any reason|no questions)\b/i.test(kb)) return true;
     } else if (/\brefunds?\b/i.test(sentence) && !/\brefunds?\b/i.test(kb)) {
       const idx = sentence.search(/\brefunds?\b/i);
-      if (!isNegatedClaim(sentence, idx)) return true;
+      // A confirm-with-team question ("taake refund policy confirm
+      // ho jaye?", "connect you to confirm the refund policy?")
+      // mentions refund to ask, not to promise one (brain24: the
+      // honest SaaS refund decline was verifier-killed by its own
+      // team-connect sentence).
+      const confirmAsk = /\b(confirm|connect you|team se connect|ask the team)\b/i.test(sentence)
+        && /\?\s*$/.test(sentence.trim());
+      if (!confirmAsk && !isNegatedClaim(sentence, idx)) return true;
     }
 
     // Payment methods are policy claims: a named BNPL provider,
