@@ -12,15 +12,20 @@ export interface SeoProps {
 
 const SITE_NAME = 'BurFlow';
 const BASE_URL = SITE_URL;
-const DEFAULT_OG_IMAGE = '/og-default.png';
+// Must be an absolute URL to a file that exists in public/ — scrapers
+// ignore relative og:image, and /og-default.png never existed (404).
+const DEFAULT_OG_IMAGE = `${SITE_URL}/og-image.png`;
 
 function upsertTag(tagName: string, attributes: Record<string, string>, parent: HTMLElement = document.head) {
   let element = document.querySelector(`${tagName}[${Object.keys(attributes)[0]}="${Object.values(attributes)[0]}"]`) as HTMLElement | null;
   if (!element) {
     element = document.createElement(tagName);
-    Object.entries(attributes).forEach(([key, value]) => element?.setAttribute(key, value));
     parent.appendChild(element);
   }
+  // Always write attributes: index.html ships homepage og:/robots tags,
+  // and SPA navigation between docs/blog pages must replace them, not
+  // keep the first page's values forever.
+  Object.entries(attributes).forEach(([key, value]) => element?.setAttribute(key, value));
   return element;
 }
 

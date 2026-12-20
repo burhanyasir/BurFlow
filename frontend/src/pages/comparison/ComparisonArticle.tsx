@@ -44,7 +44,7 @@ const comparisons: Record<string, ComparisonData> = {
       },
       {
         q: 'How does pricing compare?',
-        a: 'BurFlow starts at $0/mo for 100 messages. Intercom starts at $39/seat/mo. For a 5-person team, Intercom costs $195/mo minimum. BurFlow\'s Starter plan is $29/mo total.',
+        a: 'BurFlow starts at $0/mo for 100 conversations/mo. Intercom starts at $39/seat/mo. For a 5-person team, Intercom costs $195/mo minimum. BurFlow\'s Starter plan is $29/mo total.',
       },
     ],
     verdict:
@@ -93,7 +93,7 @@ const comparisons: Record<string, ComparisonData> = {
       { feature: 'Knowledge source', burflow: 'Full website scan', competitor: 'Manual training only', winner: 'burflow' },
       { feature: 'Pricing awareness', burflow: 'Automatic', competitor: 'Manual setup', winner: 'burflow' },
       { feature: 'CRM integration', burflow: 'API-based', competitor: 'Native (if using HubSpot)', winner: 'competitor' },
-      { feature: 'Free tier', burflow: '100 messages/mo', competitor: 'Unlimited (if using HubSpot)', winner: 'tie' },
+      { feature: 'Free tier', burflow: '100 conversations/mo', competitor: 'Unlimited (if using HubSpot)', winner: 'tie' },
       { feature: 'Buying intent', burflow: 'AI-powered detection', competitor: 'Not available', winner: 'burflow' },
       { feature: 'Setup time', burflow: 'Under 10 minutes', competitor: '30+ minutes (bot flows)', winner: 'burflow' },
     ],

@@ -413,6 +413,7 @@ const DEFAULT_CONFIG: Required<Omit<WidgetConfig, 'tenantId' | 'apiKey' | 'widge
   behaviorEnabled: true,
   proactiveEnabled: true,
   behaviorConsent: undefined as any,
+  hideBranding: false,
 };
 
 let messageIdCounter = 0;
@@ -500,6 +501,7 @@ export class ChatWidget {
   private autoOpenFired = false;
   private headerLogoEl: HTMLImageElement | null = null;
   private charCounterEl: HTMLDivElement | null = null;
+  private footerEl: HTMLDivElement | null = null;
   /** The primaryColor from the embed data-attribute — preserved over remote config. */
   private embedPrimaryColor: string | null = null;
   /** Long-lived SSE stream of takeover events (TAKEOVER_STARTED / OPERATOR_MESSAGE / TAKEOVER_ENDED). */
@@ -1611,8 +1613,11 @@ export class ChatWidget {
     wrapper.appendChild(charCounter);
 
     const footer = document.createElement('div');
+    footer.className = 'cw-footer';
     footer.style.cssText = 'padding:5px 0 8px;text-align:center;';
     footer.innerHTML = `<span style="font-size:10px;color:#6B7280;letter-spacing:0.02em;">${t('input.footer', this.config.locale).replace(/<b>/g, `<b style="color:${this.sanitizeColor(this.config.primaryColor)};">`)}</span>`;
+    this.footerEl = footer;
+    this.applyBrandingFooter();
     wrapper.appendChild(footer);
 
     return wrapper;
@@ -3381,6 +3386,18 @@ export class ChatWidget {
     this.connectionErrorEl.textContent = message;
   }
 
+  /**
+   * White-label footer. The server sends hideBranding=true only for
+   * Advanced (or agency-child-of-Advanced) tenants that opted in via
+   * branding settings; everyone else keeps the attribution footer.
+   * Display toggling (not removal) so a config poll can restore it
+   * if the plan/flag changes mid-session.
+   */
+  private applyBrandingFooter(): void {
+    if (!this.footerEl) return;
+    this.footerEl.style.display = this.config.hideBranding ? 'none' : '';
+  }
+
   private async fetchRemoteConfig(): Promise<void> {
     if (!this.config.widgetToken) return;
 
@@ -3473,6 +3490,7 @@ export class ChatWidget {
     // pre-open panel identity/options, and header (via updateHeaderText).
     this.applyLauncherLabel();
     this.applyPreOpenBranding();
+    this.applyBrandingFooter();
     const welcomeChanged = welcomeSignature() !== prevWelcomeSignature;
     if (welcomeChanged) this.renderPreOpenOptions();
 
