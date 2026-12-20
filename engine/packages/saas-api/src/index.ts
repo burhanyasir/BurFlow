@@ -38,6 +38,8 @@ import { authMiddleware, publicChatAuth, requireAllowedOrigin, guardPublicWidget
 import { createRateLimit, loginIpEmailKey, loginEmailKey, hasEmailBody } from './middleware/rate-limit';
 import { requireTenant, enforceTenantAccess } from './middleware/tenant';
 import { staffOrAbove } from './middleware/roles';
+import { requireVerifiedForPersistence } from './middleware/verified-persistence';
+import type { PrehijackPurgeDeps } from './services/prehijack-purge';
 import { createAuthRoutes } from './routes/auth';
 import { createPasswordResetRoutes } from './routes/auth-password-reset';
 import { createVerifyRoutes } from './routes/auth-verify';
@@ -78,6 +80,7 @@ import { validateUUID } from './middleware/validate';
 import { errorHandler, requestContextMiddleware, createNotFoundHandler } from './middleware/structured-error';
 import { createQuotaGuard } from './middleware/quota-guard';
 import { createChatMountIpLimiter, createChatConcurrencyCap } from './middleware/chat-load';
+import { configureHttpServer, closeHttpServerGracefully } from './http-server';
 import { setEmailProvider, getEmailService, isEmailConfigured, isCustomerDeliverableSender, resolveReplyTo } from './services/email';
 import { startReminderScheduler } from './services/reminder-dispatch';
 import { ResendEmailProvider } from './services/resend-email';
@@ -516,8 +519,13 @@ app.use('/api/auth/verify-email', createRateLimit({ windowMs: 900000, max: 20 })
 app.use('/api/auth/refresh', createRateLimit({ windowMs: 900000, max: 60 }));
 
 // Public routes
-app.use('/api/auth', createAuthRoutes(userRepo, tenantRepo, refreshTokenRepo, JWT_SECRET, widgetConfigRepo, kbJobQueue, signupEventRepo));
-app.use('/api/auth', createPasswordResetRoutes(userRepo, refreshTokenRepo));
+// Pre-hijack claim purge deps: when the mailbox owner claims a
+// still-unverified (possibly squatted) account via Google or password
+// reset, planted API keys / team members / invites / webhooks are
+// purged. See services/prehijack-purge.ts.
+const prehijackDeps: PrehijackPurgeDeps = { tenantRepo, apiKeyRepo, teamMemberRepo, invitationRepo, webhookRepo, widgetConfigRepo };
+app.use('/api/auth', createAuthRoutes(userRepo, tenantRepo, refreshTokenRepo, JWT_SECRET, widgetConfigRepo, kbJobQueue, signupEventRepo, undefined, prehijackDeps));
+app.use('/api/auth', createPasswordResetRoutes(userRepo, refreshTokenRepo, prehijackDeps));
 app.use('/api/auth', createVerifyRoutes(userRepo, JWT_SECRET));
 
 // Widget public routes. Token minting is rate-limited per IP+tenant, and the
@@ -528,7 +536,7 @@ app.use('/api/widget/public-token', createRateLimit({
   max: 60,
   keyFn: (req) => `widget-token:${req.ip || 'unknown'}:${typeof req.query.tenantId === 'string' ? req.query.tenantId : ''}`,
 }));
-app.use('/api/widget', guardPublicWidgetRoutes(tenantRepo, widgetConfigRepo), createWidgetRoutes(widgetConfigRepo, JWT_SECRET, tenantRepo, { primaryDb: db, knowledgeDb, asyncDb }));
+app.use('/api/widget', guardPublicWidgetRoutes(tenantRepo, widgetConfigRepo), createWidgetRoutes(widgetConfigRepo, JWT_SECRET, tenantRepo, { primaryDb: db, knowledgeDb, asyncDb }, userRepo));
 
 // Protected routes
 const auth = authMiddleware(JWT_SECRET, userRepo);
@@ -605,7 +613,7 @@ app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createTenantRo
 app.use('/api/account', auth, createAccountRoutes(userRepo, tenantRepo, { knowledgeDb: knowledgeDb || db }));
 app.use('/api/tenants', auth, tenantGuard, enforceTenantAccess(), createKbStatusRoutes({ db, kbJobQueue }));
 app.use('/api/data-sources', auth, tenantGuard, enforceTenantAccess(), createDataSourceRoutes(db, { store: dataSourceStore, subRepo }));
-app.use('/api/api-keys', auth, tenantGuard, createApiKeyRoutes(enhancedApiKeyRepo, tenantRepo, auditLogRepo));
+app.use('/api/api-keys', auth, tenantGuard, requireVerifiedForPersistence(userRepo), createApiKeyRoutes(enhancedApiKeyRepo, tenantRepo, auditLogRepo));
 app.use('/api/conversations', auth, tenantGuard, createConversationRoutes(conversationRepo, messageRepo));
 app.use('/api/usage', auth, tenantGuard, createUsageRoutes(usageRepo));
 app.use('/api/knowledge-bases', auth, tenantGuard, createKnowledgeBaseRoutes(kbRepo, docRepo, subRepo));
@@ -749,6 +757,7 @@ app.use('/api/agency', auth, tenantGuard, createAgencyRoutes({
 const knowledgeDeps = {
   db,
   knowledgeDb,
+  subRepo,
   embeddingApiKey: process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY,
     embeddingDimension: parseInt(process.env.EMBEDDING_DIMENSION || '1536', 10),
   unansweredRepo,
@@ -796,7 +805,7 @@ app.use('/api/onboarding', auth, tenantGuard, createOnboardingRoutes(onboardingR
 // a team-only invitee has no tenant claim for the guard to verify yet
 // (the handler still requires the signed-in account to be the invitee).
 app.use('/api/team', auth, createInvitationAcceptRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo));
-app.use('/api/team', auth, tenantGuard, createTeamRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo));
+app.use('/api/team', auth, tenantGuard, requireVerifiedForPersistence(userRepo), createTeamRoutes(teamMemberRepo, invitationRepo, activityRepo, tenantRepo, userRepo, subRepo));
 
 // Audit Log
 app.use('/api/audit', auth, tenantGuard, createAuditRoutes(auditLogRepo));
@@ -835,7 +844,7 @@ app.use('/api/webhooks/whatsapp', createWhatsAppRoutes({
 }));
 
 // Webhooks
-app.use('/api/webhooks', auth, tenantGuard, createWebhookRoutes(webhookRepo, webhookDeliveryRepo, auditLogRepo));
+app.use('/api/webhooks', auth, tenantGuard, requireVerifiedForPersistence(userRepo), createWebhookRoutes(webhookRepo, webhookDeliveryRepo, auditLogRepo));
 
 // Leads
 app.use('/api/leads', auth, tenantGuard, createLeadRoutes(leadRepo, webhookRepo, webhookDeliveryRepo, conversationRepo, tenantRepo));
@@ -855,7 +864,20 @@ app.use('/api/autopilot', auth, tenantGuard, createCopilotAutopilotRoutes(autopi
 // Trust Center
 app.use('/api/trust', auth, tenantGuard, createTrustRoutes(uptimeRepo, securityRepo, incidentRepo, complianceRepo, dpaRepo, subprocessorRepo));
 
-// Production Hardening (health, debug)
+// ─── Liveness & Readiness Probes (Docker/Kubernetes) ───────────
+// Standardized endpoints: /health (liveness), /ready + /health/ready
+// (readiness w/ DB check), /live + /health/live (k8s alias),
+// /health/detailed (full dependency report). Mounted at both / and
+// /api so legacy probes keep working. MUST stay before the hardening
+// routes: hardening also defines /health/detailed and /health/ready
+// backed by a sync-bridge SELECT 1, which blocks the event loop and
+// queues behind a stalled bridge op — shadowing the async-pool probe
+// health.ts exists to provide. A probe must never freeze the process
+// it is probing (load/observability hunt 2026-12-21).
+app.use(createHealthRoutes(db, { asyncDb }));
+app.use('/api', createHealthRoutes(db, { asyncDb }));
+
+// Production Hardening (debug; its health paths are shadowed above)
 app.use('/api', createHardeningRoutes(() => [
   { name: 'database', check: () => {
     const start = performance.now();
@@ -868,13 +890,6 @@ app.use('/api', createHardeningRoutes(() => [
     catch (err: any) { return { status: 'unavailable', latencyMs: Math.round(performance.now() - start), error: err.message }; }
   }},
 ]));
-
-// ─── Liveness & Readiness Probes (Docker/Kubernetes) ───────────
-// Standardized endpoints: /health (liveness), /ready (readiness w/ DB check),
-// /live (k8s alias), /health/detailed (full dependency report).
-// Mounted at both / and /api so legacy probes keep working.
-app.use(createHealthRoutes(db, { asyncDb }));
-app.use('/api', createHealthRoutes(db, { asyncDb }));
 
 // Public marketing sitemap (base URL from SITE_URL env, default https://burflow.vercel.app)
 app.use(createSitemapRoutes());
@@ -914,7 +929,9 @@ function shutdown(signal: string) {
     process.exit(shutdownExitCode);
   }, 10000).unref();
   if (server) {
-    server.close(() => {
+    // Drop idle pooled keep-alive sockets now; close() alone waits on
+    // them (65s keep-alive) until the force-exit cuts in-flight work.
+    closeHttpServerGracefully(server, () => {
       void asyncDb?.close().catch(() => undefined);
       try { db.close(); } catch { /* already closed */ }
       logger.info('Database connections closed');
@@ -950,6 +967,16 @@ export { app, db, logger };
 
 if (require.main === module) {
   server = app.listen(PORT, () => {
+    // Proxy-safe keep-alive (see http-server.ts): Node's 5s default
+    // lets Vercel/Render pooled sockets go stale under the proxy,
+    // surfacing as visitor-facing 502s that never reach Express.
+    // Set on 'listening', before any connection is accepted.
+    logger.info(
+      configureHttpServer(server!, {
+        onClientError: (err) => logger.warn({ err }, 'HTTP clientError (malformed/aborted connection)'),
+      }),
+      'HTTP keep-alive timeouts configured',
+    );
     logger.info({ port: PORT, env: process.env.NODE_ENV || 'development' }, 'SaaS API started');
     setInterval(() => refreshTokenRepo.cleanExpired(), 3600000).unref();
 
@@ -1052,5 +1079,10 @@ if (require.main === module) {
     } catch (err) {
       logger.error({ err }, 'KB index worker failed to start (non-fatal)');
     }
+  });
+  // A listen/runtime server error (EADDRINUSE, accept failure) with no
+  // handler is an uncaught exception; log it with context instead.
+  server.on('error', (err) => {
+    logger.error({ err, port: PORT }, 'HTTP server error');
   });
 }

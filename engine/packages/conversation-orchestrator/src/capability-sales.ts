@@ -79,6 +79,15 @@ export function parsePlanTable(knowledge: string): PlanRecord[] {
     let segment = kb.slice(a.end, anchors[i + 1]?.start ?? a.end + 700);
     const chunkBreak = segment.search(/\n\s*\[[^\]]{1,80}\]/);
     if (chunkBreak >= 0) segment = segment.slice(0, chunkBreak);
+    // Cut at any other plan's name: the last plan's segment runs
+    // into the next attribute list ("Advanced $99/month.
+    // Conversations per month: Free plan 100..." gave Advanced
+    // Free's 100, brain30) — a neighbour's limit never bleeds.
+    for (const other of anchors) {
+      if (other.name === a.name) continue;
+      const at = segment.search(new RegExp(`\\b${other.name}\\b`, 'i'));
+      if (at >= 0) segment = segment.slice(0, at);
+    }
     segment = segment.slice(0, 700);
     const yearlyAnchor = a.period && /year|yr|annually/.test(a.period);
     const yearlyInSegment = segment.match(
@@ -125,6 +134,31 @@ export function parsePlanTable(knowledge: string): PlanRecord[] {
       merged.oneSiteNote = merged.oneSiteNote || rec.oneSiteNote;
     }
     byName.set(rec.name, merged);
+  }
+  // Explicit attribute lists ("Conversations per month: Free
+  // plan 100 conversations/month, Starter plan 3,000...",
+  // "Team members: ... Advanced plan 50 team members",
+  // "Knowledge bases per plan: Free 1, Starter 5...") are the
+  // tenant's own stated records — they override any segment
+  // guess, so plan-fit arithmetic uses the listed figures.
+  const explicit = (
+    re: RegExp, key: 'conversations' | 'teamMembers' | 'knowledgeBases',
+  ) => {
+    for (const hit of kb.matchAll(re)) {
+      const rec = byName.get(canonicalPlanName(hit[1]));
+      if (rec) rec[key] = num(hit[2]);
+    }
+  };
+  explicit(new RegExp(
+    `\\b(${PLAN_NAMES})\\b(?:\\s+plan)?\\s+(\\d[\\d,]*)\\s+(?:conversations?|chats?)\\b`, 'gi'),
+  'conversations');
+  explicit(new RegExp(
+    `\\b(${PLAN_NAMES})\\b(?:\\s+plan)?\\s+(\\d[\\d,]*)\\s+(?:team members?|seats?)\\b`, 'gi'),
+  'teamMembers');
+  const kbList = kb.match(/knowledge bases per plan:([^.\n]+)/i)?.[1] || '';
+  for (const hit of kbList.matchAll(new RegExp(`\\b(${PLAN_NAMES})\\s+(\\d[\\d,]*)`, 'gi'))) {
+    const rec = byName.get(canonicalPlanName(hit[1]));
+    if (rec) rec.knowledgeBases = num(hit[2]);
   }
   return [...byName.values()]
     .filter((p) => Number.isFinite(p.monthly))
@@ -174,7 +208,7 @@ export function recommendPlanFit(
     const top = usable[usable.length - 1];
     return say(language,
       `That is above the largest listed plan — ${planLabel(top)} covers ${top.conversations !== undefined ? `${fmtNum(top.conversations)} conversations/mo` : 'the top listed volume'}${top.teamMembers !== undefined ? ` and ${top.teamMembers} team members` : ''}. Share your email and the team can confirm the right setup for your volume.`,
-      `Ye sab se bare listed plan se bhi zyada hai — ${planLabel(top)} top listed volume cover karta hai. Email dein, team aap ke volume ke hisab se confirm kar degi.`);
+      `Ye sab se bare listed plan se bhi zyada hai — ${planLabel(top)} ${top.conversations !== undefined ? `${fmtNum(top.conversations)} conversations/mo` : 'top listed volume'} cover karta hai${top.teamMembers !== undefined ? ` aur ${top.teamMembers} team members` : ''}. Email dein, team aap ke volume ke hisab se confirm kar degi.`);
   }
   const coversBits: string[] = [];
   if (conversations !== undefined && pick.conversations !== undefined) {
@@ -217,7 +251,8 @@ function parseVolumeNeed(message: string): { conversations?: number; team?: numb
   const conv = m.match(/(\d+(?:\.\d+)?)\s*(k)?\s*(?:conversations?|chats?|messages?)\b/);
   const vis = m.match(/(\d+(?:\.\d+)?)\s*(k)?\s*(?:visitors?|visits?|traffic)\b/);
   const team = m.match(/\bteam of\s+(\d+)\b/)
-    || m.match(/(\d+)\s*(?:team members?|seats?|users?|staff|people on (?:the|our|my) team)\b/);
+    || m.match(/(\d+)\s*(?:team members?|seats?|users?|staff|people on (?:the|our|my) team)\b/)
+    || m.match(/\bteam\b[^?]{0,20}\b(\d+)\s*(?:banday|bande|log|members?)\b/);
   return {
     conversations: conv ? scaled(conv[1], conv[2]) : undefined,
     visitors: vis ? scaled(vis[1], vis[2]) : undefined,
@@ -265,7 +300,10 @@ export function buildCapabilityAnswer(
   // P-4 plan-fit: stated volume/team + a choosing intent.
   const need = parseVolumeNeed(message);
   const planFitAsk = (need.conversations !== undefined || need.visitors !== undefined || need.team !== undefined)
-    && /\b(plan|which|recommend|fit|need|suitable|right for|choose|pick|enough|cover)\b/.test(m);
+    && /\b(plan|which|recommend|fit|need|suitable|right for|choose|pick|enough|cover)\b/.test(m)
+    // Limit-exhausted ask is not plan-fit (brain27: "free plan
+    // mein 100 conversations khatam ho jayen to kya hoga?").
+    && !/\b(khatam|exceed|exhaust|cross|run out|limit)\b/.test(m);
   if (planFitAsk && hasPlans) {
     const fit = recommendPlanFit(plans, need, language);
     if (fit) return fit;
@@ -392,7 +430,14 @@ export function buildCapabilityAnswer(
     const grounded = /\b(grounded|verified answers?|honest declines?)\b/i.test(kb);
     const leads = /\b(captures? leads?|lead capture|qualif\w+)\b/i.test(kb);
     const booking = /\b(books? demos?|demo booking|booking requests?|book a demo)\b/i.test(kb);
-    if (scan || snippet || hasPlans) {
+    // The AI-sales-agent identity is this product's own claim, not
+    // every SaaS tenant's: a generic SaaS with plans (FlowDesk)
+    // was described as an AI sales agent for websites. Only a KB
+    // that itself says so (or evidences scan+snippet agent shape)
+    // gets the identity sentence; other SaaS tenants fall through
+    // to the evidenced feature list.
+    const agentIdentity = /\b(ai sales agent|sales agent for (your|business) websites?|autonomous ai agent)\b/i.test(kb);
+    if (agentIdentity || (scan && snippet)) {
       const bits = [
         scan ? 'scans your website to learn your products, pricing and policies' : '',
         snippet ? 'runs on your site as a chat widget you embed with one snippet' : 'runs on your website',

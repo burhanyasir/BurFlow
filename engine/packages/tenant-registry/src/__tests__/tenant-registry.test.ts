@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { SqliteTenantRegistry } from '../index';
+import { SqliteTenantRegistry, registryApiKeyCan, normalizeRegistryPermissions } from '../index';
 import { createHash } from 'crypto';
 import { unlinkSync, existsSync } from 'fs';
 
@@ -103,5 +103,32 @@ describe('revokeApiKey (revoke-sync)', () => {
     expect(await registry.validateApiKey(raw)).not.toBeNull();
     expect(registry.revokeApiKey('tenant-revoke', raw.slice(0, 11), 'key-id-x')).toBe(1);
     expect(await registry.validateApiKey(raw)).toBeNull();
+  });
+  // 2026-12-21 P1: permissions were never synced/enforced pipeline-side,
+  // so any key (read-only/end-user) opened admin + knowledge routes.
+  it('synced permissions round-trip and gate write/admin', async () => {
+    registry.seedTenant('tenant-perms', 'active');
+    registry.seedApiKey('tenant-perms', 'sk_Readonlykey1234567890', 'ro', 'service', null, 'key-ro', ['read']);
+    const ro = await registry.validateApiKey('sk_Readonlykey1234567890');
+    expect(ro?.permissions).toEqual(['read']);
+    expect(registryApiKeyCan(ro!.role, ro!.permissions, 'read')).toBe(true);
+    expect(registryApiKeyCan(ro!.role, ro!.permissions, 'write')).toBe(false);
+    expect(registryApiKeyCan(ro!.role, ro!.permissions, 'admin')).toBe(false);
+
+    registry.seedApiKey('tenant-perms', 'sk_Adminkey1234567890abc', 'adm', 'admin', null, 'key-adm', ['admin']);
+    const adm = await registry.validateApiKey('sk_Adminkey1234567890abc');
+    expect(registryApiKeyCan(adm!.role, adm!.permissions, 'write')).toBe(true);
+    expect(registryApiKeyCan(adm!.role, adm!.permissions, 'admin')).toBe(true);
+  });
+
+  it('legacy rows without permissions keep role-implied access only', async () => {
+    registry.seedApiKey('tenant-perms', 'sk_Legacyenduser12345678', 'legacy', 'end-user');
+    const legacy = await registry.validateApiKey('sk_Legacyenduser12345678');
+    expect(legacy?.permissions).toBeNull();
+    expect(registryApiKeyCan(legacy!.role, legacy!.permissions, 'write')).toBe(true);
+    expect(registryApiKeyCan(legacy!.role, legacy!.permissions, 'admin')).toBe(false);
+    expect(registryApiKeyCan('admin', null, 'admin')).toBe(true);
+    expect(normalizeRegistryPermissions(['root'])).toBeNull();
+    expect(normalizeRegistryPermissions([])).toBeNull();
   });
 });

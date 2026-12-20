@@ -222,7 +222,13 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
 
       const tenant = tenantRepo.findById(req.params.id);
       if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
-      if (tenant.ownerId !== req.user.sub) return res.status(403).json({ error: 'Access denied' });
+      // Workspace configuration is an admin power (roles.ts: admin =
+      // configuration), and Settings is admin-accessible — ownerId-only
+      // here meant every admin save 403'd (2026-12-21 role P1). The DB
+      // role in THIS tenant decides, so an admin of another workspace
+      // still gets 403. Delete/members below stay owner-only.
+      const dbRole = tenantRepo.roleForUser(tenant.id, req.user.sub);
+      if (dbRole !== 'owner' && dbRole !== 'admin') return res.status(403).json({ error: 'Access denied' });
 
       const { name, settings, website, industry } = req.body;
       const errors = [

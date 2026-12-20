@@ -1,10 +1,11 @@
 import { TurnContext, ErrorCodes } from '@conversation-engine/core-types';
-import { TenantRegistry, TenantRegistryRole } from '@conversation-engine/tenant-registry';
+import { TenantRegistry, TenantRegistryRole, registryApiKeyCan, ApiKeyPermissionName } from '@conversation-engine/tenant-registry';
 import { SecretsVault } from '@conversation-engine/secrets-vault';
 
 export type AuthResult = {
   success: true;
   role?: TenantRegistryRole;
+  permissions?: ApiKeyPermissionName[] | null;
 } | {
   success: false;
   errorCode: string;
@@ -27,7 +28,7 @@ export type { TenantRegistryRole };
 export async function authenticateRequest(
   headers: Record<string, string>,
   context: TurnContext,
-  deps: { tenantRegistry: TenantRegistry; vault?: SecretsVault },
+  deps: { tenantRegistry: TenantRegistry; vault?: SecretsVault; requirePermission?: ApiKeyPermissionName },
 ): Promise<AuthResult> {
   // Extract API key from Authorization: Bearer <key> or x-api-key header
   const authHeader = headers['authorization'] || '';
@@ -45,7 +46,18 @@ export async function authenticateRequest(
     return { success: false, errorCode: ErrorCodes.ERR_AUTH_INVALID_KEY, message: 'Invalid API key' };
   }
 
-  const { tenantId, role } = result;
+  const { tenantId, role, permissions } = result;
+
+  // Permission enforcement (2026-12-21 P1): a read-only key must not run
+  // chat turns. Callers that only identify the caller (health) omit
+  // requirePermission and gate on role themselves.
+  if (deps.requirePermission && !registryApiKeyCan(role, permissions, deps.requirePermission)) {
+    return {
+      success: false,
+      errorCode: ErrorCodes.ERR_FORBIDDEN,
+      message: `This API key does not have ${deps.requirePermission} permission`,
+    };
+  }
 
   // Check tenant is active (validateApiKey only returns active tenants, but double-check)
   const tenant = await deps.tenantRegistry.lookupTenant(tenantId);
@@ -60,7 +72,7 @@ export async function authenticateRequest(
   context.tenantId = tenantId;
   context.authenticatedUserId = tenantId;
 
-  return { success: true, role };
+  return { success: true, role, permissions };
 }
 
 /**

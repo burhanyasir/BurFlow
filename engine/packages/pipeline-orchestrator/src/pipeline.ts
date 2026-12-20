@@ -126,7 +126,7 @@ export async function runPipeline(req: PipelineRequest, deps: PipelineDeps): Pro
 
   // Authenticate request before Stage 1 (unless auth is disabled for dev)
   if (!deps.authDisabled) {
-    const authResult = await authenticateRequest(req.headers, context, { tenantRegistry: deps.tenantRegistry, vault: deps.vault });
+    const authResult = await authenticateRequest(req.headers, context, { tenantRegistry: deps.tenantRegistry, vault: deps.vault, requirePermission: 'write' });
     if (authResult.success) {
       context.authenticatedUserId = context.tenantId;
       if (authResult.role) context.role = authResult.role;

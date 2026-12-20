@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { JwtPayload, verifyApiKey, isApiKeyExpired, TenantRepository, WidgetConfigRepository, PAST_DUE_GRACE_DAYS } from '@conversation-engine/saas-core';
+import { JwtPayload, verifyApiKey, isApiKeyExpired, apiKeyCan, TenantRepository, WidgetConfigRepository, PAST_DUE_GRACE_DAYS } from '@conversation-engine/saas-core';
 import type { ApiKeyRepository } from '@conversation-engine/saas-core';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { DEMO_TENANT_IDS } from './tenant';
@@ -474,6 +474,19 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
             }
           } else if (isDemoTenantId(record.tenantId) && !isDemoSeedAllowed()) {
             return res.status(403).json({ error: 'Tenant is not active' });
+          }
+          // Permission enforcement (2026-12-21 P1): every route behind
+          // publicChatAuth is either a read (chat history/events GET) or a
+          // write (chat send, handoff lead capture, visitor behavior).
+          // A read-only key must not write. Legacy keys with no stored
+          // permissions keep role-implied access (apiKeyCan).
+          const needed = (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS')
+            ? 'read' as const : 'write' as const;
+          if (!apiKeyCan(record.role, record.permissions, needed)) {
+            return res.status(403).json({
+              error: `This API key does not have ${needed} permission`,
+              code: 'API_KEY_PERMISSION_DENIED',
+            });
           }
           apiKeyRepo.updateLastUsed(record.id);
           req.tenantId = record.tenantId;

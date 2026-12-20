@@ -5,8 +5,7 @@ import { GenericToolWrapper } from './GenericToolWrapper';
 import ToolOutputPanel from '../../components/tools/ToolOutputPanel';
 import { track } from '../../lib/analytics';
 import { useToast } from '../../components/ui/Toast';
-import { demoCrawl } from '../../lib/tools/sitemap';
-import { extractBodyText, fetchUrlText } from '../../lib/tools/extract';
+import { fetchUrlHtml } from '../../lib/tools/extract';
 
 const tool = getToolBySlug('website-url-extractor')!;
 
@@ -26,31 +25,27 @@ export default function WebsiteUrlExtractorPage() {
     const origin = trimmed.replace(/\/+$/, '');
     setBusy(true);
     try {
-      const fetched = await fetchUrlText(origin);
+      const html = await fetchUrlHtml(origin);
+      if (html === null) {
+        // Never invent URLs for a site we could not read.
+        setOutput('Could not fetch that website from your browser (the site blocks cross-origin requests). No URLs were extracted — check the site\u2019s sitemap instead, or use BurFlow Free for full site crawling.');
+        track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'extract_website_urls', count: 0, blocked: true });
+        addToast('Could not fetch the website (cross-origin blocked)', 'error');
+        return;
+      }
       const urls = new Set<string>();
-      let demo = false;
-      if (fetched) {
-        const html = extractBodyText(fetched);
-        const linkRe = /<a[^>]+href=["']([^"']+)["'][^>]*>/gi;
-        const match = html.matchAll(linkRe);
-        let m = match.next();
-        while (!m.done) {
-          const href = m.value[1];
-          try {
-            const abs = new URL(href, origin);
-            if (abs.origin === new URL(origin).origin) urls.add(abs.pathname === '/' ? origin + '/' : abs.href);
-          } catch { /* skip invalid */ }
-          m = match.next();
-        }
+      for (const m of html.matchAll(/<a[^>]+href=["']([^"']+)["'][^>]*>/gi)) {
+        try {
+          const abs = new URL(m[1], origin);
+          if (abs.origin === new URL(origin).origin) urls.add(abs.pathname === '/' ? origin + '/' : abs.href);
+        } catch { /* skip invalid */ }
       }
       const list = Array.from(urls);
-      if (list.length === 0) {
-        demo = true;
-        list.push(...demoCrawl(origin));
-      }
-      setOutput(`${demo ? 'Demo crawl — the site blocked browser fetching, showing typical URLs instead.\n\n' : `Found ${list.length} internal links on the homepage:\n\n`}${list.map((u) => `- ${u}`).join('\n')}`);
-      track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'extract_website_urls', count: list.length, demo });
-      addToast(demo ? 'Showing demo URLs (site blocked fetching)' : `Extracted ${list.length} URLs`, demo ? 'error' : 'success');
+      setOutput(list.length === 0
+        ? `Fetched ${origin}, but found no internal links on the homepage.`
+        : `Found ${list.length} internal links on the homepage:\n\n${list.map((u) => `- ${u}`).join('\n')}`);
+      track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'extract_website_urls', count: list.length });
+      addToast(list.length === 0 ? 'No internal links found on the homepage' : `Extracted ${list.length} URLs`, list.length === 0 ? 'error' : 'success');
     } finally {
       setBusy(false);
     }
@@ -91,7 +86,7 @@ export default function WebsiteUrlExtractorPage() {
           </form>
           <p className="mt-5 text-xs text-[var(--color-neutral-400)]">
             Extracts internal links from the homepage directly in your browser. Sites that block cross-origin
-            requests fall back to a demo crawl — for full site-wide crawling with AI cleanup,{' '}
+            requests cannot be read from the browser and will show an error — for full site-wide crawling with AI cleanup,{' '}
             <a href="/signup" className="font-semibold text-[var(--color-accent-600)] hover:text-[var(--color-accent-700)]">try BurFlow Free</a>.
           </p>
         </div>

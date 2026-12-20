@@ -734,7 +734,23 @@ export function createWidgetRoutes(
   jwtSecret?: string,
   tenantRepo?: TenantRepository,
   dbs?: WidgetRouteDbs | SqlDatabase,
+  userRepo?: UserRepository,
 ): Router {
+  // Pre-hijack gate: an unverified account (possibly a squatter on the
+  // mailbox owner's email) must not point lead/alert notifications at
+  // an attacker inbox/Slack/webhook. Branding/onboarding fields stay
+  // open; only non-empty notification targets require a verified
+  // email. Clearing targets (empty value) is always allowed.
+  const unverifiedNotificationTarget = (req: Request, data: Record<string, unknown>): boolean => {
+    const setsTarget = ['notificationEmail', 'slackWebhookUrl', 'customWebhookUrl', 'alertEmails']
+      .some((k) => typeof data[k] === 'string' && (data[k] as string).trim() !== '');
+    if (!setsTarget || !userRepo || !req.user?.sub) return false;
+    try { return !userRepo.findById(req.user.sub)?.emailVerified; } catch { return true; }
+  };
+  const rejectUnverifiedTarget = (res: Response) => res.status(403).json({
+    error: 'Verify your email address before setting lead notification targets. Check your inbox for the verification link.',
+    code: 'EMAIL_NOT_VERIFIED',
+  });
   // Legacy callers passed a bare db handle; that was always the primary db.
   const primaryDb = dbs && typeof dbs === 'object' && 'prepare' in dbs ? dbs : dbs?.primaryDb;
   const knowledgeDb = dbs && typeof dbs === 'object' && 'prepare' in dbs ? undefined : dbs?.knowledgeDb;
@@ -1419,6 +1435,7 @@ export function createWidgetRoutes(
       if (!result.ok) {
         return res.status(400).json({ error: result.error });
       }
+      if (unverifiedNotificationTarget(req, result.data)) return rejectUnverifiedTarget(res);
       // Merge, never replace, the stored business profile: a partial
       // owner payload must not wipe scan-derived type/prompt fields.
       if (result.data.businessProfile) {
@@ -1457,6 +1474,7 @@ export function createWidgetRoutes(
       if (!result.ok) {
         return res.status(400).json({ error: result.error });
       }
+      if (unverifiedNotificationTarget(req, result.data)) return rejectUnverifiedTarget(res);
       // Merge, never replace, the stored business profile: a partial
       // owner payload must not wipe scan-derived type/prompt fields.
       if (result.data.businessProfile) {

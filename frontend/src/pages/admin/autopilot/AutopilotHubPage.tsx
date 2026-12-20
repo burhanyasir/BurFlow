@@ -3,6 +3,8 @@ import { AlarmClock, AlertTriangle, Bot, Check, Copy, Mail, Radio, RefreshCw, Sp
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
+import { useBusinessKind, showsBooking, customersLabel } from '../../../lib/business-kind';
+import { countOrNull } from '../dashboard/dashboardMetrics';
 
 /**
  * Automatic follow-ups: reply times, team availability, chats waiting with
@@ -53,6 +55,7 @@ function plainStatus(status: string): string {
 }
 
 export default function AutopilotHubPage() {
+  const { kind } = useBusinessKind();
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -166,8 +169,8 @@ export default function AutopilotHubPage() {
       {notice && <div role="status" className="mb-4 rounded-2xl border border-success-500/40 bg-success-300/20 px-4 py-3 text-sm text-foreground">{notice}</div>}
 
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-        <StatCard icon={<AlarmClock className="size-4" />} label="Reply target missed" value={String(sla.breached ?? 0)} hint={`First reply target: ${data?.config?.sla?.firstResponseMinutes ?? 15} minutes`} />
-        <StatCard icon={<Timer className="size-4" />} label="Waiting too long / waiting" value={`${sla.atRisk ?? 0} / ${sla.waiting ?? 0}`} hint={`${sla.unassignedWaiting ?? 0} not assigned to anyone`} />
+        <StatCard icon={<AlarmClock className="size-4" />} label="Reply target missed" value={countOrNull(sla.breached)?.toString() ?? '—'} hint={data?.config?.sla?.firstResponseMinutes != null ? `First reply target: ${data.config.sla.firstResponseMinutes} minutes` : 'No reply target set'} />
+        <StatCard icon={<Timer className="size-4" />} label="Waiting too long / waiting" value={countOrNull(sla.atRisk) == null && countOrNull(sla.waiting) == null ? '—' : `${sla.atRisk ?? '—'} / ${sla.waiting ?? '—'}`} hint={countOrNull(sla.unassignedWaiting) == null ? 'Assignment not measured' : `${sla.unassignedWaiting} not assigned to anyone`} />
         <StatCard icon={<Radio className="size-4" />} label="Average first reply" value={sla.avgFirstResponseMinutes == null ? '—' : `${sla.avgFirstResponseMinutes} min`} hint={sla.firstResponseWithinTargetPct == null ? 'No measured replies yet' : `${sla.firstResponseWithinTargetPct}% within the target`} />
         <StatCard icon={<Users className="size-4" />} label="Team online" value={String((data?.presence || []).filter((p: any) => p.status !== 'offline').length)} hint="People available now" />
       </div>
@@ -230,7 +233,7 @@ export default function AutopilotHubPage() {
           {copilot && (
             <div className="mt-3 space-y-3">
               <p className="text-sm"><span className="font-medium">Suggested next step:</span> {copilot.nextBestAction}</p>
-              <p className="text-xs text-muted-foreground">Topic: {copilot.topic} · match {copilot.confidence}%</p>
+              <p className="text-xs text-muted-foreground">Topic: {copilot.topic}</p>
               {copilot.riskFlags.map((flag) => (
                 <p key={flag} className="rounded-xl border border-warning-500/40 bg-warning-300/15 px-3 py-2 text-xs text-foreground">{flag}</p>
               ))}
@@ -323,10 +326,12 @@ export default function AutopilotHubPage() {
         <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight"><Mail className="size-4" /> Regular results reports</h2>
         <p className="mt-1 text-sm text-muted-foreground">{roi.note}</p>
         <div className="mt-4 grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{roi.conversations ?? 0}</p><p className="text-xs text-muted-foreground">Conversations ({roi.periodDays ?? 7}d)</p></div>
-          <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{roi.leads ?? 0}</p><p className="text-xs text-muted-foreground">Leads</p></div>
-          <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{roi.qualifiedLeads ?? 0}</p><p className="text-xs text-muted-foreground">Ready to contact</p></div>
-          <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{roi.bookingRequests ?? 0}</p><p className="text-xs text-muted-foreground">Booking requests</p></div>
+          <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{countOrNull(roi.conversations) ?? '—'}</p><p className="text-xs text-muted-foreground">Conversations{roi.periodDays != null ? ` (${roi.periodDays}d)` : ''}</p></div>
+          <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{countOrNull(roi.leads) ?? '—'}</p><p className="text-xs text-muted-foreground">{customersLabel(kind)}</p></div>
+          <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{countOrNull(roi.qualifiedLeads) ?? '—'}</p><p className="text-xs text-muted-foreground">Ready to contact</p></div>
+          {(showsBooking(kind) || (roi.bookingRequests ?? 0) > 0) && (
+            <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{countOrNull(roi.bookingRequests) ?? '—'}</p><p className="text-xs text-muted-foreground">{kind === 'saas' ? 'Demo requests' : 'Booking requests'}</p></div>
+          )}
           <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{roi.expectedRevenue == null ? '—' : `${roi.currency} ${roi.expectedRevenue.toLocaleString()}`}</p><p className="text-xs text-muted-foreground">Expected sales (estimate)</p></div>
           <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{roi.roiPct == null ? '—' : `${roi.roiPct}%`}</p><p className="text-xs text-muted-foreground">Estimated return</p></div>
         </div>

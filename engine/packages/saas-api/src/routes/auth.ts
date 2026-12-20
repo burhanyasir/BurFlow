@@ -10,6 +10,7 @@ import { getEmailService } from '../services/email';
 import { frontendBaseUrl } from '../services/frontend-url';
 import { randomBytes, createHmac, timingSafeEqual } from 'crypto';
 import type { KbJobQueue } from '../workers/kb-job-queue';
+import { purgePrehijackPersistence, type PrehijackPurgeDeps } from '../services/prehijack-purge';
 
 const baseLogger = createLogger('saas-api:auth');
 const PIPELINE_URL = (process.env.PIPELINE_URL || '').replace(/\/+$/, '');
@@ -94,7 +95,7 @@ function safeNextPath(next: unknown): string {
   return '/dashboard';
 }
 
-export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRepository, refreshTokenRepo: RefreshTokenRepository, jwtSecret: string, widgetConfigRepo?: WidgetConfigRepository, kbJobQueue?: KbJobQueue, signupEventRepo?: SignupEventRepository, googleOptions?: GoogleOAuthOptions): Router {
+export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRepository, refreshTokenRepo: RefreshTokenRepository, jwtSecret: string, widgetConfigRepo?: WidgetConfigRepository, kbJobQueue?: KbJobQueue, signupEventRepo?: SignupEventRepository, googleOptions?: GoogleOAuthOptions, prehijackDeps?: PrehijackPurgeDeps): Router {
   const router = Router();
   const auth = authMiddleware(jwtSecret, userRepo);
 
@@ -728,6 +729,24 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         if (wasUnverified) {
           try { refreshTokenRepo.revokeAllForUser(user.id); } catch { /* session issue below still proceeds */ }
           user = userRepo.incrementTokenVersion(user.id) || user;
+          // Password/session rotation alone left planted persistence
+          // alive: API keys, an accomplice member, pending invites and
+          // exfil webhooks the squatter created with the signup session
+          // survived the claim. Purge them before issuing the owner's
+          // session. Production wiring passes prehijackDeps (index.ts).
+          if (prehijackDeps) {
+            try { await purgePrehijackPersistence(prehijackDeps, user.id, user.email); }
+            catch (err: any) {
+              // Fail closed: do not hand the claimed account a session
+              // while planted persistence may still be live. The owner
+              // can retry; emailVerified is already set, so also clear
+              // it back — otherwise the retry would look like a normal
+              // verified login and skip the purge forever.
+              createContextLogger(baseLogger).error({ err, userId: user.id }, 'Pre-hijack persistence purge failed on Google claim');
+              try { userRepo.update(user.id, { emailVerified: false }); } catch { /* logged above */ }
+              return fail('google_failed');
+            }
+          }
         }
         tenant = tenantRepo.findByOwner(user.id)[0] || tenantRepo.findByMember(user.id)[0];
         if (!tenant) tenant = provisionWorkspace(user);

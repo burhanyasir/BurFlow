@@ -574,6 +574,22 @@ export class ApiKeyRepository {
     return result.changes > 0;
   }
 
+  /**
+   * Revoke every live key of a tenant (pre-hijack claim purge: keys an
+   * unverified squatter minted must not survive the mailbox owner
+   * claiming the account). Returns the revoked records so callers can
+   * also revoke the synced pipeline copies by prefix + id.
+   */
+  revokeAllForTenant(tenantId: string): Array<{ id: string; keyPrefix: string }> {
+    const live = this.db.prepare(
+      'SELECT id, key_prefix FROM tenant_api_keys WHERE tenant_id = ? AND revoked_at IS NULL'
+    ).all(tenantId) as any[];
+    if (live.length === 0) return [];
+    this.db.prepare('UPDATE tenant_api_keys SET revoked_at = ? WHERE tenant_id = ? AND revoked_at IS NULL')
+      .run(new Date().toISOString(), tenantId);
+    return live.map((r) => ({ id: r.id, keyPrefix: r.key_prefix }));
+  }
+
   private mapRow(row: any): TenantApiKey {
     return {
       id: row.id, tenantId: row.tenant_id, label: row.label,
@@ -1376,6 +1392,17 @@ export class OnboardingProgressRepository {
 
 export class WidgetConfigRepository {
   constructor(private db: SqlDatabase) {}
+
+  /**
+   * Clear every lead/alert notification target (pre-hijack claim
+   * purge: a squatter pointing lead alerts at their own inbox/Slack/
+   * webhook must not keep receiving the claimed workspace's leads).
+   */
+  clearNotificationTargets(tenantId: string): void {
+    this.db.prepare(
+      'UPDATE widget_configs SET notification_email = NULL, slack_webhook_url = NULL, custom_webhook_url = NULL, alert_emails = NULL, updated_at = ? WHERE tenant_id = ?'
+    ).run(new Date().toISOString(), tenantId);
+  }
 
   get(tenantId: string): WidgetConfig | null {
     const row = this.db.prepare('SELECT * FROM widget_configs WHERE tenant_id = ?').get(tenantId) as any;
@@ -2310,6 +2337,17 @@ export class TeamMemberRepository {
     return result.changes > 0;
   }
 
+  /**
+   * Remove every member except the given user (pre-hijack claim purge:
+   * an accomplice an unverified squatter seated as admin must not keep
+   * access after the mailbox owner claims the account).
+   */
+  removeAllExcept(tenantId: string, keepUserId: string): number {
+    const result = this.db.prepare('DELETE FROM team_members WHERE tenant_id = ? AND user_id != ?')
+      .run(tenantId, keepUserId);
+    return result.changes;
+  }
+
   transferOwnership(tenantId: string, newOwnerUserId: string, newOwnerEmail: string, newOwnerName: string): TeamMember | null {
     const now = new Date().toISOString();
     const tenant = this.db.prepare('SELECT owner_id FROM tenants WHERE id = ?').get(tenantId) as any;
@@ -2408,6 +2446,14 @@ export class InvitationRepository {
   cancel(id: string, tenantId: string): boolean {
     const result = this.db.prepare("UPDATE invitations SET status = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND status = 'pending'").run('cancelled', new Date().toISOString(), id, tenantId);
     return result.changes > 0;
+  }
+
+  /** Cancel every pending invite of a tenant (pre-hijack claim purge). */
+  cancelPendingForTenant(tenantId: string): number {
+    const result = this.db.prepare(
+      "UPDATE invitations SET status = ?, updated_at = ? WHERE tenant_id = ? AND status = 'pending'"
+    ).run('cancelled', new Date().toISOString(), tenantId);
+    return result.changes;
   }
 
   expirePending(): number {
@@ -2652,6 +2698,20 @@ export class WebhookRepository {
   delete(id: string, tenantId: string): boolean {
     const result = this.db.prepare('DELETE FROM webhooks WHERE id = ? AND tenant_id = ?').run(id, tenantId);
     return result.changes > 0;
+  }
+
+  /**
+   * Disable (not delete, so the owner can see what was planted) every
+   * active webhook of a tenant — pre-hijack claim purge: an exfil
+   * webhook an unverified squatter registered must stop receiving
+   * lead/conversation payloads the moment the mailbox owner claims
+   * the account. The dispatcher only sends to is_active rows.
+   */
+  disableAllForTenant(tenantId: string): number {
+    const result = this.db.prepare(
+      'UPDATE webhooks SET is_active = 0, updated_at = ? WHERE tenant_id = ? AND is_active != 0'
+    ).run(new Date().toISOString(), tenantId);
+    return result.changes;
   }
 
   recordSuccess(id: string): void {

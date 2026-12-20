@@ -4,43 +4,61 @@ import { Copy, Globe, Wand2 } from 'lucide-react';
 import type { ToolDefinition } from '../../data/toolsData';
 import { track } from '../../lib/analytics';
 import { useToast } from '../ui/Toast';
-import { textToMarkdown } from '../../lib/tools/markdown';
-import { fetchUrlText } from '../../lib/tools/extract';
+import { htmlToMarkdown, textToMarkdown } from '../../lib/tools/markdown';
+import { fetchUrlHtml } from '../../lib/tools/extract';
 
 interface UrlToMarkdownToolProps {
   tool: ToolDefinition;
   placeholder: string;
   urlLabel: string;
   note: ReactNode;
-  buildDemo: (url: string) => string;
 }
 
-export default function UrlToMarkdownTool({ tool, placeholder, urlLabel, note, buildDemo }: UrlToMarkdownToolProps) {
+export default function UrlToMarkdownTool({ tool, placeholder, urlLabel, note }: UrlToMarkdownToolProps) {
   const { addToast } = useToast();
   const [url, setUrl] = useState('');
   const [output, setOutput] = useState('');
   const [busy, setBusy] = useState(false);
-  const [live, setLive] = useState(false);
+  const [error, setError] = useState('');
+  const [pasted, setPasted] = useState('');
 
   const handleConvert = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = url.trim();
+    // Paste path always works (browser fetching is often blocked by
+    // the source site's CORS policy and this site's CSP).
+    if (pasted.trim().length > 0) {
+      const markdown = /<[a-z][\s\S]*>/i.test(pasted) ? htmlToMarkdown(pasted) : textToMarkdown(pasted.trim());
+      if (markdown.trim().length < 20) {
+        addToast('That pasted content is too short to convert.', 'error');
+        return;
+      }
+      track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'convert_pasted' });
+      setError('');
+      setOutput(markdown);
+      addToast('Converted your pasted content', 'success');
+      return;
+    }
     if (!/^https?:\/\/.+\..+/.test(trimmed)) {
-      addToast('Please enter a valid URL starting with http:// or https://', 'error');
+      addToast('Please enter a valid URL starting with http:// or https://, or paste the page content below', 'error');
       return;
     }
     track('tool_used', { tool_id: tool.slug, category: tool.category, action: 'convert_url', url: trimmed });
     setBusy(true);
+    setError('');
     try {
-      const fetched = await fetchUrlText(trimmed);
-      if (fetched) {
-        setOutput(textToMarkdown(fetched.trim()));
-        setLive(true);
+      const html = await fetchUrlHtml(trimmed);
+      const markdown = html === null
+        ? ''
+        : (/<[a-z][\s\S]*>/i.test(html) ? htmlToMarkdown(html) : textToMarkdown(html.trim()));
+      if (markdown.trim().length >= 20) {
+        setOutput(markdown);
         addToast('Converted the live page content', 'success');
       } else {
-        setOutput(buildDemo(trimmed));
-        setLive(false);
-        addToast('Could not fetch the page (cross-origin blocked) — showing a demo conversion', 'error');
+        // Never invent output for a page we could not read.
+        setOutput('');
+        setError('Could not fetch that page from your browser (the site blocks cross-origin requests, or returned no readable content). No conversion was generated — paste the page content below instead, or use BurFlow Free for full extraction.');
+        addToast('Could not fetch the page (cross-origin blocked)', 'error');
       }
     } finally {
       setBusy(false);
@@ -79,8 +97,21 @@ export default function UrlToMarkdownTool({ tool, placeholder, urlLabel, note, b
               />
             </div>
             <p className="mt-1.5 text-xs text-[var(--color-neutral-400)]">
-              The page must be publicly shareable (Notion: “Share → Anyone with the link”; Docs: “Anyone with the link can view”).
+              The page must be public and allow cross-origin browser fetching.
             </p>
+          </div>
+          <div>
+            <label htmlFor="url-md-paste" className="text-sm font-semibold text-[var(--color-neutral-900)]">
+              Or paste the page content
+            </label>
+            <textarea
+              id="url-md-paste"
+              value={pasted}
+              onChange={(e) => setPasted(e.target.value)}
+              placeholder="Paste the page HTML or text here — this always works, even when the site blocks fetching…"
+              rows={6}
+              className="mt-2 w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-300)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition"
+            />
           </div>
           <button
             type="submit"
@@ -125,18 +156,10 @@ export default function UrlToMarkdownTool({ tool, placeholder, urlLabel, note, b
         </div>
         <div className="mt-3 min-h-[18rem] rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-100)]/50 p-5">
           {output ? (
-            <>
-              {!live && (
-                <p className="mb-3 rounded-lg border border-[var(--color-warning-600)]/30 bg-[var(--color-warning-600)]/10 px-3 py-2 text-xs font-semibold text-[var(--color-warning-600)]">
-                  Demo conversion — the site blocked browser fetching. Paste the page content instead, or use BurFlow
-                  Free for full extraction.
-                </p>
-              )}
-              <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-[var(--color-neutral-700)]">{output}</pre>
-            </>
+            <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-[var(--color-neutral-700)]">{output}</pre>
           ) : (
             <p className="text-sm text-[var(--color-neutral-400)]">
-              Your Markdown will appear here. Enter a {urlLabel.toLowerCase()} above and click “Convert to Markdown”.
+              {error || `Your Markdown will appear here. Enter a ${urlLabel.toLowerCase()} above and click “Convert to Markdown”.`}
             </p>
           )}
         </div>

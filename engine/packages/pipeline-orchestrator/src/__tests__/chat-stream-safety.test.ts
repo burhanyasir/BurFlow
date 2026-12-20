@@ -91,7 +91,7 @@ describe('pipeline chat stream safety', () => {
         errors: !body?.message || typeof body.message !== 'string' ? ['message is required'] : [],
       }),
       resolveTenant: async (headers) =>
-        headers['x-api-key'] === 'sk-test-key' ? 'test-tenant' : null,
+        headers['x-api-key'] === 'sk-test-key' ? { tenantId: 'test-tenant' } : null,
       ensureSession: async (tenantId, provided) => {
         if (provided) {
           const existing = await sessionStore.loadSession(tenantId, provided);
@@ -195,7 +195,7 @@ describe('chat stream handler gates (unit)', () => {
     app.use(express.json());
     app.post('/s', createChatStreamHandler({
       validate: () => ({ errors: [] }),
-      resolveTenant: async () => 'tenant-1',
+      resolveTenant: async () => ({ tenantId: 'tenant-1' }),
       ensureSession: async () => 'session-1',
       runTurn: async () => ({ ...result, turnId: 'session-1' }),
     }));

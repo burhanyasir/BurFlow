@@ -136,8 +136,20 @@ function spawnChild(label, command, args, env) {
   return child;
 }
 
+/**
+ * True while the child process is actually alive. `child.killed` is
+ * NOT this: Node sets it the moment kill() is called, while exitCode/
+ * signalCode stay null until the exit event. The shutdown path used
+ * `!child.killed` after sending SIGTERM, so it counted zero remaining
+ * children and exited the supervisor immediately — children never
+ * drained and the SIGKILL escalation guard could never fire.
+ */
+function isChildRunning(child) {
+  return !!child && child.exitCode === null && child.signalCode === null;
+}
+
 function killChild(child, label) {
-  if (!child || child.killed) return;
+  if (!isChildRunning(child)) return;
   try {
     child.kill('SIGTERM');
     log('info', `Sent SIGTERM to ${label}`, { pid: child.pid });
@@ -147,7 +159,7 @@ function killChild(child, label) {
 }
 
 function escalateToKill(child, label) {
-  if (!child || child.killed) return;
+  if (!isChildRunning(child)) return;
   try {
     child.kill('SIGKILL');
     log('warn', `Sent SIGKILL to ${label} after timeout`, { pid: child.pid });
@@ -262,39 +274,39 @@ function gracefulShutdown(signal) {
     saasApiPid: saasApi?.pid,
   });
 
-  killChild(orchestrator, 'pipeline-orchestrator');
-  killChild(saasApi, 'saas-api');
+  // Attach exit listeners BEFORE signalling: a child that exits
+  // between counting and listening would otherwise hang shutdown
+  // until the force-kill timer.
+  const children = [
+    [orchestrator, 'pipeline-orchestrator'],
+    [saasApi, 'saas-api'],
+  ].filter(([child]) => isChildRunning(child));
 
-  // Wait for children to exit, then force-kill after timeout
-  let remaining = 0;
-  if (orchestrator && !orchestrator.killed) remaining++;
-  if (saasApi && !saasApi.killed) remaining++;
+  if (children.length === 0) {
+    log('info', 'All services already stopped');
+    process.exit(0);
+    return;
+  }
 
+  let remaining = children.length;
   const timer = setTimeout(() => {
     escalateToKill(orchestrator, 'pipeline-orchestrator');
     escalateToKill(saasApi, 'saas-api');
     process.exit(0);
   }, SHUTDOWN_TIMEOUT_MS);
 
-  function onChildExit() {
-    remaining--;
-    if (remaining <= 0) {
-      clearTimeout(timer);
-      log('info', 'All services stopped');
-      process.exit(0);
-    }
+  for (const [child] of children) {
+    child.on('exit', () => {
+      remaining--;
+      if (remaining <= 0) {
+        clearTimeout(timer);
+        log('info', 'All services stopped');
+        process.exit(0);
+      }
+    });
   }
 
-  if (orchestrator && !orchestrator.killed) orchestrator.on('exit', onChildExit);
-  if (saasApi && !saasApi.killed) saasApi.on('exit', onChildExit);
-
-  // If already dead, decrement immediately
-  if (orchestrator && orchestrator.killed) remaining--;
-  if (saasApi && saasApi.killed) remaining--;
-  if (remaining <= 0) {
-    clearTimeout(timer);
-    process.exit(0);
-  }
+  for (const [child, label] of children) killChild(child, label);
 }
 
 if (require.main === module) {
@@ -326,6 +338,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  isChildRunning,
   resolveSaasApiPort,
   ORCHESTRATOR_PORT,
   heapCapOptions,

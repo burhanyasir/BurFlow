@@ -11,7 +11,8 @@ import {
 import { SourceType, ParsedDocument } from '@conversation-engine/knowledge-pipeline';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { validateId, validationError, validateRequiredString, LABEL_MAX } from '../middleware/validate';
-import { UnansweredQuestionRepository, BrandExtractor, WidgetConfigRepository, assertPublicUrl, SsrfBlockedError } from '@conversation-engine/saas-core';
+import { UnansweredQuestionRepository, BrandExtractor, WidgetConfigRepository, SubscriptionRepository, assertPublicUrl, SsrfBlockedError } from '@conversation-engine/saas-core';
+import { checkPlanLimit, refuseIfOverPlanLimit } from '../utils/plan-enforcement';
 import Groq from 'groq-sdk';
 import { INSTRUCTION_HIERARCHY, quarantineUntrusted, hasInstructionInjection } from '@conversation-engine/conversation-orchestrator';
 import { applyBrandAdaptation, explicitBusinessType, shouldScanReplaceCompanyName } from '../services/scan-brand-adapter';
@@ -53,6 +54,13 @@ export interface KnowledgeRouteDeps {
   unansweredRepo?: UnansweredQuestionRepository;
   /** Widget config repo — used to update starterOptions and businessProfile after crawl. */
   widgetConfigRepo?: WidgetConfigRepository;
+  /**
+   * Subscription repo for plan-limit enforcement on document ingestion
+   * (uploaded documents + knowledge storage). Optional so unit mounts
+   * without billing wiring keep working; production (index.ts) always
+   * passes it, and a missing subscription row enforces as free.
+   */
+  subRepo?: SubscriptionRepository;
 }
 
 const VALID_SOURCE_TYPES = new Set<string>(['pdf', 'docx', 'text', 'markdown', 'html', 'faq', 'url']);
@@ -89,6 +97,97 @@ function clearCrawlProgress(tenantId: string) {
 // could rotate around. One crawl per tenant at a time matches the UI,
 // which polls a single progress entry.
 const crawlsInFlight = new Set<string>();
+
+/**
+ * Plan-limit gate for document ingestion (upload / FAQ / unanswered
+ * convert / process). These routes previously checked nothing: a free
+ * workspace (5 documents / 50MB advertised) could upload unlimited
+ * 5MB documents, each chunked + embedded at BurFlow's cost. The
+ * knowledge-base route already enforced the documents limit; the
+ * actual ingestion routes did not.
+ *
+ * Counting: uploaded documents are kb_documents rows with an
+ * `upload://` source_url (persistProcessedDocument) or no source_url
+ * (knowledge-base-created). Crawled/scanned website pages (http(s)
+ * source_url) do NOT consume the document allowance — onboarding
+ * scans up to 50 pages on free by design, so page budgets are a
+ * separate product decision. Storage counts all kb_chunks content +
+ * embedding bytes for the tenant against the plan storageMb limit,
+ * plus an estimate for the incoming document (content + one embedding
+ * vector per ~1200-char chunk).
+ *
+ * Reservations: ingestion persists in the background, so a parallel
+ * burst would all pass a count check against the same pre-burst total.
+ * Each accepted ingestion reserves a slot synchronously; the caller
+ * releases it when background persistence settles (by then the row
+ * exists and counts directly). Returns the release function, or null
+ * when the request was refused (402/503 already written).
+ */
+const inFlightUploads = new Map<string, number>();
+
+function reserveKnowledgeUpload(
+  res: Response,
+  deps: KnowledgeRouteDeps,
+  tenantId: string,
+  contentBytes: number,
+  newDocument: boolean,
+): (() => void) | null {
+  if (!deps.subRepo) return () => {};
+  try {
+    if (newDocument) {
+      const row = deps.db.prepare(
+        `SELECT COUNT(*) as c FROM kb_documents
+         WHERE tenant_id = ? AND status != 'deleted'
+           AND (source_url LIKE 'upload://%' OR source_url IS NULL)`,
+      ).get(tenantId) as { c: number | string };
+      const current = Number(row.c) + (inFlightUploads.get(tenantId) || 0);
+      if (refuseIfOverPlanLimit(res, deps.subRepo, tenantId, 'documents', current)) return null;
+    }
+    const stored = deps.db.prepare(
+      `SELECT COALESCE(SUM(LENGTH(content)), 0) + COALESCE(SUM(LENGTH(embedding)), 0) as bytes
+       FROM kb_chunks WHERE tenant_id = ?`,
+    ).get(tenantId) as { bytes: number | string };
+    const dimension = deps.embeddingDimension || 1536;
+    const estimatedBytes = contentBytes
+      + Math.ceil(contentBytes / 1200) * dimension * 4;
+    const projectedMb = (Number(stored.bytes) + estimatedBytes) / (1024 * 1024);
+    const check = checkPlanLimit(deps.subRepo, tenantId, 'storageMb', projectedMb);
+    if (!check.allowed) {
+      res.status(402).json({
+        error: 'Plan limit reached for storageMb',
+        code: 'PLAN_LIMIT_EXCEEDED',
+        metric: 'storageMb',
+        plan: check.plan,
+        limit: check.limit,
+        current: Math.round(projectedMb * 10) / 10,
+        upgradeUrl: '/dashboard/billing',
+        message: `Your ${check.plan} plan allows ${check.limit} MB of knowledge storage. Upgrade your plan to add more.`,
+      });
+      return null;
+    }
+  } catch (err) {
+    // Fail closed like quota-guard: an unverifiable limit must not
+    // become unlimited paid embedding/storage.
+    createContextLogger(logger).warn({ err, tenantId }, 'Knowledge plan-limit check failed');
+    res.status(503).json({
+      error: 'Unable to verify plan limits',
+      code: 'PLAN_LIMIT_CHECK_FAILED',
+      message: 'The service is temporarily unable to verify your plan limits. Please try again shortly.',
+    });
+    return null;
+  }
+  if (newDocument) {
+    inFlightUploads.set(tenantId, (inFlightUploads.get(tenantId) || 0) + 1);
+  }
+  let released = false;
+  return () => {
+    if (released || !newDocument) return;
+    released = true;
+    const remaining = (inFlightUploads.get(tenantId) || 1) - 1;
+    if (remaining <= 0) inFlightUploads.delete(tenantId);
+    else inFlightUploads.set(tenantId, remaining);
+  };
+}
 
 let singletonVectorStore: SqliteVectorStore | null = null;
 let singletonKnowledgeStore: SqliteKnowledgeStore | null = null;
@@ -376,6 +475,7 @@ function persistProcessedDocumentInBackground(
   title: string,
   processing: Promise<{ chunks: Array<{ content?: string }> }>,
   fallbackText?: string,
+  onSettled?: () => void,
 ): void {
   processing
     .then(async (result) => {
@@ -386,7 +486,8 @@ function persistProcessedDocumentInBackground(
       const message = err?.message || 'Background document processing/persistence failed';
       try { pipeline.failPublishedDocument(documentId, message); } catch { /* status stays as-is */ }
       createContextLogger(logger).warn({ err, documentId, tenantId }, 'Background document processing/persistence failed');
-    });
+    })
+    .finally(() => { onSettled?.(); });
 }
 
 /**
@@ -492,6 +593,9 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
 
     const safeFilename = sanitizeFilename(filename);
 
+    const release = reserveKnowledgeUpload(res, deps, req.user.tenantId, contentBytes, true);
+    if (!release) return;
+
     try {
       const docId = await pipeline.enqueue(req.user.tenantId, sourceType, safeFilename, content);
 
@@ -501,6 +605,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
         deps, pipeline, req.user.tenantId, docId, safeFilename,
         pipeline.processDocument(docId, content),
         plainTextFallback(sourceType, content),
+        release,
       );
 
       const status = pipeline.getQueueStatus(docId);
@@ -510,6 +615,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
         queuedAt: status?.queuedAt,
       });
     } catch (err: any) {
+      release();
       if (err.message?.includes('exceeds maximum')) {
         return res.status(413).json({ error: err.message });
       }
@@ -547,6 +653,11 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     const safeFilename = sanitizeFilename(`unanswered-${gap.id}.txt`);
     const content = `Q: ${question}\nA: ${answer.trim()}`;
 
+    const release = reserveKnowledgeUpload(
+      res, deps, tenantId, Buffer.byteLength(content, 'utf-8'), true,
+    );
+    if (!release) return;
+
     try {
       const docId = await pipeline.enqueue(tenantId, 'faq', safeFilename, content);
 
@@ -554,6 +665,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
         deps, pipeline, tenantId, docId, safeFilename,
         pipeline.processDocument(docId, content),
         content,
+        release,
       );
 
       // Resolve this gap plus any unresolved duplicates of the same question
@@ -576,6 +688,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
         resolvedCount,
       });
     } catch (err: any) {
+      release();
       if (err.message?.includes('exceeds maximum')) {
         return res.status(413).json({ error: err.message });
       }
@@ -608,12 +721,16 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     }
     const safeFilename = sanitizeFilename(filename || 'faq.txt');
 
+    const release = reserveKnowledgeUpload(res, deps, req.user.tenantId, contentBytes, true);
+    if (!release) return;
+
     try {
       const docId = await pipeline.enqueue(req.user.tenantId, 'faq', safeFilename, content);
       persistProcessedDocumentInBackground(
         deps, pipeline, req.user.tenantId, docId, safeFilename,
         pipeline.processDocument(docId, content),
         content,
+        release,
       );
       const status = pipeline.getQueueStatus(docId);
       res.status(202).json({
@@ -622,6 +739,7 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
         queuedAt: status?.queuedAt,
       });
     } catch (err: any) {
+      release();
       if (err.message?.includes('exceeds maximum')) {
         return res.status(413).json({ error: err.message });
       }
@@ -1104,6 +1222,22 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
     if (typeof content !== 'string') {
       return res.status(400).json({ error: 'content must be a string' });
     }
+    // Same inline cap + plan gate as /upload: reindex+process otherwise
+    // loops arbitrary-size content into chunking/embedding past both.
+    const contentBytes = Buffer.byteLength(content, 'utf-8');
+    if (contentBytes > MAX_INLINE_CONTENT_BYTES) {
+      return res.status(413).json({ error: `Content size ${contentBytes} bytes exceeds maximum ${MAX_INLINE_CONTENT_BYTES} bytes` });
+    }
+    let existingDoc: unknown = null;
+    try {
+      existingDoc = deps.db.prepare(
+        'SELECT id FROM kb_documents WHERE tenant_id = ? AND source_url = ? LIMIT 1',
+      ).get(req.user.tenantId, `upload://${req.params.id}`);
+    } catch { existingDoc = null; }
+    const release = reserveKnowledgeUpload(
+      res, deps, req.user.tenantId, contentBytes, !existingDoc,
+    );
+    if (!release) return;
 
     try {
       const result = await Promise.race([
@@ -1143,6 +1277,8 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
         error: 'Processing failed',
         status: updatedStatus?.status || 'failed',
       });
+    } finally {
+      release();
     }
   });
 
