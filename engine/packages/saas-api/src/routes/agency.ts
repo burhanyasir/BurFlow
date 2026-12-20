@@ -1,8 +1,9 @@
 import { Router, Request, Response } from 'express';
-import { TenantRepository, generateToken } from '@conversation-engine/saas-core';
+import { TenantRepository, WidgetConfigRepository, generateToken } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { adminOrOwner } from '../middleware/roles';
 import { isSafeImageUrl, isHexColor, customCssError } from '../utils/branding-validation';
+import { initialAllowedDomains, invalidateWidgetAuthCache } from '../middleware/auth';
 
 const logger = createLogger('saas-api:agency');
 
@@ -11,6 +12,7 @@ const DOMAIN_RE = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z
 export interface AgencyRouteDeps {
   tenantRepo: TenantRepository;
   jwtSecret: string;
+  widgetConfigRepo?: WidgetConfigRepository;
 }
 
 function serializeWorkspace(t: any) {
@@ -25,7 +27,7 @@ function serializeWorkspace(t: any) {
   };
 }
 
-export function createAgencyRoutes({ tenantRepo, jwtSecret }: AgencyRouteDeps): Router {
+export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo }: AgencyRouteDeps): Router {
   const router = Router();
 
   const adminOnly = adminOrOwner(tenantRepo);
@@ -85,6 +87,20 @@ export function createAgencyRoutes({ tenantRepo, jwtSecret }: AgencyRouteDeps): 
         parentTenantId: req.tenantId!,
         customDomain: domain,
       });
+      // New client workspace: seed allowlist from its custom domain
+      // (or operator app host only) + allowlistRequired, so it is
+      // never embeddable from any origin by default.
+      if (widgetConfigRepo) {
+        try {
+          widgetConfigRepo.upsert(workspace.id, {
+            companyName: workspace.name,
+            allowedDomains: initialAllowedDomains(domain),
+            allowlistRequired: true,
+            widgetPaused: false,
+          });
+          invalidateWidgetAuthCache(workspace.id);
+        } catch { /* seed must not fail workspace creation */ }
+      }
       res.status(201).json({ workspace: serializeWorkspace(workspace) });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Failed to create agency workspace');

@@ -7,7 +7,7 @@ import { apiClient } from '../../../lib/api-client';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
 import { PageHead, DashButton, Panel, EmptyState } from '../../../components/dash/ui';
-import { Palette, Code, Copy, Check, Mail, Send, Trash2 } from 'lucide-react';
+import { Palette, Code, Copy, Check, Mail, Send, Trash2, Globe, ShieldAlert } from 'lucide-react';
 import { buildWidgetSnippet } from '../../../lib/widget-snippet';
 import { safeHexColor } from '../../../lib/branding-safe';
 
@@ -89,6 +89,176 @@ const INSTALL_STEPS: Record<string, { title: string; steps: string[] }> = {
     ],
   },
 };
+
+
+/**
+ * Allowed-domains editor + pause kill-switch. Loads its own security
+ * fields from the owner-only endpoint (the public config surface never
+ * carries the allowlist), so it stays usable even when the public
+ * config load is refused — e.g. a new tenant with no domain added yet,
+ * or while the widget is paused. That is exactly when the owner needs
+ * this panel.
+ */
+function AllowedDomainsPanel() {
+  const { addToast } = useToast();
+  const [domains, setDomains] = useState<string[] | null>(null);
+  const [savedDomains, setSavedDomains] = useState<string[]>([]);
+  const [allowlistRequired, setAllowlistRequired] = useState(false);
+  const [widgetPaused, setWidgetPaused] = useState(false);
+  const [domainInput, setDomainInput] = useState('');
+  const [loadError, setLoadError] = useState(false);
+  const [savingDomains, setSavingDomains] = useState(false);
+  const [togglingPause, setTogglingPause] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoadError(false);
+    try {
+      const res = await apiClient.get<{ allowedDomains?: string[]; allowlistRequired?: boolean; widgetPaused?: boolean }>('/widget/owner-config');
+      const list = Array.isArray(res.allowedDomains) ? res.allowedDomains : [];
+      setDomains(list);
+      setSavedDomains(list);
+      setAllowlistRequired(res.allowlistRequired === true);
+      setWidgetPaused(res.widgetPaused === true);
+    } catch {
+      setLoadError(true);
+    }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const normalizeDomain = (raw: string) => raw.trim().toLowerCase()
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split('/')[0].split(':')[0].replace(/\.$/, '');
+  const DOMAIN_RE = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+
+  const addDomain = () => {
+    const clean = normalizeDomain(domainInput);
+    if (!clean || (clean !== 'localhost' && !DOMAIN_RE.test(clean))) {
+      addToast('Enter a domain like yourstore.com (no https:// needed)', 'error');
+      return;
+    }
+    if (domains && !domains.includes(clean)) setDomains([...domains, clean]);
+    setDomainInput('');
+  };
+
+  const domainsDirty = domains !== null
+    && JSON.stringify(domains) !== JSON.stringify(savedDomains);
+
+  const saveDomains = async () => {
+    if (!domains) return;
+    setSavingDomains(true);
+    try {
+      const res = await apiClient.patch<{ config?: { allowedDomains?: string[] } }>('/widget/config', { allowedDomains: domains });
+      const saved = Array.isArray(res.config?.allowedDomains) ? res.config.allowedDomains : domains;
+      setDomains(saved);
+      setSavedDomains(saved);
+      addToast('Allowed domains saved', 'success');
+    } catch {
+      addToast('Failed to save allowed domains', 'error');
+    } finally { setSavingDomains(false); }
+  };
+
+  const togglePause = async () => {
+    const next = !widgetPaused;
+    setTogglingPause(true);
+    try {
+      await apiClient.patch('/widget/config', { widgetPaused: next });
+      setWidgetPaused(next);
+      addToast(next ? 'Chat paused — visitors will not see it until you resume' : 'Chat resumed', 'success');
+    } catch {
+      addToast('Failed to update chat pause', 'error');
+    } finally { setTogglingPause(false); }
+  };
+
+  if (loadError) {
+    return (
+      <Panel>
+        <h2 className="text-lg font-bold tracking-tight">Allowed domains</h2>
+        <p className="mt-1 text-sm text-muted-foreground">Couldn&apos;t load your domain settings. Nothing was changed.</p>
+        <div className="mt-4"><DashButton variant="ghost" onClick={load}>Retry</DashButton></div>
+      </Panel>
+    );
+  }
+  if (domains === null) {
+    return <div className="h-48 animate-pulse rounded-3xl border border-hairline bg-surface" aria-label="Loading allowed domains" />;
+  }
+
+  return (
+    <Panel>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold tracking-tight">Allowed domains</h2>
+          <p className="mt-1 text-sm text-muted-foreground">Your chat only works on these websites. Add every domain your store uses, including the www version if visitors use it.</p>
+        </div>
+        <span className="inline-flex items-center gap-1 rounded-full bg-ember-soft px-3 py-1 text-xs font-semibold"><Globe className="size-3" /> {domains.length} domain{domains.length === 1 ? '' : 's'}</span>
+      </div>
+
+      {widgetPaused && (
+        <div className="mt-5 flex gap-3 rounded-2xl border border-error-500/40 bg-surface-2/60 p-4" role="alert">
+          <ShieldAlert className="mt-0.5 size-5 shrink-0 text-error-500" />
+          <p className="text-sm text-foreground"><span className="font-semibold">Chat is paused.</span> Visitors cannot open or use the chat on any website until you resume it below.</p>
+        </div>
+      )}
+      {domains.length === 0 && (
+        <div className="mt-5 flex gap-3 rounded-2xl border border-error-500/40 bg-surface-2/60 p-4" role="alert">
+          <ShieldAlert className="mt-0.5 size-5 shrink-0 text-error-500" />
+          <p className="text-sm text-foreground">
+            {allowlistRequired
+              ? <><span className="font-semibold">No domain added yet — your chat is not live on any website.</span> Add your website domain below and save, then add the install code to that site.</>
+              : <><span className="font-semibold">No domains listed — anyone can put your chat on any website</span> and use up your plan. Add your own domains below to restrict it to your sites only.</>}
+          </p>
+        </div>
+      )}
+
+      <div className="mt-5 space-y-2">
+        {domains.map(d => (
+          <div key={d} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
+            <span className="min-w-0 flex-1 truncate font-mono text-sm text-foreground/80">{d}</span>
+            <button onClick={() => setDomains(domains.filter(x => x !== d))} className="grid size-8 shrink-0 place-items-center rounded-full text-muted-foreground transition hover:bg-surface hover:text-error-500" aria-label={`Remove ${d}`}>
+              <Trash2 className="size-4" />
+            </button>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-4 flex gap-2">
+        <label htmlFor="widget-allowed-domain" className="sr-only">Add a domain</label>
+        <input
+          id="widget-allowed-domain"
+          placeholder="yourstore.com"
+          value={domainInput}
+          onChange={e => setDomainInput(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter') addDomain(); }}
+          className="min-h-11 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40"
+        />
+        <DashButton variant="ghost" onClick={addDomain} className="h-10 shrink-0 px-4 text-xs">Add domain</DashButton>
+        <DashButton onClick={saveDomains} disabled={savingDomains || !domainsDirty} className="h-10 shrink-0 px-4 text-xs">
+          {savingDomains ? 'Saving…' : 'Save domains'}
+        </DashButton>
+      </div>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Use *.yourstore.com to allow all subdomains.
+        {allowlistRequired && ' Saving an empty list keeps the chat off everywhere until a domain is added.'}
+      </p>
+
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-hairline bg-surface-2/60 p-4">
+        <div className="min-w-0">
+          <p className="text-sm font-semibold">Pause chat</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">Instantly stop the chat on every website — for example if someone is abusing it. Resume anytime.</p>
+        </div>
+        <button
+          role="switch"
+          aria-checked={widgetPaused}
+          aria-label="Pause chat"
+          disabled={togglingPause}
+          onClick={togglePause}
+          className={cn('relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-60', widgetPaused ? 'bg-error-500' : 'bg-surface-2 border border-hairline')}
+        >
+          <span className={cn('absolute top-1/2 size-5 -translate-y-1/2 rounded-full bg-white shadow-soft transition-all', widgetPaused ? 'left-[calc(100%-1.375rem)]' : 'left-0.5')} />
+        </button>
+      </div>
+    </Panel>
+  );
+}
 
 export default function WidgetDashboard() {
   const navigate = useNavigate(); const { user, tenant, logout } = useAuth(); const { addToast } = useToast();
@@ -232,12 +402,15 @@ export default function WidgetDashboard() {
   return (
     <DashboardLayout sidebarItems={NAV_ITEMS} onNavigate={(item) => item.href && navigate(item.href)} workspaceName={workspaceName} userName={user?.name} userEmail={user?.email} onLogout={logout} onSettings={() => navigate('/dashboard/settings')}>
       {loadFailed && configLoaded ? (
+        <div className="space-y-6">
+        <AllowedDomainsPanel />
         <EmptyState
           icon={<Palette className="size-6" />}
           title="Couldn't load your chat settings"
           body="Your saved chat settings were not changed. Editing is paused until they load, so the defaults on this page can never overwrite your real settings."
           actions={<DashButton onClick={loadConfig}>Retry</DashButton>}
         />
+        </div>
       ) : !agentId && configLoaded ? (
         <EmptyState
           icon={<Palette className="size-6" />}
@@ -335,6 +508,8 @@ export default function WidgetDashboard() {
             </div>
           </Panel>
 
+          <AllowedDomainsPanel />
+
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
             <Panel>
               <h2 className="text-lg font-bold tracking-tight">Appearance</h2>
@@ -422,7 +597,7 @@ export default function WidgetDashboard() {
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-hairline bg-surface-2/60 p-4">
                   <div className="min-w-0">
                     <p className="text-sm font-semibold">Auto-detect theme from my website</p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">BurFlow reads your main and header colours from your site automatically.</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">Detected site colours fill in only where you have not picked a colour yourself. Turn it off and detected colours are never used.</p>
                   </div>
                   <button
                     role="switch"

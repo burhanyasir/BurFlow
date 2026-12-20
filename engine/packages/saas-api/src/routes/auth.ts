@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { UserRepository, TenantRepository, RefreshTokenRepository, WidgetConfigRepository, generateToken, comparePassword, hashPassword, unusablePasswordHash, generateVerificationToken, hashToken, SignupEventRepository } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
-import { authMiddleware, allowedDomainsForWebsite } from '../middleware/auth';
+import { authMiddleware, initialAllowedDomains } from '../middleware/auth';
 import {
   requireJsonObject, validateEmail, validateRequiredString, validateOptionalString,
   validationError, PASSWORD_MIN, PASSWORD_MAX, EMAIL_MAX, NAME_MAX,
@@ -124,7 +124,12 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
     return { accessToken, refreshTokenValue };
   }
 
-  function provisionWorkspace(user: { id: string; email: string; name: string }, companyName?: string) {
+  // Google sign-in carries no website, so a fresh workspace seeds
+  // only the operator app host (dashboard preview) and fail-closes
+  // foreign embeds via allowlistRequired until onboarding seeds the
+  // customer's own domain. websiteUrl is accepted for callers that
+  // do know it, seeding exactly like email signup.
+  function provisionWorkspace(user: { id: string; email: string; name: string }, companyName?: string, websiteUrl?: string) {
     // Deterministic first-workspace id + atomic insert: concurrent
     // first Google sign-ins (or concurrent callbacks after the only
     // workspace was deleted) previously both saw "no tenant" and each
@@ -153,7 +158,9 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         greeting: 'Hi! What brings you here today?',
         launcherText: 'Chat with us',
         starterOptions: [],
-        allowedDomains: [],
+        allowedDomains: initialAllowedDomains(websiteUrl),
+        allowlistRequired: true,
+        widgetPaused: false,
         autoOpen: false,
         autoOpenDelay: 3,
       });
@@ -168,7 +175,9 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       greeting: 'Hi! What brings you here today?',
       launcherText: 'Chat with us',
       starterOptions: [],
-      allowedDomains: [],
+      allowedDomains: initialAllowedDomains(websiteUrl),
+      allowlistRequired: true,
+      widgetPaused: false,
       autoOpen: false,
       autoOpenDelay: 3,
     });
@@ -216,9 +225,13 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         launcherText: 'Chat with us',
         starterOptions: [],
         // Seed the domain allowlist from the signup website so the widget
-        // is not embeddable from any origin by default. Empty when no
-        // usable website was given (unchanged legacy behaviour).
-        allowedDomains: allowedDomainsForWebsite(websiteUrl),
+        // is not embeddable from any origin by default. Without a usable
+        // website only the operator app host is seeded, and
+        // allowlistRequired fail-closes mint/chat until the owner adds
+        // their domain in onboarding/settings.
+        allowedDomains: initialAllowedDomains(websiteUrl),
+        allowlistRequired: true,
+        widgetPaused: false,
         autoOpen: false,
         autoOpenDelay: 3,
       });

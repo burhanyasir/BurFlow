@@ -43,6 +43,7 @@ export type TranslationKey =
   | 'typing.thinking'
   | 'agent.label'
   | 'error.unavailable'
+  | 'error.busy'
   | 'error.stream'
   | 'welcome.title'
   | 'welcome.meta'
@@ -205,6 +206,8 @@ const en: Record<string, string> = {
   'typing.thinking': ' Thinking…',
   'agent.label': 'Agent',
   'error.unavailable': 'I could not get an answer through just now. Please tap Try again, or leave your email and the team will follow up with you.',
+  // English only for now; other locales fall back to this via t().
+  'error.busy': "We're handling a lot of chats right now — please wait a few seconds and tap Try again.",
   'error.stream': 'Connection error. Please try again.',
   'welcome.title': 'HOW CAN I HELP?',
   'welcome.meta': 'Pick a topic or type your question',

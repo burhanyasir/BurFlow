@@ -77,6 +77,7 @@ import { createHardeningRoutes } from './routes/hardening';
 import { validateUUID } from './middleware/validate';
 import { errorHandler, requestContextMiddleware, createNotFoundHandler } from './middleware/structured-error';
 import { createQuotaGuard } from './middleware/quota-guard';
+import { createChatMountIpLimiter, createChatConcurrencyCap } from './middleware/chat-load';
 import { setEmailProvider, getEmailService, isEmailConfigured, isCustomerDeliverableSender, resolveReplyTo } from './services/email';
 import { startReminderScheduler } from './services/reminder-dispatch';
 import { ResendEmailProvider } from './services/resend-email';
@@ -669,7 +670,12 @@ const notifyLeadCaptured = (lead: Lead, context: { message: string }) => {
 // rate-limited so marketing traffic can never drown the API.
 app.use('/api/public', createRateLimit({ windowMs: 60_000, max: 30, keyFn: (req) => `public:${req.ip || 'unknown'}` }), createPublicRoutes(leadRepo, tenantRepo));
 
-app.use('/api/chat', publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed() }), requireAllowedOrigin(widgetConfigRepo, tenantRepo), chatQuotaGuard, createChatRoutes(conversationRepo, messageRepo, usageRepo, chatKbProvider, {
+// Load guards FIRST (2026-12-20 hunt P1-3/P2-4): the per-IP limiter
+// and the in-flight concurrency cap run before any DB-backed
+// middleware, so rate-limited/abusive or over-cap POSTs are rejected
+// without paying sync DB ops on the bridge. Both are POST-only;
+// history/events polls keep their existing path and budgets.
+app.use('/api/chat', createChatMountIpLimiter(), createChatConcurrencyCap(), publicChatAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo), requireTenant(tenantRepo, { allowDemoTenants: isDemoSeedAllowed() }), requireAllowedOrigin(widgetConfigRepo, tenantRepo), chatQuotaGuard, createChatRoutes(conversationRepo, messageRepo, usageRepo, chatKbProvider, {
   leadService,
   leadRepo,
   webhookRepo,
@@ -705,7 +711,7 @@ app.use('/api/admin', auth, tenantGuard, createAdminRoutes(userRepo, tenantRepo,
 // Owner-only admin panel — full control over tenants, plans, subscriptions
 app.use('/api/owner', createRateLimit({ windowMs: 60_000, max: 300 }));
 app.use('/api/owner/auth', createOwnerAuthRoutes(userRepo, tenantRepo, JWT_SECRET));
-app.use('/api/owner', createOwnerAdminRoutes(userRepo, tenantRepo, conversationRepo, usageRepo, kbRepo, docRepo, apiKeyRepo, analyticsRepo, subRepo, messageRepo, leadRepo, handoffRepo, teamMemberRepo, JWT_SECRET, signupEventRepo, db, knowledgeDb || db));
+app.use('/api/owner', createOwnerAdminRoutes(userRepo, tenantRepo, conversationRepo, usageRepo, kbRepo, docRepo, apiKeyRepo, analyticsRepo, subRepo, messageRepo, leadRepo, handoffRepo, teamMemberRepo, JWT_SECRET, signupEventRepo, db, knowledgeDb || db, widgetConfigRepo));
 
 // Subscription request routes — users request plans, owner approves
 app.use('/api/billing/requests', createSubscriptionRequestRoutes(userRepo, tenantRepo, subRepo, JWT_SECRET, db));
@@ -736,6 +742,7 @@ app.use('/api/knowledge', auth, tenantGuard, createWebsiteScannerRoutes({
 app.use('/api/agency', auth, tenantGuard, createAgencyRoutes({
   tenantRepo,
   jwtSecret: JWT_SECRET,
+  widgetConfigRepo,
 }));
 
 // Knowledge pipeline routes (protected)

@@ -272,6 +272,15 @@ export interface WidgetConfig {
   greeting: string;
   launcherText: string;
   allowedDomains: string[];
+  /**
+   * Fail-closed allowlist (set at tenant creation going forward):
+   * when true, an empty allowedDomains rejects widget mint/chat
+   * instead of the legacy allow-all. Absent/false on legacy rows,
+   * which keep working unchanged until backfilled.
+   */
+  allowlistRequired?: boolean;
+  /** Owner kill-switch: when true, widget mint/chat are refused. */
+  widgetPaused?: boolean;
   autoOpen: boolean;
   autoOpenDelay: number;
   businessProfile?: Record<string, unknown>;

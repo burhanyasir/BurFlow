@@ -1,5 +1,16 @@
 import { StreamClientOptions, StreamEvent } from './types';
 
+// Server in-flight cap (saas-api middleware/chat-load.ts) rejects
+// over-cap chat turns with 503 + code CHAT_BUSY. The retry ladder
+// below already retries 5xx, so a busy turn usually lands on a later
+// attempt; if every attempt is busy, onError receives this exact
+// message and chat-ui renders its localized busy bubble instead of
+// the generic unavailable copy. Keep the literal in sync with the
+// server's CHAT_BUSY_MESSAGE.
+export const CHAT_BUSY_CODE = 'CHAT_BUSY';
+export const CHAT_BUSY_MESSAGE =
+  "We're handling a lot of chats right now — please wait a few seconds and try again.";
+
 export async function streamChat(options: StreamClientOptions): Promise<void> {
   const { apiUrl, tenantId, apiKey, widgetToken, sessionId, message, onToken, onDone, onComplete, onError, signal } = options;
 
@@ -61,7 +72,10 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
     }
   };
 
-  type JsonAttempt = { ok: true } | { ok: false; status?: number };
+  // Last server error code seen (e.g. CHAT_BUSY), so the final
+  // onError can render honest busy copy after the ladder exhausts.
+  let lastErrorCode: string | undefined;
+  type JsonAttempt = { ok: true } | { ok: false; status?: number; code?: string };
   const jsonAttempt = async (): Promise<JsonAttempt> => {
     const fbController = new AbortController();
     const fbTimer = setTimeout(() => fbController.abort(), 20_000);
@@ -74,7 +88,15 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
         body: JSON.stringify(body),
         signal: fbController.signal,
       });
-      if (!res?.ok) return { ok: false, status: res?.status };
+      if (!res?.ok) {
+        let code: string | undefined;
+        try {
+          const data = typeof res?.json === 'function' ? await res.json() : null;
+          if (typeof data?.code === 'string') code = data.code;
+        } catch {}
+        lastErrorCode = code;
+        return { ok: false, status: res?.status, code };
+      }
       const data = await res.json();
       if (!data?.response) return { ok: false };
       if (data.humanTakeover) options.onHumanTakeover?.();
@@ -98,7 +120,8 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
   // so no attempt can double-persist the visitor message. Worst-case
   // settle ~25s stream + 1.5 + 20 + 4 + 20 = ~71s; the chat-ui
   // watchdog (90s) outlasts it even under mobile timer throttling.
-  const fail = async (errorMsg: string, status?: number): Promise<void> => {
+  const fail = async (errorMsg: string, status?: number, code?: string): Promise<void> => {
+    if (code) lastErrorCode = code;
     if (completeCalled) return;
     if (fallbackTried || signal?.aborted) { onError(errorMsg); return; }
     fallbackTried = true;
@@ -148,7 +171,9 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
         if (attempt.ok || signal?.aborted) return;
       }
     }
-    if (!signal?.aborted) onError(errorMsg);
+    if (!signal?.aborted) {
+      onError(lastErrorCode === CHAT_BUSY_CODE ? CHAT_BUSY_MESSAGE : errorMsg);
+    }
   };
 
   // Hard 25s ceiling for the stream attempt: a hung server must fall
@@ -194,13 +219,15 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
 
   if (!response.ok) {
     let errorMsg = `HTTP ${response.status}`;
+    let errorCode: string | undefined;
     try {
       const data = typeof response.json === 'function' ? await response.json() : null;
       errorMsg = data?.error || errorMsg;
+      if (typeof data?.code === 'string') errorCode = data.code;
     } catch {}
     console.error('[BurFlow Widget] HTTP error:', errorMsg, 'status:', response.status);
     cleanupTimeout();
-    await fail(errorMsg, response.status);
+    await fail(errorMsg, response.status, errorCode);
     return;
   }
 

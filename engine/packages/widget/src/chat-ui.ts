@@ -1,5 +1,5 @@
 import { WidgetConfig, ChatMessage, ConversationUIState, SmartButton } from './types';
-import { streamChat } from './stream-client';
+import { streamChat, CHAT_BUSY_MESSAGE } from './stream-client';
 import { t } from './i18n';
 import { BehaviorTracker, ProactivePrompt } from './behavior';
 import { nextHistoryPollDelayMs, nextConfigPollDelayMs } from './poll-schedule';
@@ -2168,7 +2168,12 @@ export class ChatWidget {
       },
       onError: (error) => {
         assistantMsg.streaming = false;
-        assistantMsg.content = assistantMsg.content || t('error.unavailable', this.config.locale);
+        // Over-cap busy (503 CHAT_BUSY after the retry ladder) gets
+        // honest busy copy, not the generic unavailable bubble.
+        assistantMsg.content = assistantMsg.content
+          || (error === CHAT_BUSY_MESSAGE
+            ? t('error.busy', this.config.locale)
+            : t('error.unavailable', this.config.locale));
         this.updateMessageContent(assistantMsg);
         this.hideTypingIndicator();
         this.isStreaming = false;
@@ -3491,14 +3496,29 @@ export class ChatWidget {
     ]);
     const prevWelcomeSignature = welcomeSignature();
     this.config = { ...this.config, ...merged };
-    // Embed primaryColor takes priority — it's the explicit developer choice via data-primary-color attribute.
-    // Server config is a fallback when no embed color is set.
-    if (this.embedPrimaryColor) {
-      this.config.primaryColor = this.embedPrimaryColor;
-    }
-    // Apply resolved theme colors from API — but embed color always wins
-    const effectivePrimary = this.embedPrimaryColor || (remote as any).effectivePrimary || (remote as any).customPrimaryColor || merged.primaryColor || '#006248';
-    const effectiveHeaderBg = this.embedPrimaryColor || (remote as any).effectiveHeaderBg || (remote as any).customHeaderBg || (remote as any).detectedHeaderBg || effectivePrimary;
+    // Colour precedence: the owner's dashboard colour (remote
+    // ownerPrimaryColor / customPrimaryColor / primaryColor, all
+    // server-sanitized and absent when the owner never set one) wins over
+    // a legacy snippet data-primary-color — otherwise an installed snippet
+    // froze the colour forever and dashboard changes never reached the
+    // site. The embed colour is fallback only: it paints before the
+    // remote config loads, and stays when the owner set nothing (it then
+    // also beats the scanner-detected colour inside effectivePrimary,
+    // since an explicit embed choice outranks a detected guess). New
+    // snippets no longer hardcode a colour at all.
+    const ownerPrimary = (remote as any).ownerPrimaryColor
+      || (remote as any).customPrimaryColor
+      || merged.primaryColor
+      || null;
+    const effectivePrimary = ownerPrimary
+      || this.embedPrimaryColor
+      || (remote as any).effectivePrimary
+      || '#006248';
+    const effectiveHeaderBg = (remote as any).customHeaderBg
+      || (ownerPrimary ? (remote as any).effectiveHeaderBg : null)
+      || this.embedPrimaryColor
+      || (remote as any).effectiveHeaderBg
+      || effectivePrimary;
     // Store for use in CSS
     this.config.primaryColor = effectivePrimary;
     (this.config as any).effectiveHeaderBg = effectiveHeaderBg;

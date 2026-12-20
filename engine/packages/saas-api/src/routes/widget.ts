@@ -105,7 +105,7 @@ export function sanitizeWidgetConfig(body: unknown): SanitizeResult {
   const KNOWN_KEYS = new Set([
     'primaryColor', 'accentColor', 'theme', 'themeMode', 'position', 'widgetPosition',
     'greeting', 'greetingText', 'avatarUrl', 'logoUrl', 'companyName',
-    'launcherText', 'starterOptions', 'allowedDomains', 'autoOpen',
+    'launcherText', 'starterOptions', 'allowedDomains', 'widgetPaused', 'autoOpen',
     'autoOpenDelay', 'customCss', 'notificationEmail', 'slackWebhookUrl',
     'customWebhookUrl', 'alertEmails',
     'notifyThreshold', 'businessProfile', 'suggestedActions',
@@ -284,6 +284,16 @@ export function sanitizeWidgetConfig(body: unknown): SanitizeResult {
       if (!domains.includes(clean)) domains.push(clean);
     }
     data.allowedDomains = domains;
+  }
+
+  // Owner kill-switch. allowlistRequired is deliberately not accepted
+  // here: it is set at tenant creation (or by the operator backfill),
+  // so an owner cannot silently reopen the widget to every origin by
+  // clearing the flag — clearing the domain list on a required tenant
+  // fail-closes instead, and the dashboard banner says so.
+  if (raw.widgetPaused !== undefined) {
+    if (typeof raw.widgetPaused !== 'boolean') return { ok: false, error: 'widgetPaused must be a boolean' };
+    data.widgetPaused = raw.widgetPaused;
   }
 
   if (raw.autoOpen !== undefined) {
@@ -536,6 +546,35 @@ export function originAllowedForDomains(origin: string, allowedDomains: unknown)
 }
 
 /**
+ * Full public-widget gate for one stored config: owner kill-switch,
+ * then the domain allowlist. Legacy tenants (no allowlistRequired
+ * flag) with an empty list stay allow-all exactly as before; a
+ * required tenant with an empty list is refused until the owner adds
+ * a domain. Mirrors checkAllowedOrigin in middleware/auth.ts — the
+ * guard there runs first in production wiring, this keeps the routes
+ * correct when mounted without it.
+ */
+export function widgetOriginGate(
+  origin: string,
+  config: { allowedDomains?: unknown; allowlistRequired?: unknown; widgetPaused?: unknown } | null | undefined,
+): { ok: true } | { ok: false; error: string; code: string } {
+  if (config?.widgetPaused === true) {
+    return { ok: false, error: 'Widget is paused', code: 'WIDGET_PAUSED' };
+  }
+  const allowed = config?.allowedDomains;
+  if (!Array.isArray(allowed) || allowed.length === 0) {
+    if (config?.allowlistRequired === true) {
+      return { ok: false, error: 'Domain not allowed', code: 'ALLOWLIST_NOT_CONFIGURED' };
+    }
+    return { ok: true };
+  }
+  if (!originAllowedForDomains(origin, allowed)) {
+    return { ok: false, error: 'Domain not allowed', code: 'DOMAIN_NOT_ALLOWED' };
+  }
+  return { ok: true };
+}
+
+/**
  * White-label footer gate. Advanced (legacy: enterprise) sells
  * "remove all BurFlow branding", and the stored flag lives on
  * whiteLabelBranding.hideBranding (agency branding route). Both must
@@ -552,21 +591,105 @@ export function resolveHideBranding(tenant: any, parentTenant?: any): boolean {
   return whiteLabelPlan(tenant.plan) || whiteLabelPlan(parentTenant?.plan);
 }
 
-export function publicWidgetConfig(config: any, hideBranding = false): Record<string, unknown> | null {
+/**
+ * Settings-page branding (tenant settings.branding + legacy flat keys) and
+ * chat language, read as fallbacks for the public widget config. The
+ * Settings Branding tab saves to tenant settings, a different store from
+ * widget_configs — without this reader its logo/primary/secondary colours
+ * were saved and never shown anywhere (dead controls). Widget-dashboard
+ * values always win over these fallbacks. Values are raw here; every
+ * consumer sanitizes at the public boundary (publicHexColor etc.).
+ */
+export interface TenantBrandingFallback {
+  logoUrl?: unknown;
+  primaryColor?: unknown;
+  secondaryColor?: unknown;
+  language?: unknown;
+}
+
+export function brandingFallbackFromTenant(tenant: any): TenantBrandingFallback {
+  const settings = tenant?.settings && typeof tenant.settings === 'object' ? tenant.settings : {};
+  const branding = settings.branding && typeof settings.branding === 'object' ? settings.branding : {};
+  return {
+    logoUrl: branding.logoUrl || settings.logoUrl,
+    primaryColor: branding.primaryColor || settings.primaryColor,
+    secondaryColor: branding.secondaryColor || settings.secondaryColor,
+    language: settings.language,
+  };
+}
+
+// Widget UI locales (engine/packages/widget i18n LOCALES). Settings offers
+// only these; anything else stored by older/other writers is ignored so a
+// dead language choice can never reach visitors as a broken locale.
+const WIDGET_LOCALES = new Set([
+  'bg', 'hr', 'cs', 'da', 'nl', 'en', 'et', 'fi', 'fr', 'de',
+  'el', 'hu', 'ga', 'it', 'lv', 'lt', 'mt', 'pl', 'pt', 'ro',
+  'sk', 'sl', 'es', 'sv',
+]);
+
+/**
+ * Public locale: an explicit widget-config locale wins; otherwise the
+ * owner's Settings chat language. 'en' is the stored default from every
+ * Workspace save, so it means "auto" (visitor language, English fallback
+ * in the widget) — forcing it here would kill visitor-language UI for
+ * every tenant who ever saved their business name.
+ */
+export function resolvePublicLocale(config: any, branding?: TenantBrandingFallback): string | undefined {
+  const configured = publicCappedString(config?.locale, 35);
+  if (configured) return configured;
+  const language = typeof branding?.language === 'string' ? branding.language.trim().toLowerCase() : '';
+  return language && language !== 'en' && WIDGET_LOCALES.has(language) ? language : undefined;
+}
+
+/**
+ * Effective widget colours, one place for every public config surface.
+ * Precedence: owner custom colour > owner primary colour (widget
+ * dashboard, then Settings branding) > scanner-detected colour, but only
+ * when autoDetectTheme is on (the dashboard toggle; unset = on, matching
+ * the UI and the column default) > BurFlow default. Turning auto-detect
+ * off must actually stop detected colours applying — previously the flag
+ * was saved and ignored here.
+ * `ownerPrimaryColor` is exposed separately so the widget can let the
+ * owner's dashboard colour beat a legacy snippet data-primary-color,
+ * while the embed colour still serves as fallback when the owner never
+ * set one (effectivePrimary alone cannot express that: it always has a
+ * value, including the factory default).
+ */
+export function resolveEffectiveWidgetColors(
+  config: any,
+  branding?: TenantBrandingFallback,
+): { effectivePrimary: string; effectiveHeaderBg: string; ownerPrimaryColor: string | undefined } {
+  const autoDetect = config?.autoDetectTheme !== false;
+  const ownerPrimaryColor = publicHexColor(config?.customPrimaryColor)
+    || publicHexColor(config?.primaryColor)
+    || publicHexColor(branding?.primaryColor);
+  const effectivePrimary = ownerPrimaryColor
+    || (autoDetect ? publicHexColor(config?.detectedPrimaryColor) : undefined)
+    || '#006248';
+  const effectiveHeaderBg = publicHexColor(config?.customHeaderBg)
+    || (autoDetect ? publicHexColor(config?.detectedHeaderBg) : undefined)
+    || effectivePrimary;
+  return { effectivePrimary, effectiveHeaderBg, ownerPrimaryColor };
+}
+
+export function publicWidgetConfig(
+  config: any,
+  hideBranding = false,
+  branding?: TenantBrandingFallback,
+): Record<string, unknown> | null {
   if (!config || typeof config !== 'object') return null;
   // Read-time sanitization, not just write-time: other writers (scanner,
   // onboarding, seeds, legacy rows) upsert config directly, so a stored
   // javascript: logo or CSS-injection color must not reach visitors.
-  const effectivePrimary = publicHexColor(config.customPrimaryColor)
-    || publicHexColor(config.primaryColor)
-    || publicHexColor(config.detectedPrimaryColor)
-    || '#006248';
+  const { effectivePrimary, effectiveHeaderBg, ownerPrimaryColor } =
+    resolveEffectiveWidgetColors(config, branding);
   return {
     theme: (THEMES as readonly string[]).includes(config.theme) ? config.theme : undefined,
     position: (POSITIONS as readonly string[]).includes(config.position) ? config.position : undefined,
     primaryColor: publicHexColor(config.primaryColor),
-    accentColor: publicHexColor(config.accentColor),
-    logoUrl: publicImageUrl(config.logoUrl),
+    ownerPrimaryColor,
+    accentColor: publicHexColor(config.accentColor) || publicHexColor(branding?.secondaryColor),
+    logoUrl: publicImageUrl(config.logoUrl) || publicImageUrl(branding?.logoUrl),
     avatarUrl: publicImageUrl(config.avatarUrl),
     companyName: publicCappedString(config.companyName, 100),
     greeting: publicCappedString(config.greeting, 500),
@@ -576,10 +699,9 @@ export function publicWidgetConfig(config: any, hideBranding = false): Record<st
     autoOpen: typeof config.autoOpen === 'boolean' ? config.autoOpen : undefined,
     autoOpenDelay: typeof config.autoOpenDelay === 'number' && Number.isFinite(config.autoOpenDelay)
       ? Math.min(60, Math.max(0, config.autoOpenDelay)) : undefined,
-    locale: publicCappedString(config.locale, 35),
+    locale: resolvePublicLocale(config, branding),
     effectivePrimary,
-    effectiveHeaderBg: publicHexColor(config.customHeaderBg)
-      || publicHexColor(config.detectedHeaderBg) || effectivePrimary,
+    effectiveHeaderBg,
     detectedPrimaryColor: publicHexColor(config.detectedPrimaryColor),
     detectedHeaderBg: publicHexColor(config.detectedHeaderBg),
     customPrimaryColor: publicHexColor(config.customPrimaryColor),
@@ -998,8 +1120,12 @@ export function createWidgetRoutes(
       // originAllowedForDomains) — subdomains need an explicit wildcard.
       if (widgetConfigRepo) {
         const config = getConfigCached(resolvedTenantId);
-        if (!originAllowedForDomains(origin, config?.allowedDomains)) {
-          return res.status(403).json({ error: 'Origin not allowed' });
+        const gate = widgetOriginGate(origin, config);
+        if (!gate.ok) {
+          return res.status(403).json({
+            error: gate.code === 'DOMAIN_NOT_ALLOWED' ? 'Origin not allowed' : gate.error,
+            code: gate.code,
+          });
         }
       }
 
@@ -1023,7 +1149,7 @@ export function createWidgetRoutes(
         return res.status(401).json({ error: 'Invalid or expired widget token' });
       }
       const config = getConfigCached(payload.tenantId);
-      res.json({ valid: true, tenantId: payload.tenantId, config: publicWidgetConfig(config, hideBrandingFor(payload.tenantId)) });
+      res.json({ valid: true, tenantId: payload.tenantId, config: publicWidgetConfig(config, hideBrandingFor(payload.tenantId), brandingFallbackFor(payload.tenantId)) });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Widget token verification failed');
       res.status(500).json({ error: 'Failed to verify widget token' });
@@ -1045,6 +1171,12 @@ export function createWidgetRoutes(
     const parent = tenant?.parentTenantId ? resolveTenantRecord(tenant.parentTenantId) : null;
     return resolveHideBranding(tenant, parent);
   }
+  // Settings-page branding/language as public-config fallbacks (see
+  // TenantBrandingFallback). Same sync tenant read hideBrandingFor and
+  // the company-name resolver already do on these paths.
+  function brandingFallbackFor(idOrSlug: string): TenantBrandingFallback {
+    return brandingFallbackFromTenant(resolveTenantRecord(idOrSlug));
+  }
   async function configForTenant(idOrSlug: string): Promise<{ tenantId: string; config: any }> {
     let config = await getConfigCachedAsync(idOrSlug);
     if (config) return { tenantId: idOrSlug, config };
@@ -1056,7 +1188,11 @@ export function createWidgetRoutes(
     }
     const name = typeof tenant.name === 'string' && tenant.name.trim() ? tenant.name.trim() : 'My Company';
     return { tenantId: tenant.id, config: {
-      theme: 'light', position: 'bottom-right', primaryColor: '#006248',
+      // No primaryColor: this synthetic default is not an owner choice, so
+      // it must not count as ownerPrimaryColor and beat the owner's
+      // Settings branding colour or a legacy embed colour. The effective
+      // colour still defaults to #006248 in resolveEffectiveWidgetColors.
+      theme: 'light', position: 'bottom-right', primaryColor: undefined,
       logoUrl: undefined, avatarUrl: undefined, companyName: name,
       greeting: `Hi! Welcome to ${name}. How can I help you today?`,
       launcherText: 'Chat with us', allowedDomains: [], businessProfile: {},
@@ -1090,9 +1226,11 @@ export function createWidgetRoutes(
         }
         return res.status(404).json({ error: 'Widget not configured' });
       }
-      // Resolve effective theme colors: custom > detected > default
-      const effectivePrimary = publicHexColor(config.customPrimaryColor) || publicHexColor(config.primaryColor) || publicHexColor(config.detectedPrimaryColor) || '#006248';
-      const effectiveHeaderBg = publicHexColor(config.customHeaderBg) || publicHexColor(config.detectedHeaderBg) || effectivePrimary;
+      // Effective colours: owner (custom > primary > Settings branding) >
+      // detected (only when autoDetectTheme on) > default.
+      const branding = brandingFallbackFor(tenantId);
+      const { effectivePrimary, effectiveHeaderBg, ownerPrimaryColor } =
+        resolveEffectiveWidgetColors(config, branding);
       // Site-adaptive defaults: whenever the tenant has not configured explicit
       // options, derive them from their published knowledge base so the widget
       // always speaks their business instead of generic SaaS prompts.
@@ -1116,15 +1254,17 @@ export function createWidgetRoutes(
         canonicalWidgetSurface(surfaceConfig, knowledgeText,
           derived?.starterOptions, derived?.suggestedActions as any);
       const origin = req.get('Origin') || req.get('Referer') || '';
-      if (!originAllowedForDomains(origin, config.allowedDomains)) {
-        return res.status(403).json({ error: 'Domain not allowed' });
+      const gate = widgetOriginGate(origin, config);
+      if (!gate.ok) {
+        return res.status(403).json({ error: gate.error, code: gate.code });
       }
       res.json({
         theme: (THEMES as readonly string[]).includes(config.theme) ? config.theme : undefined,
         position: (POSITIONS as readonly string[]).includes(config.position) ? config.position : undefined,
         primaryColor: publicHexColor(config.primaryColor),
-        accentColor: publicHexColor((config as any).accentColor),
-        logoUrl: publicImageUrl(config.logoUrl),
+        ownerPrimaryColor,
+        accentColor: publicHexColor((config as any).accentColor) || publicHexColor(branding.secondaryColor),
+        logoUrl: publicImageUrl(config.logoUrl) || publicImageUrl(branding.logoUrl),
         avatarUrl: publicImageUrl(config.avatarUrl),
         companyName: publicCappedString(await resolveCompanyNameAsync(tenantId, config.companyName), 100),
         greeting: publicCappedString(config.greeting, 500),
@@ -1135,7 +1275,7 @@ export function createWidgetRoutes(
         customCss: sanitizePublicCss(config.customCss, MAX_STR_LEN),
         autoOpen: config.autoOpen,
         autoOpenDelay: config.autoOpenDelay,
-        locale: publicCappedString(config.locale, 35),
+        locale: resolvePublicLocale(config, branding),
         effectivePrimary,
         effectiveHeaderBg,
         detectedPrimaryColor: publicHexColor(config.detectedPrimaryColor),
@@ -1164,13 +1304,16 @@ export function createWidgetRoutes(
         }
         return res.status(404).json({ error: 'Widget not configured' });
       }
-      // Resolve effective theme colors: custom > detected > default
-      const effectivePrimary = publicHexColor(config.customPrimaryColor) || publicHexColor(config.primaryColor) || publicHexColor(config.detectedPrimaryColor) || '#006248';
-      const effectiveHeaderBg = publicHexColor(config.customHeaderBg) || publicHexColor(config.detectedHeaderBg) || effectivePrimary;
+      // Effective colours: owner (custom > primary > Settings branding) >
+      // detected (only when autoDetectTheme on) > default.
+      const branding = brandingFallbackFor(tenantId);
+      const { effectivePrimary, effectiveHeaderBg, ownerPrimaryColor } =
+        resolveEffectiveWidgetColors(config, branding);
 
       const origin = req.get('Origin') || req.get('Referer') || '';
-      if (!originAllowedForDomains(origin, config.allowedDomains)) {
-        return res.status(403).json({ error: 'Domain not allowed' });
+      const gate = widgetOriginGate(origin, config);
+      if (!gate.ok) {
+        return res.status(403).json({ error: gate.error, code: gate.code });
       }
 
       let derived: WidgetDerivedDefaults | undefined;
@@ -1195,7 +1338,9 @@ export function createWidgetRoutes(
         theme: (THEMES as readonly string[]).includes(config.theme) ? config.theme : undefined,
         position: (POSITIONS as readonly string[]).includes(config.position) ? config.position : undefined,
         primaryColor: publicHexColor(config.primaryColor),
-        logoUrl: publicImageUrl(config.logoUrl),
+        ownerPrimaryColor,
+        accentColor: publicHexColor((config as any).accentColor) || publicHexColor(branding.secondaryColor),
+        logoUrl: publicImageUrl(config.logoUrl) || publicImageUrl(branding.logoUrl),
         avatarUrl: publicImageUrl(config.avatarUrl),
         companyName: publicCappedString(await resolveCompanyNameAsync(tenantId, config.companyName), 100),
         greeting: publicCappedString(config.greeting, 500),
@@ -1206,7 +1351,7 @@ export function createWidgetRoutes(
         customCss: sanitizePublicCss(config.customCss, MAX_STR_LEN),
         autoOpen: config.autoOpen,
         autoOpenDelay: config.autoOpenDelay,
-        locale: publicCappedString(config.locale, 35),
+        locale: resolvePublicLocale(config, branding),
         effectivePrimary,
         effectiveHeaderBg,
         detectedPrimaryColor: publicHexColor(config.detectedPrimaryColor),
@@ -1219,6 +1364,36 @@ export function createWidgetRoutes(
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Failed to fetch public widget config');
       res.status(500).json({ error: 'Failed to fetch config' });
+    }
+  });
+
+  // GET /owner-config — owner/admin only. The public config surface
+  // deliberately never carries the allowlist, so the dashboard editor
+  // reads its security fields here (Bearer JWT, DB role checked).
+  router.get('/owner-config', widgetAuth || ((_req, _res, next) => next()), (req: Request, res: Response) => {
+    try {
+      const allowed = ['admin', 'owner'];
+      if (!req.user || !allowed.includes(effectiveRole(req))) {
+        return res.status(403).json({ error: 'Insufficient permissions' });
+      }
+      if (!req.tenantId) {
+        if (tenantRepo) {
+          const tenants = tenantRepo.findByOwner(req.user.sub);
+          if (tenants.length > 0) req.tenantId = tenants[0].id;
+        }
+      }
+      if (!req.tenantId) {
+        return res.status(400).json({ error: 'Tenant context required' });
+      }
+      const config = widgetConfigRepo.get(req.tenantId);
+      res.json({
+        allowedDomains: Array.isArray(config?.allowedDomains) ? config.allowedDomains : [],
+        allowlistRequired: config?.allowlistRequired === true,
+        widgetPaused: config?.widgetPaused === true,
+      });
+    } catch (err: any) {
+      createContextLogger(logger).error({ err }, 'Owner widget config fetch failed');
+      res.status(500).json({ error: 'Failed to fetch widget config' });
     }
   });
 
@@ -1486,12 +1661,13 @@ export function createWidgetRoutes(
       const businessType = surface.businessProfile.business_type || 'general';
       const description = typeof (businessProfile as any).description === 'string' ? (businessProfile as any).description.slice(0, 500) : null;
 
+      const branding = brandingFallbackFor(tenantId);
       res.json({
         tenantId,
         companyName: resolveCompanyName(tenantId, config?.companyName) || null,
         greeting: config?.greeting || null,
-        primaryColor: publicHexColor(config?.primaryColor) || null,
-        logoUrl: publicImageUrl(config?.logoUrl) || null,
+        primaryColor: resolveEffectiveWidgetColors(config || {}, branding).ownerPrimaryColor || null,
+        logoUrl: publicImageUrl(config?.logoUrl) || publicImageUrl(branding.logoUrl) || null,
         starterOptions: surface.starterOptions,
         businessType,
         description,
