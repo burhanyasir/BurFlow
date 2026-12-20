@@ -163,12 +163,20 @@ describe('install how-to false-trigger guards', () => {
 
   it.each([
     'demo kaise book karun?',
-    'how long does setup take?',
     'how much does setup cost?',
     'what is your current setup?',
     'is the vest waterproof?',
     'pricing batao',
   ])('"%s" is not swallowed by install how-to', (q) => {
     expect(installSetupReply(q, { vertical: 'saas', trialDemo: true }, SAAS_KB, 'en')).toBeNull();
+  });
+
+  // Brain16: setup-duration is owned here now (it dumped the
+  // pricing chunk live) — answered from listed time/steps only.
+  it('"how long does setup take?" answers duration, never pricing dump', () => {
+    const out = installSetupReply('how long does setup take?',
+      { vertical: 'saas', trialDemo: true }, SAAS_KB, 'en');
+    expect(out).not.toBeNull();
+    expect(out).not.toMatch(/Starter \$29|Plans ye hain/);
   });
 });

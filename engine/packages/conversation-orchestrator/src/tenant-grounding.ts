@@ -1629,6 +1629,32 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
       }
       return false;
     };
+    // Annual-vs-monthly arithmetic ("Pro $49/month is $588 over
+    // 12 months; yearly $470, saving $118"): derived only when
+    // BOTH source amounts are period-bound in the tenant's own
+    // knowledge ($a/month and $b/year) and the reply is actually
+    // about annual/yearly saving — a bare 12x multiple or pairwise
+    // difference of unbound amounts would pre-approve invented
+    // prices (brain16).
+    const periodBoundAmounts = (unit: string): number[] => {
+      const out = new Set<number>();
+      const re = new RegExp(
+        `(?:A\\$|US\\$|NZ\\$|CA\\$|HK\\$|\\$|€|£)\\s?(\\d[\\d,]*(?:\\.\\d{1,2})?)\\s*(?:\\/\\s*${unit}|per\\s+${unit})\\b`, 'gi');
+      for (const m of kb.matchAll(re)) out.add(parseFloat(m[1].replace(/,/g, '')));
+      return [...out].filter((v) => v > 0);
+    };
+    const derivedAnnual = (claim: PriceMention): boolean => {
+      if (!/\b(annual|yearly|saal|saving|bachat)\b/i.test(verifyReply)) return false;
+      for (const monthlyAmt of periodBoundAmounts('month')) {
+        const yearAtMonthly = monthlyAmt * 12;
+        if (yearAtMonthly.toFixed(2) === claim.amount) return true;
+        for (const yearlyAmt of periodBoundAmounts('year')) {
+          const saving = yearAtMonthly - yearlyAmt;
+          if (saving > 0 && saving.toFixed(2) === claim.amount) return true;
+        }
+      }
+      return false;
+    };
     const grounded = (claim: PriceMention): boolean =>
       kbMentions.some((m) => m.amount === claim.amount
         && roleOk(claim.role, m.role)
@@ -1636,7 +1662,8 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
       || (claim.role === 'saving' && derived.some((d) =>
         d.amount === claim.amount && currencyOk(claim, d.currency)))
       || derivedQuantityTotal(claim)
-      || derivedSumTotal(claim);
+      || derivedSumTotal(claim)
+      || derivedAnnual(claim);
     if (claimed.some((claim) => !grounded(claim))) {
       return OUT_OF_KNOWLEDGE_REPLY;
     }

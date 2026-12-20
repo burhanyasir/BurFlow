@@ -87,7 +87,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, verticalCapabilityReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, verticalCapabilityReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply,
@@ -3031,7 +3031,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Normalize only unambiguous intent words, routing copy only —
   // the original message stays for history/memory.
   const typoFix = (s: string) => s.replace(
-    /\b(prce|pric|prcie|prcing|pricng|shiping|shippng|shippping|delivry|delievery|delivary|retunrs|retrun|exchnage|exchang|availble|stok|bandna|colur|discout|coupn)\b/gi,
+    /\b(prce|pric|prcie|prcing|pricng|shiping|shippng|shippping|delivry|delievery|delivary|retunrs|retrun|exchnage|exchang|availble|stok|bandna|colur|discout|coupn|colorr|watter|addres|adress)\b/gi,
     (w) => ({
       prce: 'price', pric: 'price', prcie: 'price', prcing: 'pricing',
       pricng: 'pricing', shiping: 'shipping', shippng: 'shipping',
@@ -3040,6 +3040,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
       stok: 'stock', delivary: 'delivery', retrun: 'return',
       exchang: 'exchange', bandna: 'bandana', colur: 'colour',
       discout: 'discount', coupn: 'coupon',
+      // Doubled-letter typos (brain16). vestt/sizee/chartt are
+      // canonicalised inside sizeChartReply only: rewriting them
+      // here flipped the typo price ask onto the order-flow
+      // range headline (brain10 regression).
+      colorr: 'colour',
+      watter: 'water', addres: 'address', adress: 'address',
     } as Record<string, string>)[w.toLowerCase()] || w);
   // Urdu-script asks route through the same Latin intent layers:
   // normalize common Urdu words to Roman Urdu equivalents in the
@@ -3278,6 +3284,30 @@ buyingIntentDetected: memory.buyingIntentDetected,
     const scopeOrDeals = warrantyReply(routingMessage,
         `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage)
+      // Post-order address change / mechanism-vs-constraint /
+      // size-chart asks (brain16): each was swallowed by the
+      // shipping chunk, a price push, or the canned decline.
+      || postOrderAddressChangeReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
+      || mechanismSuitabilityReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
+      || sizeChartReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
+      // Late-order tracking / washing care / gift direct-ship
+      // (brain17): English scraped-chunk dump, generic decline,
+      // and canned decline respectively, all in-scope asks.
+      || orderTrackingReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
+      || productCareReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
+      || giftShippingReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
       || paymentMethodReply(routingMessage,
         `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage)
@@ -3303,7 +3333,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // here as install intent (installSetupReply guards + residual
   // routing for negations).
   if (!fillerReply && !clinicSafetyReply(message, visitorLanguage)) {
-    const kbAll = `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`;
+    // Supplement included for setup-duration asks only (homepage
+    // tenant): setup time lives there when the crawl misses the
+    // FAQ chunk (brain16 setup-time pricing dump). How-to asks
+    // keep their existing corpus/answer shape.
+    const dump = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
+    const supplement = capability.trialDemo
+      && /\bhow long\b|\bkitna time\b|\bkitni der\b/i.test(routingMessage)
+      ? burflowProductKnowledge(`${groundingKnowledge}\n${dump}`,
+        `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)
+      : '';
+    const kbAll = `${groundingKnowledge}\n${dump}${supplement ? `\n${supplement}` : ''}`;
     const signupLink = businessProfile?.cta?.link && /sign\s?up|register|start/i.test(`${businessProfile.cta.label || ''} ${businessProfile.cta.link}`)
       ? businessProfile.cta.link : '/signup';
     const installReply = installSetupReply(routingMessage, capability, kbAll, visitorLanguage, { signupLink });
@@ -3336,6 +3376,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     const kbAll = `${groundingKnowledge}\n${dump}${supplement ? `\n${supplement}` : ''}`;
     const salesReply = bookingHowToReply(routingMessage, capability, visitorLanguage)
       || verticalCapabilityReply(routingMessage, capability, kbAll, visitorLanguage)
+      || planLimitReply(routingMessage, capability, kbAll, visitorLanguage)
       || planDetailReply(routingMessage, capability, kbAll, visitorLanguage);
     const genericCanned = !!declineReply
       && /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(declineReply);
@@ -3673,7 +3714,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
       || priceNeedsDump || quantityNeedsDump || bundleNeedsDump)) {
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
-      if (dump && dump !== groundingKnowledge) {
+      // Merge even when dump === ranked corpus (brain17 probe 63):
+      // allCards is capped, so hero records beyond the cap were
+      // missing and pet-safety binding returned null.
+      if (dump && (dump !== groundingKnowledge || petSafetyAsk
+        || salesIntent === 'comparison' || negatedSwitchAsk)) {
         for (const card of extractProductCards(dump, 96)) {
           const existing = allCards.find(
             (c) => c.title.toLowerCase() === card.title.toLowerCase());
@@ -4047,6 +4092,19 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
+  // Size + price combined ask ("konsa size order karun aur price
+  // kia hogi us size ki?" brain14): the size answer owns the turn,
+  // and the price half binds the named product's single price —
+  // never the single/2-pack range headline or the pack price.
+  if (tenantOwnKnowledge && salesIntent === 'size' && advancedAnswer
+    && /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat|daam|padega|parega)\b/i
+      .test(routingMessage.replace(/\b(kitne|kitna|kitni)\s+(din|time|der)\b/gi, ' '))
+    && !/(?:A\$|US\$|\$|€|£|PKR|Rs\.?)\s?\d/.test(advancedAnswer)) {
+    const priceSentence = namedSinglePriceReply(routingMessage, allCards, visitorLanguage);
+    if (priceSentence) {
+      advancedAnswer = `${advancedAnswer} ${priceSentence}`;
+    }
+  }
   // Wash pronoun still unresolved: targeted care retrieval before
   // asking which item (care chunk ranks below usage chunks live).
   if (tenantOwnKnowledge && declineReply && /^which item/i.test(declineReply)
@@ -4139,7 +4197,14 @@ buyingIntentDetected: memory.buyingIntentDetected,
         }
       } catch {}
     }
-    const heatReply = buildPetHeatReply(message, allCards, visitorLanguage);
+    // A visitor-constraint turn ("my dog hates water, will the
+    // cooling vest still work?") already has its mechanism answer
+    // in declineReply; the heat push must not null it and sell
+    // the wet vest anyway (brain16).
+    const constraintTurn = /\b(hates?|afraid of|scared of|doesn'?t like|does not like)\b[^?]{0,30}\b(water|wet)\b|\bpani\b[^?]{0,20}\b(pasand nahi|nafrat|darta|darti)\b/i
+      .test(message);
+    const heatReply = constraintTurn
+      ? null : buildPetHeatReply(message, allCards, visitorLanguage);
     if (heatReply) {
       advancedAnswer = heatReply;
       declineReply = null;
@@ -5455,7 +5520,10 @@ funnelStage: ciResult.funnelStage,
   // A demo the visitor just declined is never re-offered in the
   // same reply ("I don't want a demo, just pricing" -> pricing
   // list ending "shall I book a demo?" live).
-  if (suppressDemoOffer && /\bbook a demo\b/i.test(enrichedResponse)) {
+  if (suppressDemoOffer && /\bbook a demo\b|demo book kar dun/i.test(enrichedResponse)) {
+    enrichedResponse = enrichedResponse
+      .replace(/\s*—\s*ya demo book kar dun\?/i, '?')
+      .replace(/,?\s*ya demo book kar dun\?/i, '?');
     enrichedResponse = enrichedResponse
       .replace(/,?\s*or shall I book a demo\?/i, '?')
       .replace(/\bWant help choosing\?/i, 'Want help choosing the right one?')
