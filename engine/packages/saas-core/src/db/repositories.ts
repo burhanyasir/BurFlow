@@ -419,6 +419,44 @@ export class TenantRepository {
   }
 
   /**
+   * Compare-and-swap merge on the tenant settings JSON blob (same
+   * pattern as LeadRepository.mergeLeadMetadata): `mutate` receives
+   * the fresh settings and returns the settings to store, or null to
+   * abort (guard failed — newer state wins). The write only lands if
+   * the stored settings text is still exactly what was read, so a
+   * claim made inside `mutate` (e.g. autopilot ROI nextRunAt advance)
+   * is atomic against concurrent ticks/processes: exactly one caller
+   * sees applied=true. On conflict, re-reads and re-runs `mutate`.
+   */
+  mergeTenantSettings(
+    id: string,
+    mutate: (settings: Record<string, any>) => Record<string, any> | null,
+    maxAttempts = 3,
+  ): { tenant: Tenant | null; applied: boolean } {
+    for (let attempt = 0; attempt < Math.max(1, maxAttempts); attempt++) {
+      const row = this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(id) as any;
+      if (!row) return { tenant: null, applied: false };
+      const raw: string | null = row.settings ?? null;
+      let parsed: Record<string, any> = {};
+      if (raw) {
+        try {
+          const value = JSON.parse(raw);
+          if (value && typeof value === 'object' && !Array.isArray(value)) parsed = value;
+        } catch { /* corrupt blob: merge onto {} rather than crash */ }
+      }
+      const next = mutate(parsed);
+      if (next === null) return { tenant: this.mapRow(row), applied: false };
+      const result = this.db.prepare(
+        `UPDATE tenants SET settings = ?, updated_at = ?
+         WHERE id = ?
+           AND (settings = ? OR (settings IS NULL AND ? IS NULL))`,
+      ).run(JSON.stringify(next), new Date().toISOString(), id, raw, raw);
+      if (result.changes > 0) return { tenant: this.findById(id), applied: true };
+    }
+    return { tenant: this.findById(id), applied: false };
+  }
+
+  /**
    * Delete a workspace and ALL of its data. Most tenant tables carry
    * ON DELETE CASCADE, but support tickets/messages, payment
    * confirmations, subscription requests and billing events have a
@@ -3518,11 +3556,56 @@ export class WebsiteScanRepository {
     return result.changes;
   }
 
-  markRunning(id: string): void {
-    const now = new Date().toISOString();
-    this.db.prepare(
-      "UPDATE website_scans SET status = 'crawling', started_at = ?, last_error = NULL, updated_at = ? WHERE id = ?"
-    ).run(now, now, id);
+  /**
+   * Conditional claim (bg-jobs P1-1): only a queued scan, a due
+   * completed/failed scheduled scan, or a crawling scan whose lease
+   * has expired (crashed/deployed mid-crawl) may transition to
+   * crawling. Returns false when another tick/process already owns
+   * the scan, it was cancelled, or it is not due yet — the caller
+   * must not crawl. Previously unconditional, so two processes (or a
+   * scheduler tick racing a manual start) crawled the same scan
+   * concurrently, and a crashed scan stayed 'crawling' forever.
+   * Lease default 30m: crawl deadline caps at 10m, the rest covers
+   * the indexing/sync phase.
+   */
+  markRunning(id: string, opts: { now?: Date; staleCrawlingMs?: number } = {}): boolean {
+    const now = opts.now ?? new Date();
+    const staleBefore = new Date(now.getTime() - (opts.staleCrawlingMs ?? 30 * 60 * 1000)).toISOString();
+    const nowIso = now.toISOString();
+    const result = this.db.prepare(
+      `UPDATE website_scans SET status = 'crawling', started_at = ?, last_error = NULL, updated_at = ?
+       WHERE id = ? AND (
+         status = 'queued'
+         OR (status IN ('completed','failed') AND next_scan_at IS NOT NULL AND next_scan_at <= ?)
+         OR (status = 'crawling' AND (started_at IS NULL OR started_at <= ?))
+       )`
+    ).run(nowIso, nowIso, id, nowIso, staleBefore);
+    return result.changes > 0;
+  }
+
+  /**
+   * Reclaim scans stuck in 'crawling' past their lease (crash/deploy
+   * mid-scan; bg-jobs P1-1). Scheduled scans go back to 'queued' due
+   * immediately so the scheduler retries them; manual scans are
+   * parked 'failed' with a visible error instead of spinning in
+   * 'crawling' forever in the dashboard. Returns rows reclaimed.
+   */
+  reclaimStaleCrawling(now = new Date(), staleCrawlingMs = 30 * 60 * 1000): number {
+    const staleBefore = new Date(now.getTime() - staleCrawlingMs).toISOString();
+    const nowIso = now.toISOString();
+    const scheduled = this.db.prepare(
+      `UPDATE website_scans SET status = 'queued', next_scan_at = ?, updated_at = ?
+       WHERE status = 'crawling' AND schedule IN ('daily','weekly')
+         AND (started_at IS NULL OR started_at <= ?)`
+    ).run(nowIso, nowIso, staleBefore);
+    const manual = this.db.prepare(
+      `UPDATE website_scans SET status = 'failed',
+         last_error = 'Scan was interrupted (process restarted mid-crawl). Please run it again.',
+         completed_at = ?, next_scan_at = NULL, updated_at = ?
+       WHERE status = 'crawling' AND schedule NOT IN ('daily','weekly')
+         AND (started_at IS NULL OR started_at <= ?)`
+    ).run(nowIso, nowIso, staleBefore);
+    return scheduled.changes + manual.changes;
   }
 
   setCounts(id: string, counts: Partial<{

@@ -95,20 +95,37 @@ export class KnowledgePipeline {
     return docId;
   }
 
-  async processDocument(documentId: string, content: Buffer | string, chunkingConfig?: Partial<ChunkingConfig>, embeddingConfig?: Partial<EmbeddingConfig>): Promise<{ chunks: Chunk[]; knowledgeVersion: number }> {
-    const acquired = this.db.prepare(
-      "UPDATE knowledge_queue SET status = 'processing', updated_at = ? WHERE document_id = ? AND status IN ('queued', 'failed')"
-    ).run(new Date().toISOString(), documentId);
 
-    if (acquired.changes === 0) {
-      const row = this.db.prepare('SELECT status FROM knowledge_queue WHERE document_id = ?').get(documentId) as any;
-      if (!row) throw new Error(`Document ${documentId} not found in queue`);
-      if (row.status === 'published') {
-        const published = this.db.prepare('SELECT knowledge_version FROM knowledge_snapshots WHERE tenant_id = (SELECT tenant_id FROM knowledge_queue WHERE document_id = ?) ORDER BY knowledge_version DESC LIMIT 1').get(documentId) as any;
-        return { chunks: [], knowledgeVersion: published?.knowledge_version || 0 };
-      }
-      throw new Error(`Document ${documentId} is already being processed (status: ${row.status})`);
+  /**
+   * Atomic claim of a queue row. Default: queued/failed -> processing
+   * (direct callers). With `claimed: true` the caller (knowledge
+   * worker) already performed the queued -> processing claim before
+   * doing pre-work (URL crawl), so we only fence on the row still
+   * being 'processing' and refresh its lease timestamp. Returns the
+   * already-published knowledge version when there is nothing to do,
+   * or null when the claim was acquired.
+   */
+  private acquireDocument(documentId: string, claimed?: boolean): number | null {
+    const acquired = claimed
+      ? this.db.prepare(
+          "UPDATE knowledge_queue SET updated_at = ? WHERE document_id = ? AND status = 'processing'"
+        ).run(new Date().toISOString(), documentId)
+      : this.db.prepare(
+          "UPDATE knowledge_queue SET status = 'processing', updated_at = ? WHERE document_id = ? AND status IN ('queued', 'failed')"
+        ).run(new Date().toISOString(), documentId);
+    if (acquired.changes > 0) return null;
+    const row = this.db.prepare('SELECT status FROM knowledge_queue WHERE document_id = ?').get(documentId) as any;
+    if (!row) throw new Error(`Document ${documentId} not found in queue`);
+    if (row.status === 'published') {
+      const published = this.db.prepare('SELECT knowledge_version FROM knowledge_snapshots WHERE tenant_id = (SELECT tenant_id FROM knowledge_queue WHERE document_id = ?) ORDER BY knowledge_version DESC LIMIT 1').get(documentId) as any;
+      return published?.knowledge_version || 0;
     }
+    throw new Error(`Document ${documentId} is already being processed (status: ${row.status})`);
+  }
+
+  async processDocument(documentId: string, content: Buffer | string, chunkingConfig?: Partial<ChunkingConfig>, embeddingConfig?: Partial<EmbeddingConfig>, opts?: { claimed?: boolean }): Promise<{ chunks: Chunk[]; knowledgeVersion: number }> {
+    const alreadyPublished = this.acquireDocument(documentId, opts?.claimed);
+    if (alreadyPublished !== null) return { chunks: [], knowledgeVersion: alreadyPublished };
 
     try {
       const row = this.db.prepare('SELECT * FROM knowledge_queue WHERE document_id = ?').get(documentId) as any;
@@ -187,20 +204,9 @@ export class KnowledgePipeline {
     }
   }
 
-  async processParsedDocument(documentId: string, parsed: ParsedDocument, chunkingConfig?: Partial<ChunkingConfig>, embeddingConfig?: Partial<EmbeddingConfig>): Promise<{ chunks: Chunk[]; knowledgeVersion: number }> {
-    const acquired = this.db.prepare(
-      "UPDATE knowledge_queue SET status = 'processing', updated_at = ? WHERE document_id = ? AND status IN ('queued', 'failed')"
-    ).run(new Date().toISOString(), documentId);
-
-    if (acquired.changes === 0) {
-      const row = this.db.prepare('SELECT status FROM knowledge_queue WHERE document_id = ?').get(documentId) as any;
-      if (!row) throw new Error(`Document ${documentId} not found in queue`);
-      if (row.status === 'published') {
-        const published = this.db.prepare('SELECT knowledge_version FROM knowledge_snapshots WHERE tenant_id = (SELECT tenant_id FROM knowledge_queue WHERE document_id = ?) ORDER BY knowledge_version DESC LIMIT 1').get(documentId) as any;
-        return { chunks: [], knowledgeVersion: published?.knowledge_version || 0 };
-      }
-      throw new Error(`Document ${documentId} is already being processed (status: ${row.status})`);
-    }
+  async processParsedDocument(documentId: string, parsed: ParsedDocument, chunkingConfig?: Partial<ChunkingConfig>, embeddingConfig?: Partial<EmbeddingConfig>, opts?: { claimed?: boolean }): Promise<{ chunks: Chunk[]; knowledgeVersion: number }> {
+    const alreadyPublished = this.acquireDocument(documentId, opts?.claimed);
+    if (alreadyPublished !== null) return { chunks: [], knowledgeVersion: alreadyPublished };
 
     try {
       // Identity comes from the queue row, never the caller's parsed

@@ -7,18 +7,25 @@ const logger = createLogger('knowledge-worker');
 export interface KnowledgeWorkerConfig {
   pollIntervalMs: number;
   maxConcurrency: number;
+  /** Lease for a claimed document: intermediate statuses older than
+   *  this are reclaimed to 'queued' (crash/deploy mid-processing). */
+  staleProcessingMs: number;
 }
 
 const DEFAULT_CONFIG: KnowledgeWorkerConfig = {
   pollIntervalMs: 5000,
   maxConcurrency: 3,
+  staleProcessingMs: 30 * 60 * 1000,
 };
+
+const INTERMEDIATE_STATUSES = ['processing', 'parsing', 'normalizing', 'chunking', 'embedding', 'indexed'];
 
 export class KnowledgeWorker {
   private pipeline: KnowledgePipeline;
   private adminStore: KnowledgeAdminStore;
   private config: KnowledgeWorkerConfig;
   private activeJobs = 0;
+  private inFlight = new Set<string>();
   private running = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private contentStore = new Map<string, { content: Buffer | string; chunkingConfig?: any; embeddingConfig?: any }>();
@@ -65,19 +72,44 @@ export class KnowledgeWorker {
     if (!this.running) return;
     if (this.activeJobs >= this.config.maxConcurrency) return;
 
-    // Find next queued document across all tenants
     const db = (this.pipeline as any).db as any;
     if (!db) return;
 
+    // Reclaim documents stranded in an intermediate status by a
+    // crash/deploy (bg-jobs P1-2): without this they are never
+    // re-polled. Rows this process is actively working on are
+    // excluded; the lease covers other processes.
+    const staleBefore = new Date(Date.now() - this.config.staleProcessingMs).toISOString();
+    const placeholders = INTERMEDIATE_STATUSES.map(() => '?').join(',');
+    const stale = db.prepare(
+      `SELECT document_id FROM knowledge_queue WHERE status IN (${placeholders}) AND updated_at <= ?`
+    ).all(...INTERMEDIATE_STATUSES, staleBefore) as any[];
+    for (const row of stale) {
+      if (this.inFlight.has(row.document_id)) continue;
+      db.prepare(
+        `UPDATE knowledge_queue SET status = 'queued', error = NULL, updated_at = ?
+         WHERE document_id = ? AND status IN (${placeholders}) AND updated_at <= ?`
+      ).run(new Date().toISOString(), row.document_id, ...INTERMEDIATE_STATUSES, staleBefore);
+    }
+
+    // Find next queued document across all tenants
     const rows = db.prepare(
       "SELECT document_id, tenant_id, source_type, original_name FROM knowledge_queue WHERE status = 'queued' ORDER BY queued_at ASC LIMIT ?"
     ).all(this.config.maxConcurrency - this.activeJobs) as any[];
 
     for (const row of rows) {
+      // Atomic claim BEFORE any work (bg-jobs P1-2): the row used to
+      // stay 'queued' during the up-to-30s URL crawl, so the 5s poll
+      // re-selected and re-crawled the same document repeatedly.
+      const claim = db.prepare(
+        "UPDATE knowledge_queue SET status = 'processing', updated_at = ? WHERE document_id = ? AND status = 'queued'"
+      ).run(new Date().toISOString(), row.document_id);
+      if (claim.changes === 0) continue; // another poll/process won
       this.activeJobs++;
+      this.inFlight.add(row.document_id);
       void this.processItem(row)
         .catch((err) => logger.error({ err, documentId: row.document_id }, 'Knowledge item failed'))
-        .finally(() => { this.activeJobs--; });
+        .finally(() => { this.activeJobs--; this.inFlight.delete(row.document_id); });
     }
   }
 
@@ -99,10 +131,19 @@ export class KnowledgeWorker {
       } else {
         const stored = this.contentStore.get(documentId);
         if (!stored) {
-          logger.warn({ documentId }, 'No content registered for queued document');
-          return;
+          // Content lives only in memory; after a restart it is gone
+          // for good. Fail terminally with a visible error instead of
+          // warn-looping every 5s forever and head-of-line blocking
+          // newer documents (bg-jobs P1-2).
+          const message = 'Uploaded content is no longer available (the server restarted before processing finished). Please upload the document again.';
+          const db = (this.pipeline as any).db as any;
+          db?.prepare(
+            "UPDATE knowledge_queue SET status = 'failed', error = ?, updated_at = ? WHERE document_id = ? AND status = 'processing'"
+          ).run(message, new Date().toISOString(), documentId);
+          logger.warn({ documentId }, 'No content registered for queued document; marked failed');
+          throw new Error(message);
         }
-        const result = await this.pipeline.processDocument(documentId, stored.content, stored.chunkingConfig, stored.embeddingConfig);
+        const result = await this.pipeline.processDocument(documentId, stored.content, stored.chunkingConfig, stored.embeddingConfig, { claimed: true });
 
         this.adminStore.upsertDocument({
           documentId,
@@ -118,6 +159,18 @@ export class KnowledgeWorker {
       }
     } catch (err: any) {
       logger.error({ documentId, tenantId, err: err.message }, 'Document processing failed');
+      // Terminal-fail the queue row if it is still in an intermediate
+      // state (e.g. URL crawl threw before the pipeline could mark
+      // it): otherwise it sits in 'processing' until lease reclaim
+      // and then loops. Never clobber published/failed rows.
+      try {
+        const db = (this.pipeline as any).db as any;
+        const placeholders = INTERMEDIATE_STATUSES.map(() => '?').join(',');
+        db?.prepare(
+          `UPDATE knowledge_queue SET status = 'failed', error = ?, updated_at = ?
+           WHERE document_id = ? AND status IN (${placeholders})`
+        ).run(String(err?.message || err).slice(0, 500), new Date().toISOString(), documentId, ...INTERMEDIATE_STATUSES);
+      } catch { /* best-effort; lease reclaim is the backstop */ }
 
       this.adminStore.upsertDocument({
         documentId,
@@ -152,7 +205,7 @@ export class KnowledgeWorker {
 
     for (const doc of docs) {
       try {
-        await this.pipeline.processParsedDocument(documentId, doc);
+        await this.pipeline.processParsedDocument(documentId, doc, undefined, undefined, { claimed: true });
       } catch (err: any) {
         logger.warn({ documentId, tenantId, url: doc.metadata?.sourceUrl, err: err.message }, 'Failed to process crawled page, continuing');
       }

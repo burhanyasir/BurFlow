@@ -7,6 +7,7 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { staffOrAbove, adminOrOwner } from '../middleware/roles';
 import { requireJsonObject, validateUUID } from '../middleware/validate';
 import { getEmailService, EmailPayload } from '../services/email';
+import { mergeLeadMetadata } from '../services/lead-metadata-merge';
 import {
   AutopilotConfig, DEFAULT_AUTOPILOT_CONFIG, PresenceStore, SlaEntryInput,
   autopilotStateOf, buildChannelHub, buildCopilotDrafts, buildRoiReport,
@@ -45,6 +46,39 @@ export function saveAutopilotConfig(deps: AutopilotDeps, tenantId: string, confi
   return config;
 }
 
+/**
+ * CAS-merge the autopilot config inside fresh tenant settings
+ * (bg-jobs P1-4): `mutate` sees the current config and returns the
+ * next one, or null to abort (guard failed — e.g. ROI no longer due
+ * because a concurrent tick/manual run already claimed it). Exactly
+ * one concurrent caller sees applied=true. Falls back to plain
+ * read-modify-write only for structural repo fakes without CAS.
+ */
+export function mergeAutopilotConfig(
+  deps: AutopilotDeps,
+  tenantId: string,
+  mutate: (fresh: AutopilotConfig) => AutopilotConfig | null,
+): { applied: boolean; config: AutopilotConfig } {
+  const repo: any = deps.tenantRepo;
+  if (typeof repo.mergeTenantSettings === 'function') {
+    let seen: AutopilotConfig = getAutopilotConfig(deps, tenantId);
+    const { applied } = repo.mergeTenantSettings(tenantId, (settings: Record<string, any>) => {
+      const fresh = sanitizeAutopilotConfig(settings.autopilot || {}, DEFAULT_AUTOPILOT_CONFIG);
+      seen = fresh;
+      const next = mutate(fresh);
+      if (next === null) return null;
+      seen = next;
+      return { ...settings, autopilot: next };
+    });
+    return { applied, config: seen };
+  }
+  const fresh = getAutopilotConfig(deps, tenantId);
+  const next = mutate(fresh);
+  if (next === null) return { applied: false, config: fresh };
+  saveAutopilotConfig(deps, tenantId, next);
+  return { applied: true, config: next };
+}
+
 function loadEntries(deps: AutopilotDeps, tenantId: string): { entries: SlaEntryInput[]; leads: Lead[] } {
   const { conversations } = deps.conversationRepo.listByTenant(tenantId, 1, MAX_CONVERSATIONS);
   const { leads } = deps.leadRepo.findByTenant(tenantId, 1, MAX_LEADS);
@@ -75,31 +109,36 @@ function queueDueFollowups(deps: AutopilotDeps, tenantId: string, actor: string,
     config.followup,
     now,
   );
-  const queued = plan.due.map((item) => {
-    const lead = leads.find((l) => l.id === item.leadId)!;
-    const previous = autopilotStateOf(lead);
-    deps.leadRepo.update(lead.id, {
-      metadata: {
-        ...((lead.metadata as any) || {}),
-        autopilot: {
-          ...previous,
-          status: 'queued',
-          channel: item.channel,
-          draft: item.draft,
-          subject: item.subject,
-          pendingTouch: item.touch,
-          reason: item.reason,
-          lastQueuedAt: now.toISOString(),
-          queuedBy: actor,
-        },
-      },
+  // Merge-guarded queueing (bg-jobs P1-5): write only the autopilot
+  // slice into FRESH metadata, aborting if the lead opted out or was
+  // already queued/sent since the tick snapshot was loaded. The old
+  // whole-blob write from the stale snapshot could resurrect an
+  // opt-out or revert a booking recorded during the tick.
+  const queued = plan.due.filter((item) => {
+    const { applied } = mergeLeadMetadata(deps.leadRepo as any, item.leadId, tenantId, (metadata) => {
+      if (consentOf({ metadata } as Lead) === 'opted_out') return null;
+      const previous = (metadata.autopilot && typeof metadata.autopilot === 'object')
+        ? metadata.autopilot : {};
+      if (['queued', 'sending', 'ready_to_send'].includes(previous.status)) return null;
+      metadata.autopilot = {
+        ...previous,
+        status: 'queued',
+        channel: item.channel,
+        draft: item.draft,
+        subject: item.subject,
+        pendingTouch: item.touch,
+        reason: item.reason,
+        lastQueuedAt: now.toISOString(),
+        queuedBy: actor,
+      };
+      return metadata;
     });
-    return item;
+    return applied;
   });
   return { queued, excluded: plan.excluded };
 }
 
-async function sendRoiReport(deps: AutopilotDeps, tenantId: string, now = new Date()) {
+async function sendRoiReport(deps: AutopilotDeps, tenantId: string, now = new Date(), idempotencyScope?: string) {
   const config = getAutopilotConfig(deps, tenantId);
   const tenant = deps.tenantRepo.findById(tenantId);
   const { entries, leads } = loadEntries(deps, tenantId);
@@ -115,7 +154,12 @@ async function sendRoiReport(deps: AutopilotDeps, tenantId: string, now = new Da
   const text = renderRoiReportText(report, tenant?.name || 'your workspace');
   const send = deps.sendEmail || ((payload: EmailPayload) => getEmailService().send(payload));
   for (const to of config.roi.recipients) {
-    const sent = await send({ to, subject: `BurFlow ROI report — last ${config.roi.periodDays} days`, text });
+    const sent = await send({
+      to, subject: `BurFlow ROI report — last ${config.roi.periodDays} days`, text,
+      // Per-period, per-recipient key: a retry/duplicate run for the
+      // same due period cannot email the same recipient twice.
+      ...(idempotencyScope ? { idempotencyKey: `roi:${tenantId}:${idempotencyScope}:${to}` } : {}),
+    });
     if (sent === false) throw new Error(`Email provider rejected the ROI report to ${to}`);
   }
   return { report, text, recipients: config.roi.recipients };
@@ -149,22 +193,40 @@ export async function runDueAutopilotForTenant(deps: AutopilotDeps, tenantId: st
     return result;
   }
 
-  const claimed: AutopilotConfig = {
-    ...config,
-    roi: { ...config.roi, nextRunAt: nextReportRun(config.roi, now).toISOString(), lastRunAt: now.toISOString(), lastStatus: 'sending' },
+  // Atomic claim (bg-jobs P1-4): advance nextRunAt inside a CAS on
+  // tenant settings, re-checking due-ness on the fresh config. Two
+  // concurrent ticks / manual run-due / instances: exactly one wins,
+  // the loser sees already_claimed and sends nothing.
+  const dueScope = config.roi.nextRunAt || 'initial';
+  let claimedNextRunAt: string | null = null;
+  const claim = mergeAutopilotConfig(deps, tenantId, (fresh) => {
+    if (!fresh.roi.enabled || !fresh.roi.recipients.length) return null;
+    const freshDueAt = fresh.roi.nextRunAt ? new Date(fresh.roi.nextRunAt).getTime() : 0;
+    if (freshDueAt > now.getTime()) return null;
+    claimedNextRunAt = nextReportRun(fresh.roi, now).toISOString();
+    return {
+      ...fresh,
+      roi: { ...fresh.roi, nextRunAt: claimedNextRunAt, lastRunAt: now.toISOString(), lastStatus: 'sending' },
+    };
+  });
+  if (!claim.applied) {
+    result.roiSkipped = 'already_claimed';
+    return result;
+  }
+  const recordOutcome = (lastStatus: string) => {
+    // Only the claim owner records the outcome; if the schedule was
+    // changed meanwhile (nextRunAt moved), newer config wins.
+    mergeAutopilotConfig(deps, tenantId, (fresh) =>
+      fresh.roi.nextRunAt === claimedNextRunAt
+        ? { ...fresh, roi: { ...fresh.roi, lastStatus } }
+        : null);
   };
-  saveAutopilotConfig(deps, tenantId, claimed);
   try {
-    await sendRoiReport(deps, tenantId, now);
-    const after = getAutopilotConfig(deps, tenantId);
-    saveAutopilotConfig(deps, tenantId, { ...after, roi: { ...after.roi, lastStatus: 'sent' } });
+    await sendRoiReport(deps, tenantId, now, dueScope);
+    recordOutcome('sent');
     result.roiSent = true;
   } catch (err: any) {
-    const after = getAutopilotConfig(deps, tenantId);
-    saveAutopilotConfig(deps, tenantId, {
-      ...after,
-      roi: { ...after.roi, lastStatus: `failed: ${String(err?.message || err).slice(0, 160)}` },
-    });
+    recordOutcome(`failed: ${String(err?.message || err).slice(0, 160)}`);
     result.roiSkipped = 'send_failed';
     createContextLogger(logger).error({ err, tenantId }, 'Scheduled ROI report failed');
   }
@@ -177,13 +239,20 @@ export function startAutopilotScheduler(
   intervalMs = 60 * 60 * 1000,
 ): NodeJS.Timeout | null {
   if (process.env.AUTOPILOT_SCHEDULER === 'off') return null;
+  let ticking = false;
   const tick = async () => {
+    if (ticking) return; // a slow tick must not overlap the next hour
+    ticking = true;
+    try {
     for (const tenantId of deps.listTenantIds()) {
       try {
         await runDueAutopilotForTenant(deps, tenantId);
       } catch (err) {
         createContextLogger(logger).error({ err, tenantId }, 'Autopilot scheduler tick failed');
       }
+    }
+    } finally {
+      ticking = false;
     }
   };
   const timer = setInterval(() => { void tick(); }, intervalMs);
@@ -368,8 +437,9 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
   router.post('/followups/:leadId/approve', admin, requireJsonObject, async (req: Request, res: Response) => {
     const lead = loadLead(req, res);
     if (!lead) return;
-    const state = autopilotStateOf(lead) as Record<string, any>;
-    if (state.status !== 'queued') {
+    const tenantId = req.tenantId!;
+    const initial = autopilotStateOf(lead) as Record<string, any>;
+    if (initial.status !== 'queued') {
       return res.status(409).json({ error: 'This follow-up is not queued for approval' });
     }
     if (consentOf(lead) !== 'granted') {
@@ -379,46 +449,83 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
         consent: consentOf(lead),
       });
     }
-    const draft = typeof req.body.draft === 'string' && req.body.draft.trim() ? req.body.draft.slice(0, 4000) : state.draft;
+    if (initial.channel === 'email' && !lead.email) {
+      return res.status(409).json({ error: 'Lead has no email address' });
+    }
+    const draft = typeof req.body.draft === 'string' && req.body.draft.trim() ? req.body.draft.slice(0, 4000) : initial.draft;
     const now = new Date().toISOString();
+
+    // Claim-before-send (bg-jobs P1-4, reminder-dispatch pattern):
+    // queued -> sending inside a metadata CAS, re-checking status
+    // and consent on fresh state. Double-click / two staff / retry
+    // after timeout: exactly one caller claims, the rest get 409
+    // and send nothing.
+    let claimedState: Record<string, any> | null = null;
+    const claim = mergeLeadMetadata(deps.leadRepo as any, lead.id, tenantId, (metadata) => {
+      const state = (metadata.autopilot && typeof metadata.autopilot === 'object')
+        ? metadata.autopilot : {};
+      if (state.status !== 'queued') return null;
+      if (consentOf({ metadata } as Lead) !== 'granted') return null;
+      claimedState = { ...state, status: 'sending', draft, claimedAt: now, approvedBy: req.user!.sub };
+      metadata.autopilot = claimedState;
+      return metadata;
+    });
+    if (!claim.applied || !claimedState) {
+      const fresh = deps.leadRepo.findById(lead.id);
+      if (fresh && consentOf(fresh) !== 'granted' && autopilotStateOf(fresh).status === 'queued') {
+        return res.status(409).json({
+          error: 'Recorded consent is required before sending. The draft stays queued.',
+          code: 'consent_required',
+          consent: consentOf(fresh),
+        });
+      }
+      return res.status(409).json({ error: 'This follow-up is not queued for approval' });
+    }
+    const state: Record<string, any> = claimedState;
+    // Outcome writes merge into fresh metadata, guarded on still
+    // being our 'sending' claim — never whole-blob from stale state.
+    const recordOutcome = (patch: Record<string, any>) => {
+      mergeLeadMetadata(deps.leadRepo as any, lead.id, tenantId, (metadata) => {
+        const current = (metadata.autopilot && typeof metadata.autopilot === 'object')
+          ? metadata.autopilot : {};
+        if (current.status !== 'sending' || current.claimedAt !== now) return null;
+        metadata.autopilot = { ...current, ...patch };
+        return metadata;
+      });
+    };
     try {
       if (state.channel === 'email') {
-        if (!lead.email) return res.status(409).json({ error: 'Lead has no email address' });
         const send = deps.sendEmail || ((payload: EmailPayload) => getEmailService().send(payload));
-        const tenant = deps.tenantRepo.findById(req.tenantId!);
-        const wc = deps.widgetConfigRepo.get(req.tenantId!);
+        const tenant = deps.tenantRepo.findById(tenantId);
+        const wc = deps.widgetConfigRepo.get(tenantId);
         const sent = await send({
-          to: lead.email,
+          to: lead.email!,
           // Visitor reply lands in the tenant inbox, not BurFlow's.
           replyTo: wc?.notificationEmail || tenant?.notificationEmail || undefined,
           subject: state.subject || 'Following up on your enquiry', text: draft,
+          // Stable per queued touch: a retry after an ambiguous
+          // provider timeout reuses the key and cannot double-send.
+          idempotencyKey: `followup:${lead.id}:${state.pendingTouch || (state.touchCount || 0) + 1}:${state.lastQueuedAt || ''}`,
         });
         if (sent === false) throw new Error('Email provider rejected the send');
-        deps.leadRepo.update(lead.id, {
-          metadata: {
-            ...((lead.metadata as any) || {}),
-            autopilot: {
-              ...state, status: 'sent', draft,
-              touchCount: state.pendingTouch || (state.touchCount || 0) + 1,
-              lastSentAt: now, approvedBy: req.user!.sub,
-            },
-          },
+        recordOutcome({
+          status: 'sent',
+          touchCount: state.pendingTouch || (state.touchCount || 0) + 1,
+          lastSentAt: now,
         });
         return res.json({ leadId: lead.id, status: 'sent', channel: 'email', sentAt: now });
       }
       // WhatsApp / call tasks are approved and handed back ready — the API
       // does not pretend a message went out on a channel it cannot send on.
-      deps.leadRepo.update(lead.id, {
-        metadata: {
-          ...((lead.metadata as any) || {}),
-          autopilot: { ...state, status: 'ready_to_send', draft, approvedBy: req.user!.sub },
-        },
-      });
+      recordOutcome({ status: 'ready_to_send' });
       return res.json({
         leadId: lead.id, status: 'ready_to_send', channel: state.channel, draft,
         note: 'Approved and ready. Send it from the channel itself — BurFlow did not send it.',
       });
     } catch (err: any) {
+      // Release the claim back to queued so staff can retry; the
+      // idempotency key above makes that retry safe.
+      recordOutcome({ status: 'queued' });
       createContextLogger(logger).error({ err }, 'Follow-up send failed');
       return res.status(502).json({ error: 'Email provider rejected the send; the draft stays queued' });
     }
@@ -427,9 +534,10 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
   router.post('/followups/:leadId/reject', admin, requireJsonObject, (req: Request, res: Response) => {
     const lead = loadLead(req, res);
     if (!lead) return;
-    const state = autopilotStateOf(lead);
-    deps.leadRepo.update(lead.id, {
-      metadata: { ...((lead.metadata as any) || {}), autopilot: { ...state, status: 'rejected', approvedBy: req.user!.sub } },
+    mergeLeadMetadata(deps.leadRepo as any, lead.id, req.tenantId!, (metadata) => {
+      const state = (metadata.autopilot && typeof metadata.autopilot === 'object') ? metadata.autopilot : {};
+      metadata.autopilot = { ...state, status: 'rejected', approvedBy: req.user!.sub };
+      return metadata;
     });
     res.json({ leadId: lead.id, status: 'rejected' });
   });
@@ -437,13 +545,11 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
   router.post('/followups/:leadId/opt-out', staff, requireJsonObject, (req: Request, res: Response) => {
     const lead = loadLead(req, res);
     if (!lead) return;
-    const state = autopilotStateOf(lead);
-    deps.leadRepo.update(lead.id, {
-      metadata: {
-        ...((lead.metadata as any) || {}),
-        optOut: true,
-        autopilot: { ...state, status: 'rejected', optOut: true },
-      },
+    mergeLeadMetadata(deps.leadRepo as any, lead.id, req.tenantId!, (metadata) => {
+      const state = (metadata.autopilot && typeof metadata.autopilot === 'object') ? metadata.autopilot : {};
+      metadata.optOut = true;
+      metadata.autopilot = { ...state, status: 'rejected', optOut: true };
+      return metadata;
     });
     res.json({ leadId: lead.id, status: 'opted_out' });
   });
@@ -478,20 +584,39 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     if (!config.roi.recipients.length) {
       return res.status(400).json({ error: 'Add report recipients in config first' });
     }
-    try {
-      const { report, recipients } = await sendRoiReport(deps, tenantId);
-      const after = getAutopilotConfig(deps, tenantId);
-      saveAutopilotConfig(deps, tenantId, {
-        ...after,
+    // Claim-before-send (bg-jobs P1-4): a manual run racing the
+    // scheduler (or a double-click) must not email recipients twice.
+    // A 'sending' claim younger than 15m blocks; an older one is a
+    // crashed send and may be taken over.
+    const claimAt = new Date();
+    const claim = mergeAutopilotConfig(deps, tenantId, (fresh) => {
+      const lastRunMs = fresh.roi.lastRunAt ? new Date(fresh.roi.lastRunAt).getTime() : 0;
+      if (fresh.roi.lastStatus === 'sending' && claimAt.getTime() - lastRunMs < 15 * 60 * 1000) return null;
+      return {
+        ...fresh,
         roi: {
-          ...after.roi,
-          lastRunAt: new Date().toISOString(),
-          lastStatus: 'sent',
-          nextRunAt: after.roi.enabled ? nextReportRun(after.roi).toISOString() : null,
+          ...fresh.roi,
+          lastRunAt: claimAt.toISOString(),
+          lastStatus: 'sending',
+          nextRunAt: fresh.roi.enabled ? nextReportRun(fresh.roi, claimAt).toISOString() : fresh.roi.nextRunAt,
         },
-      });
+      };
+    });
+    if (!claim.applied) {
+      return res.status(409).json({ error: 'An ROI report send is already in progress', code: 'roi_send_in_progress' });
+    }
+    const recordOutcome = (lastStatus: string) => {
+      mergeAutopilotConfig(deps, tenantId, (fresh) =>
+        fresh.roi.lastRunAt === claimAt.toISOString()
+          ? { ...fresh, roi: { ...fresh.roi, lastStatus } }
+          : null);
+    };
+    try {
+      const { report, recipients } = await sendRoiReport(deps, tenantId, claimAt, `manual:${claimAt.toISOString()}`);
+      recordOutcome('sent');
       res.json({ sent: true, recipients, report });
     } catch (err) {
+      recordOutcome(`failed: ${String((err as any)?.message || err).slice(0, 160)}`);
       createContextLogger(logger).error({ err }, 'ROI report send failed');
       res.status(502).json({ error: 'Email provider rejected the report send' });
     }

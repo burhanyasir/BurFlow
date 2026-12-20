@@ -87,7 +87,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, verticalCapabilityReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
   termInText, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply,
@@ -3205,6 +3205,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Effective query carries the previous turn's product terms, so a
   // pronoun follow-up ("can I wash it?" after the vest) is not
   // mistaken for a fresh ambiguous question.
+  // Substantive deterministic scope answer (care/gift/payment/
+  // price+size/delivery estimate): later price-rescue blocks null
+  // declineReply when they headline a price, which dropped the
+  // size half of a price+size answer (brain18). Restored before
+  // final selection unless a quantity/switch flow owns the turn.
+  let scopeProtectedReply: string | null = null;
   let declineReply = fillerReply
     || clinicSafetyReply(message, visitorLanguage)
     || capabilityReply
@@ -3308,6 +3314,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
       || giftShippingReply(routingMessage, capability,
         `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage)
+      || productPriceSizeReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
+      || deliveryEstimateReply(routingMessage, capability,
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage)
       || paymentMethodReply(routingMessage,
         `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage)
@@ -3316,6 +3328,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
         `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`);
     if (scopeOrDeals) {
       declineReply = scopeOrDeals;
+      scopeProtectedReply = scopeOrDeals;
       // Composer read ranked + dump; the verifier must ground
       // against the same corpus or a dump-only COD listing gets
       // replaced by the generic decline.
@@ -3377,6 +3390,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     const salesReply = bookingHowToReply(routingMessage, capability, visitorLanguage)
       || verticalCapabilityReply(routingMessage, capability, kbAll, visitorLanguage)
       || planLimitReply(routingMessage, capability, kbAll, visitorLanguage)
+      || planComparisonReply(routingMessage, capability, kbAll, visitorLanguage)
       || planDetailReply(routingMessage, capability, kbAll, visitorLanguage);
     const genericCanned = !!declineReply
       && /don't have that in the details listed here|ye tafseel mere paas yahan listed nahi hai|temporarily unavailable/i.test(declineReply);
@@ -4100,10 +4114,28 @@ buyingIntentDetected: memory.buyingIntentDetected,
     && /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat|daam|padega|parega)\b/i
       .test(routingMessage.replace(/\b(kitne|kitna|kitni)\s+(din|time|der)\b/gi, ' '))
     && !/(?:A\$|US\$|\$|€|£|PKR|Rs\.?)\s?\d/.test(advancedAnswer)) {
-    const priceSentence = namedSinglePriceReply(routingMessage, allCards, visitorLanguage);
+    const priceSentence = namedSinglePriceReply(routingMessage, allCards, visitorLanguage)
+      // No product named ("mera dog 20kg ka hai ... price kya
+      // hai?"): the sized hero product's price, named plainly
+      // (brain18 — price half was dropped live).
+      || sizedProductPriceReply(
+        `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage);
     if (priceSentence) {
       advancedAnswer = `${advancedAnswer} ${priceSentence}`;
     }
+  }
+  // Shipping half of a combined quantity/price ask ("vest 2 pack
+  // ka rate kia hai aur shipping free hai kya Sydney tak?"):
+  // the total answer must not drop the shipping question
+  // (brain18).
+  if (tenantOwnKnowledge && advancedAnswer
+    && /\b(ship|shipping|deliver|delivery|postage)\b/i.test(routingMessage)
+    && !/\b(shipping|delivery|dispatch)\b/i.test(advancedAnswer)) {
+    const shipHalf = shippingHalfReply(routingMessage,
+      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+      visitorLanguage);
+    if (shipHalf) advancedAnswer = `${advancedAnswer} ${shipHalf}`;
   }
   // Wash pronoun still unresolved: targeted care retrieval before
   // asking which item (care chunk ranks below usage chunks live).
@@ -4858,6 +4890,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
       if (vagueBestDecline) { declineReply = null; vagueBestDecline = false; }
     }
   }
+  if (!declineReply && scopeProtectedReply && !quantityAsk && !multiItemAsk
+    && !switchReply && !petSafetyReply) {
+    declineReply = scopeProtectedReply;
+  }
   if (declineReply) {
     enrichedResponse = declineReply;
     usedFallback = true;
@@ -5516,6 +5552,19 @@ funnelStage: ciResult.funnelStage,
   }
   // Page furniture never reaches the visitor, whatever path quoted
   // the chunk (extractive, model, or composed).
+  // Shipping half, final guard (brain18): quantity rescue can
+  // replace the reply after the earlier append, dropping a
+  // combined shipping question ("2 pack rate + Sydney shipping
+  // free?"). Append once when the final reply has a price and
+  // never mentions shipping/delivery.
+  if (tenantOwnKnowledge && /\b(ship|shipping|deliver|delivery|postage)\b/i.test(routingMessage)
+    && /\d+\.\d{2}/.test(enrichedResponse)
+    && !/\b(shipping|delivery|dispatch)\b/i.test(enrichedResponse)) {
+    const shipHalf = shippingHalfReply(routingMessage,
+      `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+      visitorLanguage);
+    if (shipHalf) enrichedResponse = `${enrichedResponse} ${shipHalf}`;
+  }
   enrichedResponse = stripPageBoilerplate(enrichedResponse);
   // A demo the visitor just declined is never re-offered in the
   // same reply ("I don't want a demo, just pricing" -> pricing
