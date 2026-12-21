@@ -27,6 +27,12 @@ class AuthClient {
     if (!res.ok) {
       const err = new Error(data.error?.message || data.error || `Request failed (${res.status})`);
       (err as any).status = res.status;
+      // Machine-readable code (e.g. EMAIL_NOT_VERIFIED on login/refresh)
+      // must survive to the UI: without it the login page cannot tell a
+      // verification lockout from wrong credentials and cannot offer the
+      // resend path, so flipping REQUIRE_EMAIL_VERIFICATION would strand
+      // unverified users with a dead-end toast.
+      if (typeof data.code === 'string') (err as any).code = data.code;
       throw err;
     }
 
@@ -81,6 +87,14 @@ class AuthClient {
 
   resendVerification() {
     return this.request<{ message: string }>('POST', '/auth/resend-verification');
+  }
+
+  // Unauthenticated resend for a user locked out at login by
+  // REQUIRE_EMAIL_VERIFICATION (they have no session for the authed
+  // resend above). Backend replies generically either way, so the UI
+  // must not claim the address is registered.
+  resendVerificationByEmail(email: string) {
+    return this.request<{ message: string }>('POST', '/auth/resend-verification-by-email', { email });
   }
 }
 

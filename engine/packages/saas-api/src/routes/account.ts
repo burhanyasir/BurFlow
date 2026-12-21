@@ -7,6 +7,8 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject } from '../middleware/validate';
 import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
 import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '../utils/reauth';
+import { invalidateWidgetAuthCache } from '../middleware/auth';
+import { invalidateTenantCache } from '../middleware/tenant';
 
 const logger = createLogger('saas-api:account');
 
@@ -52,6 +54,8 @@ export function createAccountRoutes(
       const owned = tenantRepo.findByOwner(user.id);
       for (const tenant of owned) {
         tenantRepo.delete(tenant.id);
+        invalidateWidgetAuthCache(tenant.id);
+        invalidateTenantCache(tenant.id);
         purgeTenantKnowledgePipeline(opts?.knowledgeDb, tenant.id);
       }
       const deleted = userRepo.deleteAccount(user.id);

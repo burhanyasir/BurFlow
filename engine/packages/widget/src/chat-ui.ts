@@ -4,6 +4,7 @@ import { t } from './i18n';
 import { BehaviorTracker, ProactivePrompt } from './behavior';
 import { nextHistoryPollDelayMs, nextConfigPollDelayMs } from './poll-schedule';
 import { isSafeCustomCss } from './custom-css';
+import { localFallbackAnswer } from './local-fallback';
 
 /**
  * URL sanitization for every server/tenant-supplied URL the widget renders
@@ -2083,7 +2084,7 @@ export class ChatWidget {
     const watchdog = setTimeout(() => {
       if (assistantMsg.streaming && !assistantMsg.content.replace(/[✨\s]/g, '')) {
         assistantMsg.streaming = false;
-        assistantMsg.content = t('error.unavailable', this.config.locale);
+        assistantMsg.content = (localFallbackAnswer(userMessage) || t('error.unavailable', this.config.locale));
         this.updateMessageContent(assistantMsg);
         this.hideTypingIndicator();
         this.isStreaming = false;
@@ -2139,7 +2140,7 @@ export class ChatWidget {
       onComplete: (fullContent) => {
         if (fullContent) assistantMsg.content = fullContent;
         if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
-          assistantMsg.content = t('error.unavailable', this.config.locale);
+          assistantMsg.content = (localFallbackAnswer(userMessage) || t('error.unavailable', this.config.locale));
         }
         assistantMsg.streaming = false;
         this.updateMessageContent(assistantMsg);
@@ -2173,7 +2174,7 @@ export class ChatWidget {
         assistantMsg.content = assistantMsg.content
           || (error === CHAT_BUSY_MESSAGE
             ? t('error.busy', this.config.locale)
-            : t('error.unavailable', this.config.locale));
+            : (localFallbackAnswer(userMessage) || t('error.unavailable', this.config.locale)));
         this.updateMessageContent(assistantMsg);
         this.hideTypingIndicator();
         this.isStreaming = false;
@@ -2211,7 +2212,7 @@ export class ChatWidget {
       // (booking-intent turns showed exactly that blank bubble).
       assistantMsg.streaming = false;
       if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
-        assistantMsg.content = t('error.unavailable', this.config.locale);
+        assistantMsg.content = (localFallbackAnswer(userMessage) || t('error.unavailable', this.config.locale));
       }
       this.updateMessageContent(assistantMsg);
       this.hideTypingIndicator();
@@ -2222,7 +2223,7 @@ export class ChatWidget {
     // (silent abort) still owes the visitor a visible reply.
     if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
       assistantMsg.streaming = false;
-      assistantMsg.content = t('error.unavailable', this.config.locale);
+      assistantMsg.content = (localFallbackAnswer(userMessage) || t('error.unavailable', this.config.locale));
       this.updateMessageContent(assistantMsg);
     }
     // Safety net: always reset streaming state even if callbacks are missed
