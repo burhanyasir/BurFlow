@@ -12,6 +12,8 @@ export {
   showsBooking,
   shouldShowBookingRow,
   shouldShowStoreRows,
+  shouldShowBoughtRow,
+  readyToActLabel,
   funnelPercent,
   customersLabel,
   INDUSTRY_KIND,

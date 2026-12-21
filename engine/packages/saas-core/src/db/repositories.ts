@@ -1530,6 +1530,22 @@ export class RefreshTokenRepository {
     return row ? this.mapRow(row) : null;
   }
 
+  /**
+   * Lookup including revoked rows, for reuse detection: presentation of
+   * an already-rotated/revoked token is the signal that it was stolen
+   * (one copy rotated legitimately, the other is being replayed).
+   * findByTokenHash deliberately hides revoked rows from normal auth.
+   */
+  findByTokenHashIncludingRevoked(tokenHash: string): RefreshToken | null {
+    const row = this.db.prepare('SELECT * FROM refresh_tokens WHERE token_hash = ?').get(tokenHash) as any;
+    return row ? this.mapRow(row) : null;
+  }
+
+  /** Hard-delete one token row (consumes a reuse-detected token). */
+  deleteById(id: string): void {
+    this.db.prepare('DELETE FROM refresh_tokens WHERE id = ?').run(id);
+  }
+
   findByUserId(userId: string): RefreshToken[] {
     const rows = this.db.prepare('SELECT * FROM refresh_tokens WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC').all(userId) as any[];
     return rows.map(r => this.mapRow(r));
@@ -1586,7 +1602,12 @@ export class RefreshTokenRepository {
   }
 
   cleanExpired(): void {
-    this.db.prepare('DELETE FROM refresh_tokens WHERE expires_at < ? OR revoked_at IS NOT NULL').run(new Date().toISOString());
+    // Revoked rows are retained until their own expiry: deleting them
+    // hourly (the old behaviour) destroyed the reuse-detection record
+    // within an hour of rotation, so a stolen old token replayed later
+    // looked merely unknown and the replacement session survived.
+    // Rows are hashes only; growth is bounded by refresh count/30d.
+    this.db.prepare('DELETE FROM refresh_tokens WHERE expires_at < ?').run(new Date().toISOString());
   }
 
   private mapRow(row: any): RefreshToken {

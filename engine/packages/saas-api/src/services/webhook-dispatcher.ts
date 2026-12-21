@@ -35,15 +35,34 @@ export function stripConsentInternals<T>(value: T): T {
   return value;
 }
 
-/** Sign a webhook payload with HMAC-SHA256. Returns the hex signature. */
-export function signWebhookPayload(body: string, secret: string): string {
-  return createHmac('sha256', secret).update(body).digest('hex');
+/**
+ * Sign a webhook payload with HMAC-SHA256 over
+ * `${timestamp}.${deliveryId}.${body}`. Signing the body alone (the old
+ * scheme) let a captured payload be replayed forever under a fresh
+ * X-BurFlow-Timestamp / X-BurFlow-Delivery header, since neither was
+ * authenticated. Receivers must verify against the timestamp and
+ * delivery headers they received and reject stale timestamps.
+ */
+export function signWebhookPayload(body: string, secret: string, timestamp: string, deliveryId: string): string {
+  return createHmac('sha256', secret).update(`${timestamp}.${deliveryId}.${body}`).digest('hex');
 }
 
-/** Verify a webhook signature against the expected HMAC-SHA256. */
-export function verifyWebhookSignature(body: string, secret: string, signature: string): boolean {
-  const expected = signWebhookPayload(body, secret);
-  const sigBuf = Buffer.from(signature, 'hex');
+/** Max age of a webhook timestamp a receiver should accept. */
+export const WEBHOOK_SIGNATURE_TOLERANCE_MS = 5 * 60_000;
+
+/**
+ * Verify a webhook signature (timing-safe) and timestamp freshness.
+ * Fails closed on missing/malformed timestamp or delivery id.
+ */
+export function verifyWebhookSignature(
+  body: string, secret: string, signature: string, timestamp: string, deliveryId: string,
+  toleranceMs: number = WEBHOOK_SIGNATURE_TOLERANCE_MS,
+): boolean {
+  if (!timestamp || !deliveryId) return false;
+  const tsMs = new Date(timestamp).getTime();
+  if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > toleranceMs) return false;
+  const expected = signWebhookPayload(body, secret, timestamp, deliveryId);
+  const sigBuf = Buffer.from(signature || '', 'hex');
   const expectedBuf = Buffer.from(expected, 'hex');
   if (sigBuf.length !== expectedBuf.length) return false;
   return timingSafeEqual(sigBuf, expectedBuf);

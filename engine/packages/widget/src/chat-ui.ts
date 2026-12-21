@@ -3025,7 +3025,11 @@ export class ChatWidget {
       // turns it has not seen. In-memory copies win for the same id
       // (streaming content updates); locally removed ids stay removed.
       const stored = this.parseStoredMessages(window.localStorage.getItem(key));
-      const mine = this.messages.filter((m) => m.content && m.content.trim());
+      // Never persist a still-streaming reply: a save triggered
+      // mid-stream (operator message, cross-tab sync) would store the
+      // partial text and a reload would restore it as the finished
+      // answer. The completed reply saves on stream end.
+      const mine = this.messages.filter((m) => !m.streaming && m.content && m.content.trim());
       const myKeys = new Set(mine.flatMap((m) => ChatWidget.messageKeys(m)));
       const merged = [
         ...stored.filter((m) => !this.removedMessageIds.has(m.id)

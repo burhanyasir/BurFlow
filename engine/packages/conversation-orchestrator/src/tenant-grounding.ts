@@ -3033,8 +3033,10 @@ function unitHasPrice(text: string): boolean {
   return currentPriceMentions(text).length > 0;
 }
 
-const FOLLOW_UP_RE = /\b(2[- ]?pack|two[- ]?pack|pack|bundle|kit|set|it|that|this|one|them|those|size|colou?r|variant)\b/i;
-const GENERIC_FOLLOW_TERMS = new Set(['pack','bundle','kit','set','size','colour','color','variant','price','cost','much']);
+const FOLLOW_UP_RE = /\b(2[- ]?pack|two[- ]?pack|pack|bundle|kit|set|it|that|this|one|them|those|size|colou?r|variant|wahi|pehle bataya|pehle batayi)\b/i;
+// Discourse-only RU words ("wahi wala jo pehle bataya tha, uski
+// price phir batao" canned, brain31) carry no product signal.
+const GENERIC_FOLLOW_TERMS = new Set(['pack','bundle','kit','set','size','colour','color','variant','price','cost','much','wahi','wala','wali','walay','pehle','bataya','batayi','batao','bata','phir','tha','thi','uski','uska','iski','iska','jo']);
 // Pronoun/bare price follow-ups ("uska price?", "its price?",
 // "yeh kitne ka hai?", bare "price?") name no product: without the
 // anchor they declined or asked "which product?" right after the

@@ -32,6 +32,31 @@ export function canReschedule(booking: ReschedulableBooking): boolean {
   return booking.status === 'requested' || booking.status === 'confirmed';
 }
 
+export type BookingActionStatus =
+  | 'requested' | 'confirmed' | 'declined' | 'cancelled' | 'completed' | 'no_show';
+
+/**
+ * Owner actions offered per booking status, mirroring the backend
+ * ALLOWED transitions in PATCH /api/leads/bookings/:id (routes/leads.ts).
+ * The inbox previously offered Confirm/Decline/Reopen on every status:
+ * on a completed booking all three 409'd (dead buttons), and the
+ * completion states the backend supports (cancelled/completed/no_show)
+ * had no button at all, so a confirmed booking could never be closed
+ * out from the dashboard. Keep in lockstep with ALLOWED.
+ */
+const BOOKING_ACTIONS: Record<string, BookingActionStatus[]> = {
+  requested: ['confirmed', 'declined', 'cancelled'],
+  confirmed: ['completed', 'no_show', 'cancelled', 'declined', 'requested'],
+  declined: ['confirmed', 'requested'],
+  cancelled: ['confirmed', 'requested'],
+  completed: [],
+  no_show: ['requested'],
+};
+
+export function bookingActionsFor(status: string): BookingActionStatus[] {
+  return BOOKING_ACTIONS[status] ?? [];
+}
+
 /** Returns an error message, or null when the slot is submittable. */
 export function validateReschedule(
   booking: ReschedulableBooking,

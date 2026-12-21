@@ -191,16 +191,24 @@ export async function processPendingWebhookDeliveries(
         continue;
       }
 
+      // Fail closed: a legacy/corrupt row with an empty signing secret
+      // must never be sent unsigned (payload carries lead PII and the
+      // receiver could not authenticate it at all).
+      if (!webhook.signingSecret) {
+        deps.deliveryRepo.markTerminalFailed(delivery.id, undefined, 'webhook signing secret missing');
+        summary.terminalFailed++;
+        continue;
+      }
       const timestamp = new Date().toISOString();
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'X-BurFlow-Event': delivery.eventType,
         'X-BurFlow-Timestamp': timestamp,
         'X-BurFlow-Delivery': delivery.id,
+        // Signature covers timestamp + delivery id + body so a captured
+        // payload cannot be replayed under fresh headers.
+        'X-BurFlow-Signature': signWebhookPayload(delivery.payload, webhook.signingSecret, timestamp, delivery.id),
       };
-      if (webhook.signingSecret) {
-        headers['X-BurFlow-Signature'] = signWebhookPayload(delivery.payload, webhook.signingSecret);
-      }
 
       const { status, bodyText } = await sendOnce(
         { fetchImpl, assertUrlImpl, timeoutMs },

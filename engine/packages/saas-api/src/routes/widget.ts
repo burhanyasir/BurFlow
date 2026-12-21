@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { WidgetConfigRepository, TenantRepository, UserRepository, OnboardingProgressRepository, deriveWidgetDefaults, assertPublicUrl, fetchPublicUrl, isPrivateHostname, isAllowedUrlPort } from '@conversation-engine/saas-core';
+import { WidgetConfigRepository, TenantRepository, UserRepository, OnboardingProgressRepository, deriveWidgetDefaults, assertPublicUrl, fetchPublicUrl, isPrivateHostname, isAllowedUrlPort, isAllowedRedirectTarget } from '@conversation-engine/saas-core';
 import type { WidgetDerivedDefaults } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { loadWidgetKnowledgeChunks } from '../utils/knowledge-chunks';
@@ -1537,7 +1537,11 @@ export function createWidgetRoutes(
             const loc = resp.headers.get('location');
             if (!loc || hop === 3) break;
             try { await resp.body?.cancel(); } catch { /* best effort */ }
-            current = new URL(loc, current).toString();
+            const target = new URL(loc, current);
+            // A snippet on a foreign domain the entered URL redirects
+            // to does not prove install on the entered site (security3).
+            if (!isAllowedRedirectTarget(new URL(url), target)) break;
+            current = target.toString();
             continue;
           }
           const ctype = resp.headers.get('content-type') || '';

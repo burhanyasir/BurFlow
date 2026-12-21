@@ -5,6 +5,7 @@ import {
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { parsePagination } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
+import { toCsv } from '../utils/csv-formatter';
 
 const logger = createLogger('saas-api:audit');
 
@@ -61,16 +62,14 @@ export function createAuditRoutes(auditRepo: AuditLogRepository): Router {
       const { eventType, from, to } = req.query as Record<string, string | undefined>;
       const entries = auditRepo.exportByTenant(tenantId, { eventType, from, to });
 
-      const header = 'id,user_name,event_type,resource_type,resource_id,details,ip_address,created_at';
-      const csvEscape = (v: string | null | undefined) => {
-        if (v == null) return '';
-        const s = String(v);
-        return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
-      };
-      const rows = entries.map(e =>
-        [e.id, e.userName, e.eventType, e.resourceType, e.resourceId, redactAuditDetails(e.details), e.ipAddress, e.createdAt].map(csvEscape).join(',')
+      // Shared formatter: user_name/details are member-controlled, so
+      // the export needs the same spreadsheet formula-injection
+      // escaping the leads export already had (a name like
+      // =HYPERLINK(...) executed when the CSV was opened).
+      const csv = toCsv(
+        ['id', 'user_name', 'event_type', 'resource_type', 'resource_id', 'details', 'ip_address', 'created_at'],
+        entries.map(e => [e.id, e.userName, e.eventType, e.resourceType, e.resourceId, redactAuditDetails(e.details), e.ipAddress, e.createdAt]),
       );
-      const csv = [header, ...rows].join('\n');
 
       res.setHeader('Content-Type', 'text/csv');
       res.setHeader('Content-Disposition', 'attachment; filename="audit-log.csv"');

@@ -9,9 +9,9 @@ import { fetchLeads, updateLeadCrm } from '../../../hooks/useConversationIntelli
 import { statusVariant, qualificationVariant } from '../../../types/conversation-intelligence';
 import type { LeadSummary } from '../../../types/conversation-intelligence';
 import { apiClient } from '../../../lib/api-client';
-import { useBusinessKind, showsBooking, customersLabel } from '../../../lib/business-kind';
+import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, type BusinessKind } from '../../../lib/business-kind';
 import {
-  canReschedule, validateReschedule, reschedulePayload,
+  canReschedule, bookingActionsFor, validateReschedule, reschedulePayload,
   rescheduleOutcomeMessage, todayLocalIso,
   type VisitorNotificationOutcome,
 } from './booking-reschedule';
@@ -70,11 +70,11 @@ function plainQualification(value?: string | null): string {
   };
   return (value && map[value]) || 'Not ready yet';
 }
-function plainStage(stage?: string | null): string {
+function plainStage(stage: string | null | undefined, kind: BusinessKind): string {
   const map: Record<string, string> = {
     greeting: 'Just started', discovery: 'Asking questions', interest: 'Interested',
     evaluation: 'Comparing options', objection: 'Has concerns',
-    purchase_intent: 'Ready to buy', customer: 'Customer', support: 'Needs help',
+    purchase_intent: readyToActLabel(kind), customer: 'Customer', support: 'Needs help',
   };
   return (stage && map[stage]) || plainWords(stage);
 }
@@ -114,6 +114,11 @@ function ContactLinks({ booking }: { booking: BookingRequest }) {
   );
 }
 
+const BOOKING_ACTION_LABEL: Record<BookingStatus, string> = {
+  requested: 'Reopen', confirmed: 'Confirm', declined: 'Decline',
+  cancelled: 'Cancel booking', completed: 'Mark completed', no_show: 'Mark no-show',
+};
+
 function BookingActions({ booking, busy, rescheduleOpen, onStatus, onToggleReschedule, onDownloadIcs }: {
   booking: BookingRequest;
   busy: boolean;
@@ -122,18 +127,23 @@ function BookingActions({ booking, busy, rescheduleOpen, onStatus, onToggleResch
   onToggleReschedule: () => void;
   onDownloadIcs: () => void;
 }) {
+  // Only transitions the backend accepts (bookingActionsFor mirrors
+  // ALLOWED): terminal bookings get no dead buttons, and confirmed
+  // bookings can be closed out (completed / no-show / cancelled).
+  const actions = bookingActionsFor(booking.status);
   return (
     <div className="mt-3 flex flex-wrap gap-2 md:mt-0 md:justify-end">
-      {booking.status !== 'confirmed' && (
-        <DashButton disabled={busy} onClick={() => onStatus(booking, 'confirmed')}>
-          {busy ? 'Saving…' : 'Confirm'}
+      {actions.map((action) => (
+        <DashButton
+          key={action}
+          variant={action === 'confirmed' || action === 'completed' ? undefined : 'ghost'}
+          className={action === 'declined' || action === 'cancelled' || action === 'no_show' ? 'text-error-500' : undefined}
+          disabled={busy}
+          onClick={() => onStatus(booking, action)}
+        >
+          {busy ? 'Saving…' : BOOKING_ACTION_LABEL[action]}
         </DashButton>
-      )}
-      {booking.status !== 'declined' && (
-        <DashButton variant="ghost" className="text-error-500" disabled={busy} onClick={() => onStatus(booking, 'declined')}>
-          {busy ? 'Saving…' : 'Decline'}
-        </DashButton>
-      )}
+      ))}
       {canReschedule(booking) && (
         <button
           type="button"
@@ -145,16 +155,12 @@ function BookingActions({ booking, busy, rescheduleOpen, onStatus, onToggleResch
           Reschedule
         </button>
       )}
-      {booking.date && booking.time && (
+      {booking.date && booking.time && booking.status !== 'completed' && booking.status !== 'no_show' && (
         <DashButton variant="ghost" disabled={busy} onClick={onDownloadIcs}>Calendar file</DashButton>
-      )}
-      {booking.status !== 'requested' && (
-        <DashButton variant="ghost" disabled={busy} onClick={() => onStatus(booking, 'requested')}>Reopen</DashButton>
       )}
     </div>
   );
 }
-
 function RescheduleForm({ booking, busy, date, time, error, onDate, onTime, onSave, onCancel }: {
   booking: BookingRequest;
   busy: boolean;
@@ -208,7 +214,6 @@ function RescheduleForm({ booking, busy, date, time, error, onDate, onTime, onSa
 export default function LeadInboxPage() {
   const navigate = useNavigate();
   const { kind } = useBusinessKind();
-  const bookingVisible = showsBooking(kind);
   const isStore = kind === 'store';
   const [leads, setLeads] = useState<LeadSummary[]>([]);
   const [bookings, setBookings] = useState<BookingRequest[]>([]);
@@ -238,6 +243,12 @@ export default function LeadInboxPage() {
   const [rescheduleTime, setRescheduleTime] = useState('');
   const [rescheduleError, setRescheduleError] = useState<string | null>(null);
   const pageSize = 20;
+  // Recorded requests are real work: an unknown-kind owner (onboarding
+  // skipped / "Other") with bookings must be able to confirm/decline
+  // them; a store never sees the panel. A failed load for unknown kind
+  // also surfaces, so bookings are never silently hidden behind it.
+  const bookingVisible = shouldShowBookingRow(kind, bookings.length)
+    || (kind === 'unknown' && bookingsError !== null);
 
   const loadLeads = useCallback(async () => {
     setLeadsLoading(true);
@@ -728,7 +739,7 @@ export default function LeadInboxPage() {
                     <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
                       <div>
                         <dt className="font-medium text-muted-foreground">Stage</dt>
-                        <dd className="mt-0.5 text-foreground">{plainStage(lead.funnelStage)}</dd>
+                        <dd className="mt-0.5 text-foreground">{plainStage(lead.funnelStage, kind)}</dd>
                       </div>
                       <div>
                         <dt className="font-medium text-muted-foreground">Interest / value</dt>
@@ -778,7 +789,7 @@ export default function LeadInboxPage() {
                       <th className="text-left py-2 font-medium text-muted-foreground">Contact</th>
                       <th className="text-left py-2 font-medium text-muted-foreground">Visitor type</th>
                       <th className="text-left py-2 font-medium text-muted-foreground">Stage</th>
-                      <th className="text-center py-2 font-medium text-muted-foreground">Ready to buy</th>
+                      <th className="text-center py-2 font-medium text-muted-foreground">{readyToActLabel(kind)}</th>
                       <th className="text-left py-2 font-medium text-muted-foreground">Interest / value</th>
                       <th className="text-left py-2 font-medium text-muted-foreground">Assigned to / follow-up</th>
                       <th className="text-left py-2 font-medium text-muted-foreground">Status</th>
@@ -812,7 +823,7 @@ export default function LeadInboxPage() {
                           )}
                         </td>
                         <td className="py-3"><Badge variant="info" size="sm">{plainWords(lead.persona)}</Badge></td>
-                        <td className="py-3 text-foreground/80">{plainStage(lead.funnelStage)}</td>
+                        <td className="py-3 text-foreground/80">{plainStage(lead.funnelStage, kind)}</td>
                         <td className="py-3 text-center">
                           {lead.buyingIntentDetected ? (
                             <Badge variant="success" size="sm">Yes</Badge>

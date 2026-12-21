@@ -219,10 +219,31 @@ export function funnelPercent(value: number, base: number): number | null {
   return Math.min(100, Math.max(0, Math.round((value / base) * 100)));
 }
 
-/** Plain owner words for the customers page, per kind. */
-export function customersLabel(kind: BusinessKind): string {
+/**
+ * Whether the visitor funnel shows its "Bought" row. A store always
+ * shows it (with the honest no-order-feed note); an unknown kind only
+ * when a sale was actually recorded; a known booking/saas kind never
+ * — a clinic or SaaS owner seeing "Bought (sale recorded) 0" is the
+ * store signal leaking across types, symmetric with the booking row.
+ */
+export function shouldShowBoughtRow(kind: BusinessKind, recordedPurchases: number): boolean {
+  if (kind === 'store') return true;
+  return kind === 'unknown' && recordedPurchases > 0;
+}
+
+/** Plain owner words for a visitor at purchase_intent, per kind. */
+export function readyToActLabel(kind: BusinessKind): string {
+  if (kind === 'booking') return 'Ready to book';
+  if (kind === 'saas') return 'Ready to start';
+  return 'Ready to buy';
+}
+
+/** Plain owner words for the customers page, per kind. Unknown kind
+ *  with recorded bookings (bookingVisible) names them, so the nav
+ *  label/badge match the booking panel the owner will find there. */
+export function customersLabel(kind: BusinessKind, bookingVisible = false): string {
   if (kind === 'store') return 'Customers & sign-ups';
   if (kind === 'saas') return 'Leads & demo requests';
   if (kind === 'booking') return 'Leads & bookings';
-  return 'Customers';
+  return bookingVisible ? 'Leads & bookings' : 'Customers';
 }

@@ -105,7 +105,10 @@ test('rtf paste is detected before csv', () => {
 test('autopilot gates booking tile per vertical and shows no fabricated match %', () => {
   const page = read('frontend/src/pages/admin/autopilot/AutopilotHubPage.tsx');
   assert.match(page, /useBusinessKind/);
-  assert.match(page, /showsBooking\(kind\)/);
+  // Recorded-data rule (2026-12-21): booking/saas always, unknown only
+  // with recorded requests, store never — the old showsBooking||count
+  // form leaked the tile to stores with a stray count.
+  assert.match(page, /shouldShowBookingRow\(kind, roi\.bookingRequests \?\? 0\)/);
   assert.ok(!/match \{copilot\.confidence\}/.test(page));
   assert.ok(!/sla\.breached \?\? 0/.test(page));
   assert.ok(!/\{roi\.bookingRequests \?\? 0\}/.test(page), 'booking count must not render fake 0');

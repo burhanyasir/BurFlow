@@ -16,6 +16,13 @@ const baseLogger = createLogger('saas-api:auth');
 const PIPELINE_URL = (process.env.PIPELINE_URL || '').replace(/\/+$/, '');
 const PIPELINE_SYNC_KEY = process.env.INTERNAL_SYNC_KEY || '';
 const REFRESH_TOKEN_EXPIRY_DAYS = 30;
+/**
+ * Grace window for refresh-token reuse detection. A duplicate refresh
+ * within this window is a concurrent tab / lost-response retry racing
+ * the legitimate rotation, not theft: plain 401, family untouched.
+ * Replay after it means a second copy of a dead token exists.
+ */
+export const REFRESH_REUSE_GRACE_MS = 30_000;
 
 /**
  * Email-verification enforcement. When REQUIRE_EMAIL_VERIFICATION=true,
@@ -512,6 +519,26 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       // a bare `<= Date.now()` would have waved a corrupt row through).
       const foundExpiryMs = found ? new Date(found.expiresAt).getTime() : NaN;
       if (!found || !Number.isFinite(foundExpiryMs) || foundExpiryMs <= Date.now()) {
+        // Reuse detection: a known-but-revoked token presented after the
+        // grace window means a second copy exists (stolen token rotated
+        // by either side). Revoke the whole family + outstanding access
+        // JWTs, and consume the replayed row so the same dead token
+        // cannot repeatedly force-logout fresh sessions. Unknown and
+        // merely-expired tokens stay a plain 401.
+        if (!found) {
+          try {
+            const known = refreshTokenRepo.findByTokenHashIncludingRevoked(tokenHash);
+            const revokedMs = known?.revokedAt ? new Date(known.revokedAt).getTime() : NaN;
+            if (known && Number.isFinite(revokedMs) && Date.now() - revokedMs > REFRESH_REUSE_GRACE_MS) {
+              refreshTokenRepo.revokeAllForUser(known.userId);
+              try { userRepo.incrementTokenVersion(known.userId); } catch { /* refresh revoke already applied */ }
+              refreshTokenRepo.deleteById(known.id);
+              logAuditEvent(createContextLogger(baseLogger), {
+                event: 'refresh_token_reuse', success: false, userId: known.userId,
+              });
+            }
+          } catch { /* reuse handling must never turn a 401 into a 500 */ }
+        }
         return res.status(401).json({ error: 'Invalid or expired refresh token' });
       }
 

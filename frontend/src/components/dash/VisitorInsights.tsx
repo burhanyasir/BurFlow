@@ -3,7 +3,7 @@ import { ArrowRight, RefreshCw } from 'lucide-react';
 import { Panel, PanelHead, DashButton } from './ui';
 import { DayBars, HBar } from './charts';
 import { useVisitorFunnel, type VisitorFunnel } from '../../hooks/useConversationIntelligence';
-import { shouldShowBookingRow, shouldShowStoreRows, funnelPercent, type BusinessKind } from '../../lib/business-kind';
+import { shouldShowBookingRow, shouldShowStoreRows, shouldShowBoughtRow, funnelPercent, type BusinessKind } from '../../lib/business-kind';
 
 /**
  * Visitor behaviour — the core product, first-class on Home + Results.
@@ -95,7 +95,11 @@ function funnelRows(v: VisitorFunnel, kind: BusinessKind) {
   if (shouldShowBookingRow(kind, recorded('booking'))) {
     rows.push({ label: kind === 'saas' ? 'Asked for a demo' : 'Asked to book', value: recorded('booking'), note: 'recorded' });
   }
-  rows.push({ label: 'Bought (sale recorded)', value: recorded('purchase'), note: 'recorded' });
+  // "Bought" is a store signal: a clinic/SaaS/services owner never
+  // sees it; unknown kind only when a sale was actually recorded.
+  if (shouldShowBoughtRow(kind, recorded('purchase'))) {
+    rows.push({ label: 'Bought (sale recorded)', value: recorded('purchase'), note: 'recorded' });
+  }
   return rows;
 }
 

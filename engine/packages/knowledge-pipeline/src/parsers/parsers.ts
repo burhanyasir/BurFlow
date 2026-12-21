@@ -5,6 +5,7 @@ import {
   assertPublicUrl as assertPublicUrlGuard,
   fetchPublicUrl,
   isAllowedUrlPort,
+  isAllowedRedirectTarget,
   isPrivateHostname,
   isPrivateIpAddress,
 } from './ssrf';
@@ -746,7 +747,14 @@ async function fetchSitemapText(
       const location = response.headers.get('location');
       try { await (response as any).body?.cancel?.(); } catch { /* best effort */ }
       if (!location) return null;
-      try { currentUrl = new URL(location, validated).toString(); } catch { return null; }
+      let target: URL;
+      try { target = new URL(location, validated); } catch { return null; }
+      // Cross-origin/downgrade sitemap redirect: never fetch foreign
+      // sitemap content as this site's (security3).
+      let initial: URL;
+      try { initial = new URL(sitemapUrl); } catch { return null; }
+      if (!isAllowedRedirectTarget(initial, target)) return null;
+      currentUrl = target.toString();
       continue;
     }
     if (!response.ok) return null;
@@ -1187,9 +1195,16 @@ export class WebsiteCrawler implements WebCrawler {
           const location = response.headers.get('location');
           try { await (response as any).body?.cancel?.(); } catch { /* best effort */ }
           if (!location) break;
+          let target: URL;
           try {
-            currentUrl = new URL(location, currentUrl).href;
+            target = new URL(location, currentUrl);
           } catch { break; }
+          // Cross-origin/downgrade redirect: foreign content must not
+          // enter the tenant KB as this site's page (security3).
+          let initial: URL;
+          try { initial = new URL(urlStr); } catch { break; }
+          if (!isAllowedRedirectTarget(initial, target)) return null;
+          currentUrl = target.href;
           // Next loop iteration re-validates the redirect target.
           redirected = true;
           redirectCount++;

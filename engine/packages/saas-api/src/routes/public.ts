@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { LeadRepository, TenantRepository, assertPublicUrl, fetchPublicUrl, SsrfBlockedError, WHOP_TIERS, WHOP_TRIAL_DAYS, isWhopConfigured, whopCheckoutConfigState } from '@conversation-engine/saas-core';
+import { LeadRepository, TenantRepository, assertPublicUrl, fetchPublicUrl, SsrfBlockedError, isAllowedRedirectTarget, WHOP_TIERS, WHOP_TRIAL_DAYS, isWhopConfigured, whopCheckoutConfigState } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validateRequiredString, validateRequiredEnum, validationError } from '../middleware/validate';
 import { isDemoSeedAllowed } from '../middleware/auth';
@@ -476,7 +476,13 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
               const location = res.headers.get('location');
               if (!location) throw new Error(`HTTP ${res.status}`);
               try { await res.body?.cancel(); } catch { /* best effort */ }
-              currentUrl = new URL(location, currentUrl).toString();
+              const target = new URL(location, currentUrl);
+              // Preview must show the entered site, not a foreign site
+              // it redirects to (security3); www/http->https allowed.
+              if (!isAllowedRedirectTarget(new URL(pageUrl), target)) {
+                throw new Error('Site redirects to a different domain — enter the final domain');
+              }
+              currentUrl = target.toString();
               continue;
             }
             if (!res.ok) throw new Error(`HTTP ${res.status}`);

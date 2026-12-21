@@ -180,6 +180,25 @@ export function isAllowedUrlPort(url: URL, allowedPorts?: number[] | 'any'): boo
   return port === standard;
 }
 
+/**
+ * Redirect policy for content-ingesting fetchers (scanner, crawler,
+ * sitemap, preview, verify-install): a redirect may only stay on the
+ * same site as the ORIGINAL url (same host or www<->apex variant) and
+ * may never downgrade https -> http. SSRF validation alone allowed a
+ * tenant page (parked domain, compromised page, affiliate bounce) to
+ * 30x to a foreign site whose text/prices were then ingested as the
+ * tenant's own page under the pre-redirect URL. Subdomains other than
+ * www are a different site for this purpose, matching the existing
+ * child-sitemap policy. Keep in sync with the mirrored copy in
+ * knowledge-pipeline/src/parsers/ssrf.ts.
+ */
+export function isAllowedRedirectTarget(initial: URL, target: URL): boolean {
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') return false;
+  if (initial.protocol === 'https:' && target.protocol !== 'https:') return false;
+  const key = (h: string) => h.toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
+  return key(target.hostname) === key(initial.hostname);
+}
+
 export type DnsLookupAll = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
 
 const defaultLookup: DnsLookupAll = (hostname) =>

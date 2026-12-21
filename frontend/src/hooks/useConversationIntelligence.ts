@@ -3,6 +3,7 @@ import type { SessionsResponse, SessionDetail, AnalyticsResponse, DashboardMetri
 import { storage } from '../lib/storage';
 
 import { API_BASE } from '../lib/api-client';
+import { toCsv } from '../lib/csv';
 
 async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
   const token = storage.getToken();
@@ -305,7 +306,9 @@ export function exportSessionsCsv(sessions: SessionSummary[]): void {
     s.owner || '',
     (s.tags || []).join('; '),
   ]);
-  const csv = [headers.join(','), ...rows.map(r => r.map(v => `"${v}"`).join(','))].join('\n');
+  // Shared escaping: owner/tags/persona are visitor/member-influenced
+  // and must not execute as spreadsheet formulas on open.
+  const csv = toCsv(headers, rows);
   const blob = new Blob([csv], { type: 'text/csv' });
   downloadBlob(blob, 'conversations.csv');
 }

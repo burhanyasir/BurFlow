@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { TenantRepository, WidgetConfigRepository, generateToken } from '@conversation-engine/saas-core';
+import { TenantRepository, TeamMemberRepository, WidgetConfigRepository, generateToken } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { adminOrOwner } from '../middleware/roles';
 import { isSafeImageUrl, isHexColor, customCssError } from '../utils/branding-validation';
@@ -13,6 +13,7 @@ export interface AgencyRouteDeps {
   tenantRepo: TenantRepository;
   jwtSecret: string;
   widgetConfigRepo?: WidgetConfigRepository;
+  teamRepo?: TeamMemberRepository;
 }
 
 function serializeWorkspace(t: any) {
@@ -27,7 +28,7 @@ function serializeWorkspace(t: any) {
   };
 }
 
-export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo }: AgencyRouteDeps): Router {
+export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo, teamRepo }: AgencyRouteDeps): Router {
   const router = Router();
 
   const adminOnly = adminOrOwner(tenantRepo);
@@ -81,12 +82,29 @@ export function createAgencyRoutes({ tenantRepo, jwtSecret, widgetConfigRepo }: 
           return res.status(409).json({ error: 'customDomain is already in use' });
         }
       }
+      // The client workspace belongs to the agency OWNER, not to
+      // whoever clicked create: an agency admin previously became the
+      // child's sole owner (owner-only delete/billing/export powers,
+      // agency owner locked out of list/switch, ownership kept even
+      // after removal from the agency). A non-owner creator joins the
+      // child as admin — the role they already hold in the agency —
+      // so they can work in it without owning it. Without a teamRepo
+      // wired the creator simply has no child access (owner still
+      // does); never fall back to creator-owns-child.
+      const agencyOwnerId = current?.ownerId || req.user!.sub;
       const workspace = tenantRepo.create({
         name: name.trim(),
-        ownerId: req.user!.sub,
+        ownerId: agencyOwnerId,
         parentTenantId: req.tenantId!,
         customDomain: domain,
       });
+      if (teamRepo && req.user!.sub !== agencyOwnerId) {
+        try {
+          teamRepo.add(workspace.id, req.user!.sub, req.user!.email || '', req.user!.name || '', 'admin', agencyOwnerId);
+        } catch (err: any) {
+          createContextLogger(logger).error({ err }, 'Failed to add creator as client workspace admin');
+        }
+      }
       // New client workspace: seed allowlist from its custom domain
       // (or operator app host only) + allowlistRequired, so it is
       // never embeddable from any origin by default.

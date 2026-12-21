@@ -5,7 +5,7 @@ import { DashboardLayout } from '../../../components/dashboard';
 import { useAnalytics, useSessions, useVisitorFunnel } from '../../../hooks/useConversationIntelligence';
 import { PageHead, DashButton, Panel, EmptyState } from '../../../components/dash/ui';
 import { BigNumber, DayBars, HBar, Donut, UsageBar, TrendChip } from '../../../components/dash/charts';
-import { useBusinessKind, showsBooking } from '../../../lib/business-kind';
+import { useBusinessKind, shouldShowBookingRow, readyToActLabel, type BusinessKind } from '../../../lib/business-kind';
 import { rateOrNull } from '../dashboard/dashboardMetrics';
 import { apiClient } from '../../../lib/api-client';
 import { BarChart3, AlertTriangle, RefreshCw } from 'lucide-react';
@@ -18,11 +18,11 @@ import VisitorInsights from '../../../components/dash/VisitorInsights';
  * data; missing data says so instead of showing a made-up zero.
  */
 
-function plainStage(stage: string): string {
+function plainStage(stage: string, kind: BusinessKind): string {
   const map: Record<string, string> = {
     greeting: 'Just started', discovery: 'Asking questions', interest: 'Interested',
     evaluation: 'Comparing options', objection: 'Has concerns',
-    purchase_intent: 'Ready to buy', customer: 'Customer', support: 'Needs help',
+    purchase_intent: readyToActLabel(kind), customer: 'Customer', support: 'Needs help',
   };
   if (map[stage]) return map[stage];
   const words = stage.replace(/[_-]+/g, ' ').trim().toLowerCase();
@@ -65,7 +65,6 @@ function Sub({ children }: { children: ReactNode }) {
 export default function AnalyticsDashboard() {
   const navigate = useNavigate();
   const { kind } = useBusinessKind();
-  const booking = showsBooking(kind);
   const store = kind === 'store';
 
   const { data, loading, error, reload } = useAnalytics(15000);
@@ -74,6 +73,12 @@ export default function AnalyticsDashboard() {
 
   const [revenue, setRevenue] = useState<RevenueAttribution | null>(null);
   const [revenueError, setRevenueError] = useState(false);
+  // Recorded-data rule: unknown kind mentions bookings only when some
+  // were recorded; a store never does, even with a stray count.
+  const booking = shouldShowBookingRow(kind,
+    (revenue?.funnel.bookings.requested ?? 0)
+    + (revenue?.funnel.bookings.confirmed ?? 0)
+    + (revenue?.funnel.bookings.declined ?? 0));
   const loadRevenue = useCallback(async () => {
     setRevenueError(false);
     try {
@@ -221,7 +226,7 @@ export default function AnalyticsDashboard() {
             >
               <Sub>
                 {revenue
-                  ? `${revenue.funnel.salesQualified} ready to buy${booking ? ` · ${revenue.funnel.bookings.confirmed} bookings confirmed` : ''}`
+                  ? `${revenue.funnel.salesQualified} ${readyToActLabel(kind).toLowerCase()}${booking ? ` · ${revenue.funnel.bookings.confirmed} bookings confirmed` : ''}`
                   : revenueError ? 'Could not be loaded' : 'Loading…'}
               </Sub>
             </BigNumber>
@@ -285,7 +290,7 @@ export default function AnalyticsDashboard() {
           <div className="grid gap-6 lg:grid-cols-2">
             {/* Where chats ended up */}
             <Section
-              title={stages.length > 0 ? `Most chats end at “${plainStage(stages[0].stage).toLowerCase()}”` : 'Where chats ended up'}
+              title={stages.length > 0 ? `Most chats end at “${plainStage(stages[0].stage, kind).toLowerCase()}”` : 'Where chats ended up'}
               sub="Share of measured chats"
             >
               {stages.length > 0 ? (
@@ -293,7 +298,7 @@ export default function AnalyticsDashboard() {
                   {stages.map((item, i) => (
                     <HBar
                       key={item.stage}
-                      label={plainStage(item.stage)}
+                      label={plainStage(item.stage, kind)}
                       value={item.count}
                       max={stages[0].count}
                       muted={i > 0}
