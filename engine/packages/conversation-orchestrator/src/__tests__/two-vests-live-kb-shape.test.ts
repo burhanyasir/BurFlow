@@ -131,14 +131,21 @@ describe('two vests: deeper live KB shapes (unit, exact asks)', () => {
     expect(a).not.toContain('99.95');
   });
 
-  it('distinct vest products at different prices stay ambiguous (null)', () => {
+  it('distinct vest products at different prices: every tied total quoted, asks which (brain47)', () => {
+    // Brain47 supersedes the null lock: a bare shared head quotes
+    // each tied product's total and asks which one (brain42/46
+    // never-silent-pick rule) instead of declining into a canned
+    // reply. No single total is presented as THE total.
     const kb = [
       vest('Dog Cooling Vest — Wet, Wring & Wear'),
       '[Reflective Dog Vest] Product: Reflective Dog Vest\nPrice: AUD 39.95',
       HARNESS, OTHERS,
     ].join('\n');
     const cards = extractProductCards(kb, 96);
-    expect(buildQuantityAnswer('two vests total?', cards, 'en', [])).toBeNull();
+    const a = buildQuantityAnswer('two vests total?', cards, 'en', [])!;
+    expect(a).toContain('79.90');
+    expect(a).toContain('99.95');
+    expect(a).toMatch(/which one/i);
   });
 
   it('category-only tie ("two cooling total?") still declines', () => {

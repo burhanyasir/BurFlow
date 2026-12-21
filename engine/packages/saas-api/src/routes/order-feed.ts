@@ -7,6 +7,7 @@ import {
   validateOrderEvent,
 } from '../services/order-feed';
 import { invalidateVisitorFunnelCache } from './visitor-behavior';
+import { mapShopifyOrderPayload } from '../services/shopify-order-bridge';
 
 const logger = createLogger('saas-api:order-feed');
 
@@ -36,7 +37,7 @@ interface OrderDb {
  */
 export function createOrderFeedRoutes(db: OrderDb): Router {
   const router = Router();
-  router.post('/', (req: Request, res: Response) => {
+  const handle = (req: Request, res: Response, body: unknown) => {
     const tenantId = req.tenantId;
     if (!tenantId) return res.status(403).json({ error: 'Tenant context required' });
     if (req.user && !(req as any).apiKeyAuth) {
@@ -53,7 +54,7 @@ export function createOrderFeedRoutes(db: OrderDb): Router {
         businessKind: kind,
       });
     }
-    const result = validateOrderEvent(req.body, tenantId);
+    const result = validateOrderEvent(body, tenantId);
     if (!result.ok) {
       return res.status(400).json({ error: result.error, ...(result.field ? { field: result.field } : {}) });
     }
@@ -69,6 +70,29 @@ export function createOrderFeedRoutes(db: OrderDb): Router {
       createContextLogger(logger).error({ err }, 'Order feed ingest failed');
       return res.status(500).json({ error: 'Failed to record order event' });
     }
+  };
+  router.post('/', (req: Request, res: Response) => handle(req, res, req.body));
+  // Shopify bridge: same auth/gate/storage, raw Shopify order JSON
+  // mapped server-side (see services/shopify-order-bridge). Not a
+  // native Shopify webhook receiver — the owner's automation still
+  // forwards with the write key; no checkout/payment handling.
+  router.post('/shopify', (req: Request, res: Response) => {
+    // Same per-type gate before even an ignored acknowledgement, so
+    // a booking/SaaS workspace gets the same 422 as the plain feed.
+    if (req.tenantId && !kindMayRecordOrders(resolveTenantBusinessKind(db, req.tenantId))) {
+      return res.status(422).json({
+        error: 'Order feed is for store businesses; this workspace is not set up as a store, so orders are not recorded for it.',
+        code: 'ORDER_FEED_NOT_FOR_BUSINESS_TYPE',
+      });
+    }
+    const mapped = mapShopifyOrderPayload(req.body, req.header('x-shopify-topic'));
+    if (!mapped.ok) {
+      return res.status(400).json({ error: mapped.error, ...(mapped.field ? { field: mapped.field } : {}) });
+    }
+    if (mapped.ignored) {
+      return res.status(200).json({ recorded: false, duplicate: false, ignored: true, reason: mapped.reason });
+    }
+    return handle(req, res, mapped.body);
   });
   return router;
 }

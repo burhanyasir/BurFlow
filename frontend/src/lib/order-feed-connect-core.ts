@@ -7,11 +7,13 @@ import { shouldShowBoughtRow, type BusinessKind } from './business-kind-core.ts'
  * POST /api/analytics/order-events behind serverToServerAuth
  * (x-api-key with write permission, or a staff dashboard JWT; never
  * the public widget token), tenant taken from the credential.
- * There is NO native Shopify/Whop tenant-order webhook receiver:
- * a store platform's raw webhook payload does not validate as-is
- * (paid orders require amount + currency), so the store's own
- * server/automation must map each order to the shape below and
- * POST it. The Whop webhook in the codebase is BurFlow's own
+ * There is NO native Shopify/Whop tenant-order webhook receiver
+ * (no per-tenant webhook secret/shop mapping; Shopify webhooks
+ * cannot send the x-api-key header). The store's own
+ * server/automation POSTs each order with the write key — either
+ * mapped to the shape below, or, for Shopify, the raw order JSON
+ * forwarded unchanged to `<endpoint>/shopify` and mapped
+ * server-side. The Whop webhook in the codebase is BurFlow's own
  * subscription billing, not a tenant's store orders.
  */
 

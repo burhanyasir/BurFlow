@@ -12,11 +12,26 @@ import { KnowledgeStore, KnowledgePublisher } from '../interfaces';
  */
 export const MAX_SNAPSHOTS_PER_TENANT = 20;
 
+/**
+ * Byte budget on top of the count cap (security9): 20 crawl snapshots
+ * at ~16MB each was still ~320MB per tenant outside plan accounting.
+ * Oldest snapshots prune until the tenant total fits, but the newest
+ * MIN_SNAPSHOTS_KEPT always survive so a single oversized publish
+ * cannot delete the live snapshot (or its rollback predecessor).
+ * kb_chunks remains the primary corpus; snapshots are a merged
+ * supplement, so pruning older versions loses no live content.
+ */
+export const MAX_SNAPSHOT_BYTES_PER_TENANT = 64 * 1024 * 1024;
+export const MIN_SNAPSHOTS_KEPT = 2;
+
 export class SqliteKnowledgeStore implements KnowledgeStore, KnowledgePublisher {
   private db: Database.Database;
+  private maxSnapshotBytesPerTenant: number;
 
-  constructor(db: Database.Database) {
+  constructor(db: Database.Database, options?: { maxSnapshotBytesPerTenant?: number }) {
     this.db = db;
+    this.maxSnapshotBytesPerTenant = options?.maxSnapshotBytesPerTenant
+      ?? MAX_SNAPSHOT_BYTES_PER_TENANT;
     this.ensureTables();
   }
 
@@ -71,6 +86,25 @@ export class SqliteKnowledgeStore implements KnowledgeStore, KnowledgePublisher 
             LIMIT ?
           )
       `).run(tenantId, tenantId, MAX_SNAPSHOTS_PER_TENANT);
+
+      // Byte-budget prune (security9), same transaction: drop oldest
+      // versions while the tenant total exceeds the budget, always
+      // keeping the newest MIN_SNAPSHOTS_KEPT.
+      const rows = this.db.prepare(`
+        SELECT knowledge_version, LENGTH(chunk_data) AS bytes
+        FROM knowledge_snapshots WHERE tenant_id = ?
+        ORDER BY knowledge_version DESC
+      `).all(tenantId) as Array<{ knowledge_version: number; bytes: number }>;
+      let totalBytes = rows.reduce((sum, r) => sum + Number(r.bytes || 0), 0);
+      const deletable = rows.slice(MIN_SNAPSHOTS_KEPT).reverse(); // oldest first
+      const del = this.db.prepare(
+        'DELETE FROM knowledge_snapshots WHERE tenant_id = ? AND knowledge_version = ?',
+      );
+      for (const row of deletable) {
+        if (totalBytes <= this.maxSnapshotBytesPerTenant) break;
+        del.run(tenantId, row.knowledge_version);
+        totalBytes -= Number(row.bytes || 0);
+      }
     });
 
     insert();

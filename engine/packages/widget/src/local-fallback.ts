@@ -24,8 +24,8 @@ export function localFallbackAnswer(message: string): string | null {
       ? 'Ji bilkul, bohat khushi hui madad karke — aur kuch janna hai to bata dein.'
       : "You're welcome — glad that helped. What else would you like to know?";
   }
-  if (/^(?:right|exactly|correct|true|ok(?:ay)?|alright|sure|yes|yeah|yep|cool|great|nice|perfect|got it|understood|sounds good|acha|accha|theek hai|bilkul|sahi hai|hmm+|wow)[\s.!?]*$/i.test(text)) {
-    return /acha|theek|bilkul|sahi/i.test(text)
+  if (/^(?:right|exactly|correct|true|ok(?:ay)?|alright|sure|yes|yeah|yep|cool|great|nice|perfect|got it|understood|sounds good|acha|accha|theek hai|bilkul|sahi hai|samajh (?:aa )?(?:gaya|gayi)|hmm+|wow)[\s.!?]*$/i.test(text)) {
+    return /acha|theek|bilkul|sahi|samajh/i.test(text)
       ? 'Ji bilkul — aur kuch janna hai to bata dein, main yahan hoon.'
       : 'Got it — what else would you like to know?';
   }

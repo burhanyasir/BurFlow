@@ -418,6 +418,34 @@ const DEFAULT_CONFIG: Required<Omit<WidgetConfig, 'tenantId' | 'apiKey' | 'widge
   hideBranding: false,
 };
 
+/**
+ * A1 contrast guard (team4 2026-12-21): tenant/scanner/embed brand
+ * colours only had format sanitising, so a light colour painted the
+ * launcher/header/send/user-bubble behind white text at ~1-2:1.
+ * Darken multiplicatively (hue preserved) until white text meets
+ * WCAG AA 4.5:1; passing colours return untouched, invalid input
+ * falls back to the default. Also correct for brand-coloured text
+ * on white (same ratio).
+ */
+export function ensureWhiteTextContrast(color: string | undefined | null): string {
+  if (!color || typeof color !== 'string') return '#006248';
+  let hex = color.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{3}$/.test(hex)) hex = hex.split('').map((c) => c + c).join('');
+  if (!/^[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(hex)) return '#006248';
+  hex = hex.substring(0, 6);
+  let [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.substring(i, i + 2), 16));
+  const lin = (v: number) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  const contrast = () => 1.05 / (0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b) + 0.05);
+  if (contrast() >= 4.5) return '#' + hex.toUpperCase() === color.trim().toUpperCase() ? color.trim() : '#' + hex;
+  for (let i = 0; i < 60 && contrast() < 4.5; i++) {
+    r = Math.floor(r * 0.92); g = Math.floor(g * 0.92); b = Math.floor(b * 0.92);
+  }
+  return '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('');
+}
+
 let messageIdCounter = 0;
 function nextId(): string {
   return `msg-${Date.now()}-${++messageIdCounter}`;
@@ -612,7 +640,9 @@ export class ChatWidget {
         }
       }
     }
-    this.embedPrimaryColor = config.primaryColor || null;
+    this.config.primaryColor = ensureWhiteTextContrast(this.config.primaryColor);
+    this.config.accentColor = ensureWhiteTextContrast(this.config.accentColor);
+    this.embedPrimaryColor = config.primaryColor ? this.config.primaryColor : null;
     this.restoreSessionId();
     this.businessProfile = this.deriveBusinessProfileFromConfig();
   }
@@ -1464,9 +1494,8 @@ export class ChatWidget {
     header.className = 'cw-header';
     this.headerEl = header;
     const c = this.config.primaryColor || '#006248';
-    const cLight = this.lightenHex(c, 0.2);
     const cDark = this.darkenHex(c, 0.3);
-    header.style.cssText = `background:linear-gradient(135deg,${cDark} 0%,${c} 60%,${cLight} 100%);color:#fff;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;border-radius:18px 18px 0 0;`;
+    header.style.cssText = `background:linear-gradient(135deg,${cDark} 0%,${c} 100%);color:#fff;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;border-radius:18px 18px 0 0;`;
 
     const info = document.createElement('div');
     info.style.cssText = 'display:flex;align-items:center;gap:9px;';
@@ -3218,10 +3247,7 @@ export class ChatWidget {
   }
 
   private sanitizeColor(color: string | undefined | null): string {
-    if (!color || typeof color !== 'string') return '#006248';
-    const hex = color.replace('#', '');
-    if (!/^[0-9a-fA-F]{3,8}$/.test(hex)) return '#006248';
-    return '#' + hex.substring(0, 6);
+    return ensureWhiteTextContrast(color);
   }
 
   private hexToRgba(hex: string, alpha: number): string {
@@ -3240,13 +3266,6 @@ export class ChatWidget {
     return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
   }
 
-  private lightenHex(hex: string, factor: number): string {
-    const h = hex.replace('#', '');
-    const r = Math.round(parseInt(h.substring(0, 2), 16) + (255 - parseInt(h.substring(0, 2), 16)) * factor);
-    const g = Math.round(parseInt(h.substring(2, 4), 16) + (255 - parseInt(h.substring(2, 4), 16)) * factor);
-    const b = Math.round(parseInt(h.substring(4, 6), 16) + (255 - parseInt(h.substring(4, 6), 16)) * factor);
-    return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
-  }
 
   private getBubbleStyles(): string {
     const pos = this.config.position === 'bottom-left' ? 'left:20px;' : 'right:20px;';
@@ -3341,9 +3360,8 @@ export class ChatWidget {
   private updateHeaderText(): void {
     if (this.headerEl) {
       const c = this.config.primaryColor || '#006248';
-      const cLight = this.lightenHex(c, 0.2);
       const cDark = this.darkenHex(c, 0.3);
-      this.headerEl.style.background = `linear-gradient(135deg,${cDark} 0%,${c} 60%,${cLight} 100%)`;
+      this.headerEl.style.background = `linear-gradient(135deg,${cDark} 0%,${c} 100%)`;
     }
     if (this.headerTitleEl) {
       this.headerTitleEl.textContent = this.headerTitleText();
@@ -3527,8 +3545,11 @@ export class ChatWidget {
       || (remote as any).effectiveHeaderBg
       || effectivePrimary;
     // Store for use in CSS
-    this.config.primaryColor = effectivePrimary;
-    (this.config as any).effectiveHeaderBg = effectiveHeaderBg;
+    this.config.primaryColor = ensureWhiteTextContrast(effectivePrimary);
+    (this.config as any).effectiveHeaderBg = ensureWhiteTextContrast(effectiveHeaderBg);
+    if ((this.config as any).accentColor) {
+      (this.config as any).accentColor = ensureWhiteTextContrast((this.config as any).accentColor);
+    }
     this.businessProfile = this.deriveBusinessProfileFromConfig();
     // Composer preservation: never touch a draft or steal the placeholder
     // rotation while the visitor is typing/focused.
