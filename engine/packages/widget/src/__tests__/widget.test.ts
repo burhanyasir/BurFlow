@@ -493,7 +493,7 @@ describe('ChatWidget', () => {
   });
 
   it('uses custom primary color', () => {
-    widget = new ChatWidget({ apiUrl: 'http://test', primaryColor: '#FF0000' });
+    widget = new ChatWidget({ apiUrl: 'http://test', primaryColor: '#B91C1C' });
     widget.mount();
 
     const bubble = document.querySelector('.cw-bubble') as HTMLElement;
@@ -501,10 +501,10 @@ describe('ChatWidget', () => {
   });
 
   it('injects branding CSS variables for primary color', () => {
-    widget = new ChatWidget({ apiUrl: 'http://test', primaryColor: '#FF0000' });
+    widget = new ChatWidget({ apiUrl: 'http://test', primaryColor: '#B91C1C' });
     widget.mount();
 
-    expect(document.documentElement.style.getPropertyValue('--cw-primary-color')).toBe('#FF0000');
+    expect(document.documentElement.style.getPropertyValue('--cw-primary-color')).toBe('#B91C1C');
     const style = document.getElementById('cw-widget-styles')!;
     expect(style.textContent).toContain('var(--cw-primary-color');
   });
@@ -522,7 +522,7 @@ describe('ChatWidget', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
-        primaryColor: '#22C55E',
+        primaryColor: '#15803D',
         themeMode: 'dark',
         widgetPosition: 'bottom-left',
         greetingText: 'Hi from branding!',
@@ -534,7 +534,7 @@ describe('ChatWidget', () => {
     widget.toggle();
 
     await vi.waitFor(() => {
-      expect(document.documentElement.style.getPropertyValue('--cw-primary-color')).toBe('#22C55E');
+      expect(document.documentElement.style.getPropertyValue('--cw-primary-color')).toBe('#15803D');
     });
     // Bubble is removed from DOM when widget is open; close it first to inspect styles.
     widget.toggle();
