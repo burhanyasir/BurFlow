@@ -8638,14 +8638,16 @@ export function buildMultiItemTotalReply(
     // Colour-pair total, prose-listed colours ("hammock black aur
     // orange dono ka total?" canned decline live): two segments,
     // one head product + two colours, colours listed in a KB chunk
-    // carrying that product's title terms. Colours nowhere listed
-    // -> no fire, never invent availability or pick a sibling card
-    // (cat window hammock) by head term alone.
+    // carrying that product's title terms.
     if (segments.length === 2 && colours.length === 2
-      && headToks.length >= 1 && knowledge
+      && headToks.length >= 1
       && segToksAll.every((toks) => toks.some((t) => COLOURS.has(t)))) {
-      const chunks = knowledge.split(/\n\s*\n/);
+      const chunks = knowledge ? knowledge.split(/\n\s*\n/) : [];
       const candidates: Array<{ card: ProductCard; price: string; value: number; score: number }> = [];
+      // Every priced non-combo card carrying all head terms, for
+      // the unlisted-colour path below (brain42).
+      const headCards: Array<{ card: ProductCard; price: string; value: number }> = [];
+      let coloursListedSomewhere = false;
       for (const card of priced) {
         if (isComboBundle(card.title)) continue;
         const terms = titleTerms(card.title);
@@ -8654,6 +8656,15 @@ export function buildMultiItemTotalReply(
           || (card.price && !card.price.includes('–') ? card.price : null);
         const value = price ? moneyValue(price) : null;
         if (!price || value === null) continue;
+        if (!isBundleForm(card.title)) headCards.push({ card, price, value });
+        // Colours listed as this card's own variants count as
+        // listed even when no prose chunk repeats them.
+        const variantToks = new Set((card.variantPrices || [])
+          .flatMap((vp) => vp.variant.toLowerCase()
+            .split(/[^a-z0-9]+/).filter(Boolean)));
+        if (colours.every((c) => variantToks.has(c))) {
+          coloursListedSomewhere = true;
+        }
         let score = 0;
         for (const chunk of chunks) {
           const cl = chunk.toLowerCase();
@@ -8662,7 +8673,10 @@ export function buildMultiItemTotalReply(
             new RegExp(`\\b${t}\\b`).test(cl)).length;
           if (hit >= 2) score = Math.max(score, hit);
         }
-        if (score >= 2) candidates.push({ card, price, value, score });
+        if (score >= 2) {
+          coloursListedSomewhere = true;
+          candidates.push({ card, price, value, score });
+        }
       }
       candidates.sort((a, b) => b.score - a.score);
       const top = candidates[0];
@@ -8677,6 +8691,47 @@ export function buildMultiItemTotalReply(
         return language === 'roman-urdu'
           ? `Total ${total} hoga — ${desc}: ${top.price} + ${top.price} = ${total}.`
           : `That would be ${total} in total — ${desc}: ${top.price} + ${top.price} = ${total}.`;
+      }
+      // Brain42 live residual (PR #202 live): the colours are NOT
+      // listed anywhere for the named head, and the head itself
+      // can be ambiguous ("hammock" = cat window + dog car, live
+      // KB lists no colours for either), so the listed path above
+      // never fired and the exact wording canned-declined. Never
+      // invent colour availability and never silently pick a
+      // sibling card: quote each matching product's grounded
+      // 2-unit total with its equation, say colour availability
+      // is not listed here, and ask which one when the head
+      // matches several. Two different products with colours
+      // ("vest black aur bandana orange") match no single card's
+      // title terms, so they never reach this path.
+      if (!coloursListedSomewhere && headCards.length) {
+        // One entry per product family: duplicate records of the
+        // same product (shared title terms) quote once, while
+        // siblings sharing only the head word stay separate.
+        const distinct: typeof headCards = [];
+        for (const cand of headCards) {
+          if (distinct.some((d) =>
+            sameProductFamily(d.card.title, cand.card.title))) continue;
+          distinct.push(cand);
+        }
+        if (distinct.length >= 1 && distinct.length <= 4) {
+          const colourNames = colours.join('/');
+          const lines = distinct.map((cand) => {
+            const total = `${currencyOf(cand.price)}${money2(cand.value * 2)}`;
+            return {
+              total,
+              line: `${cleanDisplayTitle(cand.card.title)} — ${cand.price} + ${cand.price} = ${total}`,
+            };
+          });
+          if (language === 'roman-urdu') {
+            return distinct.length === 1
+              ? `2 units ka total ${lines[0].total} hoga — ${lines[0].line}. Lekin colour availability yahan listed nahi hai, is liye ${colourNames} milna main confirm nahi kar sakta — product page ya team se confirm kar dein.`
+              : `Yahan "${headToks.join(' ')}" naam ke ${distinct.length} products listed hain, aur colour availability yahan listed nahi hai, is liye ${colourNames} milna main confirm nahi kar sakta. Agar 2 units lein to total ye hoga: ${lines.map((l) => l.line).join('; ')}. Aap konsa wala keh rahe hain? Colour product page ya team se confirm kar dein.`;
+          }
+          return distinct.length === 1
+            ? `For 2 units the total would be ${lines[0].total} — ${lines[0].line}. But colour availability is not listed here, so I can't confirm ${colourNames} are available — please confirm on the product page or with the team.`
+            : `${distinct.length} products here match "${headToks.join(' ')}", and colour availability is not listed here, so I can't confirm ${colourNames} are available. For 2 units the totals would be: ${lines.map((l) => l.line).join('; ')}. Which one did you mean? Please confirm the colour on the product page or with the team.`;
+        }
       }
     }
     // Bundle-card total ("vest aur bandana mila kar kitna hoga?"
