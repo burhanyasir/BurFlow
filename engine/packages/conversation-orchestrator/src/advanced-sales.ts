@@ -80,6 +80,13 @@ const ROMAN_URDU_WORDS = new Set([
   // name / liking / torn / count-unit / account / jora shapes.
   'shikayat', 'naam', 'pasand', 'phat', 'adad', 'hisaab', 'hisab',
   'jora', 'jori', 'dukaan', 'der', 'kam', 'billi', 'kutta',
+  // Brain51 live shapes read as English: "rates btao" canned in
+  // English, "sab ke rates", "parso tak delivery", "qistoon mein
+  // payment", "vest dho sakte hain", "tasveer bhej do". None of
+  // these are English words.
+  'btao', 'sab', 'parso', 'qist', 'qistoon', 'qistein', 'dho',
+  'dhona', 'chipak', 'tasveer', 'haanp', 'badalna', 'kharcha',
+  'gila', 'sasta', 'mehnga', 'jagah', 'dair',
 ]);
 
 /** Markers that also occur in ordinary English ("do it", "can do",
@@ -1701,6 +1708,33 @@ export function planRatesRecommendReply(
  * never the canned decline. "rat" alone is ambiguous: with price
  * context it reads as rates, otherwise a short clarifier.
  */
+/**
+ * Near-duplicate listing (brain51 live: category list showed
+ * "Dog Cooling Vest Australia" AND "Dog Cooling Vest — Wet,
+ * Wring & Wear" both A$59.95, budget-fit combos listed the car
+ * hammock twice as "Seat Cover" / "& Waterproof Seat Cover"
+ * both A$79.95). Same price + one title's terms a subset of
+ * the other's (extra tokens only descriptors, never a size,
+ * pack, colour or model word) = the same product scraped
+ * twice; lists keep one row.
+ */
+export function isNearDuplicateListing(
+  a: { title: string; value: number | null },
+  b: { title: string; value: number | null },
+): boolean {
+  if (a.value === null || b.value === null || a.value !== b.value) return false;
+  const drop = new Set(['australia', 'the', 'and', 'for', 'with', 'new']);
+  const distinguishing = /^(xs|s|m|l|xl|xxl|xxxl|small|medium|large|mini|pro|plus|max|pack|bundle|combo|black|white|blue|red|green|orange|pink|purple|grey|gray|brown|beige|yellow|2|3|4|5|6)$/;
+  const toks = (t: string) => new Set(titleTerms(t).map(stemTerm)
+    .filter((w) => !drop.has(w)));
+  const ta = toks(a.title); const tb = toks(b.title);
+  if (!ta.size || !tb.size) return false;
+  const [small, big] = ta.size <= tb.size ? [ta, tb] : [tb, ta];
+  if (![...small].every((w) => big.has(w))) return false;
+  const extra = [...big].filter((w) => !small.has(w));
+  return extra.every((w) => !distinguishing.test(w));
+}
+
 export function barePriceAskReply(
   message: string,
   capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean; pet?: boolean },
@@ -1714,7 +1748,11 @@ export function barePriceAskReply(
     .test((history || []).slice(-2).join(' '));
   const ambiguousRat = /^rat[?.!]*$/.test(m);
   const bare = ambiguousRat
-    || /^(the )?(rates?|prices?|pricing|cost|charges?|value)( of (the |your )?(product|item|plan|service)s?)?( batao| bata dein| bataen| kitna hai| kitne hain| kya hai| kya hain| please)?[?.!]*$/.test(m)
+    // Brain51 live: "rates btao" (typo'd batao) and "sab ke
+    // rates batao" canned-declined on the store tenant while
+    // "rates batao" listed prices — same bare ask, same list.
+    || /^(yr |yar |bhai )?(sab|saare|saray|saari|sari|all)( ke| ki| ka)? (rates?|prices?|qeemat|keemat)( batao| btao| bata dein| bataen| please)?[?.!]*$/.test(m)
+    || /^(the )?(rates?|prices?|pricing|cost|charges?|value)( of (the |your )?(product|item|plan|service)s?)?( batao| btao| bata| bata dein| bataen| batain| kitna hai| kitne hain| kya hai| kya hain| please)?[?.!]*$/.test(m)
     || /^(price|rate) value[?.!]*$/.test(m)
     || /^(product|item|plan|service) (ki|ka) (price|value|qeemat|keemat)( batao| bata dein| kitni hai| kitna hai)?[?.!]*$/.test(m)
     || /^(what|how much) (is|are) (the )?(rates?|prices?|cost|charges?|value)( of (the |your )?(product|item|plan|service)s?)?[?.!]*$/.test(m);
@@ -1745,7 +1783,10 @@ export function barePriceAskReply(
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
-  });
+  }).filter((c, i, arr) => !arr.slice(0, i).some((prev) =>
+    isNearDuplicateListing(
+      { title: prev.title, value: moneyValue(singleVariantPrice(prev) || prev.price) },
+      { title: c.title, value: moneyValue(singleVariantPrice(c) || c.price) })));
   const isBundleRow = (c: ProductCard) => isComboBundle(c.title)
     || !!packSizeOf(c.title);
   // Hero completeness (brain17): catalogue-order slice(0,8) dropped
@@ -6912,7 +6953,7 @@ export function namedSinglePriceReply(
     // ("car hammock kitne ka hai aur colour kaun sa milega?"
     // brain24: wrong hammock + colour dropped).
     'colour', 'color', 'rang', 'couler', 'coler', 'colur', 'kaun', 'konsa', 'kaunsa', 'milega',
-    'milegi', 'aur', 'available', 'options', 'ata', 'ati', 'ate',
+    'milegi', 'aur', 'available', 'options', 'ata', 'ati', 'ate', 'wala', 'wali', 'walay', 'wale', 'btao', 'sab',
     'mein', 'se', 'colors', 'colours', 'come', 'comes']);
   const terms = Array.from(new Set(m.replace(/[^a-z0-9 ]/g, ' ')
     .split(/\s+/).filter((w) => w.length > 2 && !stop.has(w)
@@ -6940,6 +6981,39 @@ export function namedSinglePriceReply(
     || terms.length === 1));
   if (!scored.length) return null;
   const maxHits = Math.max(...scored.map((x) => x.hits));
+  // Bare shared-head PRICE ask (brain51 live class: "hammock
+  // kitne ka hai" silently quoted only the Cat Window Hammock
+  // A$44.95; the car hammock A$79.95 carries the same head
+  // mid-title). One named term tying distinct products at
+  // different prices: name both with prices and ask which,
+  // never pick one. Same-price ties keep the single quote.
+  if (hasPriceSignal && !colourAsk && terms.length === 1) {
+    const tied = scored.filter((x) => x.hits === maxHits);
+    const tiedBases = new Map<string, ProductCard>();
+    for (const x of tied) {
+      const b = baseProductTitle(x.card.title);
+      if (!tiedBases.has(b)) tiedBases.set(b, x.card);
+    }
+    if (tiedBases.size > 1) {
+      const rows51 = [...tiedBases.values()].map((card) => ({
+        card,
+        price: singleVariantPrice(card) || card.price || '',
+      })).filter((r) => r.price)
+        .filter((r, i, arr) => !arr.slice(0, i).some((prev) =>
+          isNearDuplicateListing(
+            { title: prev.card.title, value: moneyValue(prev.price) },
+            { title: r.card.title, value: moneyValue(r.price) })))
+        .slice(0, 4);
+      const distinctPrices = new Set(rows51.map((r) => moneyValue(r.price)));
+      if (rows51.length > 1 && distinctPrices.size > 1) {
+        const list51 = rows51.map((r) =>
+          `${cleanDisplayTitle(r.card.title)} — ${r.price}`).join('; ');
+        return language === 'roman-urdu'
+          ? `Yahan is naam se ${rows51.length} products listed hain: ${list51}. Aap konsa wala keh rahe hain?`
+          : `${rows51.length} products are listed under that name here: ${list51}. Which one did you mean?`;
+      }
+    }
+  }
   // Bare shared-head colour ask (brain50: "hammock ka rang
   // batao" silently bound the Cat Window Hammock — its head
   // is "hammock", the car hammock carries it mid-title).
@@ -8516,6 +8590,12 @@ const QTY_NON_PRODUCT = new RegExp(`^(sizes?|days?|weeks?|months?|years?|${QTY_U
  */
 export function parseRequestedQuantity(message: string): number | null {
   const m = ` ${(message || '').toLowerCase()} `;
+  // Brain51: pack-composition ask ("vest 2 pack mein dono size
+  // alag alag le sakte hain") is about what is INSIDE one pack,
+  // not buying two — the quantity total swallowed the answer.
+  if (/\bpack\b/.test(m)
+    && /\b(alag alag|alag|different|mix|mixed)\b/.test(m)
+    && /\b(size|colour|color|rang)\b/.test(m)) return null;
   // Attribute-duration asks are never a purchase quantity, whatever
   // number rides along ("kya vest par 2 saal ki warranty hai?",
   // "3 years guarantee?") — unless a buying/total marker is also
@@ -10524,6 +10604,12 @@ export function correctNamedPriceHeadline(
   bindingText?: string,
 ): string {
   if (!answer) return answer;
+  // Brain51: a bare-head ambiguity answer ("hammock kitne ka"
+  // -> both hammocks named with prices, "konsa wala keh rahe
+  // hain?") is the correct headline — collapsing it to the
+  // bound card re-introduces the silent wrong pick.
+  if (/konsa wala keh rahe|which one did you mean/i.test(answer)
+    && (answer.match(/\d+\.\d{2}/g) || []).length >= 2) return answer;
   if (!/\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat)\b/i.test(message)) return answer;
   if (/\b(bundle|combo|compare|difference|vs\.?|versus|cheapest|cheaper)\b/i.test(message)) return answer;
   if (parseRequestedQuantity(message)) return answer;
@@ -12398,6 +12484,13 @@ export function everydayParaphraseReply(
     return true;
   }).map((c) => ({ card: c, price: singleVariantPrice(c) as string, value: moneyValue(singleVariantPrice(c) || undefined) }))
     .filter((x): x is { card: ProductCard; price: string; value: number } => x.value !== null)
+    // Brain51: near-duplicate listings (same price, subset
+    // title) collapse to one row so category/budget lists
+    // never show the same product twice.
+    .filter((x, i, arr) => !arr.slice(0, i).some((prev) =>
+      isNearDuplicateListing(
+        { title: prev.card.title, value: prev.value },
+        { title: x.card.title, value: x.value })))
     .sort((a, b) => a.value - b.value);
   const kbLine = (re: RegExp): string | null => {
     for (const raw of kb.split(/\n|(?<=[.!])\s+/)) {
@@ -12487,6 +12580,460 @@ export function everydayParaphraseReply(
   }
 
 
+
+  // ---- Brain51 classes (live 18:55 PKT + fresh typed fuzz) ----
+  // Generic core, own-tenant cards only, honest listed-nahi.
+  if (!saas && cards.length) {
+    const named51 = bindNamedCards(cards, m)
+      .filter((c) => !isComboBundle(c.title) && c.price);
+    const namedCard51 = named51[0];
+    const priceOf51 = (card?: ProductCard | null): string | null => {
+      if (!card) return null;
+      return pricedSingles.find((x) =>
+        baseProductTitle(x.card.title) === baseProductTitle(card.title))?.price
+        || singleVariantPrice(card)
+        || (card.price && !card.price.includes('–') ? card.price : null);
+    };
+    const priceBit51 = (card?: ProductCard | null): string => {
+      const p51 = priceOf51(card);
+      return p51 ? (ru ? ` Listed price ${p51} hai.` : ` It is listed at ${p51}.`) : '';
+    };
+    const title51 = namedCard51 ? cleanDisplayTitle(namedCard51.title) : '';
+
+    // Pet distress / heat emergency ("dog ko heatstroke ho gaya
+    // hai vest pehna dun", "dog haanp raha hai kya karun" got a
+    // sales pitch): urgent vet first, product is not treatment.
+    if (/\b(heatstroke|heat stroke|haanp|hanp|panting heavily|behosh|unconscious|seizure|dora par|khoon beh|bleeding heavily|zeher|poison)/.test(m)
+      && /\b(dog|cat|pet|billi|kutta|kutte|puppy)\b/.test(m)) {
+      return ru
+        ? 'Ye urgent hai — pet ko foran vet ya qareebi animal emergency par le jayein, thandi jagah par rakhein aur product ko ilaaj samajh kar intezaar na karein. Main yahan se ilaaj ka mashwara nahi de sakta; vet hi sahi check karega. Theek honay ke baad kisi listed product ki tafseel chahiye ho to main bata dunga.'
+        : 'This is urgent — please take your pet to a vet or the nearest animal emergency right away, keep them somewhere cool, and do not wait on a product as treatment. I cannot advise on treatment here; a vet needs to examine them. Once they are okay, I can share details of any listed product.';
+    }
+
+    // Cheaper alternative ask ("vest mehnga hai kuch sasta
+    // batao" got shipping/exchange boilerplate): list cheaper
+    // listed singles under the named product's price.
+    if (/\b(mehnga|mehngi|mehenga|expensive|too much)\b/.test(m)
+      && /\b(sasta|sasti|cheap|cheaper|kam price|budget)\b/.test(m)
+      && pricedSingles.length) {
+      const namedValue51 = namedCard51
+        ? moneyValue(priceOf51(namedCard51) || undefined) : null;
+      // Pack-only products are real cheaper options too (the
+      // bandana exists only as a 2-Pack A$24.95).
+      const cheaperPool51 = [...pricedSingles, ...dedupeRichestCards(cards)
+        .filter((c) => !isComboBundle(c.title) && packSizeOf(c.title)
+          && c.price && !c.price.includes('–')
+          && !pricedSingles.some((x) =>
+            baseProductTitle(x.card.title) === baseProductTitle(c.title)))
+        .map((c) => ({ card: c, price: c.price as string, value: moneyValue(c.price) }))
+        .filter((x): x is { card: ProductCard; price: string; value: number } => x.value !== null)]
+        .sort((a, b) => a.value - b.value);
+      const pool51 = (namedValue51 !== null
+        ? cheaperPool51.filter((x) => x.value < namedValue51
+          && baseProductTitle(x.card.title) !== baseProductTitle(namedCard51.title))
+        : cheaperPool51).slice(0, 4);
+      if (pool51.length) {
+        const list51 = pool51.map((x) =>
+          `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
+        return ru
+          ? `Samajh sakta hoon${namedCard51 ? ` — ${title51} ${priceOf51(namedCard51)} listed hai` : ''}. Us se kam price wali listed cheezein ye hain: ${list51}. Konsi cheez ki tafseel bata dun?`
+          : `Fair point${namedCard51 ? ` — the ${title51} is listed at ${priceOf51(namedCard51)}` : ''}. Lower-priced listed options are: ${list51}. Which one would you like details on?`;
+      }
+      return ru
+        ? `Samajh sakta hoon${namedCard51 ? ` — ${title51} ${priceOf51(namedCard51)} listed hai` : ''}, aur is se kam price wali koi listed cheez yahan nahi hai, is liye main sasta option invent nahi karunga. Jo bachat listed hai woh pack/sale prices mein hai — bata dun?`
+        : `Fair point${namedCard51 ? ` — the ${title51} is listed at ${priceOf51(namedCard51)}` : ''}, and nothing cheaper is listed here, so I will not invent a cheaper option. The listed saving is in pack/sale prices — shall I share those?`;
+    }
+
+    // Loyal / repeat-order discount ("pehle bhi order kiya tha
+    // loyal customer discount milega" got objection boilerplate).
+    if (/\b(loyal|loyalty|repeat customer|regular customer|pehle bhi order|dobara order|second order|returning customer)\b/.test(m)
+      && /\b(discount|offer|kam|sasta|bachat)\b/.test(m)) {
+      const line51 = kbLine(/\b(loyalty|loyal|repeat|returning)\b[^.]{0,80}\b(discount|offer|%|off)\b/i);
+      if (line51) {
+        return ru
+          ? `Loyal/repeat customer offer ke baray mein yahan ye listed hai: ${line51}.`
+          : `On loyal/repeat customer offers, here is what is listed: ${line51}.`;
+      }
+      return ru
+        ? 'Loyal ya dobara order karne walon ke liye koi alag discount yahan listed nahi hai, is liye main us ka wada nahi kar sakta. Jo bachat listed hai woh pack/bundle aur sale prices mein hai — bata dein konsi cheez dekh rahe hain, main us ki listed price aur pack bachat bata deta hoon.'
+        : 'No separate loyal or repeat-order discount is listed here, so I cannot promise one. The listed saving is in pack/bundle and sale prices — tell me what you are looking at and I will share its listed price and pack saving.';
+    }
+
+    // Multi-item quantity total WITH discount ask ("do vest aur
+    // ek mat total discount ke sath" canned): total the named
+    // segments at cheapest listed form (2-pack variant for a
+    // pair), state no extra discount is listed.
+    if (/\b(discount|bachat)\b/.test(m) && /\b(total|kitna|kitne)\b/.test(m)
+      && /\b(aur|and|plus)\b|\+|,/.test(m) && pricedSingles.length) {
+      const segs51 = m.split(/\b(?:aur|and|plus)\b|\+|,/)
+        .map((x) => x.trim()).filter(Boolean);
+      const QTY51: Record<string, number> = {
+        do: 2, teen: 3, char: 4, chaar: 4, panch: 5, paanch: 5,
+        two: 2, three: 3, four: 4, five: 5, ek: 1, aik: 1, one: 1,
+      };
+      const lines51: Array<{ label: string; value: number; price: string }> = [];
+      let boundAll51 = segs51.length >= 2 && segs51.length <= 5;
+      for (const seg51 of segs51) {
+        const qtyMatch51 = seg51.match(/\b(\d{1,2})\b/)
+          || seg51.match(/\b(do|teen|char|chaar|panch|paanch|two|three|four|five|ek|aik|one)\b/);
+        const qty51 = qtyMatch51
+          ? (parseInt(qtyMatch51[1], 10) || QTY51[qtyMatch51[1]] || 1) : 1;
+        const toks51 = seg51.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+          .filter((w) => w.length > 2
+            && !/^(total|discount|bachat|sath|saath|kitna|kitne|hoga|hogi|ke|ki|ka|hai|hain)$/.test(w)
+            && !(w in QTY51));
+        const bound51 = toks51.length
+          ? pricedSingles.filter((x) => toks51.some((t) =>
+            titleTerms(x.card.title).map(stemTerm).includes(stemTerm(t))))
+          : [];
+        if (!bound51.length) { boundAll51 = false; break; }
+        // Narrow a shared-head tie with the segment's other words.
+        const narrowed51 = bound51.length > 1
+          ? bound51.filter((x) => toks51.filter((t) =>
+            titleTerms(x.card.title).map(stemTerm).includes(stemTerm(t))).length >= 2)
+          : bound51;
+        const pick51 = (narrowed51.length ? narrowed51 : bound51)[0];
+        let lineValue51 = pick51.value * qty51;
+        let form51 = qty51 > 1 ? `${qty51} × ${pick51.price}` : pick51.price;
+        if (qty51 === 2) {
+          const pack51 = packVariantPrice(pick51.card, 2)
+            || (() => {
+              const packCard51 = cards.find((c) => packSizeOf(c.title) === 2
+                && titleTerms(c.title).map(stemTerm)
+                  .includes(stemTerm(headTermOf(pick51.card.title) || ''))
+                && c.price && !c.price.includes('–'));
+              return packCard51
+                ? { variant: '2-Pack', price: packCard51.price as string } : null;
+            })();
+          const packValue51 = pack51 ? moneyValue(pack51.price) : null;
+          if (pack51 && packValue51 !== null && packValue51 < lineValue51) {
+            lineValue51 = packValue51;
+            form51 = `${pack51.variant} ${pack51.price}`;
+          }
+        }
+        const cur51 = currencyOf(pick51.price);
+        lines51.push({
+          label: `${cleanDisplayTitle(pick51.card.title)} (${form51})`,
+          value: lineValue51,
+          price: `${cur51}${money2(lineValue51)}`,
+        });
+      }
+      if (boundAll51 && lines51.length >= 2) {
+        const total51 = lines51.reduce((a, x) => a + x.value, 0);
+        const cur51 = currencyOf(lines51[0].price);
+        return ru
+          ? `Total ye banta hai: ${lines51.map((x) => `${x.label} — ${x.price}`).join(' + ')} = ${cur51}${money2(total51)}. Is ke ilawa koi alag discount yahan listed nahi hai — jo bachat hai woh listed pack price mein shamil hai, us se zyada discount main invent nahi karunga.`
+          : `Here is the total: ${lines51.map((x) => `${x.label} — ${x.price}`).join(' + ')} = ${cur51}${money2(total51)}. No extra discount beyond that is listed here — the saving is in the listed pack price, and I will not invent a bigger one.`;
+      }
+    }
+
+    // Colour swap ("hammock orange ki jagah black mil jayega"
+    // canned): listed colours quoted, swap itself not listed.
+    if (/\b(ki jagah|jagah|instead|swap|badal|change kar)\b/.test(m)
+      && /\b(black|white|blue|red|green|orange|pink|purple|grey|gray|brown|beige|yellow|kala|kaala|safed|neela|laal|hara|narangi|gulabi)\b/.test(m)) {
+      const COLOURS51 = ['black', 'white', 'blue', 'red', 'green', 'orange',
+        'pink', 'purple', 'grey', 'gray', 'brown', 'beige', 'yellow'];
+      const colourCard51 = cards.find((c) => {
+        if (isComboBundle(c.title)) return false;
+        const rec51 = kb.split(/\n\s*\n/).filter((r) => {
+          const head51 = r.match(/^\s*\[([^\]]{1,120})\]/)?.[1]
+            || r.match(/Product:\s*([^\n]+)/i)?.[1] || '';
+          return head51 && baseProductTitle(head51) === baseProductTitle(c.title);
+        }).join(' ').toLowerCase();
+        return COLOURS51.filter((col) =>
+          new RegExp(`\\b${col}\\b`).test(`${c.title.toLowerCase()} ${rec51}`)).length >= 2;
+      }) || namedCard51;
+      if (colourCard51) {
+        const rec51 = kb.split(/\n\s*\n/).filter((r) => {
+          const head51 = r.match(/^\s*\[([^\]]{1,120})\]/)?.[1]
+            || r.match(/Product:\s*([^\n]+)/i)?.[1] || '';
+          return head51 && baseProductTitle(head51) === baseProductTitle(colourCard51.title);
+        }).join(' ').toLowerCase();
+        const found51 = COLOURS51.filter((col) =>
+          new RegExp(`\\b${col}\\b`).test(`${colourCard51.title.toLowerCase()} ${rec51}`))
+          .map((col) => col[0].toUpperCase() + col.slice(1));
+        const name51 = cleanDisplayTitle(colourCard51.title);
+        return ru
+          ? `${name51} ke listed colours ${found51.length ? found51.join(', ') : 'yahan listed nahi'} hain. Order ke baad colour badalna/swap karna yahan listed nahi hai, is liye main us ka wada nahi kar sakta — order karte waqt apna pasandeeda listed colour choose kar lein.${priceBit51(colourCard51)}`
+          : `The listed colours for the ${name51} are ${found51.length ? found51.join(', ') : 'not listed here'}. Swapping the colour after ordering is not listed here, so I cannot promise it — please choose your preferred listed colour when ordering.${priceBit51(colourCard51)}`;
+      }
+    }
+
+    // Day-after-tomorrow / same-day delivery ("parso tak
+    // delivery ho jayegi" got a generic shipping dump with no
+    // verdict on parso): no invented promise, listed estimate.
+    if (/\b(parso|aaj hi|same day|same-day|today itself)\b/.test(m)
+      && /\b(delivery|mil|pohnch|pohanch|aa jayega|bhej)\b/.test(m)) {
+      const estimate51 = kb.match(/delivery is (\d+-\d+ days)/i)
+        || kb.match(/(\d+-\d+ days) after dispatch/i);
+      return ru
+        ? `Parso/aaj tak delivery ka wada yahan listed nahi hai, is liye main itni jaldi ka wada nahi kar sakta.${estimate51 ? ` Listed andaza ye hai: dispatch ke baad delivery ${estimate51[1]} hai.` : ' Listed delivery andaza product/shipping tafseel mein hai.'} Order karna hai to bata dein, main link de deta hoon.`
+        : `Delivery by tomorrow/the day after is not listed here, so I cannot promise it that fast.${estimate51 ? ` The listed estimate is delivery ${estimate51[1]} after dispatch.` : ' The listed delivery estimate is in the shipping details.'} Want the order link?`;
+    }
+
+    // Wash/care RU shape ("vest dho sakte hain machine mein"
+    // card dump; "mat wash kese" already worked): quote the
+    // named product's own care line or honest listed-nahi.
+    if (namedCard51 && /\b(dho|dhona|dhul|machine wash|wash kar|wash kese|wash kaisay|saaf kese|saaf kar sakte)\b/.test(m)) {
+      const head51 = headTermOf(namedCard51.title);
+      const line51 = kb.split(/\n|(?<=[.!])\s+/)
+        .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
+        .find((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
+          && !/^(product|price|variant|url):/i.test(l)
+          && head51 !== null && new RegExp(`\\b${head51}\\b`, 'i').test(l)
+          && /\b(wash|machine|hand wash|rinse|care)\b/i.test(l)) || null;
+      if (line51) {
+        return ru
+          ? `${title51} ki care/wash tafseel yahan ye listed hai: ${line51}${priceBit51(namedCard51)}`
+          : `On washing/care of the ${title51}, here is what is listed: ${line51}${priceBit51(namedCard51)}`;
+      }
+      return ru
+        ? `${title51} ko dhone/machine wash karne ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga.${priceBit51(namedCard51)} Product page ya team se confirm kar dein — chahein to main team se confirm karwa dun?`
+        : `Washing/machine-wash details for the ${title51} are not listed here, so I will not guess.${priceBit51(namedCard51)} Please confirm on the product page or with the team — shall I have the team confirm?`;
+    }
+
+    // Smell attribute ("vest mein smell to nahi aati" card dump).
+    if (namedCard51 && /\b(smell|boo|odour|odor|badbu|badboo)\b/.test(m)) {
+      const line51 = kbLine(/\b(smell|odour|odor|fragrance|scent)\b/i);
+      if (line51 && headTermOf(namedCard51.title)
+        && new RegExp(`\\b${headTermOf(namedCard51.title)}\\b`, 'i').test(line51)) {
+        return ru
+          ? `${title51} ki smell ke baray mein yahan ye listed hai: ${line51}${priceBit51(namedCard51)}`
+          : `On smell of the ${title51}, here is what is listed: ${line51}${priceBit51(namedCard51)}`;
+      }
+      return ru
+        ? `${title51} mein smell aati hai ya nahi, ye tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga.${priceBit51(namedCard51)} Product page ya team se confirm kar dein.`
+        : `Whether the ${title51} has any smell is not listed here, so I will not guess.${priceBit51(namedCard51)} Please confirm on the product page or with the team.`;
+    }
+
+    // Return postage who-pays / how much ("return bhejne ka
+    // kharcha kon dega" canned, "wapis bhejne ki postage kitni"
+    // shipping dump) though the returns policy answers who pays.
+    if (/\b(return|wapis|wapas)\b/.test(m)
+      && /\b(kharcha|postage|shipping cost|kon dega|kaun dega|who pays|kitni lagegi|kitna lagega)\b/.test(m)) {
+      const youPay51 = /\b(you pay|buyer pays|customer pays|at your (own )?cost|your responsibility)\b[^.]{0,60}\b(return|postage)\b/i.test(kb)
+        || /\breturn postage\b[^.]{0,40}\b(you|your|customer|buyer)\b/i.test(kb);
+      const freeReplacement51 = /replacement free/i.test(kb);
+      const days51 = kb.match(/exchange within (\d+) days/i)?.[1];
+      if (youPay51) {
+        return ru
+          ? `Return bhejne ki postage aap ko khud deni hoti hai${freeReplacement51 ? ', aur replacement bilkul free bheja jata hai' : ''}${days51 ? ` — wrong-size exchange delivery ke ${days51} din ke andar listed hai` : ''}. Postage ki exact raqam yahan listed nahi hai, woh aap ke courier/post par hai.`
+          : `You pay the return postage${freeReplacement51 ? ', and the replacement is sent free of charge' : ''}${days51 ? ` — wrong-size exchange is listed within ${days51} days of delivery` : ''}. The exact postage amount is not listed here; it depends on your courier/post.`;
+      }
+      return ru
+        ? 'Return postage kon deta hai, ye tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga. Order number bhej dein, team confirm kar degi.'
+        : 'Who pays return postage is not listed here, so I will not guess. Send your order number and the team will confirm.';
+    }
+
+    // Post-order address change, badalna shape ("order place
+    // kar diya address badalna hai" canned; brain49 covered
+    // "address ghalat likh diya").
+    if (/\baddress\b/.test(m)
+      && /\b(badalna|badal|change|tabdeel|correct|theek karna)\b/.test(m)
+      && /\b(order|place kar|kar diya|kiya hai|placed)\b/.test(m)) {
+      const dispatch51 = kb.match(/dispatched within ([\d-]+ business days)/i)?.[1];
+      return ru
+        ? `Order ke baad delivery address badalne ka tareeqa yahan listed nahi hai, is liye main ye wada nahi kar sakta ke address ab bhi change ho jayega.${dispatch51 ? ` Order aam tor par ${dispatch51} mein dispatch ho jata hai, is liye dispatch se pehle team ko batana zaroori hai.` : ''} Apna order number aur naya address bata dein — main team se connect kar deta hoon taake woh confirm kar dein ke change mumkin hai ya nahi.`
+        : `Changing the delivery address after ordering is not listed here, so I cannot promise it can still be changed.${dispatch51 ? ` Orders are usually dispatched within ${dispatch51}, so telling the team before dispatch matters.` : ''} Share your order number and the new address — I will connect you with the team to confirm whether the change is possible.`;
+    }
+
+    // Post-order size change ("order kar diya hai size change
+    // karna hai" got only the exchange policy): pre-dispatch
+    // change not listed + listed exchange route.
+    if (/\border\b/.test(m) && /\bsize\b/.test(m)
+      && /\b(change|badalna|badal)\b/.test(m)
+      && /\b(kar diya|kiya hai|place|placed|kar liya)\b/.test(m)) {
+      const days51 = kb.match(/exchange within (\d+) days/i)?.[1];
+      return ru
+        ? `Order ke baad dispatch se pehle size change karna yahan listed nahi hai, is liye main us ka wada nahi kar sakta — apna order number bhej dein, team dispatch se pehle confirm kar degi.${days51 ? ` Agar item aa jaye aur size ghalat ho to delivery ke ${days51} din ke andar exchange listed hai, return postage aap ko dena hota hai aur replacement free bheja jata hai.` : ''}`
+        : `Changing the size after ordering, before dispatch, is not listed here, so I cannot promise it — send your order number and the team will confirm before dispatch.${days51 ? ` If it arrives in the wrong size, exchange is listed within ${days51} days of delivery; you pay return postage and the replacement is sent free.` : ''}`;
+    }
+
+    // Cooling duration, kitni-dair shape ("vest kitni dair
+    // thanda rakhta hai" answered price only).
+    if (namedCard51 && /\b(kitni dair|kitni der|how long)\b/.test(m)
+      && /\b(thanda|cool|cooling|chalta|chalega|rakhta|rakhti)\b/.test(m)) {
+      const line51 = kbLine(/\b(hours?|ghante)\b[^.]{0,60}\b(cool|cooling)\b/i);
+      if (line51) {
+        return ru
+          ? `${title51} ki cooling duration ke baray mein yahan ye listed hai: ${line51}${priceBit51(namedCard51)}`
+          : `On how long the ${title51} stays cool, here is what is listed: ${line51}${priceBit51(namedCard51)}`;
+      }
+      return ru
+        ? `${title51} kitni dair thanda rakhta hai, ye duration yahan listed nahi hai, is liye main ghanton ka andaza nahi lagaunga.${priceBit51(namedCard51)}`
+        : `How long the ${title51} stays cool is not listed here, so I will not guess at hours.${priceBit51(namedCard51)}`;
+    }
+
+    // Wetting usage ("bandana gila karna parta hai kya" card
+    // dump): quote the product's own wet/use line or honest.
+    if (namedCard51 && /\b(gila|geela|wet karna|bhigona|bhigo)\b/.test(m)) {
+      const head51 = headTermOf(namedCard51.title);
+      const line51 = kb.split(/\n|(?<=[.!])\s+/)
+        .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
+        .find((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
+          && !/^(product|price|variant|url):/i.test(l)
+          && head51 !== null && new RegExp(`\\b${head51}\\b`, 'i').test(l)
+          && /\b(wet|soak|dampen)\b/i.test(l)) || null;
+      if (line51) {
+        return ru
+          ? `${title51} ke istemal ke baray mein yahan ye listed hai: ${line51}${priceBit51(namedCard51)}`
+          : `On using the ${title51}, here is what is listed: ${line51}${priceBit51(namedCard51)}`;
+      }
+      return ru
+        ? `${title51} ko gila karna parta hai ya nahi, ye istemal ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga.${priceBit51(namedCard51)} Product page ya team se confirm kar dein.`
+        : `Whether the ${title51} needs wetting is not listed here, so I will not guess.${priceBit51(namedCard51)} Please confirm on the product page or with the team.`;
+    }
+
+    // Sleep-wear usage ("dog vest pehen kar so sakta hai" canned).
+    if (namedCard51 && /\b(so sakta|so sakti|sote waqt|sone ke liye|sleep|sleeping|overnight|raat bhar)\b/.test(m)) {
+      return ru
+        ? `${title51} pehen kar sona / raat bhar istemal yahan listed nahi hai, is liye main isay safe confirm nahi kar sakta.${priceBit51(namedCard51)} Listed istemal product page par hai — chahein to team se confirm kar dein.`
+        : `Sleeping in / overnight use of the ${title51} is not listed here, so I cannot confirm it is safe.${priceBit51(namedCard51)} The listed use is on the product page — the team can confirm.`;
+    }
+
+    // Free-with-purchase / free-gift threshold ("vest ke sath
+    // bandana free milega" bundle card dump; "200 dollar se
+    // zyada order par kuch free milega" haggle boilerplate).
+    if (/\bfree\b/.test(m)
+      && (/\bke sath\b|\bke saath\b|\bwith\b|\border par\b|\bspend\b|\bzyada order\b/.test(m))
+      && !/\b(shipping|delivery|trial|plan)\b/.test(m)) {
+      const line51 = kbLine(/\bfree gift\b|\bgift with\b|\bfree\b[^.]{0,40}\bwith (every|each|your) order\b/i);
+      if (line51) {
+        return ru
+          ? `Free gift ke baray mein yahan ye listed hai: ${line51}.`
+          : `On free gifts, here is what is listed: ${line51}.`;
+      }
+      const bundle51 = cards.find((c) => isComboBundle(c.title) && c.price
+        && (bindNamedCards([c], m).length > 0
+          || titleTerms(c.title).filter((t) =>
+            new RegExp(`\\b${stemTerm(t)}\\b`).test(m)).length >= 2));
+      const namedPrices51 = pricedSingles
+        .filter((x) => {
+          const head51 = headTermOf(x.card.title);
+          return head51 !== null
+            && new RegExp(`\\b${head51}\\b`).test(m);
+        })
+        .slice(0, 3)
+        .map((x) => `${cleanDisplayTitle(x.card.title)} ${x.price}`)
+        .join('; ');
+      return ru
+        ? `Kisi cheez ke sath doosri cheez free, ya zyada order par free gift, yahan listed nahi hai, is liye main free ka wada nahi kar sakta.${bundle51 ? ` Jo listed hai woh ${cleanDisplayTitle(bundle51.title)} bundle hai — ${bundle51.price}, jis mein dono cheezein shamil hain.` : ' Jo bachat listed hai woh pack/bundle prices mein hai.'}${namedPrices51 ? ` Listed prices: ${namedPrices51}.` : ''}`
+        : `A free item with a purchase, or a free gift over a spend threshold, is not listed here, so I cannot promise one.${bundle51 ? ` What is listed is the ${cleanDisplayTitle(bundle51.title)} bundle at ${bundle51.price}, which includes both items.` : ' The listed saving is in pack/bundle prices.'}${namedPrices51 ? ` Listed prices: ${namedPrices51}.` : ''}`;
+    }
+
+    // Installments, qistoon shape ("qistoon mein payment ho
+    // jayegi" checkout dump; English installment worked).
+    if (/\b(qist|qistoon|qistein|qiston|installments?|instalments?)\b/.test(m)) {
+      const line51 = kbLine(/\b(installment|instalment|afterpay|klarna|pay later|split payment)\b/i);
+      if (line51) {
+        return ru
+          ? `Qist/installment ke baray mein yahan ye listed hai: ${line51}.`
+          : `On installments, here is what is listed: ${line51}.`;
+      }
+      return ru
+        ? 'Qistoon mein payment yahan listed nahi hai, is liye main is ka wada nahi kar sakta. Checkout par jo payment options listed hon wahi available honge.'
+        : 'Paying in installments is not listed here, so I cannot promise it. The payment options listed at checkout are the ones available.';
+    }
+
+    // Exchange extra cost ("size na aye to dusra bhej doge
+    // paisay extra lagenge" got the weight/chest script).
+    if (/\b(size na aye|size na aaye|size ghalat|wrong size|dusra bhej|doosra bhej|exchange)\b/.test(m)
+      && /\b(extra|paisay|paise|charge|lagega|lagenge|cost)\b/.test(m)) {
+      const days51 = kb.match(/exchange within (\d+) days/i)?.[1];
+      if (days51) {
+        return ru
+          ? `Size ghalat ho jaye to delivery ke ${days51} din ke andar exchange ho jata hai — replacement bilkul free bheja jata hai, extra product charge nahi lagta; sirf return postage aap ko khud dena hota hai.`
+          : `If the size is wrong, exchange is listed within ${days51} days of delivery — the replacement is sent free with no extra product charge; you only pay the return postage.`;
+      }
+      return ru
+        ? 'Exchange par extra charge lagega ya nahi, ye tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga. Order number bhej dein, team confirm kar degi.'
+        : 'Whether exchange carries an extra charge is not listed here, so I will not guess. Send your order number and the team will confirm.';
+    }
+
+    // Vehicle/model compatibility ("car hammock har car mein
+    // fit ho jayega" got the pet weight/chest script).
+    if (namedCard51
+      && (/\b(har|every|all|any)\b[^?]{0,25}\b(car|vehicle|model|bike|suv|sedan)\b/.test(m)
+        || /\b(car|vehicle|model)\b[^?]{0,25}\bfit\b/.test(m))) {
+      const line51 = kbLine(/\b(fits?|compatible|universal)\b[^.]{0,60}\b(car|vehicle|suv|sedan|model)\b/i);
+      if (line51) {
+        return ru
+          ? `${title51} ki fitment ke baray mein yahan ye listed hai: ${line51}${priceBit51(namedCard51)}`
+          : `On fitment of the ${title51}, here is what is listed: ${line51}${priceBit51(namedCard51)}`;
+      }
+      return ru
+        ? `${title51} har car/model mein fit hoga ya nahi, ye fitment tafseel yahan listed nahi hai, is liye main har car ka wada nahi kar sakta.${priceBit51(namedCard51)} Apni car ka model bata dein — team se confirm karwa deta hoon.`
+        : `Whether the ${title51} fits every car/model is not listed here, so I cannot promise universal fit.${priceBit51(namedCard51)} Tell me your car model and I will have the team confirm.`;
+    }
+
+    // Photo/video media ask ("vest ki tasveer bhej do" card
+    // dump, "video hai vest ki" canned): media itself is not
+    // in the listed details; product page link is.
+    if (/\b(tasveer|tasveerein|photo|photos|picture|pictures|video|videos)\b/.test(m)
+      && /\b(bhej|dikhao|dikha|hai|hain|send|show|dekhna|dekhni)\b/.test(m)) {
+      const url51 = namedCard51?.url || null;
+      return ru
+        ? `${namedCard51 ? `${title51} ki ` : ''}tasveer/video main yahan se nahi bhej sakta — media yahan listed tafseel mein nahi hai.${url51 ? ` Product page par tasveerein dekh sakte hain: ${url51}` : ' Product page par tasveerein dekh sakte hain.'}${priceBit51(namedCard51)}`
+        : `I cannot send a photo/video from here — media is not in the listed details.${url51 ? ` You can see photos on the product page: ${url51}` : ' You can see photos on the product page.'}${priceBit51(namedCard51)}`;
+    }
+
+    // Order-by-email channel ("email par order bhej dun" canned;
+    // WhatsApp order already answered).
+    if (/\b(email|e-mail)\b/.test(m) && /\border\b/.test(m)) {
+      return ru
+        ? 'Email par order lena yahan listed nahi hai, is liye main email order ka wada nahi kar sakta. Listed tareeqa website se order karna hai — product ka naam bata dein, main order link bata deta hoon. Sawal ho to store ke Contact page se team ko message kar dein.'
+        : 'Ordering by email is not listed here, so I cannot promise it. The listed route is ordering through the website — name the product and I will share its order link. For questions, message the team via the store Contact page.';
+    }
+
+    // Pack composition ("vest 2 pack mein dono size alag alag",
+    // "ek pack mein M aur L dono", "bandana 2 pack mein colour
+    // alag alag" total-only / canned): mixed size/colour
+    // inside one pack is not listed unless the KB says so.
+    if (/\bpack\b/.test(m)
+      && (/\b(alag alag|alag|different|mix|mixed)\b/.test(m)
+        || /\b(xs|s|m|l|xl)\b[^?]{0,15}\b(aur|and)\b[^?]{0,15}\b(xs|s|m|l|xl)\b/.test(m))
+      && /\b(size|colour|color|rang|dono|milenge|milega|le sakte|honge)\b/.test(m)) {
+      const line51 = kbLine(/\b(mix|mixed|different sizes|different colours|different colors)\b[^.]{0,60}\bpack\b/i);
+      if (line51) {
+        return ru
+          ? `Pack ke andar alag size/colour ke baray mein yahan ye listed hai: ${line51}.`
+          : `On mixed sizes/colours inside a pack, here is what is listed: ${line51}.`;
+      }
+      const packCard51 = cards.find((c) => packSizeOf(c.title)
+        && bindNamedCards([c], m).length > 0 && c.price);
+      return ru
+        ? `Ek hi pack ke andar alag alag size ya colour milega ya nahi, ye tafseel yahan listed nahi hai, is liye main mixed pack ka wada nahi kar sakta.${packCard51 ? ` Listed pack ${cleanDisplayTitle(packCard51.title)} hai — ${packCard51.price}.` : ''} Order se pehle team se confirm kar dein — chahein to main confirm karwa dun?`
+        : `Whether one pack can mix different sizes or colours is not listed here, so I cannot promise a mixed pack.${packCard51 ? ` The listed pack is the ${cleanDisplayTitle(packCard51.title)} at ${packCard51.price}.` : ''} Please confirm with the team before ordering — shall I have them confirm?`;
+    }
+
+    // Species mismatch ("cat ke liye vest hai kya" listed cat
+    // products without saying the vest is a dog product).
+    {
+      const speciesAsk51 = m.match(/\b(cat|billi|dog|kutta|kutte)\b[^?]{0,15}\bke liye\b/);
+      // Bind the product on the remainder ("cat ke liye vest"
+      // bound the Cat Window Hammock on the species word).
+      const speciesCard51 = speciesAsk51
+        ? bindNamedCards(cards, m.replace(speciesAsk51[0], ' '))
+          .filter((c) => !isComboBundle(c.title) && c.price)[0]
+        : null;
+      if (speciesAsk51 && speciesCard51) {
+        const namedCard51 = speciesCard51;
+        const title51 = cleanDisplayTitle(namedCard51.title);
+        const asked51 = /cat|billi/.test(speciesAsk51[1]) ? 'cat' : 'dog';
+        const other51 = asked51 === 'cat' ? 'dog' : 'cat';
+        if (new RegExp(`\\b${other51}\\b`, 'i').test(namedCard51.title)
+          && !new RegExp(`\\b${asked51}\\b`, 'i').test(namedCard51.title)) {
+          const pool51 = pricedSingles.filter((x) =>
+            new RegExp(`\\b${asked51}\\b`, 'i').test(x.card.title)).slice(0, 4);
+          const list51 = pool51.map((x) =>
+            `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
+          return ru
+            ? `${title51} ${other51 === 'dog' ? 'dog (kutte)' : 'cat (billi)'} ke liye listed product hai — ${asked51 === 'cat' ? 'cat (billi)' : 'dog (kutte)'} ke liye is ka listed version yahan nahi hai, is liye main suitability ka dawa nahi karunga.${list51 ? ` ${asked51 === 'cat' ? 'Cat' : 'Dog'} ke liye listed cheezein ye hain: ${list51}.` : ''}`
+            : `The ${title51} is listed as a ${other51} product — no ${asked51} version of it is listed here, so I will not claim it suits a ${asked51}.${list51 ? ` Listed ${asked51} products are: ${list51}.` : ''}`;
+        }
+      }
+    }
+  }
 
   // ---- Brain49 classes (brain48 residuals + fresh fuzz) ----
   // Generic core, own-tenant cards only, honest listed-nahi.
@@ -12722,7 +13269,7 @@ export function everydayParaphraseReply(
 
       // Durability ("window hammock gir to nahi jayega" card
       // dump, brain49 residual).
-      if (/\b(gir|girega|giregi|toot|tootega|tootegi|phat|phatega|phategi|mazboot|durable|durability|fall|falls|break|tear|sturdy|tikega|tikegi)\b/.test(m)) {
+      if (/\b(gir|girega|giregi|toot|tootega|tootegi|phat|phatega|phategi|mazboot|mazbooti|chipak|chipkega|chipkegi|durable|durability|fall|falls|break|tear|sturdy|tikega|tikegi)\b/.test(m)) {
         const line50 = ownLine50(/\b(durable|sturdy|strong|reinforced|weight capacity|holds up to|supports up to)\b/i);
         if (line50) {
           return ru

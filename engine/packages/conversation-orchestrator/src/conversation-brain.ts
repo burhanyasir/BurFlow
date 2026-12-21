@@ -4702,8 +4702,15 @@ buyingIntentDetected: memory.buyingIntentDetected,
       // wins unless the visitor explicitly asked for a range.
       const rangeHeadline = /\d+\.\d{2}\s*[–—-]\s*(?:A\$|US\$|\$|£|€)?\s*\d+\.\d{2}/.test(fastFactualAnswer)
         && !/\brange\b/i.test(message);
+      // Brain51: a bare-head ambiguity answer ("hammock kitne
+      // ka" -> both hammocks + "konsa wala") must replace a
+      // single-price fast headline even when that headline's
+      // amount happens to be the ambiguity list's first price.
+      const ambiguityNamed = !!named
+        && /konsa wala keh rahe|which one did you mean/i.test(named);
       if (named && namedPrice
-        && (!fastFactualAnswer.includes(namedPrice) || rangeHeadline)) {
+        && (!fastFactualAnswer.includes(namedPrice) || rangeHeadline
+          || ambiguityNamed)) {
         fastFactualAnswer = named;
         groundingKnowledge = corpus;
         declineReply = null;
