@@ -90,10 +90,26 @@ export function turnsForStage(concurrency) {
 export function isLocalhost(url) {
   try {
     const { hostname } = new URL(url);
-    return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1';
+    // URL keeps the brackets on IPv6 hostnames: '[::1]', not '::1'.
+    return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
   } catch {
     return false;
   }
+}
+
+/**
+ * Parse --stages. Returns null on anything invalid (empty, non-integer,
+ * <1, or >20 — past the in-flight cap a stage can only produce
+ * CHAT_BUSY, never a verdict). The old inline parse silently dropped
+ * invalid entries, so `--stages abc` ran zero stages and still printed
+ * ALL STAGES PASS with exit 0 (found 2026-12-21 team3 re-verify).
+ */
+export function parseStages(raw) {
+  const parts = String(raw).split(',').map((n) => n.trim()).filter(Boolean);
+  if (parts.length === 0) return null;
+  const stages = parts.map(Number);
+  if (stages.some((n) => !Number.isInteger(n) || n < 1 || n > 20)) return null;
+  return stages;
 }
 
 function percentile(sorted, p) {
@@ -138,6 +154,15 @@ export function summarizeStage(concurrency, results) {
 
 /** Pure abort decision — exported for unit tests. Null = pass. */
 export function abortReason(summary, before, after) {
+  if (!summary.total) return 'stage sent zero turns — no verdict can be recorded from an empty stage';
+  // A health sample that itself failed (proxy 502 / unreachable) has
+  // null commit/uptime/rss, so every check below would silently skip
+  // and a clean-looking stage would PASS while /api/health is down.
+  for (const [label, sample] of [['before', before], ['after', after]]) {
+    if (sample?.status != null && sample.status !== 200) {
+      return `health ${label} stage returned ${sample.status} — origin/proxy unhealthy, stage verdict invalid`;
+    }
+  }
   if (summary.authFailures > 0) return 'auth failure — tenant/token/origin setup is wrong, not a load result';
   if (summary.badGateway > 0) return `${summary.badGateway} HTTP 502 — proxy/origin failure, the exact 2026-12-20 failure class (see per-turn attribution headers above)`;
   if (summary.rateLimited > 0) return `${summary.rateLimited} HTTP 429 — chat rate-limit window (20/min/IP) hit; run is invalid, wait 65s and rerun, do not record as load pass/fail`;
@@ -175,13 +200,17 @@ async function main() {
   };
 
   const base = valueOf('--base', 'http://127.0.0.1:3000').replace(/\/$/, '');
-  const stages = valueOf('--stages', '5,10').split(',').map((n) => Number(n.trim())).filter((n) => n > 0);
+  const stages = parseStages(valueOf('--stages', '5,10'));
   const question = valueOf('--question', DEFAULT_QUESTION);
   const tenant = valueOf('--tenant', process.env.BURFLOW_LOAD_TENANT || '');
   const suppliedToken = process.env.BURFLOW_LOAD_TOKEN || '';
   const origin = valueOf('--origin', (() => { try { return new URL(base).origin; } catch { return ''; } })());
   const settleSeconds = Math.max(0, Number(valueOf('--settle-seconds', String(DEFAULT_SETTLE_SECONDS))) || 0);
 
+  if (!stages) {
+    console.error('REFUSED: --stages must be comma-separated integers 1-20 (e.g. 5,10); an empty/invalid stage list must never print PASS.');
+    process.exit(2);
+  }
   console.log(`staged load test: base=${base} stages=${stages.join(',')} tenant=${tenant || '(unset)'} origin=${origin} question=${JSON.stringify(question)}`);
   console.log(`abort criteria: ${JSON.stringify(ABORT)} + any 502 / 429 / CHAT_BUSY / fallback-200 / restart / commit change / auth failure`);
 
@@ -305,7 +334,7 @@ async function main() {
         }
         // First hard failure stops new turns: do not keep hammering a
         // failing origin, and do not dilute the failure count.
-        if (r.status === 502 || r.status === 401 || r.status === 403 || r.status === 429) stopped = true;
+        if (r.status === 502 || r.status === 401 || r.status === 403 || r.status === 429 || (r.status === 503 && r.body?.code === 'CHAT_BUSY')) stopped = true;
         if (!stopped && next < total) await new Promise((res) => setTimeout(res, 1_000));
       }
     }
@@ -315,7 +344,8 @@ async function main() {
     return summary;
   }
 
-  for (const stage of stages) {
+  for (let stageIndex = 0; stageIndex < stages.length; stageIndex++) {
+    const stage = stages[stageIndex];
     const before = await sampleHealth(`stage-${stage}-before`);
     const summary = await runStage(stage);
     const after = await sampleHealth(`stage-${stage}-after`);
@@ -326,7 +356,7 @@ async function main() {
       process.exit(1);
     }
     console.log(`stage ${stage} PASS`);
-    if (stage !== stages[stages.length - 1]) {
+    if (stageIndex !== stages.length - 1) { // index, not value: duplicate stages (5,5) still need the settle
       console.log(`waiting ${settleSeconds}s before next stage (rate-limit window + pool/keep-alive settle)`);
       await new Promise((r) => setTimeout(r, settleSeconds * 1000));
     }
