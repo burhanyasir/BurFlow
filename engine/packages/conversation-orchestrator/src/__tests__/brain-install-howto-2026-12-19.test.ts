@@ -50,7 +50,10 @@ describe('install / setup / get-started how-to (live fail)', () => {
     'setup kaise hoga?',
     'start kaise karun?',
     'shuru kaise karun?',
-    'widget kaise lagaoon apni site par?',
+    // 'widget kaise lagaoon apni site par?' moved out (brain44):
+    // a widget-named install ask on the homepage tenant grounds
+    // its embed steps in the identity-gated product knowledge,
+    // same class as platform/steps/chat-button asks (brain19/20).
     'websit par lagana kase hai',
     'instal kaise karun?',
     'ise apni website pe kaise lagayen?',
@@ -75,6 +78,13 @@ describe('install / setup / get-started how-to (live fail)', () => {
     expect(out.responseText).not.toMatch(CANNED);
     expect(out.responseText).toMatch(/account|start free|demo|team/i);
     expect(out.responseText).not.toMatch(INVENTED_STEPS);
+  });
+
+  it('widget-named install on homepage: grounded embed steps (brain44)', async () => {
+    const out = await askBrain('widget kaise lagaoon apni site par?', SAAS_KB, SAAS);
+    expect(out.responseText).not.toMatch(CANNED);
+    expect(out.responseText).toMatch(/embed snippet/i);
+    expect(out.responseText).toMatch(/1[.)]/);
   });
 
   it('KB-listed setup steps are quoted, not replaced by a generic next step', async () => {
