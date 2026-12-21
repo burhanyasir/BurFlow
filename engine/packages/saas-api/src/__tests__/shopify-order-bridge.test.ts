@@ -65,3 +65,26 @@ describe('shopify order bridge mapping', () => {
     if (!noTotal.ok) expect(noTotal.field).toBe('total_price');
   });
 });
+
+describe('shopify bridge superseding timestamps (dash1832)', () => {
+  it('refunded uses updated_at and cancelled uses cancelled_at, not the paid processed_at', () => {
+    const refunded = mapShopifyOrderPayload({
+      ...paidOrder, financial_status: 'refunded',
+      updated_at: '2026-12-21T15:00:00+11:00',
+    }, 'orders/updated');
+    expect(refunded.ok && !refunded.ignored && refunded.body)
+      .toMatchObject({ status: 'refunded', occurredAt: '2026-12-21T15:00:00+11:00' });
+    const cancelled = mapShopifyOrderPayload({
+      ...paidOrder, cancelled_at: '2026-12-21T10:00:00+11:00',
+      updated_at: '2026-12-21T10:05:00+11:00',
+    }, 'orders/cancelled');
+    expect(cancelled.ok && !cancelled.ignored && cancelled.body)
+      .toMatchObject({ status: 'cancelled', occurredAt: '2026-12-21T10:00:00+11:00' });
+    // Paid keeps the payment time even when the order was edited later.
+    const paid = mapShopifyOrderPayload({
+      ...paidOrder, updated_at: '2026-12-21T15:00:00+11:00',
+    }, 'orders/paid');
+    expect(paid.ok && !paid.ignored && paid.body)
+      .toMatchObject({ status: 'paid', occurredAt: '2026-12-21T09:00:05+11:00' });
+  });
+});

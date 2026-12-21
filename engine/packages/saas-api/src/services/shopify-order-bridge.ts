@@ -76,13 +76,24 @@ export function mapShopifyOrderPayload(body: unknown, topic?: string | null): Sh
   const orderId = `shopify:${id}`;
   const occurredAt = p.processed_at ?? p.created_at ?? undefined;
 
+  // Superseding statuses must carry the time the order BECAME
+  // cancelled/refunded, not the original payment time: with
+  // processed_at the refund ties the paid event's timestamp and
+  // "latest status wins" in the order feed has no order to win by,
+  // so a refunded order could keep counting as bought.
   if (t === 'orders/cancelled' || p.cancelled_at) {
-    return { ok: true, ignored: false, body: { orderId, status: 'cancelled', source: 'shopify', occurredAt } };
+    return {
+      ok: true, ignored: false,
+      body: { orderId, status: 'cancelled', source: 'shopify', occurredAt: p.cancelled_at ?? p.updated_at ?? occurredAt },
+    };
   }
 
   const financial = typeof p.financial_status === 'string' ? p.financial_status.toLowerCase() : '';
   if (financial === 'refunded' || financial === 'voided') {
-    return { ok: true, ignored: false, body: { orderId, status: 'refunded', source: 'shopify', occurredAt } };
+    return {
+      ok: true, ignored: false,
+      body: { orderId, status: 'refunded', source: 'shopify', occurredAt: p.updated_at ?? occurredAt },
+    };
   }
   if (t !== 'orders/paid' && financial !== 'paid') {
     return {

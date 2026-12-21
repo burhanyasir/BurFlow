@@ -73,6 +73,21 @@ function validateEnv(env = process.env) {
   const production = env.NODE_ENV === 'production';
   const get = (key) => (env[key] || '').trim();
 
+  // Every production guard in the runtime keys on exact
+  // NODE_ENV === 'production' (saas-api index.ts: DATABASE_URL /
+  // APP_URL / PIPELINE_URL requirements, strong-secret checks,
+  // dangerous-flag refusal, Resend-required boot refusal). A
+  // near-miss ("Production", " production ", "prod") silently turns
+  // ALL of them off — and this preflight too, since `production`
+  // above is false, so nothing anywhere said so. Same silently-off
+  // class as REQUIRE_EMAIL_VERIFICATION / VALIDATE_ENV_STRICT, but
+  // wider: error, not warning (warn-only boot still logs it; strict
+  // mode aborts). Never normalise at runtime.
+  const nodeEnvNearMiss = get('NODE_ENV').toLowerCase();
+  if (!production && (nodeEnvNearMiss === 'production' || nodeEnvNearMiss === 'prod')) {
+    errors.push('NODE_ENV: only the exact value "production" enables production guards — this near-miss value leaves them ALL off (no DATABASE_URL/strong-secret/dangerous-flag/Resend boot checks)');
+  }
+
   const required = [
     ['JWT_SECRET', 'JWT signing (saas-api + pipeline)', strongSecret(32)],
     ['WIDGET_SECRET', 'widget token signing', strongSecret(32)],
@@ -155,6 +170,15 @@ function validateEnv(env = process.env) {
     // verification link cannot reach them. Preflight error, so the
     // flip is blocked until mail delivery on a verified domain works.
     errors.push('REQUIRE_EMAIL_VERIFICATION: "true" while EMAIL_FROM cannot deliver to customers — unverified users would be locked out with no working verification email; verify the sending domain first');
+  }
+  // VALIDATE_ENV_STRICT is honoured only as exact "true"
+  // (scripts/start-prod.js). A typo ("True"/"1"/" true ") silently
+  // leaves preflight warn-only — the operator believes a bad env
+  // aborts startup when it does not. Same silently-off class as
+  // REQUIRE_EMAIL_VERIFICATION above; warn, never normalise.
+  const validateStrict = env.VALIDATE_ENV_STRICT || '';
+  if (validateStrict && validateStrict !== 'true' && validateStrict !== 'false') {
+    warnings.push('VALIDATE_ENV_STRICT: only the exact values "true"/"false" are honoured — this value leaves env preflight warn-only, a bad env will NOT abort startup');
   }
   for (const key of ['EMAIL_REPLY_TO', 'SALES_NOTIFY_EMAIL']) {
     if (get(key) && !EMAIL_RE.test(get(key))) {

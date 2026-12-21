@@ -11,6 +11,7 @@ import { createAnalyticsRoutes } from '../routes/analytics';
 import { createOrderFeedRoutes } from '../routes/order-feed';
 import {
   classifyBusinessKind, kindMayRecordOrders, validateOrderEvent,
+  recordOrderEvent, summarizeOrderFeed,
 } from '../services/order-feed';
 
 /**
@@ -290,5 +291,73 @@ describe('order feed API', { timeout: 60_000 }, () => {
     }, { Authorization: `Bearer ${storeOwnerToken}` });
     expect(owner.status).toBe(202);
     expect(saasTenant).toBeTruthy();
+  });
+});
+
+describe('order feed latest-status wins (dash1832)', () => {
+  it('paid -> refunded -> paid again records the re-payment, not a duplicate', () => {
+    const unitDb = createDatabase(':memory:');
+    try {
+      const owner = new UserRepository(unitDb).create({ email: 'repay@orderfeed.test', password: 'password123', name: 'Repay' });
+      const tenantRepay = new TenantRepository(unitDb).create({ name: 'Repay Co', ownerId: owner.id }).id;
+      const at = (iso: string) => Date.parse(iso);
+      const send = (body: Record<string, unknown>, nowIso: string) => {
+        const v = validateOrderEvent(body, tenantRepay, at(nowIso));
+        expect(v.ok).toBe(true);
+        if (!v.ok) throw new Error(v.error);
+        return recordOrderEvent(unitDb as any, tenantRepay, v.event);
+      };
+      expect(send(
+        { orderId: 'ORD-R', amount: 59.95, currency: 'AUD', occurredAt: '2026-12-20T10:00:00Z' },
+        '2026-12-20T10:00:00Z',
+      )).toMatchObject({ recorded: true, duplicate: false });
+      // Exact retry while paid is still a duplicate.
+      expect(send(
+        { orderId: 'ORD-R', amount: 59.95, currency: 'AUD', occurredAt: '2026-12-20T10:00:00Z' },
+        '2026-12-20T10:01:00Z',
+      )).toMatchObject({ recorded: false, duplicate: true });
+      expect(send(
+        { orderId: 'ORD-R', status: 'refunded', occurredAt: '2026-12-20T12:00:00Z' },
+        '2026-12-20T12:00:00Z',
+      )).toMatchObject({ recorded: true, duplicate: false });
+      expect(summarizeOrderFeed(unitDb as any, tenantRepay, '2026-12-01T00:00:00Z').orders).toBe(0);
+      // Refund reversed / order re-paid at the same amount: the latest
+      // status changed, so this must supersede the refund.
+      expect(send(
+        { orderId: 'ORD-R', amount: 59.95, currency: 'AUD', occurredAt: '2026-12-20T13:00:00Z' },
+        '2026-12-20T13:00:00Z',
+      )).toMatchObject({ recorded: true, duplicate: false });
+      expect(summarizeOrderFeed(unitDb as any, tenantRepay, '2026-12-01T00:00:00Z'))
+        .toMatchObject({ orders: 1, revenueByCurrency: [{ currency: 'AUD', amount: 59.95, orders: 1 }] });
+    } finally {
+      unitDb.close();
+    }
+  });
+
+  it('paid and refunded at the same timestamp never count as bought, either insert order', () => {
+    const unitDb = createDatabase(':memory:');
+    try {
+      const owner = new UserRepository(unitDb).create({ email: 'tie@orderfeed.test', password: 'password123', name: 'Tie' });
+      const tenantTieA = new TenantRepository(unitDb).create({ name: 'Tie A', ownerId: owner.id }).id;
+      const tenantTieB = new TenantRepository(unitDb).create({ name: 'Tie B', ownerId: owner.id }).id;
+      const same = '2026-12-20T10:00:00Z';
+      const send = (tenant: string, body: Record<string, unknown>) => {
+        const v = validateOrderEvent(body, tenant, Date.parse('2026-12-20T11:00:00Z'));
+        expect(v.ok).toBe(true);
+        if (!v.ok) throw new Error(v.error);
+        return recordOrderEvent(unitDb as any, tenant, v.event);
+      };
+      // Shopify bridge forwards refunded/cancelled with the order's
+      // original processed_at unless updated_at is present, so the
+      // superseding event can carry the paid event's timestamp.
+      send(tenantTieA, { orderId: 'ORD-T', amount: 10, currency: 'AUD', occurredAt: same });
+      send(tenantTieA, { orderId: 'ORD-T', status: 'refunded', occurredAt: same });
+      send(tenantTieB, { orderId: 'ORD-T', status: 'cancelled', occurredAt: same });
+      send(tenantTieB, { orderId: 'ORD-T', amount: 10, currency: 'AUD', occurredAt: same });
+      expect(summarizeOrderFeed(unitDb as any, tenantTieA, '2026-12-01T00:00:00Z').orders).toBe(0);
+      expect(summarizeOrderFeed(unitDb as any, tenantTieB, '2026-12-01T00:00:00Z').orders).toBe(0);
+    } finally {
+      unitDb.close();
+    }
   });
 });
