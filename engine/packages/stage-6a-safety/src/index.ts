@@ -39,6 +39,36 @@ export async function execute(input: StageInput, deps?: Stage6aDeps): Promise<St
 
   let currentResponse = context.generatedResponse;
 
+  // Fail closed: a safety check that throws has verified nothing.
+  // The old isolated-error handling kept the unverified reply, so a
+  // verifier exception served exactly the invented price/link the
+  // check exists to stop (security5). Degraded stage is still
+  // recorded for observability; the visitor gets the fallback.
+  const failClosed = (stage: string) => {
+    currentResponse = fallback;
+    context.generatedResponse = fallback;
+    context.degradedStages.push(stage);
+    sv.passed = false;
+  };
+
+  // Step 0: KB-grounding verification (same verifier as the main
+  // brain, grounded in this turn's retrieved knowledge).
+  if (deps?.knowledgeVerifier) {
+    try {
+      const verified = deps.knowledgeVerifier(currentResponse);
+      if (typeof verified !== 'string' || !verified.trim()) {
+        failClosed('knowledge-verifier');
+      } else if (verified !== currentResponse) {
+        // Sanitised/declined is the verifier working as designed,
+        // not a degraded stage.
+        currentResponse = verified;
+        context.generatedResponse = verified;
+      }
+    } catch (err: any) {
+      failClosed('knowledge-verifier');
+    }
+  }
+
   // Step 1: Grounding Verification (isolated error handling)
   if (deps?.groundingVerifier) {
     try {
@@ -51,7 +81,7 @@ export async function execute(input: StageInput, deps?: Stage6aDeps): Promise<St
         sv.passed = false;
       }
     } catch (err: any) {
-      context.degradedStages.push('grounding-verifier');
+      failClosed('grounding-verifier');
     }
   }
 
@@ -75,7 +105,7 @@ export async function execute(input: StageInput, deps?: Stage6aDeps): Promise<St
         sv.passed = false;
       }
     } catch (err: any) {
-      context.degradedStages.push('output-guardrail');
+      failClosed('output-guardrail');
     }
   }
 
@@ -99,7 +129,7 @@ export async function execute(input: StageInput, deps?: Stage6aDeps): Promise<St
         context.generatedResponse = piiResult.redactedMessage;
       }
     } catch (err: any) {
-      context.degradedStages.push('pii-detector-output');
+      failClosed('pii-detector-output');
     }
   }
 

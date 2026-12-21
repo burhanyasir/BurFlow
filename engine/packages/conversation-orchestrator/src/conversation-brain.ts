@@ -3043,7 +3043,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Normalize only unambiguous intent words, routing copy only —
   // the original message stays for history/memory.
   const typoFix = (s: string) => s.replace(
-    /\b(prce|pric|prcie|prcing|pricng|shiping|shippng|shippping|delivry|delievery|delivary|retunrs|retrun|retun|exchnage|exchang|availble|stok|bandna|colur|discout|coupn|colorr|watter|addres|adress)\b/gi,
+    /\b(prce|pric|prcie|prcing|pricng|shiping|shippng|shippping|delivry|delievery|delivary|retunrs|retrun|retun|exchnage|exchang|availble|stok|bandna|colur|discout|coupn|colorr|watter|addres|adress|mattt|fountainn|hammockk)\b/gi,
     (w) => ({
       prce: 'price', pric: 'price', prcie: 'price', prcing: 'pricing',
       pricng: 'pricing', shiping: 'shipping', shippng: 'shipping',
@@ -3058,6 +3058,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       // range headline (brain10 regression).
       colorr: 'colour',
       watter: 'water', addres: 'address', adress: 'address',
+      mattt: 'mat', fountainn: 'fountain', hammockk: 'hammock',
     } as Record<string, string>)[w.toLowerCase()] || w);
   // Urdu-script asks route through the same Latin intent layers:
   // normalize common Urdu words to Roman Urdu equivalents in the
@@ -4752,7 +4753,9 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Pack-form guard is load-bearing: a bare single price must
   // never be quoted as the quantity total, and a sibling pack
   // (harness/bandana) must never answer a vest ask.
-  if (tenantOwnKnowledge && quantityAsk
+  const multiItemEquation = !!advancedAnswer
+    && /\d+\.\d{2}[^=]{0,80}\+[^=]{0,80}\d+\.\d{2}\s*=/.test(advancedAnswer);
+  if (tenantOwnKnowledge && quantityAsk && !multiItemEquation
     && (!advancedAnswer || !/\d+\.\d{2}/.test(advancedAnswer)
       || !new RegExp(`\\b${quantityAsk}[- ]?pack\\b`, 'i').test(advancedAnswer)
       // Binder totalled a sibling form ("Vest Harness 2-Pack"
@@ -4779,7 +4782,15 @@ buyingIntentDetected: memory.buyingIntentDetected,
       const retry = buildGroundedExtractiveAnswer(packQuery, corpus, visitorLanguage);
       const siblingForms = ['harness', 'bandana', 'hammock', 'fountain',
         'bottle', 'cleaner', 'sprinkler', 'mat'];
-      if (retry && /\d+\.\d{2}/.test(retry)
+      // Distinctive named terms are the ones some own card title
+      // carries; the rescued pack record must carry ALL of them
+      // ("car hammock" rescued the vest pack, brain33). History
+      // words no title carries (a city) never block the rescue.
+      const distinctiveTerms = namedTerms.filter((t) =>
+        allCards.some((c) => new RegExp(`\\b${t}`, 'i').test(c.title)));
+      const packBelongs = (text: string) => distinctiveTerms.length > 0
+        && distinctiveTerms.every((t) => new RegExp(`\\b${t}`, 'i').test(text));
+      if (retry && packBelongs(retry) && /\d+\.\d{2}/.test(retry)
         && new RegExp(`\\b${quantityAsk}[- ]?pack\\b`, 'i').test(retry)
         && !/\b(bundle|combo)\b/i.test(retry)
         && (namedTerms.length === 0
@@ -4810,7 +4821,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
           const windowText = corpus.slice(
             headAt >= 0 && at - headAt < 800 ? headAt : Math.max(0, at - 400),
             at + m[0].length);
-          if (!namedTerms.some((t) => new RegExp(`\\b${t}`, 'i').test(windowText))) continue;
+          if (!packBelongs(windowText.split('\n')[0])) continue;
           // A named sibling form ("two vest harnesses") must be in
           // the record — the plain vest pack is not its total.
           if (namedTerms.some((t) => siblingForms.includes(t)

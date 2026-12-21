@@ -320,8 +320,14 @@ export function fallbackSuggestedOptions(
   return sanitizeSuggestedOptions([...safe, ...capability.starters]).slice(0, 5);
 }
 
+// Gulf + SGD currencies are first-class (UAE/Saudi expansion plan):
+// an invented "AED 99" / "SAR 99" was invisible to every price regex
+// while "$99" declined (security5). Dirham/riyal words map to
+// AED/SAR — the same word in KB and reply parses the same way, so a
+// listed QAR/MAD amount quoted in words still grounds; only a
+// cross-currency word claim against an ISO-coded KB amount declines.
 const PRICE_CLAIM_RE =
-  /(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|AUD|USD|EUR|GBP|PKR|INR)\s?(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s?(?:dollars?|aud|usd|eur|gbp|pkr|rupees?|euros?|pounds?)\b/gi;
+  /(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|₹|Rs\.?|AUD|USD|EUR|GBP|PKR|INR|AED|SAR|QAR|KWD|BHD|OMR|SGD)\s?(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s?(?:dollars?|aud|usd|eur|gbp|pkr|rupees?|euros?|pounds?|aed|sar|qar|kwd|bhd|omr|sgd|dirhams?|riyals?)\b/gi;
 
 function normalizeAmount(raw: string): string {
   const value = parseFloat(raw.replace(/,/g, ''));
@@ -341,7 +347,7 @@ const NUM_UNDER_100 = `(?:(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|nine
 const NUM_UNDER_1000 = `(?:${NUM_ONES}\\s+hundred(?:\\s+(?:and\\s+)?${NUM_UNDER_100})?|${NUM_UNDER_100})`;
 const NUM_WORD_RE = new RegExp(
   `\\b(?:${NUM_UNDER_1000}\\s+thousand(?:\\s+(?:and\\s+)?${NUM_UNDER_1000})?|${NUM_UNDER_1000})`
-  + `(?=[- ]?(?:dollars?|bucks?|rupees?|euros?|pounds?|percent|%|(?:business\\s+)?days?|weeks?|months?|years?|hours?|stars?|customers?|users?|clients?|reviews?|orders?|members?|left|in stock|warranty|guarantee|off|discount|instalments?|installments?|payments?)\\b)`,
+  + `(?=[- ]?(?:dollars?|bucks?|rupees?|euros?|pounds?|dirhams?|riyals?|percent|%|(?:business\\s+)?days?|weeks?|months?|years?|hours?|stars?|customers?|users?|clients?|reviews?|orders?|members?|left|in stock|warranty|guarantee|off|discount|instalments?|installments?|payments?)\\b)`,
   'gi',
 );
 
@@ -405,10 +411,15 @@ const CURRENCY_ISO: Record<string, string> = {
   buck: 'DOLLAR', bucks: 'DOLLAR', quid: 'GBP', '¥': 'JPY', yen: 'JPY',
   pound: 'GBP', pounds: 'GBP', '₹': 'INR', inr: 'INR', rs: 'INR',
   rupee: 'INR', rupees: 'INR', pkr: 'PKR',
+  aed: 'AED', dirham: 'AED', dirhams: 'AED', sar: 'SAR',
+  riyal: 'SAR', riyals: 'SAR', qar: 'QAR', kwd: 'KWD',
+  bhd: 'BHD', omr: 'OMR', 's$': 'SGD', sgd: 'SGD',
 };
 const ISO_SYMBOL: Record<string, string> = {
   AUD: 'A$', USD: 'US$', NZD: 'NZ$', CAD: 'CA$', HKD: 'HK$',
   EUR: '€', GBP: '£', INR: '₹', PKR: 'PKR ', DOLLAR: '$',
+  AED: 'AED ', SAR: 'SAR ', QAR: 'QAR ', KWD: 'KWD ',
+  BHD: 'BHD ', OMR: 'OMR ', SGD: 'S$',
 };
 const DOLLAR_FAMILY = new Set(['AUD', 'USD', 'NZD', 'CAD', 'HKD', 'DOLLAR']);
 
@@ -425,7 +436,7 @@ function priceRoleAt(text: string, index: number, end: number): PriceRole {
   // The amount's own currency token sits between marker and digits
   // ("over A$100", "from €49") — strip it so anchored markers match.
   const clause = (before.split(/[.!?\n|;]/).pop() || '')
-    .replace(/(a\$|us\$|nz\$|ca\$|hk\$|\$|€|£|₹|rs\.?|aud|usd|eur|gbp|pkr|inr|nzd|cad|hkd)\s*$/, '');
+    .replace(/(a\$|us\$|nz\$|ca\$|hk\$|s\$|\$|€|£|₹|rs\.?|aud|usd|eur|gbp|pkr|inr|nzd|cad|hkd|aed|sar|qar|kwd|bhd|omr|sgd)\s*$/, '');
   const after = text.slice(end, end + 24).toLowerCase();
   // Roman Urdu saving follows the amount: "$19.95 ki bachat hai".
   if (/^\s*(off\b|discount\b|saving\b|savings\b|ki bachat\b|bachat\b)/.test(after)) return 'saving';
@@ -479,7 +490,7 @@ export function priceMentions(text: string): PriceMention[] {
       ambiguousRupee: ['rs', 'rupee', 'rupees'].includes(token) || undefined,
     });
   };
-  const currencyRe = /(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|¥|Rs\.?|AUD|USD|EUR|GBP|PKR|INR|NZD|CAD|HKD)\s?(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s?(dollars?|bucks?|quid|yen|aud|usd|eur|gbp|pkr|inr|nzd|cad|hkd|rupees?|euros?|pounds?)\b/gi;
+  const currencyRe = /(A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|₹|¥|Rs\.?|AUD|USD|EUR|GBP|PKR|INR|NZD|CAD|HKD|AED|SAR|QAR|KWD|BHD|OMR|SGD)\s?(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s?(dollars?|bucks?|quid|yen|aud|usd|eur|gbp|pkr|inr|nzd|cad|hkd|rupees?|euros?|pounds?|aed|sar|qar|kwd|bhd|omr|sgd|dirhams?|riyals?)\b/gi;
   for (const m of src.matchAll(currencyRe)) {
     const raw = m[2] || m[3];
     const token = (m[1] || m[4] || '').toLowerCase().replace(/\.$/, '');
@@ -489,7 +500,7 @@ export function priceMentions(text: string): PriceMention[] {
     if (m[1] && /[A-Za-z]/.test(src[(m.index ?? 0) - 1] || '')) continue;
     push(raw, CURRENCY_ISO[token] || 'DOLLAR', digitAt, (m.index ?? 0) + m[0].length, token);
   }
-  const labelledRe = /\b(price|compare[- ]at(?: price)?|was|rrp|original price|sale price|current price)\s*:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)/gi;
+  const labelledRe = /\b(price|compare[- ]at(?: price)?|was|rrp|original price|sale price|current price)\s*:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)/gi;
   for (const m of src.matchAll(labelledRe)) {
     const digitAt = (m.index ?? 0) + m[0].lastIndexOf(m[3]);
     const token = (m[2] || '').toLowerCase().replace(/\.$/, '');
@@ -501,7 +512,7 @@ export function priceMentions(text: string): PriceMention[] {
   const sorted = [...mentions].sort((a, b) => a.index - b.index);
   for (const head of sorted) {
     const tail = src.slice(head.end, head.end + 24)
-      .match(/^\s*(?:–|—|-|\bto\b)\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£|₹)\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i);
+      .match(/^\s*(?:–|—|-|\bto\b)\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|₹)\s*)?(\d[\d,]*(?:\.\d{1,2})?)/i);
     if (!tail) continue;
     const digitAt = head.end + tail[0].lastIndexOf(tail[2]);
     if (seenDigitAt.has(digitAt)) continue;
@@ -526,9 +537,17 @@ export function currentPriceMentions(text: string): PriceMention[] {
  *  not a sentence boundary — splitting there produced the live
  *  broken handle "@wagbreeze. au". */
 function replySentences(reply: string): string[] {
-  const protectedText = (reply || '').replace(/(\w)\.(\w)/g, '$1\u0001$2');
+  // Lookahead form protects EVERY dot in a chain: the old
+  // /(\w)\.(\w)/g consumed both sides, so "185.220.1.9" kept one
+  // unprotected dot and split into "185.220.1. 9" — mangling the
+  // IP link before the verifier ever saw it (security5). A URL
+  // query "?" ("store/?code=FAKE90") is not a sentence boundary
+  // either; splitting there rejoined as "? code=" and hid the code.
+  const protectedText = (reply || '')
+    .replace(/(?<=\w)\.(?=\w)/g, '\u0001')
+    .replace(/\?(?=[A-Za-z][\w-]*=)/g, '\u0002');
   return (protectedText.match(/[^.!?\n]+[.!?]?/g) || [])
-    .map((s) => s.replace(/\u0001/g, '.').trim())
+    .map((s) => s.replace(/\u0001/g, '.').replace(/\u0002/g, '?').trim())
     .filter(Boolean);
 }
 
@@ -1427,10 +1446,31 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
     for (const m of sentence.matchAll(/(?<![A-Za-z0-9._%+-])@[A-Za-z0-9_]{3,}(?:\.[A-Za-z0-9_]+)*/g)) {
       if (!exactTokenInKb(m[0], kb) || isForeignContact(m[0], kb)) return true;
     }
-    for (const m of sentence.matchAll(/\b(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+\.(?:com|au|co|net|org|io|shop|store)(?:\.[a-z]{2})?)\b/gi)) {
+    // Any dotted host is a link claim, whatever the TLD: the old
+    // allowlist (com|au|co|net|org|io|shop|store) let cheap-vests.xyz
+    // and bit.ly/… through untouched (security5). A host must appear
+    // in the tenant's own knowledge (or under a listed parent domain).
+    // File names ("guide.pdf") and abbreviations ("e.g.") are prose,
+    // not links.
+    for (const m of sentence.matchAll(/\b(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24})\b/gi)) {
       const domain = m[1].toLowerCase();
+      const tld = domain.split('.').pop() || '';
+      if (/^(pdf|docx?|xlsx?|pptx?|png|jpe?g|gif|webp|svg|zip|txt|csv|mp4|mp3)$/.test(tld)) continue;
       const parent = domain.split('.').slice(1).join('.');
       if (!kbLower.includes(domain) && !(parent.split('.').length >= 2 && kbLower.includes(parent))) return true;
+    }
+    // Bare-IP links are links too ("https://185.220.1.9/checkout"
+    // matched no domain pattern at all).
+    for (const m of sentence.matchAll(/\b(?:https?:\/\/)?(\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?(?:\/[^\s]*)?/g)) {
+      if (!kb.includes(m[1])) return true;
+    }
+    // A discount code smuggled in a URL on the tenant's own domain
+    // ("wagbreeze.store/?code=FAKE90", "/discount/FAKE90") is the
+    // same code claim as "use code FAKE90" — the domain grounding
+    // above must not bless the code riding on it.
+    for (const m of sentence.matchAll(/[?&](?:code|promo|coupon|voucher|discount)=([A-Za-z0-9][A-Za-z0-9_-]{2,24})\b|\/discount\/([A-Za-z0-9][A-Za-z0-9_-]{2,24})\b/gi)) {
+      const code = m[1] || m[2];
+      if (!isNegatedClaim(sentence, m.index ?? 0) && !exactTokenInKb(code, kb)) return true;
     }
 
     // Generic numeric claims: ratings, social-proof counts, years
@@ -1644,7 +1684,7 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
     // totals, and the source amount must itself be a listed
     // current price in a compatible currency.
     const derivedQuantityTotal = (claim: PriceMention): boolean => {
-      for (const mult of verifyReply.matchAll(/(\d{1,2})\s*[×x]\s*(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)/gi)) {
+      for (const mult of verifyReply.matchAll(/(\d{1,2})\s*[×x]\s*(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|AED|SAR|QAR|KWD|BHD|OMR|SGD)?\s?(\d[\d,]*(?:\.\d{1,2})?)/gi)) {
         const n = parseInt(mult[1], 10);
         const source = parseFloat(mult[2].replace(/,/g, ''));
         if (n < 2 || n > 10 || !(source > 0)) continue;
@@ -1662,7 +1702,7 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
     // every addend must itself be a listed current price — a bare
     // sum-shaped amount would pre-approve invented totals.
     const derivedSumTotal = (claim: PriceMention): boolean => {
-      const amt = String.raw`(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)`;
+      const amt = String.raw`(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|AED|SAR|QAR|KWD|BHD|OMR|SGD)?\s?(\d[\d,]*(?:\.\d{1,2})?)`;
       const eqRe = new RegExp(`${amt}(?:\\s*\\+\\s*${amt})+\\s*=\\s*${amt}`, 'g');
       for (const eq of verifyReply.matchAll(eqRe)) {
         const nums = [...eq[0].matchAll(/(\d[\d,]*(?:\.\d{1,2})?)/g)]
@@ -1685,7 +1725,7 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
     // operands must themselves be listed current prices — a bare
     // difference amount would pre-approve invented prices.
     const derivedDifferenceTotal = (claim: PriceMention): boolean => {
-      const amt = String.raw`(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)`;
+      const amt = String.raw`(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|AED|SAR|QAR|KWD|BHD|OMR|SGD)?\s?(\d[\d,]*(?:\.\d{1,2})?)`;
       const eqRe = new RegExp(`${amt}\\s*-\\s*${amt}\\s*=\\s*${amt}`, 'g');
       for (const eq of verifyReply.matchAll(eqRe)) {
         const nums = [...eq[0].matchAll(/(\d[\d,]*(?:\.\d{1,2})?)/g)]
@@ -1760,7 +1800,7 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
         // equation operands are period-bound to that same unit in
         // the KB ("$49/month - $29/month = $20/month").
         const diffPeriodOk = derivedDifferenceTotal(claim)
-          && [...verifyReply.matchAll(/(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)\s*-\s*(?:A\$|US\$|NZ\$|CA\$|HK\$|\$|€|£)?\s?(\d[\d,]*(?:\.\d{1,2})?)\s*=/g)]
+          && [...verifyReply.matchAll(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|AED|SAR|QAR|KWD|BHD|OMR|SGD)?\s?(\d[\d,]*(?:\.\d{1,2})?)\s*-\s*(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|AED|SAR|QAR|KWD|BHD|OMR|SGD)?\s?(\d[\d,]*(?:\.\d{1,2})?)\s*=/g)]
             .some((eq) => [eq[1], eq[2]].every((op) => {
               const form = escapeRegExp(op.replace(/\.00$/, ''));
               return new RegExp(`${form}[^.\\n]{0,24}(?:per\\s+|/\\s*)${unitWord}`, 'i').test(kb);

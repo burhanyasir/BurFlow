@@ -80,6 +80,17 @@ describe('pipeline chat stream safety', () => {
       tenantRegistry, sessionStore, configStore, dedupStore,
       tripWire: new TripWireEngine(TEST_PATTERNS),
       responseGenerator: fakeGenerator as any,
+      // Retrieved KB grounds the vest price + free-shipping reply
+      // (security5: pipeline replies are KB-verified like the brain).
+      knowledgeRetriever: {
+        retrieve: async () => ({
+          chunks: [{
+            content: 'Cooling Vest. Price: A$59.95. Free shipping Australia-wide.',
+            documentId: 'doc-1', score: 0.9, confidence: 0.9,
+            metadata: { title: 'Vest' },
+          }],
+        }),
+      } as any,
       // groundingVerifier / piiDetector deliberately omitted: the
       // pipeline must default them on, never stream unverified text.
     };

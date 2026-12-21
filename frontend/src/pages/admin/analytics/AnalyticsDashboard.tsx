@@ -5,7 +5,7 @@ import { DashboardLayout } from '../../../components/dashboard';
 import { useAnalytics, useSessions, useVisitorFunnel } from '../../../hooks/useConversationIntelligence';
 import { PageHead, DashButton, Panel, EmptyState } from '../../../components/dash/ui';
 import { BigNumber, DayBars, HBar, Donut, UsageBar, TrendChip } from '../../../components/dash/charts';
-import { useBusinessKind, shouldShowBookingRow, readyToActLabel, type BusinessKind } from '../../../lib/business-kind';
+import { useBusinessKind, shouldShowBookingRow, readyToActLabel, bookingRequestsLabel, type BusinessKind } from '../../../lib/business-kind';
 import { rateOrNull } from '../dashboard/dashboardMetrics';
 import { apiClient } from '../../../lib/api-client';
 import { BarChart3, AlertTriangle, RefreshCw } from 'lucide-react';
@@ -184,7 +184,7 @@ export default function AnalyticsDashboard() {
         sub={store
           ? 'How chats are turning into customers, sign-ups and sales.'
           : booking
-            ? 'How chats are turning into leads, bookings and sales.'
+            ? `How chats are turning into leads, ${kind === 'saas' ? 'demos' : 'bookings'} and sales.`
             : 'How chats are turning into customers and sales.'}
       />
 
@@ -226,7 +226,7 @@ export default function AnalyticsDashboard() {
             >
               <Sub>
                 {revenue
-                  ? `${revenue.funnel.salesQualified} ${readyToActLabel(kind).toLowerCase()}${booking ? ` · ${revenue.funnel.bookings.confirmed} bookings confirmed` : ''}`
+                  ? `${revenue.funnel.salesQualified} ${readyToActLabel(kind).toLowerCase()}${booking ? ` · ${revenue.funnel.bookings.confirmed} ${bookingRequestsLabel(kind).toLowerCase().replace(' requests', 's')} confirmed` : ''}`
                   : revenueError ? 'Could not be loaded' : 'Loading…'}
               </Sub>
             </BigNumber>

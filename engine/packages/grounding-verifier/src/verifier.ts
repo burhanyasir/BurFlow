@@ -48,7 +48,7 @@ export class GroundingVerifier {
     // Price reasonableness check: flag prices over 10,000 in any
     // currency format, not just $-prefixed ("€20,000" and
     // "20000 dollars" passed).
-    const priceRegex = /(?:A\$|US\$|\$|€|£|₹|¥|AUD|USD|EUR|GBP)\s?([\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?)\s?(?:dollars?|euros?|pounds?|rupees?|yen)\b/gi;
+    const priceRegex = /(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|₹|¥|AUD|USD|EUR|GBP|PKR|INR|AED|SAR|QAR|KWD|BHD|OMR|SGD)\s?([\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?)\s?(?:dollars?|euros?|pounds?|rupees?|yen|dirhams?|riyals?)\b/gi;
     for (const m of lower.matchAll(priceRegex)) {
       const val = parseFloat((m[1] || m[2]).replace(/,/g, ''));
       if (val > 10000) return true;

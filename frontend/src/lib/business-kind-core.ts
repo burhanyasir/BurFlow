@@ -247,3 +247,40 @@ export function customersLabel(kind: BusinessKind, bookingVisible = false): stri
   if (kind === 'booking') return 'Leads & bookings';
   return bookingVisible ? 'Leads & bookings' : 'Customers';
 }
+
+/** Owner words for the booking/demo request queue, per kind. A SaaS
+ *  owner asked for demos, not bookings — "Booking requests" on the
+ *  inbox/bell/analytics was the clinic wording leaking to SaaS. */
+export function bookingRequestsLabel(kind: BusinessKind): string {
+  return kind === 'saas' ? 'Demo requests' : 'Booking requests';
+}
+
+export function bookingRequestLabel(kind: BusinessKind): string {
+  return kind === 'saas' ? 'Demo request' : 'Booking request';
+}
+
+/** Owner words for the detected-intent flag, per kind: a clinic
+ *  visitor shows booking intent, a SaaS visitor demo intent — never
+ *  "buying intent" outside a store. */
+export function intentLabel(kind: BusinessKind): string {
+  if (kind === 'booking') return 'Booking intent';
+  if (kind === 'saas') return 'Demo intent';
+  return 'Buying intent';
+}
+
+/** Party size is a restaurant signal. The column shows only when a
+ *  party size was actually recorded, so clinic/SaaS/services owners
+ *  never see an always-empty "Party" column (recorded-data rule,
+ *  same as the funnel rows). */
+export function shouldShowPartyColumn(
+  bookings: Array<{ partySize?: number | null }>,
+): boolean {
+  return bookings.some((b) => typeof b.partySize === 'number' && b.partySize > 0);
+}
+
+/** The honest no-order-feed disclosure must travel with the Bought
+ *  row wherever it shows — including the unknown-kind recorded-sale
+ *  rescue, where store rows (and previously the note) stay hidden. */
+export function shouldShowBoughtNote(kind: BusinessKind, recordedPurchases: number): boolean {
+  return shouldShowBoughtRow(kind, recordedPurchases);
+}

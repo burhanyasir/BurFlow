@@ -3,7 +3,7 @@ import { ArrowRight, RefreshCw } from 'lucide-react';
 import { Panel, PanelHead, DashButton } from './ui';
 import { DayBars, HBar } from './charts';
 import { useVisitorFunnel, type VisitorFunnel } from '../../hooks/useConversationIntelligence';
-import { shouldShowBookingRow, shouldShowStoreRows, shouldShowBoughtRow, funnelPercent, type BusinessKind } from '../../lib/business-kind';
+import { shouldShowBookingRow, shouldShowStoreRows, shouldShowBoughtRow, shouldShowBoughtNote, funnelPercent, type BusinessKind } from '../../lib/business-kind';
 
 /**
  * Visitor behaviour — the core product, first-class on Home + Results.
@@ -128,6 +128,9 @@ export default function VisitorInsights({ kind, compact = false }: {
   // Same gate as funnelRows, so heading/note match the rows shown
   // (including the unknown-kind recorded-data rescue).
   const store = shouldShowStoreRows(kind, storeEventTotal(v));
+  const recorded = (type: string) =>
+    v.engagementFunnel?.stages.find((s) => s.type === type)?.count ?? 0;
+  const boughtNote = shouldShowBoughtNote(kind, recorded('purchase'));
   const total = v.totalSessions ?? 0;
   const prev = v.comparison?.previous.totalSessions;
   const daily = (v.dailySessions || []).slice(-14);
@@ -195,7 +198,9 @@ export default function VisitorInsights({ kind, compact = false }: {
             <p className="mb-3 text-xs text-muted-foreground">
               {store
                 ? 'Cart and checkout are detected only on pages where BurFlow chat is installed. If checkout happens on another site — for example Shopify’s own checkout page — BurFlow cannot see it, so “Reached checkout” can stay at zero even when people buy. “Bought” counts sales recorded in BurFlow — there is no store order feed yet, so real orders may be higher.'
-                : '“Recorded” steps are counted from your leads in the same 30 days.'}
+                : boughtNote
+                  ? '“Recorded” steps are counted from your leads in the same 30 days. “Bought” counts sales recorded in BurFlow — there is no store order feed yet, so real orders may be higher.'
+                  : '“Recorded” steps are counted from your leads in the same 30 days.'}
             </p>
             <div className="space-y-3">
               {funnel.map((row, i) => (
