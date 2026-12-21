@@ -8,7 +8,7 @@
   "scripts": {
     "predev": "node scripts/sync-widget.js",
     "dev": "vite",
-    "prebuild": "node scripts/sync-widget.js && node scripts/generate-sitemap.mjs",
+    "prebuild": "node scripts/check-public-snapshots.mjs && node scripts/sync-widget.js && node scripts/generate-sitemap.mjs",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
     "sitemap": "node scripts/generate-sitemap.mjs",

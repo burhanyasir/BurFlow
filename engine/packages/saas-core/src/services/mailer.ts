@@ -292,7 +292,7 @@ function loadNodemailer(): NodemailerLike {
 }
 
 export function createResendTransport(config: ResendConfig): MailTransport {
-  const from = config.from || process.env.EMAIL_FROM || 'BurFlow <onboarding@resend.dev>';
+  const from = (config.from || process.env.EMAIL_FROM || '').trim() || 'BurFlow <onboarding@resend.dev>';
   return {
     configured: true,
     async sendEmail(message: MailMessage): Promise<void> {
@@ -451,7 +451,7 @@ export class MailerService {
   static fromEnv(env: NodeJS.ProcessEnv = process.env): MailerService {
     // EMAIL_FROM is the documented sender for all transactional mail
     // (engine/.env.example); the MAILER_/RESEND_ names are legacy aliases.
-    const fromEmail = env.EMAIL_FROM || env.MAILER_FROM_EMAIL || env.RESEND_FROM_EMAIL || 'BurFlow <onboarding@resend.dev>';
+    const fromEmail = (env.EMAIL_FROM || env.MAILER_FROM_EMAIL || env.RESEND_FROM_EMAIL || '').trim() || 'BurFlow <onboarding@resend.dev>';
 
     const smtpHost = env.MAILER_SMTP_HOST;
     const smtpPort = env.MAILER_SMTP_PORT ? parseInt(env.MAILER_SMTP_PORT, 10) : NaN;

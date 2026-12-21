@@ -151,14 +151,22 @@ export function sanitizeEmailSubject(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
 }
 
+/** Mask an address for logs: first char + domain only (PII minimisation). */
+export function maskEmailForLog(value: string): string {
+  const at = typeof value === 'string' ? value.indexOf('@') : -1;
+  if (at < 1) return '***';
+  return `${value[0]}***@${value.slice(at + 1)}`;
+}
+
 export class ConsoleEmailProvider implements EmailService {
   async send(payload: EmailPayload): Promise<boolean> {
     // Never log email bodies: auth emails carry live reset/verification
-    // links. Metadata only, in every environment.
+    // links. Recipient/subject are PII too (lead alerts carry names and
+    // phone numbers in the subject) — mask/length only, every environment.
     console.log('=== Email Service (console provider, body not logged) ===');
-    console.log(`To: ${payload.to}`);
-    if (payload.replyTo) console.log(`Reply-To: ${payload.replyTo}`);
-    console.log(`Subject: ${payload.subject}`);
+    console.log(`To: ${maskEmailForLog(payload.to)}`);
+    if (payload.replyTo) console.log(`Reply-To: ${maskEmailForLog(payload.replyTo)}`);
+    console.log(`Subject: ${payload.subject.length} chars (redacted)`);
     console.log(`Body: ${payload.text.length} chars (redacted)`);
     console.log('=== End Email ===');
     return true;
@@ -190,7 +198,7 @@ export function getEmailService(): EmailService {
           return await withSendTimeout(() => provider.send(payload));
         } catch (err) {
           createContextLogger(logger).error(
-            { err, to: payload.to, subject: payload.subject },
+            { err, to: maskEmailForLog(payload.to) },
             'Email send failed or timed out');
           return false;
         }

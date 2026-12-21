@@ -70,6 +70,11 @@ export function assertStrongProductionSecret(name: string, value: string | undef
  * limiting without letting clients spoof X-Forwarded-For past the proxy.
  * `true` (trust all hops) is accepted only when explicitly configured.
  *
+ * BurFlow production has TWO hops (browser -> Vercel rewrite -> Render
+ * edge -> Node), so render.yaml pins TRUST_PROXY=2; with 1, req.ip was
+ * the Vercel egress IP and per-IP rate limits were shared across
+ * visitors (load502b hunt 2026-12-21).
+ *
  * Default: 1 in production, false elsewhere.
  */
 export function parseTrustProxy(raw: string | undefined, nodeEnv: string): boolean | number {

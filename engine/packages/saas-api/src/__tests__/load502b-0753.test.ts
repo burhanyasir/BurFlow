@@ -1,0 +1,224 @@
+import { describe, it, expect, afterEach } from 'vitest';
+import express from 'express';
+import http from 'http';
+import { EventEmitter } from 'events';
+import { createChatConcurrencyCap, CHAT_BUSY_CODE } from '../middleware/chat-load';
+import { startSseHeartbeat } from '../middleware/sse-heartbeat';
+import { parseTrustProxy } from '../utils/env-config';
+
+/**
+ * Load/502 hunt round 2 (2026-12-21), on top of the keep-alive fix
+ * (load502-keepalive.test.ts) and load observability
+ * (load-observability-0353.test.ts):
+ *
+ * 1. In-flight cap busy path: slots must free on client disconnect
+ *    and on downstream throw, not only on clean finish — a leaked
+ *    slot per aborted turn would eventually 503 every visitor at
+ *    cap 20 with nobody actually chatting. GET polls never count.
+ * 2. SSE heartbeat: streaming turns write `: ping` comments while
+ *    the brain runs so proxies never see an idle stream; the timer
+ *    stops on finish/close and never writes after end.
+ * 3. Staged load harness verdict logic: stage turns stay under the
+ *    20/min/IP limiter, 429/fallback-200/CHAT_BUSY abort distinctly
+ *    instead of passing silently (the old harness would have
+ *    reported PASS with ~10 guaranteed 429s at stage 10).
+ * 4. TRUST_PROXY=2 parses (Vercel rewrite + Render edge = two hops).
+ */
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+describe('chat in-flight cap slot release (busy path)', () => {
+  let server: http.Server | undefined;
+  afterEach(async () => {
+    if (server) await new Promise<void>((r) => server!.close(() => r()));
+    server = undefined;
+  });
+
+  function start(maxInFlight: number, handler: express.RequestHandler) {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/chat', createChatConcurrencyCap({ maxInFlight }), handler);
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    app.use((_err: any, _req: any, res: any, _next: any) => res.status(500).json({ error: 'boom' }));
+    server = app.listen(0);
+    return (server.address() as any).port as number;
+  }
+
+  function post(port: number): Promise<{ status: number; json: any }> {
+    return new Promise((resolve, reject) => {
+      const req = http.request(
+        { hostname: '127.0.0.1', port, path: '/api/chat', method: 'POST', headers: { 'content-type': 'application/json' } },
+        (res) => {
+          let raw = '';
+          res.setEncoding('utf8');
+          res.on('data', (c) => { raw += c; });
+          res.on('end', () => {
+            let json: any = null;
+            try { json = JSON.parse(raw || '{}'); } catch { /* non-JSON */ }
+            resolve({ status: res.statusCode || 0, json });
+          });
+        },
+      );
+      req.on('error', reject);
+      req.end(JSON.stringify({ message: 'how much does it cost per month?' }));
+    });
+  }
+
+  it('client disconnect mid-turn frees the slot — next turn is not busy', async () => {
+    let releaseHold: () => void = () => {};
+    const hold = new Promise<void>((r) => { releaseHold = r; });
+    let held = 0;
+    const port = start(1, async (_req, res) => {
+      held++;
+      if (held === 1) {
+        await hold; // first turn hangs until the test releases it
+        if (!res.writableEnded && !res.destroyed) res.json({ response: 'late' });
+        return;
+      }
+      res.json({ response: 'grounded answer' });
+    });
+
+    // First turn: abort the socket mid-flight (visitor closed tab /
+    // widget watchdog / proxy reset — the 502-family event).
+    const first = http.request(
+      { hostname: '127.0.0.1', port, path: '/api/chat', method: 'POST', headers: { 'content-type': 'application/json' } },
+      () => {},
+    );
+    first.on('error', () => {});
+    first.end(JSON.stringify({ message: 'how much does it cost per month?' }));
+    await sleep(150); // let it claim the only slot
+    first.destroy();
+    await sleep(150); // let the server see the close
+
+    // If the slot leaked, this would be 503 CHAT_BUSY forever.
+    const second = await post(port);
+    expect(second.status).toBe(200);
+    expect(second.json.response).toBe('grounded answer');
+    releaseHold();
+  });
+
+  it('downstream throw frees the slot', async () => {
+    let calls = 0;
+    const port = start(1, (_req, res) => {
+      calls++;
+      if (calls === 1) throw new Error('pipeline exploded');
+      res.json({ response: 'grounded answer' });
+    });
+    const first = await post(port);
+    expect(first.status).toBe(500);
+    const second = await post(port);
+    expect(second.status).toBe(200);
+    expect(second.json.code).not.toBe(CHAT_BUSY_CODE);
+  });
+
+  it('GET history/events polls never consume a chat slot', async () => {
+    const port = start(1, (req, res) => {
+      if (req.method === 'GET') return res.json({ messages: [] });
+      // Hold the POST briefly; concurrent GETs must still pass.
+      setTimeout(() => res.json({ response: 'grounded answer' }), 250);
+    });
+    const postPromise = post(port);
+    await sleep(50);
+    const gets = await Promise.all(
+      Array.from({ length: 5 }, () => new Promise<number>((resolve, reject) => {
+        http.get({ hostname: '127.0.0.1', port, path: '/api/chat/history?sessionId=x' }, (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode || 0));
+        }).on('error', reject);
+      })),
+    );
+    expect(gets).toEqual([200, 200, 200, 200, 200]);
+    expect((await postPromise).status).toBe(200);
+  });
+});
+
+describe('SSE heartbeat', () => {
+  function fakeRes() {
+    const res: any = new EventEmitter();
+    res.writableEnded = false;
+    res.destroyed = false;
+    res.writes = [] as string[];
+    res.write = (chunk: string) => { res.writes.push(chunk); return true; };
+    return res;
+  }
+
+  it('writes : ping comments on the interval while the turn runs', async () => {
+    const res = fakeRes();
+    const stop = startSseHeartbeat(res, 20);
+    await sleep(75);
+    stop();
+    expect(res.writes.length).toBeGreaterThanOrEqual(2);
+    expect(res.writes.every((w: string) => w === ': ping\n\n')).toBe(true);
+  });
+
+  it('stops on finish and on close; never writes after end', async () => {
+    const res = fakeRes();
+    startSseHeartbeat(res, 20);
+    await sleep(45);
+    const before = res.writes.length;
+    expect(before).toBeGreaterThanOrEqual(1);
+    res.writableEnded = true;
+    res.emit('finish');
+    await sleep(60);
+    expect(res.writes.length).toBe(before);
+
+    const res2 = fakeRes();
+    startSseHeartbeat(res2, 20);
+    res2.emit('close');
+    await sleep(60);
+    expect(res2.writes).toEqual([]);
+  });
+});
+
+describe('staged load harness verdict logic', () => {
+  // @ts-ignore - plain .mjs harness, pure helpers exported for tests
+  const loadHarness = () => import('../../../../scripts/load-test-staged.mjs');
+
+  const ok = (ms = 100) => ({ status: 200, ms, body: { response: 'Starter is $29/month.' } });
+  const health = { uptime: 1000, commit: 'abc1234', rssMb: 200, eventLoopLagP95Ms: 10 };
+
+  it('stage turns stay under the 20/min/IP chat limiter', async () => {
+    const h = await loadHarness();
+    expect(h.turnsForStage(5)).toBe(15); // matches the 2026-12-20 run
+    expect(h.turnsForStage(10)).toBe(18); // NOT 30 — limiter is 20/min/IP
+    expect(h.turnsForStage(10)).toBeLessThan(h.CHAT_RATE_LIMIT_PER_MIN);
+    expect(h.DEFAULT_SETTLE_SECONDS).toBeGreaterThan(60);
+  });
+
+  it('clean stage 10 passes; 429/fallback/busy/502 each abort distinctly', async () => {
+    const h = await loadHarness();
+    const clean = h.summarizeStage(10, Array.from({ length: 18 }, () => ok()));
+    expect(clean.errorRate).toBe(0);
+    expect(h.abortReason(clean, health, health)).toBeNull();
+
+    const with429 = h.summarizeStage(10, [...Array.from({ length: 17 }, () => ok()), { status: 429, ms: 50, body: { error: 'Rate limit exceeded' } }]);
+    expect(h.abortReason(with429, health, health)).toMatch(/429.*rate-limit/);
+
+    const withFallback = h.summarizeStage(5, [...Array.from({ length: 14 }, () => ok()), { status: 200, ms: 50, body: { response: "I couldn't check that just now", isFallback: true } }]);
+    expect(h.abortReason(withFallback, health, health)).toMatch(/fallback/);
+
+    const withBusy = h.summarizeStage(10, [...Array.from({ length: 17 }, () => ok()), { status: 503, ms: 50, body: { code: 'CHAT_BUSY' } }]);
+    expect(h.abortReason(withBusy, health, health)).toMatch(/CHAT_BUSY/);
+
+    const with502 = h.summarizeStage(5, [...Array.from({ length: 14 }, () => ok()), { status: 502, ms: 50, body: null }]);
+    expect(h.abortReason(with502, health, health)).toMatch(/502/);
+
+    const empty = h.summarizeStage(5, [...Array.from({ length: 14 }, () => ok()), { status: 200, ms: 50, body: { response: '' } }]);
+    expect(h.abortReason(empty, health, health)).toMatch(/empty/);
+  });
+
+  it('restart / deploy / RSS / lag still abort a clean-looking stage', async () => {
+    const h = await loadHarness();
+    const clean = h.summarizeStage(5, Array.from({ length: 15 }, () => ok()));
+    expect(h.abortReason(clean, health, { ...health, uptime: 12 })).toMatch(/restarted/);
+    expect(h.abortReason(clean, health, { ...health, commit: 'def5678' })).toMatch(/deploy/);
+    expect(h.abortReason(clean, health, { ...health, rssMb: 500 })).toMatch(/RSS/);
+    expect(h.abortReason(clean, health, { ...health, eventLoopLagP95Ms: 2000 })).toMatch(/lag/);
+  });
+});
+
+describe('trust proxy hop count', () => {
+  it('TRUST_PROXY=2 parses for the Vercel-rewrite + Render-edge chain', () => {
+    expect(parseTrustProxy('2', 'production')).toBe(2);
+  });
+});

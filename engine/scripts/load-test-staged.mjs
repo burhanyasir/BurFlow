@@ -2,63 +2,92 @@
 /**
  * Staged load test for BurFlow saas-api — PREP ONLY, approval-gated.
  *
- * History: 2026-12-20 staged run aborted at stage 5 (2/15 HTTP 502).
- * Root cause was Node's 5s keep-alive vs proxy socket pooling; fixed
- * by proxy-safe keep-alive (65s) in saas-api http-server.ts. This
- * script is the retest harness for stages 5 -> 10. It must NOT be run
- * against production without Burhan's explicit approval for that run.
+ * History: 2026-12-20 staged run aborted at stage 5 (2/15 HTTP 502 on
+ * the homepage-tenant pricing question). Root cause was Node's 5s
+ * keep-alive vs proxy socket pooling; fixed by proxy-safe keep-alive
+ * (65s) in saas-api http-server.ts. This script is the retest harness
+ * for stages 5 -> 10. It must NOT be run against production without
+ * Burhan's explicit approval for that run.
+ *
+ * Harness defects fixed 2026-12-21 (load502b) — the previous version
+ * could not produce a valid verdict:
+ *  - Auth shape was wrong: it sent `Authorization: Bearer <widget
+ *    token>` + body tenantId, but publicChatAuth only accepts a
+ *    dashboard JWT as Bearer and the widget token via `x-widget-token`
+ *    (+ `x-tenant-id`, Origin-bound). Every turn would have 401'd.
+ *    Now it mints a public widget token exactly like the widget
+ *    (GET /api/widget/public-token?tenantId=... with Origin) unless
+ *    BURFLOW_LOAD_TOKEN is supplied, and sends widget-shaped headers.
+ *  - Stage 10 sent 30 turns from one IP, but the chat mount limiter
+ *    is 20/min/IP (middleware/chat-load.ts) — ~10 turns were
+ *    guaranteed 429, and 429 was not counted as an error, so the run
+ *    would have printed PASS on a third of its turns being rejected.
+ *    Turns per stage are now capped at 18 (margin under 20/min),
+ *    settle between stages is 65s (limiter window), and any 429
+ *    aborts with a distinct "rate-limit window" reason.
+ *  - A 200 `isFallback` answer (honest unavailable bubble) counted as
+ *    success. It is now a failure: the gate is grounded answers.
+ *  - Workers kept sending after a 502/auth failure. The first
+ *    502/401/403/429 now stops new turns in that stage.
+ *  - Non-200s recorded no proxy evidence. Each failure now logs the
+ *    attribution headers (server, x-vercel-id, x-request-id,
+ *    retry-after, content-type) + a body snippet, which is what
+ *    separates a Vercel-edge 502 from a Render-edge 502 from an
+ *    origin JSON error. See docs/load-test-runbook.md.
  *
  * Safety rails (enforced in code, not just documented):
  *  - Default base is http://127.0.0.1:3000 (local).
  *  - Any non-localhost base requires BOTH --i-have-approval AND
  *    BURFLOW_LOAD_APPROVED=1 in the environment.
  *  - --dry-run prints the plan and exits without any request.
- *  - Hard abort between stages on: any HTTP 502, error rate > 5%,
- *    p95 latency > 20s, health uptime reset / commit change (restart
- *    or deploy mid-run), RSS > 450MB, event-loop lag p95 > 1000ms.
- *  - 401/403 from chat = setup error (bad/missing widget token),
+ *  - Hard abort between stages on: any HTTP 502, any 429, any
+ *    503 CHAT_BUSY (cap is 20, stages are <=10 — busy means external
+ *    load or a slot leak, either way the run is invalid), any
+ *    fallback/empty 200, error rate > 5%, p95 latency > 20s, health
+ *    uptime reset / commit change (restart or deploy mid-run),
+ *    RSS > 450MB, event-loop lag p95 > 1000ms.
+ *  - 401/403 from chat = setup error (bad tenant/token/origin),
  *    abort immediately; that is not a load result.
  *
  * Usage (local):
  *   node scripts/load-test-staged.mjs --dry-run
- *   BURFLOW_LOAD_TENANT=<tenant> BURFLOW_LOAD_TOKEN=<widget-token> \
- *     node scripts/load-test-staged.mjs --stages 5,10
+ *   BURFLOW_LOAD_TENANT=<tenant> node scripts/load-test-staged.mjs --stages 5,10
  *
  * Usage (production, ONLY with Burhan approval for that run):
- *   BURFLOW_LOAD_APPROVED=1 BURFLOW_LOAD_TENANT=... BURFLOW_LOAD_TOKEN=... \
+ *   BURFLOW_LOAD_APPROVED=1 BURFLOW_LOAD_TENANT=burflow-1e3aad \
  *     node scripts/load-test-staged.mjs --base https://bur-flow.vercel.app \
  *       --stages 5,10 --i-have-approval
  *
  * A "stage" = that many concurrent in-flight chat turns. Each stage
- * sends stage*3 turns (stage 5 = 15, matching the 2026-12-20 run;
- * stage 10 = 30), workers paced so a finished turn waits ~1s before
- * the next (visitor-like, not a socket flood). Health is sampled
- * before/after every stage: commit, uptime, RSS, event-loop lag,
- * async pool occupancy — the signals that separate a proxy 502 from
- * a restart, an OOM climb, or an event-loop freeze.
+ * sends min(stage*3, 18) turns (stage 5 = 15, matching the
+ * 2026-12-20 run; stage 10 = 18, capped under the 20/min/IP chat
+ * limiter), workers paced ~1s between turns (visitor-like, not a
+ * socket flood), 65s settle between stages so the limiter window
+ * resets. Health is sampled before/after every stage: commit,
+ * uptime, RSS, event-loop lag, async pool occupancy — the signals
+ * that separate a proxy 502 from a restart, an OOM climb, or an
+ * event-loop freeze.
  */
 
-const args = process.argv.slice(2);
-const has = (flag) => args.includes(flag);
-const valueOf = (flag, fallback) => {
-  const i = args.indexOf(flag);
-  return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
-};
+import { pathToFileURL } from 'node:url';
 
-const base = valueOf('--base', 'http://127.0.0.1:3000').replace(/\/$/, '');
-const stages = valueOf('--stages', '5,10').split(',').map((n) => Number(n.trim())).filter((n) => n > 0);
-const question = valueOf('--question', 'What is the price of the cooling vest?');
-const tenant = process.env.BURFLOW_LOAD_TENANT || '';
-const token = process.env.BURFLOW_LOAD_TOKEN || '';
+export const CHAT_RATE_LIMIT_PER_MIN = 20; // middleware/chat-load.ts CHAT_MAX_MESSAGES_PER_IP
+export const MAX_TURNS_PER_STAGE = 18; // margin under the limiter for stray same-IP turns
+export const DEFAULT_SETTLE_SECONDS = 65; // > 60s limiter window
+export const DEFAULT_QUESTION = 'how much does it cost per month?'; // exact 2026-12-20 failing question
 
-const ABORT = {
+export const ABORT = {
   maxErrorRate: 0.05,
   maxP95Ms: 20_000,
   maxRssMb: 450,
   maxEventLoopLagP95Ms: 1_000,
 };
 
-function isLocalhost(url) {
+export function turnsForStage(concurrency) {
+  return Math.min(concurrency * 3, MAX_TURNS_PER_STAGE);
+}
+
+export function isLocalhost(url) {
   try {
     const { hostname } = new URL(url);
     return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1';
@@ -72,111 +101,89 @@ function percentile(sorted, p) {
   return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)];
 }
 
-async function fetchJson(path, init = {}) {
-  const started = performance.now();
-  try {
-    const res = await fetch(`${base}${path}`, {
-      ...init,
-      signal: AbortSignal.timeout(60_000),
-    });
-    const text = await res.text();
-    let body = null;
-    try { body = JSON.parse(text); } catch { /* non-JSON (proxy error page) */ }
-    return { status: res.status, body, ms: Math.round(performance.now() - started) };
-  } catch (err) {
-    return { status: 0, body: null, ms: Math.round(performance.now() - started), error: err.message };
-  }
-}
-
-async function sampleHealth(label) {
-  const [health, detailed] = await Promise.all([
-    fetchJson('/api/health'),
-    fetchJson('/api/health/detailed'),
-  ]);
-  const h = health.body || {};
-  const sample = {
-    label,
-    status: health.status,
-    commit: h.commit ?? null,
-    uptime: h.uptime ?? null,
-    rssMb: h.rssMb ?? null,
-    eventLoopLagP95Ms: h.eventLoopLagP95Ms ?? null,
-    eventLoopLagMaxMs: h.eventLoopLagMaxMs ?? null,
-    database: h.database ?? null,
-    asyncPool: detailed.body?.checks?.database?.asyncPool ?? null,
-  };
-  console.log(`[health:${label}]`, JSON.stringify(sample));
-  return sample;
-}
-
-async function runStage(concurrency) {
-  const total = concurrency * 3;
-  const results = [];
-  let next = 0;
-  async function worker(id) {
-    while (next < total) {
-      next++;
-      const r = await fetchJson('/api/chat', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(token ? { authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          tenantId: tenant,
-          message: question,
-          sessionId: `loadtest-${Date.now()}-${id}`,
-        }),
-      });
-      results.push(r);
-      console.log(`  turn ${results.length}/${total} status=${r.status} ${r.ms}ms${r.error ? ` error=${r.error}` : ''}`);
-      if (next < total) await new Promise((res) => setTimeout(res, 1_000));
-    }
-  }
-  await Promise.all(Array.from({ length: concurrency }, (_, i) => worker(i)));
+/** Pure stage summary — exported for unit tests. */
+export function summarizeStage(concurrency, results) {
+  const total = results.length;
   const latencies = results.map((r) => r.ms).sort((a, b) => a - b);
   const byStatus = {};
   for (const r of results) byStatus[r.status] = (byStatus[r.status] || 0) + 1;
-  const errors = results.filter((r) => r.status === 0 || r.status >= 500).length;
-  const summary = {
+  const isBusy = (r) => r.status === 503 && r.body?.code === 'CHAT_BUSY';
+  const fallback200 = results.filter((r) => r.status === 200 && r.body?.isFallback).length;
+  const empty200 = results.filter(
+    (r) => r.status === 200 && !r.body?.isFallback && !String(r.body?.response || '').trim(),
+  ).length;
+  // Failures: anything that is not a grounded 200. CHAT_BUSY is
+  // counted separately (cap working) but abortReason still rejects
+  // it at these stages — see header.
+  const failures = results.filter(
+    (r) => !isBusy(r) && (r.status !== 200 || r.body?.isFallback || !String(r.body?.response || '').trim()),
+  ).length;
+  return {
     stage: concurrency,
     total,
     byStatus,
-    errorRate: total ? errors / total : 0,
+    failures,
+    errorRate: total ? failures / total : 0,
     p50Ms: percentile(latencies, 50),
     p95Ms: percentile(latencies, 95),
     maxMs: latencies[latencies.length - 1] ?? 0,
-    // 503 CHAT_BUSY is the honest over-cap answer, counted separately
-    // from failures: it means the cap works, not that load broke us.
-    chatBusy: results.filter((r) => r.status === 503 && r.body?.code === 'CHAT_BUSY').length,
+    chatBusy: results.filter(isBusy).length,
     badGateway: results.filter((r) => r.status === 502).length,
+    rateLimited: results.filter((r) => r.status === 429).length,
     authFailures: results.filter((r) => r.status === 401 || r.status === 403).length,
+    fallback200,
+    empty200,
   };
-  console.log(`[stage ${concurrency}]`, JSON.stringify(summary));
-  return summary;
 }
 
-function abortReason(summary, before, after) {
-  if (summary.authFailures > 0) return 'auth failure — widget token/tenant setup is wrong, not a load result';
-  if (summary.badGateway > 0) return `${summary.badGateway} HTTP 502 — proxy/origin failure, the exact 2026-12-20 failure class`;
+/** Pure abort decision — exported for unit tests. Null = pass. */
+export function abortReason(summary, before, after) {
+  if (summary.authFailures > 0) return 'auth failure — tenant/token/origin setup is wrong, not a load result';
+  if (summary.badGateway > 0) return `${summary.badGateway} HTTP 502 — proxy/origin failure, the exact 2026-12-20 failure class (see per-turn attribution headers above)`;
+  if (summary.rateLimited > 0) return `${summary.rateLimited} HTTP 429 — chat rate-limit window (20/min/IP) hit; run is invalid, wait 65s and rerun, do not record as load pass/fail`;
+  if (summary.chatBusy > 0) return `${summary.chatBusy} HTTP 503 CHAT_BUSY at stage ${summary.stage} — cap is 20 in-flight, so external load or a slot leak invalidates this run`;
+  if (summary.fallback200 > 0 || summary.empty200 > 0) {
+    return `${summary.fallback200} fallback + ${summary.empty200} empty 200 answers — visitors got the unavailable bubble, not a grounded answer`;
+  }
   if (summary.errorRate > ABORT.maxErrorRate) return `error rate ${(summary.errorRate * 100).toFixed(1)}% > ${ABORT.maxErrorRate * 100}%`;
   if (summary.p95Ms > ABORT.maxP95Ms) return `p95 ${summary.p95Ms}ms > ${ABORT.maxP95Ms}ms`;
-  if (before.uptime !== null && after.uptime !== null && after.uptime < before.uptime) {
+  if (before?.uptime != null && after?.uptime != null && after.uptime < before.uptime) {
     return `uptime reset ${before.uptime}s -> ${after.uptime}s — process restarted mid-run`;
   }
-  if (before.commit && after.commit && before.commit !== after.commit) {
+  if (before?.commit && after?.commit && before.commit !== after.commit) {
     return `commit changed ${before.commit} -> ${after.commit} — deploy landed mid-run, results invalid`;
   }
-  if (after.rssMb !== null && after.rssMb > ABORT.maxRssMb) return `RSS ${after.rssMb}MB > ${ABORT.maxRssMb}MB — OOM climb`;
-  if (after.eventLoopLagP95Ms !== null && after.eventLoopLagP95Ms > ABORT.maxEventLoopLagP95Ms) {
+  if (after?.rssMb != null && after.rssMb > ABORT.maxRssMb) return `RSS ${after.rssMb}MB > ${ABORT.maxRssMb}MB — OOM climb`;
+  if (after?.eventLoopLagP95Ms != null && after.eventLoopLagP95Ms > ABORT.maxEventLoopLagP95Ms) {
     return `event-loop lag p95 ${after.eventLoopLagP95Ms}ms > ${ABORT.maxEventLoopLagP95Ms}ms — loop freeze (sync bridge?)`;
   }
   return null;
 }
 
+/** Headers that attribute a failure to Vercel edge / Render edge / origin. */
+export const ATTRIBUTION_HEADERS = [
+  'server', 'x-vercel-id', 'x-vercel-cache', 'x-render-origin-server',
+  'cf-ray', 'x-request-id', 'retry-after', 'content-type',
+];
+
 async function main() {
-  console.log(`staged load test: base=${base} stages=${stages.join(',')} question=${JSON.stringify(question)}`);
-  console.log(`abort criteria: ${JSON.stringify(ABORT)} + any 502 / restart / commit change / auth failure`);
+  const args = process.argv.slice(2);
+  const has = (flag) => args.includes(flag);
+  const valueOf = (flag, fallback) => {
+    const i = args.indexOf(flag);
+    return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
+  };
+
+  const base = valueOf('--base', 'http://127.0.0.1:3000').replace(/\/$/, '');
+  const stages = valueOf('--stages', '5,10').split(',').map((n) => Number(n.trim())).filter((n) => n > 0);
+  const question = valueOf('--question', DEFAULT_QUESTION);
+  const tenant = valueOf('--tenant', process.env.BURFLOW_LOAD_TENANT || '');
+  const suppliedToken = process.env.BURFLOW_LOAD_TOKEN || '';
+  const origin = valueOf('--origin', (() => { try { return new URL(base).origin; } catch { return ''; } })());
+  const settleSeconds = Math.max(0, Number(valueOf('--settle-seconds', String(DEFAULT_SETTLE_SECONDS))) || 0);
+
+  console.log(`staged load test: base=${base} stages=${stages.join(',')} tenant=${tenant || '(unset)'} origin=${origin} question=${JSON.stringify(question)}`);
+  console.log(`abort criteria: ${JSON.stringify(ABORT)} + any 502 / 429 / CHAT_BUSY / fallback-200 / restart / commit change / auth failure`);
 
   if (!isLocalhost(base) && !(has('--i-have-approval') && process.env.BURFLOW_LOAD_APPROVED === '1')) {
     console.error('REFUSED: non-localhost base requires --i-have-approval AND BURFLOW_LOAD_APPROVED=1 (Burhan approval for this run).');
@@ -184,12 +191,63 @@ async function main() {
   }
   if (has('--dry-run')) {
     console.log('dry-run: plan only, no requests sent.');
-    for (const s of stages) console.log(`  stage ${s}: ${s} concurrent, ${s * 3} turns, health sampled before/after`);
+    for (const s of stages) {
+      console.log(`  stage ${s}: ${s} concurrent, ${turnsForStage(s)} turns (cap ${MAX_TURNS_PER_STAGE} under ${CHAT_RATE_LIMIT_PER_MIN}/min/IP limiter), health sampled before/after`);
+    }
+    console.log(`  settle between stages: ${settleSeconds}s; auth: widget public-token mint + x-tenant-id/x-widget-token/Origin headers`);
     return;
   }
-  if (!tenant || !token) {
-    console.error('REFUSED: set BURFLOW_LOAD_TENANT and BURFLOW_LOAD_TOKEN (widget public token for that tenant).');
+  if (!tenant) {
+    console.error('REFUSED: set BURFLOW_LOAD_TENANT or --tenant (homepage tenant slug for the retest).');
     process.exit(2);
+  }
+  if (!isLocalhost(base) && settleSeconds < DEFAULT_SETTLE_SECONDS) {
+    console.error(`REFUSED: --settle-seconds ${settleSeconds} < ${DEFAULT_SETTLE_SECONDS} on a non-localhost base — the 20/min/IP limiter window would carry into the next stage and 429 it.`);
+    process.exit(2);
+  }
+
+  async function fetchJson(path, init = {}) {
+    const started = performance.now();
+    try {
+      const res = await fetch(`${base}${path}`, { ...init, signal: AbortSignal.timeout(60_000) });
+      const text = await res.text();
+      let body = null;
+      try { body = JSON.parse(text); } catch { /* non-JSON (proxy error page) */ }
+      const headers = {};
+      for (const h of ATTRIBUTION_HEADERS) {
+        const v = res.headers.get(h);
+        if (v) headers[h] = v;
+      }
+      return {
+        status: res.status, body, headers,
+        bodySnippet: body ? undefined : text.slice(0, 200),
+        ms: Math.round(performance.now() - started),
+      };
+    } catch (err) {
+      return { status: 0, body: null, headers: {}, ms: Math.round(performance.now() - started), error: err.message };
+    }
+  }
+
+  async function sampleHealth(label) {
+    const [health, detailed] = await Promise.all([
+      fetchJson('/api/health'),
+      fetchJson('/api/health/detailed'),
+    ]);
+    const h = health.body || {};
+    const sample = {
+      label,
+      status: health.status,
+      detailedStatus: detailed.status,
+      commit: h.commit ?? null,
+      uptime: h.uptime ?? null,
+      rssMb: h.rssMb ?? null,
+      eventLoopLagP95Ms: h.eventLoopLagP95Ms ?? null,
+      eventLoopLagMaxMs: h.eventLoopLagMaxMs ?? null,
+      database: h.database ?? null,
+      asyncPool: detailed.body?.checks?.database?.asyncPool ?? null,
+    };
+    console.log(`[health:${label}]`, JSON.stringify(sample));
+    return sample;
   }
 
   // Warm-up: Render cold-wake is 24-27s; never measure it as load.
@@ -199,6 +257,64 @@ async function main() {
     process.exit(1);
   }
 
+  // Widget-shaped auth: mint a public token bound to this origin,
+  // exactly like stream-client.ts refreshToken(). A mint failure is a
+  // setup error and burns zero chat turns.
+  let token = suppliedToken;
+  if (!token) {
+    const mint = await fetchJson(`/api/widget/public-token?tenantId=${encodeURIComponent(tenant)}`, {
+      headers: { origin },
+    });
+    token = mint.body?.token || '';
+    if (!token) {
+      console.error(`REFUSED: public-token mint returned ${mint.status} ${JSON.stringify(mint.body || mint.bodySnippet || '')} — tenant/origin setup is wrong, not a load result.`);
+      process.exit(1);
+    }
+    console.log('[auth] public widget token minted for tenant (value not printed)');
+  }
+
+  const runId = Date.now().toString(36);
+  async function runStage(concurrency) {
+    const total = turnsForStage(concurrency);
+    const results = [];
+    let next = 0;
+    let stopped = false;
+    async function worker(id) {
+      while (!stopped && next < total) {
+        const turnIndex = next++;
+        const r = await fetchJson('/api/chat', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json',
+            origin,
+            'x-tenant-id': tenant,
+            'x-widget-token': token,
+          },
+          body: JSON.stringify({
+            message: question,
+            sessionId: `loadtest-${runId}-${id}`,
+            idempotencyKey: `loadtest-${runId}-${turnIndex}`,
+          }),
+        });
+        results.push(r);
+        const grounded = r.status === 200 && !r.body?.isFallback && String(r.body?.response || '').trim();
+        console.log(`  turn ${results.length}/${total} status=${r.status} ${r.ms}ms${grounded ? '' : ' NOT-GROUNDED'}${r.error ? ` error=${r.error}` : ''}`);
+        if (!grounded) {
+          console.log(`    attribution: ${JSON.stringify({ headers: r.headers, code: r.body?.code ?? null, bodySnippet: r.bodySnippet ?? null })}`);
+        }
+        // First hard failure stops new turns: do not keep hammering a
+        // failing origin, and do not dilute the failure count.
+        if (r.status === 502 || r.status === 401 || r.status === 403 || r.status === 429) stopped = true;
+        if (!stopped && next < total) await new Promise((res) => setTimeout(res, 1_000));
+      }
+    }
+    await Promise.all(Array.from({ length: concurrency }, (_, i) => worker(i)));
+    const summary = summarizeStage(concurrency, results);
+    console.log(`[stage ${concurrency}]`, JSON.stringify(summary));
+    return summary;
+  }
+
   for (const stage of stages) {
     const before = await sampleHealth(`stage-${stage}-before`);
     const summary = await runStage(stage);
@@ -206,16 +322,22 @@ async function main() {
     const reason = abortReason(summary, before, after);
     if (reason) {
       console.error(`ABORT after stage ${stage}: ${reason}`);
-      console.error('Do not proceed to the next stage. Record health samples + status counts in the run report.');
+      console.error('Do not proceed to the next stage. Record health samples + status counts + attribution headers in the run report.');
       process.exit(1);
     }
-    console.log(`stage ${stage} PASS — waiting 30s before next stage (pool/keep-alive settle)`);
-    if (stage !== stages[stages.length - 1]) await new Promise((r) => setTimeout(r, 30_000));
+    console.log(`stage ${stage} PASS`);
+    if (stage !== stages[stages.length - 1]) {
+      console.log(`waiting ${settleSeconds}s before next stage (rate-limit window + pool/keep-alive settle)`);
+      await new Promise((r) => setTimeout(r, settleSeconds * 1000));
+    }
   }
   console.log('ALL STAGES PASS');
 }
 
-main().catch((err) => {
-  console.error('load test crashed:', err);
-  process.exit(1);
-});
+const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (invokedDirectly) {
+  main().catch((err) => {
+    console.error('load test crashed:', err);
+    process.exit(1);
+  });
+}

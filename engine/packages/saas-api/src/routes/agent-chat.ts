@@ -12,16 +12,56 @@ const logger = createLogger('saas-api:agent-chat');
 
 const AGENT_DISCONNECT_GRACE_MS = 30_000;
 
-/** Timers for sessions pending release after an agent disconnects. Keyed by sessionId. */
-const pendingReleaseTimers = new Map<string, { timer: NodeJS.Timeout; agentId: string }>();
+/** Timers for sessions pending release after an agent disconnects.
+ *  Keyed by tenant + conversation: sessionId is visitor-supplied and
+ *  repeats across tenants, so a bare-sessionId key let one tenant's
+ *  disconnect suppress another tenant's auto-release (session stuck
+ *  in human_takeover, AI muted). */
+const pendingReleaseTimers = new Map<string, {
+  timer: NodeJS.Timeout; tenantId: string; agentId: string;
+}>();
 
-function cancelAllPendingReleases(agentId: string): void {
-  // Only this agent's pending releases: another agent reconnecting must
-  // not cancel releases queued for sessions they do not hold.
-  for (const [sessionId, pending] of pendingReleaseTimers) {
-    if (pending.agentId !== agentId) continue;
+function pendingReleaseKey(tenantId: string, conversationId: string): string {
+  return `${tenantId}\n${conversationId}`;
+}
+
+/** Schedule an auto-release; false when one is already pending for
+ *  this tenant's conversation. */
+export function schedulePendingRelease(opts: {
+  tenantId: string;
+  sessionId: string;
+  conversationId: string;
+  agentId: string;
+  delayMs: number;
+  onRelease: () => void;
+}): boolean {
+  const key = pendingReleaseKey(opts.tenantId, opts.conversationId);
+  if (pendingReleaseTimers.has(key)) return false;
+  const timer = setTimeout(() => {
+    pendingReleaseTimers.delete(key);
+    opts.onRelease();
+  }, opts.delayMs);
+  if (timer.unref) timer.unref();
+  pendingReleaseTimers.set(key, { timer, tenantId: opts.tenantId, agentId: opts.agentId });
+  return true;
+}
+
+export function cancelPendingRelease(tenantId: string, conversationId: string): void {
+  const key = pendingReleaseKey(tenantId, conversationId);
+  const pending = pendingReleaseTimers.get(key);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  pendingReleaseTimers.delete(key);
+}
+
+export function cancelAllPendingReleases(tenantId: string, agentId: string): void {
+  // Only this agent's pending releases in this tenant: reconnecting
+  // must not cancel releases queued for sessions they do not hold,
+  // nor the same agent's releases in another workspace.
+  for (const [key, pending] of pendingReleaseTimers) {
+    if (pending.tenantId !== tenantId || pending.agentId !== agentId) continue;
     clearTimeout(pending.timer);
-    pendingReleaseTimers.delete(sessionId);
+    pendingReleaseTimers.delete(key);
   }
 }
 
@@ -100,7 +140,7 @@ export function createAgentChatRoutes(
     const agentId = req.user!.sub;
 
     // If this agent reconnects within the grace period, cancel pending releases.
-    cancelAllPendingReleases(agentId);
+    cancelAllPendingReleases(tenantId, agentId);
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -129,30 +169,32 @@ export function createAgentChatRoutes(
       for (const conversationId of heldIds) {
         const conversation = conversationRepo.findById(conversationId);
         if (!conversation || conversation.tenantId !== tenantId) continue;
-        // Skip if already queued for release
-        if (pendingReleaseTimers.has(conversation.sessionId)) continue;
-        const timer = setTimeout(() => {
-          pendingReleaseTimers.delete(conversation.sessionId);
-          // The session may have been released/reassigned during the grace
-          // period; only release a takeover this agent still holds.
-          const current = conversationRepo.findById(conversation.id);
-          if (!current || current.tenantId !== tenantId
-            || current.sessionState !== 'human_takeover'
-            || current.assignedAgentId !== agentId) return;
-          const released = handoff.releaseTakeover(tenantId, conversation.sessionId);
-          if (!released) return;
-          takeoverEvents.untrackAgentSession(agentId, conversationId);
-          takeoverEvents.emit({
-            type: 'TAKEOVER_ENDED',
-            tenantId,
-            sessionId: conversation.sessionId,
-            conversationId: conversation.id,
-            payload: { reason: 'agent_disconnected' },
-          });
-          logger.info({ tenantId, sessionId: conversation.sessionId, agentId }, 'Agent grace period expired — takeover released, AI resumed');
-        }, AGENT_DISCONNECT_GRACE_MS);
-        if (timer.unref) timer.unref();
-        pendingReleaseTimers.set(conversation.sessionId, { timer, agentId });
+        schedulePendingRelease({
+          tenantId,
+          sessionId: conversation.sessionId,
+          conversationId: conversation.id,
+          agentId,
+          delayMs: AGENT_DISCONNECT_GRACE_MS,
+          onRelease: () => {
+            // The session may have been released/reassigned during the grace
+            // period; only release a takeover this agent still holds.
+            const current = conversationRepo.findById(conversation.id);
+            if (!current || current.tenantId !== tenantId
+              || current.sessionState !== 'human_takeover'
+              || current.assignedAgentId !== agentId) return;
+            const released = handoff.releaseTakeover(tenantId, conversation.sessionId);
+            if (!released) return;
+            takeoverEvents.untrackAgentSession(agentId, conversationId);
+            takeoverEvents.emit({
+              type: 'TAKEOVER_ENDED',
+              tenantId,
+              sessionId: conversation.sessionId,
+              conversationId: conversation.id,
+              payload: { reason: 'agent_disconnected' },
+            });
+            logger.info({ tenantId, sessionId: conversation.sessionId, agentId }, 'Agent grace period expired — takeover released, AI resumed');
+          },
+        });
       }
       try {
         res.end();
@@ -210,6 +252,9 @@ export function createAgentChatRoutes(
       return res.status(409).json({ error: 'Session is already assigned to another agent' });
     }
 
+    // A (re-)takeover supersedes any pending disconnect auto-release,
+    // or the old timer would release the agent early.
+    cancelPendingRelease(req.tenantId!, conversation.id);
     const updated = handoff.initiateTakeover(req.tenantId!, conversation.sessionId, agentId);
     if (!updated) {
       return res.status(409).json({ error: 'Session is not open for takeover' });
@@ -272,6 +317,7 @@ export function createAgentChatRoutes(
     }
 
     const priorAgent = conversation.assignedAgentId;
+    cancelPendingRelease(req.tenantId!, conversation.id);
     const updated = handoff.releaseTakeover(req.tenantId!, conversation.sessionId);
     if (!updated) {
       return res.status(409).json({ error: 'Session is not open for release' });

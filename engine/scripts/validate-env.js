@@ -24,6 +24,35 @@ const PLACEHOLDER_MARKERS = [
   'replace-me', 'replace_me',
 ];
 
+const EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+
+/**
+ * Mirror of isCustomerDeliverableSender in saas-api services/email.ts:
+ * unset/malformed EMAIL_FROM falls back to onboarding@resend.dev, which
+ * Resend only delivers to the account owner. Keep the two in sync.
+ */
+function isCustomerDeliverableSender(from) {
+  const value = String(from || '').trim();
+  if (!value || /resend\.dev/i.test(value)) return false;
+  const match = value.match(/<([^<>]+)>/) || value.match(/^(\S+@\S+)$/);
+  return !!match && EMAIL_RE.test(match[1].trim());
+}
+
+/**
+ * Mirror of parseEncryptionKey in saas-api services/db-connector.ts
+ * exactly (charset + decoded length). The previous Buffer-only check
+ * accepted values the runtime rejects (e.g. internal whitespace from a
+ * wrapped paste), so preflight passed and connectors failed per-request.
+ */
+function isValidEncryptionKey(value) {
+  const v = String(value || '').trim();
+  if (/^[0-9a-fA-F]{64}$/.test(v)) return true;
+  if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(v)) {
+    return Buffer.from(v.replace(/-/g, '+').replace(/_/g, '/'), 'base64').length === 32;
+  }
+  return false;
+}
+
 function isPlaceholder(value) {
   const lower = value.toLowerCase();
   return PLACEHOLDER_MARKERS.some((marker) => lower.includes(marker));
@@ -104,17 +133,42 @@ function validateEnv(env = process.env) {
   for (const [key, purpose] of optional) {
     if (!get(key)) warnings.push(`${key}: not set — ${purpose}`);
   }
-  if (production && get('EMAIL_FROM').includes('resend.dev')) {
-    warnings.push('EMAIL_FROM: on resend.dev — Resend only delivers to the account owner; verify a sending domain');
+  // Unset EMAIL_FROM is the same trap as resend.dev: both mail stacks
+  // fall back to onboarding@resend.dev (owner-only delivery). Malformed
+  // values are rejected by the provider per-email. Warn on all three.
+  const deliverableSender = isCustomerDeliverableSender(get('EMAIL_FROM'));
+  if (production && !deliverableSender) {
+    warnings.push('EMAIL_FROM: unset, malformed or on resend.dev — Resend only delivers to the account owner; verify a sending domain and set EMAIL_FROM to an address on it');
   }
-  if (get('DATA_SOURCE_ENCRYPTION_KEY')) {
-    const v = get('DATA_SOURCE_ENCRYPTION_KEY');
-    const hexOk = /^[0-9a-fA-F]{64}$/.test(v);
-    let b64Ok = false;
-    try { b64Ok = Buffer.from(v, 'base64').length === 32; } catch { b64Ok = false; }
-    if (!hexOk && !b64Ok) {
-      errors.push('DATA_SOURCE_ENCRYPTION_KEY: set but invalid — expected base64-encoded 32 bytes or a 64-character hex string');
+  // REQUIRE_EMAIL_VERIFICATION is honoured only as the exact string
+  // "true" (routes/auth.ts). "True"/"1"/"yes" silently leave it OFF;
+  // warn instead of normalising at runtime, which could suddenly lock
+  // out unverified users on a value that was previously inert.
+  // Raw (untrimmed): the runtime honours only exact "true", so a
+  // pasted " true " is OFF there and must not preflight as ON here.
+  const requireVerification = env.REQUIRE_EMAIL_VERIFICATION || '';
+  if (requireVerification && requireVerification !== 'true' && requireVerification !== 'false') {
+    warnings.push('REQUIRE_EMAIL_VERIFICATION: only the exact values "true"/"false" are honoured — this value leaves enforcement OFF');
+  }
+  if (production && requireVerification === 'true' && !deliverableSender) {
+    // Lockout trap: unverified users cannot log in and the fresh
+    // verification link cannot reach them. Preflight error, so the
+    // flip is blocked until mail delivery on a verified domain works.
+    errors.push('REQUIRE_EMAIL_VERIFICATION: "true" while EMAIL_FROM cannot deliver to customers — unverified users would be locked out with no working verification email; verify the sending domain first');
+  }
+  for (const key of ['EMAIL_REPLY_TO', 'SALES_NOTIFY_EMAIL']) {
+    if (get(key) && !EMAIL_RE.test(get(key))) {
+      warnings.push(`${key}: set but not a single valid email address — it is silently ignored at runtime`);
     }
+  }
+  if (production && get('MAILER_SMTP_HOST')) {
+    // MailerService.fromEnv prefers SMTP over Resend for lead alerts,
+    // while auth mail always uses Resend — a stale SMTP host silently
+    // splits the two stacks after a verified-domain switch.
+    warnings.push('MAILER_SMTP_HOST: set — lead-alert mail uses SMTP, not Resend (auth mail still uses Resend); unset it unless SMTP is intended');
+  }
+  if (get('DATA_SOURCE_ENCRYPTION_KEY') && !isValidEncryptionKey(get('DATA_SOURCE_ENCRYPTION_KEY'))) {
+    errors.push('DATA_SOURCE_ENCRYPTION_KEY: set but invalid — expected base64-encoded 32 bytes or a 64-character hex string');
   }
 
   return { errors, warnings };
@@ -139,4 +193,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { validateEnv, DANGEROUS_PRODUCTION_FLAGS };
+module.exports = { validateEnv, DANGEROUS_PRODUCTION_FLAGS, isCustomerDeliverableSender, isValidEncryptionKey };

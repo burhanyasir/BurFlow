@@ -167,7 +167,10 @@ export type TranslationKey =
   | 'trust.high_about'
   | 'trust.high_default'
   | 'trust.mid'
-  | 'trust.low';
+  | 'trust.low'
+  | 'product.view'
+  | 'product.ask_order'
+  | 'product.source';
 
 const en: Record<string, string> = {
   'bubble.label': 'Talk to sales',
@@ -332,6 +335,9 @@ const en: Record<string, string> = {
   'trust.high_default': 'According to the available information',
   'trust.mid': 'Based on the available information',
   'trust.low': "I couldn't confidently determine that from this website.",
+  'product.view': 'View product →',
+  'product.ask_order': 'Ask to order →',
+  'product.source': 'Source:',
 };
 
 const es: Record<string, string> = {
@@ -459,6 +465,9 @@ const es: Record<string, string> = {
   'trust.high_default': 'Seg\u00fan la informaci\u00f3n disponible',
   'trust.mid': 'Basado en la informaci\u00f3n disponible',
   'trust.low': 'No pude determinar eso con confianza desde esta web.',
+  'product.view': 'Ver producto →',
+  'product.ask_order': 'Pedir →',
+  'product.source': 'Fuente:',
 };
 
 const nl: Record<string, string> = {
@@ -586,6 +595,9 @@ const nl: Record<string, string> = {
   'trust.high_default': 'Volgens de beschikbare informatie',
   'trust.mid': 'Gebaseerd op de beschikbare informatie',
   'trust.low': 'Ik kon dat niet met zekerheid vaststellen op basis van deze website.',
+  'product.view': 'Product bekijken →',
+  'product.ask_order': 'Bestellen →',
+  'product.source': 'Bron:',
 };
 
 const fr: Record<string, string> = {
@@ -713,6 +725,9 @@ const fr: Record<string, string> = {
   'trust.high_default': 'Selon les informations disponibles',
   'trust.mid': 'Bas\u00e9 sur les informations disponibles',
   'trust.low': 'Je n\u2019ai pas pu d\u00e9terminer cela avec certitude \u00e0 partir de ce site.',
+  'product.view': 'Voir le produit →',
+  'product.ask_order': 'Commander →',
+  'product.source': 'Source :',
 };
 
 const de: Record<string, string> = {
@@ -840,6 +855,9 @@ const de: Record<string, string> = {
   'trust.high_default': 'Laut den verf\u00fcgbaren Informationen',
   'trust.mid': 'Basierend auf den verf\u00fcgbaren Informationen',
   'trust.low': 'Ich konnte das nicht zuverl\u00e4ssig von dieser Website best\u00e4tigen.',
+  'product.view': 'Produkt ansehen →',
+  'product.ask_order': 'Bestellen →',
+  'product.source': 'Quelle:',
 };
 
 const it: Record<string, string> = {
@@ -967,6 +985,9 @@ const it: Record<string, string> = {
   'trust.high_default': 'Secondo le informazioni disponibili',
   'trust.mid': 'Basato sulle informazioni disponibili',
   'trust.low': 'Non sono riuscito a determinarlo con certezza da questo sito.',
+  'product.view': 'Vedi prodotto →',
+  'product.ask_order': 'Ordina →',
+  'product.source': 'Fonte:',
 };
 
 const pt: Record<string, string> = {
@@ -1094,6 +1115,9 @@ const pt: Record<string, string> = {
   'trust.high_default': 'Segundo as informa\u00e7\u00f5es dispon\u00edveis',
   'trust.mid': 'Com base nas informa\u00e7\u00f5es dispon\u00edveis',
   'trust.low': 'N\u00e3o consegui determinar isso com confian\u00e7a a partir deste site.',
+  'product.view': 'Ver produto →',
+  'product.ask_order': 'Encomendar →',
+  'product.source': 'Fonte:',
 };
 
 const pl: Record<string, string> = {

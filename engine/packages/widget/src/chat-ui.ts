@@ -691,12 +691,12 @@ export class ChatWidget {
       .cw-welcome-card-body b { font-size:13px; font-weight:600; color:#1F2937; letter-spacing:-0.01em; line-height:1.35; }
       .cw-welcome-card-body small { font-size:11px; color:#6B7280; line-height:1.35; white-space:normal; overflow:visible; }
       .cw-welcome-card-badge { display:inline-block; padding:2px 6px; border-radius:999px; background:color-mix(in srgb, var(--cw-primary-color,#006248) 10%, white); color:var(--cw-primary-color,#006248); font-size:9px; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; margin-bottom:2px; width:fit-content; }
-      .cw-welcome-card-arrow { width:16px; height:16px; flex-shrink:0; color:#9CA3AF; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; transition:transform 0.15s ease, color 0.15s ease; }
+      .cw-welcome-card-arrow { width:16px; height:16px; flex-shrink:0; color:#6B7280; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; transition:transform 0.15s ease, color 0.15s ease; }
       .cw-welcome-card:hover .cw-welcome-card-arrow { transform:translateX(2px); color:#006248; }
       .cw-welcome-section { margin-top:12px; }
       .cw-welcome-section-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
       .cw-welcome-section-title { font-size:10px; font-weight:700; letter-spacing:0.12em; text-transform:uppercase; color:#374151; }
-      .cw-welcome-section-meta { font-size:10px; color:#9CA3AF; }
+      .cw-welcome-section-meta { font-size:11px; color:#6B7280; }
       .cw-welcome-escape { display:block; width:100%; padding:6px 0; margin-top:4px; border:0; background:transparent; color:var(--cw-primary-color,#006248); font-size:12px; font-weight:600; font-family:inherit; cursor:pointer; text-align:center; border-radius:8px; transition:background 0.15s ease; }
       .cw-welcome-escape:hover { background:#F0FAF4; }
       .cw-welcome-icon { width:30px; height:30px; display:grid; place-items:center; border-radius:10px; background:color-mix(in srgb, var(--cw-primary-color,#006248) 10%, white); color:var(--cw-primary-color,#006248); margin-bottom:8px; }
@@ -1236,7 +1236,7 @@ export class ChatWidget {
     const badge = document.createElement('span');
     badge.className = 'cw-bubble-badge';
     badge.setAttribute('aria-hidden', 'true');
-    badge.style.cssText = 'display:none;position:absolute;top:-4px;right:-4px;background:#EF4444;color:#fff;border-radius:50%;min-width:20px;height:20px;padding:0 4px;font-size:11px;align-items:center;justify-content:center;font-weight:600;';
+    badge.style.cssText = 'display:none;position:absolute;top:-4px;right:-4px;background:#DC2626;color:#fff;border-radius:50%;min-width:20px;height:20px;padding:0 4px;font-size:11px;align-items:center;justify-content:center;font-weight:600;';
     bubble.appendChild(badge);
     this.unreadBadge = badge;
 
@@ -1357,7 +1357,7 @@ export class ChatWidget {
       row.appendChild(pill);
 
       const chevron = document.createElement('span');
-      chevron.style.cssText = 'color:#9CA3AF;font-size:11px;flex-shrink:0;transition:transform 0.15s ease;';
+      chevron.style.cssText = 'color:#6B7280;font-size:11px;flex-shrink:0;transition:transform 0.15s ease;';
       chevron.setAttribute('aria-hidden', 'true');
       chevron.textContent = '›';
       row.appendChild(chevron);
@@ -1562,6 +1562,9 @@ export class ChatWidget {
     const textarea = document.createElement('textarea');
     textarea.className = 'cw-input';
     textarea.setAttribute('aria-label', t('input.label', this.config.locale));
+    textarea.setAttribute('dir', 'auto');
+    textarea.setAttribute('enterkeyhint', 'send');
+    textarea.setAttribute('aria-describedby', 'cw-char-counter');
     textarea.placeholder = this.placeholders[0];
     textarea.rows = 1;
     textarea.style.cssText = 'flex:1;resize:none;border:1.5px solid #E0E4EB;border-radius:12px;padding:10px 12px;font-size:13.5px;font-family:inherit;outline:none;max-height:120px;min-height:40px;line-height:1.4;transition:border-color 0.15s ease,box-shadow 0.15s ease;background:#F8F9FB;';
@@ -1589,7 +1592,9 @@ export class ChatWidget {
 
     const charCounter = document.createElement('div');
     charCounter.className = 'cw-char-counter';
-    charCounter.style.cssText = 'font-size:10px;color:#6B7280;text-align:right;padding:2px 0 0;display:none;line-height:1.3;';
+    charCounter.id = 'cw-char-counter';
+    charCounter.setAttribute('aria-live', 'polite');
+    charCounter.style.cssText = 'font-size:11px;color:#6B7280;text-align:right;padding:2px 0 0;display:none;line-height:1.3;';
     this.charCounterEl = charCounter;
 
     const sendBtn = document.createElement('button');
@@ -2338,6 +2343,7 @@ export class ChatWidget {
 
     const content = document.createElement('div');
     content.className = 'cw-message-content';
+    content.setAttribute('dir', 'auto');
     if (isUser) {
       content.textContent = msg.content;
     } else {
@@ -2404,6 +2410,7 @@ export class ChatWidget {
         const body = document.createElement('div');
         body.style.cssText = 'padding:8px;display:flex;flex-direction:column;gap:2px;';
         const title = document.createElement('div');
+        title.setAttribute('dir', 'auto');
         title.textContent = card.title || '';
         title.style.cssText = 'font-size:12px;font-weight:600;line-height:1.3;';
         body.appendChild(title);
@@ -2421,7 +2428,7 @@ export class ChatWidget {
         }
         if (safeUrl) {
           const view = document.createElement('div');
-          view.textContent = 'View product →';
+          view.textContent = t('product.view', this.config.locale);
           view.style.cssText = 'font-size:11.5px;font-weight:600;color:#0f766e;margin-top:2px;';
           body.appendChild(view);
         } else if (card.title) {
@@ -2432,8 +2439,8 @@ export class ChatWidget {
           const ask = document.createElement('button');
           ask.type = 'button';
           ask.className = 'cw-card-order';
-          ask.textContent = 'Ask to order →';
-          ask.style.cssText = 'font-size:11.5px;font-weight:600;color:#0f766e;margin-top:2px;padding:4px 0;min-height:28px;background:none;border:none;cursor:pointer;text-align:left;font-family:inherit;';
+          ask.textContent = t('product.ask_order', this.config.locale);
+          ask.style.cssText = 'font-size:11.5px;font-weight:600;color:#0f766e;margin-top:2px;padding:4px 0;min-height:44px;background:none;border:none;cursor:pointer;text-align:left;font-family:inherit;';
           ask.addEventListener('click', () => {
             if (this.isStreaming) return;
             if (this.inputEl) this.inputEl.value = `I want to order the ${card.title}`;
@@ -2451,7 +2458,7 @@ export class ChatWidget {
       cite.className = 'cw-citations';
       cite.style.cssText = 'margin-top:6px;font-size:11px;color:#6B7280;display:flex;gap:8px;flex-wrap:wrap;';
       const label = document.createElement('span');
-      label.textContent = 'Source:';
+      label.textContent = t('product.source', this.config.locale);
       cite.appendChild(label);
       for (const c of citations.slice(0, 3)) {
         const safeUrl = sanitizeWidgetUrl(c.url);
@@ -2888,7 +2895,7 @@ export class ChatWidget {
     if (len > 1500) {
       this.charCounterEl.style.display = 'block';
       this.charCounterEl.textContent = `${len}/2000`;
-      this.charCounterEl.style.color = len > 2000 ? '#DC2626' : '#9CA3AF';
+      this.charCounterEl.style.color = len > 2000 ? '#DC2626' : '#6B7280';
     } else {
       this.charCounterEl.style.display = 'none';
     }

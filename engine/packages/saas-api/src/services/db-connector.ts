@@ -134,6 +134,27 @@ function resolveKey(keyEnv?: string): Buffer {
   return parseEncryptionKey(process.env.DATA_SOURCE_ENCRYPTION_KEY);
 }
 
+/**
+ * Ops visibility for the encryption gate: 'configured' | 'missing' |
+ * 'invalid', never the value. Boot/health use this so a missing or
+ * mistyped key is visible immediately instead of only when a tenant
+ * first tries a DB connector (which still fails closed per-request).
+ * Note: there is no key versioning/rotation path — changing the key
+ * orphans every stored connection string, so it must be set once and
+ * backed up outside the host.
+ */
+export function encryptionKeyStatus(
+  raw: string | undefined = process.env.DATA_SOURCE_ENCRYPTION_KEY,
+): 'configured' | 'missing' | 'invalid' {
+  if (!raw || !raw.trim()) return 'missing';
+  try {
+    parseEncryptionKey(raw);
+    return 'configured';
+  } catch {
+    return 'invalid';
+  }
+}
+
 /** Encrypt a connection string. Format: v1:<iv b64>:<tag b64>:<ciphertext b64> */
 export function encryptConnectionString(plain: string, keyEnv?: string): string {
   if (!plain) throw new Error('Connection string must not be empty');

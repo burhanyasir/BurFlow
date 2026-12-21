@@ -442,7 +442,7 @@ export default function OwnerInbox() {
               {ticketMessages.map(m => (
                 <div key={m.id} className={cn('max-w-[92%] sm:max-w-[80%] rounded-2xl px-4 py-3', m.sender_type === 'owner' ? 'ml-auto bg-primary/10 border border-primary/20' : 'bg-surface-2 border border-hairline')}>
                   <p className="text-xs font-medium mb-1">{m.sender_type === 'owner' ? 'You' : m.sender_email}</p>
-                  <p className="text-sm whitespace-pre-wrap">{m.content}</p>
+                  <p dir="auto" className="text-sm whitespace-pre-wrap">{m.content}</p>
                   <p className="text-xs text-muted-foreground/60 mt-1">{fmtDate(m.created_at)}</p>
                 </div>
               ))}
@@ -476,7 +476,7 @@ export default function OwnerInbox() {
               {convMessages.map(m => (
                 <div key={m.id} className={cn('max-w-[92%] sm:max-w-[80%] rounded-2xl px-4 py-3', m.role === 'user' ? 'bg-surface-2 border border-hairline' : m.sender === 'agent' ? 'ml-auto bg-warning-300/10 border border-warning-300/20' : 'ml-auto bg-primary/10 border border-primary/20')}>
                   <p className="text-xs font-medium mb-1">{m.role === 'user' ? 'Customer' : m.sender === 'agent' ? 'You (human reply)' : 'BurFlow agent'}</p>
-                  <p className="text-sm whitespace-pre-wrap">{m.content}</p>
+                  <p dir="auto" className="text-sm whitespace-pre-wrap">{m.content}</p>
                   <p className="text-xs text-muted-foreground/60 mt-1">{fmtDate(m.created_at)}</p>
                 </div>
               ))}

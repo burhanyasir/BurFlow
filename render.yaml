@@ -24,6 +24,15 @@ services:
     rootDir: engine
     buildCommand: npm ci && npm run build:all
     startCommand: node scripts/start-prod.js
+    # Render deploy health check (liveness; stays 200 while degraded).
+    # External uptime/alert monitors must probe /api/health/ready
+    # instead — it returns 503 when the database is unreachable.
+    # /api/health/detailed additionally reports ops-gate booleans
+    # (email.customerDeliverableSender, dataSourceEncryption.status)
+    # for keyword checks after env changes. Note: plan "starter" does
+    # not spin down when idle; cold wake then only follows deploys/
+    # restarts. If the live service is on the free plan instead, it
+    # sleeps when idle and the first request pays the wake + migration.
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
@@ -70,8 +79,20 @@ services:
       # Enable only once mail delivery on a verified domain is proven.
       - key: REQUIRE_EMAIL_VERIFICATION
         value: "false"
+      # Two proxy hops in production: browser -> Vercel rewrite
+      # (/api/*) -> Render edge -> Node. With "1", req.ip was the
+      # Vercel egress IP, so the 20/min/IP chat limiter was shared
+      # across unrelated visitors behind the same egress and the
+      # staged load retest could 429 on other people's traffic.
+      # "2" makes req.ip the real visitor. Trade-off: a client
+      # hitting the Render origin directly can spoof the first
+      # X-Forwarded-For entry and evade per-IP limits (tenant cap
+      # 100/min + in-flight cap 20 + quota still bound it).
+      # NOTE: changing this file does not change a live service's
+      # env unless the blueprint is re-applied — set TRUST_PROXY=2
+      # on the Render service itself and verify before the retest.
       - key: TRUST_PROXY
-        value: "1"
+        value: "2"
       # Sign in with Google (optional): create an OAuth client in
       # Google Cloud Console with authorized redirect URI
       # https://bur-flow.vercel.app/api/auth/google/callback
@@ -140,6 +161,11 @@ services:
       - key: EMAIL_FROM
         value: BurFlow <onboarding@resend.dev>
       - key: SALES_NOTIFY_EMAIL
+        sync: false
+      # Optional operator fallback Reply-To (visitor mail normally
+      # replies to the tenant's own inbox). Was missing from this
+      # blueprint, so a fresh deploy silently had no fallback.
+      - key: EMAIL_REPLY_TO
         sync: false
 
       # --- Billing (Whop — the only billing provider) ---

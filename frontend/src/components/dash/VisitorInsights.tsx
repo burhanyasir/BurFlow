@@ -11,8 +11,10 @@ import { shouldShowBookingRow, shouldShowStoreRows, shouldShowBoughtRow, shouldS
  * and how far they got (cart/checkout for a store, booking for a
  * service). Aggregate only: no individual visitor records exist.
  * Every number is real recorded data; cart/checkout come from widget
- * page/button detection, "bought" is recorded sales only — there is
- * no store order feed, and the UI says so instead of guessing.
+ * page/button detection, "bought" counts orders the store reported
+ * to the BurFlow order feed plus sales recorded on leads. The API
+ * omits the purchase stage entirely for booking/SaaS workspaces, and
+ * shouldShowBoughtRow gates the row again here by kind.
  */
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -96,9 +98,15 @@ function funnelRows(v: VisitorFunnel, kind: BusinessKind) {
     rows.push({ label: kind === 'saas' ? 'Asked for a demo' : 'Asked to book', value: recorded('booking'), note: 'recorded' });
   }
   // "Bought" is a store signal: a clinic/SaaS/services owner never
-  // sees it; unknown kind only when a sale was actually recorded.
+  // sees it; unknown kind only when a sale/order was actually
+  // recorded. Feed orders are named as orders, not generic sales.
   if (shouldShowBoughtRow(kind, recorded('purchase'))) {
-    rows.push({ label: 'Bought (sale recorded)', value: recorded('purchase'), note: 'recorded' });
+    const feedOrders = v.orderFeed?.orders ?? 0;
+    rows.push({
+      label: feedOrders > 0 ? 'Bought (orders reported)' : 'Bought (sale recorded)',
+      value: recorded('purchase'),
+      note: 'recorded',
+    });
   }
   return rows;
 }
@@ -197,9 +205,9 @@ export default function VisitorInsights({ kind, compact = false }: {
             </h3>
             <p className="mb-3 text-xs text-muted-foreground">
               {store
-                ? 'Cart and checkout are detected only on pages where BurFlow chat is installed. If checkout happens on another site — for example Shopify’s own checkout page — BurFlow cannot see it, so “Reached checkout” can stay at zero even when people buy. “Bought” counts sales recorded in BurFlow — there is no store order feed yet, so real orders may be higher.'
+                ? `Cart and checkout are detected only on pages where BurFlow chat is installed. If checkout happens on another site — for example Shopify’s own checkout page — BurFlow cannot see it, so “Reached checkout” can stay at zero even when people buy. “Bought” counts orders your store reports to BurFlow${(v.orderFeed?.orders ?? 0) > 0 ? ` (${v.orderFeed!.orders} reported in the last 30 days)` : ''} plus sales recorded on leads — until your store reports its orders, real orders may be higher.`
                 : boughtNote
-                  ? '“Recorded” steps are counted from your leads in the same 30 days. “Bought” counts sales recorded in BurFlow — there is no store order feed yet, so real orders may be higher.'
+                  ? `“Recorded” steps are counted from your leads in the same 30 days. “Bought” counts orders your store reports to BurFlow${(v.orderFeed?.orders ?? 0) > 0 ? ` (${v.orderFeed!.orders} reported in the last 30 days)` : ''} plus sales recorded on leads — until your store reports its orders, real orders may be higher.`
                   : '“Recorded” steps are counted from your leads in the same 30 days.'}
             </p>
             <div className="space-y-3">

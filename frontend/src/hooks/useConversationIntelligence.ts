@@ -356,7 +356,7 @@ export interface VisitorFunnel {
     stages: {
       type: string; count: number;
       basis: 'sequential_session' | 'recorded';
-      unit?: 'sessions' | 'leads' | 'leads_with_booking' | 'leads_with_recorded_revenue';
+      unit?: 'sessions' | 'leads' | 'leads_with_booking' | 'orders_and_recorded_sales';
       conversionFromPreviousPct: number | null;
       conversionFromFirstPct: number | null;
     }[];
@@ -364,6 +364,13 @@ export interface VisitorFunnel {
     sequentialTruncated?: boolean;
     note: string;
   };
+  /** Store order-feed aggregate; null/absent for booking/SaaS kinds. */
+  orderFeed?: {
+    businessKind: 'store' | 'booking' | 'saas' | 'unknown';
+    orders: number;
+    revenueByCurrency: { currency: string; amount: number; orders: number }[];
+    truncated: boolean;
+  } | null;
   comparison?: FunnelComparison;
   topPaths: { path: string; pageType: string; views: number; sessions?: number }[];
   sources?: { source: string; sessions: number; pageViews: number; sharePct: number | null }[];

@@ -34,7 +34,7 @@ import {
   SignupEventRepository, effectivePlanId, getPlanConfig, isUnlimited,
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger, metrics } from '@conversation-engine/logger';
-import { authMiddleware, publicChatAuth, requireAllowedOrigin, guardPublicWidgetRoutes, isDemoSeedAllowed } from './middleware/auth';
+import { authMiddleware, publicChatAuth, serverToServerAuth, requireAllowedOrigin, guardPublicWidgetRoutes, isDemoSeedAllowed } from './middleware/auth';
 import { createRateLimit, loginIpEmailKey, loginEmailKey, hasEmailBody } from './middleware/rate-limit';
 import { requireTenant, enforceTenantAccess } from './middleware/tenant';
 import { staffOrAbove } from './middleware/roles';
@@ -73,7 +73,7 @@ import { takeoverEvents } from './services/takeover-events';
 import { createTrustRoutes } from './routes/trust';
 import { createLeadRoutes } from './routes/leads';
 import { createDataSourceRoutes } from './routes/data-sources';
-import { DataSourceStore } from './services/db-connector';
+import { DataSourceStore, encryptionKeyStatus } from './services/db-connector';
 import { createWidgetHandoffHandler, widgetHandoffIpLimiter, widgetHandoffTenantLimiter } from './routes/widget-handoff';
 import { createHardeningRoutes } from './routes/hardening';
 import { validateUUID } from './middleware/validate';
@@ -88,6 +88,7 @@ import { createAnalyticsRoutes } from './routes/analytics';
 import { createActionInboxRoutes } from './routes/action-inbox';
 import { createCopilotAutopilotRoutes, startAutopilotScheduler } from './routes/copilot-autopilot';
 import { createVisitorBehaviorIngestRoutes } from './routes/visitor-behavior';
+import { createOrderFeedRoutes } from './routes/order-feed';
 import { createHealthRoutes } from './routes/health';
 import { createSitemapRoutes } from './routes/sitemap';
 import { createAgentChatRoutes } from './routes/agent-chat';
@@ -197,6 +198,45 @@ if (RESEND_API_KEY) {
   throw new Error('RESEND_API_KEY is required in production for sending auth emails (signup, password reset, verification). Set RESEND_API_KEY (SENDGRID_API_KEY is accepted as a legacy fallback).');
 } else {
   logger.warn('RESEND_API_KEY not set — using ConsoleEmailProvider. Auth emails will be logged to console only.');
+}
+
+// ─── Ops gates boot visibility (2026-12-21) ──────────────────────
+// These degraded states previously surfaced only per-request (tenant
+// DB connector) or not at all (verification lockout trap, silently-off
+// flag value). Log loudly at every production boot; do not throw —
+// taking the whole API down for a degraded optional gate would turn a
+// config mistake into a visitor-facing outage. scripts/validate-env.js
+// is the preflight that errors on the lockout combination.
+if (NODE_ENV === 'production') {
+  const encStatus = encryptionKeyStatus();
+  if (encStatus !== 'configured') {
+    logger.error(
+      { dataSourceEncryption: encStatus },
+      encStatus === 'missing'
+        ? 'DATA_SOURCE_ENCRYPTION_KEY is not set — tenant DB connectors fail closed until it is set (base64 32 bytes or 64-char hex). Set it once and back it up: changing it later orphans stored connection strings.'
+        : 'DATA_SOURCE_ENCRYPTION_KEY is set but invalid (expected base64 32 bytes or 64-char hex) — tenant DB connectors fail closed until it is fixed.',
+    );
+  }
+  // Raw value: routes/auth.ts honours only the exact string "true",
+  // so " true " is OFF there and must read as off here too.
+  const requireVerification = process.env.REQUIRE_EMAIL_VERIFICATION || '';
+  if (requireVerification && requireVerification !== 'true' && requireVerification !== 'false') {
+    logger.warn(
+      { requireEmailVerificationHonoured: false },
+      'REQUIRE_EMAIL_VERIFICATION is set to a value other than exact "true"/"false" — enforcement is OFF.',
+    );
+  }
+  if (requireVerification === 'true' && !isCustomerDeliverableSender(process.env.EMAIL_FROM)) {
+    logger.error(
+      { emailVerificationEnforced: true, emailDeliverableToCustomers: false },
+      'REQUIRE_EMAIL_VERIFICATION=true while EMAIL_FROM cannot deliver to customers — unverified users are locked out and cannot receive a verification link. Verify the sending domain or set REQUIRE_EMAIL_VERIFICATION=false.',
+    );
+  }
+  if (process.env.MAILER_SMTP_HOST) {
+    logger.warn(
+      'MAILER_SMTP_HOST is set — lead-alert mail uses SMTP while auth mail uses Resend; unset it unless SMTP is intended.',
+    );
+  }
 }
 
 const CORS_ORIGIN: string[] | false | true = parseCorsOrigin(process.env.CORS_ORIGIN, NODE_ENV);
@@ -569,7 +609,9 @@ app.post('/api/widget/handoff', widgetHandoffAuth, requireAllowedOrigin(widgetCo
 }));
 
 // Get handoff info for a conversation (for owner panel)
-app.get('/api/conversations/:id/handoff', auth, tenantGuard, (req: Request, res: Response) => {
+// Handoff rows carry visitor name/contact PII: staff-or-above, like
+// the conversation list/messages routes (viewer was ungated here).
+app.get('/api/conversations/:id/handoff', auth, tenantGuard, staffOrAbove(), (req: Request, res: Response) => {
   const err = validateUUID(req.params.id, 'id');
   if (err) return res.status(400).json({ error: err.message, field: err.field });
   try {
@@ -665,7 +707,8 @@ const notifyLeadCaptured = (lead: Lead, context: { message: string }) => {
     dispatchLeadAlerts(mailer, {
       config,
       tenantNotificationEmail: tenant?.notificationEmail,
-      teamEmails: teamMemberRepo.findByTenant(lead.tenantId).map(m => m.email),
+      teamMembers: teamMemberRepo.findByTenant(lead.tenantId),
+      ownerEmail: tenant?.ownerId ? userRepo.findById(tenant.ownerId)?.email : undefined,
       lead,
       tenantName: tenant?.name,
       conversationSummary: context.message.slice(0, 500),
@@ -849,6 +892,18 @@ app.use('/api/webhooks', auth, tenantGuard, requireVerifiedForPersistence(userRe
 
 // Leads
 app.use('/api/leads', auth, tenantGuard, createLeadRoutes(leadRepo, webhookRepo, webhookDeliveryRepo, conversationRepo, tenantRepo));
+
+// Store order feed ingest (real "bought" signal): staff JWT or
+// write-permission API key only — never the public widget token, or
+// any visitor could forge purchases. Mounted before the JWT-only
+// analytics mount below so API-key callers reach it; the exact path
+// keeps it from shadowing the other analytics routes. No checkout /
+// payment handling: the tenant's own store reports completed orders.
+app.use('/api/analytics/order-events', createRateLimit({
+  windowMs: 60_000,
+  max: 300,
+  keyFn: (req) => `order-feed:${req.ip || 'unknown'}:${req.tenantId || ''}`,
+}), serverToServerAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo), tenantGuard, createOrderFeedRoutes(db));
 
 // Analytics
 const analyticsService = new AnalyticsService(db);

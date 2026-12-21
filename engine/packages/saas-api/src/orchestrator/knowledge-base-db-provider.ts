@@ -17,7 +17,8 @@ import {
   sliceChunkToBudget,
   tokenizeForSearch,
 } from '../utils/knowledge-indexing';
-import { dedupeSnapshotChunks } from '../utils/knowledge-chunks';
+import { createHash } from 'crypto';
+import { dedupeSnapshotChunks, clearRegisteredKnowledgeCaches } from '../utils/knowledge-chunks';
 
 /** Registry of live provider instances so invalidation actually clears. */
 const providerRegistry = new Set<DbKnowledgeBaseProvider>();
@@ -25,6 +26,9 @@ const providerRegistry = new Set<DbKnowledgeBaseProvider>();
 /** Module-level tenant cache invalidation — called on source deletion/rescan. */
 export function clearTenantKnowledgeCache(tenantId: string): void {
   for (const provider of providerRegistry) provider.clearTenant(tenantId);
+  // Route-closure caches (widget starter-option derivation) register
+  // their own clearers; without this a deletion never reached them.
+  clearRegisteredKnowledgeCaches(tenantId);
   console.log(`[KnowledgeLookup] Cache invalidated for tenant ${tenantId}`);
 }
 
@@ -103,6 +107,10 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   /** Negative cache: empty/failed load retry suppression (ms ts). */
   private emptyLoadAt = new Map<string, number>();
   private lastLoadFailed = new Set<string>();
+  /** Bumped by clearTenant: an async load that started before a
+   *  deletion/rescan must not re-cache (or serve) the corpus it read
+   *  across the invalidation. */
+  private loadGeneration = new Map<string, number>();
   private static NEGATIVE_TTL = 10_000;
   private CACHE_TTL = 600_000;
   /** Hard cap on knowledge text injected into the LLM prompt (~2-3k tokens). */
@@ -152,13 +160,30 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   }
 
   clearTenant(tenantId: string): void {
+    this.loadGeneration.set(tenantId, (this.loadGeneration.get(tenantId) || 0) + 1);
     this.chunkCache.delete(tenantId);
     this.topicCache.delete(tenantId);
     this.dumpCache.delete(tenantId);
     this.emptyLoadAt.delete(tenantId);
+    this.lastLoadFailed.delete(tenantId);
+    // Do not let the next turn join a load that started before the
+    // invalidation; its completion is generation-guarded below.
+    this.inflightLoads.delete(tenantId);
+    this.evictRelevantChunks(tenantId);
+  }
+
+  private evictRelevantChunks(tenantId: string): void {
     for (const key of this.relevantChunkCache.keys()) {
       if (key.startsWith(`${tenantId}\n`)) this.relevantChunkCache.delete(key);
     }
+  }
+
+  /** Authoritative empty corpus: evict every derived cache so deleted
+   *  knowledge cannot resurrect through dump/relevant/async getters. */
+  private evictTenantCorpus(tenantId: string): void {
+    this.chunkCache.delete(tenantId);
+    this.dumpCache.delete(tenantId);
+    this.evictRelevantChunks(tenantId);
   }
 
   /** Primary kb_chunks db; falls back to the snapshot db for old wiring. */
@@ -292,7 +317,15 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     cached: { chunks: TenantChunk[]; ts: number } | undefined,
     ownCount: number | undefined,
     warmDump: boolean,
+    generation?: number,
   ): TenantChunk[] {
+    // Load raced a clearTenant (deletion/rescan): the rows may predate
+    // it. Fail closed for this turn and cache nothing; the next load
+    // reads the post-invalidation corpus.
+    if (generation !== undefined
+      && generation !== (this.loadGeneration.get(tenantId) || 0)) {
+      return [];
+    }
     // DB stall: serve the last good corpus instead of overwriting the
     // cache with empty — chat keeps answering from cached knowledge
     // while Postgres recovers.
@@ -315,6 +348,11 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
       return chunks;
     }
     if (chunks.length === 0 && !loadFailed) {
+      // Successful empty reload is authoritative (all knowledge
+      // deleted), not an error: evict the stale corpus/dump/relevant
+      // caches instead of leaving them for the async sync getters,
+      // which serve cache without a TTL check.
+      this.evictTenantCorpus(tenantId);
       // Diagnostic for the empty-corpus case: distinguishes "never
       // indexed" from a tenant-id mismatch (slug vs id) in prod logs
       // without leaking other tenants' data.
@@ -400,24 +438,34 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     if (inflight) return inflight;
     const emptyAt = this.emptyLoadAt.get(tenantId);
     if (emptyAt && Date.now() - emptyAt < DbKnowledgeBaseProvider.NEGATIVE_TTL) {
-      const cached = this.chunkCache.get(tenantId);
-      return Promise.resolve(cached?.chunks || []);
+      // Negative cache means "authoritatively empty": never serve a
+      // stale cached corpus inside the window (deleted knowledge
+      // alternated [] / stale each cycle).
+      return Promise.resolve([]);
     }
-    const load = this.loadTenantChunksAsyncInner(tenantId)
+    const generation = this.loadGeneration.get(tenantId) || 0;
+    const load: Promise<TenantChunk[]> = this.loadTenantChunksAsyncInner(tenantId, generation)
       .then((chunks) => {
         // A failed/timed-out load is not an empty tenant: never
         // negative-cache it, or one slow query poisons the next
-        // 10s of priced asks with an empty dump.
-        if (chunks.length === 0 && !this.lastLoadFailed.has(tenantId)) this.emptyLoadAt.set(tenantId, Date.now());
-        else this.emptyLoadAt.delete(tenantId);
+        // 10s of priced asks with an empty dump. A generation-raced
+        // load is not authoritative either.
+        if (chunks.length === 0 && !this.lastLoadFailed.has(tenantId)
+          && generation === (this.loadGeneration.get(tenantId) || 0)) {
+          this.emptyLoadAt.set(tenantId, Date.now());
+        } else this.emptyLoadAt.delete(tenantId);
         return chunks;
       })
-      .finally(() => { this.inflightLoads.delete(tenantId); });
+      .finally(() => {
+        // Only clear our own entry: clearTenant may have dropped it
+        // and a fresher load may already be registered.
+        if (this.inflightLoads.get(tenantId) === load) this.inflightLoads.delete(tenantId);
+      });
     this.inflightLoads.set(tenantId, load);
     return load;
   }
 
-  private async loadTenantChunksAsyncInner(tenantId: string): Promise<TenantChunk[]> {
+  private async loadTenantChunksAsyncInner(tenantId: string, generation?: number): Promise<TenantChunk[]> {
     const cached = this.chunkCache.get(tenantId);
     if (cached && Date.now() - cached.ts < this.CACHE_TTL) {
       // Corpus already warm (possibly via the sync path) — make sure
@@ -460,7 +508,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     const ownCount = chunks.length === 0 && !loadFailed
       ? await this.ownChunkCountAsync(tenantId)
       : undefined;
-    return this.finishChunkLoad(tenantId, chunks, loadFailed, cached, ownCount, true);
+    return this.finishChunkLoad(tenantId, chunks, loadFailed, cached, ownCount, true, generation);
   }
 
   private mapChunkRows(rows: Array<{ id?: string; content: string; metadata: string | null }>): TenantChunk[] {
@@ -528,7 +576,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
     const seen = new Set<string>();
     const merged: TenantChunk[] = [];
     for (const chunk of [...relevant, ...base]) {
-      const key = chunk.content.slice(0, 200);
+      const key = createHash('sha256').update(chunk.content).digest('hex');
       if (seen.has(key)) continue;
       seen.add(key);
       merged.push(chunk);
@@ -541,6 +589,9 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
 
   private loadRelevantChunks(tenantId: string, query: string): TenantChunk[] {
     const base = this.loadTenantChunks(tenantId);
+    // Empty base is authoritative: a fresh relevant-chunk entry holds
+    // a merged copy of the deleted corpus and must not resurrect it.
+    if (base.length === 0) { this.evictRelevantChunks(tenantId); return base; }
     const terms = this.relevantTerms(query);
     const db = this.chunkDb;
     if (!db || terms.length === 0) return base;
@@ -715,7 +766,12 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
   }
 
   private async embedQuery(query: string): Promise<number[] | null> {
-    const cacheKey = query.slice(0, 500);
+    // Key covers exactly what is embedded (8000 chars) + model: a
+    // 500-char prefix key made prefix-sharing queries share one
+    // vector, and retained raw visitor text as map keys.
+    const embeddedText = query.slice(0, 8000);
+    const cacheKey = createHash('sha256')
+      .update(`${process.env.EMBEDDING_MODEL || ''}\n${embeddedText}`).digest('hex');
     const cached = this.queryEmbeddingCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < this.CACHE_TTL) return cached.vector;
     const embed = embeddingProviderFromEnv();
@@ -727,7 +783,7 @@ export class DbKnowledgeBaseProvider implements KnowledgeBaseProvider {
         // 30s timeout sized for indexing batches — awaiting it here held
         // the session lock and queued the visitor's next message behind it.
         const [v] = await Promise.race([
-          embed([query.slice(0, 8000)]),
+          embed([embeddedText]),
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error('query embedding timeout')), 800)),
         ]);
         vector = Array.isArray(v) && v.length > 0 ? v : null;

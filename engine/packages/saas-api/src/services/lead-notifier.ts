@@ -276,7 +276,19 @@ export interface LeadAlertContext {
  * Resolves alert recipients: an explicit notification email wins (widget config
  * or tenant.notification_email); otherwise all team member emails are used.
  */
-export function resolveLeadNotificationRecipients(opts: { notificationEmail?: string; alertEmails?: string; teamEmails?: string[] }): string[] {
+export function resolveLeadNotificationRecipients(opts: {
+  notificationEmail?: string;
+  alertEmails?: string;
+  /** Pre-filtered staff emails (legacy callers). */
+  teamEmails?: string[];
+  /** Team members with roles: viewers are read-only and must never
+   *  receive lead-alert email carrying visitor PII. */
+  teamMembers?: Array<{ email: string; role?: string }>;
+  /** Workspace owner email: last-resort recipient when the filtered
+   *  team fallback is empty (signup owners often have no team row, so
+   *  excluding viewers must not silently kill lead alerts). */
+  ownerEmail?: string;
+}): string[] {
   const explicit = (opts.notificationEmail || '')
     .split(',')
     .map(s => s.trim())
@@ -285,7 +297,13 @@ export function resolveLeadNotificationRecipients(opts: { notificationEmail?: st
     .split(',')
     .map(s => s.trim())
     .filter(Boolean);
-  const candidates = explicit.length > 0 ? [...explicit, ...extra] : [...extra, ...(opts.teamEmails || [])];
+  const teamFallback = [
+    ...(opts.teamMembers || []).filter(m => m.role !== 'viewer').map(m => m.email),
+    ...(opts.teamEmails || []),
+  ];
+  const fallback = teamFallback.length > 0 ? teamFallback
+    : (opts.ownerEmail ? [opts.ownerEmail] : []);
+  const candidates = explicit.length > 0 ? [...explicit, ...extra] : [...extra, ...fallback];
   return cleanRecipients(candidates);
 }
 
@@ -333,6 +351,8 @@ export function dispatchLeadAlerts(
     config?: LeadNotificationConfig | null;
     tenantNotificationEmail?: string;
     teamEmails?: string[];
+    teamMembers?: Array<{ email: string; role?: string }>;
+    ownerEmail?: string;
     lead: Lead;
     tenantName?: string;
     conversationSummary?: string;
@@ -354,6 +374,8 @@ export function dispatchLeadAlerts(
     notificationEmail: opts.config.notificationEmail || opts.tenantNotificationEmail,
     alertEmails: opts.config.alertEmails,
     teamEmails: opts.teamEmails,
+    teamMembers: opts.teamMembers,
+    ownerEmail: opts.ownerEmail,
   });
   if (recipients.length > 0 && opts.config.emailLeadAlerts !== false && mailer.isConfigured === false) {
     // Console mailer resolves success without delivering and the retry

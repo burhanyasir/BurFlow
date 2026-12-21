@@ -15,6 +15,7 @@ import { createLogger, createContextLogger, logAuditEvent } from '@conversation-
 import { requireJsonObject, MESSAGE_MAX, isValidSessionId } from '../middleware/validate';
 import { createRateLimit } from '../middleware/rate-limit';
 import { CHAT_RATE_LIMIT_WINDOW_MS, CHAT_MAX_MESSAGES_PER_IP, CHAT_RATE_LIMIT_MESSAGE } from '../middleware/chat-load';
+import { startSseHeartbeat } from '../middleware/sse-heartbeat';
 import { openSessionEventStream } from '../services/takeover-events';
 import {
   processConversationBrain,
@@ -1247,6 +1248,11 @@ export function createChatRoutes(
         res.setHeader('X-Accel-Buffering', 'no');
         res.flushHeaders?.();
         res.write(': connected\n\n');
+        // Keep bytes flowing while the brain runs: a silent stream
+        // under load can exceed a proxy idle timeout on the
+        // Vercel -> Render chain and surface as a visitor reset/502.
+        // Cleared automatically on finish/close (sse-heartbeat.ts).
+        startSseHeartbeat(res);
       }
 
       const brainFn = async (input: any) => processConversationBrain(input);
