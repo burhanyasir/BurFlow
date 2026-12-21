@@ -3905,14 +3905,19 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // aur size"): the requested product's card often sits outside
   // the ranked pool that carried the excluded product — merge the
   // dump so the switch composer binds typed data (brain12).
-  const negatedSwitchAsk = /\b(nahi|nahin)\b[^?]{0,40}\bchahiye\b|\b(don'?t|do not|never)\s+(want|need|show|send)\b|\binstead of\b|\b(nahi|nahin)\s*,|\b(choro|chhoro|forget|skip)\b[^?]{0,30}\b(ko|the|it)\b|\b(cancel|rehne do|rehnay do|rahne do)\b[^?]{0,40}\b(price|qeemat|kitna|kitne|rate|sirf)\b|\bki jagah\b[^?]{0,60}\b(batao|bata|dikhao|price|kitna|kitne|qeemat|rate|chahiye)\b|\b(ke baghair|ke ilawa|ke siwa)\b[^?]{0,60}\b(rate|price|kitna|kitne|qeemat|chahiye|batao)\b/i
+  const negatedSwitchAsk = /\b(nahi|nahin)\b[^?]{0,40}\bchahiye\b|\b(don'?t|do not|never)\s+(want|need|show|send)\b|\binstead of\b|\b(nahi|nahin)\s*,|\b(choro|chhoro|forget|skip)\b[^?]{0,30}\b(ko|the|it)\b|\b(cancel|rehne do|rehnay do|rahne do)\b[^?]{0,40}\b(price|qeemat|kitna|kitne|rate|sirf)\b|\b(ki jagah|ke bajaye|ke badle)\b[^?]{0,60}\b(batao|bata|dikhao|price|kitna|kitne|qeemat|rate|chahiye|le lun|total)\b|\b(ke baghair|ke ilawa|ke siwa)\b[^?]{0,60}\b(rate|price|kitna|kitne|qeemat|chahiye|batao)\b/i
     .test(routingMessage);
   // Pet age/species safety ("puppy 3 months, vest safe hai? kitten
   // ke liye chalegi?"): suitability evidence (or its absence) and
   // the named product's sizes live in the dump, not ranked chunks
   // — merge it so the honest listed/not-listed answer binds typed
   // data instead of canned-declining (brain13).
-  const petSafetyAsk = /\b(puppy|puppies|kitten|kittens|cat|cats|billi)\b/i.test(routingMessage)
+  const petSafetyAsk = (/\b(puppy|puppies|kitten|kittens|cat|cats|billi)\b/i.test(routingMessage)
+    // Dog + stated age (brain49: "mera dog 3 mahine ka hai,
+    // vest pehna sakte hain" canned).
+    || (/\b(dog|kutta|kutte)\b/i.test(routingMessage)
+      && /\b\d{1,2}\s*(months?|mahine|mahina|weeks?|hafte|saal|years?)\b/i.test(routingMessage)
+      && !/\b(size|chest|weight|kg|cm)\b/i.test(routingMessage)))
     && /\b(safe|chalega|chalegi|theek|suitable|use|pehna|works?|ok|milega|milegi|wear|sakte|sakta|sakti)\b/i.test(routingMessage);
   if (tenantOwnKnowledge && kbProvider?.getBusinessKnowledge
     && (allCards.length === 0 || salesIntent === 'objection' || salesIntent === 'comparison'
