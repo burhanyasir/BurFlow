@@ -11,6 +11,7 @@ import {
 import jwt from 'jsonwebtoken';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validateRequiredString, validationError, LABEL_MAX } from '../middleware/validate';
+import { createRateLimit } from '../middleware/rate-limit';
 import { authMiddleware, isDemoSeedAllowed, invalidateWidgetAuthCache, checkTokenVersion } from '../middleware/auth';
 import { DEMO_TENANT_IDS } from '../middleware/tenant';
 import { createHmac, timingSafeEqual } from 'crypto';
@@ -1510,7 +1511,13 @@ export function createWidgetRoutes(
   // POST /verify-install — real install check: fetch the customer page
   // server-side (SSRF-guarded) and require BOTH the widget script tag and
   // this tenant's slug before reporting the widget as installed.
-  router.post('/verify-install', widgetAuth || ((_req, _res, next) => next()), requireJsonObject, async (req: Request, res: Response) => {
+  // Server-side fetch per call (4 hops x 8s x 2MB): tenant-keyed cap
+  // like website scan, not just the global per-IP budget (security7).
+  const verifyInstallLimiter = createRateLimit({
+    windowMs: 60_000, max: 10,
+    keyFn: (req) => `verify-install:${req.tenantId || req.user?.sub || req.ip || 'unknown'}`,
+  });
+  router.post('/verify-install', widgetAuth || ((_req, _res, next) => next()), verifyInstallLimiter, requireJsonObject, async (req: Request, res: Response) => {
     try {
       if (!req.user?.sub) return res.status(401).json({ error: 'Authentication required' });
       // Server-side fetch on demand is an admin action, not a viewer one.

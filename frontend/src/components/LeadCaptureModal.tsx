@@ -136,7 +136,7 @@ export default function LeadCaptureModal({ open, onClose, toolSlug, toolName, re
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@company.com"
-                  className="mt-2 w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-300)] transition focus:border-[var(--color-accent-600)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30"
+                  className="mt-2 w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-500)] transition focus:border-[var(--color-accent-600)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30"
                 />
               </div>
               <div>
@@ -150,7 +150,7 @@ export default function LeadCaptureModal({ open, onClose, toolSlug, toolName, re
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Jane Smith"
-                  className="mt-2 w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-300)] transition focus:border-[var(--color-accent-600)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30"
+                  className="mt-2 w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-500)] transition focus:border-[var(--color-accent-600)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30"
                 />
               </div>
             </div>

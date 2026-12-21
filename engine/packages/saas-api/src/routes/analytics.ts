@@ -4,6 +4,7 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { createTtlCache } from '../utils/ttl-cache';
 import { visitorFunnelHandler } from './visitor-behavior';
 import { validateDateRange } from '../services/date-range';
+import { staffOrAbove } from '../middleware/roles';
 
 const logger = createLogger('saas-api:analytics');
 
@@ -50,7 +51,10 @@ export function createAnalyticsRoutes(analyticsService: AnalyticsService, db?: a
   });
 
   // Visitor behavior funnel (aggregate only; see services/visitor-behavior).
-  if (db) router.get('/visitor-funnel', visitorFunnelHandler(db));
+  // Revenue totals ride this payload (orderFeed.revenueByCurrency):
+  // staff-or-above, same class as the security6 /leads/pipeline gate
+  // this surface bypassed (security7).
+  if (db) router.get('/visitor-funnel', staffOrAbove(), visitorFunnelHandler(db));
 
   router.get('/topics', (req: Request, res: Response) => {
     try {

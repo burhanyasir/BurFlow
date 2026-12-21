@@ -4,6 +4,8 @@ import { Panel, PanelHead, DashButton } from './ui';
 import { DayBars, HBar } from './charts';
 import { useVisitorFunnel, type VisitorFunnel } from '../../hooks/useConversationIntelligence';
 import { shouldShowBookingRow, shouldShowStoreRows, shouldShowBoughtRow, shouldShowBoughtNote, funnelPercent, type BusinessKind } from '../../lib/business-kind';
+import { API_BASE } from '../../lib/api-client';
+import { shouldShowOrderFeedConnect, orderFeedEndpoint, orderFeedCurlExample } from '../../lib/order-feed-connect-core';
 
 /**
  * Visitor behaviour — the core product, first-class on Home + Results.
@@ -111,6 +113,31 @@ function funnelRows(v: VisitorFunnel, kind: BusinessKind) {
   return rows;
 }
 
+function OrderFeedConnect({ navigate }: { navigate: (to: string) => void }) {
+  return (
+        <details className="mt-4 rounded-2xl border border-hairline p-4">
+          <summary className="cursor-pointer text-sm font-bold">
+            Connect your store orders so “Bought” counts real sales
+          </summary>
+          <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-muted-foreground">
+            <li>
+              In{' '}
+              <button type="button" className="font-semibold text-foreground underline" onClick={() => navigate('/dashboard/settings?tab=api-keys')}>
+                Settings → API Keys
+              </button>
+              , create a key with <strong>Write</strong> permission and copy it — it is shown only once. Keep it on your store’s server, never in website/widget code.
+            </li>
+            <li>When an order is paid, your store system (or an automation acting for it) sends one POST per order to the address below. BurFlow has no direct Shopify/Whop order-webhook receiver, so a raw platform webhook must first be mapped to this shape — it is not accepted as-is.</li>
+            <li>Re-sending the same order is safe: it is counted once. If it is later refunded or cancelled, send the same <code>orderId</code> again with <code>status</code> set to <code>refunded</code> or <code>cancelled</code> and it stops counting. Do not send customer name, email, phone or address — BurFlow does not store them.</li>
+          </ol>
+          <pre className="mt-3 overflow-x-auto rounded-xl bg-surface p-3 text-xs text-foreground">{orderFeedCurlExample(orderFeedEndpoint(API_BASE, window.location.origin))}</pre>
+          <p className="mt-2 text-xs text-muted-foreground">
+            A recorded order replies 202 (200 if it was a duplicate). Until this is connected, “Bought” only counts sales recorded on leads.
+          </p>
+        </details>
+  );
+}
+
 export default function VisitorInsights({ kind, compact = false }: {
   kind: BusinessKind;
   compact?: boolean;
@@ -181,10 +208,15 @@ export default function VisitorInsights({ kind, compact = false }: {
       />
 
       {total === 0 ? (
+        <>
         <p className="mt-5 text-sm text-muted-foreground">
           No visits recorded yet. Once chat is live on your website, every visit,
           its source, pages and time on page will show here automatically.
         </p>
+        {shouldShowOrderFeedConnect(kind, 0) && (
+          <div className="mt-4"><OrderFeedConnect navigate={navigate} /></div>
+        )}
+        </>
       ) : (
         <div className="mt-6 space-y-8">
           {daily.some((d) => d.sessions > 0) && (
@@ -226,6 +258,7 @@ export default function VisitorInsights({ kind, compact = false }: {
                 </p>
               )}
             </div>
+            {shouldShowOrderFeedConnect(kind, recorded('purchase')) && <OrderFeedConnect navigate={navigate} />}
           </div>
 
           <div className="grid gap-8 md:grid-cols-2">
