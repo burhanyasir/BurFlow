@@ -2,6 +2,16 @@ import Database from 'better-sqlite3';
 import { Chunk, VersionedKnowledgeSnapshot } from '../types';
 import { KnowledgeStore, KnowledgePublisher } from '../interfaces';
 
+/**
+ * Snapshot retention bound (security8): every publish stored a full
+ * chunk-JSON row forever — a tenant re-scanning daily grew the
+ * pipeline DB without limit (crawl publishes run to ~16MB each),
+ * outside plan storage accounting. Readers merge at most the 10
+ * newest snapshots; keeping 20 preserves a rollback/version window
+ * while bounding growth. Older versions are pruned on publish.
+ */
+export const MAX_SNAPSHOTS_PER_TENANT = 20;
+
 export class SqliteKnowledgeStore implements KnowledgeStore, KnowledgePublisher {
   private db: Database.Database;
 
@@ -48,6 +58,19 @@ export class SqliteKnowledgeStore implements KnowledgeStore, KnowledgePublisher 
         chunks,
         publishedAt,
       };
+
+      // Retention prune in the same transaction: keep only the
+      // newest MAX_SNAPSHOTS_PER_TENANT versions for this tenant.
+      this.db.prepare(`
+        DELETE FROM knowledge_snapshots
+        WHERE tenant_id = ?
+          AND knowledge_version NOT IN (
+            SELECT knowledge_version FROM knowledge_snapshots
+            WHERE tenant_id = ?
+            ORDER BY knowledge_version DESC
+            LIMIT ?
+          )
+      `).run(tenantId, tenantId, MAX_SNAPSHOTS_PER_TENANT);
     });
 
     insert();

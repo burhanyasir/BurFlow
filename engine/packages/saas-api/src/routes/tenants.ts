@@ -11,6 +11,7 @@ import {
 import { isSafeImageUrl, isHexColor } from '../utils/branding-validation';
 import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '../utils/reauth';
 import { initialAllowedDomains, allowedDomainsForWebsite, appOriginDomain, invalidateWidgetAuthCache } from '../middleware/auth';
+import { invalidateTenantCache } from '../middleware/tenant';
 
 /**
  * settings is stored as a wholesale JSON object, but settings.branding
@@ -309,6 +310,8 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
         return res.status(400).json({ error: DESTRUCTIVE_CONFIRMATION_ERROR });
       }
       tenantRepo.delete(tenant.id);
+      invalidateWidgetAuthCache(tenant.id);
+      invalidateTenantCache(tenant.id);
       // The knowledge pipeline (snapshots/vectors with the full text of
       // the customer's site) lives outside the tenant FK cascade.
       const purged = purgeTenantKnowledgePipeline(opts?.knowledgeDb, tenant.id);

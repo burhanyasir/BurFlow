@@ -387,6 +387,10 @@ export interface PersistCrawledPagesResult {
   embeddedChunks: number;
   /** Chunks dropped by the per-crawl budget (P1-3); 0 normally. */
   chunksTruncated: number;
+  /** Chunks left untouched because stored content was identical
+   *  (security8: duplicate upload / unchanged rescan re-embedded
+   *  and rewrote every chunk, burning embedding spend per repeat). */
+  chunksSkippedUnchanged?: number;
 }
 
 /** Per-crawl chunk budgets (scanner P1-3), mirroring the scanner caps. */
@@ -862,6 +866,58 @@ export async function persistCrawledPages(
   }
   if (bySource.size === 0) return { chunksStored: 0, pagesStored: 0, embeddedChunks: 0, chunksTruncated };
 
+  // Unchanged-content short-circuit (security8): a duplicate upload
+  // (content-hash dedupe returns no pipeline chunks, so the fallback
+  // text re-persists) and an unchanged rescan page both re-embedded
+  // and rewrote every chunk. When the stored chunks for a sourceUrl
+  // are content-identical — and already embedded, if a provider is
+  // configured now — leave them untouched. Count first (cheap);
+  // contents are only read when counts match.
+  const unchanged = new Map<string, { chunks: number; embedded: number }>();
+  for (const [sourceUrl, entry] of bySource) {
+    try {
+      const countRow = db.prepare(
+        `SELECT COUNT(*) AS c FROM kb_chunks
+         WHERE tenant_id = ?
+           AND document_id IN (
+             SELECT id FROM kb_documents WHERE tenant_id = ? AND source_url = ?
+           )`,
+      ).get(tenantId, tenantId, sourceUrl) as { c: number } | undefined;
+      if (!countRow || Number(countRow.c) !== entry.chunks.length) continue;
+      const rows = db.prepare(
+        `SELECT content, embedding FROM kb_chunks
+         WHERE tenant_id = ?
+           AND document_id IN (
+             SELECT id FROM kb_documents WHERE tenant_id = ? AND source_url = ?
+           )`,
+      ).all(tenantId, tenantId, sourceUrl) as Array<{ content: string; embedding: unknown }>;
+      const stored = rows.map((r) => r.content).sort();
+      const incoming = entry.chunks.map((c) => c.content).sort();
+      if (!stored.every((c, i) => c === incoming[i])) continue;
+      const embeddedCount = rows.filter((r) => r.embedding != null).length;
+      // Stored keyword-only chunks must still gain vectors when a
+      // provider is configured now — only skip fully-embedded sets.
+      if (opts.embedTexts && embeddedCount < rows.length) continue;
+      unchanged.set(sourceUrl, { chunks: rows.length, embedded: embeddedCount });
+    } catch {
+      // Best-effort: any lookup failure falls back to full persist.
+    }
+  }
+  let chunksSkippedUnchanged = 0;
+  for (const [sourceUrl, info] of unchanged) {
+    bySource.delete(sourceUrl);
+    chunksSkippedUnchanged += info.chunks;
+  }
+  if (bySource.size === 0) {
+    return {
+      chunksStored: chunksSkippedUnchanged,
+      pagesStored: unchanged.size,
+      embeddedChunks: [...unchanged.values()].reduce((a, i) => a + i.embedded, 0),
+      chunksTruncated,
+      chunksSkippedUnchanged,
+    };
+  }
+
   // Embed everything up front; a provider failure must not lose the
   // knowledge itself — chunks then rely on keyword ranking.
   const allChunks = [...bySource.values()].flatMap((e) => e.chunks);
@@ -935,7 +991,14 @@ export async function persistCrawledPages(
       `beyond the per-crawl budget (${MAX_PERSIST_CHUNKS_PER_CRAWL}) were not indexed.`,
     );
   }
-  return { chunksStored, pagesStored: bySource.size, embeddedChunks, chunksTruncated };
+  return {
+    chunksStored: chunksStored + chunksSkippedUnchanged,
+    pagesStored: bySource.size + unchanged.size,
+    embeddedChunks: embeddedChunks
+      + [...unchanged.values()].reduce((a, i) => a + i.embedded, 0),
+    chunksTruncated,
+    chunksSkippedUnchanged,
+  };
 }
 
 /**

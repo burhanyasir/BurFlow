@@ -93,7 +93,7 @@ export default function UrlToMarkdownTool({ tool, placeholder, urlLabel, note }:
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 placeholder={placeholder}
-                className="w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] py-3 pl-10 pr-4 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-300)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition"
+                className="w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] py-3 pl-10 pr-4 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-500)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition"
               />
             </div>
             <p className="mt-1.5 text-xs text-[var(--color-neutral-400)]">
@@ -110,7 +110,7 @@ export default function UrlToMarkdownTool({ tool, placeholder, urlLabel, note }:
               onChange={(e) => setPasted(e.target.value)}
               placeholder="Paste the page HTML or text here — this always works, even when the site blocks fetching…"
               rows={6}
-              className="mt-2 w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-300)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition"
+              className="mt-2 w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-500)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition"
             />
           </div>
           <button

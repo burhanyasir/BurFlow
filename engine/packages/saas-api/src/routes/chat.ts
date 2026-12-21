@@ -253,9 +253,19 @@ function getBookingDraft(tenantId: string, sessionId: string): BookingDraft | nu
 function setBookingDraft(tenantId: string, sessionId: string, draft: BookingDraft | null) {
   const key = `${tenantId}:${sessionId}`;
   if (!draft) { bookingDrafts.delete(key); return; }
-  if (bookingDrafts.size > 5000) {
+  // Hard cap: keys are visitor-controlled (tenant:session) and the
+  // old sweep only evicted EXPIRED drafts, so fresh drafts grew the
+  // map without bound inside the 2h TTL (security7). Expired first,
+  // then oldest-inserted; re-insert refreshes eviction order.
+  bookingDrafts.delete(key);
+  if (bookingDrafts.size >= 5000) {
     const cutoff = Date.now() - BOOKING_DRAFT_TTL_MS;
     for (const [k, v] of bookingDrafts) if (v.ts < cutoff) bookingDrafts.delete(k);
+    while (bookingDrafts.size >= 5000) {
+      const oldest = bookingDrafts.keys().next().value;
+      if (oldest === undefined) break;
+      bookingDrafts.delete(oldest);
+    }
   }
   bookingDrafts.set(key, { draft, ts: Date.now() });
 }

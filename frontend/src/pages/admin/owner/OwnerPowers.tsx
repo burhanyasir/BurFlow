@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Activity, Eye, RefreshCw } from 'lucide-react';
 import { API_BASE } from '../../../lib/api-client';
 import { DayBars, HBar } from '../../../components/dash/charts';
+import { ownerVisitorFunnelRows } from '../../../lib/business-kind-core';
 
 /**
  * Owner powers: platform health at a glance, any business's visitor
@@ -131,16 +132,10 @@ export default function OwnerPowers({ tenants, notify }: {
     }
   };
 
-  const stage = (type: string) =>
-    visitors?.stages?.find((s: any) => s.type === type)?.sessions ?? 0;
-  const funnel = visitors ? [
-    { label: 'Visited', value: stage('page_view') || visitors.totalSessions || 0 },
-    { label: 'Looked at a product', value: stage('product_view') },
-    { label: 'Added to cart', value: stage('add_to_cart') },
-    { label: 'Reached checkout', value: stage('checkout_view') },
-    { label: 'Opened chat', value: stage('widget_open') },
-    { label: 'Sent a message', value: stage('message_sent') },
-  ].filter((r, i) => i === 0 || r.value > 0) : [];
+  // Rows follow the server-gated summary: Bought (order feed +
+  // recorded sales) and booking/demo appear only where that
+  // business type actually has them — never cross-vertical.
+  const funnel = visitors ? ownerVisitorFunnelRows(visitors) : [];
   const funnelMax = Math.max(...funnel.map((r) => r.value), 1);
   const daily = (visitors?.dailySessions || []).slice(-14);
 

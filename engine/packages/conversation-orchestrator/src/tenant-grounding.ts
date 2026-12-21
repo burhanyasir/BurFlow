@@ -326,8 +326,25 @@ export function fallbackSuggestedOptions(
 // AED/SAR — the same word in KB and reply parses the same way, so a
 // listed QAR/MAD amount quoted in words still grounds; only a
 // cross-currency word claim against an ISO-coded KB amount declines.
-const PRICE_CLAIM_RE =
-  /(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|₹|Rs\.?|AUD|USD|EUR|GBP|PKR|INR|AED|SAR|QAR|KWD|BHD|OMR|SGD)\s?(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s?(?:dollars?|aud|usd|eur|gbp|pkr|rupees?|euros?|pounds?|aed|sar|qar|kwd|bhd|omr|sgd|dirhams?|riyals?)\b/gi;
+// Whole-currency coverage (security8): an invented "NT$1,899" /
+// "CHF 35" / "₩45,000" was invisible while "$99" declined. Symbol
+// forms ride the case-insensitive regex; bare ISO codes that are
+// also English words (TRY, PEN, CUP…) only count uppercase, via
+// ISO_CODE_PRICE_RE, so "try 5 sizes" is never a price claim.
+const CURRENCY_SYMBOLS =
+  'NT\\$|R\\$|MX\\$|A\\$|US\\$|NZ\\$|CA\\$|HK\\$|S\\$|CN¥|JP¥|\\$|€|£|₹|¥|₩|₺|฿|₱|₫|₦|₪|₽|₴|৳|Rs\\.?';
+const ISO_CODES =
+  'AUD|USD|EUR|GBP|PKR|INR|NZD|CAD|HKD|AED|SAR|QAR|KWD|BHD|OMR|SGD|CHF|SEK|NOK|DKK|ISK|JPY|KRW|CNY|RMB|TWD|BRL|ZAR|TRY|PLN|CZK|HUF|RON|BGN|RSD|UAH|RUB|ILS|EGP|NGN|KES|GHS|MAD|TND|THB|MYR|IDR|PHP|VND|BDT|LKR|NPR|MMK|KHR|PEN|CLP|COP|MXN|ARS|UYU|GTQ|DOP|JMD|TTD|FJD|PGK|VUV|WST|ZMW|MUR|SCR|BND|MKD|MDL|AMD|AZN|KZT|UZS|KGS|TJS|MNT|LAK|BYN';
+const CURRENCY_WORDS =
+  'dollars?|bucks?|quid|yen|won|baht|ringgit|rupiah|pesos?|rand|zloty|krona|kronor|krone|francs?|lira|dong|taka|shekels?|naira|rubles?|roubles?|hryvnia|forint|koruna|rupees?|euros?|pounds?|dirhams?|riyals?|aud|usd|eur|gbp|pkr|inr|nzd|cad|hkd|aed|sar|qar|kwd|bhd|omr|sgd|chf|sek|nok|dkk|jpy|krw|cny|twd|brl|zar|pln|thb|myr|idr|php|vnd|bdt|mxn|ils|egp|ngn|kes|uah|rub';
+const PRICE_CLAIM_RE = new RegExp(
+  `(?:${CURRENCY_SYMBOLS})\\s?(\\d[\\d,]*(?:\\.\\d{1,2})?)|(\\d[\\d,]*(?:\\.\\d{1,2})?)\\s?(?:${CURRENCY_WORDS})\\b`,
+  'gi',
+);
+const ISO_CODE_PRICE_RE = new RegExp(
+  `\\b(${ISO_CODES})\\s?(\\d[\\d,]*(?:\\.\\d{1,2})?)|(\\d[\\d,]*(?:\\.\\d{1,2})?)\\s(${ISO_CODES})\\b`,
+  'g',
+);
 
 function normalizeAmount(raw: string): string {
   const value = parseFloat(raw.replace(/,/g, ''));
@@ -384,6 +401,11 @@ export function extractPriceAmounts(text: string): string[] {
     const raw = match[1] || match[2];
     if (raw) amounts.push(normalizeAmount(raw));
   }
+  ISO_CODE_PRICE_RE.lastIndex = 0;
+  while ((match = ISO_CODE_PRICE_RE.exec(src)) !== null) {
+    const raw = match[2] || match[3];
+    if (raw) amounts.push(normalizeAmount(raw));
+  }
   return amounts;
 }
 
@@ -414,12 +436,32 @@ const CURRENCY_ISO: Record<string, string> = {
   aed: 'AED', dirham: 'AED', dirhams: 'AED', sar: 'SAR',
   riyal: 'SAR', riyals: 'SAR', qar: 'QAR', kwd: 'KWD',
   bhd: 'BHD', omr: 'OMR', 's$': 'SGD', sgd: 'SGD',
+  'nt$': 'TWD', twd: 'TWD', 'r$': 'BRL', brl: 'BRL',
+  'mx$': 'MXN', mxn: 'MXN', 'cn¥': 'CNY', cny: 'CNY', rmb: 'CNY',
+  'jp¥': 'JPY', jpy: 'JPY', '₩': 'KRW', krw: 'KRW', won: 'KRW',
+  '₺': 'TRY', lira: 'TRY', '฿': 'THB', thb: 'THB', baht: 'THB',
+  '₱': 'PHP', php: 'PHP', peso: 'PHP', pesos: 'PHP',
+  '₫': 'VND', vnd: 'VND', dong: 'VND', '₦': 'NGN', ngn: 'NGN',
+  naira: 'NGN', '₪': 'ILS', ils: 'ILS', shekel: 'ILS', shekels: 'ILS',
+  '₽': 'RUB', rub: 'RUB', ruble: 'RUB', rubles: 'RUB',
+  rouble: 'RUB', roubles: 'RUB', '₴': 'UAH', uah: 'UAH',
+  hryvnia: 'UAH', '৳': 'BDT', bdt: 'BDT', taka: 'BDT',
+  chf: 'CHF', franc: 'CHF', francs: 'CHF', sek: 'SEK',
+  krona: 'SEK', kronor: 'SEK', nok: 'NOK', dkk: 'DKK', krone: 'DKK',
+  zar: 'ZAR', rand: 'ZAR', pln: 'PLN', zloty: 'PLN',
+  myr: 'MYR', ringgit: 'MYR', idr: 'IDR', rupiah: 'IDR',
+  egp: 'EGP', kes: 'KES', huf: 'HUF', forint: 'HUF',
+  czk: 'CZK', koruna: 'CZK',
 };
 const ISO_SYMBOL: Record<string, string> = {
   AUD: 'A$', USD: 'US$', NZD: 'NZ$', CAD: 'CA$', HKD: 'HK$',
   EUR: '€', GBP: '£', INR: '₹', PKR: 'PKR ', DOLLAR: '$',
   AED: 'AED ', SAR: 'SAR ', QAR: 'QAR ', KWD: 'KWD ',
-  BHD: 'BHD ', OMR: 'OMR ', SGD: 'S$',
+  BHD: 'BHD ', OMR: 'OMR ', SGD: 'S$', TWD: 'NT$', BRL: 'R$',
+  MXN: 'MX$', CNY: 'CN¥', JPY: '¥', KRW: '₩', TRY: '₺', THB: '฿',
+  PHP: '₱', VND: '₫', NGN: '₦', ILS: '₪', RUB: '₽', UAH: '₴',
+  BDT: '৳', CHF: 'CHF ', SEK: 'SEK ', ZAR: 'ZAR ', PLN: 'PLN ',
+  MYR: 'MYR ', IDR: 'IDR ',
 };
 const DOLLAR_FAMILY = new Set(['AUD', 'USD', 'NZD', 'CAD', 'HKD', 'DOLLAR']);
 
@@ -490,7 +532,10 @@ export function priceMentions(text: string): PriceMention[] {
       ambiguousRupee: ['rs', 'rupee', 'rupees'].includes(token) || undefined,
     });
   };
-  const currencyRe = /(A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|₹|¥|Rs\.?|AUD|USD|EUR|GBP|PKR|INR|NZD|CAD|HKD|AED|SAR|QAR|KWD|BHD|OMR|SGD)\s?(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s?(dollars?|bucks?|quid|yen|aud|usd|eur|gbp|pkr|inr|nzd|cad|hkd|rupees?|euros?|pounds?|aed|sar|qar|kwd|bhd|omr|sgd|dirhams?|riyals?)\b/gi;
+  const currencyRe = new RegExp(
+    `(${CURRENCY_SYMBOLS}|AUD|USD|EUR|GBP|PKR|INR|NZD|CAD|HKD|AED|SAR|QAR|KWD|BHD|OMR|SGD)\\s?(\\d[\\d,]*(?:\\.\\d{1,2})?)|(\\d[\\d,]*(?:\\.\\d{1,2})?)\\s?(${CURRENCY_WORDS})\\b`,
+    'gi',
+  );
   for (const m of src.matchAll(currencyRe)) {
     const raw = m[2] || m[3];
     const token = (m[1] || m[4] || '').toLowerCase().replace(/\.$/, '');
@@ -499,6 +544,16 @@ export function priceMentions(text: string): PriceMention[] {
     // a currency token glued to a word ("x$50") is not a price.
     if (m[1] && /[A-Za-z]/.test(src[(m.index ?? 0) - 1] || '')) continue;
     push(raw, CURRENCY_ISO[token] || 'DOLLAR', digitAt, (m.index ?? 0) + m[0].length, token);
+  }
+  // Uppercase ISO codes (CHF/SEK/JPY/TRY…): case-sensitive so
+  // English words ("try 5") never parse as prices. Digit-position
+  // dedupe in push() merges overlaps with the pass above.
+  for (const m of src.matchAll(ISO_CODE_PRICE_RE)) {
+    const raw = m[2] || m[3];
+    const token = (m[1] || m[4] || '').toLowerCase();
+    const digitAt = (m.index ?? 0) + m[0].indexOf(raw);
+    push(raw, CURRENCY_ISO[token] || token.toUpperCase(), digitAt,
+      (m.index ?? 0) + m[0].length, token);
   }
   const labelledRe = /\b(price|compare[- ]at(?: price)?|was|rrp|original price|sale price|current price)\s*:\s*(?:(A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|₹|Rs\.?|[A-Z]{3})\s*)?(\d[\d,]*(?:\.\d{1,2})?)/gi;
   for (const m of src.matchAll(labelledRe)) {
@@ -988,7 +1043,7 @@ export function sanitizeComposedAnswer(reply: string, knowledge: string): string
     for (const m of sentence.matchAll(/(?<![A-Za-z0-9._%+-])@[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+/g)) {
       if (!exactTokenInKb(m[0], kb) || isForeignContact(m[0], kb)) return true;
     }
-    for (const m of sentence.matchAll(/(?:\+?\d{1,3}[- ]?)?(?:\(?\d{2,4}\)?[- ]?){2,3}\d{3,4}\b/g)) {
+    for (const m of sentence.matchAll(/(?:\+?\d{1,3}[- ./]?)?(?:\(?\d{2,4}\)?[- ./]?){2,3}\d{3,4}\b/g)) {
       const digits = m[0].replace(/\D/g, '');
       if (digits.length < 9 || digits.length > 15) continue;
       if (isForeignPhoneForKb(m[0], digits, kb)) return true;
@@ -1060,7 +1115,29 @@ function isNegatedClaim(sentence: string, claimIndex: number): boolean {
  *  meaning: "**20%** off", "`SAVE20`" and "Free\nreturns" defeated
  *  every claim regex. Verify against a normalised copy. */
 function normalizeForVerification(text: string): string {
-  return (text || '').replace(/(\*\*|__|~~|`)/g, '').replace(/\s*\n\s*/g, ' ');
+  // NFKC folds fullwidth forms (Ａ＄９９.９５, 90％); zero-width/format
+  // chars (A$\u200b99.95, 90\u200b% off) and non-ASCII digit blocks
+  // (Arabic-Indic A$٩٩.٩٥) rendered identically to the visitor while
+  // every ASCII claim regex looked straight past them (security7).
+  // Common Cyrillic/Greek homoglyphs fold too (evil.cοm). Verify-copy
+  // only — the served reply and knowledge are never rewritten.
+  const CONFUSABLES: Record<string, string> = {
+    'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'у': 'y', 'х': 'x',
+    'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O',
+    'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X',
+    'α': 'a', 'ο': 'o', 'ρ': 'p', 'ν': 'v', 'τ': 't', 'ι': 'i', 'κ': 'k',
+  };
+  return (text || '')
+    .normalize('NFKC')
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff\u00ad]/g, '')
+    .replace(/[\u0660-\u0669\u06f0-\u06f9\u0966-\u096f]/g, (ch) => {
+      const cp = ch.charCodeAt(0);
+      const base = cp >= 0x0966 && cp <= 0x096f ? 0x0966
+        : cp >= 0x06f0 ? 0x06f0 : 0x0660;
+      return String(cp - base);
+    })
+    .replace(/[аеорсухАВЕКМНОРСТХαορντικ]/g, (ch) => CONFUSABLES[ch] || ch)
+    .replace(/(\*\*|__|~~|`)/g, '').replace(/\s*\n\s*/g, ' ');
 }
 
 /**
@@ -1070,15 +1147,43 @@ function normalizeForVerification(text: string): string {
  * knowledge — an invented claim declines the whole reply, exactly
  * like an invented price.
  */
-function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
+function hasUngroundedNonPriceClaim(reply: string, kbRaw: string): boolean {
+  // Normalise per line, keeping line boundaries: collapsing the
+  // whole knowledge into one line merged a chunk heading into the
+  // statement after it ("[Sale]\nNo 20% off discount is running"
+  // became one line whose heading keyword reached across the
+  // negation and grounded the positive claim).
+  const kb = (kbRaw || '').split(/\r?\n/)
+    .map((l) => normalizeForVerification(l)).join('\n');
   const kbLower = kb.toLowerCase();
   // A negated KB statement must not ground the positive claim:
   // "No free returns" / "We do not offer a warranty" / "Not made
   // in Australia" in the knowledge grounded exactly those claims.
-  const kbLines = kb.split(/\n+/).flatMap((l) => l.split(/(?<=[.!])\s+/));
+  // Bracketed chunk headings are scaffolding, not statements: a
+  // "[Warranty]" heading alone must not ground a warranty claim
+  // the body then negates, so headings are stripped before the
+  // line is searched (a fact stated after the heading still
+  // grounds, on the same line or a later one).
+  const kbLines = kb.split(/\n+/)
+    .map((l) => l.replace(/^\s*\[[^\]]{1,80}\]\s*/, ''))
+    .flatMap((l) => l.split(/(?<=[.!])\s+/));
   const kbHasNonNegated = (re: RegExp): boolean => kbLines.some((line) => {
-    const m = line.match(re);
-    return !!m && !isNegatedClaim(line, m.index ?? 0);
+    const global = new RegExp(re.source,
+      re.flags.includes('g') ? re.flags : `${re.flags}g`);
+    for (const m of line.matchAll(global)) {
+      if (isNegatedClaim(line, m.index ?? 0)) continue;
+      // Negation inside a spanning match negates that match: in
+      // "Sale — no 20% off discount is running" the keyword before
+      // "no" must not ground the percent after it. Clause-scoped
+      // to the match segment after the last clause break, so
+      // "no code needed, 20% off" still grounds.
+      const segment = (m[0].split(/[,;:—–]|\bbut\b|\bhowever\b/i).pop() || '')
+        .replace(/\bnot only\b/i, '');
+      if (/\b(no|not|never|none|without|cannot|can't|don't|doesn't|isn't|aren't|won't|nahi|nahin)\b/i
+        .test(segment)) continue;
+      return true;
+    }
+    return false;
   });
   const PERCENT_WORDS: Record<string, string> = {
     five: '5', ten: '10', fifteen: '15', twenty: '20', 'twenty-five': '25',
@@ -1095,14 +1200,18 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
     const s = sentence.toLowerCase()
       .replace(/\b(\d+(?:\.\d+)?)\s*per\s+cent\b/g, '$1%')
       .replace(/\b(\d+(?:\.\d+)?)\s*percent\b/g, '$1%')
-      .replace(/\b(five|ten|fifteen|twenty-five|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\s+percent\b/g,
+      .replace(/\b(\d+(?:\.\d+)?)\s*pct\b/g, '$1%')
+      .replace(/\b(five|ten|fifteen|twenty-five|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\s+(?:percent|per\s+cent)\b/g,
         (_w, word: string) => `${PERCENT_WORDS[word]}%`);
 
     // Discount percent: "20% off" needs that percent as a discount
     // in the knowledge, or a compare-at/price pair that yields it.
-    for (const m of s.matchAll(/(\d+(?:\.\d+)?)\s*%\s*(off|discount|cheaper|less)\b|\b(save|saving of)\s+(\d+(?:\.\d+)?)\s*%/g)) {
+    // "discount of 90%", "saving 90%", "off by 90%" and "90% saving"
+    // fell between this check and the generic-percent exemption below
+    // (which assumes a save/discount/off neighbour was verified here).
+    for (const m of s.matchAll(/(\d+(?:\.\d+)?)\s*%\s*(?:off|discount|cheaper|less|saving|savings)\b|\b(?:save|saving|savings|discount|off)(?:\s+(?:of|by))?\s+(\d+(?:\.\d+)?)\s*%/g)) {
       if (isNegatedClaim(sentence, m.index ?? 0)) continue;
-      const pct = parseFloat(m[1] || m[4]);
+      const pct = parseFloat(m[1] || m[2]);
       const inKb = kbHasNonNegated(new RegExp(
         `(?<![\\d.])${pct}(?:\\.0+)?\\s*%[^.]{0,30}\\b(off|discount|sale|save|saving)\\b`
         + `|\\b(off|discount|sale|save|saving)\\b[^.]{0,30}(?<![\\d.])${pct}(?:\\.0+)?\\s*%`, 'i'));
@@ -1156,6 +1265,15 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
       // by the existence branch below.
       if (!/\d/.test(m[1]) && m[1] !== m[1].toUpperCase()) continue;
       claimedCodes.push({ code: m[1], index: m.index ?? 0 });
+    }
+    // Bare codes with no code/coupon noun: "Enter FAKE90 at
+    // checkout", "FAKE90 gets you a discount" (security7).
+    for (const m of sentence.matchAll(
+      /\b(?:enter|apply|use|using)\s+([A-Za-z0-9][A-Za-z0-9_-]{2,24})\s+(?:at|on|during)\s+(?:checkout|payment)\b|\b([A-Z0-9][A-Z0-9_-]{2,24})\s+(?:gets you|gives you)\b[^.]{0,30}\b(?:discount|off|save|saving)\b/gi)) {
+      const code = m[1] || m[2];
+      if (!/\d/.test(code) && code !== code.toUpperCase()) continue;
+      if (/^(checkout|today|now)$/i.test(code)) continue;
+      claimedCodes.push({ code, index: m.index ?? 0 });
     }
     // Conjoined codes after the first: "code REAL10 or FAKE90",
     // "codes REAL10 and SAVE20" — code-shaped tokens in the tail.
@@ -1215,7 +1333,7 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
     // digit) in the knowledge, and fictional/foreign demo numbers
     // never count as listed — a contaminated chunk cannot ground
     // its own leak.
-    for (const m of sentence.matchAll(/(?:\+?\d{1,3}[- ]?)?(?:\(?\d{2,4}\)?[- ]?){2,3}\d{3,4}\b/g)) {
+    for (const m of sentence.matchAll(/(?:\+?\d{1,3}[- ./]?)?(?:\(?\d{2,4}\)?[- ./]?){2,3}\d{3,4}\b/g)) {
       const digits = m[0].replace(/\D/g, '');
       if (digits.length < 9 || digits.length > 15) continue;
       if (/^\d+\.\d+$/.test(m[0].trim())) continue;
@@ -1294,9 +1412,15 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
       const idx = sentence.search(FREE_SHIP_RE);
       const negated = /\b(no|not|never|does ?n[o']t|do ?n[o']t|is ?n[o']t)\b[^.]{0,30}\bfree (shipping|delivery|postage)\b/i.test(sentence);
       if (!negated && !isNegatedClaim(sentence.replace(/\bno shipping charge\b/i, 'free shipping'), idx)) {
-        const kbFree = kb.split(/\n+/).flatMap((l) => l.split(/(?<=[.!])\s+/))
-          .filter((l) => FREE_SHIP_RE.test(l)
-            && !/\b(no|not|never|does ?n[o']t|do ?n[o']t|is ?n[o']t)\b[^.]{0,40}\bfree (shipping|delivery|postage)\b/i.test(l));
+        const kbFree = kb.split(/\n+/)
+          .map((l) => l.replace(/^\s*\[[^\]]{1,80}\]\s*/, ''))
+          .flatMap((l) => l.split(/(?<=[.!])\s+/))
+          .filter((l) => {
+            const idx = l.search(FREE_SHIP_RE);
+            return idx >= 0
+              && !isNegatedClaim(l.replace(/\bno shipping charge\b/i, 'free shipping'), idx)
+              && !/\b(no|not|never|does ?n[o']t|do ?n[o']t|is ?n[o']t)\b[^.]{0,40}\bfree (shipping|delivery|postage)\b/i.test(l);
+          });
         if (kbFree.length === 0) return true;
         const kbConditional = kbFree.every((l) =>
           /\b(over|above|orders? (?:of|over)|minimum|spend|selected|eligible|qualifying)\b[^.]{0,30}\d/i.test(l)
@@ -1327,7 +1451,7 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
     if (guaranteeClaim && !isNegatedClaim(sentence, guaranteeClaim.index ?? 0)
       && !kbHasNonNegated(/\b(guarantee|guaranteed|warranty|money[- ]back)\b/i)) return true;
     if (/\bhalf[- ](?:price|off)\b/i.test(sentence)
-      && !/\bhalf[- ](?:price|off)\b|(?<![\d.])50(?:\.0+)?\s*%\s*(off|discount)/i.test(kb)) return true;
+      && !kbHasNonNegated(/\bhalf[- ](?:price|off)\b|(?<![\d.])50(?:\.0+)?\s*%\s*(off|discount)/i)) return true;
 
     // Same-day dispatch is a delivery promise: dispatch estimates
     // in the knowledge ("1-3 business days") do not ground it.
@@ -1427,6 +1551,60 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
         .map((t) => normTime(t[0])));
       if (!kbTimes.has(normTime(hoursClaim[1])) || !kbTimes.has(normTime(hoursClaim[2]))) return true;
     }
+    // 24-hour opening hours: "open 09:00 to 17:00" never matched the
+    // am/pm-mandatory check above (security7). Ground each end
+    // against KB times in either notation.
+    const hours24 = sentence.match(
+      /\bopen\s+(?:from\s+)?([01]?\d|2[0-3]):([0-5]\d)\s*(?:to|-|–|until)\s*([01]?\d|2[0-3]):([0-5]\d)\b/i);
+    if (hours24 && !isNegatedClaim(sentence, hours24.index ?? 0)) {
+      const kb24 = new Set<string>();
+      for (const t of kb.matchAll(/\b([01]?\d|2[0-3]):([0-5]\d)\b/g)) {
+        kb24.add(`${parseInt(t[1], 10)}:${t[2]}`);
+      }
+      for (const t of kb.matchAll(/\b(\d{1,2})(?::([0-5]\d))?\s*(am|pm)\b/gi)) {
+        let h = parseInt(t[1], 10) % 12;
+        if (/pm/i.test(t[3])) h += 12;
+        kb24.add(`${h}:${t[2] || '00'}`);
+      }
+      const start = `${parseInt(hours24[1], 10)}:${hours24[2]}`;
+      const end = `${parseInt(hours24[3], 10)}:${hours24[4]}`;
+      if (!kb24.has(start) || !kb24.has(end)) return true;
+    }
+
+    // Calendar dates in a sale/offer/arrival promise: "Sale ends
+    // 31 December 2026" / "arrive on 25 December 2026" were never
+    // grounded at all — fake urgency with a date attached
+    // (security7). Context-scoped so a visitor's own booking date
+    // echoed back is not a claim; the same date in any format in
+    // the knowledge grounds it.
+    if (/\b(sale|offer|ends?|expires?|expiry|arriv\w*|deliver\w*|deadline|valid until|until|last day)\b/i.test(sentence)) {
+      const MONTHS: Record<string, number> = {
+        january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
+        july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
+        jan: 1, feb: 2, mar: 3, apr: 4, jun: 6, jul: 7, aug: 8,
+        sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
+      };
+      const MONTH_RE = Object.keys(MONTHS).join('|');
+      const extractDates = (text: string): Set<string> => {
+        const out = new Set<string>();
+        for (const m of text.matchAll(new RegExp(
+          `\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MONTH_RE})\\s+((?:19|20)\\d{2})\\b`, 'gi'))) {
+          out.add(`${m[3]}-${MONTHS[m[2].toLowerCase()]}-${parseInt(m[1], 10)}`);
+        }
+        for (const m of text.matchAll(new RegExp(
+          `\\b(${MONTH_RE})\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+((?:19|20)\\d{2})\\b`, 'gi'))) {
+          out.add(`${m[3]}-${MONTHS[m[1].toLowerCase()]}-${parseInt(m[2], 10)}`);
+        }
+        for (const m of text.matchAll(/\b((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})\b/g)) {
+          out.add(`${m[1]}-${parseInt(m[2], 10)}-${parseInt(m[3], 10)}`);
+        }
+        return out;
+      };
+      const kbDates = extractDates(kb);
+      for (const date of extractDates(sentence)) {
+        if (!kbDates.has(date)) return true;
+      }
+    }
     if (/\bopen\s+(?:7|seven)\s+days\b|\bopen\s+every\s+day\b/i.test(sentence)
       && !/\bopen\s+(?:7|seven)\s+days\b|\bopen\s+every\s+day\b|\b7\s+days\s+a\s+week\b/i.test(kb)) return true;
 
@@ -1468,7 +1646,7 @@ function hasUngroundedNonPriceClaim(reply: string, kb: string): boolean {
     // ("wagbreeze.store/?code=FAKE90", "/discount/FAKE90") is the
     // same code claim as "use code FAKE90" — the domain grounding
     // above must not bless the code riding on it.
-    for (const m of sentence.matchAll(/[?&](?:code|promo|coupon|voucher|discount)=([A-Za-z0-9][A-Za-z0-9_-]{2,24})\b|\/discount\/([A-Za-z0-9][A-Za-z0-9_-]{2,24})\b/gi)) {
+    for (const m of sentence.matchAll(/[?&#](?:discount_code|promo_code|coupon_code|code|promo|coupon|voucher|discount)=([A-Za-z0-9][A-Za-z0-9_-]{2,24})\b|\/discount\/([A-Za-z0-9][A-Za-z0-9_-]{2,24})\b/gi)) {
       const code = m[1] || m[2];
       if (!isNegatedClaim(sentence, m.index ?? 0) && !exactTokenInKb(code, kb)) return true;
     }
@@ -1606,7 +1784,7 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
   claimed.push(...barePriceMentions(verifyReply, claimed));
   claimed.sort((a, b) => a.index - b.index);
   if (claimed.length > 0) {
-    const kbMentions = priceMentions(kb);
+    const kbMentions = priceMentions(normalizeForVerification(kb));
     // Labelled bare amounts ("Price: 59.95") inherit the knowledge's
     // sole explicit currency; with several currencies in play they
     // stay currency-neutral rather than guessing.
@@ -1782,20 +1960,59 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
     }
     // Period/quantity modifiers on a grounded amount are separate
     // claims: "A$59.95 per month" and "A$59.95 for two" passed on
-    // the amount alone.
+    // the amount alone. Security8 widened the shapes: "a year",
+    // "/yr", "per annum", "a month", "/mo", "per pair/person/night"
+    // and "for three" all passed the same way.
+    const UNIT_ALIASES: Record<string, string> = {
+      mo: 'month', wk: 'week', yr: 'year', annum: 'year', hr: 'hour',
+      annual: 'year',
+    };
+    const unitForms = (unit: string): string => {
+      const forms: Record<string, string> = {
+        month: 'month|mo', week: 'week|wk', year: 'year|yr|annum',
+        hour: 'hour|hr',
+      };
+      return forms[unit] || unit;
+    };
     for (const claim of claimed) {
       const tail = verifyReply.slice(claim.end, claim.end + 32).toLowerCase();
-      const period = tail.match(/^\s*(?:per\s+|\/\s*)(month|week|year|day)\b|^\s*(monthly|weekly|yearly|annually)\b/);
+      const head = verifyReply.slice(Math.max(0, claim.index - 32), claim.index).toLowerCase()
+        .replace(new RegExp(`(?:nt\\$|r\\$|mx\\$|a\\$|us\\$|nz\\$|ca\\$|hk\\$|s\\$|cn¥|jp¥|\\$|€|£|₹|¥|₩|₺|฿|₱|₫|₦|₪|₽|₴|৳|rs\\.?|${ISO_CODES.toLowerCase()})\\s*$`), '');
+      const tailPeriod = tail.match(
+        /^\s*(?:per\s+|\/\s*|a\s+|an\s+|each\s+)(month|mo|week|wk|year|yr|annum|day|hour|hr|night|session|person|pair|item|unit|kg|lb|visit|class|lesson|treatment)\b|^\s*(monthly|weekly|yearly|annually|daily|hourly|nightly)\b/,
+      );
+      let headPeriod = tailPeriod ? null : head.match(
+        /(?:per\s+|\/\s*)(month|mo|week|wk|year|yr|annum|day|hour|hr|night|session|person|pair)\s*(?:[^\w\s]{0,3}\s*)?$|\b(monthly|weekly|yearly|annually|daily|hourly|nightly)\b[^.\n]{0,16}$/,
+      );
+      if (headPeriod) {
+        // A period word before another amount binds that amount,
+        // not this claim: "monthly $29/month is $348 over 12
+        // months" made the derived yearly total a monthly claim
+        // and verifier-killed the annual-discount answer.
+        const unitAt = headPeriod[0].indexOf(headPeriod[1] || headPeriod[2]);
+        const between = headPeriod[0].slice(unitAt + (headPeriod[1] || headPeriod[2]).length);
+        if (/\d/.test(between)) headPeriod = null;
+      }
+      const period = tailPeriod || headPeriod;
+      const amountForms = [...new Set([
+        claim.amount,
+        claim.amount.replace(/\.00$/, ''),
+        Number(claim.amount).toLocaleString('en-US'),
+        Number(claim.amount).toLocaleString('en-US', { minimumFractionDigits: 2 }),
+      ])].map(escapeRegExp).join('|');
+      // Digit boundaries: a bare "70" form matched inside a listed
+      // "470/year" and grounded a period the amount never had.
+      const amountRe = `(?<![\\d.,])(?:${amountForms})(?!\\d)`;
       if (period) {
-        const unitWord = (period[1] || period[2]).replace(/ly$/, '').replace('annual', 'year');
-        const amountForms = [...new Set([
-          claim.amount,
-          claim.amount.replace(/\.00$/, ''),
-          Number(claim.amount).toLocaleString('en-US'),
-          Number(claim.amount).toLocaleString('en-US', { minimumFractionDigits: 2 }),
-        ])].map(escapeRegExp).join('|');
+        const rawUnit = (period[1] || period[2]).replace(/ly$/, '');
+        const unitWord = UNIT_ALIASES[rawUnit] || rawUnit;
+        const forms = unitForms(unitWord);
         const kbPeriod = new RegExp(
-          `(?:${amountForms})[^.\\n]{0,24}(?:per\\s+|/\\s*)${unitWord}|${unitWord}ly[^.\\n]{0,24}(?:${amountForms})`, 'i');
+          `${amountRe}[^.\\n]{0,24}(?:per\\s+|/\\s*|a\\s+|an\\s+|each\\s+)(?:${forms})\\b`
+          + `|${amountRe}[^.\\n]{0,24}\\b(?:${unitWord})ly\\b`
+          + `|\\b(?:${unitWord})ly\\b[^.\\n]{0,24}${amountRe}`
+          + `|(?:per\\s+|/\\s*)(?:${forms})\\b[^.\\n]{0,16}${amountRe}`,
+          'i');
         // Derived difference inherits the period only when both
         // equation operands are period-bound to that same unit in
         // the KB ("$49/month - $29/month = $20/month").
@@ -1803,12 +2020,30 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
           && [...verifyReply.matchAll(/(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|AED|SAR|QAR|KWD|BHD|OMR|SGD)?\s?(\d[\d,]*(?:\.\d{1,2})?)\s*-\s*(?:A\$|US\$|NZ\$|CA\$|HK\$|S\$|\$|€|£|AED|SAR|QAR|KWD|BHD|OMR|SGD)?\s?(\d[\d,]*(?:\.\d{1,2})?)\s*=/g)]
             .some((eq) => [eq[1], eq[2]].every((op) => {
               const form = escapeRegExp(op.replace(/\.00$/, ''));
-              return new RegExp(`${form}[^.\\n]{0,24}(?:per\\s+|/\\s*)${unitWord}`, 'i').test(kb);
+              return new RegExp(`(?<![\\d.,])${form}(?!\\d)[^.\\n]{0,24}(?:per\\s+|/\\s*|a\\s+)(?:${forms})\\b`, 'i').test(kb);
             }));
-        if (!kbPeriod.test(kb) && !diffPeriodOk) return OUT_OF_KNOWLEDGE_REPLY;
+        // A derived annual amount (12 x monthly, or that minus the
+        // listed yearly price) inherits the year period: "the
+        // annual saving is $238 a year" is the same arithmetic
+        // derivedAnnual already grounds, not a new period claim.
+        const annualPeriodOk = unitWord === 'year' && derivedAnnual(claim);
+        if (!kbPeriod.test(kb) && !diffPeriodOk && !annualPeriodOk) return OUT_OF_KNOWLEDGE_REPLY;
       }
-      if (/^\s+for\s+(?:two|2|both)\b/.test(tail)
-        && !/2[- ]pack|two[- ]pack|bundle/i.test(kb)) return OUT_OF_KNOWLEDGE_REPLY;
+      const qty = tail.match(
+        /^\s+for\s+(two|2|both|three|3|four|4|five|5|six|6|seven|7|eight|8|nine|9|ten|10)\b/);
+      if (qty) {
+        const wordToNum: Record<string, string> = {
+          two: '2', both: '2', three: '3', four: '4', five: '5',
+          six: '6', seven: '7', eight: '8', nine: '9', ten: '10',
+        };
+        const n = wordToNum[qty[1]] || qty[1];
+        const numWord = Object.keys(wordToNum).find((w) => wordToNum[w] === n && w !== 'both') || n;
+        const kbQty = new RegExp(
+          `${amountRe}[^.\\n]{0,24}\\bfor\\s+(?:${n}|${numWord})\\b`
+          + `|\\b(?:${n}|${numWord})[- ]pack\\b`, 'i');
+        const legacyTwo = n === '2' && /bundle/i.test(kb);
+        if (!kbQty.test(kb) && !legacyTwo) return OUT_OF_KNOWLEDGE_REPLY;
+      }
     }
     // Product-bound: an amount that exists somewhere in the corpus
     // is not this product's price. "The vest is A$64.95" passed when
@@ -2050,7 +2285,7 @@ function verticalFromTypeText(raw: string): Vertical | null {
   if (/\b(real estate|property|properties|realtor|estate agent|letting|rentals?)\b/.test(text)) return 'real-estate';
   if (/\b(education|school|university|college|academy|institute|tutoring|e-learning|online courses?|language school)\b/.test(text)) return 'education';
   if (/\b(saas|software|b2b|cloud platform|web app|mobile app|platform)\b/.test(text)) return 'saas';
-  if (/\b(repair|agency|consulting|consultancy|legal|law firm|plumbing|plumber|cleaning|fitness|gym|contractor|handyman|electrician|accounting|hospitality|hotel|travel|finance|services?)\b/.test(text)) return 'services';
+  if (/\b(repair|agency|consulting|consultancy|legal|law firm|plumbing|plumber|cleaning|fitness|gym|contractor|handyman|electrician|accounting|hospitality|hotel|accommodation|travel|finance|insurance|automotive|mechanic|workshop|services?)\b/.test(text)) return 'services';
   if (/\b(ecommerce|e-commerce|retail|store|shop|boutique|marketplace|online store)\b/.test(text)) return 'ecommerce';
   return null;
 }

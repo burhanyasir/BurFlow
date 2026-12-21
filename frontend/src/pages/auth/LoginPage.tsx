@@ -4,6 +4,7 @@ import { AuthLayout } from './AuthLayout';
 import { useAuth } from '../../lib/auth-context';
 import { useToast } from '../../components/ui/Toast';
 import { GoogleButton, AuthDivider } from './GoogleButton';
+import { authClient } from '../../lib/auth-client';
 
 export default function LoginPage() {
   const { login } = useAuth();
@@ -16,6 +17,12 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  // Set when login is refused only because the email is unverified
+  // (REQUIRE_EMAIL_VERIFICATION on): the user has no session, so the
+  // only way back in is a fresh verification link by email.
+  const [needsVerification, setNeedsVerification] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [resent, setResent] = useState(false);
   const [errors, setErrors] = useState<{ email?: string; password?: string }>({});
 
   function validate() {
@@ -36,9 +43,27 @@ export default function LoginPage() {
       addToast('Welcome back to BurFlow.', 'success');
       navigate(from, { replace: true });
     } catch (err: any) {
-      addToast(err.message || 'Login failed', 'error');
+      if (err?.code === 'EMAIL_NOT_VERIFIED') {
+        setNeedsVerification(true);
+        setResent(false);
+      } else {
+        addToast(err.message || 'Login failed', 'error');
+      }
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleResendVerification() {
+    if (resending || !email.trim()) return;
+    setResending(true);
+    try {
+      await authClient.resendVerificationByEmail(email.trim());
+      setResent(true);
+    } catch (err: any) {
+      addToast(err.message || 'Could not send the verification email. Please try again in a few minutes.', 'error');
+    } finally {
+      setResending(false);
     }
   }
 
@@ -76,7 +101,7 @@ export default function LoginPage() {
             id="login-email"
             type="email"
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            onChange={(e) => { setEmail(e.target.value); setNeedsVerification(false); setResent(false); }}
             className="h-10 w-full rounded-[var(--radius-md)] border border-[var(--color-neutral-200)] bg-[var(--color-neutral-100)] px-3 text-sm text-[var(--color-neutral-900)] placeholder:text-[var(--color-neutral-500)] hover:border-[var(--color-neutral-300)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition-all duration-150"
             placeholder="you@company.com"
             autoComplete="email"
@@ -143,6 +168,24 @@ export default function LoginPage() {
             Forgot password?
           </Link>
         </div>
+
+        {needsVerification && (
+          <div className="rounded-[var(--radius-md)] border border-[var(--color-error-500)]/40 bg-[var(--color-error-500)]/10 px-3 py-2.5 text-sm text-[var(--color-neutral-900)]" role="alert">
+            <p>Please verify your email address before logging in. Check your inbox for the verification link.</p>
+            {resent ? (
+              <p className="mt-2">If that email is registered and unverified, a new verification link has been sent.</p>
+            ) : (
+              <button
+                type="button"
+                onClick={handleResendVerification}
+                disabled={resending}
+                className="mt-2 font-semibold text-[var(--color-accent-600)] hover:text-[var(--color-accent-700)] disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {resending ? 'Sending...' : 'Resend verification email'}
+              </button>
+            )}
+          </div>
+        )}
 
         <button
           type="submit"

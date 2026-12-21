@@ -19,7 +19,7 @@ const STATUSES = [
 export default function KnowledgePage() {
   return (
     <div className="relative min-h-screen bg-obsidian text-white">
-      <Seo title="Knowledge Management" description="Manage the documents and sources your chatbot learns from — uploads, website crawls, chunking, and retrieval." path="/docs/knowledge" />
+      <Seo title="Knowledge Management" description="Manage the documents and sources your AI sales agent learns from — uploads, website crawls, chunking, and retrieval." path="/docs/knowledge" />
       <div className="pt-20 px-4 max-w-4xl mx-auto">
         <nav className="flex items-center gap-2 text-sm text-white/50">
           <Link to="/docs" className="hover:text-white transition-colors">Docs Home</Link>

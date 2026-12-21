@@ -12,6 +12,43 @@ const logger = createLogger('saas-api:agent-chat');
 
 const AGENT_DISCONNECT_GRACE_MS = 30_000;
 
+// Agent presence streams: each holds a socket + heartbeat timer.
+// The visitor stream is capped (20/IP + 200/tenant) for exactly this
+// reason; the agent stream had no cap, so one staff token could hold
+// unbounded streams (security7). Legitimate use is one per inbox tab.
+export const MAX_AGENT_EVENT_STREAMS_PER_AGENT = 10;
+export const MAX_AGENT_EVENT_STREAMS_PER_TENANT = 100;
+export const MAX_AGENT_EVENT_STREAMS_PER_IP = 20;
+const agentStreamsByAgent = new Map<string, number>();
+const agentStreamsByTenant = new Map<string, number>();
+const agentStreamsByIp = new Map<string, number>();
+function acquireAgentEventStream(
+  agentKey: string, tenantId: string, ip: string,
+): (() => void) | null {
+  const byAgent = agentStreamsByAgent.get(agentKey) || 0;
+  const byTenant = agentStreamsByTenant.get(tenantId) || 0;
+  const byIp = agentStreamsByIp.get(ip) || 0;
+  if (byAgent >= MAX_AGENT_EVENT_STREAMS_PER_AGENT
+    || byTenant >= MAX_AGENT_EVENT_STREAMS_PER_TENANT
+    || byIp >= MAX_AGENT_EVENT_STREAMS_PER_IP) return null;
+  agentStreamsByAgent.set(agentKey, byAgent + 1);
+  agentStreamsByTenant.set(tenantId, byTenant + 1);
+  agentStreamsByIp.set(ip, byIp + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    for (const [map, key] of [
+      [agentStreamsByAgent, agentKey],
+      [agentStreamsByTenant, tenantId],
+      [agentStreamsByIp, ip],
+    ] as Array<[Map<string, number>, string]>) {
+      const next = (map.get(key) || 1) - 1;
+      if (next <= 0) map.delete(key); else map.set(key, next);
+    }
+  };
+}
+
 /** Timers for sessions pending release after an agent disconnects.
  *  Keyed by tenant + conversation: sessionId is visitor-supplied and
  *  repeats across tenants, so a bare-sessionId key let one tenant's
@@ -139,6 +176,12 @@ export function createAgentChatRoutes(
     const tenantId = req.tenantId!;
     const agentId = req.user!.sub;
 
+    const releaseStream = acquireAgentEventStream(
+      `${tenantId}\n${agentId}`, tenantId, req.ip || 'unknown');
+    if (!releaseStream) {
+      return res.status(429).json({ error: 'Too many agent event streams. Close a tab and retry.' });
+    }
+
     // If this agent reconnects within the grace period, cancel pending releases.
     cancelAllPendingReleases(tenantId, agentId);
 
@@ -158,7 +201,11 @@ export function createAgentChatRoutes(
     }, 15000);
     if (heartbeat.unref) heartbeat.unref();
 
+    let closed = false;
     const onClose = () => {
+      if (closed) return;
+      closed = true;
+      releaseStream();
       clearInterval(heartbeat);
       // Grace period: release each held session after AGENT_DISCONNECT_GRACE_MS
       // unless the agent reconnects in time (cancelAllPendingReleases will clear these timers).

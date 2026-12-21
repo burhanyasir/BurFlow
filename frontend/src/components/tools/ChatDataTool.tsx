@@ -121,7 +121,7 @@ export default function ChatDataTool({ tool, accept = '*', fileLabel = 'or uploa
             onChange={(e) => setText(e.target.value)}
             placeholder={placeholder}
             rows={12}
-            className="mt-2 w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-300)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition"
+            className="mt-2 w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-500)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition"
           />
           {fileName && <p className="text-xs text-[var(--color-neutral-500)]">Loaded: <span className="font-semibold">{fileName}</span></p>}
         </div>
@@ -177,7 +177,7 @@ export default function ChatDataTool({ tool, accept = '*', fileLabel = 'or uploa
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
             placeholder="Ask a question about the content…"
-            className="flex-1 rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-300)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition"
+            className="flex-1 rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-500)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition"
           />
           <button
             type="submit"

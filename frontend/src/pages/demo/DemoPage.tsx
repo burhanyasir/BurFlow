@@ -96,7 +96,7 @@ export default function DemoPage() {
     }
   };
 
-  const inputBase = 'w-full bg-[var(--color-neutral-0)] border border-[var(--color-neutral-200)] rounded-xl px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-300)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition';
+  const inputBase = 'w-full bg-[var(--color-neutral-0)] border border-[var(--color-neutral-200)] rounded-xl px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-500)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition';
 
   return (
     <>

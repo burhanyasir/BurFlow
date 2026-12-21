@@ -318,8 +318,37 @@ if (require.main === module) {
 // Main
 // ---------------------------------------------------------------------------
 
+/**
+ * Env preflight (scripts/validate-env.js) at every production boot.
+ * It previously ran NOWHERE in the deploy path — no start/build script
+ * invoked it — so its traps (REQUIRE_EMAIL_VERIFICATION lockout combo,
+ * resend.dev sender, invalid encryption key, split SMTP stack) never
+ * surfaced on Render; only a manual run would have shown them.
+ * Log-only by design: truly required vars already throw in saas-api
+ * index.ts, and exiting here over a degraded optional gate (e.g. the
+ * lockout combo) would turn a config mistake into an outage for every
+ * verified user too. validateEnv never prints values, only names.
+ */
+function runEnvPreflight(env = process.env, logFn = log) {
+  try {
+    const { validateEnv } = require('./validate-env');
+    const { errors, warnings } = validateEnv(env);
+    for (const warning of warnings) logFn('warn', `env preflight: ${warning}`);
+    for (const error of errors) logFn('error', `env preflight: ${error}`);
+    if (errors.length === 0 && warnings.length === 0) {
+      logFn('info', 'env preflight: all checks passed');
+    }
+    return { errors, warnings };
+  } catch (err) {
+    // Preflight must never block boot.
+    logFn('warn', 'env preflight failed to run', { error: err.message });
+    return { errors: [], warnings: [] };
+  }
+}
+
 async function main() {
   log('info', 'start-prod.js supervisor starting', { pid: process.pid });
+  runEnvPreflight();
 
   // 1. Run migration — fail fast if schema is not ready
   try {
@@ -344,4 +373,5 @@ module.exports = {
   heapCapOptions,
   orchestratorRestartDelayMs,
   ORCHESTRATOR_MAX_RESTARTS,
+  runEnvPreflight,
 };

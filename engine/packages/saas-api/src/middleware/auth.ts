@@ -117,10 +117,18 @@ const widgetConfigCache = new Map<string, { config: WidgetGateConfig; ts: number
 const TENANT_CACHE_TTL_MS = 60_000;
 const TENANT_CACHE_STALE_MS = 15 * 60_000;
 
-/** Drop cached tenant/widget-config rows (config save, tests). */
+/** Drop cached tenant/widget-config rows (config save, tests).
+ *  tenantCache is keyed by idOrSlug as supplied, so deleting only the
+ *  id key left a slug-keyed entry serving a suspended/deleted tenant
+ *  (security7): drop every alias of the tenant. */
 export function invalidateWidgetAuthCache(tenantId?: string): void {
-  if (tenantId) { tenantCache.delete(tenantId); widgetConfigCache.delete(tenantId); }
-  else { tenantCache.clear(); widgetConfigCache.clear(); }
+  if (tenantId) {
+    for (const [key, entry] of tenantCache) {
+      if (key === tenantId || entry.tenant.id === tenantId
+        || entry.tenant.slug === tenantId) tenantCache.delete(key);
+    }
+    widgetConfigCache.delete(tenantId);
+  } else { tenantCache.clear(); widgetConfigCache.clear(); }
 }
 
 function resolveTenant(tenantRepo: TenantRepository, idOrSlug: string): TenantLike | null {

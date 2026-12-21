@@ -77,7 +77,7 @@ export default function ConversationAnalysisPage() {
                 placeholder={'Visitor: Hi! How does pricing work?\nAgent: Hi! Plans start free; Starter is $29/mo…'}
                 rows={12}
                 spellCheck={false}
-                className="mt-2 w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 font-mono text-xs leading-relaxed text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-300)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition"
+                className="mt-2 w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 font-mono text-xs leading-relaxed text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-500)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition"
               />
               <p className="mt-1.5 text-xs text-[var(--color-neutral-400)]">
                 One line per message, prefixed with <span className="font-semibold">Visitor:</span> or <span className="font-semibold">Agent:</span>. Works with “User:”, “Customer:”, “Bot:”, “Support:” too.

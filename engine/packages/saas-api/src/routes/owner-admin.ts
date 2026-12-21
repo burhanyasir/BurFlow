@@ -15,8 +15,17 @@ import { billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-perio
 import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
 import { getVisitorFunnelSummary } from '../services/visitor-behavior';
 import { initialAllowedDomains, invalidateWidgetAuthCache } from '../middleware/auth';
+import { invalidateTenantCache } from '../middleware/tenant';
 
 const logger = createLogger('saas-api:owner-admin');
+
+/** A status change/delete must take effect now, not at cache TTL:
+ *  a suspended tenant kept minting widget tokens from the cached row
+ *  (security7). */
+function invalidateTenantCaches(tenantId: string): void {
+  invalidateWidgetAuthCache(tenantId);
+  invalidateTenantCache(tenantId);
+}
 
 const VALID_PLANS = ['free', 'starter', 'pro', 'professional', 'advanced', 'enterprise'];
 const VALID_STATUSES = ['active', 'trialing', 'past_due', 'cancelled', 'expired', 'paused'];
@@ -384,6 +393,7 @@ export function createOwnerAdminRoutes(
         : (status === 'active' || status === 'trialing') ? null : undefined;
       subRepo.update(tenantId, { status, ...(cancelledAt !== undefined ? { cancelledAt } : {}) });
       tenantRepo.update(tenantId, { subscriptionStatus: status });
+      invalidateTenantCaches(tenantId);
 
       createContextLogger(logger).info({ tenantId, status }, 'Owner updated subscription status');
       res.json({ ok: true, status });
@@ -434,6 +444,7 @@ export function createOwnerAdminRoutes(
 
       subRepo.update(tenantId, { status: 'cancelled', cancelledAt: now });
       tenantRepo.update(tenantId, { subscriptionStatus: 'cancelled' });
+      invalidateTenantCaches(tenantId);
 
       createContextLogger(logger).info({ tenantId }, 'Owner cancelled subscription');
       res.json({ ok: true, status: 'cancelled', cancelledAt: now });
@@ -460,6 +471,7 @@ export function createOwnerAdminRoutes(
 
       subRepo.update(tenantId, { plan: plan as any, status: 'active', currentPeriodStart: now, currentPeriodEnd: end, trialEnd: null, cancelledAt: null });
       tenantRepo.update(tenantId, { plan: plan as any, subscriptionStatus: 'active', subscriptionPeriodEnd: end });
+      invalidateTenantCaches(tenantId);
 
       createContextLogger(logger).info({ tenantId, plan }, 'Owner reactivated subscription');
       res.json({ ok: true, plan, status: 'active', periodEnd: end });
@@ -479,6 +491,7 @@ export function createOwnerAdminRoutes(
       const deleted = tenantRepo.delete(tenantId);
       if (!deleted) return res.status(404).json({ error: 'Tenant not found' });
       purgeTenantKnowledgePipeline(knowledgeDb || db, tenantId);
+      invalidateTenantCaches(tenantId);
 
       createContextLogger(logger).info({ tenantId }, 'Owner deleted tenant');
       res.json({ ok: true });

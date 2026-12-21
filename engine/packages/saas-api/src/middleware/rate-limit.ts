@@ -1,4 +1,18 @@
 import { Request, Response, NextFunction } from 'express';
+import { createHash } from 'crypto';
+
+/**
+ * Bound an attacker-controlled key part. Login keys embedded the raw
+ * email — up to the 256kb auth body cap — as a map key, so the 10k
+ * key cap still allowed gigabytes of retained keys from
+ * unauthenticated requests (security7). Short values stay readable;
+ * long ones hash (distinct + stable, never truncated into collisions
+ * between different long emails sharing a prefix).
+ */
+function boundKeyPart(value: string): string {
+  if (value.length <= 64) return value;
+  return `h:${createHash('sha256').update(value).digest('hex')}`;
+}
 
 interface RateLimitEntry {
   count: number;
@@ -7,8 +21,8 @@ interface RateLimitEntry {
 
 /** Per IP+account login bucket key. */
 export function loginIpEmailKey(req: Request): string {
-  const email = typeof (req.body as any)?.email === 'string' ? (req.body as any).email.toLowerCase() : '';
-  return `login:${req.ip || 'unknown'}:${email}`;
+  const email = typeof (req.body as any)?.email === 'string' ? (req.body as any).email.trim().toLowerCase() : '';
+  return `login:${req.ip || 'unknown'}:${boundKeyPart(email)}`;
 }
 
 /**
@@ -20,7 +34,7 @@ export function loginIpEmailKey(req: Request): string {
 export function loginEmailKey(scope: string): (req: Request) => string {
   return (req: Request) => {
     const email = typeof (req.body as any)?.email === 'string' ? (req.body as any).email.trim().toLowerCase() : '';
-    return `${scope}-email:${email}`;
+    return `${scope}-email:${boundKeyPart(email)}`;
   };
 }
 
@@ -108,7 +122,10 @@ export function createRateLimit(options: RateLimitOptions) {
     // Skip untouched paths (e.g. /api/admin) so public widget traffic never
     // shares a budget with dashboard polling; those routes get their own limiter.
     if (skip && skip(req)) return next();
-    const key = keyFn ? keyFn(req) : (req.ip || 'unknown');
+    // Class guard: no keyFn may retain an unbounded attacker string
+    // as a map key, whatever it embeds (security7).
+    const rawKey = keyFn ? keyFn(req) : (req.ip || 'unknown');
+    const key = rawKey.length > 256 ? boundKeyPart(rawKey) : rawKey;
     const now = Date.now();
     let entry = store.get(key);
 
