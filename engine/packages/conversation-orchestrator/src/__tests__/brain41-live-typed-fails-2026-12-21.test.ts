@@ -208,9 +208,16 @@ describe('brain41 generic + neighbours', () => {
     expect(out.responseText).toMatch(/not listed/i);
     expect(out.responseText).not.toMatch(/Machine wash/);
   });
-  it('neighbour: colours nowhere listed -> no invented colour-pair total', async () => {
+  it('neighbour: colours nowhere listed -> grounded totals + caveat, no invented availability (brain42)', async () => {
+    // Brain42 supersedes the brain41 no-fire expectation: live KB
+    // lists no hammock colours at all, so unlisted colours now
+    // quote each candidate's 2-unit total with an honest
+    // colour-not-listed caveat instead of canned-declining.
     const out = await askLive('hammock purple aur green dono ka total?');
-    expect(out.responseText).not.toMatch(/159\.90/);
+    expect(out.responseText).toMatch(/159\.90/);
+    expect(out.responseText).toMatch(/89\.90/);
+    expect(out.responseText).toMatch(/colour[^.]{0,80}listed nahi/i);
+    expect(out.responseText).not.toMatch(/available hain|mil jayega|ships in/i);
   });
   it('neighbour: two products with colours is not a colour pair', async () => {
     const out = await askLive('vest black aur bandana orange dono ka total?');
