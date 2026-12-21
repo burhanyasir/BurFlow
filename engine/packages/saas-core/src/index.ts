@@ -69,7 +69,7 @@ export type {
   CrawlPage, ScannerOptions, ScanStartOptions, ScannerDeps, CrawlDetailedResult,
 } from './services/website-scanner';
 export { BrandExtractor } from './services/brand-extractor';
-export { assertPublicUrl, resolvePublicUrl, isPrivateHostname, isPrivateIpAddress, isAllowedUrlPort, SsrfBlockedError } from './services/ssrf-guard';
+export { assertPublicUrl, resolvePublicUrl, isPrivateHostname, isPrivateIpAddress, isAllowedUrlPort, isAllowedRedirectTarget, SsrfBlockedError } from './services/ssrf-guard';
 export type { AssertPublicUrlOptions, DnsLookupAll, ResolvedPublicUrl } from './services/ssrf-guard';
 export { fetchPublicUrl } from './services/safe-fetch';
 export type { FetchPublicUrlOptions } from './services/safe-fetch';

@@ -751,6 +751,7 @@ app.use('/api/agency', auth, tenantGuard, createAgencyRoutes({
   tenantRepo,
   jwtSecret: JWT_SECRET,
   widgetConfigRepo,
+  teamRepo: teamMemberRepo,
 }));
 
 // Knowledge pipeline routes (protected)

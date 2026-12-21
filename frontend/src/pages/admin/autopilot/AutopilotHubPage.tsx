@@ -3,7 +3,7 @@ import { AlarmClock, AlertTriangle, Bot, Check, Copy, Mail, Radio, RefreshCw, Sp
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
-import { useBusinessKind, showsBooking, customersLabel } from '../../../lib/business-kind';
+import { useBusinessKind, shouldShowBookingRow, customersLabel } from '../../../lib/business-kind';
 import { countOrNull } from '../dashboard/dashboardMetrics';
 
 /**
@@ -329,7 +329,7 @@ export default function AutopilotHubPage() {
           <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{countOrNull(roi.conversations) ?? '—'}</p><p className="text-xs text-muted-foreground">Conversations{roi.periodDays != null ? ` (${roi.periodDays}d)` : ''}</p></div>
           <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{countOrNull(roi.leads) ?? '—'}</p><p className="text-xs text-muted-foreground">{customersLabel(kind)}</p></div>
           <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{countOrNull(roi.qualifiedLeads) ?? '—'}</p><p className="text-xs text-muted-foreground">Ready to contact</p></div>
-          {(showsBooking(kind) || (roi.bookingRequests ?? 0) > 0) && (
+          {shouldShowBookingRow(kind, roi.bookingRequests ?? 0) && (
             <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{countOrNull(roi.bookingRequests) ?? '—'}</p><p className="text-xs text-muted-foreground">{kind === 'saas' ? 'Demo requests' : 'Booking requests'}</p></div>
           )}
           <div className="rounded-2xl border border-hairline p-3"><p className="text-xl font-bold">{roi.expectedRevenue == null ? '—' : `${roi.currency} ${roi.expectedRevenue.toLocaleString()}`}</p><p className="text-xs text-muted-foreground">Expected sales (estimate)</p></div>

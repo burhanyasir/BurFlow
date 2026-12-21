@@ -14,6 +14,7 @@ import { useToast } from '../../../components/ui/Toast';
 import { useAuth } from '../../../lib/auth-context';
 import { cn } from '../../../utils/cn';
 import { safeHexColor, safeImageUrl } from '../../../lib/branding-safe';
+import { toCsv } from '../../../lib/csv';
 import {
   SETTINGS_TABS_IN_DISPLAY_ORDER, SETTINGS_TAB_GROUPS, SETTINGS_TAB_LABELS,
   DEFAULT_SETTINGS_TAB, isKnownSettingsTabParam,
@@ -1415,10 +1416,12 @@ function AuditLogsSection() {
   useEffect(() => { loadLogs(); }, [loadLogs]);
 
   const handleExport = () => {
-    const csv = [
-      ['Timestamp', 'User', 'Action', 'Resource', 'Details'].join(','),
-      ...logs.map(l => [l.timestamp, l.user, l.action, l.resource, `"${l.details.replace(/"/g, '""')}"`].join(',')),
-    ].join('\n');
+    // Shared escaping: user/details are member-controlled and must
+    // not execute as spreadsheet formulas on open.
+    const csv = toCsv(
+      ['Timestamp', 'User', 'Action', 'Resource', 'Details'],
+      logs.map(l => [l.timestamp, l.user, l.action, l.resource, l.details]),
+    );
     const blob = new Blob([csv], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

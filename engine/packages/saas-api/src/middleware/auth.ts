@@ -574,14 +574,24 @@ export function guardPublicWidgetRoutes(
   widgetConfigRepo: WidgetConfigRepository,
 ) {
   return (req: Request, res: Response, next: NextFunction) => {
-    const path = req.path;
+    // Express routing is case-insensitive and trailing-slash tolerant
+    // (no case-sensitive/strict routing configured), and HEAD is served
+    // by GET routes — so exact-path matching here let
+    // /public-token/, /PUBLIC-TOKEN and HEAD variants reach the routes
+    // with NO servable/demo/allowlist/paused check. Normalize before
+    // matching: static segments compare lowercased, trailing slashes
+    // are stripped, HEAD counts as GET. The tenant-id segment itself
+    // stays case-sensitive (extracted from the un-lowercased path).
+    const path = req.path.length > 1 ? req.path.replace(/\/+$/, '') : req.path;
+    const lowerPath = path.toLowerCase();
+    const method = req.method === 'HEAD' ? 'GET' : req.method;
 
     // GET /homepage-tenant — public: which real tenant powers the
     // BurFlow homepage widget. Returns only a public tenant slug.
-    if (req.method === 'GET' && path === '/homepage-tenant') return next();
+    if (method === 'GET' && lowerPath === '/homepage-tenant') return next();
 
     // GET /public-token?tenantId=... — unauthenticated token minting.
-    if (req.method === 'GET' && path === '/public-token') {
+    if (method === 'GET' && lowerPath === '/public-token') {
       const requestedId = typeof req.query.tenantId === 'string' ? req.query.tenantId : '';
       if (!requestedId) return next(); // route returns the 400 for a missing id
       const result = validatePublicWidgetTenant(tenantRepo, widgetConfigRepo, requestedId, req);
@@ -591,7 +601,7 @@ export function guardPublicWidgetRoutes(
     }
 
     // GET /config/:tenantId — public config by tenant id/slug.
-    const configById = req.method === 'GET' ? path.match(/^\/config\/([^/]+)$/) : null;
+    const configById = method === 'GET' ? path.match(/^\/config\/([^/]+)$/i) : null;
     if (configById) {
       let requestedId = configById[1];
       try { requestedId = decodeURIComponent(requestedId); } catch { /* keep raw */ }
@@ -616,8 +626,8 @@ export function guardPublicWidgetRoutes(
     // An invalid/missing token is left for the route to reject. A claimed
     // tenant must still be real, servable, non-demo (in production) and
     // satisfy its allowlist.
-    const isTokenConfig = (req.method === 'GET' && (path === '/config' || path === '/context' || path === '/snippet'))
-      || (req.method === 'POST' && path === '/verify');
+    const isTokenConfig = (method === 'GET' && (lowerPath === '/config' || lowerPath === '/context' || lowerPath === '/snippet'))
+      || (method === 'POST' && lowerPath === '/verify');
     if (isTokenConfig) {
       const bearer = req.headers.authorization?.startsWith('Bearer ')
         ? req.headers.authorization.slice(7)

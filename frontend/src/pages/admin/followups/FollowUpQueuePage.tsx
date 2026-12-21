@@ -8,6 +8,7 @@ import { fetchFollowUps, updateFollowUp, assignSessionOwner } from '../../../hoo
 import { statusVariant } from '../../../types/conversation-intelligence';
 import type { FollowUpSummary } from '../../../types/conversation-intelligence';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { useBusinessKind, readyToActLabel, type BusinessKind } from '../../../lib/business-kind';
 
 type UrgencyGroup = 'overdue' | 'today' | 'upcoming' | 'nodate';
 
@@ -23,10 +24,10 @@ function plainStatus(status: string): string {
   };
   return map[status] || plainWords(status);
 }
-function plainReason(reason?: string | null): string {
+function plainReason(reason: string | null | undefined, kind: BusinessKind): string {
   const map: Record<string, string> = {
-    high_buying_intent: 'Keen to buy', abandoned: 'Left mid-chat',
-    purchase_intent: 'Ready to buy', needs_followup: 'Needs follow-up',
+    high_buying_intent: kind === 'booking' ? 'Keen to book' : kind === 'saas' ? 'Keen to start' : 'Keen to buy', abandoned: 'Left mid-chat',
+    purchase_intent: readyToActLabel(kind), needs_followup: 'Needs follow-up',
     booking_requested: 'Booking requested', sales_qualified: 'Ready to contact',
     stale_unassigned: 'Waiting, nobody assigned',
   };
@@ -71,6 +72,7 @@ function dueLabel(fu: FollowUpSummary): string | null {
 
 export default function FollowUpQueuePage() {
   const navigate = useNavigate();
+  const { kind } = useBusinessKind();
   const [followups, setFollowups] = useState<FollowUpSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
@@ -217,7 +219,7 @@ export default function FollowUpQueuePage() {
                             </p>
                           )}
                           <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                            <Badge variant="warning" size="sm">{plainReason(fu.followUpReason)}</Badge>
+                            <Badge variant="warning" size="sm">{plainReason(fu.followUpReason, kind)}</Badge>
                             <Badge variant={statusVariant(fu.status || 'new')} size="sm">{plainStatus(fu.status || 'new')}</Badge>
                             {fu.buyingIntentDetected && (
                               <span className="text-xs font-semibold text-success-500">Buying intent</span>

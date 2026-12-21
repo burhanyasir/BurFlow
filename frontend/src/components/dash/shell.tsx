@@ -31,7 +31,7 @@ import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
 import { fetchWithAuth } from '../../lib/api-client';
 import { fetchActionInbox, useBackoffPolling, type ActionInbox, type ActionKind } from '../../hooks/useConversationIntelligence';
-import { useBusinessKind, showsBooking, customersLabel, type BusinessKind } from '../../lib/business-kind';
+import { useBusinessKind, showsBooking, shouldShowBookingRow, customersLabel, type BusinessKind } from '../../lib/business-kind';
 
 const ACTION_KIND_LABELS: Record<ActionKind, string> = {
   handoff: 'Waiting for you',
@@ -219,14 +219,17 @@ interface DashNavGroup {
 // moved, so nobody gains or loses access to a page. Labels and the
 // Customers badge follow the business kind: a store sees customers
 // waiting for a person, never a booking count or booking wording.
-function navForKind(kind: BusinessKind): { primary: DashNavItem[]; more: DashNavItem[] } {
-  const booking = showsBooking(kind);
+function navForKind(kind: BusinessKind, bookingVisible = showsBooking(kind)): { primary: DashNavItem[]; more: DashNavItem[] } {
+  // Recorded-data rule, same as the bell: unknown kind with waiting
+  // booking requests gets the booking label/badge (they are real and
+  // actionable in the inbox); a store never does.
+  const booking = bookingVisible;
   return {
     primary: [
       { to: '/dashboard', label: 'Home', icon: LayoutDashboard, exact: true },
       {
         to: '/dashboard/leads',
-        label: customersLabel(kind),
+        label: customersLabel(kind, booking),
         shortLabel: booking ? 'Leads' : 'Customers',
         icon: Users,
         badgeKind: booking ? 'booking' : 'handoff',
@@ -321,7 +324,6 @@ export function DashShell({
   const [moreExpanded, setMoreExpanded] = useState(false);
   const { user, logout } = useAuth();
   const { kind } = useBusinessKind();
-  const bookingVisible = showsBooking(kind);
 
   const [billingLoaded, setBillingLoaded] = useState(false);
   const [billing, setBilling] = useState<{
@@ -386,10 +388,13 @@ export function DashShell({
   }, []);
   useEffect(() => { loadInbox(); }, [loadInbox]);
   useBackoffPolling(loadInbox, 60_000);
+  // Bell follows the recorded-data rule: unknown kind surfaces real
+  // waiting booking requests, a store never sees booking items.
+  const bookingVisible = shouldShowBookingRow(kind, inbox?.counts.booking ?? 0);
   const badgeCount = (item: DashNavItem): number =>
     item.badgeKind && inbox ? inbox.counts[item.badgeKind] : 0;
 
-  const nav = navForKind(kind);
+  const nav = navForKind(kind, bookingVisible);
   const canSee = (n: DashNavItem) => !n.admin || isAdmin(user);
   const primaryItems = nav.primary.filter(canSee);
   const moreItems = nav.more.filter(canSee);

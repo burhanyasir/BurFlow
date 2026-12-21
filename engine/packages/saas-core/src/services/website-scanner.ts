@@ -10,7 +10,7 @@ import { BrandExtractor } from './brand-extractor';
 import { extractJsonLdText, formatShopifyProducts } from './structured-data';
 
 export { extractJsonLdText, formatShopifyProducts } from './structured-data';
-import { assertPublicUrl, isPrivateHostname } from './ssrf-guard';
+import { assertPublicUrl, isPrivateHostname, isAllowedRedirectTarget } from './ssrf-guard';
 import { fetchPublicUrl } from './safe-fetch';
 import type { DnsLookupAll } from './ssrf-guard';
 
@@ -910,11 +910,22 @@ export class WebsiteScannerService {
           try {
             await (res as any).body?.cancel?.();
           } catch { /* best effort */ }
+          let target: URL;
           try {
-            currentUrl = new URL(location, currentUrl).toString();
+            target = new URL(location, currentUrl);
           } catch {
             return { text: null };
           }
+          // Cross-origin / downgrade redirect: foreign content must
+          // not be ingested as this site's page (security3). Not a
+          // 404/410, so the sweep never treats the page as gone.
+          let initial: URL;
+          try { initial = new URL(url); } catch { return { text: null }; }
+          if (!isAllowedRedirectTarget(initial, target)) {
+            console.warn(`[Scanner] BLOCKED cross-origin/downgrade redirect ${currentUrl} -> ${target}`);
+            return { text: null };
+          }
+          currentUrl = target.toString();
           continue;
         }
 

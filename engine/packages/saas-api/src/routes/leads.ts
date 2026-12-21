@@ -775,16 +775,28 @@ export function createLeadRoutes(
           }
           conversationId = conversation.id;
         }
-        // Caller metadata must not forge booking/CRM state: a
+        // Caller metadata must not forge server-owned state: a
         // metadata.bookingRequests entry with status "confirmed"
         // appeared in the booking list/calendar as a team-confirmed
-        // booking. Those keys are written only by the booking flow,
-        // the booking PATCH and the CRM patch.
+        // booking, and consent/optOut/autopilot/followUp keys let a
+        // support_agent silently reverse a visitor STOP, grant
+        // consent, plant a queued autopilot follow-up, or hide a lead
+        // from the follow-up queues. Those keys are written only by
+        // the booking/consent flow, the STOP handler, the CRM patch
+        // and the follow-up/autopilot services. (Stripping here, at
+        // the staff-API boundary — not in upsertBySession, where the
+        // visitor consent/STOP flows legitimately write them.)
         let webhookMetadata = data.metadata && typeof data.metadata === 'object' ? { ...data.metadata } : undefined;
         if (webhookMetadata) {
-          delete webhookMetadata.booking;
-          delete webhookMetadata.bookingRequests;
-          delete webhookMetadata.crm;
+          for (const key of [
+            'booking', 'bookingRequests', 'crm',
+            'consent', 'marketingConsent', 'consentSource', 'consentAt', 'consentScope',
+            'optOut', 'optedOut', 'optOutAt',
+            'autopilot', 'followUp', 'handoff', 'handoffId',
+            'unverifiedEmailMatch', 'possibleDuplicateOfLeadId',
+          ]) {
+            delete webhookMetadata[key];
+          }
         }
         const revenueInput = data.revenue !== undefined ? data.revenue : webhookMetadata?.revenue;
         if (revenueInput !== undefined && revenueInput !== null) {

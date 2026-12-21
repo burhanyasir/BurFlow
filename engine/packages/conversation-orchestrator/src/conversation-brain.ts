@@ -3043,13 +3043,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // Normalize only unambiguous intent words, routing copy only —
   // the original message stays for history/memory.
   const typoFix = (s: string) => s.replace(
-    /\b(prce|pric|prcie|prcing|pricng|shiping|shippng|shippping|delivry|delievery|delivary|retunrs|retrun|exchnage|exchang|availble|stok|bandna|colur|discout|coupn|colorr|watter|addres|adress)\b/gi,
+    /\b(prce|pric|prcie|prcing|pricng|shiping|shippng|shippping|delivry|delievery|delivary|retunrs|retrun|retun|exchnage|exchang|availble|stok|bandna|colur|discout|coupn|colorr|watter|addres|adress)\b/gi,
     (w) => ({
       prce: 'price', pric: 'price', prcie: 'price', prcing: 'pricing',
       pricng: 'pricing', shiping: 'shipping', shippng: 'shipping',
       shippping: 'shipping', delivry: 'delivery', delievery: 'delivery',
       retunrs: 'returns', exchnage: 'exchange', availble: 'available',
-      stok: 'stock', delivary: 'delivery', retrun: 'return',
+      stok: 'stock', delivary: 'delivery', retrun: 'return', retun: 'return',
       exchang: 'exchange', bandna: 'bandana', colur: 'colour',
       discout: 'discount', coupn: 'coupon',
       // Doubled-letter typos (brain16). vestt/sizee/chartt are
@@ -3063,8 +3063,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // normalize common Urdu words to Roman Urdu equivalents in the
   // routing copy only (brain10) — language detection, history and
   // memory keep the visitor's original script.
-  const routingMessage = typoFix(normalizeUrduScript(
+  const routingBase = typoFix(normalizeUrduScript(
     negatedIntent.negated ? negatedIntent.residual : message));
+  // Discourse-only price follow-up ("wahi wala jo pehle bataya
+  // tha, uski price phir batao" canned, brain31): route on the
+  // anchored product from bounded history, original message
+  // stays for history/memory.
+  const routingMessage = /\b(wahi|pehle bataya|pehle batayi|same one|the one you)\b/i.test(routingBase)
+    && /\b(price|kitna|kitne|qeemat|keemat|rate)\b/i.test(routingBase)
+    && anchorHistoryTexts.length
+    ? `${anchorHistoryTexts[anchorHistoryTexts.length - 1]} price batao`
+    : routingBase;
   // Intent change to pricing ("actually just pricing" escaping a
   // demo booking) suppresses the demo re-offer exactly like
   // explicit negation — live the pricing reply still ended
@@ -3339,7 +3348,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   if (!fillerReply && !clinicSafetyReply(message, visitorLanguage)) {
     const scopeOrDeals = everydayParaphraseReply(routingMessage, capability,
         capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
-        visitorLanguage, (businessProfile as any)?.companyName || '')
+        visitorLanguage, (businessProfile as any)?.companyName || '', anchorHistoryTexts)
       || saasRefundReply(routingMessage, capability,
         capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage)
@@ -3805,7 +3814,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // aur size"): the requested product's card often sits outside
   // the ranked pool that carried the excluded product — merge the
   // dump so the switch composer binds typed data (brain12).
-  const negatedSwitchAsk = /\b(nahi|nahin)\b[^?]{0,40}\bchahiye\b|\b(don'?t|do not|never)\s+(want|need|show|send)\b|\binstead of\b|\b(nahi|nahin)\s*,|\b(choro|chhoro|forget|skip)\b[^?]{0,30}\b(ko|the|it)\b|\b(cancel|rehne do|rehnay do|rahne do)\b[^?]{0,40}\b(price|qeemat|kitna|kitne|rate|sirf)\b/i
+  const negatedSwitchAsk = /\b(nahi|nahin)\b[^?]{0,40}\bchahiye\b|\b(don'?t|do not|never)\s+(want|need|show|send)\b|\binstead of\b|\b(nahi|nahin)\s*,|\b(choro|chhoro|forget|skip)\b[^?]{0,30}\b(ko|the|it)\b|\b(cancel|rehne do|rehnay do|rahne do)\b[^?]{0,40}\b(price|qeemat|kitna|kitne|rate|sirf)\b|\bki jagah\b[^?]{0,60}\b(batao|bata|dikhao|price|kitna|kitne|qeemat|rate|chahiye)\b/i
     .test(routingMessage);
   // Pet age/species safety ("puppy 3 months, vest safe hai? kitten
   // ke liye chalegi?"): suitability evidence (or its absence) and

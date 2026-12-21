@@ -17,7 +17,7 @@ import { useSessions, useAnalytics, fetchActionInbox, type ActionInbox, type Act
 import { isAdmin } from '../../../lib/rbac';
 import { funnelLabel } from '../../../types/conversation-intelligence';
 import { useOnboarding } from '../../../hooks/useOnboarding';
-import { useBusinessKind, showsBooking, customersLabel, type BusinessKind } from '../../../lib/business-kind';
+import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, type BusinessKind } from '../../../lib/business-kind';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { rateOrNull, coverageOrNull, countOrNull } from './dashboardMetrics';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
@@ -28,7 +28,8 @@ import VisitorInsights from '../../../components/dash/VisitorInsights';
  * something does), four big numbers, one chart, where chats got to,
  * how much business info is ready, and setup progress while setup is
  * unfinished. Booking numbers/wording appear only for appointment
- * businesses (showsBooking); a store sees customers and questions.
+ * businesses (or unknown kind with recorded requests); a store
+ * sees customers and questions.
  * Every figure comes from the existing hooks/APIs below — unavailable
  * data renders "—", never a made-up zero.
  */
@@ -63,7 +64,7 @@ function plainStageLabel(stage: string, kind: BusinessKind): string {
     case 'evaluation': return 'Comparing options';
     case 'objection': return 'Had concerns';
     case 'purchase_intent':
-      return kind === 'booking' ? 'Ready to book' : kind === 'saas' ? 'Ready to start' : 'Ready to buy';
+      return readyToActLabel(kind);
     case 'customer': return 'Became a customer';
     case 'support': return 'Needed help';
     default: return funnelLabel(stage);
@@ -74,7 +75,6 @@ export default function DashboardPage() {
   const navigate = useNavigate();
   const { user, tenant } = useAuth();
   const { kind } = useBusinessKind();
-  const bookingVisible = showsBooking(kind);
   const { data: analyticsData, loading: analyticsLoading, error: analyticsError, reload: reloadAnalytics } = useAnalytics();
   const { data: sessionsData, loading: sessionsLoading, error: sessionsError, reload: reloadSessions } = useSessions(200, 0);
   const { dashboard, loading: onboardingLoading, error: onboardingError, refresh: refreshOnboarding } = useOnboarding();
@@ -90,6 +90,11 @@ export default function DashboardPage() {
     }
   }, []);
   useEffect(() => { loadInbox(); }, [loadInbox]);
+  // Same recorded-data rule as the visitor funnel: unknown kind shows
+  // the booking tile only when requests were actually recorded, a
+  // store never does — otherwise waiting requests were invisible on
+  // Home for owners who never saved a business type.
+  const bookingVisible = shouldShowBookingRow(kind, inbox?.counts.booking ?? 0);
 
   const [monitoring, setMonitoring] = useState<any>(null);
   const [subscription, setSubscription] = useState<any>(null);
