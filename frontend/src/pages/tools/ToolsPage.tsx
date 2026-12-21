@@ -78,7 +78,7 @@ export default function ToolsPage() {
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search tools…"
                 aria-label="Search tools"
-                className="w-full bg-[var(--color-neutral-0)] border border-[var(--color-neutral-200)] rounded-xl pl-10 pr-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-300)] shadow-sm focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition"
+                className="w-full bg-[var(--color-neutral-0)] border border-[var(--color-neutral-200)] rounded-xl pl-10 pr-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-500)] shadow-sm focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition"
               />
             </div>
             <div className="flex flex-wrap justify-center gap-1.5" role="tablist" aria-label="Filter tools by category">

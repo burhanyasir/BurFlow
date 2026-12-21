@@ -450,6 +450,53 @@ function firstCurrentAmount(line: string): string | null {
 }
 
 /**
+ * Host binding (security8, fact-shaped KB poisoning): a single
+ * poisoned chunk (review text, embedded third-party content on a
+ * crawled page, a stray upload) carrying a labelled product record
+ * with an off-tenant URL rendered a card/citation linking off-site.
+ * When the knowledge's URLs overwhelmingly belong to one host
+ * (dominant: >=4 occurrences and >50% of all URL hosts), a URL on a
+ * host that occurs exactly once in the whole knowledge is not a
+ * tenant surface — strip it. A repeated external host (count > 1,
+ * e.g. a Whop checkout linked for several products) is a real
+ * tenant surface and stays. Small KBs have no dominant host and
+ * are untouched.
+ */
+export function hostBinding(knowledge: string): {
+  dominant: string | null;
+  isBoundOut: (url?: string) => boolean;
+} {
+  const counts = new Map<string, number>();
+  let total = 0;
+  for (const m of (knowledge || '').matchAll(URL_RE)) {
+    try {
+      const host = new URL(cleanUrl(m[0])).hostname.toLowerCase();
+      if (!host) continue;
+      counts.set(host, (counts.get(host) || 0) + 1);
+      total += 1;
+    } catch { /* unparseable URL: not a host signal */ }
+  }
+  let dominant: string | null = null;
+  let best = 0;
+  for (const [host, n] of counts) {
+    if (n > best) { best = n; dominant = host; }
+  }
+  if (!dominant || best < 4 || best * 2 <= total) dominant = null;
+  return {
+    dominant,
+    isBoundOut: (url?: string): boolean => {
+      if (!dominant || !url) return false;
+      try {
+        const host = new URL(url).hostname.toLowerCase();
+        return host !== dominant && (counts.get(host) || 0) <= 1;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+/**
  * Parse product cards out of labelled chunk records:
  *   Product: Dog Cooling Vest
  *   Price: 59.95
@@ -728,6 +775,13 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
     }
   }
   flush();
+  const binding = hostBinding(knowledge);
+  if (binding.dominant) {
+    for (const card of cards) {
+      if (binding.isBoundOut(card.url)) card.url = undefined;
+      if (binding.isBoundOut(card.imageUrl)) card.imageUrl = undefined;
+    }
+  }
   return cards.filter((c) => c.price || c.url).slice(0, limit);
 }
 
@@ -910,8 +964,10 @@ export function extractCitations(knowledge: string, cards: ProductCard[], messag
   // shipping/returns/size answer that merely had a card on screen.
   // It still counts when the visitor named that product.
   const namedCards = bindNamedCards(cards, message);
+  const binding = hostBinding(knowledge);
   for (const card of cards) {
     if (!card.url || seen.has(card.url) || isPlatformBoilerplateUrl(card.url)) continue;
+    if (binding.isBoundOut(card.url)) continue;
     if (policyTopic && !namedCards.some((c) => c.title === card.title)) continue;
     seen.add(card.url);
     citations.push({ label: card.title, url: card.url });
@@ -940,6 +996,7 @@ export function extractCitations(knowledge: string, cards: ProductCard[], messag
       index += 1;
       const url = cleanUrl(match);
       if (seen.has(url) || IMAGE_RE.test(url) || isPlatformBoilerplateUrl(url)) continue;
+      if (binding.isBoundOut(url)) continue;
       let pathText = '';
       try { pathText = new URL(url).pathname.replace(/[/\-_]+/g, ' '); } catch { continue; }
       const pathHits = wanted.filter((t) => termInText(t, pathText)).length;
@@ -3655,7 +3712,7 @@ export function deliveryEstimateReply(
   // arriv\w* days shape and answered shipping).
   if (/\b(faulty|damaged|defective|cracked|shattered|smashed|torn|ripped|phati|phata|kharab|money[- ]back|refund)\b/.test(m)) return null;
   const datedAsk = /\b(christmas|eid|diwali|birthday|new year|boxing day)\b[^?.]{0,40}\b(delivery|deliver|mil jayegi|mil jayega|pohnch|arriv)/.test(m)
-    || /\b(delivery|deliver|arriv\w*|pohnch\w*)\b[^?.]{0,40}\b(christmas|eid|diwali|birthday|new year|tak|by|before)\b/.test(m)
+    || /\b(delivery|deliver|arriv\w*|pohnch\w*)\b[^?.]{0,40}\b(christmas|eid|diwali|birthday|new year|kal|tomorrow|aaj|today|parso|weekend)\b[^?.]{0,20}\b(tak|by|before)\b/.test(m)
     || /\b(christmas|eid|diwali)\s+tak\b/.test(m);
   // Plain shipping days/charges ask, typo spellings included
   // ("Sydney tak pohchny mein kitny din lagengy or shiping
@@ -3732,15 +3789,15 @@ export function deliveryEstimateReply(
       ? 'Free shipping yahan listed nahi hai, is liye minimum order ka sawal bhi listed nahi hai — shipping charges checkout par confirm honge, ya team se confirm kar dein.'
       : 'Free shipping is not listed here, so no minimum order for it is listed either — shipping charges are confirmed at checkout, or the team can confirm.';
   }
-  const dispatch = kb.match(/dispatch(?:ed)?[^.\n]{0,40}?within\s+(\d+\s*-\s*\d+)\s*business days/i)?.[1]
-    || kb.match(/(\d+\s*-\s*\d+)\s*business days[^.\n]{0,30}dispatch/i)?.[1];
+  const dispatch = kb.match(/dispatch(?:ed)?[^.\n]{0,40}?within\s+(\d+\s*(?:-|\bto\b)\s*\d+)\s*business days/i)?.[1]
+    || kb.match(/(\d+\s*(?:-|\bto\b)\s*\d+)\s*business days[^.\n]{0,30}dispatch/i)?.[1];
   // Generic listed windows for every ordering tenant, not only
   // the dispatch+days shape: "Furniture delivery takes 5-10
   // business days. Delivery fee is A$19." / "Delivery takes
   // 45-60 minutes. Delivery fee is A$4.95" (multi-business
   // regression when the how-long shape widened).
-  const deliveryMatch = kb.match(/delivery[^.\n]{0,40}?(\d+\s*-\s*\d+)\s*(business days|days|minutes|mins|hours|hrs)\b/i)
-    || kb.match(/\btakes?\s+(\d+\s*-\s*\d+)\s*(business days|days|minutes|mins|hours|hrs)\b/i);
+  const deliveryMatch = kb.match(/delivery[^.\n]{0,40}?(\d+\s*(?:-|\bto\b)\s*\d+)\s*(business days|days|minutes|mins|hours|hrs)\b/i)
+    || kb.match(/\btakes?\s+(\d+\s*(?:-|\bto\b)\s*\d+)\s*(business days|days|minutes|mins|hours|hrs)\b/i);
   const delivery = deliveryMatch?.[1];
   const deliveryUnit = (deliveryMatch?.[2] || 'days').toLowerCase();
   const feeMatch = kb.match(/\b(?:shipping|delivery|postage)\s+(?:fee|charge|cost)\s+is\s+(A\$|US\$|NZ\$|\$|£|€)\s?(\d[\d,]*(?:\.\d{1,2})?)/i)
@@ -3756,15 +3813,15 @@ export function deliveryEstimateReply(
     ? 'minute' : deliveryUnit.startsWith('hour') || deliveryUnit === 'hrs'
       ? 'ghante' : 'din';
   const windows = [
-    dispatch ? (ru ? `dispatch aam tor par ${dispatch.replace(/\s/g, '')} business days mein hota hai`
-      : `dispatch is usually within ${dispatch.replace(/\s/g, '')} business days`) : '',
+    dispatch ? (ru ? `dispatch aam tor par ${dispatch.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} business days mein hota hai`
+      : `dispatch is usually within ${dispatch.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} business days`) : '',
     delivery ? (ru
       ? (dispatch
-        ? `dispatch ke baad delivery ka andaza ${delivery.replace(/\s/g, '')} ${ruUnit} hai`
-        : `delivery ka listed andaza ${delivery.replace(/\s/g, '')} ${ruUnit} hai`)
+        ? `dispatch ke baad delivery ka andaza ${delivery.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} ${ruUnit} hai`
+        : `delivery ka listed andaza ${delivery.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} ${ruUnit} hai`)
       : (dispatch
-        ? `estimated delivery is ${delivery.replace(/\s/g, '')} ${deliveryUnit} after dispatch`
-        : `listed delivery time is ${delivery.replace(/\s/g, '')} ${deliveryUnit}`)) : '',
+        ? `estimated delivery is ${delivery.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} ${deliveryUnit} after dispatch`
+        : `listed delivery time is ${delivery.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} ${deliveryUnit}`)) : '',
   ].filter(Boolean).join(', ');
   if (datedAsk) {
     return ru
@@ -4209,7 +4266,8 @@ export function paymentMethodReply(
   // honest not-listed, never a size/colour checkout chunk.
   const cardAsk = /\b(card|visa|mastercard|debit|credit)\b/.test(m);
   const cardListed = lines.some((l) =>
-    /\b(visa|mastercard|debit card|credit card|amex|american express)\b/i.test(l));
+    /\b(visa|mastercard|debit card|credit card|amex|american express)\b/i.test(l)
+    || (/\bcard\b/i.test(l) && /\b(accept|payment|pay)\b/i.test(l)));
   const cardBit = cardAsk && !cardListed
     ? (ru ? 'Card se payment yahan listed nahi hai, is liye main card ka wada nahi kar sakta. '
       : 'Card payment is not listed here, so I cannot promise card payment. ')
@@ -4795,10 +4853,10 @@ export function orderTrackingReply(
   const delivery = sentences.join(' ')
     .match(/delivery[^.]{0,40}?(\d+\s*-\s*\d+)\s*days/i)?.[1];
   const windows = [
-    dispatch ? (ru ? `dispatch aam tor par ${dispatch.replace(/\s/g, '')} business days mein hota hai`
-      : `dispatch is usually within ${dispatch.replace(/\s/g, '')} business days`) : '',
-    delivery ? (ru ? `dispatch ke baad delivery ka andaza ${delivery.replace(/\s/g, '')} din hai`
-      : `estimated delivery is ${delivery.replace(/\s/g, '')} days after dispatch`) : '',
+    dispatch ? (ru ? `dispatch aam tor par ${dispatch.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} business days mein hota hai`
+      : `dispatch is usually within ${dispatch.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} business days`) : '',
+    delivery ? (ru ? `dispatch ke baad delivery ka andaza ${delivery.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} din hai`
+      : `estimated delivery is ${delivery.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} days after dispatch`) : '',
   ].filter(Boolean).join(', ');
   if (tracking) {
     // A stated order number is acknowledged, never re-asked; no
@@ -5175,10 +5233,10 @@ export function shippingHalfReply(
     || kb.match(/(\d+\s*-\s*\d+)\s*business days[^.\n]{0,30}dispatch/i)?.[1];
   const delivery = kb.match(/delivery[^.\n]{0,40}?(\d+\s*-\s*\d+)\s*days/i)?.[1];
   const windows = daysAsk ? [
-    dispatch ? (ru ? `dispatch aam tor par ${dispatch.replace(/\s/g, '')} business days mein hota hai`
-      : `dispatch is usually within ${dispatch.replace(/\s/g, '')} business days`) : '',
-    delivery ? (ru ? `dispatch ke baad delivery ka andaza ${delivery.replace(/\s/g, '')} din hai`
-      : `estimated delivery is ${delivery.replace(/\s/g, '')} days after dispatch`) : '',
+    dispatch ? (ru ? `dispatch aam tor par ${dispatch.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} business days mein hota hai`
+      : `dispatch is usually within ${dispatch.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} business days`) : '',
+    delivery ? (ru ? `dispatch ke baad delivery ka andaza ${delivery.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} din hai`
+      : `estimated delivery is ${delivery.replace(/\s*to\s*/g, '-').replace(/\s/g, '')} days after dispatch`) : '',
   ].filter(Boolean).join(', ') : '';
   const daysBit = windows
     ? (ru ? ` Dinon ka listed andaza ye hai: ${windows}.`
@@ -8119,7 +8177,7 @@ const QTY_NAMES_RU = ['', '', 'do', 'teen', 'chaar', 'paanch', 'chhe', 'saat', '
 // Nouns a quantity can precede that are not products being bought.
 // Roman Urdu time nouns included: "2 saal ki warranty" parsed as
 // quantity 2 and totalled a 2-pack live (brain6 garble class).
-const QTY_NON_PRODUCT = /^(sizes?|days?|weeks?|months?|years?|kg|cm|colou?rs?|options?|products?|dogs?|cats?|pets?|homes?|times?|items? in (the )?cart|saal|sal|mahina|mahine|mahinay|hafta|haftay|din|ghanta|ghante|ghantay|warranty|guarantee|garanti)$/i;
+const QTY_NON_PRODUCT = /^(sizes?|days?|weeks?|months?|years?|kg|cm|colou?rs?|options?|products?|dogs?|cats?|pets?|homes?|times?|items? in (the )?cart|saal|sal|mahina|mahine|mahinay|hafta|haftay|din|ghanta|ghante|ghantay|warranty|guarantee|garanti|baje|bajay|raat|raaton|nights?|am|pm)$/i;
 
 /**
  * Quantity > 1 the visitor asked to buy ("buy two vests", "how much
@@ -8167,7 +8225,7 @@ export function parseRequestedQuantity(message: string): number | null {
   if (word && !QTY_NON_PRODUCT.test(word[2])) return QTY_WORDS[word[1]];
   const digit = m.match(/\b([2-9]|10)\s*(?:x\s*)?([a-z][a-z-]*)\b/);
   if (digit && !QTY_NON_PRODUCT.test(digit[2])
-    && !/^(kg|cm|mm|days?|weeks?|months?|years?|%|off)$/.test(digit[2])) {
+    && !/^(kg|cm|mm|days?|weeks?|months?|years?|%|off|baje|bajay|raat|raaton|nights?|am|pm)$/.test(digit[2])) {
     return parseInt(digit[1], 10);
   }
   // Bare quantity with buying/price context: "how much for two?",
@@ -8455,12 +8513,12 @@ export function isMultiItemTotalAsk(message: string): boolean {
   // dono/both/combined or an explicit total over two segments is
   // the same class — the builder still nulls unless both
   // segments bind distinct priced products.
-  if (/\b(dono|both|combined|altogether|mila kar|milakar|milaa kar)\b/.test(m) && segments.length >= 2) return true;
+  if (/\b(dono|both|combined|altogether|together|mila kar|milakar|milaa kar)\b/.test(m) && segments.length >= 2) return true;
   // Bare two-product price ask ("vest aur bandana kitne ke hain"
   // / "mila kar kitna bane ga" canned, brain33): same class —
   // the builder still nulls unless both segments bind distinct
   // priced products, so a comparison-shaped ask stays safe.
-  if (/\b(kitne ke|kitna bane|kitne hon|how much (are|for both))\b/.test(m)
+  if (/\b(kitne ke|kitna bane|kitne hon|how much)\b/.test(m)
     && segments.length >= 2
     && !/\b(konsa|konsi|behtar|farq|compare|vs\.?|versus)\b/.test(m)) return true;
   if (/\btotal\b/.test(m) && segments.length >= 2) return true;
@@ -8497,7 +8555,7 @@ export function buildMultiItemTotalReply(
     // with shipping?") names no item — drop it, never bind it.
     .filter((s) => s.replace(/[^a-z ]/g, ' ').split(/\s+/)
       .some((w) => w.length > 2
-        && !/^(with|shipping|delivery|postage|please|thanks|included|include|dono|teeno|teenon|charon|banega|bane|banegi|parega|padega|honge|mila|ke|ka|ki|sab|sara|saray|all|together|altogether|combined|batao|bata|bataein|batayein|wala|wali|walay|hoga|hogi|bill|hisaab|hisab|total)$/.test(w)));
+        && !/^(with|shipping|delivery|postage|please|thanks|included|include|dono|both|for|how|much|teeno|teenon|charon|banega|bane|banegi|parega|padega|honge|mila|ke|ka|ki|sab|sara|saray|all|together|altogether|combined|batao|bata|bataein|batayein|wala|wali|walay|hoga|hogi|bill|hisaab|hisab|total)$/.test(w)));
   // A negated segment is never part of the total ("nahi nahi
   // vest nahi, bandana kitne ka hai" totalled vest+bandana via
   // ensureQuantityTotal, brain29); remaining segments may still
@@ -8557,6 +8615,106 @@ export function buildMultiItemTotalReply(
     void seg;
     return ctx;
   });
+  // Brain41 live-KB shapes (2026-12-21 12:07 PKT, byte-identical
+  // x3 runs): the tidy-fixture variant/standalone records do not
+  // exist live — colours are prose-listed under a Default variant,
+  // and the second item exists only inside a bundle card. Both
+  // totals below are grounded in the tenant KB text/cards only.
+  {
+    const COLOURS = new Set(['black', 'orange', 'red', 'blue', 'green',
+      'yellow', 'pink', 'purple', 'white', 'grey', 'gray', 'brown',
+      'beige', 'navy', 'teal', 'maroon', 'olive', 'cream', 'silver',
+      'gold', 'kala', 'kaala', 'narangi', 'laal', 'neela', 'hara',
+      'peela', 'safed', 'gulabi']);
+    const FILLER41 = new Set(['dono', 'both', 'mila', 'kar', 'milakar',
+      'teeno', 'sab', 'together', 'combined', 'altogether', 'wala',
+      'wali', 'walay', 'bhi', 'also', 'the', 'one', 'ek', 'aik']);
+    const segToksAll = segments.map((seg) => seg.replace(/[^a-z0-9 ]/g, ' ')
+      .split(/\s+/).filter(Boolean));
+    const colours = [...new Set(segToksAll.flat()
+      .filter((t) => COLOURS.has(t)))];
+    const headToks = [...new Set(segToksAll.flat()
+      .filter((t) => !COLOURS.has(t) && !FILLER41.has(t) && t.length > 2))];
+    // Colour-pair total, prose-listed colours ("hammock black aur
+    // orange dono ka total?" canned decline live): two segments,
+    // one head product + two colours, colours listed in a KB chunk
+    // carrying that product's title terms. Colours nowhere listed
+    // -> no fire, never invent availability or pick a sibling card
+    // (cat window hammock) by head term alone.
+    if (segments.length === 2 && colours.length === 2
+      && headToks.length >= 1 && knowledge
+      && segToksAll.every((toks) => toks.some((t) => COLOURS.has(t)))) {
+      const chunks = knowledge.split(/\n\s*\n/);
+      const candidates: Array<{ card: ProductCard; price: string; value: number; score: number }> = [];
+      for (const card of priced) {
+        if (isComboBundle(card.title)) continue;
+        const terms = titleTerms(card.title);
+        if (!headToks.every((t) => terms.includes(t))) continue;
+        const price = singleVariantPrice(card)
+          || (card.price && !card.price.includes('–') ? card.price : null);
+        const value = price ? moneyValue(price) : null;
+        if (!price || value === null) continue;
+        let score = 0;
+        for (const chunk of chunks) {
+          const cl = chunk.toLowerCase();
+          if (!colours.every((c) => new RegExp(`\\b${c}\\b`).test(cl))) continue;
+          const hit = terms.filter((t) =>
+            new RegExp(`\\b${t}\\b`).test(cl)).length;
+          if (hit >= 2) score = Math.max(score, hit);
+        }
+        if (score >= 2) candidates.push({ card, price, value, score });
+      }
+      candidates.sort((a, b) => b.score - a.score);
+      const top = candidates[0];
+      if (top && (candidates.length === 1
+        || candidates[1].score < top.score
+        || baseProductTitle(candidates[1].card.title)
+          === baseProductTitle(top.card.title))) {
+        const cur = currencyOf(top.price);
+        const total = `${cur}${money2(top.value * 2)}`;
+        const desc = colours.map((c) =>
+          `${cleanDisplayTitle(top.card.title)} (${c[0].toUpperCase()}${c.slice(1)}) (${top.price})`).join(' + ');
+        return language === 'roman-urdu'
+          ? `Total ${total} hoga — ${desc}: ${top.price} + ${top.price} = ${total}.`
+          : `That would be ${total} in total — ${desc}: ${top.price} + ${top.price} = ${total}.`;
+      }
+    }
+    // Bundle-card total ("vest aur bandana mila kar kitna hoga?"
+    // vest-price-only live): no standalone single for one segment,
+    // but a listed bundle card's parts are exactly the two named
+    // items. Both standalone -> normal sum below wins untouched;
+    // a kit with extra parts never quotes as a two-item total.
+    if (segments.length === 2) {
+      const allTitleToks = new Set(priced.flatMap((c) => titleTerms(c.title)));
+      const segDistinct = segToksAll.map((toks) =>
+        [...new Set(toks.filter((t) => allTitleToks.has(t)))]);
+      if (segDistinct.every((d) => d.length >= 1)) {
+        const hasStandalone = segDistinct.map((d) => priced.some((c) =>
+          !isComboBundle(c.title) && !isBundleForm(c.title)
+          && singleVariantPrice(c)
+          && d.every((t) => titleTerms(c.title).includes(t))));
+        if (hasStandalone.some((x) => !x)) {
+          for (const card of priced) {
+            if (!isComboBundle(card.title) || !card.price
+              || card.price.includes('–')) continue;
+            const parts = card.title.split(/\s\+\s/)
+              .map((part) => titleTerms(part.replace(/\bbundle\b/gi, ' ')));
+            if (parts.length !== 2) continue;
+            const match = (part: string[], d: string[]) =>
+              d.some((t) => part.includes(t));
+            if (!((match(parts[0], segDistinct[0])
+                && match(parts[1], segDistinct[1]))
+              || (match(parts[0], segDistinct[1])
+                && match(parts[1], segDistinct[0])))) continue;
+            const missingName = segDistinct[hasStandalone.findIndex((x) => !x)].join(' ');
+            return language === 'roman-urdu'
+              ? `Dono mila kar listed bundle hai — ${cleanDisplayTitle(card.title)} ${card.price} hai. Alag single ${missingName} yahan listed nahi hai, is liye combined total bundle wala hi hai.`
+              : `Together they are listed as a bundle — the ${cleanDisplayTitle(card.title)} is ${card.price}. A separate single ${missingName} is not listed here, so the bundle price is the combined total.`;
+          }
+        }
+      }
+    }
+  }
   const items: Array<{ qty: number; title: string; label: string; price: string; value: number; valueHigh?: number; addends: string[] }> = [];
   const seenBases = new Set<string>();
   for (const [segIndex, segment] of segments.entries()) {
@@ -10337,7 +10495,8 @@ export function verticalTypedReply(
   history: string[] = [],
 ): string | null {
   const vertical = capability.vertical || '';
-  if (!['clinic', 'services', 'restaurant', 'real-estate', 'saas', 'education'].includes(vertical)) return null;
+  if (!['clinic', 'services', 'restaurant', 'real-estate', 'saas', 'education'].includes(vertical)
+    && !(vertical === 'pet' && capability.booking)) return null;
   const raw = (message || '').trim();
   const m = raw.toLowerCase().replace(/\s+/g, ' ');
   if (!m) return null;
@@ -10394,12 +10553,14 @@ export function verticalTypedReply(
     'real-estate': /\b(viewing|inspection)\b/,
     saas: /\b(demo)\b/,
     education: /\b(demo class|trial class|trial lesson|counselling|counseling|admission|enrol\w*)\b/,
+    pet: /\b(appointment|checkup|check-up|consultation)\b/,
   };
   const nounLabel: Record<string, [string, string]> = {
     clinic: ['appointment', 'appointment'], services: ['appointment', 'appointment'],
     restaurant: ['table reservation', 'table reservation'],
     'real-estate': ['viewing', 'viewing'], saas: ['demo', 'demo'],
     education: ['trial class', 'trial class'],
+    pet: ['appointment', 'appointment'],
   };
   const [nounRu, nounEn] = vertical === 'education'
     ? (/\b(counselling|counseling)\b/.test(m) ? ['counselling', 'counselling']
@@ -10418,7 +10579,7 @@ export function verticalTypedReply(
   // canned-declined). SaaS plan/subscription cancel keeps its flow.
   if (!negatedCancel && (hasOwnNoun || /\b(booking|reservation)\b/.test(m))
     && /\b(reschedule|cancel|change|move|shift)\b/.test(m)
-    && !/\b(plan|subscription|account)\b/.test(m)) {
+    && !/\b(plan|subscription|account|policy|refund|paisay wapas|paise wapas|charges?)\b/.test(m)) {
     const cancel = /\bcancel\b/.test(m);
     return ru
       ? `Ji, ${nounRu} ${cancel ? 'cancel' : 'reschedule'} ki request main yahin note kar deta hoon — abhi ${cancel ? 'cancelled' : 'rescheduled'} confirm nahi hai, team confirm karegi. Apna naam aur phone/email bhej dein${cancel ? '' : ', aur purana aur naya time bhi bata dein'}, taake team aap ki booking dhoondh kar confirm kar de.`
@@ -10509,6 +10670,203 @@ export function verticalTypedReply(
       ? `Ji, ${label} ki request main yahin note kar deta hoon${have.length ? ` — abhi tak: ${have.join(', ')}` : ''}. Ye abhi confirmed nahi hogi, team confirm karegi. Bas ${missing} bata dein, main request mukammal note kar dunga.${priceBit(svc)}`
       : `I can note your ${label} request right here${have.length ? ` — so far: ${have.join(', ')}` : ''}. It will not be confirmed yet; the team will confirm. Just tell me ${missing} and I will note the complete request.${priceBit(svc)}`;
   };
+  // Brain38 unseen typed hunt: parking / urgent / trial-workout /
+  // joining-fee / membership / total+discount / people-quantity
+  // asks canned-declined or half-answered although own KB lists
+  // them, and post-capture amend turns (bare cancel, time change,
+  // rebook after cancel, add a service) lost the booking. Own-KB
+  // only, capture-not-confirm, honest specific otherwise.
+  {
+    const histAll = (history || []).slice(-6);
+    const lastOf = <T,>(vals: Array<T | null>): T | null =>
+      [...vals].reverse().find(Boolean) || null;
+    const histSlots = {
+      name: lastOf(histAll.map(slotName)),
+      time: lastOf(histAll.map(slotTime)),
+      party: lastOf(histAll.map(slotParty)),
+      contact: histAll.some(slotContact),
+    };
+    const hadBooking = histAll.some((t) => isBookingIntent(t)
+      || /\bcancel\b/i.test(t));
+    if (hadBooking && !negatedCancel && !howTo) {
+      const svcOf = (text: string) => {
+        const named = bindNamedCards(singles, text).filter((c) => singleVariantPrice(c));
+        return named.length === 1
+          ? priced.find((x) => x.card.title === named[0].title) || null : null;
+      };
+      // Bare cancel / time-change after a captured booking.
+      if (/\bcancel\b/.test(m) && !/\b(plan|subscription|account)\b/.test(m)
+        && !/\b(book|reserve)\b/.test(m)) {
+        return ru
+          ? `Ji${histSlots.name ? ` ${histSlots.name}` : ''}, aap ki ${nounRu} cancel ki request note kar li hai${histSlots.time ? ` (${histSlots.time} wali)` : ''} — ye abhi cancelled confirm nahi hai, team confirm karegi.`
+          : `Thanks${histSlots.name ? ` ${histSlots.name}` : ''} — I have noted your ${nounEn} cancellation request${histSlots.time ? ` (${histSlots.time})` : ''}. It is not cancelled yet; the team will confirm.`;
+      }
+      const newTime = slotTime(raw);
+      if (/\b(change|reschedule|shift|move|badal|bajaye)\b/.test(m) && newTime
+        && !/\b(price|kitna|kitne)\b/.test(m)) {
+        return ru
+          ? `Ji${histSlots.name ? ` ${histSlots.name}` : ''}, aap ki ${nounRu} reschedule ki request note kar li hai — naya time ${newTime}${histSlots.time ? ` (purana ${histSlots.time})` : ''}. Ye abhi rescheduled confirm nahi hai, team confirm karegi.`
+          : `Thanks${histSlots.name ? ` ${histSlots.name}` : ''} — I have noted your ${nounEn} reschedule request — new time ${newTime}${histSlots.time ? ` (was ${histSlots.time})` : ''}. It is not rescheduled yet; the team will confirm.`;
+      }
+      // Rebook after cancel ("phir se book kar do parso 12 baje").
+      if (/\b(book|reserve)\b/.test(m) && newTime
+        && !/\b(price|kitna|kitne)\b/.test(m)) {
+        return captureReply(
+          { name: slotName(raw) || histSlots.name, time: newTime,
+            party: slotParty(raw) || histSlots.party, contact: histSlots.contact },
+          svcOf(raw) || svcOf(histAll.join(' ')), nounRu);
+      }
+      // Add a service to the captured booking ("facial bhi add kar dein").
+      const addSvc = svcOf(raw);
+      if (addSvc && /\b(add|bhi|also|saath|shamil)\b/.test(m)
+        && !/\b(price|kitna|kitne|kitni)\b/.test(m) && histSlots.time) {
+        return ru
+          ? `Ji${histSlots.name ? ` ${histSlots.name}` : ''}, ${cleanDisplayTitle(addSvc.card.title)} bhi aap ki ${nounRu} request mein add note kar liya hai (${histSlots.time}) — ye abhi confirmed nahi hai, team confirm karegi.${priceBit(addSvc)}`
+          : `Thanks${histSlots.name ? ` ${histSlots.name}` : ''} — I have noted adding the ${cleanDisplayTitle(addSvc.card.title)} to your ${nounEn} request (${histSlots.time}). It is not confirmed yet; the team will confirm.${priceBit(addSvc)}`;
+      }
+    }
+    // Parking: quote own line or honest specific.
+    if (/\b(parking|gaari khari|gari khari|car park)\b/.test(m)) {
+      const line = kbLine(/\bparking\b/i);
+      if (line) return ru ? `Ji, parking ke baray mein ye listed hai: ${line}.`
+        : `On parking, this is listed: ${line}.`;
+      return honest('Parking', 'Parking', null);
+    }
+    // Urgent / emergency: quote listed emergency care; clinic
+    // urgent pain gets an appointment capture offer, never canned
+    // and never a diagnosis.
+    if (/\b(urgent|emergency|bohat dard|bahut dard|severe pain|dard kar raha|dard ho raha)\b/.test(m)
+      && !/\b(price|kitna|kitne)\b/.test(m)) {
+      const line = kbLine(/\bemergency\b/i);
+      if (line) {
+        return ru
+          ? `Emergency ke baray mein yahan ye listed hai: ${line}. ${nounRu} ke liye naam aur time bhej dein, main request note kar dunga — team confirm karegi. Agar haalat zyada kharab hai to seedha rabta karein, reply ka intezar na karein.`
+          : `On emergencies, this is listed: ${line}. Send your name and preferred time and I will note the ${nounEn} request for the team to confirm. If it is getting worse, contact them directly rather than waiting for a reply.`;
+      }
+      if (vertical === 'clinic' || vertical === 'pet' || vertical === 'services') {
+        return ru
+          ? `Ye sun kar afsos hua. Main yahan se ilaaj ka andaza nahi laga sakta, lekin ${nounRu} ki request abhi note kar deta hoon — apna naam aur aaj ka time bhej dein, team confirm karegi. Dard zyada ho to seedha clinic se rabta karein, reply ka intezar na karein.`
+          : `Sorry to hear that. I cannot assess it from here, but I can note an ${nounEn} request right now — send your name and a time today and the team will confirm. If the pain is severe, contact the clinic directly rather than waiting for a reply.`;
+      }
+    }
+    // Restaurant home-delivery area ("ghar par delivery ho jayegi
+    // kya, kitni door tak" canned; dated-delivery composer also
+    // misread "door tak" as Christmas). Quote own delivery line.
+    if (vertical === 'restaurant' && /\bdelivery\b/.test(m)
+      && /\b(ghar|home|door|km|area|ho jayegi|ho jayega|milti|available)\b/.test(m)
+      && !/\b(charges?|fee|kitni dair|how long)\b/.test(m)) {
+      const line = kbLine(/\bdelivery\b/i);
+      if (line) return ru ? `Ji, delivery ke baray mein ye listed hai: ${line}.`
+        : `On delivery, this is listed: ${line}.`;
+      return honest('Home delivery', 'Home delivery', null);
+    }
+    // Two named services total + discount half (discount composer
+    // used to swallow the total).
+    if (/\b(total|dono|both)\b/.test(m)
+      && /\b(kitna|kitne|hoga|bane|discount)\b/.test(m)) {
+      const named = bindNamedCards(singles, raw).filter((c) => singleVariantPrice(c));
+      const uniq = [...new Map(named.map((c) => [baseProductTitle(c.title), c])).values()];
+      if (uniq.length >= 2) {
+        const pair = uniq.slice(0, 2).map((c) => ({
+          card: c, price: singleVariantPrice(c) as string,
+          value: moneyValue(singleVariantPrice(c) || undefined) || 0,
+        }));
+        const total = pair[0].price.replace(/[\d,]+(?:\.\d+)?/,
+          (Math.round((pair[0].value + pair[1].value) * 100) / 100).toFixed(2));
+        const discLine = kbLine(/\b(discount|offer|sale)\b/i);
+        const discBit = /\bdiscount\b/.test(m)
+          ? (discLine
+            ? (ru ? ` Discount ke baray mein ye listed hai: ${discLine}.` : ` On discounts, this is listed: ${discLine}.`)
+            : (ru ? ' Is par koi discount yahan listed nahi hai, is liye main discount ka wada nahi kar sakta — listed prices hi lagen ge.'
+              : ' No discount on this is listed here, so I cannot promise one — the listed prices apply.'))
+          : '';
+        return ru
+          ? `${pair.map((x) => `${cleanDisplayTitle(x.card.title)} (${x.price})`).join(' + ')} ka total ${total} bane ga.${discBit}`
+          : `The total for ${pair.map((x) => `${cleanDisplayTitle(x.card.title)} (${x.price})`).join(' + ')} would be ${total}.${discBit}`;
+      }
+    }
+    // People-quantity service total ("do logo ka haircut total").
+    if ((vertical === 'services' || vertical === 'clinic' || vertical === 'pet')
+      && /\b(total|kitna|kitne)\b/.test(m)
+      && /\b(logo|logon|log|people|persons|bandon)\b/.test(m)) {
+      const qty = parseRequestedQuantity(raw)
+        || (slotParty(raw) ? parseInt(slotParty(raw) as string, 10) : null);
+      const b = bound();
+      if (qty && qty > 1 && b) {
+        const total = b.price.replace(/[\d,]+(?:\.\d+)?/,
+          (Math.round(b.value * qty * 100) / 100).toFixed(2));
+        return ru
+          ? `${qty} logo ke ${cleanDisplayTitle(b.card.title)} ka total ${total} bane ga (${qty} × ${b.price}). ${nounRu} book karna hai to naam aur time bhej dein, main request note kar dunga — team confirm karegi.`
+          : `The total for ${qty} × ${cleanDisplayTitle(b.card.title)} would be ${total} (${qty} × ${b.price}). Send your name and preferred time and I will note the ${nounEn} request for the team to confirm.`;
+      }
+    }
+    // Gym/fitness (services): trial workout, joining fee,
+    // membership choice + capture, annual-vs-monthly comparison.
+    if (/\b(trial|free trial)\b/.test(m)
+      && /\b(workout|session|gym|training|milta|milti|hai|free)\b/.test(m)
+      && !/\b(class|lesson)\b/.test(m)) {
+      const line = kbLine(/\btrial\b/i);
+      if (line) return ru
+        ? `Ji, trial ke baray mein ye listed hai: ${line}. Aana hai to naam aur din/time bhej dein, main request note kar dunga — team confirm karegi.`
+        : `On the trial, this is listed: ${line}. Send your name and preferred day/time and I will note the request for the team to confirm.`;
+      return honest('Trial', 'A trial', null);
+    }
+    if (/\b(joining fee|join fee|admission fee)\b/.test(m)) {
+      const line = kbLine(/\bjoining fee\b/i);
+      const b = bound();
+      if (line) return ru ? `Joining fee ke baray mein ye listed hai: ${line}.${priceBit(b)}`
+        : `On the joining fee, this is listed: ${line}.${priceBit(b)}`;
+      return honest('Joining fee', 'A joining fee', b);
+    }
+    if (/\b(membership|member)\b/.test(m) && priced.length) {
+      const monthly = priced.find((x) => /\bmonthly\b/i.test(x.card.title));
+      const annual = priced.find((x) => /\b(annual|yearly)\b/i.test(x.card.title));
+      if (monthly && annual
+        && /\b(sasti|sasta|cheaper|saal|annual|yearly|monthly|mahina)\b/.test(m)
+        && /\b(ya|or|vs|sasti|sasta|cheaper|parti|parta)\b/.test(m)) {
+        const yearCost = monthly.value * 12;
+        const fmt = (n: number) => monthly.price.replace(/[\d,]+(?:\.\d+)?/,
+          (Math.round(n * 100) / 100).toFixed(2));
+        const cheaper = annual.value < yearCost ? annual : monthly;
+        return ru
+          ? `${cleanDisplayTitle(monthly.card.title)} ${monthly.price} hai — 12 mahine ka ${fmt(yearCost)} bane ga. ${cleanDisplayTitle(annual.card.title)} ${annual.price} listed hai. In mein se ${cleanDisplayTitle(cheaper.card.title)} sasti parti hai.`
+          : `The ${cleanDisplayTitle(monthly.card.title)} is ${monthly.price} — 12 months would be ${fmt(yearCost)}. The ${cleanDisplayTitle(annual.card.title)} is listed at ${annual.price}. Of the two, the ${cleanDisplayTitle(cheaper.card.title)} works out cheaper.`;
+      }
+      const chosen = /\bmonthly|mahine wala|mahina wala\b/.test(m) ? monthly
+        : /\bannual|yearly|saal wala\b/.test(m) ? annual : bound();
+      const name = slotName(raw) || histSlots.name;
+      if (chosen && (name || /\b(shuru|start|lena|chahiye|join)\b/.test(m))) {
+        const when = slotTime(raw);
+        return ru
+          ? `Ji${name ? ` ${name}` : ''}, aap ki ${cleanDisplayTitle(chosen.card.title)} ki request note kar li hai${when ? ` (${when} se)` : ''} — ye abhi confirmed nahi hai, team confirm karegi.${priceBit(chosen)} ${name ? 'Apna phone number ya email bhej dein taake team confirmation bhej sake.' : 'Apna naam aur phone number ya email bhej dein taake team confirmation bhej sake.'}`
+          : `Thanks${name ? ` ${name}` : ''} — I have noted your ${cleanDisplayTitle(chosen.card.title)} request${when ? ` (from ${when})` : ''}. It is not confirmed yet; the team will confirm.${priceBit(chosen)} ${name ? 'Please send your phone number or email so the team can send the confirmation.' : 'Please send your name and phone number or email so the team can send the confirmation.'}`;
+      }
+      if (/\b(lena|chahiye|join|shuru|start)\b/.test(m)
+        && !/\b(price|kitna|kitne|kitni)\b/.test(m)) {
+        const list = priced.slice(0, 4)
+          .map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
+        return ru
+          ? `Membership ke listed options ye hain: ${list}. Konsi wali chahiye, bata dein aur saath apna naam bhej dein — main request note kar dunga, team confirm karegi.`
+          : `The listed membership options are: ${list}. Tell me which one and your name, and I will note the request for the team to confirm.`;
+      }
+    }
+    // Membership follow-up turn ("monthly wala, kal se, naam Bilal")
+    // after a membership ask in history.
+    if (histAll.some((t) => /\bmembership\b/i.test(t)) && priced.length) {
+      const monthly = priced.find((x) => /\bmonthly\b/i.test(x.card.title));
+      const annual = priced.find((x) => /\b(annual|yearly)\b/i.test(x.card.title));
+      const chosen = /\bmonthly|mahine wala|mahina wala\b/.test(m) ? monthly
+        : /\bannual|yearly|saal wala\b/.test(m) ? annual : null;
+      const name = slotName(raw);
+      if (chosen && (name || slotTime(raw))) {
+        const when = slotTime(raw);
+        return ru
+          ? `Ji${name ? ` ${name}` : ''}, aap ki ${cleanDisplayTitle(chosen.card.title)} ki request note kar li hai${when ? ` (${when} se)` : ''} — ye abhi confirmed nahi hai, team confirm karegi.${priceBit(chosen)} Apna phone number ya email bhej dein taake team confirmation bhej sake.`
+          : `Thanks${name ? ` ${name}` : ''} — I have noted your ${cleanDisplayTitle(chosen.card.title)} request${when ? ` (from ${when})` : ''}. It is not confirmed yet; the team will confirm.${priceBit(chosen)} Please send your phone number or email so the team can send the confirmation.`;
+      }
+    }
+  }
+
   {
     const hist = (history || []).slice(-6);
     let intentIdx = -1;
@@ -10525,10 +10883,12 @@ export function verticalTypedReply(
         ? (/\b(counselling|counseling)\b/i.test(joined) ? 'counselling'
           : /\b(admission|enrol\w*)\b/i.test(joined) ? 'admission' : 'trial class')
         : nounRu;
+      const lastOf = <T,>(vals: Array<T | null>): T | null =>
+        [...vals].reverse().find(Boolean) || null;
       const slots = {
-        name: prior.map(slotName).find(Boolean) || null,
-        time: prior.map(slotTime).find(Boolean) || null,
-        party: prior.map(slotParty).find(Boolean) || null,
+        name: lastOf(prior.map(slotName)),
+        time: lastOf(prior.map(slotTime)),
+        party: lastOf(prior.map(slotParty)),
         contact: prior.some(slotContact),
       };
       const svcOf = (text: string) => {
@@ -10574,6 +10934,7 @@ export function verticalTypedReply(
   {
     const bookVerb = /\b(book|reserve|schedule)\b/.test(m)
       || /\b(book|reserve)\s+(kar|karo|karna|kar dein|kardein)\b/.test(m)
+      || (vertical === 'services' && /\b(bhej dein|bhej do|aa jaye|aa jayen|visit kar)\b/.test(m))
       || (hasOwnNoun && /\b(chahiye|kar dein|kardein|karna hai|karni hai|de dein|lena hai)\b/.test(m));
     const name = slotName(raw);
     const time = slotTime(raw);
@@ -10587,9 +10948,11 @@ export function verticalTypedReply(
         || (b && /\b(book|reserve|chahiye|karwana|karwani)\b/.test(m)))) {
       const slots = { name, time, party, contact: slotContact(raw) };
       const complete = !!(time && (vertical !== 'restaurant' || party));
+      const label39 = vertical === 'services' && /\broom\b/.test(m) && /\broom\b/i.test(kb)
+        ? 'room booking' : nounRu;
       return complete
-        ? captureReply(slots, b, nounRu)
-        : askMissing(slots, b, nounRu);
+        ? captureReply(slots, b, label39)
+        : askMissing(slots, b, label39);
     }
   }
 
@@ -10852,7 +11215,7 @@ export function verticalTypedReply(
 
   // Listing facts: bond/deposit, bedrooms/bathrooms, distance,
   // pets — quote the listing's own block, compute bond weeks × rent.
-  if (vertical === 'real-estate' && /\b(bond|deposit|security deposit)\b/.test(m)) {
+  if (vertical === 'real-estate' && /\b(bond|deposit|security deposit|zamanat)\b/.test(m)) {
     const b = bound();
     const line = kbLine(/\b(bond|deposit)\b/i);
     if (line) {
@@ -10983,12 +11346,17 @@ export function verticalTypedReply(
   // balayage duration canned): quoted when listed, honest specific
   // with the service price otherwise.
   if (vertical !== 'saas' && /\b(kitna time|kitni dair|kitni der|how long|duration|kitne mahine|kitne hafte)\b/.test(m)
-    && !/\b(setup|install|lagana|delivery)\b/.test(m)) {
+    && !/\b(setup|install|lagana|delivery|lease)\b/.test(m)) {
     const b = bound();
     if (b) {
       const block = blockOf(b.card.title);
       const fact = block.split(/\n|(?<=[.!])\s+/).map((s) => s.trim())
-        .find((s) => /\b(\d+\s*(minutes?|mins?|hours?|ghant\w*|weeks?|months?|mahine|hafte))\b/i.test(s) && !/^product:/i.test(s));
+        .find((s) => /\b(\d+\s*(minutes?|mins?|hours?|ghant\w*|weeks?|months?|mahine|hafte))\b/i.test(s) && !/^product:/i.test(s))
+        // brain39: the duration fact may sit after the card list
+        // ("First consultation is 45 minutes") — quote that own-KB
+        // line instead of answering not-listed.
+        || kbLine(/\b(consultation|session|appointment)\b[^.]*\b\d+\s*(minutes?|mins?|hours?)\b/i)
+        || kbLine(/\b\d+\s*(minutes?|mins?)\b[^.]*\b(consultation|session|appointment)\b/i);
       if (fact) {
         const clean = fact.replace(/\s+/g, ' ').replace(/[.:]+$/, '');
         return ru ? `${cleanDisplayTitle(b.card.title)} ke time ke baray mein ye listed hai: ${clean}.${priceBit(b)}`
@@ -11032,13 +11400,224 @@ export function verticalTypedReply(
       : `On the doctor, this is listed: ${line}.`;
     return honest('Doctor ka naam', "The doctor's name", null);
   }
-  if (vertical === 'clinic' && /\b(insurance)\b/.test(m)) {
+  if (vertical === 'clinic' && /\b(insurance)\b/.test(m)
+    && !/\b(premium|excess|claim|policy|cover|flood)\b/.test(m)) {
     const line = kbLine(/\binsurance\b/i);
     if (line) {
       return ru ? `Insurance ke baray mein yahan ye listed hai: ${line}.`
         : `On insurance, here is what is listed: ${line}.`;
     }
     return honest('Insurance', 'Insurance', null);
+  }
+
+  // ---- Brain39 under-probed verticals (real-estate depth, home
+  // services, insurance, legal, automotive, hotel): typed asks
+  // canned-declined, half-answered or captured wrong although the
+  // tenant's own KB lists the fact. Own-KB lines/cards only,
+  // honest specific otherwise, capture-not-confirm.
+  const quote39 = (labelRu: string, labelEn: string, re: RegExp, b = bound()) => {
+    const line = kbLine(re);
+    if (line) return ru ? `${labelRu} ke baray mein ye listed hai: ${line}.${priceBit(b)}`
+      : `On ${labelEn}, this is listed: ${line}.${priceBit(b)}`;
+    return honest(labelRu, labelEn, b);
+  };
+  if (vertical === 'real-estate') {
+    if (/\b(lease|contract)\b/.test(m) && /\b(kitne|kitni|mahine|months?|term|duration|hai)\b/.test(m)) {
+      return quote39('Lease term', 'the lease term', /\blease term\b/i);
+    }
+    if (/\b(available kab|kab se available|move in|move-in|kab mil|khali kab|available hai kab)\b/.test(m)
+      || (/\bavailable\b/.test(m) && /\b(kab|when|date)\b/.test(m))) {
+      return quote39('Available hone ki date', 'the available date', /\bavailable from\b/i);
+    }
+    if (/\b(haftay|hafte|weekly|per week)\b/.test(m) && /\b(kiraya|rent|kitna|kitne)\b/.test(m)) {
+      const b = bound() || (priced.length === 1 ? priced[0] : null);
+      if (b) {
+        const weekly = Math.round((b.value * 12 / 52) * 100) / 100;
+        const wText = b.price.replace(/[\d,]+(?:\.\d+)?/, weekly.toFixed(2).replace(/\.00$/, ''));
+        return ru
+          ? `${cleanDisplayTitle(b.card.title)} ka listed rent ${b.price} per month hai — haftay ka hisab takreeban ${wText} bane ga (${b.price} × 12 ÷ 52). Exact weekly figure team confirm karegi.`
+          : `The ${cleanDisplayTitle(b.card.title)} is listed at ${b.price} per month — that works out to about ${wText} per week (${b.price} × 12 ÷ 52). The team can confirm the exact weekly figure.`;
+      }
+      return honest('Haftay ka kiraya', 'The weekly rent', null);
+    }
+    if (/\b(bijli|paani|pani|bills?|utilities|utility)\b/.test(m)
+      && /\b(included|shamil|rent mein|alag)\b/.test(m)) {
+      return quote39('Bills/utilities', 'bills and utilities', /\b(bills?|utilities|utility)\b[^.]*\b(included|separate|extra)\b/i);
+    }
+    if (/\b(apply|application)\b/.test(m) && /\b(kaise|kesay|how|process|tareeqa|karna)\b/.test(m)) {
+      return quote39('Apply karne ka process', 'how to apply', /\b(apply|application)\b/i);
+    }
+    if (/\b(furnished|sofa|furniture)\b/.test(m)) {
+      return quote39('Furnished hona', 'whether it is furnished', /\bfurnished\b/i);
+    }
+  }
+  if (vertical === 'services') {
+    // Insurance typed asks (premium/excess/cover/claim/waiting/
+    // policy cancel) — gated on insurance vocabulary in the ask
+    // or the tenant's own cards, never on a clinic's cover note.
+    const insuranceTenant = priced.some((x) => /\binsurance\b/i.test(x.card.title));
+    if (insuranceTenant || /\b(premium|excess|policy|claim)\b/.test(m)) {
+      if (/\b(cancel)\b/.test(m) && /\b(policy|insurance)\b/.test(m)
+        && (insuranceTenant || /\binsurance\b/.test(m))) {
+        const line = kbLine(/\bcancel\w*\b[^.]*\b(policy|anytime|refund)\b/i);
+        if (line) return ru ? `Policy cancel ke baray mein ye listed hai: ${line}.`
+          : `On cancelling a policy, this is listed: ${line}.`;
+        return ru
+          ? 'Policy cancel karne aur paisay wapas (refund) ki policy yahan listed nahi hai, is liye main refund ka wada nahi kar sakta. Apna naam aur phone/email bhej dein, main cancel ki request note kar dunga — team confirm karegi.'
+          : 'A policy-cancellation and refund policy is not listed here, so I cannot promise a refund. Send your name and phone or email and I will note the cancellation request for the team to confirm.';
+      }
+      if (/\b(excess)\b/.test(m)) return quote39('Excess', 'the excess', /\bexcess\b/i);
+      if (/\b(waiting period)\b/.test(m)) return quote39('Waiting period', 'the waiting period', /\bwaiting period\b/i);
+      if (/\b(claim)\b/.test(m) && /\b(kaise|kesay|how|process|karna| lodge)\b/.test(m)) {
+        return quote39('Claim ka process', 'how to claim', /\bclaims?\b[^.]*\b(lodged|online|phone|process)\b/i);
+      }
+      if (/\b(flood|cover|coverage|nuqsan)\b/.test(m)
+        && /\b(hota|hai|included|cover|milta)\b/.test(m) && !/\bpremium\b/.test(m)) {
+        const word = m.match(/\b(flood|fire|theft|storm)\b/)?.[1];
+        if (word) return quote39(`${word} cover`, `${word} cover`,
+          new RegExp(`\\b${word}\\b`, 'i'));
+        return quote39('Cover', 'what is covered', /\bcovers?\b/i);
+      }
+      if (/\b(premium|mahina|monthly|per month)\b/.test(m)
+        && /\b(kitna|kitne|kitni|price|hai)\b/.test(m)
+        && !/\b(total|dono|both)\b/.test(m)) {
+        const want = /\b(ghar|home|house)\b/.test(m) ? /\bhome\b/i
+          : /\b(car|gari|gaari|auto)\b/.test(m) ? /\bcar\b/i : null;
+        const hit = bound() || (want
+          ? priced.find((x) => want.test(x.card.title) && /\binsurance\b/i.test(x.card.title)) || null
+          : null);
+        if (hit) {
+          return ru
+            ? `${cleanDisplayTitle(hit.card.title)} ka listed premium ${hit.price} per month hai. Policy lena hai to naam aur phone/email bhej dein, main request note kar dunga — team confirm karegi.`
+            : `The ${cleanDisplayTitle(hit.card.title)} premium is listed at ${hit.price} per month. Send your name and phone or email and I will note the request for the team to confirm.`;
+        }
+        if (insuranceTenant) {
+          const list = priced.filter((x) => /\binsurance\b/i.test(x.card.title))
+            .map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price} per month`).join('; ');
+          return ru ? `Listed insurance premiums ye hain: ${list}. Konsi policy ki tafseel bata dun?`
+            : `The listed insurance premiums are: ${list}. Which policy would you like details on?`;
+        }
+      }
+    }
+    // Hotel / accommodation typed asks, gated on room cards.
+    const roomTenant = priced.some((x) => /\broom\b/i.test(x.card.title));
+    if (roomTenant) {
+      const nights = m.match(/\b(\d{1,2})\s*(raat|raaton|nights?)\b/)
+        || m.match(/\b(do|teen|char|chaar|paanch|two|three|four|five)\s+(raat|raaton|nights?)\b/);
+      if (nights && /\b(total|kitna|kitne|bane|price|cost)\b/.test(m)
+        && !/\b(book|reserve)\b/.test(m)) {
+        const n = /^\d+$/.test(nights[1]) ? parseInt(nights[1], 10)
+          : ({ do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, two: 2, three: 3, four: 4, five: 5 } as Record<string, number>)[nights[1]];
+        const b = bound();
+        if (b && n > 1) {
+          const total = b.price.replace(/[\d,]+(?:\.\d+)?/,
+            (Math.round(b.value * n * 100) / 100).toFixed(2).replace(/\.00$/, ''));
+          return ru
+            ? `${cleanDisplayTitle(b.card.title)} ${b.price} per night hai — ${n} raaton ka total ${total} bane ga (${n} × ${b.price}). Book karna hai to naam aur date bhej dein, main request note kar dunga — team confirm karegi.`
+            : `The ${cleanDisplayTitle(b.card.title)} is ${b.price} per night — ${n} nights total ${total} (${n} × ${b.price}). Send your name and dates and I will note the booking request for the team to confirm.`;
+        }
+      }
+      if (/\b(check[-\s]?in|check[-\s]?out)\b/.test(m)) {
+        return quote39('Aane aur jaane ka time', 'arrival and departure times', /\bcheck[-\s]?in\b/i, null);
+      }
+      if (/\b(nashta|breakfast)\b/.test(m)) {
+        return quote39('Nashta/breakfast', 'breakfast', /\bbreakfast\b/i);
+      }
+      if (/\b(cancel|cancellation)\b/.test(m)
+        && /\b(policy|paisay wapas|paise wapas|refund|charges?|free)\b/.test(m)) {
+        return quote39('Cancellation policy', 'the cancellation policy', /\bcancellation\b/i, null);
+      }
+      if (/\b(kitne log|kitne band|so sakte|sleeps|guests|capacity)\b/.test(m)) {
+        const b = bound();
+        const blockLine = b ? blockOf(b.card.title).split(/\n|(?<=[.!])\s+/)
+          .map((s) => s.replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
+          .find((s) => /\bsleeps\b/i.test(s) && !/^product:/i.test(s)) : null;
+        const line = blockLine || kbLine(/\bsleeps\b/i);
+        if (line) return ru ? `Room capacity ke baray mein ye listed hai: ${line}.${priceBit(b)}`
+          : `On room capacity, this is listed: ${line}.${priceBit(b)}`;
+        return honest('Room capacity', 'The room capacity', b);
+      }
+      if (/\b(extra bed|additional bed)\b/.test(m)) {
+        return quote39('Extra bed', 'an extra bed', /\bextra bed\b/i);
+      }
+      if (/\b(pool|wifi|wi-fi|gym|spa)\b/.test(m) && /\b(hai|free|available)\b/.test(m)) {
+        const word = m.match(/\b(pool|wifi|wi-fi|gym|spa)\b/)?.[1] || 'pool';
+        return quote39(word, word, new RegExp(`\\b${word.replace('-', '[-\\s]?')}\\b`, 'i'), null);
+      }
+    }
+    // Home-services / automotive / legal fact asks.
+    if (/\b(warranty|guarantee|garanti)\b/.test(m)) {
+      return quote39('Warranty/guarantee', 'the warranty', /\bwarranty\b/i, null);
+    }
+    if (/\b(kis area|service area|kitni door|door tak|coverage area|areas? mein service)\b/.test(m)) {
+      return quote39('Service area', 'the service area',
+        /\b(service|serve|cover)\w*\b[^.]*\b(km|area|suburbs?|city)\b/i, null);
+    }
+    if (/\b(emergency|same[-\s]?day|aaj hi|urgent)\b/.test(m)
+      && /\b(aa sakta|aa sakte|ho jayegi|ho jayega|available|service|milti|hai)\b/.test(m)) {
+      return quote39('Emergency/same-day service', 'emergency or same-day service',
+        /\b(emergency|same[-\s]?day)\b/i, null);
+    }
+    if (/\b(quote|estimate)\b/.test(m) && /\b(free|phone|pehle|bata|milta|hai)\b/.test(m)) {
+      return quote39('Quote/estimate', 'quotes', /\b(free quotes?|quotes?)\b/i, null);
+    }
+    if (/\b(loan car|courtesy car|dusri gari|doosri gari)\b/.test(m)) {
+      return quote39('Loan car', 'a loan car', /\b(loan car|courtesy car)\b/i, null);
+    }
+    if (/\b(licensed|licence|license)\b/.test(m)) {
+      return quote39('Licence', 'licensing', /\blicensed\b/i, null);
+    }
+    if (/\b(visa|immigration)\b/.test(m)) {
+      const line = kbLine(/\b(visa|immigration)\b/i);
+      if (line) return ru ? `Visa/immigration ke baray mein ye listed hai: ${line}.`
+        : `On visa or immigration matters, this is listed: ${line}.`;
+      const areas = kbLine(/\bwe handle\b/i) || kbLine(/\b(handle|speciali[sz]e)\b/i);
+      return ru
+        ? `Visa/immigration ka kaam yahan listed nahi hai, is liye main andaza nahi lagaunga.${areas ? ` Jo listed hai wo ye hai: ${areas}.` : ''} Chahein to main team se confirm karwa dun?`
+        : `Visa or immigration work is not listed here, so I will not guess.${areas ? ` What is listed is: ${areas}.` : ''} Shall I have the team confirm?`;
+    }
+    // RU / plain-word service synonyms bound to own-KB titles only
+    // (nal band -> Blocked Drain, garam pani -> Hot Water, brake
+    // pad, callout, tyre honest when unlisted).
+    const synonyms39: Array<[RegExp, RegExp, string, string]> = [
+      [/\b(nal|naali|drain)\b[^?]{0,20}\b(band|block|khul|saaf)\b|\bblocked drain\b/, /\bdrain\b/i, 'Drain kholna', 'Drain clearing'],
+      [/\b(garam pani|hot water|geyser)\b/, /\bhot water\b/i, 'Hot water repair', 'Hot water repair'],
+      [/\b(callout|call out|ghar aane ki fees)\b/, /\bcallout\b/i, 'Callout fees', 'The callout fee'],
+      [/\b(brake|break)\s*(pad|pads)?\b/, /\bbrake\b/i, 'Brake service', 'Brake service'],
+      [/\b(tyre|tire|pahiya)\b/, /\b(tyre|tire)\b/i, 'Tyre service', 'Tyre service'],
+      [/\b(wasiyat|will banwani|will preparation)\b/, /\bwill\b/i, 'Will preparation', 'Will preparation'],
+    ];
+    for (const [ask, titleRe, labelRu, labelEn] of synonyms39) {
+      if (!ask.test(m)) continue;
+      if (/\b(total|dono|both)\b/.test(m)) break;
+      // Several listed services can share the synonym word
+      // (Plumbing repair callout A$120, Electrician callout
+      // A$150): the qualifier the visitor named binds the card,
+      // never the cheapest/first match. Named-card binding first,
+      // then title-word overlap with the ask (electrical ~
+      // electrician, plumber ~ plumbing share a stem).
+      const candidates = priced.filter((x) => titleRe.test(x.card.title));
+      const named = bound();
+      const askWords = m.split(/[^a-z]+/).filter((w) => w.length >= 4);
+      const overlap = (title: string): number => title.toLowerCase()
+        .split(/[^a-z]+/).filter((w) => w.length >= 4)
+        .filter((tw) => askWords.some((aw) => {
+          if (aw === tw) return true;
+          let i = 0;
+          while (i < Math.min(aw.length, tw.length) && aw[i] === tw[i]) i += 1;
+          return i >= 5;
+        })).length;
+      const hit = (named && titleRe.test(named.card.title) ? named : null)
+        || candidates
+          .map((x) => ({ x, score: overlap(x.card.title) }))
+          .sort((a, b) => b.score - a.score)[0]?.x;
+      if (hit) {
+        return ru
+          ? `${cleanDisplayTitle(hit.card.title)} ki listed price ${hit.price} hai. ${nounRu} book karna hai to naam aur time bhej dein, main request note kar dunga — team confirm karegi.`
+          : `The ${cleanDisplayTitle(hit.card.title)} is listed at ${hit.price}. Send your name and preferred time and I will note the ${nounEn} request for the team to confirm.`;
+      }
+      return honest(labelRu, labelEn, null);
+    }
   }
   return null;
 }
@@ -12344,7 +12923,9 @@ export function everydayParaphraseReply(
   // Change-of-mind return (\"pasand na aye to wapis kar sakte
   // hain?\" / \"change of mind return hota hai kya?\").
   if (/\b(change of mind|pasand na aye|pasand nahi aya|pasand na aya|dil bhar gaya|mann badal)\b/.test(m)) {
-    const line = kbLine(/\bchange of mind\b/i);
+    const line = kbLine(/\bchange of mind\b/i)
+      || kbLine(/\b\d+[- ]day returns?\b/i)
+      || kbLine(/\breturns?\b[^.]*\b(within|unused|days)\b/i);
     if (line) {
       return ru
         ? `Change of mind ke baray mein yahan ye listed hai: ${line}. Aur kuch janna hai to bata dein.`
@@ -13612,9 +14193,39 @@ export function everydayParaphraseReply(
         .filter((tok) => ['XS', 'S', 'M', 'L', 'XL', 'XXL'].includes(tok)))] : [];
       const chartLine = kbLine(/\b(size chart|chest)\b[^.]{0,100}\b(cm|kg|inch)/i);
       if (chartLine) {
+        // Brain41 live ("mera dog 8 kilo ka hai, konsa size hoga?"
+        // chart dump, weight unanswered): a chest-cm chart does not
+        // map the stated weight to a size — say so, show only the
+        // cleaned ranges (never trailing page prose), ask chest.
+        // A chart that DOES list kg ranges maps groundedly.
+        const kgRanges = [...chartLine.matchAll(
+          /\b(XS|S|M|L|XL|XXL)\b[^0-9]{0,12}(\d+(?:\.\d+)?)\s*[\u2013\u2014-]\s*(\d+(?:\.\d+)?)\s*kg/gi)]
+          .map((x) => ({ size: x[1].toUpperCase(), lo: Number(x[2]), hi: Number(x[3]) }));
+        const statedKg = m.match(/\b(\d+(?:\.\d+)?)\s*(?:kilo|kg|kilogram)/);
+        const weightKg = statedKg ? Number(statedKg[1]) : null;
+        if (weightKg !== null && kgRanges.length) {
+          const hit = kgRanges.find((r) => weightKg >= r.lo && weightKg <= r.hi);
+          if (hit) {
+            return ru
+              ? `${weightKg} kilo ke liye listed size chart mein ${hit.size} aata hai (${hit.lo}\u2013${hit.hi} kg). Chest ka measure bhi confirm kar lein to fit pakka ho jayega.${priceBitOf(bound)}`
+              : `For ${weightKg} kg the listed size chart gives ${hit.size} (${hit.lo}\u2013${hit.hi} kg). Confirm the chest measurement too for a sure fit.${priceBitOf(bound)}`;
+          }
+        }
+        const cmRanges = [...chartLine.matchAll(
+          /\b(XS|S|M|L|XL|XXL)\s+(\d+(?:\.\d+)?)\s*[\u2013\u2014-]\s*(\d+(?:\.\d+)?)\s*cm/gi)]
+          .map((x) => `${x[1].toUpperCase()} ${x[2]}\u2013${x[3]} cm`);
+        const chartBit = cmRanges.length
+          ? (ru ? ` Listed chart chest (cm) par hai: ${cmRanges.join(', ')}.`
+            : ` The listed chart is by chest (cm): ${cmRanges.join(', ')}.`)
+          : '';
+        const weightBit = weightKg !== null
+          ? (ru ? `${weightKg} kilo weight se exact size yahan listed nahi hai`
+            : `An exact size for ${weightKg} kg weight is not listed here`)
+          : (ru ? 'Sirf weight se exact size yahan listed nahi hai'
+            : 'An exact size from weight alone is not listed here');
         return ru
-          ? `Size ke baray mein yahan ye listed hai: ${chartLine}. Chest ka measure bhi bata dein, team sahi size confirm kar degi.`
-          : `On sizing, here is what is listed: ${chartLine}. Share the chest measurement too and the team will confirm the right size.`;
+          ? `${weightBit} \u2014 main andaza nahi lagaunga.${chartBit} Chest ka measure (cm) bata dein, team sahi size confirm kar degi.${priceBitOf(bound)}`
+          : `${weightBit} \u2014 I will not guess.${chartBit} Share the chest measurement (cm) and the team will confirm the right size.${priceBitOf(bound)}`;
       }
       return ru
         ? `Sirf weight se exact size yahan listed nahi hai — published size chart listed nahi hai, is liye main andaza nahi lagaunga.${sizes.length ? ` Listed sizes ye hain: ${sizes.join(', ')}.` : ''} Weight ke sath chest ka measure (cm) bata dein, team sahi size confirm kar degi.${priceBitOf(bound)}`

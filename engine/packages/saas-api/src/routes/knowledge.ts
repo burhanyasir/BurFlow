@@ -124,6 +124,10 @@ const crawlsInFlight = new Set<string>();
  * when the request was refused (402/503 already written).
  */
 const inFlightUploads = new Map<string, number>();
+// In-flight estimated storage bytes per tenant: the projection below
+// counted in-flight documents but not their bytes, so a parallel
+// burst all passed against the same pre-burst total (security7).
+const inFlightUploadBytes = new Map<string, number>();
 
 function reserveKnowledgeUpload(
   res: Response,
@@ -150,7 +154,8 @@ function reserveKnowledgeUpload(
     const dimension = deps.embeddingDimension || 1536;
     const estimatedBytes = contentBytes
       + Math.ceil(contentBytes / 1200) * dimension * 4;
-    const projectedMb = (Number(stored.bytes) + estimatedBytes) / (1024 * 1024);
+    const projectedMb = (Number(stored.bytes)
+      + (inFlightUploadBytes.get(tenantId) || 0) + estimatedBytes) / (1024 * 1024);
     const check = checkPlanLimit(deps.subRepo, tenantId, 'storageMb', projectedMb);
     if (!check.allowed) {
       res.status(402).json({
@@ -176,13 +181,20 @@ function reserveKnowledgeUpload(
     });
     return null;
   }
+  const reservedBytes = contentBytes
+    + Math.ceil(contentBytes / 1200) * (deps.embeddingDimension || 1536) * 4;
+  inFlightUploadBytes.set(tenantId, (inFlightUploadBytes.get(tenantId) || 0) + reservedBytes);
   if (newDocument) {
     inFlightUploads.set(tenantId, (inFlightUploads.get(tenantId) || 0) + 1);
   }
   let released = false;
   return () => {
-    if (released || !newDocument) return;
+    if (released) return;
     released = true;
+    const remainingBytes = (inFlightUploadBytes.get(tenantId) || reservedBytes) - reservedBytes;
+    if (remainingBytes <= 0) inFlightUploadBytes.delete(tenantId);
+    else inFlightUploadBytes.set(tenantId, remainingBytes);
+    if (!newDocument) return;
     const remaining = (inFlightUploads.get(tenantId) || 1) - 1;
     if (remaining <= 0) inFlightUploads.delete(tenantId);
     else inFlightUploads.set(tenantId, remaining);
@@ -1285,7 +1297,10 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
   // ─── Retrieval APIs ──────────────────────────────────────
 
   // POST /search — Search knowledge
-  router.post('/search', async (req: Request, res: Response) => {
+  // Bulk raw-corpus retrieval (chunks + embeddings / 32k-token
+  // context): admin-or-owner like /tester and /debug, the same
+  // retrieval path (security7).
+  router.post('/search', adminOrOwner(), async (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
 
     const { query, topK, threshold } = req.body;
@@ -1333,7 +1348,10 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
   });
 
   // POST /context — Retrieve assembled context
-  router.post('/context', async (req: Request, res: Response) => {
+  // Bulk raw-corpus retrieval (chunks + embeddings / 32k-token
+  // context): admin-or-owner like /tester and /debug, the same
+  // retrieval path (security7).
+  router.post('/context', adminOrOwner(), async (req: Request, res: Response) => {
     if (!req.user?.tenantId) return res.status(401).json({ error: 'Tenant context required' });
 
     const { query, tokenBudget } = req.body;
