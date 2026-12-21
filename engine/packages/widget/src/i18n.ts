@@ -208,7 +208,7 @@ const en: Record<string, string> = {
   'takeover.banner_desc': 'A real person is now assisting this conversation. Replies will come from them shortly.',
   'typing.thinking': ' Thinking…',
   'agent.label': 'Agent',
-  'error.unavailable': 'I could not get an answer through just now. Please tap Try again, or leave your email and the team will follow up with you.',
+  'error.unavailable': 'Sorry, that did not go through. Ask me about prices, services or booking, tap Try again, or leave your email and the team will follow up with you.',
   // English only for now; other locales fall back to this via t().
   'error.busy': "We're handling a lot of chats right now — please wait a few seconds and tap Try again.",
   'error.stream': 'Connection error. Please try again.',

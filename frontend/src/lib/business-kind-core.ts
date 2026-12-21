@@ -285,3 +285,44 @@ export function shouldShowPartyColumn(
 export function shouldShowBoughtNote(kind: BusinessKind, recordedPurchases: number): boolean {
   return shouldShowBoughtRow(kind, recordedPurchases);
 }
+
+/**
+ * Owner (platform) per-business visitor funnel rows. The summary API
+ * already gates server-side: booking/SaaS workspaces get no purchase
+ * stage and orderFeed=null, so row presence here follows the data,
+ * never a guessed kind. Bought shows for a known store even at zero
+ * (owner must see the feed is empty, not missing); unknown kind only
+ * when a sale/order was recorded — same rule as shouldShowBoughtRow.
+ * Booking/demo and lead rows show only when recorded, so a store's
+ * owner view never gains a booking signal and vice versa.
+ */
+export interface OwnerVisitorSummary {
+  totalSessions?: number;
+  stages?: { type: string; sessions: number }[];
+  engagementFunnel?: { stages: { type: string; count: number }[] };
+  orderFeed?: { businessKind: BusinessKind; orders: number } | null;
+}
+
+export function ownerVisitorFunnelRows(v: OwnerVisitorSummary): { label: string; value: number }[] {
+  const stage = (type: string) => v.stages?.find((s) => s.type === type)?.sessions ?? 0;
+  const recordedStage = v.engagementFunnel?.stages.find((s) => s.type === 'purchase');
+  const recorded = (type: string) =>
+    v.engagementFunnel?.stages.find((s) => s.type === type)?.count ?? 0;
+  const rows = [
+    { label: 'Visited', value: stage('page_view') || v.totalSessions || 0 },
+    { label: 'Looked at a product', value: stage('product_view') },
+    { label: 'Added to cart', value: stage('add_to_cart') },
+    { label: 'Reached checkout', value: stage('checkout_view') },
+    { label: 'Opened chat', value: stage('widget_open') },
+    { label: 'Sent a message', value: stage('message_sent') },
+    { label: 'Left their details', value: recorded('lead') },
+    { label: 'Booking/demo requests', value: recorded('booking') },
+  ].filter((r, i) => i === 0 || r.value > 0);
+  if (recordedStage && (v.orderFeed?.businessKind === 'store' || recordedStage.count > 0)) {
+    rows.push({
+      label: (v.orderFeed?.orders ?? 0) > 0 ? 'Bought (orders reported)' : 'Bought (sale recorded)',
+      value: recordedStage.count,
+    });
+  }
+  return rows;
+}

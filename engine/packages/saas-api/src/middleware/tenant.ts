@@ -46,8 +46,12 @@ const TENANT_ROW_CACHE_MAX = 1000;
 
 /** Drop cached tenant rows (tenant delete/suspend, tests). */
 export function invalidateTenantCache(tenantId?: string): void {
-  if (tenantId) tenantRowCache.delete(tenantId);
-  else tenantRowCache.clear();
+  if (tenantId) {
+    for (const [key, entry] of tenantRowCache) {
+      if (key === tenantId || entry.tenant?.id === tenantId
+        || entry.tenant?.slug === tenantId) tenantRowCache.delete(key);
+    }
+  } else tenantRowCache.clear();
 }
 
 export function requireTenant(tenantRepo: TenantRepository, opts?: { allowDemoTenants?: boolean }) {

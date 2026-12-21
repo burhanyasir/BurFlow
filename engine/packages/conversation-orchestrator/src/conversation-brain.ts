@@ -100,6 +100,61 @@ import {
   buildCapabilityAnswer, buildSaasObjectionAnswer, buildStorePackSavingFallback,
 } from './capability-sales';
 
+// Whole-message arithmetic ("2+2", "what is 15 x 3?") is a general
+// question with a deterministic answer — live 2026-12-21 it hit the
+// unavailable/decline fallback on both tenants. Generic core: safe
+// recursive-descent evaluation, no eval, no tenant facts involved.
+export function arithmeticReply(message: string, romanUrdu = false): string | null {
+  let expr = message.trim().toLowerCase()
+    .replace(/^(?:what(?:'s| is)|calculate|compute|solve|kitna hota hai|kitne hote hain)\s+/i, '')
+    .replace(/[=?]+\s*$/, '')
+    .replace(/\b(?:kitna|kitne|hota hai|hote hain|banta hai)\b/g, ' ')
+    .replace(/,/g, '')
+    .trim();
+  if (!expr || expr.length > 60) return null;
+  if (/^\d{1,2}[-/](?:0?[1-9]|1[0-2])(?:[-/]\d{2,4})?$/.test(expr)) return null; // date, not maths
+  expr = expr.replace(/[x×]/g, '*').replace(/÷/g, '/');
+  if (!/^[0-9.+\-*/()\s]+$/.test(expr)) return null;
+  if (!/[+\-*/]/.test(expr.replace(/^-/, ''))) return null;
+  const tokens = expr.match(/\d+(?:\.\d+)?|[+\-*/()]/g);
+  if (!tokens || tokens.join('') !== expr.replace(/\s/g, '')) return null;
+  let pos = 0;
+  const toks: string[] = tokens;
+  const peek = () => toks[pos];
+  function parseExpr(): number {
+    let v = parseTerm();
+    while (peek() === '+' || peek() === '-') { const op = toks[pos++]; const r = parseTerm(); v = op === '+' ? v + r : v - r; }
+    return v;
+  }
+  function parseTerm(): number {
+    let v = parseFactor();
+    while (peek() === '*' || peek() === '/') { const op = toks[pos++]; const r = parseFactor(); if (op === '/' && r === 0) throw new Error('div0'); v = op === '*' ? v * r : v / r; }
+    return v;
+  }
+  function parseFactor(): number {
+    const t = toks[pos++];
+    if (t === '(') { const v = parseExpr(); if (toks[pos++] !== ')') throw new Error('paren'); return v; }
+    if (t === '-') return -parseFactor();
+    if (t === '+') return parseFactor();
+    const n = Number(t);
+    if (!Number.isFinite(n)) throw new Error('num');
+    return n;
+  }
+  try {
+    const value = parseExpr();
+    if (pos !== tokens.length || !Number.isFinite(value)) return null;
+    const shown = Math.round(value * 1e10) / 1e10;
+    const pretty = expr.replace(/\s+/g, '').replace(/([+\-*/])/g, ' $1 ').replace(/^\s*-\s*/, '-');
+    return romanUrdu
+      ? `${pretty} = ${shown}. Aur kuch janna hai to bata dein, main yahan hoon.`
+      : `${pretty} = ${shown}. Anything else I can help with?`;
+  } catch {
+    return romanUrdu
+      ? 'Yeh hisaab nahi ban raha — zero se divide nahi ho sakta. Koi aur sawal hai to bata dein.'
+      : "That one doesn't work out — you can't divide by zero. Anything else I can help with?";
+  }
+}
+
 function detectSentimentPolarity(message: string): number {
   const lower = message.toLowerCase();
   let polarity = 0;
@@ -3143,7 +3198,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     /\b(?:thnks|thnx|thanx|thx|ty)\b/g,
     /\b(?:shukriya|shukria|meherbani)\b/g,
     /\btheek\s+(?:hai|ha|he)\b/g,
-    /\b(?:ok(?:ay)?|alright|cool|great|nice|perfect|got it|understood|sounds good|acha|accha|hmm+|wow)\b/g,
+    /\b(?:ok(?:ay)?|alright|cool|great|nice|perfect|got it|understood|sounds good|acha|accha|hmm+|wow|right|exactly|correct|true|bilkul|sahi hai)\b/g,
     /\b(?:so much|very much|a lot|alot|bohat|bahut|boht|bht)\b/g,
     /\b(?:bhai|bro|yaar|yar|ji|please)\b/g,
   ];
@@ -3190,7 +3245,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
           ? 'Hi! Great to meet you. What can I help you with today?'
           : "I'm here — what would you like to know?")
       : null;
-  const fillerReply = greetingReply || ackReply || ((symbolOnly || FILLER_PATTERNS.test(message.trim()))
+  const fillerReply = arithmeticReply(message, visitorLanguage === 'roman-urdu') || greetingReply || ackReply || ((symbolOnly || FILLER_PATTERNS.test(message.trim()))
       && (!fillerAffirmation || historyTexts.length === 0)
     ? (visitorLanguage === 'roman-urdu'
       ? 'Ji, main yahan hoon — aap kya janna chahte hain?'
@@ -5865,7 +5920,10 @@ funnelStage: ciResult.funnelStage,
   // Option chips are claims too: "Claim 20% off" / "Use code
   // SAVE20" shipped unchecked while the reply text was verified.
   const optionClaimOk = (option: string): boolean =>
-    !/(%|\$|€|£|\bfree\b|\boff\b|\bcode\b|\bsave\b|\bdiscount\b)/i.test(option)
+    // Contact/link/scarcity chips are claims too: "Email
+    // fake@evil.com", "Visit evil.xyz", "Call 0412 345 678" and
+    // "Only 3 left" shipped unverified (security7).
+    !/(%|\$|€|£|@|\bfree\b|\boff\b|\bcode\b|\bsave\b|\bdiscount\b|\bcall\b|\bemail\b|\bvisit\b|\bonly\s+\d+\s+left\b|\b[a-z0-9-]+\.[a-z]{2,}\b)/i.test(option)
     || replaceUngroundedPlatformSpeech(option, groundingKnowledge) !== OUT_OF_KNOWLEDGE_REPLY;
   // A substantive deterministic answer (shipping windows, care,
   // warranty — scopeProtectedReply) is not a decline for chips:
