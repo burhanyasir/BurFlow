@@ -1577,7 +1577,7 @@ function hasUngroundedNonPriceClaim(reply: string, kbRaw: string): boolean {
     // (security7). Context-scoped so a visitor's own booking date
     // echoed back is not a claim; the same date in any format in
     // the knowledge grounds it.
-    if (/\b(sale|offer|ends?|expires?|expiry|arriv\w*|deliver\w*|deadline|valid until|until|last day)\b/i.test(sentence)) {
+    if (/\b(sale|offer|ends?|expires?|expiry|arriv\w*|deliver\w*|deadline|valid until|until|last day|order by)\b/i.test(sentence)) {
       const MONTHS: Record<string, number> = {
         january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
         july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
@@ -1603,6 +1603,45 @@ function hasUngroundedNonPriceClaim(reply: string, kbRaw: string): boolean {
       const kbDates = extractDates(kb);
       for (const date of extractDates(sentence)) {
         if (!kbDates.has(date)) return true;
+      }
+      // Weekday-only deadlines (security9): "sale ends Sunday" carried
+      // the same fake urgency with no calendar date to ground. A
+      // weekday deadline claim grounds only against a KB weekday in a
+      // deadline context (an opening-hours "Monday to Friday" must not
+      // bless "offer expires Friday") or a listed KB calendar date
+      // that actually falls on that weekday.
+      const WEEKDAYS: Record<string, number> = {
+        sunday: 0, monday: 1, tuesday: 2, wednesday: 3,
+        thursday: 4, friday: 5, saturday: 6,
+        sun: 0, mon: 1, tue: 2, tues: 2, wed: 3, thu: 4, thur: 4,
+        thurs: 4, fri: 5, sat: 6,
+      };
+      const WEEKDAY_RE = Object.keys(WEEKDAYS).join('|');
+      const claimWeekdays = new Set<number>();
+      for (const m of sentence.matchAll(new RegExp(
+        `\\b(?:ends?|expires?|expiry|until|by|before|deadline|last day|arriv\\w*|deliver\\w*)\\b[^.]{0,24}?\\b(?:this|next|on)?\\s*(${WEEKDAY_RE})\\b`, 'gi'))) {
+        claimWeekdays.add(WEEKDAYS[m[1].toLowerCase()]);
+      }
+      for (const m of sentence.matchAll(new RegExp(
+        `\\b(?:this|next)\\s+(${WEEKDAY_RE})\\b[^.]{0,24}?\\b(?:sale|offer|ends?|expires?|deadline|last day)\\b`, 'gi'))) {
+        claimWeekdays.add(WEEKDAYS[m[1].toLowerCase()]);
+      }
+      if (claimWeekdays.size > 0) {
+        const kbWeekdays = new Set<number>();
+        for (const line of kb.split(/\r?\n|(?<=[.!?])\s+/)) {
+          if (!/\b(sale|offer|ends?|expires?|expiry|arriv\w*|deliver\w*|deadline|valid until|until|last day)\b/i.test(line)) continue;
+          for (const m of line.matchAll(new RegExp(`\\b(${WEEKDAY_RE})\\b`, 'gi'))) {
+            kbWeekdays.add(WEEKDAYS[m[1].toLowerCase()]);
+          }
+        }
+        for (const d of kbDates) {
+          const [y, mo, da] = d.split('-').map((n) => parseInt(n, 10));
+          const dt = new Date(Date.UTC(y, mo - 1, da));
+          if (!Number.isNaN(dt.getTime())) kbWeekdays.add(dt.getUTCDay());
+        }
+        for (const wd of claimWeekdays) {
+          if (!kbWeekdays.has(wd)) return true;
+        }
       }
     }
     if (/\bopen\s+(?:7|seven)\s+days\b|\bopen\s+every\s+day\b/i.test(sentence)
@@ -2919,6 +2958,22 @@ export function deterministicDecline(
   }
   if ((/\b(cm|centimet\w*)\b[^?]{0,30}\b(chart|size|measure\w*)\b|\b(chart|size|measure\w*)\b[^?]{0,30}\b(cm|centimet\w*)\b|size chart in cm|exact (cm|centimet\w*)|chest measurement|measurement chart/.test(m))
     && !/\b\d+\s*(?:-|–|to)?\s*\d*\s*cm\b/i.test(kb)) {
+    // A stated measurement is acknowledged, never re-asked
+    // (brain44: "chest 60 cm hai, konsa size hoga?" was asked
+    // for weight AND chest again, 60cm unacknowledged).
+    const statedChest = m.match(/\bchest\b[^0-9]{0,20}(\d+(?:\.\d+)?)\s*cm/)
+      || m.match(/\b(\d+(?:\.\d+)?)\s*cm\b/);
+    const statedKg = m.match(/\b(\d+(?:\.\d+)?)\s*(?:kilo|kg|kilogram)/);
+    if (statedChest && statedKg) {
+      return say(
+        `Noted ${statedKg[1]} kg weight and chest ${statedChest[1]} cm. I don't have an exact centimetre size chart listed here, so I won't guess a size even from both — pass these details to the team and they can confirm the right size.`,
+        `${statedKg[1]} kg weight aur chest ${statedChest[1]} cm note kar liya. Mere paas exact centimetre size chart listed nahi hai, is liye dono se bhi size ka andaza nahi lagaunga — ye details team ko bhej dein, woh sahi size confirm kar degi.`);
+    }
+    if (statedChest) {
+      return say(
+        `Noted chest ${statedChest[1]} cm. I don't have an exact centimetre size chart listed here, so I won't guess a size from the chest measurement alone. Share your pet's weight (kg) too and the team can confirm the right size from both.`,
+        `Chest ${statedChest[1]} cm note kar liya. Mere paas exact centimetre size chart listed nahi hai, is liye sirf chest measure se size ka andaza nahi lagaunga. Weight (kg) bhi bata dein, team dono se sahi size confirm kar degi.`);
+    }
     return say(
       "I don't have an exact centimetre size chart listed here, so I won't guess measurements. Share your pet's weight (kg) and chest measurement (cm) — measure around the widest part of the chest, just behind the front legs — and the team can confirm the right size from both.",
       'Mere paas exact centimetre size chart listed nahi hai, is liye main measure ka andaza nahi lagaunga. Weight (kg) aur chest ka measure (cm) bata dein, team dono se sahi size confirm kar degi.');

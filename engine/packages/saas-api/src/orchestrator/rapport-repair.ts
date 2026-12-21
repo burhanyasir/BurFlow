@@ -231,6 +231,32 @@ export function processRapportRepair(message: string, state: OrchestratorState):
     };
   }
 
+  // Ack class on EVERY turn, fresh session included (brain43
+  // live: fresh "right" on WagBreeze got "Great to meet you" from
+  // the filler branch below — brain20's ack list only covered
+  // ok/alright/cool/great/nice, and the Roman Urdu acks were not
+  // filler at all). Whole-message ack phrases only, combos
+  // included ("theek hai, samajh gaya"); a substantive remainder
+  // never matches. Affirmations (yeah/yes/sure) ack only as an
+  // opener — mid-conversation they can confirm a booking/order
+  // step in the brain, so they pass through there.
+  const ACK_PHRASE = '(?:right|exactly|correct|true|ok(?:ay)?|alright|cool|great|nice|perfect|got it|understood|sounds good|acha|accha|theek (?:hai|ha|he)|bilkul|sahi hai|samajh (?:aa )?(?:gaya|gayi|gya|gyi))';
+  const pureAck = new RegExp(`^${ACK_PHRASE}(?:[\\s,!.]+${ACK_PHRASE})*[\\s.!?]*$`, 'i')
+    .test(message.trim());
+  const freshAffirmation = state.turnCount === 0
+    && /^(?:yeah|yep|yes|sure)[\s.!?]*$/i.test(message.trim());
+  if (pureAck || freshAffirmation) {
+    const romanUrdu = /\b(?:acha|accha|theek|bilkul|sahi hai|samajh)\b/i.test(message);
+    return {
+      handled: true,
+      strategy: 'greeting',
+      mood: 'positive',
+      response: romanUrdu
+        ? 'Ji bilkul — aur kuch janna hai to bata dein, main yahan hoon.'
+        : 'Got it — what else would you like to know?',
+    };
+  }
+
   // Whole-message filler ("Well", "hmm", "ok"): no question to
   // answer, so never retrieval — "well" matched "pairs well" inside
   // catalogue copy and dumped product chunks (live WagBreeze).

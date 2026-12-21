@@ -490,6 +490,23 @@ const widgetDistPath = join(__dirname, '..', '..', 'widget', 'dist');
 app.use('/widget', express.static(widgetDistPath, { maxAge: '1h', index: false }));
 app.use(cors({ origin: CORS_ORIGIN === false ? false : (CORS_ORIGIN || false), credentials: true, exposedHeaders: ['X-Request-Id'] }));
 app.use(compression() as any);
+// ─── Global Rate Limiting (before body parsing, security9) ─────
+// The global IP limiter previously mounted AFTER every body parser,
+// so an over-limit caller still forced full buffering + JSON parsing
+// of up to 10MB per request before the 429. It keys on IP/path only
+// (no body needed), so it runs first; the email-keyed login limiters
+// below still run after parsing, where req.body exists. Dashboard
+// polling hits /api/admin/* every 15s; it gets its own dedicated,
+// higher-capacity limiter below, so the public widget budget never
+// collides with admin dashboard traffic (the source of spurious 429s).
+const globalRateLimit = createRateLimit({
+  windowMs: RATE_LIMIT_WINDOW_MS,
+  max: RATE_LIMIT_MAX,
+  keyFn: (req) => req.ip || 'unknown',
+  skip: (req) => req.path.startsWith('/api/admin'),
+});
+app.use(globalRateLimit);
+
 // Raw body parser for webhook signature verification (must come before json parser).
 // Explicit cap: signature verification happens after buffering, so an
 // unauthenticated caller must not force unbounded (default-limit) reads.
@@ -519,17 +536,6 @@ app.use('/api/owner/auth', smallJson);
 app.use('/api/webhooks/whatsapp', smallJson);
 app.use(express.json({ limit: MAX_BODY_SIZE, verify: (req, _res, buf) => { (req as any).rawBody = buf; } }));
 
-// ─── Global Rate Limiting ──────────────────────────────────────
-// Dashboard polling hits /api/admin/* every 15s; it gets its own dedicated,
-// higher-capacity limiter below, so the public widget budget never collides
-// with admin dashboard traffic (the source of spurious 429s).
-const globalRateLimit = createRateLimit({
-  windowMs: RATE_LIMIT_WINDOW_MS,
-  max: RATE_LIMIT_MAX,
-  keyFn: (req) => req.ip || 'unknown',
-  skip: (req) => req.path.startsWith('/api/admin'),
-});
-app.use(globalRateLimit);
 
 // Stricter rate limiting for auth endpoints. Login is throttled with
 // two buckets: per IP+account (one noisy IP cannot lock out every

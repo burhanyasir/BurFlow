@@ -1,0 +1,67 @@
+import { describe, it, expect } from 'vitest';
+import { mapShopifyOrderPayload } from '../services/shopify-order-bridge';
+import { validateOrderEvent } from '../services/order-feed';
+
+/** Shopify bridge (dash1432): raw Shopify order JSON -> order feed.
+ *  No checkout/payment, no native webhook receiver; owner automation
+ *  forwards with the write key. PII must never survive mapping. */
+
+const paidOrder = {
+  id: 5123456789012,
+  financial_status: 'paid',
+  total_price: '119.90',
+  currency: 'AUD',
+  created_at: '2026-12-21T09:00:00+11:00',
+  processed_at: '2026-12-21T09:00:05+11:00',
+  line_items: [{ quantity: 2, title: 'Cooling Vest' }, { quantity: 1, title: 'Bandana' }],
+  email: 'jane@example.com',
+  customer: { first_name: 'Jane', email: 'jane@example.com' },
+  shipping_address: { address1: '1 Secret St', phone: '0400000000' },
+};
+
+describe('shopify order bridge mapping', () => {
+  it('maps a paid order and the result passes validateOrderEvent without PII', () => {
+    const m = mapShopifyOrderPayload(paidOrder, 'orders/paid');
+    expect(m.ok && !m.ignored).toBe(true);
+    if (m.ok && !m.ignored) {
+      expect(m.body).toMatchObject({
+        orderId: 'shopify:5123456789012', status: 'paid',
+        amount: 119.9, currency: 'AUD', itemCount: 3, source: 'shopify',
+      });
+      expect(JSON.stringify(m.body)).not.toContain('jane');
+      expect(JSON.stringify(m.body)).not.toContain('Secret');
+      const v = validateOrderEvent(m.body, 'tenant-a', Date.parse('2026-12-21T12:00:00Z'));
+      expect(v.ok).toBe(true);
+    }
+  });
+
+  it('pending/partially-paid/partially-refunded are ignored, never guessed', () => {
+    for (const fs of ['pending', 'authorized', 'partially_paid', 'partially_refunded']) {
+      const m = mapShopifyOrderPayload({ ...paidOrder, financial_status: fs }, 'orders/updated');
+      expect(m.ok && m.ignored).toBe(true);
+    }
+    const refundNotice = mapShopifyOrderPayload(
+      { id: 1, order_id: 5123456789012, transactions: [{ amount: '10.00', currency: 'AUD' }] },
+      'refunds/create',
+    );
+    expect(refundNotice.ok && refundNotice.ignored).toBe(true);
+  });
+
+  it('fully refunded / cancelled map to superseding statuses with same order id', () => {
+    const refunded = mapShopifyOrderPayload({ ...paidOrder, financial_status: 'refunded' }, 'orders/updated');
+    expect(refunded.ok && !refunded.ignored && refunded.body)
+      .toMatchObject({ orderId: 'shopify:5123456789012', status: 'refunded' });
+    const cancelled = mapShopifyOrderPayload(
+      { ...paidOrder, cancelled_at: '2026-12-21T10:00:00+11:00' }, 'orders/cancelled');
+    expect(cancelled.ok && !cancelled.ignored && cancelled.body)
+      .toMatchObject({ orderId: 'shopify:5123456789012', status: 'cancelled' });
+  });
+
+  it('malformed payloads fail with a field, not a guess', () => {
+    expect(mapShopifyOrderPayload(null).ok).toBe(false);
+    expect(mapShopifyOrderPayload({ financial_status: 'paid' }).ok).toBe(false);
+    const noTotal = mapShopifyOrderPayload({ id: 7, financial_status: 'paid', currency: 'AUD' });
+    expect(noTotal.ok).toBe(false);
+    if (!noTotal.ok) expect(noTotal.field).toBe('total_price');
+  });
+});
