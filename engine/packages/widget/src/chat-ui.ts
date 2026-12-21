@@ -552,6 +552,21 @@ export class ChatWidget {
   };
   /** Visible banner shown when the widget cannot reach the backend. */
   private connectionErrorEl: HTMLDivElement | null = null;
+  /** A4: body-level visually-hidden polite announcer. The messages log
+   *  (role="log", aria-relevant="additions") never reliably announces a
+   *  streamed reply because tokens mutate text inside an existing node,
+   *  and while closed the container (with the log) is detached from the
+   *  document entirely. This announcer speaks the final plain text once
+   *  at completion instead — never token-by-token. */
+  private srAnnouncerEl: HTMLDivElement | null = null;
+  private srAnnounceTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Message ids already announced, so a repeat update of a finished
+   *  reply does not speak it twice. */
+  private announcedMessageIds = new Set<string>();
+  /** A2: inline box saved before the first visualViewport keyboard
+   *  adjustment, restored exactly when the keyboard closes. */
+  private keyboardSavedBox: Array<{ prop: string; value: string; priority: string }> | null = null;
+  private boundVisualViewport = (): void => this.handleVisualViewport();
   /** True only when the visitor explicitly clicked "Talk to a human" + confirmed dialog.
    *  Guards against the backend returning humanTakeover:true on a stale session or
    *  the SSE stream pushing TAKEOVER_STARTED for a session that was already in
@@ -811,6 +826,8 @@ export class ChatWidget {
     this.applyBrandingVars();
     this.createBubble();
     this.createChatWindow();
+    this.setupSrAnnouncer();
+    this.setupVisualViewport();
     this.loadMessages();
     // Cross-tab sync (P1-5): another tab on the same session writes the
     // shared transcript — merge its turns instead of letting the next
@@ -978,6 +995,11 @@ export class ChatWidget {
     if (this.agentPollTimer) { clearTimeout(this.agentPollTimer); this.agentPollTimer = null; }
     if (this.configPollTimer) { clearTimeout(this.configPollTimer); this.configPollTimer = null; }
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.boundVisibilityPoll);
+    this.teardownVisualViewport();
+    this.restoreKeyboardBox();
+    if (this.srAnnounceTimer) { clearTimeout(this.srAnnounceTimer); this.srAnnounceTimer = null; }
+    this.srAnnouncerEl?.remove();
+    this.srAnnouncerEl = null;
     this.container?.remove();
     this.bubbleEl?.remove();
     this.preOpenPanelEl?.remove();
@@ -994,6 +1016,116 @@ export class ChatWidget {
     }
     // Remove document-level click listener added by createPreOpenPanel
     document.removeEventListener('click', this.boundDismissPreOpen);
+  }
+
+  /** A4: create the body-level announcer (see srAnnouncerEl). It lives
+   *  outside the container so a reply finishing — or an operator message
+   *  arriving — while the widget is closed is still announced; the
+   *  container and its log are detached in the closed state. */
+  private setupSrAnnouncer(): void {
+    if (this.srAnnouncerEl || typeof document === 'undefined' || !document.body) return;
+    const el = document.createElement('div');
+    el.className = 'cw-sr-announcer';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    el.setAttribute('aria-atomic', 'true');
+    el.setAttribute('dir', 'auto');
+    if (this.config.locale) el.setAttribute('lang', this.config.locale);
+    // Visually hidden, NOT display:none — display:none removes the node
+    // from the accessibility tree and the live region never fires.
+    el.style.cssText = 'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0;';
+    document.body.appendChild(el);
+    this.srAnnouncerEl = el;
+  }
+
+  /** Plain-text form of a reply for announcement: markdown markers and
+   *  link URLs stripped, link labels kept, whitespace collapsed. Reuses
+   *  renderMarkdown's escaping so message text can never inject markup
+   *  into the announcer. */
+  private announcementText(content: string): string {
+    const tmp = document.createElement('div');
+    tmp.innerHTML = this.renderMarkdown(content).replace(/<\/(li|ul|p)>/g, ' </$1>');
+    return (tmp.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
+  /** A4: announce a finished assistant/operator reply exactly once.
+   *  Streaming tokens, the visitor's own messages and the welcome
+   *  bubble never announce; repeat updates of the same finished
+   *  message are deduped by id. Clear-then-set (on a short timer) so
+   *  an identical consecutive reply is still a real text change the
+   *  screen reader picks up. */
+  private announceCompletedMessage(msg: ChatMessage): void {
+    if (msg.role !== 'assistant' || msg.streaming) return;
+    if (msg.id === this.welcomeMessageId) return;
+    if (this.announcedMessageIds.has(msg.id)) return;
+    const text = this.announcementText(msg.content || '');
+    if (!text) return;
+    this.announcedMessageIds.add(msg.id);
+    this.setupSrAnnouncer();
+    const el = this.srAnnouncerEl;
+    if (!el) return;
+    if (this.srAnnounceTimer) clearTimeout(this.srAnnounceTimer);
+    el.textContent = '';
+    this.srAnnounceTimer = setTimeout(() => {
+      this.srAnnounceTimer = null;
+      if (this.srAnnouncerEl === el) el.textContent = text;
+    }, 50);
+  }
+
+  /** A2: 70dvh/100dvh does not shrink on iOS Safari when the on-screen
+   *  keyboard overlays the layout viewport, so the input can sit hidden
+   *  behind the keyboard. visualViewport is the only signal that the
+   *  visible area actually shrank. */
+  private setupVisualViewport(): void {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (!vv) return;
+    vv.addEventListener('resize', this.boundVisualViewport);
+    vv.addEventListener('scroll', this.boundVisualViewport);
+  }
+
+  private teardownVisualViewport(): void {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (!vv) return;
+    vv.removeEventListener('resize', this.boundVisualViewport);
+    vv.removeEventListener('scroll', this.boundVisualViewport);
+  }
+
+  private handleVisualViewport(): void {
+    const container = this.container;
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (!container || !vv || !this.isOpen) return;
+    // Height of layout viewport hidden below the visible area
+    // (keyboard + any offset). Small values are browser-chrome
+    // show/hide, not a keyboard — leave layout untouched.
+    const obscured = window.innerHeight - (vv.height + (vv.offsetTop || 0));
+    if (obscured <= 120) {
+      this.restoreKeyboardBox();
+      return;
+    }
+    if (!this.keyboardSavedBox) {
+      this.keyboardSavedBox = ['height', 'bottom', 'max-height'].map((prop) => ({
+        prop,
+        value: container.style.getPropertyValue(prop),
+        priority: container.style.getPropertyPriority(prop),
+      }));
+    }
+    // !important so the mobile media query (height/bottom !important)
+    // cannot override the keyboard fit.
+    container.style.setProperty('height', `${Math.max(160, Math.round(vv.height - 20))}px`, 'important');
+    container.style.setProperty('bottom', `${Math.round(obscured + 10)}px`, 'important');
+  }
+
+  /** Restore the exact inline box saved before keyboard adjustment. */
+  private restoreKeyboardBox(): void {
+    if (!this.keyboardSavedBox || !this.container) {
+      this.keyboardSavedBox = null;
+      return;
+    }
+    for (const { prop, value, priority } of this.keyboardSavedBox) {
+      if (value) this.container.style.setProperty(prop, value, priority);
+      else this.container.style.removeProperty(prop);
+    }
+    this.keyboardSavedBox = null;
   }
 
   /**
@@ -1163,10 +1295,14 @@ export class ChatWidget {
       return false;
     }
     if (seq > this.lastAgentSeq) this.lastAgentSeq = seq;
-    this.addMessage({
+    const msg = this.addMessage({
       role: 'assistant', content, sender: 'agent',
       sequenceNumber: seq > 0 ? seq : undefined, serverId,
     });
+    // A4: while open the log addition already announces this bubble —
+    // announcing again would double-speak it. While closed the log is
+    // detached, so the body-level announcer is the only channel.
+    if (!this.isOpen) this.announceCompletedMessage(msg);
     return true;
   }
 
@@ -1936,8 +2072,13 @@ export class ChatWidget {
         this.container.style.setProperty('display', 'flex', 'important');
         const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
         this.container.style.animation = reduced ? 'none' : 'cw-slide-up 0.35s cubic-bezier(0.16,1,0.3,1)';
+        // A2: keyboard may already be up when the widget opens.
+        this.handleVisualViewport();
       } else {
         const focusInside = this.container.contains(document.activeElement);
+        // A2: drop any keyboard adjustment so the next open starts
+        // from the original box (handleVisualViewport re-applies).
+        this.restoreKeyboardBox();
         this.container.style.setProperty('display', 'none', 'important');
         if (this.container.parentNode) this.container.parentNode.removeChild(this.container);
         // Closing removes the focused control from the DOM; return focus
@@ -2606,6 +2747,11 @@ export class ChatWidget {
     // placeholder, and without this re-save history restored a blank
     // bubble for every assistant turn.
     if (!msg.streaming && msg.content.trim()) this.saveMessages();
+    // A4: streaming mutated text inside an existing log node, which
+    // aria-relevant="additions" does not announce — speak the final
+    // text once via the announcer (no-op while still streaming, for
+    // visitor/welcome messages, and on repeat updates).
+    this.announceCompletedMessage(msg);
   }
 
   private scrollToBottom(): void {
@@ -3404,6 +3550,10 @@ export class ChatWidget {
       const currentDisplay = this.container.style.display || 'none';
       this.container.style.cssText = this.getContainerStyles();
       this.container.style.setProperty('display', currentDisplay, 'important');
+      // cssText reset wiped any A2 keyboard adjustment and its saved
+      // box no longer matches the inline style — re-derive both.
+      this.keyboardSavedBox = null;
+      this.handleVisualViewport();
     }
   }
 

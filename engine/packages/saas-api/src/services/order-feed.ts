@@ -246,10 +246,13 @@ export interface RecordOrderResult {
 }
 
 /**
- * Append one order event. An exact repost (same order, same status,
- * same amount/currency) is a duplicate and stores nothing, so store
- * webhook retries never double-count. A status change
- * (paid -> refunded) appends a superseding event.
+ * Append one order event. An exact repost of the order's LATEST
+ * event (same status, same amount/currency) is a duplicate and
+ * stores nothing, so store webhook retries never double-count. A
+ * status change (paid -> refunded, and refunded -> paid again when
+ * a refund is reversed) appends a superseding event — matching an
+ * older identical event must not swallow it, or a re-paid order
+ * would stay refunded in "Bought" forever.
  */
 export function recordOrderEvent(
   db: OrderDb,
@@ -262,22 +265,36 @@ export function recordOrderEvent(
       : `json_extract(properties, '$.${field}')`;
   const existing = db
     .prepare(
-      `SELECT properties FROM analytics_events
+      `SELECT properties, occurred_at FROM analytics_events
        WHERE tenant_id = ? AND event = 'order_purchase'
          AND ${jsonExpr('orderHash')} = ?
        ORDER BY occurred_at DESC LIMIT 20`,
     )
     .all(tenantId, event.orderHash) as any[];
+  // Effective latest event, same rule as summarizeOrderFeed: newest
+  // occurred_at wins; at an equal timestamp a non-counted status
+  // (refunded/cancelled) beats a counted one, because a refund can
+  // carry the original payment timestamp but never precedes payment.
+  let latest: any = null;
+  let latestAt = '';
   for (const row of existing) {
     let props: any = {};
     try {
       props = typeof row.properties === 'string' ? JSON.parse(row.properties) : (row.properties || {});
     } catch { props = {}; }
-    if (props.status === event.status
-      && Number(props.amount || 0) === Number(event.amount || 0)
-      && String(props.currency || '') === String(event.currency || '')) {
-      return { recorded: false, duplicate: true };
+    const at = String(row.occurred_at || '');
+    if (!latest || at > latestAt
+      || (at === latestAt && COUNTED_STATUSES.has(String(latest.status))
+        && !COUNTED_STATUSES.has(String(props.status)))) {
+      latest = props;
+      latestAt = at;
     }
+  }
+  if (latest
+    && latest.status === event.status
+    && Number(latest.amount || 0) === Number(event.amount || 0)
+    && String(latest.currency || '') === String(event.currency || '')) {
+    return { recorded: false, duplicate: true };
   }
   const { occurredAt, ...properties } = event;
   db.prepare(
@@ -319,15 +336,30 @@ export function summarizeOrderFeed(
     return empty;
   }
   // Latest event per order wins: paid then refunded in the window is
-  // not a bought order; duplicate paid reposts count once.
+  // not a bought order; duplicate paid reposts count once. At an
+  // equal timestamp a non-counted status beats a counted one
+  // regardless of row order — a refund/cancel notice can carry the
+  // original payment timestamp, but it never precedes the payment,
+  // so the sale is gone. (A genuine re-payment must carry its own
+  // later time, which the default occurredAt=now already gives.)
   const latest = new Map<string, any>();
+  const latestAt = new Map<string, string>();
   for (const row of rows) {
     let props: any = {};
     try {
       props = typeof row.properties === 'string' ? JSON.parse(row.properties) : (row.properties || {});
     } catch { continue; }
     if (!props.orderHash) continue;
-    latest.set(String(props.orderHash), props);
+    const hash = String(props.orderHash);
+    const at = String(row.occurred_at || '');
+    const prev = latest.get(hash);
+    const prevAt = latestAt.get(hash) || '';
+    if (!prev || at > prevAt
+      || (at === prevAt && COUNTED_STATUSES.has(String(prev.status))
+        && !COUNTED_STATUSES.has(String(props.status)))) {
+      latest.set(hash, props);
+      latestAt.set(hash, at);
+    }
   }
   const byCurrency = new Map<string, { currency: string; amount: number; orders: number }>();
   const leadIds = new Set<string>();

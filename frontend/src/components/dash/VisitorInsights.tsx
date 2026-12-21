@@ -5,7 +5,9 @@ import { DayBars, HBar } from './charts';
 import { useVisitorFunnel, type VisitorFunnel } from '../../hooks/useConversationIntelligence';
 import { shouldShowBookingRow, shouldShowStoreRows, shouldShowBoughtRow, shouldShowBoughtNote, funnelPercent, type BusinessKind } from '../../lib/business-kind';
 import { API_BASE } from '../../lib/api-client';
-import { shouldShowOrderFeedConnect, orderFeedEndpoint, orderFeedCurlExample } from '../../lib/order-feed-connect-core';
+import { orderFeedConnectMode, orderFeedEndpoint, orderFeedCurlExample } from '../../lib/order-feed-connect-core';
+import { useAuth } from '../../lib/auth-context';
+import { isAdmin } from '../../lib/rbac';
 
 /**
  * Visitor behaviour — the core product, first-class on Home + Results.
@@ -113,7 +115,27 @@ function funnelRows(v: VisitorFunnel, kind: BusinessKind) {
   return rows;
 }
 
-function OrderFeedConnect({ navigate }: { navigate: (to: string) => void }) {
+function OrderFeedConnect({ navigate, canManageApiKeys }: {
+  navigate: (to: string) => void;
+  canManageApiKeys: boolean;
+}) {
+  // API keys are admin-only (Settings route + key creation), so a
+  // non-admin member gets who-can-connect, not a dead-end button
+  // or key instructions they cannot act on.
+  if (!canManageApiKeys) {
+    return (
+      <details className="mt-4 rounded-2xl border border-hairline p-4">
+        <summary className="cursor-pointer text-sm font-bold">
+          Connect your store orders so “Bought” counts real sales
+        </summary>
+        <p className="mt-3 text-sm text-muted-foreground">
+          A workspace owner or admin can connect this in Settings → API Keys.
+          Until your store reports its orders, “Bought” only counts sales
+          recorded on leads.
+        </p>
+      </details>
+    );
+  }
   return (
         <details className="mt-4 rounded-2xl border border-hairline p-4">
           <summary className="cursor-pointer text-sm font-bold">
@@ -143,6 +165,8 @@ export default function VisitorInsights({ kind, compact = false }: {
   compact?: boolean;
 }) {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const canManageApiKeys = isAdmin(user);
   const visitor = useVisitorFunnel(30, true);
   const v = visitor.data;
 
@@ -213,8 +237,8 @@ export default function VisitorInsights({ kind, compact = false }: {
           No visits recorded yet. Once chat is live on your website, every visit,
           its source, pages and time on page will show here automatically.
         </p>
-        {shouldShowOrderFeedConnect(kind, 0) && (
-          <div className="mt-4"><OrderFeedConnect navigate={navigate} /></div>
+        {orderFeedConnectMode(kind, 0, canManageApiKeys) !== 'hidden' && (
+          <div className="mt-4"><OrderFeedConnect navigate={navigate} canManageApiKeys={canManageApiKeys} /></div>
         )}
         </>
       ) : (
@@ -258,7 +282,7 @@ export default function VisitorInsights({ kind, compact = false }: {
                 </p>
               )}
             </div>
-            {shouldShowOrderFeedConnect(kind, recorded('purchase')) && <OrderFeedConnect navigate={navigate} />}
+            {orderFeedConnectMode(kind, recorded('purchase'), canManageApiKeys) !== 'hidden' && <OrderFeedConnect navigate={navigate} canManageApiKeys={canManageApiKeys} />}
           </div>
 
           <div className="grid gap-8 md:grid-cols-2">

@@ -209,6 +209,21 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
       dataSourceEncryption: {
         status: encryptionKeyStatus(),
       },
+      // Operator env-landing check for the remaining ops gates
+      // (booleans only): TRUST_PROXY=2 and VALIDATE_ENV_STRICT live
+      // only in the Render dashboard, and the blueprint file does
+      // not change a live service — without this there was no way
+      // to confirm either actually landed short of log access.
+      ops: {
+        // Mirror parseTrustProxy (utils/env-config.ts): it accepts
+        // any numeric spelling of 2 ("02", "2.0", "+2"), so an exact
+        // string compare would report a correctly-landed TRUST_PROXY
+        // as not-landed. Whitespace-only key = not configured (the
+        // runtime would hand Resend an unusable key).
+        trustProxyTwoHops: Number((process.env.TRUST_PROXY || '').trim()) === 2,
+        validateEnvStrict: process.env.VALIDATE_ENV_STRICT === 'true',
+        emailProviderConfigured: !!((process.env.RESEND_API_KEY || '').trim() || (process.env.SENDGRID_API_KEY || '').trim()),
+      },
     };
     const allHealthy = dbResult.connected;
     res.status(allHealthy ? 200 : 503).json({

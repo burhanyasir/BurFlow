@@ -6940,6 +6940,53 @@ export function namedSinglePriceReply(
     || terms.length === 1));
   if (!scored.length) return null;
   const maxHits = Math.max(...scored.map((x) => x.hits));
+  // Bare shared-head colour ask (brain50: "hammock ka rang
+  // batao" silently bound the Cat Window Hammock — its head
+  // is "hammock", the car hammock carries it mid-title).
+  // One named term tying distinct products: name both with
+  // their listed colours/prices and ask which, never pick.
+  if (colourAsk && !hasPriceSignal && terms.length === 1) {
+    const tied = scored.filter((x) => x.hits === maxHits);
+    const tiedBases = new Map<string, ProductCard>();
+    for (const x of tied) {
+      const b = baseProductTitle(x.card.title);
+      if (!tiedBases.has(b)) tiedBases.set(b, x.card);
+    }
+    if (tiedBases.size > 1) {
+      const COLOURS50 = ['black', 'white', 'blue', 'red', 'green', 'orange',
+        'pink', 'purple', 'grey', 'gray', 'brown', 'beige', 'yellow',
+        'mint', 'navy', 'teal', 'cream', 'silver', 'gold'];
+      const rows50 = [...tiedBases.values()].slice(0, 4).map((card) => {
+        const base50 = baseProductTitle(card.title);
+        let text50 = cards
+          .filter((c) => baseProductTitle(c.title) === base50)
+          .flatMap((c) => [...(c.variants || []),
+            ...(c.variantPrices || []).map((vp) => vp.variant)])
+          .join(' ').toLowerCase();
+        if (knowledge) {
+          for (const rec of knowledge.split(/\n\s*\n/)) {
+            const head50 = rec.match(/^\s*\[([^\]]{1,120})\]/)?.[1]
+              || rec.match(/Product:\s*([^\n]+)/i)?.[1] || '';
+            if (!head50 || baseProductTitle(head50) !== base50) continue;
+            text50 += ` ${rec.toLowerCase()}`;
+          }
+        }
+        const found50 = COLOURS50.filter((col) =>
+          new RegExp(`\\b${col}\\b`).test(text50))
+          .map((col) => col[0].toUpperCase() + col.slice(1));
+        const price50 = singleVariantPrice(card) || card.price || '';
+        const colour50 = found50.length
+          ? (language === 'roman-urdu'
+            ? `listed colours ${found50.join(', ')}` : `listed colours ${found50.join(', ')}`)
+          : (language === 'roman-urdu'
+            ? 'colour listed nahi hai' : 'colour not listed');
+        return `${cleanDisplayTitle(card.title)}${price50 ? ` (${price50})` : ''} — ${colour50}`;
+      });
+      return language === 'roman-urdu'
+        ? `Yahan is naam se ${rows50.length} products listed hain: ${rows50.join('; ')}. Aap konsa wala keh rahe hain?`
+        : `${rows50.length} products are listed under that name here: ${rows50.join('; ')}. Which one did you mean?`;
+    }
+  }
   let top = scored.filter((x) => x.hits === maxHits
     && (maxHits >= 2 || x.headHit || terms.length === 1));
   // Head-noun tie-break: "coling vestt" hits the vest (head) and
@@ -6979,7 +7026,8 @@ export function namedSinglePriceReply(
           || rec.match(/Product:\s*([^\n]+)/i)?.[1] || '';
         if (!head || baseProductTitle(head) !== pickBase) continue;
         proseText += ` ${rec.split(/\n+/)
-          .filter((l) => /\b(description|colour|color|variant)\b/i.test(l))
+          .filter((l) => /\b(description|colour|color|variant|ships in|comes in|available in)\b/i.test(l)
+            || /\b(black|white|blue|red|green|orange|pink|purple|grey|gray|brown|beige|yellow|mint|navy|teal|cream|silver|gold)\b/i.test(l))
           .join(' ').toLowerCase()}`;
       }
     }
@@ -12603,6 +12651,91 @@ export function everydayParaphraseReply(
     }
   }
 
+  // ---- Brain50 classes (brain49 residuals) ----
+  // Weather-use, effect/safety, durability attributes: quote
+  // the named product's own listed line when it speaks to the
+  // ask, else honest listed-nahi — never a card dump, never
+  // an invented safety/durability claim. Generic core only.
+  if (!saas && cards.length) {
+    const named50 = bindNamedCards(cards, m)
+      .filter((c) => !isComboBundle(c.title) && c.price);
+    const namedCard50 = named50[0];
+    if (namedCard50 && !/\b(price|kitna|kitne|rate|qeemat|size|chest|kg|cm|total)\b/.test(m)) {
+      const title50 = cleanDisplayTitle(namedCard50.title);
+      const price50 = pricedSingles.find((x) =>
+        baseProductTitle(x.card.title) === baseProductTitle(namedCard50.title))?.price
+        || singleVariantPrice(namedCard50)
+        || (namedCard50.price && !namedCard50.price.includes('\u2013') ? namedCard50.price : null);
+      const head50 = headTermOf(namedCard50.title);
+      const ownLine50 = (re: RegExp): string | null => kb
+        .split(/\n|(?<=[.!])\s+/)
+        .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
+        .find((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
+          && !/^(product|price|variant|url):/i.test(l)
+          && head50 !== null && new RegExp(`\\b${head50}\\b`, 'i').test(l)
+          && re.test(l)) || null;
+      const priceBit50 = price50
+        ? (ru ? ` Listed price ${price50} hai.` : ` It is listed at ${price50}.`) : '';
+
+      // Weather-use ("vest barish mein pehna sakte hain" card
+      // dump, brain49 residual).
+      const weather50 = m.match(/\b(barish|baarish|rain|dhoop|sun|garmi|garmiyon|sardi|sardiyon|winter|summer)\b/);
+      if (weather50
+        && /\b(pehna|pehnana|pehen|use|lagana|wear|chalega|chalegi|sakta|sakti|sakte|ho sakta|ho sakti)\b/.test(m)
+        && !/\b(thand lag|sardi lagegi|garmi lagegi)\b/.test(m)) {
+        // Quote only a line speaking to the ASKED weather —
+        // a warm-weather line does not answer a rain ask, and
+        // "Rain" in a product title is not evidence.
+        const weatherRe50 = /\b(barish|baarish|rain)\b/.test(weather50[1])
+          ? /\b(rain|waterproof|water-resistant)\b/i
+          : /\b(dhoop|sun)\b/.test(weather50[1])
+            ? /\b(sun|uv|shade)\b/i
+            : /\b(sardi|sardiyon|winter)\b/.test(weather50[1])
+              ? /\b(winter|insulated|fleece)\b/i
+              : /\b(warm-weather|summer|hot weather)\b/i;
+        const line50 = ownLine50(weatherRe50);
+        if (line50) {
+          return ru
+            ? `${title50} ke weather use ke baray mein yahan ye listed hai: ${line50}${priceBit50}`
+            : `On weather use of the ${title50}, here is what is listed: ${line50}${priceBit50}`;
+        }
+        return ru
+          ? `${title50} ko ${weather50[1]} mein use/pehna sakte hain ya nahi, ye tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga.${priceBit50} Product page ya team se confirm kar dein — chahein to main team se confirm karwa dun?`
+          : `Whether the ${title50} can be used in the ${weather50[1]} is not listed here, so I will not guess.${priceBit50} Please confirm on the product page or with the team — shall I have the team confirm?`;
+      }
+
+      // Effect / safety ("dog ko thand lag jayegi vest se"
+      // canned, brain49 residual): no invented health claim.
+      if (/\b(thand|sardi|garmi|bimar|beemar|allergy|rash|khujli|dard|nuqsan|side effect)\b/.test(m)
+        && /\b(lag|lagegi|lagega|lag sakti|lag sakta|ho jayega|ho jayegi|ho sakta|ho sakti|hoga|hogi|sakta|sakti)\b/.test(m)) {
+        const line50 = ownLine50(/\b(vet|safe|safety|allergy|skin|breathable)\b/i);
+        if (line50) {
+          return ru
+            ? `${title50} ke effect ke baray mein yahan ye listed hai: ${line50}${priceBit50}`
+            : `On the effect of the ${title50}, here is what is listed: ${line50}${priceBit50}`;
+        }
+        const vet50 = /\b(dog|cat|pet|billi|kutta|kutte)\b/.test(m);
+        return ru
+          ? `${title50} se thand/sardi ya koi aur effect hoga ya nahi, ye tafseel yahan listed nahi hai, is liye main safety ka dawa invent nahi karunga.${priceBit50}${vet50 ? ' Agar pet bechain ya bimar lage to vet ko dikha dein — product vet ka badal nahi hai.' : ' Product page ya team se confirm kar dein.'}`
+          : `Whether the ${title50} causes cold or any other effect is not listed here, so I will not invent a safety claim.${priceBit50}${vet50 ? ' If your pet seems distressed or unwell, please see a vet — a product is not a substitute for veterinary care.' : ' Please confirm on the product page or with the team.'}`;
+      }
+
+      // Durability ("window hammock gir to nahi jayega" card
+      // dump, brain49 residual).
+      if (/\b(gir|girega|giregi|toot|tootega|tootegi|phat|phatega|phategi|mazboot|durable|durability|fall|falls|break|tear|sturdy|tikega|tikegi)\b/.test(m)) {
+        const line50 = ownLine50(/\b(durable|sturdy|strong|reinforced|weight capacity|holds up to|supports up to)\b/i);
+        if (line50) {
+          return ru
+            ? `${title50} ki mazbooti ke baray mein yahan ye listed hai: ${line50}${priceBit50}`
+            : `On the durability of the ${title50}, here is what is listed: ${line50}${priceBit50}`;
+        }
+        return ru
+          ? `${title50} girega/tootega ya kitna mazboot hai, ye tafseel yahan listed nahi hai, is liye main mazbooti ka dawa invent nahi karunga.${priceBit50} Product page ya team se confirm kar dein — chahein to main team se confirm karwa dun?`
+          : `Whether the ${title50} will fall, break or how durable it is is not listed here, so I will not invent a durability claim.${priceBit50} Please confirm on the product page or with the team — shall I have the team confirm?`;
+      }
+    }
+  }
+
   // ---- Brain35 unseen-paraphrase classes (83-probe sweep) ----
   // Generic core, own-tenant cards/plans only, honest listed-nahi.
   {
@@ -14222,13 +14355,39 @@ export function everydayParaphraseReply(
           && !singleBases48.has(baseProductTitle(c.title)))
         .map((c) => ({ card: c, price: c.price as string, value: moneyValue(c.price) }))
         .filter((x): x is { card: ProductCard; price: string; value: number } => x.value !== null)];
-      const segs48 = cleaned48.split(/\b(?:aur|and|plus)\b|\+|,/)
+      let segs48 = cleaned48.split(/\b(?:aur|and|plus)\b|\+|,/)
         .map((x) => x.trim())
         .filter((x) => x.replace(/[^a-z ]/g, ' ').split(/\s+/)
           .some((w) => w.length > 2 && !FILLER48.has(w)));
+      // Space-separated item list (brain50: "vest mat bandana
+      // 200 ke andar" canned — segment binding was aur/comma
+      // only). One segment naming 2+ distinct product HEAD
+      // terms splits at each head term; modifiers ("cooling
+      // vest") are not heads, so a single item never splits.
+      if (segs48.length === 1) {
+        const headTerms48 = new Set(pool48
+          .map((x) => headTermOf(x.card.title))
+          .filter((t): t is string => !!t));
+        const words48 = segs48[0].replace(/[^a-z0-9 ]/g, ' ')
+          .split(/\s+/).filter(Boolean);
+        const groups48: string[][] = [];
+        for (const w48 of words48) {
+          const isHead48 = headTerms48.has(stemTerm(w48));
+          const curHasHead48 = groups48.length > 0
+            && groups48[groups48.length - 1]
+              .some((g) => headTerms48.has(stemTerm(g)));
+          if (isHead48 && curHasHead48) groups48.push([w48]);
+          else if (groups48.length) groups48[groups48.length - 1].push(w48);
+          else groups48.push([w48]);
+        }
+        if (groups48.length >= 2
+          && groups48.every((g) => g.some((w) => headTerms48.has(stemTerm(w))))) {
+          segs48 = groups48.map((g) => g.join(' '));
+        }
+      }
       type Cand48 = { card: ProductCard; price: string; value: number; qty: number; lineValue: number };
       const segCands48: Cand48[][] = [];
-      let boundAll48 = segs48.length >= 1 && segs48.length <= 5;
+      let boundAll48 = segs48.length >= 1 && segs48.length <= 8;
       for (const seg of segs48) {
         const qtyMatch48 = seg.match(/\b(\d{1,2})\b/)
           || seg.match(/\b(two|three|four|five|six|seven|eight|nine|ten|do|teen|char|chaar|panch|paanch)\b/);

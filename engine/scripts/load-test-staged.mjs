@@ -75,6 +75,8 @@ export const CHAT_RATE_LIMIT_PER_MIN = 20; // middleware/chat-load.ts CHAT_MAX_M
 export const MAX_TURNS_PER_STAGE = 18; // margin under the limiter for stray same-IP turns
 export const DEFAULT_SETTLE_SECONDS = 65; // > 60s limiter window
 export const DEFAULT_QUESTION = 'how much does it cost per month?'; // exact 2026-12-20 failing question
+export const MIN_WARM_UPTIME_SECONDS = 120; // below this the instance just cold-woke / restarted
+export const MAX_HEALTH_MS = 10_000; // a health sample slower than this is a cold wake or a stall, not a warm origin
 
 export const ABORT = {
   maxErrorRate: 0.05,
@@ -109,6 +111,9 @@ export function parseStages(raw) {
   if (parts.length === 0) return null;
   const stages = parts.map(Number);
   if (stages.some((n) => !Number.isInteger(n) || n < 1 || n > 20)) return null;
+  // A verdict is "stage 5 -> 10"; 5,5 or 10,5 would print ALL STAGES
+  // PASS without ever running the escalating sequence (team3 1832).
+  if (stages.some((n, i) => i > 0 && n <= stages[i - 1])) return null;
   return stages;
 }
 
@@ -125,6 +130,9 @@ export function summarizeStage(concurrency, results) {
   for (const r of results) byStatus[r.status] = (byStatus[r.status] || 0) + 1;
   const isBusy = (r) => r.status === 503 && r.body?.code === 'CHAT_BUSY';
   const fallback200 = results.filter((r) => r.status === 200 && r.body?.isFallback).length;
+  // Human-takeover ack is a non-empty 200 with no isFallback flag —
+  // counting it as grounded would PASS a stage the AI never answered.
+  const takeover200 = results.filter((r) => r.status === 200 && r.body?.humanTakeover).length;
   const empty200 = results.filter(
     (r) => r.status === 200 && !r.body?.isFallback && !String(r.body?.response || '').trim(),
   ).length;
@@ -132,7 +140,7 @@ export function summarizeStage(concurrency, results) {
   // counted separately (cap working) but abortReason still rejects
   // it at these stages — see header.
   const failures = results.filter(
-    (r) => !isBusy(r) && (r.status !== 200 || r.body?.isFallback || !String(r.body?.response || '').trim()),
+    (r) => !isBusy(r) && (r.status !== 200 || r.body?.isFallback || r.body?.humanTakeover || !String(r.body?.response || '').trim()),
   ).length;
   return {
     stage: concurrency,
@@ -148,8 +156,91 @@ export function summarizeStage(concurrency, results) {
     rateLimited: results.filter((r) => r.status === 429).length,
     authFailures: results.filter((r) => r.status === 401 || r.status === 403).length,
     fallback200,
+    takeover200,
     empty200,
   };
+}
+
+/**
+ * Why a health sample cannot support a verdict, or null. /api/health
+ * stays 200 while degraded (database disconnected — health.ts), and a
+ * 200 with missing fields (wrong service / old build) used to skip
+ * every check: both PASSed a clean-looking stage (team3 2026-12-21
+ * 16:32 mock). Fields absent entirely (unit-test fixtures) are not
+ * judged; a real sample always carries status/database/uptime/rss.
+ */
+export function healthSampleReason(sample, prefix = 'health') {
+  if (!sample) return null;
+  if (sample.status != null && sample.status !== 200) {
+    return `${prefix} returned ${sample.status} — origin/proxy unhealthy, stage verdict invalid`;
+  }
+  if (sample.detailedStatus != null && sample.detailedStatus !== 200) {
+    return `${prefix} detailed returned ${sample.detailedStatus} — dependency unhealthy, stage verdict invalid`;
+  }
+  if (sample.database != null && sample.database !== 'connected') {
+    return `${prefix} database=${sample.database} — /api/health stays 200 while degraded, stage verdict invalid`;
+  }
+  if (sample.status === 200 && (sample.uptime == null || sample.rssMb == null || sample.database == null || !sample.commit)) {
+    return `${prefix} returned 200 with missing commit/uptime/rss/database — incomplete sample, verdict cannot be bound to a build`;
+  }
+  // Garbage-typed fields ("abc" uptime, "lots" rssMb) made every
+  // numeric comparison false and PASSed (team3 1832 mock).
+  for (const field of ['uptime', 'rssMb', 'eventLoopLagP95Ms']) {
+    if (sample[field] != null && !Number.isFinite(sample[field])) {
+      return `${prefix} ${field}=${JSON.stringify(sample[field])} is not a finite number — sample cannot support a verdict`;
+    }
+  }
+  if (sample.healthMs != null && sample.healthMs > MAX_HEALTH_MS) {
+    return `${prefix} took ${sample.healthMs}ms — cold wake or stall, not a warm origin; wait, confirm health is fast, rerun`;
+  }
+  if (sample.rssMb != null && sample.rssMb > ABORT.maxRssMb) {
+    return `${prefix} RSS ${sample.rssMb}MB > ${ABORT.maxRssMb}MB — OOM climb already present, stage verdict invalid`;
+  }
+  if (sample.eventLoopLagP95Ms != null && sample.eventLoopLagP95Ms > ABORT.maxEventLoopLagP95Ms) {
+    return `${prefix} event-loop lag p95 ${sample.eventLoopLagP95Ms}ms > ${ABORT.maxEventLoopLagP95Ms}ms — loop freeze already present`;
+  }
+  return null;
+}
+
+/**
+ * Cold-wake gate for the warmup sample. 2026-12-21 15:53 live probe:
+ * first health 30.04s, uptime 18s — the harness recorded neither the
+ * latency nor the fresh uptime and would have started stage 5 on a
+ * just-woken instance, measuring wake-up as load (or masking it).
+ */
+export function warmupReason(sample) {
+  const bad = healthSampleReason(sample, 'health warmup');
+  if (bad) return bad;
+  if (sample?.uptime != null && sample.uptime < MIN_WARM_UPTIME_SECONDS) {
+    return `uptime ${sample.uptime}s < ${MIN_WARM_UPTIME_SECONDS}s — instance just cold-woke/restarted; wait for a warm instance and rerun, do not record a verdict`;
+  }
+  return null;
+}
+
+/**
+ * Verdict must bind to the shipped build: a green run against an old
+ * deploy (pre-keep-alive-fix) PASSed and could be recorded as the
+ * gate result (team3 1832 mock). Expected may be short or full SHA.
+ */
+export function expectCommitReason(sample, expected) {
+  if (!expected) return null;
+  const actual = String(sample?.commit || '');
+  const exp = String(expected).trim();
+  if (exp.length < 7) return `expected commit ${JSON.stringify(exp)} too short to bind a verdict (need >= 7 chars)`;
+  if (!actual) return `health sample has no commit — cannot verify expected build ${exp}`;
+  if (actual.startsWith(exp) || exp.startsWith(actual)) return null;
+  return `health commit ${actual} != expected ${exp} — wrong/old build, verdict would not describe the shipped code`;
+}
+
+/** Restart/deploy between two samples (e.g. during the 65s settle). */
+export function continuityReason(prev, next) {
+  if (prev?.commit && next?.commit && prev.commit !== next.commit) {
+    return `commit changed ${prev.commit} -> ${next.commit} between health samples — deploy landed mid-run, results invalid`;
+  }
+  if (prev?.uptime != null && next?.uptime != null && next.uptime < prev.uptime) {
+    return `uptime reset ${prev.uptime}s -> ${next.uptime}s between health samples — process restarted mid-run`;
+  }
+  return null;
 }
 
 /** Pure abort decision — exported for unit tests. Null = pass. */
@@ -159,16 +250,18 @@ export function abortReason(summary, before, after) {
   // null commit/uptime/rss, so every check below would silently skip
   // and a clean-looking stage would PASS while /api/health is down.
   for (const [label, sample] of [['before', before], ['after', after]]) {
-    if (sample?.status != null && sample.status !== 200) {
-      return `health ${label} stage returned ${sample.status} — origin/proxy unhealthy, stage verdict invalid`;
-    }
+    const bad = healthSampleReason(sample, `health ${label} stage`);
+    if (bad) return bad;
   }
   if (summary.authFailures > 0) return 'auth failure — tenant/token/origin setup is wrong, not a load result';
   if (summary.badGateway > 0) return `${summary.badGateway} HTTP 502 — proxy/origin failure, the exact 2026-12-20 failure class (see per-turn attribution headers above)`;
   if (summary.rateLimited > 0) return `${summary.rateLimited} HTTP 429 — chat rate-limit window (20/min/IP) hit; run is invalid, wait 65s and rerun, do not record as load pass/fail`;
   if (summary.chatBusy > 0) return `${summary.chatBusy} HTTP 503 CHAT_BUSY at stage ${summary.stage} — cap is 20 in-flight, so external load or a slot leak invalidates this run`;
-  if (summary.fallback200 > 0 || summary.empty200 > 0) {
-    return `${summary.fallback200} fallback + ${summary.empty200} empty 200 answers — visitors got the unavailable bubble, not a grounded answer`;
+  if (summary.fallback200 > 0 || summary.empty200 > 0 || summary.takeover200 > 0) {
+    return `${summary.fallback200} fallback + ${summary.empty200} empty + ${summary.takeover200 ?? 0} human-takeover 200 answers — visitors did not get a grounded AI answer`;
+  }
+  if (summary.total < turnsForStage(summary.stage)) {
+    return `incomplete stage: ${summary.total}/${turnsForStage(summary.stage)} turns sent — a partial stage cannot PASS`;
   }
   if (summary.errorRate > ABORT.maxErrorRate) return `error rate ${(summary.errorRate * 100).toFixed(1)}% > ${ABORT.maxErrorRate * 100}%`;
   if (summary.p95Ms > ABORT.maxP95Ms) return `p95 ${summary.p95Ms}ms > ${ABORT.maxP95Ms}ms`;
@@ -206,9 +299,10 @@ async function main() {
   const suppliedToken = process.env.BURFLOW_LOAD_TOKEN || '';
   const origin = valueOf('--origin', (() => { try { return new URL(base).origin; } catch { return ''; } })());
   const settleSeconds = Math.max(0, Number(valueOf('--settle-seconds', String(DEFAULT_SETTLE_SECONDS))) || 0);
+  const expectCommit = valueOf('--expect-commit', process.env.BURFLOW_LOAD_EXPECT_COMMIT || '');
 
   if (!stages) {
-    console.error('REFUSED: --stages must be comma-separated integers 1-20 (e.g. 5,10); an empty/invalid stage list must never print PASS.');
+    console.error('REFUSED: --stages must be strictly increasing comma-separated integers 1-20 (e.g. 5,10); an empty/invalid/non-escalating stage list must never print PASS.');
     process.exit(2);
   }
   console.log(`staged load test: base=${base} stages=${stages.join(',')} tenant=${tenant || '(unset)'} origin=${origin} question=${JSON.stringify(question)}`);
@@ -228,6 +322,10 @@ async function main() {
   }
   if (!tenant) {
     console.error('REFUSED: set BURFLOW_LOAD_TENANT or --tenant (homepage tenant slug for the retest).');
+    process.exit(2);
+  }
+  if (!isLocalhost(base) && !expectCommit) {
+    console.error('REFUSED: non-localhost run requires --expect-commit <shipped SHA> (or BURFLOW_LOAD_EXPECT_COMMIT) so the verdict binds to the shipped build, not whatever is live.');
     process.exit(2);
   }
   if (!isLocalhost(base) && settleSeconds < DEFAULT_SETTLE_SECONDS) {
@@ -266,7 +364,9 @@ async function main() {
     const sample = {
       label,
       status: health.status,
+      healthMs: health.ms,
       detailedStatus: detailed.status,
+      detailedMs: detailed.ms,
       commit: h.commit ?? null,
       uptime: h.uptime ?? null,
       rssMb: h.rssMb ?? null,
@@ -279,11 +379,23 @@ async function main() {
     return sample;
   }
 
-  // Warm-up: Render cold-wake is 24-27s; never measure it as load.
+  // Warm-up: Render cold-wake is 24-30s; never measure it as load and
+  // never let it hide inside a PASS. --allow-cold exists for a fresh
+  // local dev server only; it can never bypass a non-localhost run.
   const warm = await sampleHealth('warmup');
-  if (warm.status !== 200) {
-    console.error(`REFUSED: /api/health returned ${warm.status} before starting — fix health first.`);
+  const commitBad = expectCommitReason(warm, expectCommit);
+  if (commitBad) { // --allow-cold must never bypass a wrong-build verdict
+    console.error(`REFUSED: ${commitBad}`);
     process.exit(1);
+  }
+  const warmBad = warmupReason(warm);
+  if (warmBad) {
+    if (isLocalhost(base) && has('--allow-cold')) {
+      console.log(`WARNING (--allow-cold, localhost only): ${warmBad}`);
+    } else {
+      console.error(`REFUSED: ${warmBad}`);
+      process.exit(1);
+    }
   }
 
   // Widget-shaped auth: mint a public token bound to this origin,
@@ -327,7 +439,7 @@ async function main() {
           }),
         });
         results.push(r);
-        const grounded = r.status === 200 && !r.body?.isFallback && String(r.body?.response || '').trim();
+        const grounded = r.status === 200 && !r.body?.isFallback && !r.body?.humanTakeover && String(r.body?.response || '').trim();
         console.log(`  turn ${results.length}/${total} status=${r.status} ${r.ms}ms${grounded ? '' : ' NOT-GROUNDED'}${r.error ? ` error=${r.error}` : ''}`);
         if (!grounded) {
           console.log(`    attribution: ${JSON.stringify({ headers: r.headers, code: r.body?.code ?? null, bodySnippet: r.bodySnippet ?? null })}`);
@@ -344,11 +456,21 @@ async function main() {
     return summary;
   }
 
+  let prevSample = warm;
   for (let stageIndex = 0; stageIndex < stages.length; stageIndex++) {
     const stage = stages[stageIndex];
     const before = await sampleHealth(`stage-${stage}-before`);
+    // Never send turns into an unhealthy/restarted origin and judge
+    // afterwards: a restart or deploy during the settle used to be
+    // invisible because only within-stage before/after was compared.
+    const preflight = healthSampleReason(before, `health stage-${stage}-before`) || continuityReason(prevSample, before) || expectCommitReason(before, expectCommit);
+    if (preflight) {
+      console.error(`ABORT before stage ${stage}: ${preflight}`);
+      process.exit(1);
+    }
     const summary = await runStage(stage);
     const after = await sampleHealth(`stage-${stage}-after`);
+    prevSample = after;
     const reason = abortReason(summary, before, after);
     if (reason) {
       console.error(`ABORT after stage ${stage}: ${reason}`);

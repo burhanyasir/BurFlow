@@ -236,9 +236,70 @@ describe('staged load harness verdict logic', () => {
     // Proxy-502 health sample: null commit/uptime/rss used to skip
     // every health check and PASS while /api/health was down.
     const down = { status: 502, commit: null, uptime: null, rssMb: null, eventLoopLagP95Ms: null };
-    expect(h.abortReason(clean, { ...health, status: 200 }, down)).toMatch(/health after stage returned 502/);
-    expect(h.abortReason(clean, down, { ...health, status: 200 })).toMatch(/health before stage returned 502/);
-    expect(h.abortReason(clean, { ...health, status: 200 }, { ...health, status: 200 })).toBeNull();
+    const up = { ...health, status: 200, database: 'connected' }; // real sample shape (1632)
+    expect(h.abortReason(clean, up, down)).toMatch(/health after stage returned 502/);
+    expect(h.abortReason(clean, down, up)).toMatch(/health before stage returned 502/);
+    expect(h.abortReason(clean, up, up)).toBeNull();
+  });
+
+  it('degraded-200 / detailed-503 / empty-200 health can never PASS (team3 1632)', async () => {
+    const h = await loadHarness();
+    const clean = h.summarizeStage(5, Array.from({ length: 15 }, () => ok()));
+    const good = { ...health, status: 200, detailedStatus: 200, database: 'connected' };
+    expect(h.abortReason(clean, good, good)).toBeNull();
+    // /api/health stays 200 with database disconnected (health.ts).
+    expect(h.abortReason(clean, good, { ...good, database: 'disconnected' })).toMatch(/database=disconnected/);
+    expect(h.abortReason(clean, good, { ...good, detailedStatus: 503 })).toMatch(/detailed returned 503/);
+    // 200 {} from the wrong service/old build: null fields skipped all checks.
+    const empty = { status: 200, detailedStatus: 200, commit: null, uptime: null, rssMb: null, database: null };
+    expect(h.abortReason(clean, good, empty)).toMatch(/incomplete sample/);
+  });
+
+  it('cold wake refuses at warmup; restart/deploy during settle is caught (team3 1632)', async () => {
+    const h = await loadHarness();
+    const good = { ...health, status: 200, detailedStatus: 200, database: 'connected', healthMs: 400 };
+    expect(h.warmupReason(good)).toBeNull();
+    // 2026-12-21 15:53 live: first health 30.04s, uptime 18s.
+    expect(h.warmupReason({ ...good, uptime: 18, healthMs: 30_040 })).toMatch(/cold wake/);
+    expect(h.warmupReason({ ...good, uptime: 18 })).toMatch(/just cold-woke/);
+    expect(h.continuityReason(good, { ...good, uptime: 30 })).toMatch(/restarted mid-run/);
+    expect(h.continuityReason(good, { ...good, commit: 'def5678' })).toMatch(/deploy landed/);
+    expect(h.continuityReason(good, { ...good, uptime: 1065 })).toBeNull();
+  });
+
+  it('human-takeover 200 and incomplete stage can never PASS (team3 1632)', async () => {
+    const h = await loadHarness();
+    const takeover = h.summarizeStage(5, Array.from({ length: 15 }, () => (
+      { status: 200, ms: 50, body: { response: 'A rep is reading this.', humanTakeover: true } })));
+    expect(h.abortReason(takeover, health, health)).toMatch(/human-takeover/);
+    const partial = h.summarizeStage(5, Array.from({ length: 10 }, () => ok()));
+    expect(h.abortReason(partial, health, health)).toMatch(/incomplete stage: 10\/15/);
+  });
+
+  it('verdict binds to shipped build; garbage health/stages can never PASS (team3 1832)', async () => {
+    const h = await loadHarness();
+    const clean = h.summarizeStage(5, Array.from({ length: 15 }, () => ok()));
+    const good = { ...health, status: 200, detailedStatus: 200, database: 'connected', healthMs: 300 };
+    expect(h.abortReason(clean, good, good)).toBeNull();
+    // No commit on a 200: verdict unbound to any build.
+    expect(h.abortReason(clean, good, { ...good, commit: null })).toMatch(/missing commit/);
+    // Garbage-typed numerics made every comparison false.
+    expect(h.abortReason(clean, good, { ...good, uptime: 'abc' })).toMatch(/not a finite number/);
+    expect(h.abortReason(clean, good, { ...good, rssMb: 'lots' })).toMatch(/not a finite number/);
+    // RSS/lag already bad BEFORE the stage (after-sample used to be the only check).
+    expect(h.abortReason(clean, { ...good, rssMb: 900 }, good)).toMatch(/RSS 900MB/);
+    expect(h.abortReason(clean, { ...good, eventLoopLagP95Ms: 2000 }, good)).toMatch(/lag p95/);
+    // Slow stage health (stall during settle) was ignored outside warmup.
+    expect(h.abortReason(clean, { ...good, healthMs: 11_000 }, good)).toMatch(/cold wake or stall/);
+    // Non-escalating stages printed ALL STAGES PASS without 5 -> 10.
+    expect(h.parseStages('5,5')).toBeNull();
+    expect(h.parseStages('10,5')).toBeNull();
+    // Expected-build binding (short/full SHA both ways).
+    expect(h.expectCommitReason(good, 'abc1234')).toBeNull();
+    expect(h.expectCommitReason({ ...good, commit: 'abc1234deadbeef' }, 'abc1234')).toBeNull();
+    expect(h.expectCommitReason(good, 'ffc3dd4')).toMatch(/wrong\/old build/);
+    expect(h.expectCommitReason({ ...good, commit: null }, 'ffc3dd4')).toMatch(/no commit/);
+    expect(h.expectCommitReason(good, '')).toBeNull();
   });
 
   it('isLocalhost recognises bracketed IPv6 loopback', async () => {

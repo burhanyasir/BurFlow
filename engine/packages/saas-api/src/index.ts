@@ -905,11 +905,21 @@ app.use('/api/leads', auth, tenantGuard, createLeadRoutes(leadRepo, webhookRepo,
 // analytics mount below so API-key callers reach it; the exact path
 // keeps it from shadowing the other analytics routes. No checkout /
 // payment handling: the tenant's own store reports completed orders.
+// Two limiter buckets (security11): the pre-auth bucket keys on IP
+// only — it previously also read req.tenantId, which auth had not
+// set yet, so the tenant part was always empty and one tenant's
+// write key rotating source IPs had no per-tenant ingest cap. The
+// post-auth bucket keys on the verified tenant alone (same 300/min),
+// so IP rotation cannot mint fresh buckets for a compromised key.
 app.use('/api/analytics/order-events', createRateLimit({
   windowMs: 60_000,
   max: 300,
-  keyFn: (req) => `order-feed:${req.ip || 'unknown'}:${req.tenantId || ''}`,
-}), serverToServerAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo), tenantGuard, createOrderFeedRoutes(db));
+  keyFn: (req) => `order-feed-ip:${req.ip || 'unknown'}`,
+}), serverToServerAuth(JWT_SECRET, apiKeyRepo, tenantRepo, userRepo), tenantGuard, createRateLimit({
+  windowMs: 60_000,
+  max: 300,
+  keyFn: (req) => `order-feed-tenant:${req.tenantId || 'unknown'}`,
+}), createOrderFeedRoutes(db));
 
 // Analytics
 const analyticsService = new AnalyticsService(db);

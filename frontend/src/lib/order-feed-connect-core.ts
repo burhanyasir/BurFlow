@@ -26,6 +26,27 @@ export function shouldShowOrderFeedConnect(
   return shouldShowBoughtRow(kind, recordedPurchases);
 }
 
+/**
+ * How the connect panel may present itself to this viewer.
+ * Creating the Write API key is admin-only end to end (the
+ * Settings route is AdminRoute and key creation is adminOnly on
+ * the API), so a non-admin store member must never be sent to
+ * the Settings → API Keys button — it dead-ends on an
+ * "Admin privileges required" page. They get an honest
+ * ask-your-admin note instead; the Bought row itself is
+ * unchanged for every role.
+ */
+export type OrderFeedConnectMode = 'hidden' | 'connect' | 'ask-admin';
+
+export function orderFeedConnectMode(
+  kind: BusinessKind,
+  recordedPurchases: number,
+  canManageApiKeys: boolean,
+): OrderFeedConnectMode {
+  if (!shouldShowOrderFeedConnect(kind, recordedPurchases)) return 'hidden';
+  return canManageApiKeys ? 'connect' : 'ask-admin';
+}
+
 /** Absolute ingest URL for server-to-server callers. apiBase is
  *  API_BASE (may be same-origin '/api' or an absolute .../api). */
 export function orderFeedEndpoint(apiBase: string, origin: string): string {

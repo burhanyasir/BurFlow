@@ -81,10 +81,10 @@ describe('migration runner — initial schema', () => {
     expect(res.pending).toEqual([]);
   });
 
-  it('verification passes: 48 tables, 550 columns, 108 explicit indexes', async () => {
+  it('verification passes: 49 tables, 562 columns, 111 explicit indexes', async () => {
     const check = await verifySchema(adapter);
     expect(check.errors).toEqual([]);
-    expect(check.summary).toEqual({ tables: 48, columns: 550, indexes: 108 });
+    expect(check.summary).toEqual({ tables: 49, columns: 562, indexes: 111 });
   });
 });
 

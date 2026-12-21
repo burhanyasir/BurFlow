@@ -40,3 +40,16 @@ test('example matches the backend paid-order contract, no customer PII', () => {
   assert.match(curl, /x-api-key: YOUR_WRITE_API_KEY/);
   assert.ok(!/widget/i.test(curl), 'never instruct the public widget token');
 });
+
+import { orderFeedConnectMode } from '../src/lib/order-feed-connect-core.ts';
+
+test('connect panel mode: non-admin store member gets ask-admin, never the admin-only Settings path', () => {
+  // Settings route + API-key creation are admin-only (AdminRoute /
+  // adminOnly), so a non-admin must not be sent to a dead-end button.
+  assert.equal(orderFeedConnectMode('store', 0, true), 'connect');
+  assert.equal(orderFeedConnectMode('store', 0, false), 'ask-admin');
+  assert.equal(orderFeedConnectMode('unknown', 1, false), 'ask-admin');
+  assert.equal(orderFeedConnectMode('unknown', 0, true), 'hidden');
+  assert.equal(orderFeedConnectMode('booking', 5, true), 'hidden');
+  assert.equal(orderFeedConnectMode('saas', 5, false), 'hidden');
+});
