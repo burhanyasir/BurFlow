@@ -92,7 +92,7 @@ import {
   termInText, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply,
-  isIntentChangeToPricing, everydayParaphraseReply,
+  isIntentChangeToPricing, everydayParaphraseReply, verticalTypedReply,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
 import { FILLER_PATTERNS } from './patterns';
@@ -3346,8 +3346,23 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // privacy-policy chunk dumps, and the Deals chip declined while a
   // Christmas Sale was live. Deterministic scope/sale answers win
   // over a generic decline; safety/filler replies keep precedence.
+  // A filler ("ok"/"yes") mid-booking is a slot turn, not an ack:
+  // the vertical composer re-asks the missing slot and never
+  // captures the filler as a name (brain37). It returns null for
+  // every other filler, so plain acks keep their reply.
+  if (fillerReply && tenantOwnKnowledge) {
+    try {
+      const slotReply = verticalTypedReply(routingMessage, capability,
+        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage, historyTexts);
+      if (slotReply) { declineReply = slotReply; scopeProtectedReply = slotReply; }
+    } catch {}
+  }
   if (!fillerReply && !clinicSafetyReply(message, visitorLanguage)) {
-    const scopeOrDeals = everydayParaphraseReply(routingMessage, capability,
+    const scopeOrDeals = verticalTypedReply(routingMessage, capability,
+        capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage, historyTexts)
+      || everydayParaphraseReply(routingMessage, capability,
         capabilityKnowledge || `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage, (businessProfile as any)?.companyName || '', anchorHistoryTexts)
       || saasRefundReply(routingMessage, capability,

@@ -133,8 +133,10 @@ export function createLeadRoutes(
 
 
   // CRM-lite pipeline summary: stage counts, overdue follow-ups and
-  // unassigned open leads over a bounded scan. Counts only, no PII.
-  router.get('/pipeline', (req: Request, res: Response) => {
+  // unassigned open leads over a bounded scan. Includes recorded /
+  // expected revenue totals, so staff-or-above like the lead list and
+  // revenue-attribution routes (viewer must not read money totals).
+  router.get('/pipeline', staffOrAbove(), (req: Request, res: Response) => {
     try {
       const { leads, total } = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: 1000, maxLimit: 1000 });
       const stages: Record<string, number> = Object.fromEntries(CRM_STAGES.map(s => [s, 0]));

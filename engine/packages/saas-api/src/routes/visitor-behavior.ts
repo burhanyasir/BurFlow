@@ -21,6 +21,12 @@ const logger = createLogger('saas-api:visitor-behavior');
 const FUNNEL_CACHE_TTL_MS = 15_000;
 const funnelCache = createTtlCache<unknown>(FUNNEL_CACHE_TTL_MS);
 
+/** Drop a tenant's cached funnel (order-feed ingest calls this so a
+ *  just-reported order is visible on the next dashboard read). */
+export function invalidateVisitorFunnelCache(tenantId: string): void {
+  funnelCache.deletePrefix(`${tenantId}|`);
+}
+
 interface BehaviorDb {
   dialect?: string;
   prepare(sql: string): {

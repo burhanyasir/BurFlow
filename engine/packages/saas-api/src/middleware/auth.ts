@@ -501,6 +501,75 @@ export function publicChatAuth(secret: string, apiKeyRepo?: ApiKeyRepository, te
   };
 }
 
+/**
+ * Server-to-server write auth for the store order feed: a staff
+ * dashboard JWT, or a tenant API key with write permission. The
+ * public widget token is deliberately NOT accepted — it is embedded
+ * in every visitor's page, so accepting it would let anyone forge
+ * purchases into a store's funnel. API-key callers are marked
+ * `req.apiKeyAuth` so role gates can tell them from JWT users.
+ */
+export function serverToServerAuth(secret: string, apiKeyRepo?: ApiKeyRepository, tenantRepo?: TenantRepository, userRepo?: TokenVersionLookup) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const authHeader = req.headers.authorization;
+    if (authHeader?.startsWith('Bearer ')) {
+      const payload = verifyTokenWithAlg(authHeader.slice(7), secret);
+      if (payload && payload.tenantId) {
+        const version = checkTokenVersion(payload, userRepo);
+        if (version === 'unavailable') {
+          return res.status(503).json({ error: 'Session check unavailable' });
+        }
+        if (version === 'ok') {
+          req.user = payload;
+          req.tenantId = payload.tenantId;
+          return next();
+        }
+      }
+      // A bad/revoked Bearer token does not fall through to API-key
+      // auth with the same request silently succeeding as another
+      // identity class; the caller must pick one credential.
+      if (!req.headers['x-api-key']) {
+        return res.status(401).json({ error: 'Invalid or expired token' });
+      }
+    }
+
+    const apiKey = (req.headers['x-api-key'] as string) || '';
+    if (apiKey && apiKeyRepo) {
+      const prefix = apiKey.slice(0, 11);
+      try {
+        const record = apiKeyRepo.findByPrefix(prefix);
+        if (record && !isApiKeyExpired(record.expiresAt) && verifyApiKey(apiKey, record.keyHash)) {
+          if (tenantRepo) {
+            const tenant = resolveTenant(tenantRepo, record.tenantId);
+            if (!tenant || !isServableTenant(tenant)) {
+              return res.status(403).json({ error: 'Tenant is not active' });
+            }
+            if (isDemoTenant(tenant, record.tenantId) && !isDemoSeedAllowed()) {
+              return res.status(403).json({ error: 'Tenant is not active' });
+            }
+          } else if (isDemoTenantId(record.tenantId) && !isDemoSeedAllowed()) {
+            return res.status(403).json({ error: 'Tenant is not active' });
+          }
+          if (!apiKeyCan(record.role, record.permissions, 'write')) {
+            return res.status(403).json({
+              error: 'This API key does not have write permission',
+              code: 'API_KEY_PERMISSION_DENIED',
+            });
+          }
+          apiKeyRepo.updateLastUsed(record.id);
+          req.tenantId = record.tenantId;
+          (req as any).apiKeyAuth = true;
+          return next();
+        }
+      } catch {
+        // DB lookup failure — fall through to 401
+      }
+    }
+
+    return res.status(401).json({ error: 'Authentication required' });
+  };
+}
+
 export function requireRole(...roles: string[]) {
   return (req: Request, res: Response, next: NextFunction) => {
     if (!req.user) {

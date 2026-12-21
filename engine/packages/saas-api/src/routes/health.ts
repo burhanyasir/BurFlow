@@ -2,6 +2,8 @@ import { Router, Request, Response } from 'express';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { isCustomerDeliverableSender } from '../services/email';
+import { encryptionKeyStatus } from '../services/db-connector';
 
 const logger = createLogger('saas-api:health');
 
@@ -189,6 +191,23 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
         status: dbResult.connected ? 'healthy' : 'unavailable',
         latencyMs: dbResult.latencyMs,
         ...(asyncDb?.poolStats ? { asyncPool: asyncDb.poolStats() } : {}),
+      },
+      // Ops-gate visibility (booleans/status only — never values,
+      // addresses or domains; this endpoint is unauthenticated). Lets
+      // an external monitor or the operator confirm an env change
+      // (verified EMAIL_FROM, encryption key) actually landed after a
+      // restart, without log access. Deliberately NOT part of
+      // allHealthy: mail/connector config must not flip readiness or
+      // trigger restart/alert loops before those gates are set up.
+      // Alerting note: /health stays 200 while degraded, so uptime
+      // monitors must probe /health/ready (503 on DB loss), and can
+      // keyword-check this payload for the fields below.
+      email: {
+        customerDeliverableSender: isCustomerDeliverableSender(),
+        verificationEnforced: process.env.REQUIRE_EMAIL_VERIFICATION === 'true',
+      },
+      dataSourceEncryption: {
+        status: encryptionKeyStatus(),
       },
     };
     const allHealthy = dbResult.connected;

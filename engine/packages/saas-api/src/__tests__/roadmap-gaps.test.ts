@@ -143,7 +143,7 @@ describe('engagement funnel (widget open / message / lead / booking / purchase)'
     expect(stages.lead).toMatchObject({ count: 2, basis: 'recorded', conversionFromPreviousPct: null });
     expect(stages.booking.count).toBe(1);
     expect(stages.purchase.count).toBe(1);
-    expect(summary.engagementFunnel.note).toMatch(/no store order feed/);
+    expect(summary.engagementFunnel.note).toMatch(/store order feed/);
   });
 });
 

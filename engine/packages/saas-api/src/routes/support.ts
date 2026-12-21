@@ -452,11 +452,12 @@ export function createSupportRoutes(
                 notifyThreshold: wc?.notifyThreshold,
                 emailLeadAlerts: tenantSettings.emailLeadAlerts !== false,
               };
-              const teamEmails = teamMemberRepo ? teamMemberRepo.findByTenant(tenantId).map(m => m.email) : [];
+              const teamMembers = teamMemberRepo ? teamMemberRepo.findByTenant(tenantId) : [];
               dispatchLeadAlerts(mailer, {
                 config,
                 tenantNotificationEmail: tenant?.notificationEmail,
-                teamEmails,
+                teamMembers,
+                ownerEmail: tenant?.ownerId ? userRepo.findById(tenant.ownerId)?.email : undefined,
                 // A human was explicitly requested: never suppressed
                 // by the sales-qualified lead-alert threshold.
                 bypassThreshold: true,
