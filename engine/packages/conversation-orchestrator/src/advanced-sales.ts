@@ -3017,6 +3017,12 @@ export function installSetupReply(
     || /\b(install|add|setup)\b[^?]{0,40}\bwidget\b/.test(m);
   const stepsIntent = /\b(steps?|step by step)\b/.test(m)
     || chatButtonAsk || codingAsk || widgetInstallAsk
+    // Brain54: an explicit install/embed verb ask ("install
+    // kese karun apni website par", "how do I install it")
+    // wants the listed embed steps, not the honest no-steps
+    // shape — embed evidence is still required below, so a
+    // tenant listing none keeps the honest path.
+    || /\b(install|embed)\b/.test(m)
     || /\b(shopify|wordpress|wix|squarespace|webflow|woocommerce|magento|bigcommerce)\b/.test(m);
   if (installAsk && stepsIntent && !capability.ordering
     && /\b(embed|snippet)\b/i.test(kb)) {
@@ -4986,9 +4992,24 @@ export function sizeChartReply(
     ? named[0].title.replace(/\s*[|—–-]\s*.*$/, '').trim()
     : '';
   if (chartRows.length > 0) {
+    // Brain54: inch ask converts the listed cm ranges
+    // (arithmetic on listed numbers, never invented sizes).
+    const inchBit = /\b(inch|inches)\b/.test(m)
+      ? (() => {
+          const conv: string[] = [];
+          for (const r of chartRows) {
+            for (const mm of r.matchAll(/(\d+(?:\.\d+)?)\s*[\u2013-]\s*(\d+(?:\.\d+)?)\s*cm/gi)) {
+              conv.push(`${mm[1]}-${mm[2]} cm = ${(parseFloat(mm[1]) / 2.54).toFixed(1)}-${(parseFloat(mm[2]) / 2.54).toFixed(1)} inch`);
+            }
+          }
+          return conv.length
+            ? (ru ? `\nInch mein: ${conv.join('; ')}.` : `\nIn inches: ${conv.join('; ')}.`)
+            : '';
+        })()
+      : '';
     return ru
-      ? `${productBit ? `${productBit} ka ` : ''}size chart yahan listed hai:\n${chartRows.map((r) => `• ${r}`).join('\n')}\nPet ka weight (kg) aur chest measure bata dein, main sahi size confirm kar dunga.`
-      : `Here is the ${productBit ? `${productBit} ` : ''}size chart listed here:\n${chartRows.map((r) => `• ${r}`).join('\n')}\nTell me the weight (kg) and chest measurement and I will confirm the right size.`;
+      ? `${productBit ? `${productBit} ka ` : ''}size chart yahan listed hai:\n${chartRows.map((r) => `• ${r}`).join('\n')}${inchBit}\nPet ka weight (kg) aur chest measure bata dein, main sahi size confirm kar dunga.`
+      : `Here is the ${productBit ? `${productBit} ` : ''}size chart listed here:\n${chartRows.map((r) => `• ${r}`).join('\n')}${inchBit}\nTell me the weight (kg) and chest measurement and I will confirm the right size.`;
   }
   if (sizeList.length === 0) {
     // No chart and no listed sizes (brain49 apparel "shirt ka
@@ -7725,9 +7746,9 @@ export function negatedProductSwitchReply(
   {
     const reqWords = requestedText.toLowerCase()
       .replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+      .map((w) => stemTerm(w))
       .filter((w) => w.length > 2
-        && !/^(price|cost|kitna|kitne|kitni|qeemat|keemat|rate|daam|batao|bata|show|dikhao|chahiye|mujhe|hai|hain|wala|wali|the|please)$/.test(w))
-      .map((w) => stemTerm(w));
+        && !/^(price|cost|kitna|kitne|kitni|qeemat|keemat|rate|daam|batao|bata|show|dikhao|chahiye|mujhe|hai|hain|wala|wali|the|please)$/.test(w));
     if (reqWords.length === 1) {
       const tiedByBase = new Map<string, ProductCard>();
       for (const c of priced.filter(keep)) {
@@ -7927,6 +7948,11 @@ export function buildComparisonAnswer(
       const values = sideCards.map((c) => moneyMonthlyValue(displayPrice(c)))
         .filter((v): v is number => v !== null);
       const cheapestSide = sideCards[values.indexOf(Math.min(...values))];
+      // Brain53: equal prices must not claim one side cheaper
+      // ("vest aur harness farq" both A$59.95, answer said vest
+      // kam price hai).
+      const priceTie53 = values.length >= 2
+        && values.filter((v) => v === Math.min(...values)).length >= 2;
       const ru = language === 'roman-urdu';
       const notes = sideCards.map((c) => comparisonFormNote(c, ru))
         .filter((n): n is string => !!n);
@@ -7934,8 +7960,8 @@ export function buildComparisonAnswer(
         ? (ru ? `Farq ye hai: ${notes.join('; ')}. ` : `The difference: ${notes.join('; ')}. `)
         : '';
       return ru
-        ? `Dono ka seedha comparison ye hai:\n${lines.join('\n')}\n${diffBit}Kam price ${cheapestSide.title} ki hai (${displayPrice(cheapestSide)}). Bata dein aap ke liye sab se zaroori kya hai, main sahi wala recommend kar dunga.`
-        : `Here is the direct comparison:\n${lines.join('\n')}\n${diffBit}The ${cheapestSide.title} is the lower-priced of the two at ${displayPrice(cheapestSide)}. Which would you like to look at first?`;
+        ? `Dono ka seedha comparison ye hai:\n${lines.join('\n')}\n${diffBit}${priceTie53 ? `Price dono ki barabar hai (${displayPrice(cheapestSide)}).` : `Kam price ${cheapestSide.title} ki hai (${displayPrice(cheapestSide)}).`} Bata dein aap ke liye sab se zaroori kya hai, main sahi wala recommend kar dunga.`
+        : `Here is the direct comparison:\n${lines.join('\n')}\n${diffBit}${priceTie53 ? `They cost the same (${displayPrice(cheapestSide)}).` : `The ${cheapestSide.title} is the lower-priced of the two at ${displayPrice(cheapestSide)}.`} Which would you like to look at first?`;
     }
   }
   let pool: ProductCard[];
@@ -7988,9 +8014,11 @@ export function buildComparisonAnswer(
     : language === 'urdu' ? 'دونوں کا سیدھا موازنہ یہ ہے:'
     : language === 'arabic' ? 'إليك مقارنة مباشرة:'
     : 'Here is the direct comparison:';
+  const poolTie53 = values.length >= 2
+    && values.filter((v) => v === Math.min(...values)).length >= 2;
   const close = language === 'roman-urdu'
-    ? `Sab se kam price ${cheapest.title} ki hai (${displayPrice(cheapest)})${mixedPeriods ? ' — mahinay ke hisaab se' : ''}. Bata dein aap ke liye sab se zaroori kya hai, main sahi wala recommend kar dunga.`
-    : `The lowest price is the ${cheapest.title} at ${displayPrice(cheapest)}${mixedPeriods ? ' (lowest on a monthly-equivalent basis)' : ''}. Tell me what matters most and I will recommend the right one.`;
+    ? `${poolTie53 ? `Price barabar hai (${displayPrice(cheapest)})` : `Sab se kam price ${cheapest.title} ki hai (${displayPrice(cheapest)})`}${mixedPeriods ? ' — mahinay ke hisaab se' : ''}. Bata dein aap ke liye sab se zaroori kya hai, main sahi wala recommend kar dunga.`
+    : `${poolTie53 ? `They cost the same (${displayPrice(cheapest)})` : `The lowest price is the ${cheapest.title} at ${displayPrice(cheapest)}`}${mixedPeriods ? ' (lowest on a monthly-equivalent basis)' : ''}. Tell me what matters most and I will recommend the right one.`;
   return `${intro}\n${lines.join('\n')}\n${close}`;
 }
 
@@ -9675,7 +9703,7 @@ export function buildMultiItemTotalReply(
           + ` — total ${cur}${money2(altTotal47)}`;
       }).join('; ');
       ambiguityNote = language === 'roman-urdu'
-        ? ` Note: yahan "${ambiguous47.token}" naam ke ${ambiguous47.candidates.length} products listed hain, is liye dono totals ye hain: ${options47}. Aap konsa wala keh rahe hain?`
+        ? ` Note: yahan "${ambiguous47.token}" naam ke ${ambiguous47.candidates.length} products listed hain, is liye ${ambiguous47.candidates.length === 2 ? 'dono totals' : 'ye totals'} ye hain: ${options47}. Aap konsa wala keh rahe hain?`
         : ` Note: ${ambiguous47.candidates.length} listed products match "${ambiguous47.token}", so both totals are: ${options47}. Which one did you mean?`;
     }
   }
@@ -9989,7 +10017,7 @@ function buildQuantityAnswerInner(
         return `${qty} × ${cleanDisplayTitle(cand.card.title)} (${cand.price}) — total ${total47}`;
       }).join('; ');
       return language === 'roman-urdu'
-        ? `Yahan "${token47}" naam ke ${candidates47.length} products listed hain, is liye dono totals ye hain: ${options47}. Aap konsa wala keh rahe hain?`
+        ? `Yahan "${token47}" naam ke ${candidates47.length} products listed hain, is liye ${candidates47.length === 2 ? 'dono totals' : 'ye totals'} ye hain: ${options47}. Aap konsa wala keh rahe hain?`
         : `${candidates47.length} listed products match "${token47}", so both totals are: ${options47}. Which one did you mean?`;
     }
   }
@@ -12486,7 +12514,7 @@ export function everydayParaphraseReply(
   if (!m) return null;
   const kb = knowledge || '';
   const ru = language === 'roman-urdu'
-    || /\b(kya|hai|hain|kitna|kitne|kitni|chahiye|batao|mera|meri|tum|aap|nahi|wala|wali|kese|kaise|konsa|konsi|sab se|dukaan|shikayat|pasand|billi|kutta|gaya|hoga|parega|mein|ke liye|dhone|dho|rang|utrega|packing|paani|bada|badi|chhote|chhota|sath|saath)\b/.test(m);
+    || /\b(kya|hai|hain|kitna|kitne|kitni|chahiye|batao|mera|meri|tum|aap|nahi|wala|wali|kese|kaise|konsa|konsi|sab se|dukaan|shikayat|pasand|billi|kutta|gaya|hoga|parega|mein|ke liye|dhone|dho|rang|utrega|packing|paani|bada|badi|chhote|chhota|sath|saath|toot|tootega|jaye|chalega|chalegi|milega|milegi|karega|kapra|phisal|awaaz|bhej|dikhao|bardasht)\b/.test(m);
   const saas = !!(capability.trialDemo || capability.vertical === 'saas');
   const cards = extractProductCards(kb, 96).filter((c) => c.title && c.price);
   const singles = dedupeRichestCards(cards)
@@ -12595,6 +12623,633 @@ export function everydayParaphraseReply(
   }
 
 
+
+  // ---- Brain54 classes (ship-Brain52 live partials 20:45 PKT +
+  // fresh typed fuzz ~60 shapes) ---- Colour binding by listed
+  // colours, bare-head clarifiers, pronoun/rating/competitor/
+  // attribute honest classes. Generic core, own-tenant cards
+  // only, honest listed-nahi, Roman Urdu mirror.
+  if (!saas && cards.length) {
+    const toks54 = new Set(m.replace(/[^a-z0-9 ]/g, ' ')
+      .split(/\s+/).filter(Boolean).map(stemTerm));
+    const priceOf54 = (card?: ProductCard | null): string | null => {
+      if (!card) return null;
+      return pricedSingles.find((x) =>
+        baseProductTitle(x.card.title) === baseProductTitle(card.title))?.price
+        || singleVariantPrice(card)
+        || (card.price && !card.price.includes('–') ? card.price : null);
+    };
+    const priceBit54 = (card?: ProductCard | null): string => {
+      const p54 = priceOf54(card);
+      return p54 ? (ru ? ` Listed price ${p54} hai.` : ` It is listed at ${p54}.`) : '';
+    };
+    const named54 = cards
+      .filter((c) => !isComboBundle(c.title) && c.price)
+      .map((c) => {
+        const terms54 = titleTerms(c.title).map(stemTerm)
+          .filter((t) => !/^(dog|cat|pet|puppy|kitten)$/.test(t));
+        const hits54 = terms54.filter((t) => toks54.has(t));
+        return { c, hits54, terms54 };
+      })
+      .filter((x) => x.hits54.length >= 1)
+      .sort((a, b) => b.hits54.length - a.hits54.length
+        || a.c.title.length - b.c.title.length);
+    const headNamed54 = named54.filter((x) => {
+      const head54 = headTermOf(x.c.title);
+      return !!head54 && toks54.has(head54);
+    });
+    // Own records, widened to duplicate listings of the same
+    // product (same head noun, shared terms, extra terms only
+    // descriptors/geo/brand): the live colour line sits under
+    // the duplicate car-hammock title, so exact-base matching
+    // bound the Cat Window Hammock. A distinguishing extra term
+    // (filter, harness) keeps records apart.
+    const DESCRIPTOR54 = new Set(['waterproof', 'reflective', 'premium',
+      'deluxe', 'australia', 'australian', 'quick', 'release', 'original',
+      'new', 'best', 'quality',
+      ...titleTerms(identityName || '').map(stemTerm)]);
+    const ownRecords54 = (card: ProductCard): string => kb
+      .split(/\n\s*\n/).filter((r) => {
+        const head54 = r.match(/^\s*\[([^\]]{1,120})\]/)?.[1]
+          || r.match(/Product:\s*([^\n]+)/i)?.[1] || '';
+        if (!head54) return false;
+        if (baseProductTitle(head54) === baseProductTitle(card.title)) return true;
+        if (headTermOf(head54) !== headTermOf(card.title)) return false;
+        const headTerms54 = titleTerms(head54).map(stemTerm);
+        const cardTerms54 = titleTerms(card.title).map(stemTerm);
+        const shared54 = headTerms54.filter((t) => cardTerms54.includes(t));
+        if (shared54.length < 2) return false;
+        const extra54 = [...headTerms54.filter((t) => !cardTerms54.includes(t)),
+          ...cardTerms54.filter((t) => !headTerms54.includes(t))];
+        return extra54.every((t) => DESCRIPTOR54.has(t)
+          || HEAD_SUFFIX_STOP.has(t));
+      }).join(' ');
+    const COLOURS54 = ['black', 'white', 'blue', 'red', 'green', 'orange',
+      'pink', 'purple', 'grey', 'gray', 'brown', 'beige', 'yellow',
+      'silver', 'gold', 'cream', 'navy', 'maroon', 'teal'];
+    const RU_COLOURS54: Record<string, string> = {
+      kala: 'black', kaala: 'black', safed: 'white', neela: 'blue',
+      laal: 'red', hara: 'green', narangi: 'orange', gulabi: 'pink',
+      peela: 'yellow', bhoora: 'brown',
+    };
+    const askedColours54 = [...new Set([
+      ...COLOURS54.filter((col) => toks54.has(col)),
+      ...Object.entries(RU_COLOURS54)
+        .filter(([w]) => toks54.has(w)).map(([, col]) => col),
+    ])];
+    const ownColours54 = (card: ProductCard): string[] => {
+      const rec54 = ownRecords54(card).toLowerCase();
+      return COLOURS54.filter((col) =>
+        new RegExp(`\\b${col}\\b`).test(`${card.title.toLowerCase()} ${rec54}`));
+    };
+    // Bare shared-head siblings: every hit is the one shared
+    // token, distinct priced products tie on it.
+    const bareSiblings54 = (): Array<{ card: ProductCard; price: string; value: number }> => {
+      if (!named54.length || named54.some((x) => x.hits54.length >= 2)) return [];
+      const token54 = named54[0].hits54[0];
+      if (!named54.every((x) => x.hits54.every((t) => t === token54))) return [];
+      const sibs54 = pricedSingles.filter((x) =>
+        titleTerms(x.card.title).map(stemTerm).includes(token54));
+      return sibs54.length >= 2 ? sibs54 : [];
+    };
+    const rows54 = (rows: Array<{ card: ProductCard; price: string }>): string =>
+      rows.map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
+
+    // Colour ask on a bare shared head ("mat grey colour" bound
+    // one mat, "hammock black wala" bound the Cat Window,
+    // "hammock orange ki jagah black" live bound Cat Window):
+    // the sibling whose own records list the asked colour(s)
+    // binds; no unique colour evidence = clarifier naming every
+    // sibling, never a silent pick.
+    if (askedColours54.length
+      && /\b(colour|color|rang|mein|milega|milegi|wala|wali|chahiye|jagah|instead|swap|badal|hai|hain)\b/.test(m)
+      && !/\b(pack|bikta|bikti|popular|total|kitne|kitna)\b/.test(m)) {
+      const sibs54 = bareSiblings54();
+      if (sibs54.length >= 2) {
+        const colourHits54 = sibs54.map((x) => ({
+          x, own54: ownColours54(x.card),
+          hits54: askedColours54.filter((col) =>
+            ownColours54(x.card).includes(col)).length,
+        }));
+        const best54 = Math.max(...colourHits54.map((y) => y.hits54));
+        const winners54 = colourHits54.filter((y) => y.hits54 === best54 && best54 > 0);
+        const swap54 = /\b(jagah|instead|swap|badal)\b/.test(m);
+        if (winners54.length === 1) {
+          const card54 = winners54[0].x.card;
+          const own54 = winners54[0].own54
+            .map((col) => col[0].toUpperCase() + col.slice(1));
+          const title54 = cleanDisplayTitle(card54.title);
+          if (swap54) {
+            return ru
+              ? `${title54} ke listed colours ${own54.join(', ')} hain. Order ke baad colour badalna/swap karna yahan listed nahi hai, is liye main us ka wada nahi kar sakta — order karte waqt apna pasandeeda listed colour choose kar lein.${priceBit54(card54)}`
+              : `The listed colours for the ${title54} are ${own54.join(', ')}. Swapping the colour after ordering is not listed here, so I cannot promise it — please choose your preferred listed colour when ordering.${priceBit54(card54)}`;
+          }
+          return ru
+            ? `${title54} ke listed colours ${own54.join(', ')} hain — ${askedColours54.join(', ')} un mein listed hai.${priceBit54(card54)}`
+            : `The ${title54} is listed in ${own54.join(', ')} — ${askedColours54.join(', ')} is among the listed colours.${priceBit54(card54)}`;
+        }
+        const rowsC54 = sibs54.slice(0, 4).map((x) => {
+          const own54 = ownColours54(x.card);
+          return `${cleanDisplayTitle(x.card.title)} — ${x.price}${own54.length
+            ? ` (listed colours: ${own54.map((col) => col[0].toUpperCase() + col.slice(1)).join(', ')})`
+            : ' (colours listed nahi)'}`;
+        }).join('; ');
+        return ru
+          ? `Yahan is naam se ${sibs54.length} products listed hain: ${rowsC54}. Aap konsa wala keh rahe hain? ${askedColours54.join(', ')} colour ki listed tafseel usi ke hisaab se bata deta hoon.`
+          : `${sibs54.length} listed products match that name: ${rowsC54}. Which one did you mean? I will confirm the ${askedColours54.join(', ')} colour from its listed details.`;
+      }
+    }
+
+    // Pronoun / photo reference with no product named and no
+    // history ("doosra wala dikhao", "ye kitne ka hai", "uski
+    // price", "photo mein wala colour" canned): ask which,
+    // list options, never invent a referent.
+    if (!named54.length && !history.length && pricedSingles.length
+      && !/\b(free|discount|off|bogo|offer)\b/.test(m)
+      && (/^(doosra|dusra|doosri|dusri|ye|yeh|yehi|woh|wo|uski|uska|iski|iska|this|that|the other)\b/.test(m)
+        || /\b(photo|tasveer|picture|image)\b[^?]{0,25}\b(wala|wali|mein|colour|color|rang)\b/.test(m))) {
+      const photo54 = /\b(photo|tasveer|picture|image)\b/.test(m);
+      const rowsP54 = rows54(pricedSingles.slice(0, 4));
+      return ru
+        ? `${photo54 ? 'Photo mein wala colour yahan listed nahi hai, is liye main photo se colour confirm nahi kar sakta. ' : ''}Konsa wala keh rahe hain? Listed options ye hain: ${rowsP54}. Naam bata dein, main us ki price aur listed tafseel bata dunga.`
+        : `${photo54 ? 'The colour in the photo is not listed here, so I cannot confirm a colour from a photo. ' : ''}Which one do you mean? Listed options include: ${rowsP54}. Tell me the name and I will share its price and listed details.`;
+    }
+
+    // Rating / stars ("vest ki rating kitne stars" quoted price
+    // only): quote a listed rating line about the named product,
+    // else honest listed-nahi beside its price.
+    if (/\b(rating|ratings|stars?|reviews?|rated)\b/.test(m)
+      && !/\b(sab se|most|top|highest|popular|bikne)\b/.test(m)) {
+      const card54 = headNamed54[0]?.c || named54[0]?.c;
+      const line54 = card54 ? ownRecords54(card54).split(/(?<=[.!])\s+/)
+        .find((s) => /\b(\d(\.\d)?\s*(stars?|\/ ?5)|rating|reviews?)\b/i.test(s)
+          && s.trim().length >= 12) : undefined;
+      if (line54 && card54) {
+        return ru
+          ? `${cleanDisplayTitle(card54.title)} ki rating ke baray mein yahan ye listed hai: ${line54.trim()}${priceBit54(card54)}`
+          : `On the rating of the ${cleanDisplayTitle(card54.title)}, here is what is listed: ${line54.trim()}${priceBit54(card54)}`;
+      }
+      return ru
+        ? `${card54 ? `${cleanDisplayTitle(card54.title)} ki ` : ''}rating/stars/reviews yahan listed nahi hain, is liye main koi rating invent nahi karunga.${priceBit54(card54)} Product page par reviews hon to wahan se confirm kar dein.`
+        : `A rating/stars${card54 ? ` for the ${cleanDisplayTitle(card54.title)}` : ''} is not listed here, so I will not invent one.${priceBit54(card54)} Please check the product page for any reviews.`;
+    }
+
+    // Named-competitor price comparison ("Petbarn se sasta hai
+    // ya mehenga" listed own products as "us se kam price"):
+    // another store's prices are never claimed; own listed
+    // prices are the honest comparison base. A product word
+    // before "se" keeps the cheaper-alternative path.
+    {
+      const comp54 = m.match(/\b([a-z][a-z0-9]{2,})\s+se\s+(sasta|sasti|mehenga|mehngi|behtar|acha|achi)\b/)
+        || m.match(/\b(cheaper|better|more expensive)\s+than\s+([a-z][a-z0-9]{2,})\b/);
+      const rival54 = comp54
+        ? (comp54[2] && /^(cheaper|better|more expensive)$/.test(comp54[1]) ? comp54[2] : comp54[1])
+        : null;
+      const rivalIsProduct54 = !!rival54 && cards.some((c) =>
+        titleTerms(c.title).map(stemTerm).includes(stemTerm(rival54)));
+      if (rival54 && !rivalIsProduct54
+        && !/^(sab|is|us|ye|yeh|woh|wo|online|market|doosri|dusri)$/.test(rival54)) {
+        const rowsR54 = rows54(pricedSingles.slice(0, 4));
+        return ru
+          ? `Doosri dukaan/store ki prices yahan listed nahi hain, is liye main ye dawa nahi kar sakta ke hum un se saste ya mehenga hain. Yahan ki listed prices ye hain: ${rowsR54}. Konsi cheez ki tafseel bata dun?`
+          : `Another store's prices are not listed here, so I cannot claim we are cheaper or more expensive than them. Listed prices here include: ${rowsR54}. Which one would you like details on?`;
+      }
+    }
+
+    // Attribute / usage honest classes (canned or wrong dump in
+    // fuzz): expiry, lifespan, sleep use, water-change interval,
+    // manual/guide, pin location, driver call, slip, noise,
+    // tight fit, layering, authenticity, weight limit, wash
+    // frequency. Quote the named product's own listed line when
+    // the KB carries one; bare shared head asks which sibling.
+    const ATTRS54: Array<{ re: RegExp; labelRu: string; labelEn: string; lineRe: RegExp }> = [
+      { re: /\b(expiry|expire hota|expire hoti|expiry date)\b/, labelRu: 'expiry', labelEn: 'expiry', lineRe: /\b(expiry|expires?|best before|use by)\b/i },
+      { re: /\b(kitne din chalega|kitne din chalegi|kitna arsa chalega|kitni der chalega|lifespan|kitne saal chalega)\b/, labelRu: 'kitne din chalega (lifespan)', labelEn: 'how long it lasts', lineRe: /\b(lasts?|lifespan|durable for|years? of use)\b/i },
+      { re: /\b(so sakta|so sakti|sona|soye|sleep|sone ke liye)\b/, labelRu: 'sone ke istemal', labelEn: 'sleeping use', lineRe: /\b(sleep|sleeping|nap|rest)\b/i },
+      { re: /\b(paani badal|paani change|water change|paani kab badl|paani kitne din)\b/, labelRu: 'paani badalne ka interval', labelEn: 'water-change interval', lineRe: /\b(change the water|water change|fresh water every)\b/i },
+      { re: /\b(manual|guide book|instruction|instructions|booklet)\b/, labelRu: 'manual/guide', labelEn: 'manual/guide', lineRe: /\b(manual|instructions?|guide included)\b/i },
+      { re: /\b(pin location|location pin|location bhej|maps pin)\b/, labelRu: 'pin location', labelEn: 'pin location', lineRe: /\b(pin|location sharing|google maps)\b/i },
+      { re: /\b(driver call|delivery wala call|driver phone|call karega delivery)\b/, labelRu: 'delivery driver ki call', labelEn: 'delivery driver call', lineRe: /\b(driver (will )?call|courier (will )?call|call before delivery)\b/i },
+      { re: /\b(phisal|phisalta|phisalti|slip hota|slip hoti|non[- ]slip|anti[- ]slip)\b/, labelRu: 'phisalne (slip)', labelEn: 'slipping', lineRe: /\b(non[- ]slip|anti[- ]slip|grip|slip)\b/i },
+      { re: /\b(awaaz|awaz|noise|shor)\b/, labelRu: 'awaaz/noise', labelEn: 'noise', lineRe: /\b(noise|quiet|silent|sound|db)\b/i },
+      { re: /\b(tight|tang hoga|tang hogi)\b/, labelRu: 'tight/fit', labelEn: 'tightness/fit', lineRe: /\b(adjustable|fit|tight|loose)\b/i },
+      { re: /\b(ke neeche|ke upar pehna|neeche pehna|sath pehna sakte|saath pehna sakte|layer)\b/, labelRu: 'sath/neeche pehnane', labelEn: 'layering/wearing together', lineRe: /\b(layer|under|over|together with)\b/i },
+      { re: /\b(original hai|original ya copy|asli hai|nakli|genuine|authentic)\b/, labelRu: 'original/asli honay', labelEn: 'authenticity', lineRe: /\b(genuine|authentic|original)\b/i },
+      { re: /\b(weight bardasht|kitna weight|weight limit|load capacity|wazan bardasht|kitna wazan)\b/, labelRu: 'weight limit', labelEn: 'weight limit', lineRe: /\b(weight limit|holds up to|supports up to|max(imum)? (weight|load)|kg capacity)\b/i },
+      { re: /\b(haftay mein kitni baar|kitni baar dhona|wash frequency|kitne din baad dhona)\b/, labelRu: 'dhone ki frequency', labelEn: 'washing frequency', lineRe: /\b(wash (every|weekly|once)|machine wash|hand wash)\b/i },
+    ];
+    const attr54 = ATTRS54.find((a) => a.re.test(m));
+    if (attr54 && !/\bfilter\b/.test(m)) {
+      const sibs54 = bareSiblings54();
+      if (sibs54.length >= 2) {
+        return ru
+          ? `Is naam par ${sibs54.length} products listed hain: ${rows54(sibs54)} — in ke ${attr54.labelRu} ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga. Konsa wala keh rahe hain?`
+          : `${sibs54.length} products are listed under that name: ${rows54(sibs54)} — ${attr54.labelEn} is not listed for them here, so I will not guess. Which one did you mean?`;
+      }
+      const card54 = headNamed54[0]?.c || named54[0]?.c;
+      const line54 = card54 ? ownRecords54(card54).split(/(?<=[.!])\s+/)
+        .find((s) => attr54.lineRe.test(s) && s.trim().length >= 15
+          && !/^(product|price|variant|url):/i.test(s.trim())) : undefined;
+      if (line54 && card54) {
+        return ru
+          ? `${cleanDisplayTitle(card54.title)} ke ${attr54.labelRu} ke baray mein yahan ye listed hai: ${line54.trim()}${priceBit54(card54)}`
+          : `On ${attr54.labelEn} of the ${cleanDisplayTitle(card54.title)}, here is what is listed: ${line54.trim()}${priceBit54(card54)}`;
+      }
+      return ru
+        ? `${card54 ? `${cleanDisplayTitle(card54.title)} ke ` : ''}${attr54.labelRu} ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga.${priceBit54(card54)} Product page ya team se confirm kar dein — chahein to main team se confirm karwa dun?`
+        : `${attr54.labelEn[0].toUpperCase() + attr54.labelEn.slice(1)}${card54 ? ` for the ${cleanDisplayTitle(card54.title)}` : ''} is not listed here, so I will not guess.${priceBit54(card54)} Please confirm on the product page or with the team — shall I have the team confirm?`;
+    }
+  }
+
+  // ---- Brain53 classes (supervisor 20:32 PKT fresh typed
+  // paraphrase hunt on Brain52: negation/exclusion, same-head
+  // dono-farq, bare-amount budget, two-items-in-budget, named
+  // payment method, bulk rate, wrong-item, power, usage-safety,
+  // restock binding, unlisted-colour, dimensions ambiguity,
+  // species suitability, bare "ye wala" next-step) ---- Generic
+  // core, own-tenant cards only, honest listed-nahi, no invented
+  // facts. Runs before Brain52 so its tighter gates win.
+  if (!saas && cards.length) {
+    const toks53 = new Set(m.replace(/[^a-z0-9 ]/g, ' ')
+      .split(/\s+/).filter(Boolean).map(stemTerm));
+    const priceOf53 = (card?: ProductCard | null): string | null => {
+      if (!card) return null;
+      return pricedSingles.find((x) =>
+        baseProductTitle(x.card.title) === baseProductTitle(card.title))?.price
+        || singleVariantPrice(card)
+        || (card.price && !card.price.includes('–') ? card.price : null);
+    };
+    const priceBit53 = (card?: ProductCard | null): string => {
+      const p53 = priceOf53(card);
+      return p53 ? (ru ? ` Listed price ${p53} hai.` : ` It is listed at ${p53}.`) : '';
+    };
+    const named53 = cards
+      .filter((c) => !isComboBundle(c.title) && c.price)
+      .map((c) => {
+        const terms53 = titleTerms(c.title).map(stemTerm)
+          .filter((t) => !/^(dog|cat|pet|puppy|kitten)$/.test(t));
+        const hits53 = terms53.filter((t) => toks53.has(t));
+        return { c, hits53, terms53 };
+      })
+      .filter((x) => x.hits53.length >= 1)
+      .sort((a, b) => b.hits53.length - a.hits53.length
+        || a.c.title.length - b.c.title.length);
+    const headNamed53 = named53.filter((x) => {
+      const head53 = headTermOf(x.c.title);
+      return !!head53 && toks53.has(head53);
+    });
+    const ownRecords53 = (card: ProductCard): string => kb
+      .split(/\n\s*\n/).filter((r) => {
+        const head53 = r.match(/^\s*\[([^\]]{1,120})\]/)?.[1]
+          || r.match(/Product:\s*([^\n]+)/i)?.[1] || '';
+        return head53 && baseProductTitle(head53) === baseProductTitle(card.title);
+      }).join(' ');
+    const list53 = (rows: Array<{ card: ProductCard; price: string }>): string =>
+      rows.map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
+
+    // Species negation ("billi ke liye nahi, kutte ke liye kya
+    // hai" listed the billi options too): only the wanted
+    // species' titled products, never the negated one.
+    {
+      const negCat53 = /\b(billi|cat)\b[^?]{0,20}\bnahi\b/.test(m)
+        && /\b(kutte|kutta|dog)\b/.test(m);
+      const negDog53 = /\b(kutte|kutta|dog)\b[^?]{0,20}\bnahi\b/.test(m)
+        && /\b(billi|cat)\b/.test(m);
+      if ((negCat53 || negDog53) && /\b(kya|konsa|konsi|options?|products?|cheezein)\b/.test(m)) {
+        const want53 = negCat53 ? 'dog' : 'cat';
+        const rows53 = pricedSingles.filter((x) =>
+          new RegExp(`\\b${want53}\\b`, 'i').test(x.card.title));
+        if (rows53.length) {
+          return ru
+            ? `${want53 === 'dog' ? 'Kutte (dog)' : 'Billi (cat)'} ke liye listed options ye hain: ${list53(rows53)}. Konsi cheez ki tafseel bata dun?`
+            : `Listed options for a ${want53} are: ${list53(rows53)}. Which one would you like details on?`;
+        }
+      }
+    }
+
+    // Exclusion rates ("bandana chor kar baqi sab ke daam"
+    // canned; "hammock nahi chahiye, mat ke rates" quoted one
+    // litter mat): excluded head drops out, the rest (or the
+    // positively named head's siblings) list with prices.
+    if (/\b(chor kar|chor ke|ke ilawa|except|excluding|nahi chahiye)\b/.test(m)
+      && /\b(daam|rates?|prices?|qeemat|kitne|kitna)\b/.test(m)
+      && !/\b(sab se sasta|sab se kam|cheapest)\b/.test(m)) {
+      const after53 = m.split(/,|chor kar|chor ke|ke ilawa|except|excluding|nahi chahiye/)
+        .map((x) => x.trim()).filter(Boolean);
+      const posToks53 = new Set((after53[after53.length - 1] || '')
+        .replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean).map(stemTerm));
+      const posHead53 = pricedSingles.filter((x) => {
+        const head53 = headTermOf(x.card.title);
+        return !!head53 && posToks53.has(head53);
+      });
+      const allAsk53 = /\b(baqi sab|sab ke|all|rest|baqi)\b/.test(m);
+      if (posHead53.length && !allAsk53) {
+        return ru
+          ? `Us ke rates ye hain: ${list53(posHead53)}. Konsa wala chahiye?`
+          : `Their listed prices are: ${list53(posHead53)}. Which one would you like?`;
+      }
+      if (allAsk53) {
+        const exclHeads53 = new Set(named53.map((x) => headTermOf(x.c.title))
+          .filter((h): h is string => !!h && toks53.has(h)));
+        const rows53 = pricedSingles.filter((x) => {
+          const head53 = headTermOf(x.card.title);
+          return !head53 || !exclHeads53.has(head53);
+        });
+        if (rows53.length && rows53.length < pricedSingles.length + 1) {
+          return ru
+            ? `Baqi listed products ke daam ye hain: ${list53(rows53)}. Konsi cheez ki tafseel bata dun?`
+            : `Prices for the other listed products are: ${list53(rows53)}. Which one would you like details on?`;
+        }
+      }
+    }
+
+    // Same-head dono farq ("fountain dono mein farq batao" asked
+    // "kis se compare karoon"): the two siblings sharing the
+    // named head compare directly, price gap stated honestly.
+    if (/\b(dono|both)\b/.test(m) && /\b(farq|difference|compare|behtar|better)\b/.test(m)) {
+      const head53 = [...toks53].find((t) =>
+        pricedSingles.filter((x) =>
+          titleTerms(x.card.title).map(stemTerm).includes(t)).length >= 2);
+      if (head53) {
+        const rows53 = pricedSingles.filter((x) =>
+          titleTerms(x.card.title).map(stemTerm).includes(head53));
+        const gap53 = Math.abs(rows53[rows53.length - 1].value - rows53[0].value);
+        const cur53 = currencyOf(rows53[0].price);
+        return ru
+          ? `Dono listed hain: ${list53(rows53)}. Price ka farq ${cur53}${money2(gap53)} hai — zyada price wale ki extra tafseel jo listing mein hai wohi hai, is se zyada farq yahan listed nahi hai, is liye main andaza nahi lagaunga. Konsa wala dekhna hai?`
+          : `Both are listed: ${list53(rows53)}. The price difference is ${cur53}${money2(gap53)} — beyond what each listing states, no further difference is listed here, so I will not guess. Which one would you like?`;
+      }
+    }
+
+    // Two items inside a budget ("100 ke andar do cheezein
+    // chahiye" listed singles only): cheapest listed pairs that
+    // fit, totals shown, nothing invented.
+    {
+      const two53 = m.match(/\b(\d+(?:\.\d+)?)\s*(?:dollar|dollars|\$|aud)?\s*(?:ke andar|ke neeche|se kam|tak)\b/)
+        || m.match(/\b(?:under|below|up to)\s*(?:a\$|\$)?\s*(\d+(?:\.\d+)?)\b/);
+      if (two53 && /\b(do|two|2)\b[^?]{0,20}\b(cheezein|cheezain|items?|products?|things?)\b/.test(m)
+        && pricedSingles.length >= 2) {
+        const budget53 = Number(two53[1]);
+        const pairs53: Array<{ a: typeof pricedSingles[0]; b: typeof pricedSingles[0]; total: number }> = [];
+        for (let i = 0; i < pricedSingles.length; i++) {
+          for (let j = i + 1; j < pricedSingles.length; j++) {
+            const total53 = pricedSingles[i].value + pricedSingles[j].value;
+            if (total53 <= budget53) pairs53.push({ a: pricedSingles[i], b: pricedSingles[j], total: total53 });
+          }
+        }
+        pairs53.sort((x, y) => x.total - y.total);
+        if (pairs53.length) {
+          const cur53 = currencyOf(pairs53[0].a.price);
+          const shown53 = pairs53.slice(0, 3).map((p) =>
+            `${cleanDisplayTitle(p.a.card.title)} (${p.a.price}) + ${cleanDisplayTitle(p.b.card.title)} (${p.b.price}) = ${cur53}${money2(p.total)}`).join('; ');
+          return ru
+            ? `${budget53} ke andar do listed cheezein is tarah aa sakti hain: ${shown53}. Konsa jora pasand hai?`
+            : `Two listed items can fit within ${budget53} like this: ${shown53}. Which pair would you like?`;
+        }
+        const cheapestPair53 = pricedSingles[0].value + pricedSingles[1].value;
+        const cur53 = currencyOf(pricedSingles[0].price);
+        return ru
+          ? `${budget53} ke andar do listed cheezein nahi aati — sab se sasta jora ${cur53}${money2(cheapestPair53)} ka hai (${cleanDisplayTitle(pricedSingles[0].card.title)} + ${cleanDisplayTitle(pricedSingles[1].card.title)}). Budget barha kar bata dein, main options bata dunga.`
+          : `Two listed items do not fit within ${budget53} — the cheapest pair is ${cur53}${money2(cheapestPair53)} (${cleanDisplayTitle(pricedSingles[0].card.title)} + ${cleanDisplayTitle(pricedSingles[1].card.title)}). Tell me a higher budget and I will share options.`;
+      }
+    }
+
+    // Bare-amount budget ("mere paas sirf 50 hain, kya le sakta
+    // hoon" canned — no currency/budget word): amount + paas/
+    // sirf is a budget list, same pool honesty as budget list.
+    {
+      const bare53 = m.match(/\b(?:mere paas|meray paas|paas sirf|sirf|only have|i have)\s*(?:a\$|\$)?\s*(\d+(?:\.\d+)?)\b/)
+        || m.match(/\b(\d+(?:\.\d+)?)\s*(?:hain|hai)\b[^?]{0,25}\b(kya le|kya milega|kya aa)\b/);
+      if (bare53 && !/\bbudget\b/.test(m)
+        && /\b(kya|options?|milega|le sakta|le sakti|cheezein)\b/.test(m)
+        && pricedSingles.length
+        && !bindNamedCards(cards, m).some((c) => !isComboBundle(c.title))) {
+        const budget53 = Number(bare53[1]);
+        const bareBases53 = new Set(pricedSingles.map((x) => baseProductTitle(x.card.title)));
+        const barePool53 = [...pricedSingles, ...dedupeRichestCards(cards)
+          .filter((c) => !isComboBundle(c.title) && packSizeOf(c.title)
+            && c.price && !c.price.includes('–')
+            && !bareBases53.has(baseProductTitle(c.title)))
+          .map((c) => ({ card: c, price: c.price as string, value: moneyValue(c.price) }))
+          .filter((x): x is { card: ProductCard; price: string; value: number } => x.value !== null)]
+          .sort((a, b) => a.value - b.value);
+        const rows53 = barePool53.filter((x) => x.value <= budget53);
+        if (!rows53.length) {
+          const cheapest53 = pricedSingles[0];
+          return ru
+            ? `${budget53} tak koi listed product nahi hai — sab se kam listed price ${cleanDisplayTitle(cheapest53.card.title)} ki ${cheapest53.price} hai. Budget barha kar bata dein, main options bata dunga.`
+            : `Nothing listed fits ${budget53} — the lowest listed price is the ${cleanDisplayTitle(cheapest53.card.title)} at ${cheapest53.price}. Tell me a higher budget and I will share options.`;
+        }
+        return ru
+          ? `${budget53} ke andar listed cheezein ye hain: ${list53(rows53)}. Konsi cheez ki tafseel bata dun?`
+          : `Listed items within ${budget53} are: ${list53(rows53)}. Which one would you like details on?`;
+      }
+    }
+
+    // Named payment method ("bank transfer chalega" canned):
+    // quote a listed line if the KB names it, else honest.
+    {
+      const method53 = m.match(/\b(bank transfer|paypal|apple pay|google pay|zip pay|klarna|visa|mastercard|debit card|credit card)\b/)?.[1];
+      if (method53 && /\b(chalega|chalegi|pay|payment|accept|use|kar sakta|kar sakti|se)\b/.test(m)) {
+        const line53 = kbLine(new RegExp(method53.replace(/ /g, '\\s+'), 'i'));
+        if (line53) {
+          return ru
+            ? `Payment ke baray mein yahan ye listed hai: ${line53}`
+            : `On payment, here is what is listed: ${line53}`;
+        }
+        const label53 = method53.replace(/\b\w/g, (ch) => ch.toUpperCase());
+        return ru
+          ? `${label53} se payment yahan listed nahi hai, is liye main is ka wada nahi kar sakta. Checkout par jo options listed hon wahi available honge — chahein to main team se connect kar dun taake confirm ho jaye?`
+          : `Payment by ${label53} is not listed here, so I cannot promise it. The options shown at checkout are the available ones — shall I connect you with the team to confirm?`;
+      }
+    }
+
+    // Bulk rate ("bulk order 20 vest par rate kam hoga" quoted
+    // the unit price only): bulk discount honest + listed-price
+    // total arithmetic, never an invented bulk rate.
+    if (/\b(bulk|wholesale|zyada quantity|bari quantity)\b/.test(m)
+      || (/\b(rate kam|discount|kam hoga|kam milega)\b/.test(m)
+        && /\b(1[0-9]|[2-9][0-9])\b/.test(m))) {
+      const qty53 = Number(m.match(/\b(\d+)\b/)?.[1] || 0);
+      const card53 = headNamed53[0]?.c || named53[0]?.c;
+      const unit53 = card53 ? priceOf53(card53) : null;
+      const unitVal53 = unit53 ? moneyValue(unit53) : null;
+      if (card53 && unit53 && unitVal53 !== null && qty53 >= 2) {
+        const cur53 = currencyOf(unit53);
+        return ru
+          ? `Bulk/wholesale rate yahan listed nahi hai, is liye main kam rate ka wada nahi kar sakta. ${cleanDisplayTitle(card53.title)} ki listed single price ${unit53} hai — ${qty53} singles ka hisaab ${cur53}${money2(unitVal53 * qty53)} banta hai, pack form listed ho to total us se kam ho sakta hai. Bari quantity ke liye team se confirm kar dein, main connect kar dunga.`
+          : `A bulk/wholesale rate is not listed here, so I cannot promise a lower rate. The ${cleanDisplayTitle(card53.title)} single is listed at ${unit53} — ${qty53} singles come to ${cur53}${money2(unitVal53 * qty53)}, and a listed pack form could bring the total lower. For a large quantity, please confirm with the team — I can connect you.`;
+      }
+      return ru
+        ? 'Bulk/wholesale rate yahan listed nahi hai, is liye main kam rate ka wada nahi kar sakta. Konsa product aur kitni quantity chahiye, bata dein — listed price se total bata dunga aur team se confirm karwa dunga.'
+        : 'A bulk/wholesale rate is not listed here, so I cannot promise a lower rate. Tell me the product and quantity and I will total it at the listed price and have the team confirm.';
+    }
+
+    // Wrong item delivered ("galat cheez aa jaye to kya hoga"
+    // canned): honest + the listed exchange route + team route,
+    // never an invented wrong-item policy.
+    if (/\b(galat cheez|galat product|wrong item|wrong product|alag cheez aa|doosri cheez aa)\b/.test(m)) {
+      return ru
+        ? 'Galat cheez aa jane par kya hota hai, ye policy yahan listed nahi hai, is liye main andaza nahi lagaunga. Jo listed hai woh galat size par delivery ke 30 din ke andar exchange hai (return postage aap ko, replacement free). Apna order number bhej dein — team se confirm karwa deta hoon.'
+        : 'What happens if the wrong item arrives is not listed here, so I will not guess. What is listed is a wrong-size exchange within 30 days of delivery (you pay return postage, replacement free). Send your order number and I will have the team confirm.';
+    }
+
+    // Restock binding ("car hammock stock khatam to kab ayega"
+    // bound the Cat Window Hammock): explicit modifier wins,
+    // restock date honest.
+    if ((/\b(khatam|out of stock|restock|wapas kab|kab ayega|kab aayega)\b/.test(m)
+        || (/\bstock\b/.test(m) && named53.some((x) => x.hits53.length >= 2)))
+      && named53.length) {
+      const explicit53 = named53.find((x) => x.hits53.length >= 2);
+      const card53 = explicit53?.c || headNamed53[0]?.c || named53[0].c;
+      const title53 = cleanDisplayTitle(card53.title);
+      const size53 = m.match(/\b(xs|xl|xxl|s|m|l)\s*(?:size)?\s*(?:stock|available)/)?.[1]?.toUpperCase();
+      return ru
+        ? `${title53}${size53 ? ` ke ${size53} size` : ''} ka live stock status aur restock kab hoga, ye yahan listed nahi hai, is liye main stock ya tareekh ka wada nahi kar sakta.${priceBit53(card53)} Order page ya team se confirm kar dein — chahein to main team se confirm karwa dun?`
+        : `Live stock${size53 ? ` for size ${size53}` : ''} and any restock date for the ${title53} are not listed here, so I cannot promise stock or a date.${priceBit53(card53)} Please confirm on the order page or with the team — shall I have the team confirm?`;
+    }
+
+    // Unlisted colour on a named product ("harness green
+    // milega" got an order dump): own listed colours quoted,
+    // asked colour honest.
+    {
+      const COLOURS53 = ['black', 'white', 'blue', 'red', 'green', 'orange',
+        'pink', 'purple', 'grey', 'gray', 'brown', 'beige', 'yellow'];
+      const asked53 = COLOURS53.find((col) => toks53.has(col));
+      if (asked53 && named53.length
+        && /\b(milega|milegi|hai|hain|colour|color|rang|mein)\b/.test(m)
+        && !/\b(jagah|instead|swap|badal)\b/.test(m)) {
+        const card53 = (named53.find((x) => x.hits53.length >= 2)
+          || headNamed53[0] || named53[0]).c;
+        const rec53 = `${card53.title} ${ownRecords53(card53)}`.toLowerCase();
+        const own53 = COLOURS53.filter((col) => new RegExp(`\\b${col}\\b`).test(rec53));
+        const title53 = cleanDisplayTitle(card53.title);
+        if (own53.includes(asked53)) {
+          return ru
+            ? `${title53} ke listed colours ${own53.join(', ')} hain — ${asked53} un mein listed hai.${priceBit53(card53)}`
+            : `The ${title53} is listed in ${own53.join(', ')} — ${asked53} is among the listed colours.${priceBit53(card53)}`;
+        }
+        if (own53.length) {
+          return ru
+            ? `${title53} ke listed colours ${own53.join(', ')} hain — ${asked53} colour yahan listed nahi hai, is liye main us ka wada nahi kar sakta.${priceBit53(card53)}`
+            : `The ${title53} is listed in ${own53.join(', ')} — ${asked53} is not listed here, so I cannot promise it.${priceBit53(card53)}`;
+        }
+        return ru
+          ? `${title53} ke colour options yahan listed nahi hain, is liye main ${asked53} colour ka wada nahi kar sakta — product page ya team se confirm kar dein.${priceBit53(card53)}`
+          : `Colour options for the ${title53} are not listed here, so I cannot promise ${asked53} — please confirm on the product page or with the team.${priceBit53(card53)}`;
+      }
+    }
+
+    // Power/electric ("fountain ki bijli kitni lagti hai" quoted
+    // price only): own-record line if listed, else honest.
+    if (/\b(bijli|electric|electricity|power|watt|voltage|plug|battery|charge hota|charging)\b/.test(m)
+      && named53.length) {
+      const card53 = headNamed53[0]?.c || named53[0].c;
+      const title53 = cleanDisplayTitle(card53.title);
+      const rec53 = ownRecords53(card53);
+      const line53 = rec53.split(/(?<=[.!])\s+/)
+        .find((s) => /\b(volt|watt|plug|battery|usb|electric|power)\b/i.test(s)
+          && s.trim().length >= 12);
+      if (line53) {
+        return ru
+          ? `${title53} ki power/bijli ke baray mein yahan ye listed hai: ${line53.trim()}${priceBit53(card53)}`
+          : `On power for the ${title53}, here is what is listed: ${line53.trim()}${priceBit53(card53)}`;
+      }
+      const spec53 = m.match(/\b(watt|motor|bijli|voltage|battery|plug)\b/)?.[1] || 'power';
+      return ru
+        ? `${title53} ki ${spec53}/bijli/power ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga.${priceBit53(card53)} Product page ya team se confirm kar dein — chahein to main team se confirm karwa dun?`
+        : `The ${spec53}/power details for the ${title53} are not listed here, so I will not guess.${priceBit53(card53)} Please confirm on the product page or with the team — shall I have the team confirm?`;
+    }
+
+    // Dimensions on a shared head ("hammock ki lambai chorai"
+    // bound one sibling silently): name the tied siblings,
+    // dimensions honest for each.
+    if (/\b(lambai|chorai|dimensions?|naap|measurements?)\b/.test(m)
+      && headNamed53.length) {
+      const head53 = headTermOf(headNamed53[0].c.title);
+      const sibs53 = pricedSingles.filter((x) => !!head53
+        && titleTerms(x.card.title).map(stemTerm).includes(head53));
+      if (sibs53.length >= 2 && headNamed53[0].hits53.length < 2) {
+        return ru
+          ? `Is naam par ${sibs53.length} products listed hain: ${list53(sibs53)} — in ki lambai/chorai (dimensions) yahan listed nahi hain, is liye main andaza nahi lagaunga. Konsa wala keh rahe hain?`
+          : `${sibs53.length} products are listed under that name: ${list53(sibs53)} — their dimensions are not listed here, so I will not guess. Which one did you mean?`;
+      }
+      const card53 = headNamed53[0].c;
+      return ru
+        ? `${cleanDisplayTitle(card53.title)} ki lambai/chorai (dimensions) yahan listed nahi hain, is liye main andaza nahi lagaunga.${priceBit53(card53)} Team se confirm karwa dun?`
+        : `Dimensions for the ${cleanDisplayTitle(card53.title)} are not listed here, so I will not guess.${priceBit53(card53)} Shall I have the team confirm?`;
+    }
+
+    // Species suitability on a named product ("paw cleaner
+    // billi ke panje ke liye hai" listed cat products instead):
+    // suitability honest, product stays bound.
+    {
+      const speciesAsk53 = /\b(billi|cat)\b/.test(m) ? 'cat'
+        : /\b(kutte|kutta|dog)\b/.test(m) ? 'dog' : null;
+      if (speciesAsk53 && named53.length
+        && /\b(ke liye|for|pehna|use|chalega|theek hai)\b/.test(m)
+        && !/\b(dog|cat)\b/i.test(named53[0].c.title)
+        && !/\b(total|andar|budget)\b/.test(m) && !/\d/.test(m)
+        // A bare shared head ("kutte ke liye mat") is an options
+        // ask, not a suitability ask on one bound product.
+        && (named53[0].hits53.length >= 2
+          || pricedSingles.filter((x) => named53[0].hits53.some((t) =>
+            titleTerms(x.card.title).map(stemTerm).includes(t))).length === 1)
+        && !/\b(nahi|not)\b/.test(m)) {
+        const card53 = named53[0].c;
+        const title53 = cleanDisplayTitle(card53.title);
+        return ru
+          ? `${title53} ${speciesAsk53 === 'cat' ? 'billi (cat)' : 'kutte (dog)'} ke liye hai ya nahi, ye suitability listing mein listed nahi hai, is liye main safe honay ka dawa nahi kar sakta.${priceBit53(card53)} Order se pehle team ya vet se confirm kar lein.`
+          : `Whether the ${title53} suits a ${speciesAsk53} is not stated in the listing, so I cannot claim it is safe for one.${priceBit53(card53)} Please confirm with the team or a vet before ordering.`;
+      }
+    }
+
+    // Usage-safety attribute ("vest raat ko pehnana", "fountain
+    // garam paani", "hammock barish mein kharab" — order dump /
+    // canned / faulty dump): bound honest answer; a listed
+    // title word (waterproof) is quoted as listed, no more.
+    {
+      const usage53 = m.match(/\b(raat ko|raat mein|garam paani|hot water|barish|rain|dhoop mein|bahar pehna|overnight)\b/)?.[1];
+      if (usage53 && named53.length
+        && !/\b(total|kitna|kitne|price)\b/.test(m)
+        && !named53.some((x) => x.terms53.includes(stemTerm(usage53)))) {
+        const explicit53 = named53.find((x) => x.hits53.length >= 2);
+        if (!explicit53) {
+          const tieTok53 = [...toks53].find((t) =>
+            pricedSingles.filter((x) =>
+              titleTerms(x.card.title).map(stemTerm).includes(t)).length >= 2);
+          const sibs53 = tieTok53
+            && named53.every((x) => x.hits53.every((t) => t === tieTok53))
+            ? pricedSingles.filter((x) =>
+              titleTerms(x.card.title).map(stemTerm).includes(tieTok53)) : [];
+          if (sibs53.length >= 2) {
+            return ru
+              ? `Is naam par ${sibs53.length} products listed hain: ${list53(sibs53)} — in ke is istemal (${usage53}) ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga. Konsa wala keh rahe hain?`
+              : `${sibs53.length} products are listed under that name: ${list53(sibs53)} — that use (${usage53}) is not listed for them here, so I will not guess. Which one did you mean?`;
+          }
+        }
+        const card53 = explicit53?.c
+          || headNamed53[0]?.c || named53[0].c;
+        const title53 = cleanDisplayTitle(card53.title);
+        const waterproof53 = /\bwaterproof\b/i.test(card53.title)
+          && /\b(barish|rain)\b/.test(m);
+        return ru
+          ? `${title53} ke is istemal (${usage53}) ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga.${waterproof53 ? ' Title mein waterproof listed hai, is se zyada barish ki tafseel listed nahi hai.' : ''}${priceBit53(card53)} Product page ya team se confirm kar dein — chahein to main team se confirm karwa dun?`
+          : `That use (${usage53}) of the ${title53} is not listed here, so I will not guess.${waterproof53 ? ' The title lists it as waterproof; no further rain detail is listed.' : ''}${priceBit53(card53)} Please confirm on the product page or with the team — shall I have the team confirm?`;
+      }
+    }
+
+    // Bare "ye wala chahiye, agla step" with no product named
+    // (canned): ask which, list a few listed options.
+    if (/\b(ye wala|yeh wala|this one)\b/.test(m)
+      && /\b(chahiye|agla step|next step|order)\b/.test(m)
+      && !named53.length && pricedSingles.length) {
+      const rows53 = pricedSingles.slice(0, 4);
+      return ru
+        ? `Zaroor — konsa wala? Listed options ye hain: ${list53(rows53)}. Naam bata dein, main us ka order link ya agla step de dunga.`
+        : `Of course — which one? Listed options include: ${list53(rows53)}. Tell me the name and I will share its order link or next step.`;
+    }
+  }
 
   // ---- Brain52 classes (live 19:53 PKT partials + residuals
   // + fresh typed fuzz) ---- Binding first: a shared-head,
@@ -12780,7 +13435,8 @@ export function everydayParaphraseReply(
         const subset52 = pool52.find((c) => {
           const head52 = headTermOf(c.title);
           if (!head52 || !msgToks52.has(head52)) return false;
-          const terms52 = titleTerms(c.title).map(stemTerm);
+          const terms52 = titleTerms(c.title).map(stemTerm)
+            .filter((t) => !HEAD_SUFFIX_STOP.has(t));
           return pool52.some((y) => y !== c && terms52.every((t) =>
             titleTerms(y.title).map(stemTerm).includes(t)));
         });
@@ -12840,7 +13496,8 @@ export function everydayParaphraseReply(
         const subset52 = pool52.find((c) => {
           const head52 = headTermOf(c.title);
           if (!head52 || !msgToks52.has(head52)) return false;
-          const terms52 = titleTerms(c.title).map(stemTerm);
+          const terms52 = titleTerms(c.title).map(stemTerm)
+            .filter((t) => !HEAD_SUFFIX_STOP.has(t));
           return pool52.some((y) => y !== c && terms52.every((t) =>
             titleTerms(y.title).map(stemTerm).includes(t)));
         });
@@ -12894,7 +13551,7 @@ export function everydayParaphraseReply(
     // dog ki skin ke liye safe" live quoted the snuffle mat's
     // fabric line): never another product's line — honest
     // listed-nahi plus which product.
-    if (/\b(material|fabric)\b/.test(m)
+    if (/\b(material|fabric|kapra|kapde|kis cheez se bana)\b/.test(m)
       || /\bskin\b[^?]{0,25}\b(safe|safety)\b/.test(m)
       || /\b(safe|safety)\b[^?]{0,25}\bskin\b/.test(m)) {
       if (!headNamed52.length) {
@@ -13206,7 +13863,11 @@ export function everydayParaphraseReply(
           const subsetPick51 = distinct51.find((x) => {
             const head51 = headTermOf(x.card.title);
             if (!head51 || !toks51.map(stemTerm).includes(head51)) return false;
-            const terms51 = titleTerms(x.card.title).map(stemTerm);
+            // Brain54: geo/brand suffix terms ("Dog Cooling Vest
+            // Australia" vs harness base without it) must not
+            // break the subset relation live.
+            const terms51 = titleTerms(x.card.title).map(stemTerm)
+              .filter((t) => !HEAD_SUFFIX_STOP.has(t));
             return distinct51.some((y) => y !== x
               && terms51.every((t) =>
                 titleTerms(y.card.title).map(stemTerm).includes(t)));
@@ -15421,11 +16082,13 @@ export function everydayParaphraseReply(
   // never invented; listed options are offered instead.
   if (/\b(most popular|best ?seller|top rated|highest rated|sab se zyada bikne|sab se mashhoor|popular item|popular product)\b/.test(m)
     && pricedSingles.length) {
-    const shown = pricedSingles.slice(-3).reverse();
+    // Brain54: priciest-first read as a popularity ranking, and
+    // the dog/cat prompt leaked onto non-pet stores.
+    const shown = pricedSingles.slice(0, 3);
     const list = shown.map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
     return ru
-      ? `Popularity ya rating ki ranking yahan listed nahi hai, is liye main kisi product ko sab se popular/top rated nahi kahunga. Listed options mein ye hain: ${list}. Bata dein kis ke liye chahiye — dog ya cat — main sahi option bata dunga.`
-      : `A popularity or rating ranking is not listed here, so I will not call any product the most popular or top rated. Listed options include: ${list}. Tell me who it is for — dog or cat — and I will point you to the right one.`;
+      ? `Popularity ya rating ki ranking yahan listed nahi hai, is liye main kisi product ko sab se popular/top rated nahi kahunga. Kuch listed options ye hain (ye ranking nahi hai): ${list}.${capability.pet ? ' Bata dein kis ke liye chahiye — dog ya cat — main sahi option bata dunga.' : ' Konsi cheez ki tafseel bata dun?'}`
+      : `A popularity or rating ranking is not listed here, so I will not call any product the most popular or top rated. Some listed options (not a ranking) include: ${list}.${capability.pet ? ' Tell me who it is for — dog or cat — and I will point you to the right one.' : ' Which one would you like details on?'}`;
   }
   // Priciest listed product ("sab se mehenga product konsa
   // hai?" got a haggle/bachat reply, brain29).
@@ -15863,8 +16526,13 @@ export function everydayParaphraseReply(
           ? `${budget} dollar tak koi listed product nahi hai — sab se kam listed price ${cleanDisplayTitle(cheapest.card.title)} ki ${cheapest.price} hai. Budget barha kar bata dein, main options bata dunga.`
           : `Nothing listed is under ${budget} dollars — the lowest listed price is the ${cleanDisplayTitle(cheapest.card.title)} at ${cheapest.price}. Tell me a higher budget and I will share options.`;
       }
-      const shown = inBudget.slice(0, 6);
-      const list = shown.map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
+      // Brain53: cap 6 silently dropped in-budget products
+      // ("80 se kam" hid harness/bundle/hammock/fountain).
+      const shown = inBudget.slice(0, 12);
+      const list = shown.map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ')
+        + (inBudget.length > shown.length
+          ? (ru ? `; aur ${inBudget.length - shown.length} aur listed cheezein bhi is budget mein hain` : `; and ${inBudget.length - shown.length} more listed items also fit`)
+          : '');
       return giftAsk
         ? (ru
           ? `Gift ke liye ${budget} dollar tak listed options ye hain: ${list}. In mein se ${cleanDisplayTitle(shown[0].card.title)} (${shown[0].price}) acha gift rahega. Konsa pasand hai, order link bata deta hoon.`
@@ -16361,7 +17029,13 @@ export function everydayParaphraseReply(
     if (/\b(material|matirial|materiel|fabric|fabrik|kapra|kapde|kis cheez se bana|made of)\b/.test(m)) {
       const line = kbLine(/\b(material|fabric|made of|mesh|nylon|polyester|cotton)\b/i);
       const bound = boundSingle();
-      if (line && /\b(material|fabric|made of)\b/i.test(line)) {
+      // Brain54: another product's fabric line is not this
+      // product's material ("vest ka kapra" quoted the snuffle
+      // mat) — the line must name the bound product's head.
+      const lineAboutBound = !!line && (!bound
+        || (headTermOf(bound.title) !== null
+          && new RegExp(`\\b${headTermOf(bound.title)}\\b`, 'i').test(line)));
+      if (line && lineAboutBound && /\b(material|fabric|made of)\b/i.test(line)) {
         return ru
           ? `Material ke baray mein yahan ye listed hai: ${line}.${priceBitOf(bound)}`
           : `On the material, here is what is listed: ${line}.${priceBitOf(bound)}`;
