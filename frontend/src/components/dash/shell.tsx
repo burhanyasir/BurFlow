@@ -31,11 +31,10 @@ import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
 import { fetchWithAuth } from '../../lib/api-client';
 import { fetchActionInbox, useBackoffPolling, type ActionInbox, type ActionKind } from '../../hooks/useConversationIntelligence';
-import { useBusinessKind, showsBooking, shouldShowBookingRow, customersLabel, type BusinessKind } from '../../lib/business-kind';
+import { useBusinessKind, showsBooking, shouldShowBookingRow, customersLabel, bookingRequestLabel, bookingRequestsLabel, type BusinessKind } from '../../lib/business-kind';
 
-const ACTION_KIND_LABELS: Record<ActionKind, string> = {
+const ACTION_KIND_LABELS: Record<Exclude<ActionKind, 'booking'>, string> = {
   handoff: 'Waiting for you',
-  booking: 'Booking request',
   unanswered: 'Unanswered question',
   followup: 'Follow-up',
 };
@@ -63,11 +62,13 @@ function ActionInboxBell({
   error,
   onRefresh,
   bookingVisible,
+  kind,
 }: {
   inbox: ActionInbox | null;
   error: boolean;
   onRefresh: () => Promise<boolean>;
   bookingVisible: boolean;
+  kind: BusinessKind;
 }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -154,7 +155,7 @@ function ActionInboxBell({
           ) : visibleItems.length === 0 ? (
             <p className="px-4 py-6 text-center text-sm text-muted-foreground">
               {bookingVisible
-                ? 'All caught up — nothing needs you right now. Customers waiting for a person, booking requests, unanswered questions and follow-ups will appear here.'
+                ? `All caught up — nothing needs you right now. Customers waiting for a person, ${bookingRequestsLabel(kind).toLowerCase()}, unanswered questions and follow-ups will appear here.`
                 : 'All caught up — nothing needs you right now. Customers waiting for you and questions to answer will appear here.'}
             </p>
           ) : (
@@ -169,7 +170,7 @@ function ActionInboxBell({
                     <span className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                       item.priority === 'high' ? 'bg-primary text-primary-foreground' : 'bg-ember-soft text-foreground'
                     }`}>
-                      {ACTION_KIND_LABELS[item.kind]}
+                      {item.kind === 'booking' ? bookingRequestLabel(kind) : ACTION_KIND_LABELS[item.kind]}
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-medium">{item.title}</span>
@@ -661,7 +662,7 @@ export function DashShell({
           >
             <Search className="size-4" />
           </button>
-          <ActionInboxBell inbox={inbox} error={inboxError} onRefresh={loadInbox} bookingVisible={bookingVisible} />
+          <ActionInboxBell inbox={inbox} error={inboxError} onRefresh={loadInbox} bookingVisible={bookingVisible} kind={kind} />
           <button
             aria-label="Log out"
             onClick={logout}

@@ -360,7 +360,7 @@ export default function DashboardPage() {
             icon={<MessageSquare className="size-6" />}
             title="Your results will appear here"
             body={bookingVisible
-              ? 'Once chat is on your website and customers start using it, you will see their chats, leads and bookings here.'
+              ? `Once chat is on your website and customers start using it, you will see their chats, leads and ${kind === 'saas' ? 'demo requests' : 'bookings'} here.`
               : 'Once chat is on your website and customers start using it, you will see their chats, questions and sign-ups here.'}
             actions={
               <DashButton onClick={() => navigate(nextSetupStep.href)}>

@@ -7,6 +7,7 @@ import { useSessionDetail, updateSessionStatus, assignSessionOwner, toggleSessio
 import { personaLabel, funnelLabel, sentimentLabel, statusLabel, statusVariant, eventTypeLabel, PREDEFINED_TAG_SET } from '../../../types/conversation-intelligence';
 import type { Note, TimelineEvent } from '../../../types/conversation-intelligence';
 import { ArrowLeft, MessageSquare } from 'lucide-react';
+import { useBusinessKind, intentLabel } from '../../../lib/business-kind';
 
 const STATUS_OPTIONS = [
   { value: 'new', label: 'New' },
@@ -43,6 +44,7 @@ function SectionPanel({ title, children }: { title: string; children: React.Reac
 }
 
 export default function ConversationDetailPage() {
+  const { kind } = useBusinessKind();
   const { sessionId } = useParams<{ sessionId: string }>();
   const { data, loading, error, reload } = useSessionDetail(sessionId ?? null);
 
@@ -303,7 +305,7 @@ export default function ConversationDetailPage() {
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div className="rounded-2xl bg-surface-2/60 p-3">
-                    <dt className="text-xs font-medium text-muted-foreground">Buying intent</dt>
+                    <dt className="text-xs font-medium text-muted-foreground">{intentLabel(kind)}</dt>
                     <dd className={`mt-1 text-lg font-bold ${intel.buyingIntentDetected ? 'text-success-500' : 'text-muted-foreground'}`}>
                       {intel.buyingIntentDetected ? 'Yes' : 'No'}
                     </dd>

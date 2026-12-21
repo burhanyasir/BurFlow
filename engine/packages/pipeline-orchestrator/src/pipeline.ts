@@ -17,6 +17,7 @@ import { PiiDetector } from '@conversation-engine/pii-detector';
 import { OutputGuardrailEngine } from '@conversation-engine/output-guardrail';
 import { GroundingVerifier } from '@conversation-engine/grounding-verifier';
 import { ResponseGenerator } from '@conversation-engine/response-generator';
+import { replaceUngroundedPlatformSpeech } from '@conversation-engine/conversation-orchestrator';
 import { runLLMResponseGeneration } from './response-generator-integration';
 import { enrichContextWithKnowledge } from './knowledge-integration';
 import { KnowledgeRetriever } from '@conversation-engine/knowledge-pipeline';
@@ -249,6 +250,24 @@ export async function runPipeline(req: PipelineRequest, deps: PipelineDeps): Pro
         outputGuardrail: deps.outputGuardrail,
         groundingVerifier: deps.groundingVerifier ?? defaultGroundingVerifier,
         piiDetector: deps.piiDetector ?? defaultPiiDetector,
+        // KB-grounding: the same verifier the widget brain runs,
+        // grounded in exactly what this turn's model was shown —
+        // the retrieved chunks plus the tenant's own system prompt.
+        // Conversation history is visitor-influenced and must never
+        // ground a claim (a planted "price is $1" would verify
+        // itself). Without this, invented prices/links/codes from
+        // injection or a poisoned chunk reached API-key visitors
+        // unchecked (security5).
+        knowledgeVerifier: (response: string) => {
+          const chunks = ((i.context as any).knowledgeResults || []) as Array<{
+            title?: string; content?: string; source?: string;
+          }>;
+          const kb = [
+            ...chunks.map((c) => [c.title, c.content, c.source].filter(Boolean).join('\n')),
+            i.context.tenantConfig?.llm.systemPrompt || '',
+          ].filter(Boolean).join('\n\n');
+          return replaceUngroundedPlatformSpeech(response, kb);
+        },
       }),
     },
     {

@@ -116,7 +116,7 @@ describe('E2E: happy path', () => {
     expect(result.latencyMs).toBeGreaterThan(0);
   });
 
-  it('returns noop-generated response through full pipeline', async () => {
+  it('noop scaffolding reply is replaced by the honest decline (security5 KB verifier)', async () => {
     const sessionId = await freshSession(TENANT_A);
     const result = await runPipeline(
       makeReq('Tell me a joke', { authorization: `Bearer ${API_KEY_A}`, 'x-session-id': sessionId }),
@@ -124,7 +124,8 @@ describe('E2E: happy path', () => {
     );
 
     expect(result.statusCode).toBe(200);
-    expect(result.response).toContain('[Noop response]');
+    expect(result.response).not.toContain('[Noop response]');
+    expect(result.response).toContain("don't have that in the details listed");
   });
 
   it('works with auth disabled and explicit tenant', async () => {
@@ -167,7 +168,7 @@ describe('E2E: happy path', () => {
 // 2. FAILURE RECOVERY — LLM failures and fallback
 // ─────────────────────────────────────────────────────
 describe('E2E: failure recovery', () => {
-  it('noop model returns noop response when no API key', async () => {
+  it('noop model with no API key declines honestly instead of leaking scaffolding (security5)', async () => {
     const sessionId = await freshSession(TENANT_A);
     const result = await runPipeline(
       makeReq('Hello', { authorization: `Bearer ${API_KEY_A}`, 'x-session-id': sessionId }),
@@ -175,7 +176,8 @@ describe('E2E: failure recovery', () => {
     );
 
     expect(result.statusCode).toBe(200);
-    expect(result.response).toContain('[Noop response]');
+    expect(result.response).not.toContain('[Noop response]');
+    expect(result.response).toContain("don't have that in the details listed");
   });
 
   it('handles empty message — rejected by stage 1', async () => {

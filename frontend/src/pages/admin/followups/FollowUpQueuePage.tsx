@@ -8,7 +8,7 @@ import { fetchFollowUps, updateFollowUp, assignSessionOwner } from '../../../hoo
 import { statusVariant } from '../../../types/conversation-intelligence';
 import type { FollowUpSummary } from '../../../types/conversation-intelligence';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
-import { useBusinessKind, readyToActLabel, type BusinessKind } from '../../../lib/business-kind';
+import { useBusinessKind, readyToActLabel, intentLabel, type BusinessKind } from '../../../lib/business-kind';
 
 type UrgencyGroup = 'overdue' | 'today' | 'upcoming' | 'nodate';
 
@@ -28,7 +28,7 @@ function plainReason(reason: string | null | undefined, kind: BusinessKind): str
   const map: Record<string, string> = {
     high_buying_intent: kind === 'booking' ? 'Keen to book' : kind === 'saas' ? 'Keen to start' : 'Keen to buy', abandoned: 'Left mid-chat',
     purchase_intent: readyToActLabel(kind), needs_followup: 'Needs follow-up',
-    booking_requested: 'Booking requested', sales_qualified: 'Ready to contact',
+    booking_requested: kind === 'saas' ? 'Demo requested' : 'Booking requested', sales_qualified: 'Ready to contact',
     stale_unassigned: 'Waiting, nobody assigned',
   };
   return (reason && map[reason]) || plainWords(reason);
@@ -222,7 +222,7 @@ export default function FollowUpQueuePage() {
                             <Badge variant="warning" size="sm">{plainReason(fu.followUpReason, kind)}</Badge>
                             <Badge variant={statusVariant(fu.status || 'new')} size="sm">{plainStatus(fu.status || 'new')}</Badge>
                             {fu.buyingIntentDetected && (
-                              <span className="text-xs font-semibold text-success-500">Buying intent</span>
+                              <span className="text-xs font-semibold text-success-500">{intentLabel(kind)}</span>
                             )}
                           </div>
                         </div>

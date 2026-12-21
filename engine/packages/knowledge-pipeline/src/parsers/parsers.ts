@@ -10,6 +10,164 @@ import {
   isPrivateIpAddress,
 } from './ssrf';
 
+
+// ─── Linear HTML scanning (security5 ReDoS) ───────────────────────
+// The parsers used lazy-span regexes (`<script[^>]*>[\s\S]*?</script>`,
+// `<ul[^>]*>([\s\S]*?)</ul>`, `<[^>]+>`, PDF `[\s\S]*?] TJ`): with
+// many unclosed opening tags each attempt rescans to end-of-input, so
+// a 640KB unclosed-<script> upload took 22s in ONE regex and a 5MB
+// upload (the inline cap) blocked the shared event loop for minutes.
+// These scanners walk the input once: a close-tag search that fails
+// proves no close exists later either (dead set), so total work is
+// linear in input size. Semantics mirror the regexes: first close
+// tag wins, an unclosed block tag drops only the tag itself.
+
+interface ScannedTag {
+  name: string;
+  attrs: string;
+  closing: boolean;
+  selfClosing: boolean;
+  /** Index just past the opening tag's '>'. */
+  contentStart: number;
+}
+
+/** Parse the tag starting at html[lt] === '<'. Null when no '>'
+ *  remains (rest is text) or it is not a tag at all. */
+function parseTagAt(html: string, lt: number): { tag: ScannedTag; end: number } | null {
+  const gt = html.indexOf('>', lt + 1);
+  if (gt === -1) return null;
+  const inner = html.slice(lt + 1, gt);
+  const m = inner.match(/^\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9:-]*)/);
+  if (!m) return { tag: { name: '', attrs: inner, closing: false, selfClosing: false, contentStart: gt + 1 }, end: gt + 1 };
+  return {
+    tag: {
+      name: m[2].toLowerCase(),
+      attrs: inner.slice(m[0].length),
+      closing: m[1] === '/',
+      selfClosing: /\/\s*$/.test(inner),
+      contentStart: gt + 1,
+    },
+    end: gt + 1,
+  };
+}
+
+interface TagBlock { name: string; attrs: string; inner: string }
+
+/** Every `<name ...>inner</name>` block for the given names, in
+ *  document order, first close tag wins (lazy-regex semantics). */
+function scanTagBlocks(html: string, names: ReadonlySet<string>, limit = Infinity): TagBlock[] {
+  const blocks: TagBlock[] = [];
+  const lower = html.toLowerCase();
+  const dead = new Set<string>();
+  let i = 0;
+  while (i < html.length && blocks.length < limit) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) break;
+    const parsed = parseTagAt(html, lt);
+    if (!parsed) break;
+    const { tag, end } = parsed;
+    if (!tag.closing && !tag.selfClosing && names.has(tag.name) && !dead.has(tag.name)) {
+      const closeIdx = lower.indexOf(`</${tag.name}`, end);
+      if (closeIdx === -1) {
+        dead.add(tag.name);
+        i = end;
+        continue;
+      }
+      const closeGt = html.indexOf('>', closeIdx);
+      blocks.push({ name: tag.name, attrs: tag.attrs, inner: html.slice(end, closeIdx) });
+      i = closeGt === -1 ? html.length : closeGt + 1;
+      continue;
+    }
+    i = end;
+  }
+  return blocks;
+}
+
+/** Opening tags with the given name, in document order. */
+function scanOpeningTags(html: string, name: string): ScannedTag[] {
+  const tags: ScannedTag[] = [];
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) break;
+    const parsed = parseTagAt(html, lt);
+    if (!parsed) break;
+    if (!parsed.tag.closing && parsed.tag.name === name) tags.push(parsed.tag);
+    i = parsed.end;
+  }
+  return tags;
+}
+
+/** Drop every tag, keep the text (linear `<[^>]+>` replacement). */
+function stripTags(html: string, replacement = ''): string {
+  const parts: string[] = [];
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) { parts.push(html.slice(i)); break; }
+    parts.push(html.slice(i, lt));
+    const parsed = parseTagAt(html, lt);
+    if (!parsed) { parts.push(html.slice(lt)); break; }
+    parts.push(replacement);
+    i = parsed.end;
+  }
+  return parts.join('');
+}
+
+const REMOVE_BLOCK_TAGS = new Set([
+  'script', 'style', 'svg', 'noscript', 'iframe', 'form',
+  'nav', 'footer', 'header', 'aside',
+]);
+const NEWLINE_TAGS = new Set([
+  'br', 'hr', 'p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'li', 'tr', 'blockquote',
+]);
+
+/** Visible text: boilerplate blocks removed, block tags become
+ *  newlines, other tags spaces, entities decoded. Linear. */
+function stripHtmlLinear(html: string): string {
+  const lower = html.toLowerCase();
+  const dead = new Set<string>();
+  const parts: string[] = [];
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) { parts.push(html.slice(i)); break; }
+    parts.push(html.slice(i, lt));
+    const parsed = parseTagAt(html, lt);
+    if (!parsed) { parts.push(html.slice(lt)); break; }
+    const { tag, end } = parsed;
+    if (!tag.closing && !tag.selfClosing && REMOVE_BLOCK_TAGS.has(tag.name) && !dead.has(tag.name)) {
+      const closeIdx = lower.indexOf(`</${tag.name}`, end);
+      if (closeIdx === -1) {
+        // Unclosed boilerplate tag: drop only the tag, keep the
+        // following text (old regex semantics), and never search
+        // for this close tag again.
+        dead.add(tag.name);
+        i = end;
+        continue;
+      }
+      const closeGt = html.indexOf('>', closeIdx);
+      i = closeGt === -1 ? html.length : closeGt + 1;
+      continue;
+    }
+    parts.push(NEWLINE_TAGS.has(tag.name) ? '\n' : ' ');
+    i = end;
+  }
+  return parts.join('')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(parseInt(n, 10)))
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ \n/g, '\n')
+    .replace(/\n /g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export class TextParser implements DocumentParser {
   supports(sourceType: string): boolean {
     return sourceType === 'text' || sourceType === 'txt';
@@ -156,76 +314,37 @@ export class HtmlParser implements DocumentParser {
   }
 
   private stripHtml(html: string): string {
-    // Remove script, style, svg, noscript, iframe, form first
-    let clean = html
-      .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-      .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-      .replace(/<svg[^>]*>[\s\S]*?<\/svg>/gi, '')
-      .replace(/<noscript[^>]*>[\s\S]*?<\/noscript>/gi, '')
-      .replace(/<iframe[^>]*>[\s\S]*?<\/iframe>/gi, '')
-      .replace(/<form[^>]*>[\s\S]*?<\/form>/gi, '');
-    
-    // Remove nav/header/footer/aside - boilerplate
-    clean = clean
-      .replace(/<nav[^>]*>[\s\S]*?<\/nav>/gi, '')
-      .replace(/<footer[^>]*>[\s\S]*?<\/footer>/gi, '')
-      .replace(/<header[^>]*>[\s\S]*?<\/header>/gi, '')
-      .replace(/<aside[^>]*>[\s\S]*?<\/aside>/gi, '');
-    
-    // Now strip remaining HTML tags, convert block elements to newlines
-    return clean
-      .replace(/<(br|hr|\/p|\/div|\/h[1-6]|\/li|\/tr|\/blockquote|p|div|h[1-6]|li|tr|blockquote)[^>]*>/gi, '\n')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/&nbsp;/g, ' ')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(parseInt(n, 10)))
-      .replace(/[ \t]+/g, ' ')
-      .replace(/\n\s*\n\s*\n/g, '\n\n')
-      .replace(/^\n+|\n+$/g, '')
-      .trim();
+    return stripHtmlLinear(html);
   }
 
   private extractTitle(html: string): string | null {
-    const match = html.match(/<title[^>]*>([^<]*)<\/title>/i);
-    return match ? match[1].trim() : null;
+    const block = scanTagBlocks(html, new Set(['title']), 1)[0];
+    return block && !block.inner.includes('<') ? block.inner.trim() : null;
   }
 
   private extractHeadings(html: string): ParsedDocument['headings'] {
     const headings: ParsedDocument['headings'] = [];
-    const regex = /<h([1-6])[^>]*>([^<]*)<\/h\1>/gi;
-    let match: RegExpExecArray | null;
     let idx = 0;
-    while ((match = regex.exec(html)) !== null) {
-      headings.push({ level: parseInt(match[1], 10), text: this.stripHtml(match[2]).trim(), position: idx++ });
+    for (const block of scanTagBlocks(html, new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']))) {
+      if (block.inner.includes('<')) continue;
+      headings.push({
+        level: parseInt(block.name[1], 10),
+        text: this.stripHtml(block.inner).trim(),
+        position: idx++,
+      });
     }
     return headings;
   }
 
   private extractLists(html: string): ParsedDocument['lists'] {
     const lists: ParsedDocument['lists'] = [];
-    const ulRegex = /<ul[^>]*>([\s\S]*?)<\/ul>/gi;
-    let ulMatch: RegExpExecArray | null;
     let pos = 0;
-    while ((ulMatch = ulRegex.exec(html)) !== null) {
-      const items = ulMatch[1].match(/<li[^>]*>([\s\S]*?)<\/li>/gi) || [];
-      lists.push({
-        items: items.map(i => this.stripHtml(i)),
-        ordered: false,
-        position: pos++,
-      });
-    }
-    const olRegex = /<ol[^>]*>([\s\S]*?)<\/ol>/gi;
-    let olMatch: RegExpExecArray | null;
-    while ((olMatch = olRegex.exec(html)) !== null) {
-      const items = olMatch[1].match(/<li[^>]*>([\s\S]*?)<\/li>/gi) || [];
-      lists.push({
-        items: items.map(i => this.stripHtml(i)),
-        ordered: true,
-        position: pos++,
-      });
+    for (const [tag, ordered] of [['ul', false], ['ol', true]] as const) {
+      for (const block of scanTagBlocks(html, new Set([tag]))) {
+        const items = scanTagBlocks(block.inner, new Set(['li']))
+          .map((li) => this.stripHtml(li.inner));
+        lists.push({ items, ordered, position: pos++ });
+      }
     }
     return lists;
   }
@@ -418,15 +537,50 @@ export class PdfParser implements DocumentParser {
       // instead of indexing PDF structure garbage. Clients must send
       // extracted text (the web UI extracts in the browser).
       const out: string[] = [];
-      const tokenRe = /\((?:\\.|[^()\\])*\)\s*Tj|\[[\s\S]*?\]\s*TJ/g;
-      let match: RegExpExecArray | null;
-      while ((match = tokenRe.exec(raw)) !== null) {
-        const token = match[0];
-        const strings = token.match(/\((?:\\.|[^()\\])*\)/g) || [];
-        const joined = strings
-          .map(s => s.slice(1, -1).replace(/\\([()\\])/g, '$1').replace(/\\n/g, '\n'))
-          .join(token.endsWith('TJ') ? '' : ' ');
-        if (joined.trim()) out.push(joined);
+      // Linear token scan (the old /\[[\s\S]*?\]\s*TJ/ regex was
+      // quadratic on '[' floods). Strings are collected as they are
+      // scanned; a TJ array emits its pending strings, a Tj emits
+      // its single string. '[' inside a string literal is data.
+      let pending: string[] = [];
+      let inArray = false;
+      let i = 0;
+      const unescape = (t: string) =>
+        t.replace(/\\([()\\])/g, '$1').replace(/\\n/g, '\n');
+      while (i < raw.length) {
+        const c = raw[i];
+        if (c === '(') {
+          let j = i + 1;
+          let closed = false;
+          while (j < raw.length) {
+            const cj = raw[j];
+            if (cj === '\\') { j += 2; continue; }
+            if (cj === ')') { closed = true; break; }
+            if (cj === '(') break;
+            j++;
+          }
+          if (!closed) { i++; continue; }
+          const text = unescape(raw.slice(i + 1, j));
+          const after = raw.slice(j + 1, j + 8);
+          if (!inArray && /^\s*Tj\b/.test(after)) {
+            if (text.trim()) out.push(text);
+          } else if (inArray) {
+            pending.push(text);
+          }
+          i = j + 1;
+          continue;
+        }
+        if (c === '[') { inArray = true; pending = []; i++; continue; }
+        if (c === ']') {
+          if (inArray && /^\s*TJ\b/.test(raw.slice(i + 1, i + 8))) {
+            const joined = pending.join('');
+            if (joined.trim()) out.push(joined);
+          }
+          inArray = false;
+          pending = [];
+          i++;
+          continue;
+        }
+        i++;
       }
       return out.join('\n').trim();
     }
@@ -468,12 +622,9 @@ export class DocxParser implements DocumentParser {
   }
 
   private extractDocxText(raw: string): string {
-    const textParts: string[] = [];
-    const wpRegex = /<w:t[^>]*>([^<]*)<\/w:t>/gi;
-    let match: RegExpExecArray | null;
-    while ((match = wpRegex.exec(raw)) !== null) {
-      textParts.push(match[1]);
-    }
+    const textParts = scanTagBlocks(raw, new Set(['w:t']))
+      .filter((b) => !b.inner.includes('<'))
+      .map((b) => b.inner);
     if (textParts.length > 0) {
       return textParts.join(' ')
         .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
@@ -511,7 +662,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 function textOf(value: unknown): string {
-  if (typeof value === 'string') return value.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (typeof value === 'string') return stripTags(value, ' ').replace(/\s+/g, ' ').trim();
   if (typeof value === 'number') return String(value);
   const rec = asRecord(value);
   if (rec) return textOf(rec.name ?? rec['@value'] ?? '');
@@ -552,7 +703,9 @@ function offerLines(offers: unknown): string[] {
 
 /** Extract labelled product/FAQ/business facts from JSON-LD blocks. */
 export function extractJsonLdText(html: string): string {
-  const blocks = html.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
+  const blocks = scanTagBlocks(html, new Set(['script']))
+    .filter((b) => /type=["']application\/ld\+json["']/i.test(b.attrs))
+    .map((b) => b.inner);
   const out: string[] = [];
   const seen = new Set<string>();
 
@@ -621,7 +774,7 @@ export function extractJsonLdText(html: string): string {
   };
 
   for (const block of blocks) {
-    const raw = block.replace(/^<script[^>]*>/i, '').replace(/<\/script>$/i, '').trim();
+    const raw = block.trim();
     try { walk(JSON.parse(raw)); } catch { /* malformed JSON-LD — skip */ }
   }
   return out.join('\n\n');
@@ -811,11 +964,11 @@ export async function parseSitemapUrl(
     // a huge sitemap index cannot eat the whole crawl job.
     const childSitemaps: string[] = [];
     let sawSitemapIndex = false;
-    const sitemapRegex = /<sitemap[^>]*>[\s\S]*?<loc[^>]*>([^<]+)<\/loc>[\s\S]*?<\/sitemap>/gi;
-    let match: RegExpExecArray | null;
-    while ((match = sitemapRegex.exec(xml)) !== null) {
+    for (const block of scanTagBlocks(xml, new Set(['sitemap']))) {
+      const loc = scanTagBlocks(block.inner, new Set(['loc']), 1)[0];
+      if (!loc || loc.inner.includes('<')) continue;
       sawSitemapIndex = true;
-      const child = match[1].trim().replace(/&amp;/gi, '&');
+      const child = loc.inner.trim().replace(/&amp;/gi, '&');
       try {
         const parsed = new URL(child);
         if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
@@ -834,9 +987,10 @@ export async function parseSitemapUrl(
       }
       return [...new Set(urls)].slice(0, 1000);
     }
-    const urlRegex = /<loc[^>]*>([^<]+)<\/loc>/gi;
-    while ((match = urlRegex.exec(xml)) !== null && budget.remaining > 0) {
-      const href = match[1].trim().replace(/&amp;/gi, '&');
+    for (const loc of scanTagBlocks(xml, new Set(['loc']))) {
+      if (budget.remaining <= 0) break;
+      if (loc.inner.includes('<')) continue;
+      const href = loc.inner.trim().replace(/&amp;/gi, '&');
       if (href.startsWith('http')) {
         urls.push(href);
         budget.remaining--;
@@ -983,68 +1137,92 @@ export class WebsiteCrawler implements WebCrawler {
   private extractBrandSignals(html: string, urlStr: string): Record<string, unknown> {
     const signals: Record<string, unknown> = {};
     
-    const ogImage = html.match(/<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i);
-    const ogTitle = html.match(/<meta[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i);
-    const ogDesc = html.match(/<meta[^>]*property=["']og:description["'][^>]*content=["']([^"']+)["']/i);
-    const ogSiteName = html.match(/<meta[^>]*property=["']og:site_name["'][^>]*content=["']([^"']+)["']/i);
-    const themeColor = html.match(/<meta[^>]*name=["']theme-color["'][^>]*content=["']([^"']+)["']/i);
-    const appleIcon = html.match(/<link[^>]*rel=["']apple-touch-icon["'][^>]*href=["']([^"']+)["']/i);
-    const favicon = html.match(/<link[^>]*rel=["'](?:shortcut icon|icon)["'][^>]*href=["']([^"']+)["']/i);
-    const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+    // Tag-scan attr extraction: the old <meta[^>]*...[^>]*> regexes
+    // were quadratic on '<meta' floods in a fetched page.
+    const metaContent = (key: 'property' | 'name', value: string): string | null => {
+      for (const tag of scanOpeningTags(html, 'meta')) {
+        const m = tag.attrs.match(new RegExp(`${key}=["']${value}["'][^>]*content=["']([^"']+)["']`, 'i'));
+        if (m) return m[1];
+      }
+      return null;
+    };
+    const linkHref = (rel: string): string | null => {
+      for (const tag of scanOpeningTags(html, 'link')) {
+        const m = tag.attrs.match(new RegExp(`rel=["'](?:${rel})["'][^>]*href=["']([^"']+)["']`, 'i'));
+        if (m) return m[1];
+      }
+      return null;
+    };
+    const ogImage = metaContent('property', 'og:image');
+    const ogTitle = metaContent('property', 'og:title');
+    const ogDesc = metaContent('property', 'og:description');
+    const ogSiteName = metaContent('property', 'og:site_name');
+    const themeColor = metaContent('name', 'theme-color');
+    const appleIcon = linkHref('apple-touch-icon');
+    const favicon = linkHref('shortcut icon|icon');
+    const h1Block = scanTagBlocks(html, new Set(['h1']), 1)[0];
 
-    if (ogImage) signals.ogImage = ogImage[1];
-    if (ogTitle) signals.ogTitle = ogTitle[1];
-    if (ogDesc) signals.ogDescription = ogDesc[1];
-    if (ogSiteName) signals.ogSiteName = ogSiteName[1];
-    if (themeColor) signals.themeColor = themeColor[1];
+    if (ogImage) signals.ogImage = ogImage;
+    if (ogTitle) signals.ogTitle = ogTitle;
+    if (ogDesc) signals.ogDescription = ogDesc;
+    if (ogSiteName) signals.ogSiteName = ogSiteName;
+    if (themeColor) signals.themeColor = themeColor;
     
     // Logo detection
     if (appleIcon) {
-      signals.logoUrl = appleIcon[1];
+      signals.logoUrl = appleIcon;
     } else {
-      const logoMatch = html.match(/<img[^>]*src=["']([^"']*(?:logo)[^"']*)["']/i) || 
-                        html.match(/<img[^>]*alt=["'][^"']*(?:logo)[^"']*["'][^>]*src=["']([^"']+)["']/i);
-      if (logoMatch) {
+      let logoSrc: string | null = null;
+      for (const tag of scanOpeningTags(html, 'img')) {
+        const m = tag.attrs.match(/src=["']([^"']*(?:logo)[^"']*)["']/i);
+        if (m) { logoSrc = m[1]; break; }
+      }
+      if (!logoSrc) {
+        for (const tag of scanOpeningTags(html, 'img')) {
+          const m = tag.attrs.match(/alt=["'][^"']*(?:logo)[^"']*["'][^>]*src=["']([^"']+)["']/i);
+          if (m) { logoSrc = m[1]; break; }
+        }
+      }
+      if (logoSrc) {
         try {
-          signals.logoUrl = new URL(logoMatch[1], urlStr).href;
+          signals.logoUrl = new URL(logoSrc, urlStr).href;
         } catch {
-          signals.logoUrl = logoMatch[1];
+          signals.logoUrl = logoSrc;
         }
       } else if (ogImage) {
-        signals.logoUrl = ogImage[1];
+        signals.logoUrl = ogImage;
       }
     }
 
     if (favicon) {
       try {
-        signals.favicon = new URL(favicon[1], urlStr).href;
+        signals.favicon = new URL(favicon, urlStr).href;
       } catch {
-        signals.favicon = favicon[1];
+        signals.favicon = favicon;
       }
     }
 
-    if (h1Match) {
-      signals.h1Text = h1Match[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    if (h1Block) {
+      signals.h1Text = stripTags(h1Block.inner).replace(/\s+/g, ' ').trim();
     }
 
     // Primary color detection from CSS vars
-    const styleMatch = html.match(/<style[^>]*>([\s\S]*?)<\/style>/i);
-    if (styleMatch) {
-      const css = styleMatch[1];
+    const styleBlock = scanTagBlocks(html, new Set(['style']), 1)[0];
+    if (styleBlock) {
+      const css = styleBlock.inner;
       const colorMatch = css.match(/--(?:primary|brand|accent|main)[^:]*:\s*(#[A-Fa-f0-9]{3,8})/i) ||
                          css.match(/background-color:\s*(#[A-Fa-f0-9]{3,8})/i);
       if (colorMatch) signals.primaryColor = colorMatch[1];
     }
     if (!signals.primaryColor && themeColor) {
-      signals.primaryColor = themeColor[1];
+      signals.primaryColor = themeColor;
     }
 
     // CTA texts
     const ctas: string[] = [];
-    const btnRegex = /<(?:button|a)[^>]*(?:class=["'][^"']*(?:btn|button|cta)[^"']*["'])?[^>]*>([\s\S]*?)<\/(?:button|a)>/gi;
-    let bMatch;
-    while ((bMatch = btnRegex.exec(html)) !== null && ctas.length < 5) {
-      const text = bMatch[1].replace(/<[^>]+>/g, '').trim();
+    for (const block of scanTagBlocks(html, new Set(['button', 'a']))) {
+      if (ctas.length >= 5) break;
+      const text = stripTags(block.inner).trim();
       if (text.length > 2 && text.length < 60) {
         ctas.push(text);
       }
@@ -1467,8 +1645,8 @@ export class WebsiteCrawler implements WebCrawler {
         }
         try { this.resetHostFailure(new URL(item.url).hostname); } catch {}
 
-        const titleMatch = result.body.match(/<title[^>]*>([^<]*)<\/title>/i);
-        const title = titleMatch ? titleMatch[1].trim() : '';
+        const titleBlock = scanTagBlocks(result.body, new Set(['title']), 1)[0];
+        const title = titleBlock && !titleBlock.inner.includes('<') ? titleBlock.inner.trim() : '';
         if (isChallengeOrBlocked(result.body, title)) return;
         if (result.status === 403 || result.status === 503) return;
 
@@ -1611,11 +1789,11 @@ export class WebsiteCrawler implements WebCrawler {
   private extractLinks(html: string, baseUrl: string): string[] {
     const links: string[] = [];
     const seenLinks = new Set<string>();
-    const regex = /<a[^>]+href=["']([^"']+)["']/gi;
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(html)) !== null) {
+    for (const tag of scanOpeningTags(html, 'a')) {
       if (links.length >= CRAWLER_MAX_LINKS_PER_PAGE) break;
-      const href = match[1].replace(/&amp;/gi, '&');
+      const hrefMatch = tag.attrs.match(/href=["']([^"']+)["']/i);
+      if (!hrefMatch) continue;
+      const href = hrefMatch[1].replace(/&amp;/gi, '&');
       if (/^(mailto:|tel:|javascript:|#)/.test(href)) continue;
       if (/\.(pdf|zip|png|jpg|jpeg|gif|svg|ico|css|js|woff|woff2|ttf|eot)$/i.test(href)) continue;
       try {
@@ -1631,15 +1809,13 @@ export class WebsiteCrawler implements WebCrawler {
 
   private extractNavLinks(html: string): Set<string> {
     const navLinks = new Set<string>();
-    const navRegex = /<(nav|header)[^>]*>([\s\S]*?)<\/\1>/gi;
-    let navMatch: RegExpExecArray | null;
-    while ((navMatch = navRegex.exec(html)) !== null) {
-      const linkRegex = /<a[^>]+href=["']([^"']+)["']/gi;
-      let linkMatch: RegExpExecArray | null;
-      while ((linkMatch = linkRegex.exec(navMatch[2])) !== null) {
+    for (const block of scanTagBlocks(html, new Set(['nav', 'header']))) {
+      for (const tag of scanOpeningTags(block.inner, 'a')) {
         if (navLinks.size >= CRAWLER_MAX_LINKS_PER_PAGE) break;
+        const hrefMatch = tag.attrs.match(/href=["']([^"']+)["']/i);
+        if (!hrefMatch) continue;
         try {
-          const path = new URL(linkMatch[1], 'http://x').pathname;
+          const path = new URL(hrefMatch[1], 'http://x').pathname;
           navLinks.add(path);
         } catch {}
       }

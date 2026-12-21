@@ -6,6 +6,22 @@ interface CacheEntry {
   expiresAt: number;
 }
 
+/** JSON with sorted object keys, so key order in session state
+ *  cannot split one logical input into two entries. Throws on
+ *  circular structures (caller treats that as uncacheable). */
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'null';
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(stableStringify).join(',')}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(',')}}`;
+}
+
 /**
  * Tenant-scoped response cache.
  *
@@ -20,6 +36,16 @@ interface CacheEntry {
  * old key truncated history to 100 chars and knowledge to 200, so
  * different long inputs collided within a tenant too) plus the CTA
  * and quick replies, which are echoed into the cached output.
+ *
+ * The key is a stable hash of the ENTIRE generator input, not a
+ * hand-picked field list: the field list omitted contextStack (the
+ * visitor's session memory — name, pet, prior answers) and
+ * platformInstructions, so within the 60s TTL one visitor could be
+ * served another visitor's personalised answer, and a low-confidence
+ * guarded turn could replay an unguarded answer (security5). Any
+ * field the prompt builder reads is in the input, so hashing all of
+ * it cannot drift out of sync with the prompt again. Unserialisable
+ * input (circular state) is never cached — fail-closed.
  */
 export class ResponseCache {
   private store = new Map<string, CacheEntry>();
@@ -31,23 +57,12 @@ export class ResponseCache {
   private hash(input: GeneratorInput): string | null {
     const tenantId = typeof input.tenantId === 'string' ? input.tenantId.trim() : '';
     if (!tenantId) return null;
-    const data = JSON.stringify({
-      t: tenantId,
-      m: input.message,
-      p: input.persona,
-      f: input.funnelStage,
-      i: input.intent,
-      bi: input.buyingIntent.detected,
-      ls: input.leadScore,
-      cs: input.conversationScore,
-      sp: input.systemPrompt,
-      h: input.conversationHistory.map(m => `${m.role}:${m.content}`),
-      k: input.knowledgeResults.map(k => `${k.title}\n${k.content}`),
-      cta: input.currentCta,
-      qr: input.quickReplies,
-      model: input.tenantConfig?.model,
-      pt: input.sentiment.polarity.toFixed(2),
-    });
+    let data: string;
+    try {
+      data = stableStringify({ ...input, tenantId });
+    } catch {
+      return null;
+    }
     return createHash('sha256').update(data).digest('hex').slice(0, 32);
   }
 

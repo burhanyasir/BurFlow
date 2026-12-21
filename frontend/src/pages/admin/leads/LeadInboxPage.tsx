@@ -9,7 +9,7 @@ import { fetchLeads, updateLeadCrm } from '../../../hooks/useConversationIntelli
 import { statusVariant, qualificationVariant } from '../../../types/conversation-intelligence';
 import type { LeadSummary } from '../../../types/conversation-intelligence';
 import { apiClient } from '../../../lib/api-client';
-import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, type BusinessKind } from '../../../lib/business-kind';
+import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, bookingRequestsLabel, intentLabel, shouldShowPartyColumn, type BusinessKind } from '../../../lib/business-kind';
 import {
   canReschedule, bookingActionsFor, validateReschedule, reschedulePayload,
   rescheduleOutcomeMessage, todayLocalIso,
@@ -402,10 +402,10 @@ export default function LeadInboxPage() {
     <DashboardLayout>
       <div className="space-y-6">
         <PageHead
-          title={customersLabel(kind)}
+          title={customersLabel(kind, bookingVisible)}
           sub={isStore
             ? `${total} customer${total === 1 ? '' : 's'} left their details${qualifiedTotal !== null ? ` · ${qualifiedTotal} ready to contact` : ''} — use these for offers and follow-ups.`
-            : `${total} lead${total === 1 ? '' : 's'}${qualifiedTotal !== null ? ` · ${qualifiedTotal} ready to contact` : ''}${bookingVisible ? ' — booking requests and follow-ups in one place.' : ''}`}
+            : `${total} lead${total === 1 ? '' : 's'}${qualifiedTotal !== null ? ` · ${qualifiedTotal} ready to contact` : ''}${bookingVisible ? ` — ${bookingRequestsLabel(kind).toLowerCase()} and follow-ups in one place.` : ''}`}
         />
 
 
@@ -423,12 +423,12 @@ export default function LeadInboxPage() {
         {bookingVisible && (
         <Panel>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-lg font-bold tracking-tight">Booking requests</h2>
+              <h2 className="text-lg font-bold tracking-tight">{bookingRequestsLabel(kind)}</h2>
               <DashButton
                 variant="ghost"
                 onClick={() => downloadIcs('/leads/bookings/calendar.ics?status=confirmed', 'burflow-bookings.ics')}
               >
-                Download confirmed bookings (calendar file)
+                Download confirmed {kind === 'saas' ? 'demos' : 'bookings'} (calendar file)
               </DashButton>
             </div>
             <div className="mt-3">
@@ -445,7 +445,7 @@ export default function LeadInboxPage() {
               </div>
             )}
             {bookingsLoading ? (
-              <div className="space-y-3" aria-label="Loading booking requests">
+              <div className="space-y-3" aria-label={`Loading ${bookingRequestsLabel(kind).toLowerCase()}`}>
                 {Array.from({ length: 3 }).map((_, i) => (
                   <div key={i} className="h-16 animate-pulse rounded-2xl border border-hairline bg-surface-2/60" />
                 ))}
@@ -453,14 +453,18 @@ export default function LeadInboxPage() {
             ) : bookingsError ? (
               <div role="alert" className="flex flex-col items-center gap-3 py-8 text-center">
                 <AlertTriangle className="size-8 text-error-500" />
-                <p className="text-sm text-muted-foreground">Could not load booking requests: {bookingsError}</p>
+                <p className="text-sm text-muted-foreground">Could not load {bookingRequestsLabel(kind).toLowerCase()}: {bookingsError}</p>
                 <DashButton variant="ghost" onClick={loadBookings}>Retry</DashButton>
               </div>
             ) : bookings.length === 0 ? (
               <EmptyState
                 icon={<CalendarClock className="size-6" />}
-                title="No booking requests yet"
-                body="Demo, appointment, table, viewing and counselling requests from your website chat will appear here for your team to confirm."
+                title={`No ${bookingRequestsLabel(kind).toLowerCase()} yet`}
+                body={kind === 'saas'
+                  ? 'Demo requests from your website chat will appear here for your team to confirm.'
+                  : kind === 'booking'
+                    ? 'Appointment, table, viewing and counselling requests from your website chat will appear here for your team to confirm.'
+                    : 'Requests from your website chat will appear here for your team to confirm.'}
                 actions={<DashButton onClick={() => navigate('/dashboard/widget')}>Check website chat</DashButton>}
               />
             ) : (
@@ -528,7 +532,7 @@ export default function LeadInboxPage() {
                       <th className="text-left py-2 font-medium text-muted-foreground">Visitor</th>
                       <th className="text-left py-2 font-medium text-muted-foreground">Preferred</th>
                       <th className="text-left py-2 font-medium text-muted-foreground">Service</th>
-                      <th className="text-left py-2 font-medium text-muted-foreground">Party</th>
+                      {shouldShowPartyColumn(bookings) && <th className="text-left py-2 font-medium text-muted-foreground">Party</th>}
                       <th className="text-left py-2 font-medium text-muted-foreground">Status</th>
                       <th className="text-right py-2 font-medium text-muted-foreground">Actions</th>
                     </tr>
@@ -554,7 +558,7 @@ export default function LeadInboxPage() {
                               </div>
                             )}
                           </td>
-                          <td className="py-3 text-foreground/80">{booking.partySize ? `Party of ${booking.partySize}` : '—'}</td>
+                          {shouldShowPartyColumn(bookings) && <td className="py-3 text-foreground/80">{booking.partySize ? `Party of ${booking.partySize}` : '—'}</td>}
                           <td className="py-3"><Badge variant={badge.variant} size="sm">{badge.label}</Badge></td>
                           <td className="py-3">
                             <BookingActions
@@ -569,7 +573,7 @@ export default function LeadInboxPage() {
                         </tr>
                         {rescheduleId === booking.id && canReschedule(booking) && (
                           <tr className="border-b border-hairline">
-                            <td colSpan={7} className="px-3 py-3">
+                            <td colSpan={shouldShowPartyColumn(bookings) ? 7 : 6} className="px-3 py-3">
                               <RescheduleForm
                                 booking={booking}
                                 busy={busy}
@@ -734,7 +738,7 @@ export default function LeadInboxPage() {
                     <div className="mt-3 flex flex-wrap items-center gap-1.5">
                       <Badge variant="info" size="sm">{plainWords(lead.persona)}</Badge>
                       <Badge variant={qualificationVariant(lead.qualificationStatus)} size="sm">{plainQualification(lead.qualificationStatus)}</Badge>
-                      {lead.buyingIntentDetected && <span className="text-xs font-semibold text-success-500">Buying intent</span>}
+                      {lead.buyingIntentDetected && <span className="text-xs font-semibold text-success-500">{intentLabel(kind)}</span>}
                     </div>
                     <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
                       <div>
