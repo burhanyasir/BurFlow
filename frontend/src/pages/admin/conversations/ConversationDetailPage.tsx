@@ -214,7 +214,7 @@ export default function ConversationDetailPage() {
                           <div className={`mb-1 text-[10px] font-semibold uppercase tracking-wide ${isVisitor ? 'text-primary-foreground/70' : 'text-muted-foreground'}`}>
                             {isVisitor ? 'Visitor' : 'Assistant'} · Message {i + 1}
                           </div>
-                          <p className="whitespace-pre-wrap break-words">{turn.content}</p>
+                          <p dir="auto" className="whitespace-pre-wrap break-words">{turn.content}</p>
                           {turn.metadata && typeof turn.metadata === 'object' && Object.keys(turn.metadata).length > 0 && (
                             <details className={`mt-2 text-xs ${isVisitor ? 'text-primary-foreground/80' : 'text-muted-foreground'}`}>
                               <summary className="inline-flex min-h-11 cursor-pointer items-center font-medium">Details</summary>

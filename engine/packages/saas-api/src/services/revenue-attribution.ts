@@ -2,11 +2,13 @@
  * Revenue attribution / ROI centre.
  *
  * Honesty rules:
- * - BurFlow has no order feed from the tenant's store, so assisted revenue
- *   is only ever what the team (or their own system via the lead webhook)
- *   explicitly recorded on a lead as metadata.revenue { amount, currency }.
- *   Nothing is estimated from lead scores, prices mentioned in chat, or
- *   booking counts.
+ * - This report is lead-based: assisted revenue is only ever what the
+ *   team (or their own system via the lead webhook) explicitly recorded
+ *   on a lead as metadata.revenue { amount, currency }. Store orders
+ *   reported to the order feed count in the visitor funnel's "Bought"
+ *   row, not here, unless they also reference a lead with recorded
+ *   revenue. Nothing is estimated from lead scores, prices mentioned
+ *   in chat, or booking counts.
  * - Amounts in different currencies are never summed together.
  * - No ad/agent cost is recorded anywhere, so an ROI multiple cannot be
  *   computed; the report says so (roi: null) instead of inventing one.
@@ -164,7 +166,7 @@ export function buildRevenueAttribution(
     roi: null,
     roiNote:
       'Assisted revenue counts only values your team recorded on leads (or sent via the lead webhook); ' +
-      'BurFlow has no order feed from your store, so unrecorded sales are not estimated. ' +
+      'orders reported to the store order feed count in the visitor funnel, and unrecorded sales are not estimated. ' +
       'An ROI multiple needs a recorded cost, which is not tracked yet, so none is shown.',
   };
 }

@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { WidgetConfigRepository, TenantRepository, UserRepository, OnboardingProgressRepository, deriveWidgetDefaults, assertPublicUrl, fetchPublicUrl, isPrivateHostname, isAllowedUrlPort, isAllowedRedirectTarget } from '@conversation-engine/saas-core';
 import type { WidgetDerivedDefaults } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
-import { loadWidgetKnowledgeChunks } from '../utils/knowledge-chunks';
+import { loadWidgetKnowledgeChunks, registerKnowledgeCacheClearer } from '../utils/knowledge-chunks';
 import { resolveHomepageTenant } from '../utils/homepage-tenant';
 import {
   isSafeImageUrl, customCssError, publicImageUrl, publicHexColor,
@@ -767,6 +767,10 @@ export function createWidgetRoutes(
   // error up to 15min so a DB stall never 500s the widget bootstrap.
   const configCache = new Map<string, { config: any; ts: number }>();
   const chunksCache = new Map<string, { chunks: any[]; ts: number }>();
+  // Knowledge deletion/rescan invalidates through the shared registry
+  // (clearTenantKnowledgeCache); this closure cache was unreachable
+  // before, so deleted products stayed in public starter options.
+  registerKnowledgeCacheClearer((tenantId) => { chunksCache.delete(tenantId); });
   const companyNameCache = new Map<string, { name: string | undefined; ts: number }>();
   function getConfigCached(tenantId: string): any {
     const cached = configCache.get(tenantId);
@@ -814,10 +818,20 @@ export function createWidgetRoutes(
     if (cached && Date.now() - cached.ts < 600_000) return cached.chunks;
     try {
       const chunks = loadWidgetKnowledgeChunks(primaryDb, knowledgeDb, tenantId);
-      if (chunks.length > 0) chunksCache.set(tenantId, { chunks, ts: Date.now() });
-      return chunks.length > 0 ? chunks : (cached?.chunks || chunks);
+      if (chunks.length > 0) {
+        chunksCache.set(tenantId, { chunks, ts: Date.now() });
+        return chunks;
+      }
+      // Empty reload is authoritative for this public derivation
+      // surface: evict instead of returning the deleted corpus
+      // forever (the old code never refreshed ts on empty either).
+      chunksCache.delete(tenantId);
+      return chunks;
     } catch {
-      return cached?.chunks || [];
+      // Stale-on-error, bounded like the config cache (15 min).
+      if (cached && Date.now() - cached.ts < 15 * 60_000) return cached.chunks;
+      chunksCache.delete(tenantId);
+      return [];
     }
   }
 

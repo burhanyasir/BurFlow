@@ -32,7 +32,10 @@ export class ResendEmailProvider implements EmailService {
 
   constructor(apiKey: string, timeoutMs: number = RESEND_SEND_TIMEOUT_MS) {
     this.resend = new Resend(apiKey);
-    this.from = process.env.EMAIL_FROM || DEFAULT_FROM;
+    // Trim: a pasted env value with surrounding whitespace/newline is
+    // rejected by the provider per-email while boot checks (which trim)
+    // report the sender as deliverable.
+    this.from = (process.env.EMAIL_FROM || '').trim() || DEFAULT_FROM;
     this.timeoutMs = timeoutMs;
   }
 

@@ -1,6 +1,22 @@
 import { isPostgresDatabase } from '@conversation-engine/saas-core';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
 
+/** Clearers for route-closure knowledge caches (widget chunksCache).
+ *  clearTenantKnowledgeCache only knew the provider registry, so a
+ *  knowledge deletion never reached the widget derivation cache and
+ *  deleted products kept appearing in public starter options. */
+const knowledgeCacheClearers = new Set<(tenantId: string) => void>();
+
+export function registerKnowledgeCacheClearer(clear: (tenantId: string) => void): void {
+  knowledgeCacheClearers.add(clear);
+}
+
+export function clearRegisteredKnowledgeCaches(tenantId: string): void {
+  for (const clear of knowledgeCacheClearers) {
+    try { clear(tenantId); } catch { /* one cache must not block the rest */ }
+  }
+}
+
 export interface WidgetKnowledgeChunk {
   content?: string;
   metadata?: Record<string, unknown>;

@@ -25,6 +25,13 @@
  * top paths) — there is no per-visitor listing endpoint.
  */
 import { createHash, randomUUID } from 'crypto';
+import {
+  kindMayRecordOrders,
+  resolveTenantBusinessKind,
+  summarizeOrderFeed,
+  type BusinessKind,
+  type OrderFeedSummary,
+} from './order-feed';
 
 export const VISITOR_EVENT_TYPES = [
   'page_view',
@@ -365,17 +372,21 @@ export interface SequentialFunnelStage {
  * in-order steps on the same hashed visitor session. Lead / booking /
  * purchase cannot be joined to that hashed session (by design — the
  * hash is one-way and carries no identity), so those stages are
- * recorded counts from the leads table in the same window, labelled
- * basis='recorded' with no sequential conversion percentage. Purchase
- * means recorded revenue only; BurFlow has no store order feed.
+ * recorded counts in the same window, labelled basis='recorded' with
+ * no sequential conversion percentage. Purchase counts real orders
+ * from the store order feed (services/order-feed) plus leads with
+ * manually recorded revenue that no feed order already references.
+ * A known booking/SaaS workspace gets no purchase stage at all —
+ * "bought" is a store signal and must not leak across types.
  */
 export const ENGAGEMENT_SEQUENTIAL_STAGES = ['page_view', 'widget_open', 'message_sent'] as const;
 export interface EngagementFunnelStage {
   type: 'page_view' | 'widget_open' | 'message_sent' | 'lead' | 'booking' | 'purchase';
   count: number;
   basis: 'sequential_session' | 'recorded';
-  /** What the count actually counts — booking/purchase count leads. */
-  unit: 'sessions' | 'leads' | 'leads_with_booking' | 'leads_with_recorded_revenue';
+  /** What the count actually counts — booking counts leads, purchase
+   *  counts feed orders plus recorded-revenue leads. */
+  unit: 'sessions' | 'leads' | 'leads_with_booking' | 'orders_and_recorded_sales';
   conversionFromPreviousPct: number | null;
   conversionFromFirstPct: number | null;
 }
@@ -419,6 +430,12 @@ export interface VisitorFunnelSummary {
   sequentialTruncated: boolean;
   journeysTruncated: boolean;
   engagementFunnel: EngagementFunnel;
+  /**
+   * Store order-feed aggregate for the window, or null for a known
+   * booking/SaaS workspace (no bought row, no order feed — the store
+   * signal does not leak across types).
+   */
+  orderFeed: (Omit<OrderFeedSummary, 'leadIds'> & { businessKind: BusinessKind }) | null;
   /** Previous equal-length window comparison, when requested. */
   comparison?: FunnelComparison;
   topPaths: { path: string; pageType: string; views: number; sessions: number }[];
@@ -719,6 +736,19 @@ export function getVisitorFunnelSummary(
     conversionFromFirstPct: pctOf(sequentialCounts[i], sequentialCounts[0]),
   }));
 
+  // Per-type gating, resolved server-side from the saved business
+  // type so a clinic/SaaS workspace never receives a purchase stage
+  // or order-feed aggregate even if a client renders whatever the
+  // API returns. Unknown kind keeps the stage (a real store that
+  // skipped onboarding); the dashboard shows its row only when a
+  // sale/order was actually recorded.
+  const businessKind = resolveTenantBusinessKind(db, tenantId);
+  const mayRecordOrders = kindMayRecordOrders(businessKind);
+  const orderFeedSummary = mayRecordOrders
+    ? summarizeOrderFeed(db, tenantId, since)
+    : null;
+  const feedLeadIds = new Set(orderFeedSummary?.leadIds || []);
+
   // Recorded stages (lead / booking / purchase) from the leads table.
   // Bounded metadata scan; counts are labelled recorded, never presented
   // as session-sequential conversions.
@@ -734,7 +764,7 @@ export function getVisitorFunnelSummary(
     const RECORDED_SCAN_LIMIT = 5000;
     const leadRows = db
       .prepare(
-        `SELECT metadata, created_at FROM leads
+        `SELECT id, metadata, created_at FROM leads
          WHERE tenant_id = ? AND (created_at >= ? OR updated_at >= ?)
          ORDER BY created_at DESC LIMIT ${RECORDED_SCAN_LIMIT}`,
       )
@@ -752,7 +782,10 @@ export function getVisitorFunnelSummary(
       const revenue = metadata?.revenue;
       if (revenue && typeof revenue === 'object'
         && Number(revenue.amount) > 0
-        && String(revenue.recordedAt || row.created_at || '') >= since) {
+        && String(revenue.recordedAt || row.created_at || '') >= since
+        // A feed order that references this lead is the same sale;
+        // count it once, as the order.
+        && !feedLeadIds.has(String(row.id || ''))) {
         recordedPurchaseCount += 1;
       }
     }
@@ -771,12 +804,33 @@ export function getVisitorFunnelSummary(
       })),
       { type: 'lead' as const, count: recordedLeadCount, basis: 'recorded' as const, unit: 'leads' as const, conversionFromPreviousPct: null, conversionFromFirstPct: null },
       { type: 'booking' as const, count: recordedBookingCount, basis: 'recorded' as const, unit: 'leads_with_booking' as const, conversionFromPreviousPct: null, conversionFromFirstPct: null },
-      { type: 'purchase' as const, count: recordedPurchaseCount, basis: 'recorded' as const, unit: 'leads_with_recorded_revenue' as const, conversionFromPreviousPct: null, conversionFromFirstPct: null },
+      // Store/unknown only: a known booking/SaaS workspace gets no
+      // purchase stage at all (server-side gate, not just UI hiding).
+      ...(mayRecordOrders
+        ? [{
+            type: 'purchase' as const,
+            count: (orderFeedSummary?.orders || 0) + recordedPurchaseCount,
+            basis: 'recorded' as const,
+            unit: 'orders_and_recorded_sales' as const,
+            conversionFromPreviousPct: null,
+            conversionFromFirstPct: null,
+          }]
+        : []),
     ],
-    recordedTruncated,
+    recordedTruncated: recordedTruncated || (orderFeedSummary?.truncated ?? false),
     sequentialTruncated,
-    note: 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead, booking and purchase are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Booking counts leads with a booking request and purchase counts leads with recorded revenue; there is no store order feed.',
+    note: mayRecordOrders
+      ? 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead, booking and purchase are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Booking counts leads with a booking request; purchase counts orders reported to the store order feed plus leads with recorded revenue that no feed order already references.'
+      : 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead and booking are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Booking counts leads with a booking request.',
   };
+  const orderFeed = orderFeedSummary
+    ? {
+        businessKind,
+        orders: orderFeedSummary.orders,
+        revenueByCurrency: orderFeedSummary.revenueByCurrency,
+        truncated: orderFeedSummary.truncated,
+      }
+    : null;
 
   let comparison: FunnelComparison | undefined;
   if (options.compare) {
@@ -891,6 +945,7 @@ export function getVisitorFunnelSummary(
     sequentialTruncated,
     journeysTruncated,
     engagementFunnel,
+    orderFeed,
     ...(comparison ? { comparison } : {}),
     topPaths,
     sources,

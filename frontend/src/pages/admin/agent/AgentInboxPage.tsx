@@ -392,7 +392,7 @@ export default function AgentInboxPage() {
                           <div className={`text-[10px] font-semibold uppercase tracking-wide mb-1 ${isUser ? 'text-primary-foreground/70' : isAgent ? 'text-primary' : 'text-muted-foreground'}`}>
                             {isUser ? 'Visitor' : isAgent ? 'Agent' : 'Assistant'}
                           </div>
-                          {m.content}
+                          <div dir="auto" className="whitespace-pre-wrap break-words">{m.content}</div>
                           <div className={`mt-1 text-right text-[10px] tabular-nums ${isUser ? 'text-primary-foreground/70' : 'text-muted-foreground'}`}>
                             <time dateTime={m.createdAt}>{new Date(m.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>
                           </div>

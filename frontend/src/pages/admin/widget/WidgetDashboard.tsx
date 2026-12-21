@@ -21,7 +21,10 @@ const NAV_ITEMS: NavItem[] = [
   { label: 'Onboarding', href: '/dashboard/onboarding' },
 ];
 
-const COLOR_PRESETS = ['#0F6E56', '#12866A', '#5DCAA5', '#0B4F3F', '#1F7A8C', '#B4762C', '#8A3D62', '#2E3A46'];
+// Every preset must pass WCAG AA 4.5:1 for white text on it (widget
+// launcher/header/bubble are white-on-primary). #5DCAA5 (2.01:1) and
+// #B4762C (3.77:1) replaced with passing shades of the same hues.
+const COLOR_PRESETS = ['#0F6E56', '#12866A', '#0B7A5C', '#0B4F3F', '#1F7A8C', '#9A5F1F', '#8A3D62', '#2E3A46'];
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const m = (hex || '').replace('#', '').trim();

@@ -221,10 +221,11 @@ export function funnelPercent(value: number, base: number): number | null {
 
 /**
  * Whether the visitor funnel shows its "Bought" row. A store always
- * shows it (with the honest no-order-feed note); an unknown kind only
- * when a sale was actually recorded; a known booking/saas kind never
- * — a clinic or SaaS owner seeing "Bought (sale recorded) 0" is the
- * store signal leaking across types, symmetric with the booking row.
+ * shows it; an unknown kind only when a sale/order was actually
+ * recorded; a known booking/saas kind never — a clinic or SaaS owner
+ * seeing "Bought (sale recorded) 0" is the store signal leaking
+ * across types, symmetric with the booking row. The API also omits
+ * the purchase stage for booking/saas workspaces server-side.
  */
 export function shouldShowBoughtRow(kind: BusinessKind, recordedPurchases: number): boolean {
   if (kind === 'store') return true;
