@@ -319,36 +319,45 @@ if (require.main === module) {
 // ---------------------------------------------------------------------------
 
 /**
- * Env preflight (scripts/validate-env.js) at every production boot.
- * It previously ran NOWHERE in the deploy path — no start/build script
- * invoked it — so its traps (REQUIRE_EMAIL_VERIFICATION lockout combo,
- * resend.dev sender, invalid encryption key, split SMTP stack) never
- * surfaced on Render; only a manual run would have shown them.
- * Log-only by design: truly required vars already throw in saas-api
- * index.ts, and exiting here over a degraded optional gate (e.g. the
- * lockout combo) would turn a config mistake into an outage for every
- * verified user too. validateEnv never prints values, only names.
+ * Ops-gate preflight (validate-env.js). Until now that script was
+ * never invoked anywhere — the lockout-trap / undeliverable-sender /
+ * invalid-encryption-key guards existed only on paper. Run it on
+ * every boot and log each finding (names + rules only, never
+ * values) so Render logs show the pending ops gates. Default is
+ * warn-only: the live env may still carry known gaps (e.g.
+ * EMAIL_FROM on resend.dev until the domain is verified) and
+ * hard-failing would crash-loop the whole service. Once the ops
+ * steps are done, set VALIDATE_ENV_STRICT=true to make any error
+ * abort startup before migration.
+ * Returns true when startup may continue.
  */
 function runEnvPreflight(env = process.env, logFn = log) {
+  let result;
   try {
-    const { validateEnv } = require('./validate-env');
-    const { errors, warnings } = validateEnv(env);
-    for (const warning of warnings) logFn('warn', `env preflight: ${warning}`);
-    for (const error of errors) logFn('error', `env preflight: ${error}`);
-    if (errors.length === 0 && warnings.length === 0) {
-      logFn('info', 'env preflight: all checks passed');
-    }
-    return { errors, warnings };
+    result = require('./validate-env').validateEnv(env);
   } catch (err) {
-    // Preflight must never block boot.
-    logFn('warn', 'env preflight failed to run', { error: err.message });
-    return { errors: [], warnings: [] };
+    logFn('error', 'Env preflight failed to run — continuing without it', { error: err.message });
+    return true;
   }
+  for (const warning of result.warnings) logFn('warn', `Env preflight: ${warning}`);
+  for (const error of result.errors) logFn('error', `Env preflight: ${error}`);
+  if (result.errors.length === 0 && result.warnings.length === 0) {
+    logFn('info', 'Env preflight: all ops gates satisfied');
+  }
+  if (result.errors.length > 0 && env.VALIDATE_ENV_STRICT === 'true') {
+    logFn('error', 'Env preflight: VALIDATE_ENV_STRICT=true and errors present — aborting startup', {
+      errorCount: result.errors.length,
+    });
+    return false;
+  }
+  return true;
 }
 
 async function main() {
   log('info', 'start-prod.js supervisor starting', { pid: process.pid });
-  runEnvPreflight();
+
+  // 0. Ops-gate preflight (warn-only unless VALIDATE_ENV_STRICT=true)
+  if (!runEnvPreflight()) process.exit(1);
 
   // 1. Run migration — fail fast if schema is not ready
   try {

@@ -116,6 +116,24 @@ type WidgetGateConfig = { allowedDomains?: unknown; allowlistRequired?: unknown;
 const widgetConfigCache = new Map<string, { config: WidgetGateConfig; ts: number }>();
 const TENANT_CACHE_TTL_MS = 60_000;
 const TENANT_CACHE_STALE_MS = 15 * 60_000;
+// Hard caps (security9): both caches were unbounded Maps. Positive
+// hits only, but tenantCache keys on idOrSlug as supplied and entries
+// are retained for the stale-on-error window, so a large tenant base
+// (or alias probing across many real slugs) grew them without limit.
+// Oldest-inserted evicts first; a miss just re-reads the DB.
+// Cross-instance invalidation still needs shared infra (residual):
+// invalidation is process-local, bounded by the 60s TTL.
+const AUTH_CACHE_MAX_ENTRIES = 5_000;
+function setBounded<V>(cache: Map<string, V>, key: string, value: V): void {
+  if (!cache.has(key)) {
+    while (cache.size >= AUTH_CACHE_MAX_ENTRIES) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  }
+  cache.set(key, value);
+}
 
 /** Drop cached tenant/widget-config rows (config save, tests).
  *  tenantCache is keyed by idOrSlug as supplied, so deleting only the
@@ -136,7 +154,7 @@ function resolveTenant(tenantRepo: TenantRepository, idOrSlug: string): TenantLi
   if (cached && Date.now() - cached.ts < TENANT_CACHE_TTL_MS) return cached.tenant;
   try {
     const tenant = (tenantRepo.findById(idOrSlug) || tenantRepo.findBySlug(idOrSlug)) as TenantLike | null;
-    if (tenant) tenantCache.set(idOrSlug, { tenant, ts: Date.now() });
+    if (tenant) setBounded(tenantCache, idOrSlug, { tenant, ts: Date.now() });
     else tenantCache.delete(idOrSlug);
     return tenant;
   } catch (err) {
@@ -278,7 +296,7 @@ export function checkAllowedOrigin(
     config = fresh.config;
   } else try {
     config = widgetConfigRepo.get(tenantId) as WidgetGateConfig | null;
-    if (config) widgetConfigCache.set(tenantId, { config, ts: Date.now() });
+    if (config) setBounded(widgetConfigCache, tenantId, { config, ts: Date.now() });
   } catch {
     // Serve last-known allowlist during a DB stall; never widen to allow-all.
     const cached = widgetConfigCache.get(tenantId);
@@ -328,7 +346,13 @@ function validatePublicWidgetTenant(
     return { ok: false, status: 404, error: 'Tenant not found' };
   }
   if (!isServableTenant(tenant)) {
-    return { ok: false, status: 403, error: 'Tenant is not active' };
+    // Enumeration uniformity (security9): a suspended/canceled tenant
+    // must be indistinguishable from a nonexistent one on this public
+    // surface — 403 'Tenant is not active' confirmed the slug exists
+    // and revealed its billing state to unauthenticated probing.
+    // (Authenticated token paths keep their explicit 403; the holder
+    // already knows the tenant.)
+    return { ok: false, status: 404, error: 'Tenant not found' };
   }
   const origin = checkAllowedOrigin(widgetConfigRepo, tenant.id, req);
   if (!origin.ok) return origin;

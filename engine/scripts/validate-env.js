@@ -170,6 +170,25 @@ function validateEnv(env = process.env) {
   if (get('DATA_SOURCE_ENCRYPTION_KEY') && !isValidEncryptionKey(get('DATA_SOURCE_ENCRYPTION_KEY'))) {
     errors.push('DATA_SOURCE_ENCRYPTION_KEY: set but invalid — expected base64-encoded 32 bytes or a 64-character hex string');
   }
+  // Mirror parseTrustProxy (saas-api utils/env-config.ts): an invalid
+  // value throws at API boot, so catch it in preflight. Unset in
+  // production defaults to 1 hop, but the live chain is browser ->
+  // Vercel rewrite -> Render edge = 2; with 1 every visitor shares
+  // one proxy IP for rate limiting. "true" trusts the whole
+  // X-Forwarded-For chain (spoofable) — warn on both.
+  const trustProxy = get('TRUST_PROXY').toLowerCase();
+  if (trustProxy && trustProxy !== 'true' && trustProxy !== 'false') {
+    const hops = Number(trustProxy);
+    if (!Number.isInteger(hops) || hops < 0 || hops > 10) {
+      errors.push('TRUST_PROXY: set but invalid — expected "true", "false", or an integer hop count (0-10); the API refuses to boot on this value');
+    } else if (production && hops !== 2) {
+      warnings.push('TRUST_PROXY: production chain is Vercel rewrite + Render edge (2 hops) — a different hop count makes rate limiting key on the wrong IP');
+    }
+  } else if (production && !trustProxy) {
+    warnings.push('TRUST_PROXY: not set — production defaults to 1 hop, but the Vercel rewrite + Render edge chain needs 2 or all visitors share one rate-limit IP');
+  } else if (production && trustProxy === 'true') {
+    warnings.push('TRUST_PROXY: "true" trusts the entire X-Forwarded-For chain (spoofable) — use the exact hop count 2');
+  }
 
   return { errors, warnings };
 }

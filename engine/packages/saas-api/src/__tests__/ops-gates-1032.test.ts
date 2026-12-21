@@ -52,7 +52,9 @@ describe('start-prod env preflight wiring', () => {
     expect(() => {
       result = runEnvPreflight(env, (level: string, msg: string) => lines.push([level, msg]));
     }).not.toThrow();
-    expect(result.errors.join('\n')).toMatch(/REQUIRE_EMAIL_VERIFICATION/);
+    // Integration 1432: runEnvPreflight now returns boolean continue/abort
+    // (Team7 VALIDATE_ENV_STRICT); findings are asserted via log lines.
+    expect(result).toBe(true); // warn-only default: never blocks boot
     expect(lines.some(([level, msg]) => level === 'error' && /REQUIRE_EMAIL_VERIFICATION/.test(msg))).toBe(true);
   });
 
@@ -85,14 +87,14 @@ describe('start-prod env preflight wiring', () => {
       },
       (level: string, msg: string) => lines.push([level, msg]),
     );
-    expect(result.errors).toEqual([]);
+    expect(result).toBe(true);
     expect(lines.filter(([level]) => level === 'error')).toEqual([]);
   });
 
   it('main() actually invokes the preflight before migration', () => {
     const src = read('engine/scripts/start-prod.js');
     const mainIdx = src.indexOf('async function main()');
-    const preflightIdx = src.indexOf('runEnvPreflight();', mainIdx);
+    const preflightIdx = src.indexOf('runEnvPreflight()', mainIdx);
     const migrateIdx = src.indexOf('await runMigration()', mainIdx);
     expect(preflightIdx).toBeGreaterThan(mainIdx);
     expect(preflightIdx).toBeLessThan(migrateIdx);

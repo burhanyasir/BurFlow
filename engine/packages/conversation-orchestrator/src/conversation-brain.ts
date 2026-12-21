@@ -88,7 +88,7 @@ import {
   buildComparisonAnswer, buildSizeAnswer, buildObjectionAnswer, bindNamedCards,
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
-  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, composePlanPricingReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
+  ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
   termInText, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply,
@@ -3235,7 +3235,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // live, brain6; "hello"/"hi" likewise) are conversation openers,
   // never retrieval questions. Salaam gets its reply in kind.
   const salaamGreeting = /^(?:assalam(?:u| o|u alaikum| o alaikum)|sala+a*m|asalam o alaikum|walaikum assalam|aoa)(?:\s+(?:bhai|bro|yaar|yar|ji))?[\s.!?]*$/i.test(message.trim());
-  const plainGreeting = /^(?:hello|hey|good (?:morning|afternoon|evening))(?:\s+(?:there|bhai|bro|yaar|yar|ji))?[\s.!?]*$/i.test(message.trim());
+  const plainGreeting = /^(?:hi+|hello+|hey+|good (?:morning|afternoon|evening))(?:\s+(?:there|bhai|bro|yaar|yar|ji))?[\s.!?]*$/i.test(message.trim());
   const greetingReply = salaamGreeting
     ? 'Wa alaikum assalam! Main yahan hoon — aap kya janna chahte hain?'
     : plainGreeting
@@ -3245,7 +3245,16 @@ buyingIntentDetected: memory.buyingIntentDetected,
           ? 'Hi! Great to meet you. What can I help you with today?'
           : "I'm here — what would you like to know?")
       : null;
-  const fillerReply = arithmeticReply(message, visitorLanguage === 'roman-urdu') || greetingReply || ackReply || ((symbolOnly || FILLER_PATTERNS.test(message.trim()))
+  // Fresh-session affirmation ("yeah"/"yes"/"sure" as the very
+  // first message, brain43 live class with "right"): an ack, not
+  // the full greeting — the widget greeting was already shown.
+  // Mid-conversation these can confirm a booking/order step, so
+  // they only short-circuit with no history.
+  const freshAffirmationReply = fillerAffirmation && historyTexts.length === 0
+    && !ackReply && !greetingReply
+    ? 'Got it — what can I help you with?'
+    : null;
+  const fillerReply = arithmeticReply(message, visitorLanguage === 'roman-urdu') || greetingReply || ackReply || freshAffirmationReply || ((symbolOnly || FILLER_PATTERNS.test(message.trim()))
       && (!fillerAffirmation || historyTexts.length === 0)
     ? (visitorLanguage === 'roman-urdu'
       ? 'Ji, main yahan hoon — aap kya janna chahte hain?'
@@ -3513,6 +3522,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
         // live mixed decline) ground their embed steps in the
         // supplement; a plain lagana ask keeps its old corpus.
         || /\bchat\s+(?:wala\s+)?(?:button|icon)\b|\bchat\s+(?:lagana|lagau|lagaoon)\b|\bcoding\b/i.test(routingMessage)
+        // Widget-named install ask (brain44 live partial: "how
+        // do I install the widget on my website?" honest
+        // no-steps) grounds in the supplement like chat-button.
+        || /\bwidget\b[^?]{0,40}\b(install|add|setup|lagana|lagau|lagaoon)\b|\b(install|add|setup)\b[^?]{0,40}\bwidget\b/i.test(routingMessage)
         || /\b(shopify|wordpress|wix|squarespace|webflow|woocommerce|magento|bigcommerce|steps?|step by step|embed|snippet)\b/i.test(routingMessage))
       ? burflowProductKnowledge(`${groundingKnowledge}\n${dump}`,
         `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)
@@ -3611,9 +3624,16 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // no platform prices baked into the generic brain. Roman Urdu
     // price asks ("shop ke liye agent kitne ka padega?") are the
     // same class and get the plans in the visitor's language.
-    const plansReply = composePlanPricingReply(
+    // Rates + recommendation in one ask ("rates btao aur konsa
+    // plan recommend kro ge chhote business ke liye?", brain43
+    // live): the plain list dodged with "main bata dun?" — name a
+    // grounded default pick instead. Rates-only keeps the list.
+    const plansReply = planRatesRecommendReply(routingMessage, capability,
       groundingKnowledge + (kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''),
-      { offerDemo: !suppressDemoOffer, language: visitorLanguage });
+      visitorLanguage)
+      || composePlanPricingReply(
+        groundingKnowledge + (kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''),
+        { offerDemo: !suppressDemoOffer, language: visitorLanguage });
     if (plansReply) declineReply = plansReply;
   }
 
@@ -3885,7 +3905,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // aur size"): the requested product's card often sits outside
   // the ranked pool that carried the excluded product — merge the
   // dump so the switch composer binds typed data (brain12).
-  const negatedSwitchAsk = /\b(nahi|nahin)\b[^?]{0,40}\bchahiye\b|\b(don'?t|do not|never)\s+(want|need|show|send)\b|\binstead of\b|\b(nahi|nahin)\s*,|\b(choro|chhoro|forget|skip)\b[^?]{0,30}\b(ko|the|it)\b|\b(cancel|rehne do|rehnay do|rahne do)\b[^?]{0,40}\b(price|qeemat|kitna|kitne|rate|sirf)\b|\bki jagah\b[^?]{0,60}\b(batao|bata|dikhao|price|kitna|kitne|qeemat|rate|chahiye)\b/i
+  const negatedSwitchAsk = /\b(nahi|nahin)\b[^?]{0,40}\bchahiye\b|\b(don'?t|do not|never)\s+(want|need|show|send)\b|\binstead of\b|\b(nahi|nahin)\s*,|\b(choro|chhoro|forget|skip)\b[^?]{0,30}\b(ko|the|it)\b|\b(cancel|rehne do|rehnay do|rahne do)\b[^?]{0,40}\b(price|qeemat|kitna|kitne|rate|sirf)\b|\bki jagah\b[^?]{0,60}\b(batao|bata|dikhao|price|kitna|kitne|qeemat|rate|chahiye)\b|\b(ke baghair|ke ilawa|ke siwa)\b[^?]{0,60}\b(rate|price|kitna|kitne|qeemat|chahiye|batao)\b/i
     .test(routingMessage);
   // Pet age/species safety ("puppy 3 months, vest safe hai? kitten
   // ke liye chalegi?"): suitability evidence (or its absence) and
@@ -4215,7 +4235,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     // Colour-only ask (brain27: "vest kaun kaun se rang mein ata
     // hai?" canned-declined): bound product's listed variant
     // colours or honest not-listed, never an invented colour.
-    : /\b(colour|color|rang|colors|colours)\b/i.test(routingMessage)
+    : /\b(colour|color|rang|colors|colours|couler|coler|colur)\b/i.test(routingMessage)
       ? namedSinglePriceReply(routingMessage, allCards, visitorLanguage,
           `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`)
     // Quantity/pack ask ("What if I buy two vests?"): deterministic
@@ -4281,6 +4301,12 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // capability resolves from the ranked subset, where a
   // shipping-only pool reads ordering=false for a real store.
   // SaaS refund keeps its own scope reply + trialDemo gate.
+  // Wrong-size/exchange ask, no policy anywhere (brain48):
+  // honest not-listed in the visitor's language, never canned.
+  if (!advancedAnswer && tenantOwnKnowledge && isWrongSizeAsk(routingMessage)
+    && !capability.trialDemo) {
+    advancedAnswer = returnPolicyNotListedReply(routingMessage, visitorLanguage);
+  }
   if (tenantOwnKnowledge && isReturnPolicyAsk(routingMessage)
     && (!advancedAnswer
       || (/\b(faulty|damaged|defective|kharab)\b/i.test(routingMessage)

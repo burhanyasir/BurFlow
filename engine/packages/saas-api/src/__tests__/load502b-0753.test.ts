@@ -215,6 +215,38 @@ describe('staged load harness verdict logic', () => {
     expect(h.abortReason(clean, health, { ...health, rssMb: 500 })).toMatch(/RSS/);
     expect(h.abortReason(clean, health, { ...health, eventLoopLagP95Ms: 2000 })).toMatch(/lag/);
   });
+
+  it('empty/invalid stage list can never PASS (team3 2026-12-21)', async () => {
+    const h = await loadHarness();
+    // Old parse dropped invalid entries: --stages abc ran zero stages
+    // and printed ALL STAGES PASS exit 0 with zero chat turns.
+    expect(h.parseStages('5,10')).toEqual([5, 10]);
+    expect(h.parseStages('abc')).toBeNull();
+    expect(h.parseStages('')).toBeNull();
+    expect(h.parseStages('0')).toBeNull();
+    expect(h.parseStages('5.5')).toBeNull();
+    expect(h.parseStages('21')).toBeNull(); // past in-flight cap 20
+    const emptyStage = h.summarizeStage(5, []);
+    expect(h.abortReason(emptyStage, health, health)).toMatch(/zero turns/);
+  });
+
+  it('failed health sample aborts instead of silently passing (team3 2026-12-21)', async () => {
+    const h = await loadHarness();
+    const clean = h.summarizeStage(5, Array.from({ length: 15 }, () => ok()));
+    // Proxy-502 health sample: null commit/uptime/rss used to skip
+    // every health check and PASS while /api/health was down.
+    const down = { status: 502, commit: null, uptime: null, rssMb: null, eventLoopLagP95Ms: null };
+    expect(h.abortReason(clean, { ...health, status: 200 }, down)).toMatch(/health after stage returned 502/);
+    expect(h.abortReason(clean, down, { ...health, status: 200 })).toMatch(/health before stage returned 502/);
+    expect(h.abortReason(clean, { ...health, status: 200 }, { ...health, status: 200 })).toBeNull();
+  });
+
+  it('isLocalhost recognises bracketed IPv6 loopback', async () => {
+    const h = await loadHarness();
+    expect(h.isLocalhost('http://[::1]:3000')).toBe(true);
+    expect(h.isLocalhost('http://127.0.0.1:3000')).toBe(true);
+    expect(h.isLocalhost('https://bur-flow.vercel.app')).toBe(false);
+  });
 });
 
 describe('trust proxy hop count', () => {

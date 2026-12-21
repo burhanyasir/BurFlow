@@ -1038,7 +1038,23 @@ export function isWrongSizeAsk(message: string): boolean {
     // hoga?" canned-declined — galat, not ghalat).
     || /\b(size (ghalat|galat)|(ghalat|galat) size)\b/.test(m)
     || /\bexchange\b[^?.]{0,30}\b(ho jayega|ho jaye|milega|kitne din|kab tak)\b/.test(m)
-    || /\bkitne din\b[^?.]{0,30}\b(exchange|batana|return)\b/.test(m);
+    || /\bkitne din\b[^?.]{0,30}\b(exchange|batana|return)\b/.test(m)
+    // Exchange-size paraphrases with no exchange word (brain48:
+    // "agar size fit na ho to kya hoga", "size change karwana
+    // hai", "L size ki jagah XL", "vest chota nikla to bara
+    // size" all got the sizing script / canned decline). A
+    // fit-failure or size-swap hypothetical is the exchange
+    // policy ask; a plain "konsa size fit hoga" sizing ask has
+    // no negation/swap word and keeps its own path.
+    || /\bsize\b[^?.]{0,20}\bfit\s+(na|nahi|nahin|not)\b/.test(m)
+    || /\bfit\s+(na|nahi|nahin)\s+(ho|aye|aaye|hoga)\b/.test(m)
+    || /\bsize\s+(change|badal|badalna|tabdeel)\b/.test(m)
+    || /\b(change|badal)\b[^?.]{0,20}\bsize\b/.test(m)
+    || /\b(xs|s|m|l|xl|xxl|small|medium|large)\s+(size\s+)?ki jagah\s+(xs|s|m|l|xl|xxl|small|medium|large)\b/.test(m)
+    || /\bsize\s+ki jagah\b/.test(m)
+    || /\b(chota|chhota|choti|bara|bada|bari)\b[^?.]{0,30}\b(nikla|nikli|nikle|ho gaya|ho gayi)\b[^?.]{0,30}\b(size|mil jayega|badal|exchange)\b/.test(m)
+    || /\bsize\s+(bara|bada|chota|chhota)\b[^?.]{0,30}\b(badal|change|exchange|chahiye hoga)\b/.test(m)
+    || /\bexchange\b[^?.]{0,20}\b(ho sakta|ho sakti|ho sakte|possible|kar sakta|kar sakte)\b/.test(m);
 }
 
 /** General return/refund/exchange-policy ask ("What is your return
@@ -1592,6 +1608,81 @@ export function composePlanPricingReply(
   return opts.offerDemo === false
     ? `Here are the plans: ${list}. Want help choosing the right one?`
     : `Here are the plans: ${list}. Want help choosing, or shall I book a demo?`;
+}
+
+/**
+ * Rates AND recommendation in one ask ("yr rates btao aur konsa
+ * plan recommend kro ge mere chhote business ke liye?" live
+ * 2026-12-21: listed the plans, then asked "Konsa plan sahi
+ * rahega, main bata dun — ya demo book kar dun?" instead of
+ * recommending). Generic for every plan-selling tenant: list the
+ * listed rates AND name a default pick whose reason uses only
+ * listed plan facts (its listed price, and its listed conversation
+ * count when the KB states one for that plan — never an invented
+ * limit/feature), plus one qualifying question. A named plan is
+ * not this class (single-plan/comparison handlers own those).
+ */
+export function planRatesRecommendReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
+  knowledge: string,
+  language?: VisitorLanguage,
+): string | null {
+  if (!capability.trialDemo && capability.vertical !== 'saas') return null;
+  const m = (message || '').trim().toLowerCase();
+  const priceAsk = /\b(rates?|price|pricing|cost|charges?|qeemat|keemat|kitna|kitne|kitni|padega|parega|how much)\b/.test(m);
+  const recommendAsk = /\b(recommend|suggest)\b/.test(m)
+    || /\b(konsa|kaunsa|kon sa|which|what)\b[^?]{0,30}\b(plan|package|tier)\b/.test(m)
+    || /\b(best|sahi|behtar)\b[^?]{0,25}\b(plan|package|tier)\b/.test(m)
+    || /\bplan\b[^?]{0,25}\b(sahi rahega|sahi rehta|best rahega|theek rahega)\b/.test(m)
+    || /\b(konsa|kaunsa)\s+(lun|lu|lena|le lun)\b/.test(m)
+    || /\bshould i (get|take|choose|pick)\b/.test(m)
+    || /\b(help me|madad)\b[^?]{0,20}\b(choose|pick|decide|chun)\b/.test(m);
+  if (!priceAsk || !recommendAsk) return null;
+  // Named plan(s): single-plan detail / comparison own the turn.
+  const planNames = 'free|starter|basic|essential|pro|professional|advanced|growth|team|business|plus|premium|scale|enterprise';
+  const named = [...m.matchAll(new RegExp(`\\b(${planNames})\\s+plan\\b`, 'g'))]
+    .map((x) => x[1])
+    .filter((n) => n !== 'team' && n !== 'business');
+  if (named.length) return null;
+  // Attribute ask (seats/conversations count) is not a rates ask.
+  if (/\b(seats?|team members?|how many (users|people|conversations|chats)|kitne log|kitni chats)\b/.test(m)) return null;
+  const kb = filterToolPageKnowledge(knowledge || '', 'pricing plans');
+  const plans = parsePlanPricing(kb);
+  const paid = plans.filter((pl) => pl.amount > 0);
+  if (plans.length < 2 || !paid.length) return null;
+  const ru = language === 'roman-urdu';
+  const list = plans.map((pl) => `${pl.name} $${fmtPlanAmount(pl.amount)}/month`).join(', ');
+  const small = /\b(chhote|chhoti|choti|chota|small|startup|start[- ]?up|nayi|naya|new|dukaan|solo|freelancer|akele|just me|one person)\b/.test(m);
+  const large = /\b(bari|badi|large|big|growing|high volume|zyada chats|bohat chats|enterprise)\b/.test(m);
+  // Small -> lowest paid listed tier; large -> highest listed tier;
+  // no size signal -> middle paid tier (vague-best default).
+  const pick = small ? paid[0]
+    : large ? paid[paid.length - 1]
+      : paid[Math.floor((paid.length - 1) / 2)] || paid[0];
+  const free = plans.find((pl) => pl.amount === 0);
+  // Listed conversation count for THIS plan only (tempered window
+  // so a neighbour plan's count is never borrowed); absent -> the
+  // reason stays price-only, no invented limit.
+  const esc = pick.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const conv = kb.match(new RegExp(
+    `\\b${esc}\\b(?:\\s+plan)?(?:(?!\\b(?:${planNames})\\b)[^.\\n]){0,60}?(\\d[\\d,]*)\\s*conversations?`, 'i'))?.[1];
+  const convBit = conv
+    ? (ru ? `, jis mein mahine ki ${conv} conversations listed hain`
+      : `, which lists ${conv} conversations/month`)
+    : '';
+  const who = small
+    ? (ru ? 'chhote business ke liye' : 'for a small business')
+    : large
+      ? (ru ? 'bari/growing team ke liye' : 'for a larger, growing team')
+      : (ru ? 'zyada tar businesses ke liye' : 'for most businesses');
+  const startBit = small && free
+    ? (ru ? ` Pehle ${free.name} plan ($0/month) se shuru karke phir ${pick.name} par aa sakte hain.`
+      : ` You can start on the ${free.name} plan ($0/month) and move up to ${pick.name} when you need more.`)
+    : '';
+  return ru
+    ? `Plans ye hain: ${list}. Meri recommendation ${who} ${pick.name} plan hai ($${fmtPlanAmount(pick.amount)}/month${convBit}) — ye ${small ? 'sab se kam price wala paid plan hai, shuruaat ke liye sahi rehta hai' : 'listed plans mein darmiyani/sahi fit hai'}.${startBit} Mahina takreeban kitni chats aati hain aur team mein kitne log hain? Ye bata dein to main exact plan confirm kar dunga.`
+    : `Here are the plans: ${list}. My recommendation ${who} is the ${pick.name} plan ($${fmtPlanAmount(pick.amount)}/month${convBit})${small ? ' — the lowest-priced paid tier listed, so it is the sensible place to start' : ''}.${startBit} Roughly how many chats do you get a month, and how big is your team? Tell me that and I will confirm the exact fit.`;
 }
 
 
@@ -2862,8 +2953,16 @@ export function installSetupReply(
   // (brain20): "chat wala button kese lagau, coding ayegi kya?"
   // wants the listed embed steps and an honest coding answer.
   // A plain "website par lagana kaise hai?" keeps its old shape.
+  // A widget-named install ask is a steps ask too (brain44 live
+  // partial: "how do I install the widget on my website?" got
+  // honest no-steps although the embed snippet is listed — the
+  // chat-button synonym already counted, the widget word itself
+  // did not). Plain "website par lagana kaise hai?" keeps its
+  // old shape; embed evidence is still required below.
+  const widgetInstallAsk = /\bwidget\b[^?]{0,40}\b(install|add|setup|lagana)\b/.test(m)
+    || /\b(install|add|setup)\b[^?]{0,40}\bwidget\b/.test(m);
   const stepsIntent = /\b(steps?|step by step)\b/.test(m)
-    || chatButtonAsk || codingAsk
+    || chatButtonAsk || codingAsk || widgetInstallAsk
     || /\b(shopify|wordpress|wix|squarespace|webflow|woocommerce|magento|bigcommerce)\b/.test(m);
   if (installAsk && stepsIntent && !capability.ordering
     && /\b(embed|snippet)\b/i.test(kb)) {
@@ -3129,7 +3228,9 @@ export function warrantyReply(
   capability?: { ordering?: boolean; vertical?: string },
 ): string | null {
   const m = (message || '').toLowerCase();
-  if (!/\b(warranty|guarantee|guaranteed|garanti)\b/.test(m)) return null;
+  // Misspelled attribute asks (brain46: "warrenty hai kya vest
+  // par?" dumped the product card) route like the correct word.
+  if (!/\b(warranty|warrenty|warenty|warranti|guarantee|guaranteed|garanti|guaranti)\b/.test(m)) return null;
   if (/\b(total|buy|order|checkout)\b/.test(m)) return null;
   const ru = language === 'roman-urdu'
     || /\b(garanti|hai kya|kya)\b/.test(m);
@@ -3138,7 +3239,7 @@ export function warrantyReply(
   // answered from its own listed line; a listed warranty never
   // stands in for an unlisted guarantee, and vice versa.
   const asksGuarantee = /\b(guarantee|guaranteed|garanti)\b/.test(m);
-  const asksWarranty = /\bwarranty\b/.test(m);
+  const asksWarranty = /\b(warranty|warrenty|warenty|warranti)\b/.test(m);
   const lines = (knowledge || '').split(/\n+/)
     .map((l) => l.replace(/^\[[^\]]*\]\s*/, '').trim())
     .filter((l) => l.length <= 240
@@ -3752,7 +3853,21 @@ export function deliveryEstimateReply(
     // "New Zealand bhej dete ho kya?" canned-declined while the
     // listed scope was Australia-only).
     || (/\b(bhej dete|bhejte ho|bhej sakte|ship to|deliver to|send to|shipping to|delivery to)\b/.test(m)
-      && !/\b(exchange|return|refund|gift)\b/.test(m));
+      && !/\b(exchange|return|refund|gift)\b/.test(m))
+    // Delivery-time paraphrases (brain48: "kab milega agar aaj
+    // order karun" got the order product list, "kitne din mein
+    // pohonchega mera order" canned — pohonch spelling missed
+    // the pohnch shape). When-will-it-arrive beside an order is
+    // the same listed-windows ask.
+    || /\b(kab|kab tak)\b[^?]{0,25}\b(milega|milegi|mil jayega|mil jayegi|pohonchega|pohnchega|pohchega)\b/.test(m)
+    || /\b(kitne|kitny|kitni)\s+din\b[^?]{0,25}\b(pohonch|pohnch|pohch|mil)\w*\b/.test(m)
+    || /\bpohonch\w*\b/.test(m)
+    // International / outside-scope shipping (brain48:
+    // "international shipping hai" canned, "bahar ke mulk
+    // delivery hoti hai" generic shipping answer).
+    || /\b(international|overseas)\s+(shipping|delivery|ship|deliver)\b/.test(m)
+    || /\b(bahar ke mulk|doosre mulk|dusre mulk|other countr\w*|outside)\b[^?]{0,25}\b(delivery|shipping|bhej|ship|deliver)\b/.test(m)
+    || /\b(delivery|shipping|bhej|ship|deliver)\w*\b[^?]{0,25}\b(bahar|outside|international|overseas)\b/.test(m);
   if (!datedAsk && !daysAsk) return null;
   // Combined product-price + shipping ask ("How much is the
   // cooling vest and is shipping free?"): the price half owns
@@ -3858,6 +3973,18 @@ export function deliveryEstimateReply(
     return ru
       ? `${countryName} tak delivery yahan listed nahi hai — shipping sirf ${scope} ke delivery addresses ke liye listed hai, is liye main ${countryName} ke dinon ya charges ka wada nahi kar sakta.`
       : `I don't have delivery to ${countryName} listed here — delivery there is not listed, shipping is listed only for ${scope} delivery addresses, so I cannot promise ${countryName} timing or charges.`;
+  }
+  const outsideAsk = /\b(se bahar|ke bahar|bahar ke mulk|doosre mulk|dusre mulk|international|overseas|outside)\b/.test(m);
+  if (outsideAsk && scope) {
+    return ru
+      ? `Bahar/international delivery yahan listed nahi hai — shipping sirf ${scope} ke delivery addresses ke liye listed hai, is liye main ${scope} se bahar ke dinon ya charges ka wada nahi kar sakta.${windows ? ` Listed andaza ye hai: ${windows}.` : ''}`
+      : `International delivery is not listed here — shipping is listed only for ${scope} delivery addresses, so I cannot promise timing or charges outside ${scope}.${windows ? ` The listed estimate is: ${windows}.` : ''}`;
+  }
+  if (outsideAsk && !scope
+    && !/\b(international|worldwide|overseas)\b[^.\n]{0,40}\b(ship|deliver)/i.test(kb)) {
+    return ru
+      ? 'Bahar/international delivery ki tafseel yahan listed nahi hai, is liye main is ka wada nahi kar sakta — team se confirm kar dein.'
+      : 'International delivery is not listed here, so I cannot promise it — please confirm with the team.';
   }
   const cityBit = country && scope && country === scope.toLowerCase()
     ? (ru
@@ -4192,7 +4319,15 @@ export function paymentMethodReply(
 ): string | null {
   const m = (message || '').trim().toLowerCase();
   const codAsk = /\b(cash on delivery|cod)\b/.test(m)
-    || /\b(delivery|ghar)\b[^?]{0,20}\b(paise|paisay|cash)\b/.test(m);
+    || /\b(delivery|ghar)\b[^?]{0,20}\b(paise|paisay|cash)\b/.test(m)
+    // COD paraphrases, money-first word order (brain48: "paisa
+    // delivery par de dun" answered shipping, "paisay ghar par
+    // de dun jab parcel aye" canned, "parcel milne par payment
+    // kar dunga" generic checkout). Money + delivery/home/
+    // parcel-arrival in one clause is the same COD ask.
+    || /\b(paisa|paisay|paise|cash|payment)\b[^?]{0,25}\b(delivery par|ghar par|parcel (aye|aaye|milne|mil jaye)|milne par)\b/.test(m)
+    || /\b(parcel|delivery|order)\b[^?]{0,20}\b(milne par|mil jaye|aye|aaye)\b[^?]{0,25}\b(payment|paisa|paisay|paise|cash|pay)\b/.test(m)
+    || /\b(ghar|delivery)\s+par\s+(paisa|paisay|paise|cash)\b/.test(m);
   const PROVIDERS = ['whop', 'stripe', 'paypal', 'paddle', 'razorpay', 'afterpay', 'klarna', 'humm', 'zip pay',
     'lemon squeezy', 'lemonsqueezy', 'adyen', 'square', 'payfast',
     'easypaisa', 'jazzcash', 'checkout.com', 'gumroad'];
@@ -4762,6 +4897,10 @@ export function sizeChartReply(
   }
   const sizeList = sizeOrder.filter((s) => sizes.has(s));
   // Published chart rows: a line tying a size label to a measure.
+  // Dedupe: the knowledge handed in repeats chunks (relevant +
+  // business), so the same chart row arrived twice and printed
+  // twice (brain47 residual).
+  const chartSeen = new Set<string>();
   const chartRows = kb.split(/\n+/)
     .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((l) => l.length >= 10 && l.length <= 200
@@ -4769,6 +4908,12 @@ export function sizeChartReply(
       && /\b\d+\s*(cm|kg|inches|in)\b/i.test(l)
       && /\b(chest|neck|weight|length|measure|chart)\b/i.test(l)
       && !/\bprice\b/i.test(l))
+    .filter((l) => {
+      const key = l.toLowerCase();
+      if (chartSeen.has(key)) return false;
+      chartSeen.add(key);
+      return true;
+    })
     .slice(0, 4);
   const ru = language === 'roman-urdu';
   const productBit = named.length
@@ -5195,7 +5340,7 @@ export function sizedProductPriceReply(
   sized.sort((a, b) => cardRichness(b) - cardRichness(a));
   const pick = sized[0];
   const title = cleanDisplayTitle(pick.title);
-  const price = singleVariantPrice(pick)!;
+  const price = (singleVariantPrice(pick) || pick.price)!;
   return language === 'roman-urdu'
     ? `${title} ki price ${price} hai.`
     : `The ${title} is ${price}.`;
@@ -5664,9 +5809,15 @@ export function bundlePriceReply(
 ): string | null {
   const m = (message || '').toLowerCase();
   if (!/\b(bundle|combo)\b/.test(m)) return null;
-  if (!/\b(price|cost|kitna|kitne|qeemat|keemat|how much)\b/.test(m)) return null;
+  // Saving/difference shapes (brain46: "vest aur bandana bundle
+  // mein kitni bachat" gave the bundle price alone; "bundle lun
+  // ya vest aur bandana alag alag, kitna farq" compared bundle
+  // vs bandana only) are bundle-price asks with an equation.
+  const savingAsk = /\b(bachat|saving|save|bachega|bachegi|farq|difference|alag alag|separately)\b/.test(m);
+  if (!savingAsk
+    && !/\b(price|cost|kitna|kitne|qeemat|keemat|how much)\b/.test(m)) return null;
   const segments = m
-    .replace(/\b(ka|ki|ke)?\s*(bundle|combo|price|cost|kitna|kitne|qeemat|keemat|hai|hain|kya|kia)\b/g, ' ')
+    .replace(/\b(ka|ki|ke)?\s*(bundle|combo|price|cost|kitna|kitne|kitni|qeemat|keemat|hai|hain|kya|kia|bachat|saving|farq|mein|hoti|hota|hogai|hogi|lun|lunga|ya|alag)\b/g, ' ')
     .split(/\b(?:aur|and|plus)\b|\+|,/)
     .map((s) => s.trim()).filter((s) => /[a-z]/.test(s));
   if (segments.length < 2) return null;
@@ -5694,8 +5845,26 @@ export function bundlePriceReply(
         .filter((w) => w.length >= 4 && !/^(cooling|pet|dog|cat)$/.test(w))[0];
       return head ? new RegExp(`\\b${head}\\b`, 'i').test(c.title) : false;
     }));
-  const ru = language === 'roman-urdu' || /\b(aur|kya hai|kitna)\b/.test(m);
+  const ru = language === 'roman-urdu' || /\b(aur|kya hai|kitna|kitni|bachat|farq)\b/.test(m);
   if (combo) {
+    if (savingAsk) {
+      const comboValue = moneyValue(combo.price);
+      const singlesTotal = singles.reduce((sum, x) => sum + x.value, 0);
+      if (comboValue !== null) {
+        const cur46 = currencyOf(combo.price as string);
+        const list46 = singles.map((x) => `${x.title} ${x.price}`).join(', ');
+        const singlesText46 = `${cur46}${money2(singlesTotal)}`;
+        if (singlesTotal > comboValue + 0.001) {
+          const saving46 = `${cur46}${money2(singlesTotal - comboValue)}`;
+          return ru
+            ? `Bundle mein ${saving46} ki bachat hai \u2014 alag alag ${list46} mila kar ${singlesText46} banta hai, jabke ${cleanDisplayTitle(combo.title)} bundle ${combo.price} ka listed hai: ${singlesText46} - ${combo.price} = ${saving46}.`
+            : `The bundle saves you ${saving46} \u2014 separately ${list46} come to ${singlesText46}, while the ${cleanDisplayTitle(combo.title)} bundle is listed at ${combo.price}: ${singlesText46} - ${combo.price} = ${saving46}.`;
+        }
+        return ru
+          ? `Bundle mein bachat listed nahi hai \u2014 alag alag ${list46} mila kar ${singlesText46} banta hai aur bundle ${combo.price} ka listed hai, yani bundle sasta nahi parta.`
+          : `There is no saving in the bundle \u2014 separately ${list46} come to ${singlesText46} and the bundle is listed at ${combo.price}, so the bundle is not cheaper.`;
+      }
+    }
     return ru
       ? `${cleanDisplayTitle(combo.title)} ka bundle yahan listed hai — ${combo.price}.`
       : `The ${cleanDisplayTitle(combo.title)} bundle is listed here at ${combo.price}.`;
@@ -6701,7 +6870,7 @@ export function namedSinglePriceReply(
   const hasPriceSignal = /\b(price|cost|how much|kitna|kitne|kitni|qeemat|keemat|qimat|daam|rates?|charges?|padega|parega)\b/.test(priceSignal)
     || signalTokens.some((t) => t.length >= 4
       && intentWords.some((w) => fuzzyTermMatch(t, w)));
-  const colourAsk = /\b(colour|color|rang|colors|colours)\b/.test(m);
+  const colourAsk = /\b(colour|color|rang|colors|colours|couler|coler|colur)\b/.test(m);
   if (!hasPriceSignal && !colourAsk) return null;
   const stop = new Set(['well', 'how', 'much', 'what', 'price', 'cost',
     'the', 'for', 'and', 'please', 'kitna', 'kitne', 'kitni', 'qeemat',
@@ -6712,7 +6881,7 @@ export function namedSinglePriceReply(
     // Colour half of a price+colour ask names no product
     // ("car hammock kitne ka hai aur colour kaun sa milega?"
     // brain24: wrong hammock + colour dropped).
-    'colour', 'color', 'rang', 'kaun', 'konsa', 'kaunsa', 'milega',
+    'colour', 'color', 'rang', 'couler', 'coler', 'colur', 'kaun', 'konsa', 'kaunsa', 'milega',
     'milegi', 'aur', 'available', 'options', 'ata', 'ati', 'ate',
     'mein', 'se', 'colors', 'colours', 'come', 'comes']);
   const terms = Array.from(new Set(m.replace(/[^a-z0-9 ]/g, ' ')
@@ -6722,9 +6891,14 @@ export function namedSinglePriceReply(
       && ![...stop].some((s) => s.length >= 3 && fuzzyTermMatch(w, s)))
     .map(stemTerm)));
   if (!terms.length) return null;
+  // Colour-only asks bind pack-only products too (brain46:
+  // "bandana ka couler konsa hai?" — the bandana exists only as
+  // a 2-Pack card, the singles-only pool nulled the colour
+  // answer and the card dumped instead).
   const pool = dedupeRichestCards(cards.filter((c) => c.price
-    && !isComboBundle(c.title) && !packSizeOf(c.title)
-    && singleVariantPrice(c)));
+    && !isComboBundle(c.title)
+    && (!packSizeOf(c.title) || (colourAsk && !hasPriceSignal))
+    && (singleVariantPrice(c) || (c.price && !c.price.includes('\u2013')))));
   const scored = pool.map((card) => {
     const title = titleTerms(card.title).map(stemTerm);
     const hits = terms.filter((t) =>
@@ -6743,7 +6917,7 @@ export function namedSinglePriceReply(
   // ambiguity check below nulled the correct answer. The product
   // whose HEAD noun was named wins the tie.
   if (top.some((x) => x.headHit)) top = top.filter((x) => x.headHit);
-  const prices = new Set(top.map((x) => singleVariantPrice(x.card)));
+  const prices = new Set(top.map((x) => singleVariantPrice(x.card) || x.card.price));
   const bases = new Set(top.map((x) => baseProductTitle(x.card.title)));
   if (bases.size > 1 && prices.size > 1) return null;
   const pick = top.sort((a, b) =>
@@ -6753,9 +6927,9 @@ export function namedSinglePriceReply(
   // Colour half: listed variant colours of the bound product
   // only, honest not-listed otherwise — never a guessed colour.
   let colourBit = '';
-  const colourNegated = /\b(colour|color|rang)\b[^?]{0,20}\b(nahi|nahin|not)\b/.test(m)
-    || /\b(nahi|nahin|not)\b[^?]{0,20}\b(colour|color|rang)\b/.test(m);
-  if (!colourNegated && /\b(colour|color|rang|colours|colors)\b/.test(m)) {
+  const colourNegated = /\b(colour|color|rang|couler|coler|colur)\b[^?]{0,20}\b(nahi|nahin|not)\b/.test(m)
+    || /\b(nahi|nahin|not)\b[^?]{0,20}\b(colour|color|rang|couler|coler|colur)\b/.test(m);
+  if (!colourNegated && /\b(colour|color|rang|colours|colors|couler|coler|colur)\b/.test(m)) {
     const COLOURS = ['black', 'white', 'blue', 'red', 'green', 'orange',
       'pink', 'purple', 'grey', 'gray', 'brown', 'beige', 'yellow',
       'mint', 'navy', 'teal', 'cream', 'silver', 'gold'];
@@ -7217,6 +7391,18 @@ function messageClauses(message: string): string[] {
  *  served instead of the mat). */
 function kiJagahSwitchRewrite(message: string): string {
   const m = (message || '').trim();
+  // "mat ke baghair vest ka rate" (brain48) is the same switch
+  // shape: excluded item first, requested ask after ke
+  // baghair / ke ilawa / ke siwa. Rewrite to the negated-clause
+  // shape both switch composers parse. Cheapest-except ("bandana
+  // ke ilawa sab se sasta") keeps its own composer.
+  const excl = m.match(/^(.{2,40}?)\s+(?:ke baghair|ke ilawa|ke siwa|ko chor kar|ko chhor kar)\s+(.{2,80})$/i);
+  if (excl && excl[1].split(/\s+/).length <= 4
+    && !/\b(aur|and|total|sab se)\b/i.test(excl[1])
+    && /\b(rate|price|total|kitna|kitne|qeemat|chahiye|batao|dikhao)\b/i.test(excl[2])
+    && !/\bsab se\s+(sasta|sasti|mehenga|mehengi)\b/i.test(excl[2])) {
+    return `${excl[1]} nahi chahiye, ${excl[2]}`;
+  }
   if (/\b(bhej diya|bhej di|aa gaya|aa gayi|aya hai|aaya hai|mila hai|mil gaya)\b/i.test(m)) {
     return m;
   }
@@ -7276,6 +7462,15 @@ export function negatedCardTitles(cards: ProductCard[], message: string): Set<st
     if (!bound.length) {
       bound = bindForQuantity(cards.filter((c) => c.price), clause, 1, contextTerms);
     }
+    // Bare form-word negation ("I don't want the bundle, just
+    // the vest price", brain45): "bundle"/"combo" alone is a
+    // form word stripped from every base title, so nothing
+    // bound, nothing was excluded, and the negated combo was
+    // served as the answer. The form word itself names the
+    // combo cards.
+    if (!bound.length && /\b(bundle|combo)\b/i.test(clause)) {
+      bound = cards.filter((c) => c.price && isComboBundle(c.title));
+    }
     for (const card of bound) {
       out.add(card.title.toLowerCase());
     }
@@ -7314,6 +7509,11 @@ export function negatedProductSwitchReply(
   const requestedText = clauses
     .filter((c) => !isNegatedClause(c)).join(', ');
   if (!requestedText) return null;
+  // Negation + two-item total (brain46: "mat nahi chahiye, sirf
+  // vest aur bandana ka total" listed both prices, no total):
+  // the multi-item total composer owns the requested pair.
+  if (/\btotal\b/i.test(requestedText)
+    && /\b(aur|and|plus)\b/i.test(requestedText)) return null;
   // Shipping/returns/exchange-only residual asks keep their own
   // flows; this composer owns price/size/product switches.
   if (/\b(ship|shipping|deliver|delivery|return|exchange|refund|wapsi)\b/i.test(requestedText)
@@ -7690,6 +7890,26 @@ export function parseSizeChart(knowledge: string): SizeChartRow[] {
     const line = raw.replace(/^\[[^\]]{1,120}\]\s*/, '').trim();
     if (!line || line.length > 200) continue;
     if (/\bprice\s*:|(?:A\$|US\$|\$|€|£)\s?\d/i.test(line)) continue;
+    // Inline multi-size chart line (live shape "Size Chest S 45-55
+    // cm M 55-65 cm L 65-75 cm XL 75-85 cm"): every label+range
+    // pair is its own row -- the single-row parse below kept only
+    // S, so a stated 60 cm chest matched no row (brain42).
+    const inline = [...line.matchAll(
+      /\b(xxs|xs|s|m|l|xl|xxl|small|medium|large)\s+(\d+(?:\.\d+)?)\s*(?:-|\u2013|to)\s*(\d+(?:\.\d+)?)\s*(cm|kg|kilos?|kilograms?)\b/gi)];
+    if (inline.length >= 2) {
+      for (const pair of inline) {
+        const range: [number, number] = [
+          Math.min(parseFloat(pair[2]), parseFloat(pair[3])),
+          Math.max(parseFloat(pair[2]), parseFloat(pair[3]))];
+        const isWeight = /^k/i.test(pair[4]);
+        rows.push({
+          label: pair[1].toUpperCase(), line,
+          weight: isWeight ? range : undefined,
+          chest: isWeight ? undefined : range,
+        });
+      }
+      continue;
+    }
     const labelMatch = line.match(/\b(?:size\s*)?(xxs|xs|s|m|l|xl|xxl|small|medium|large)\b/i);
     if (!labelMatch) continue;
     if (!/\d/.test(line) || !/(kg|cm|chest|girth|weight)/i.test(line)) continue;
@@ -7854,7 +8074,12 @@ export function buildSizeAnswer(
           ? ' Weight (kg) bhi bata dein — dono mil kar team ko sahi size confirm karne mein madad milegi.'
           : ' Ye details team ko bhej dein ya product page par size options dekh lein; size ghalat ho to exchange policy bhi check kar lein.';
       const sizesRu = listedVariantSizes(knowledge || '');
-      return `Shukriya — ${given} note kar liya. Sach ye hai ke mere paas is product ka published size chart nahi hai, is liye sirf weight se exact size listed nahi hai aur main andaza nahi lagaunga.${sizesRu.length >= 2 ? ` Listed sizes ye hain: ${sizesRu.join(', ')}.` : ''}${ask}`;
+      // Name the measurement actually given (brain44 live: chest
+      // 60cm given, reply blamed "sirf weight").
+      const fromRu = weightKg !== undefined && chestCm !== undefined
+        ? 'weight aur chest dono se bhi'
+        : chestCm !== undefined ? 'sirf chest measure se' : 'sirf weight se';
+      return `Shukriya — ${given} note kar liya. Sach ye hai ke mere paas is product ka published size chart nahi hai, is liye ${fromRu} exact size listed nahi hai aur main andaza nahi lagaunga.${sizesRu.length >= 2 ? ` Listed sizes ye hain: ${sizesRu.join(', ')}.` : ''}${ask}`;
     }
     const ask = missingChest
       ? ' If you can also share the chest measurement (cm), the team can confirm the right size from both.'
@@ -7862,7 +8087,10 @@ export function buildSizeAnswer(
         ? ' If you can also share the weight (kg), the team can confirm the right size from both.'
         : ' Please pass these details to the team, or check the size options on the product page, before ordering.';
     const sizesEn = listedVariantSizes(knowledge || '');
-    return `Thanks — noted ${given}. Honestly, I do not have a published size chart for this product here, so an exact size from weight alone is not listed and I cannot promise one.${sizesEn.length >= 2 ? ` The sizes listed are ${sizesEn.join(', ')}.` : ''}${ask}`;
+    const fromEn = weightKg !== undefined && chestCm !== undefined
+      ? 'even from weight and chest together'
+      : chestCm !== undefined ? 'from the chest measurement alone' : 'from weight alone';
+    return `Thanks — noted ${given}. Honestly, I do not have a published size chart for this product here, so an exact size ${fromEn} is not listed and I cannot promise one.${sizesEn.length >= 2 ? ` The sizes listed are ${sizesEn.join(', ')}.` : ''}${ask}`;
   }
 
   // No measurement yet: one qualifying question. The promise matches
@@ -8177,7 +8405,13 @@ const QTY_NAMES_RU = ['', '', 'do', 'teen', 'chaar', 'paanch', 'chhe', 'saat', '
 // Nouns a quantity can precede that are not products being bought.
 // Roman Urdu time nouns included: "2 saal ki warranty" parsed as
 // quantity 2 and totalled a 2-pack live (brain6 garble class).
-const QTY_NON_PRODUCT = /^(sizes?|days?|weeks?|months?|years?|kg|cm|colou?rs?|options?|products?|dogs?|cats?|pets?|homes?|times?|items? in (the )?cart|saal|sal|mahina|mahine|mahinay|hafta|haftay|din|ghanta|ghante|ghantay|warranty|guarantee|garanti|baje|bajay|raat|raaton|nights?|am|pm)$/i;
+// Measurement/age/time units are never a purchase quantity
+// (brain42 live 2026-12-21 12:56 PKT: "My dog weighs 8
+// kilograms, which vest size?" totalled eight vests A$399.80 —
+// "kilograms"/"kilo" were missing from this exclusion, and the
+// bare "for 8" branch had no unit check at all).
+const QTY_UNIT = 'kg|kilos?|kilograms?|lbs?|pounds?|grams?|cm|mm|centimet(?:er|re)s?|inch|inches|feet|foot|ft|metres?|meters?|litres?|liters?|ml|percent';
+const QTY_NON_PRODUCT = new RegExp(`^(sizes?|days?|weeks?|months?|years?|${QTY_UNIT}|colou?rs?|options?|products?|dogs?|cats?|pets?|homes?|times?|items? in (the )?cart|saal|sal|mahina|mahine|mahinay|hafta|haftay|din|ghanta|ghante|ghantay|warranty|guarantee|garanti|baje|bajay|raat|raaton|nights?|am|pm)$`, 'i');
 
 /**
  * Quantity > 1 the visitor asked to buy ("buy two vests", "how much
@@ -8205,6 +8439,18 @@ export function parseRequestedQuantity(message: string): number | null {
   // Pair/jora and multiplier forms (brain28: "pair of cooling
   // vests", "vest ka jora", "paw cleaner x3", "vest x2" all
   // answered the single price).
+  // Animal-count quantity (brain46: 2 dogs dono ke liye vest
+  // total / 2 cats window hammock total canned-declined —
+  // dogs/cats are QTY_NON_PRODUCT, so no quantity ever parsed):
+  // N animals + a total/buy marker is N units of the named
+  // product. A size/weight ask is never a quantity.
+  const animalQty = m.match(/\b([2-9]|10|do|teen|char|chaar|panch|paanch|two|three|four|five)\s+(dogs?|cats?|pets?|kutte|kuttay|billi|billiyan|puppies|kittens)\b/);
+  if (animalQty
+    && /\b(total|kitna|kitne|kitni|price|qeemat|keemat|chahiye|chaiye|lun|lunga|loonga|lena|buy|order|hoga|parega|padega)\b/.test(m)
+    && !/\b(size|sizes|weight|chest|naap|measure|fit|kg|kilo)\b/.test(m)) {
+    return QTY_WORDS[animalQty[1]] || QTY_WORDS_RU[animalQty[1]]
+      || parseInt(animalQty[1], 10);
+  }
   const mult = m.match(/\bx\s?([2-9]|10)\b/) || m.match(/\b([2-9]|10)\s?x\b/);
   if (mult && !/\b(size|xl|xs)\b[^.]{0,12}\bx\b/.test(m)) return parseInt(mult[1], 10);
   // Dozen forms (brain29: "half dozen bandanas", "adha darjan
@@ -8225,13 +8471,16 @@ export function parseRequestedQuantity(message: string): number | null {
   if (word && !QTY_NON_PRODUCT.test(word[2])) return QTY_WORDS[word[1]];
   const digit = m.match(/\b([2-9]|10)\s*(?:x\s*)?([a-z][a-z-]*)\b/);
   if (digit && !QTY_NON_PRODUCT.test(digit[2])
-    && !/^(kg|cm|mm|days?|weeks?|months?|years?|%|off|baje|bajay|raat|raaton|nights?|am|pm)$/.test(digit[2])) {
+    && !/^(%|off)$/.test(digit[2])) {
     return parseInt(digit[1], 10);
   }
   // Bare quantity with buying/price context: "how much for two?",
   // "what if I buy 2?", and the multi-turn follow-up "What about
   // three?" / "And for two?" (live: generic decline mid-flow).
-  const bare = m.match(/\b(?:buy|get|order|take|for|about)\s+(two|three|four|five|six|[2-9]|10)\b/);
+  // A unit right after the number ("vest for 8 kg dog, price?")
+  // is a measurement, never the bare quantity (brain42).
+  const bare = m.match(new RegExp(
+    `\\b(?:buy|get|order|take|for|about)\\s+(two|three|four|five|six|[2-9]|10)\\b(?!\\s*(?:${QTY_UNIT}|days?|weeks?|months?|years?|saal|din)\\b)`));
   if (bare) return QTY_WORDS[bare[1]] || parseInt(bare[1], 10);
   // Roman Urdu quantity, gated on a Roman Urdu price/buying marker
   // so English collisions never parse: "do vest kitne ke?" (2),
@@ -8246,7 +8495,7 @@ export function parseRequestedQuantity(message: string): number | null {
     const mRu = m.replace(/\b(bhej|de|kar|la|bata|dikha|sunao|bana)\s+do\b/g, '$1 ');
     const ruWord = mRu.match(new RegExp(`\\b(${ruNames})\\s+([a-z][a-z-]*)\\b`));
     if (ruWord && !QTY_NON_PRODUCT.test(ruWord[2])
-      && !/^(kar|karo|dein|dena|batao|bata|hai|hain|chahiye|chaiye|din|haftay|mahine|saal|kilo|you|your|the|this|that|it|we|i|please|thanks|shukriya|to|bhi)$/.test(ruWord[2])) {
+      && !/^(kar|karo|dein|dena|batao|bata|hai|hain|chahiye|chaiye|din|haftay|mahine|saal|kilo|kilograms?|kg|cm|you|your|the|this|that|it|we|i|please|thanks|shukriya|to|bhi)$/.test(ruWord[2])) {
       return QTY_WORDS_RU[ruWord[1]];
     }
     const ruBare = mRu.match(new RegExp(`\\b(${ruNames})\\s+(?:ke|ka|ki|kitne|kitna|kitni|chahiye|chaiye)\\b`));
@@ -8295,6 +8544,53 @@ function headTermOf(title: string): string | null {
     && HEAD_SUFFIX_STOP.has(terms[terms.length - 1])) terms.pop();
   const head = terms[terms.length - 1];
   return head ? stemTerm(head) : null;
+}
+
+/**
+ * Bare shared-head candidates (brain47 residual): one named token
+ * ("hammock") tying distinct listed products at distinct prices.
+ * The head-noun tie-break silently picked the one product whose
+ * HEAD is that token (Cat Window Hammock) over a sibling carrying
+ * it mid-title (Dog Car Hammock & Waterproof Seat Cover, head
+ * "cover") — a total quoting only the picked one misleads. Pack
+ * forms and combos are not candidates; a single price across
+ * duplicates is one offer, not an ambiguity.
+ */
+function bareHeadCandidates(
+  cards: ProductCard[], token: string,
+): Array<{ card: ProductCard; price: string; value: number }> {
+  const stem = stemTerm(token);
+  const byBase = new Map<string, { card: ProductCard; price: string; value: number }>();
+  for (const c of cards) {
+    if (isComboBundle(c.title) || isBundleForm(c.title)) continue;
+    if (!titleTerms(c.title).map((t) => stemTerm(t)).includes(stem)) continue;
+    const price = singleVariantPrice(c);
+    const value = price ? moneyValue(price) : null;
+    if (!price || value === null) continue;
+    const base = baseProductTitle(c.title);
+    if (!byBase.has(base)) byBase.set(base, { card: c, price, value });
+  }
+  const tied = [...byBase.values()].sort((a, b) => a.value - b.value);
+  // A category adjective alone ("two cooling total?") is not a
+  // product name: the token must be some candidate's head noun.
+  if (!tied.some((x) => headTermOf(x.card.title) === stem)) return [];
+  return tied.length > 1 && new Set(tied.map((x) => x.value)).size > 1
+    ? tied.slice(0, 4) : [];
+}
+
+const BARE_HEAD_FILLER = new Set(['ek', 'aik', 'one', 'do', 'teen', 'char',
+  'chaar', 'panch', 'paanch', 'chhe', 'chay', 'saat', 'aath', 'nau', 'das',
+  'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
+  'wala', 'wali', 'walay', 'bhi', 'sirf', 'only', 'the', 'a', 'an', 'please',
+  'total', 'kitna', 'kitne', 'kitni', 'price', 'cost', 'qeemat', 'keemat',
+  'hoga', 'hogi', 'hai', 'hain', 'ka', 'ki', 'ke', 'batao', 'bata', 'mujhe',
+  'chahiye', 'lun', 'lunga', 'loonga', 'loon', 'lena', 'how', 'much',
+  'for', 'mein', 'par', 'se', 'to', 'of', 'kya', 'kia']);
+function bareHeadToken(text: string): string | null {
+  const toks = (text || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
+    .split(/\s+/).filter((w) => w.length > 2 && !BARE_HEAD_FILLER.has(w)
+      && !/^\d+$/.test(w));
+  return toks.length === 1 ? toks[0] : null;
 }
 
 /** Priced offer of one base product: every evidenced form — single
@@ -8491,10 +8787,26 @@ function bindForQuantity(
  * keyed on parseRequestedQuantity missed it and it declined.
  */
 export function isMultiItemTotalAsk(message: string): boolean {
-  const m = (message || '').toLowerCase();
+  // Excluded item ("bandana ke baghair vest aur mat total",
+  // brain48) is not a total segment.
+  const m = (message || '').toLowerCase()
+    .replace(/\b[a-z][a-z-]*(?:\s+[a-z][a-z-]*)?\s+(?:ke baghair|ke ilawa|ke siwa|ko chor kar|ko chhor kar)\b/g, ' ');
   // A negated item is not part of any total ("kurta nahi chahiye,
-  // sirf dupatta ka price" totalled both live, brain12).
-  if (NEGATED_PRODUCT_CLAUSE.test(m)) return false;
+  // sirf dupatta ka price" totalled both live, brain12) — but a
+  // negation beside TWO requested items is their total (brain46:
+  // "vest nahi chahiye, mat aur bandana ka total" answered one
+  // price). The builder drops the negated segment and nulls
+  // unless both requested segments bind distinct products.
+  if (NEGATED_PRODUCT_CLAUSE.test(m)) {
+    if (!/\btotal\b/.test(m) || !/\b(aur|and|plus)\b/.test(m)) return false;
+    const liveSegs = m.split(/\b(?:aur|and|plus)\b|\+|,/)
+      .map((x) => x.trim()).filter((x) => /[a-z]/.test(x)
+        && !isNegatedClause(x)
+        && x.replace(/[^a-z ]/g, ' ').split(/\s+/)
+          .some((w) => w.length > 2
+            && !/^(total|batao|bata|sirf|only|just|the|please)$/.test(w)));
+    if (liveSegs.length < 2) return false;
+  }
   if (!/\b(total|kitna|kitne|kitni|how much|price|cost|qeemat|keemat|hoga|hogi|hisaab|hisab|bill|parega|padega|banega)\b/.test(m)) return false;
   if (/\b(compare|difference|farq|behtar|vs\.?|versus|cheaper|cheapest)\b/.test(m)) return false;
   if (!/\b(aur|and|plus)\b|\+|\bke sath\b|\bke saath\b/.test(m)) return false;
@@ -8540,12 +8852,21 @@ export function buildMultiItemTotalReply(
   // unit, not a segment boundary — splitting on that aur left a
   // bare "ek" segment and nulled the total.
   const m = (message || '').toLowerCase()
-    .replace(/\b(ek|aik|one)\s+(aur|more)\b/g, '$1');
+    .replace(/\b(ek|aik|one)\s+(aur|more)\b/g, '$1')
+    // Excluded item (brain48: "vest ke ilawa mat aur bandana
+    // total" served the vest+bandana bundle; "bandana ke
+    // baghair vest aur mat" canned): the ke-baghair/ke-ilawa
+    // phrase names what is NOT in the total — drop it before
+    // segmenting so it can neither bind nor match a bundle part.
+    .replace(/\b[a-z][a-z-]*(?:\s+[a-z][a-z-]*)?\s+(?:ke baghair|ke ilawa|ke siwa|ko chor kar|ko chhor kar)\b/g, ' ');
   if (!/\b(total|kitna|kitne|kitni|how much|price|cost|qeemat|keemat|hoga|hogi|hisaab|hisab|bill|parega|padega|banega)\b/.test(m)) return null;
   if (/\b(compare|difference|vs\.?|versus|cheaper|cheapest|too expensive|expensive|discount|warranty|guarantee)\b/.test(m)) return null;
   // Negated segment ("vest nahi chahiye, sirf mat...") is a
-  // product switch, never a two-item total (brain12).
-  if (NEGATED_PRODUCT_CLAUSE.test(m)) return null;
+  // product switch, never a two-item total (brain12) — unless
+  // two requested items survive the negation filter below
+  // (brain46 negation + pair total). One surviving segment
+  // still nulls at the segments.length check.
+  if (NEGATED_PRODUCT_CLAUSE.test(m) && !/\btotal\b/.test(m)) return null;
   let segments = m
     .replace(/\b(ka|ki|ke)?\s*(total|kitna|kitne|kitni|qeemat|keemat|price|cost|hoga|hogi|honge|hai|hain|kya|kia|parega|padega|banega|hisaab|hisab|bill)\b/g, ' ')
     .split(/\b(?:aur|and|plus)\b|\+|,|\bke sath\b|\bke saath\b/)
@@ -8739,7 +9060,17 @@ export function buildMultiItemTotalReply(
     // but a listed bundle card's parts are exactly the two named
     // items. Both standalone -> normal sum below wins untouched;
     // a kit with extra parts never quotes as a two-item total.
-    if (segments.length === 2) {
+    const segQty42 = segments.map((seg) => {
+      const clean = seg.replace(/\b\d[- ]?pack\b/g, ' ');
+      const q = clean.match(/\b(\d{1,2})\b/)
+        || clean.match(/\b(two|three|four|five|six|seven|eight|nine|ten|do|teen|char|chaar|panch|paanch|chhe|chay|saat|aath|nau|das)\b/);
+      return q ? (parseInt(q[1], 10) || QTY_WORDS[q[1]] || QTY_WORDS_RU[q[1]] || 1) : 1;
+    });
+    // A pack-named segment ("vest 2-pack aur ek bandana pack",
+    // brain45) prices its listed pack forms in the normal sum
+    // below — the bundle card is not that total.
+    if (segments.length === 2 && segQty42.every((q) => q === 1)
+      && !segments.some((s) => /\bpacks?\b/.test(s))) {
       const allTitleToks = new Set(priced.flatMap((c) => titleTerms(c.title)));
       const segDistinct = segToksAll.map((toks) =>
         [...new Set(toks.filter((t) => allTitleToks.has(t)))]);
@@ -8755,13 +9086,44 @@ export function buildMultiItemTotalReply(
             const parts = card.title.split(/\s\+\s/)
               .map((part) => titleTerms(part.replace(/\bbundle\b/gi, ' ')));
             if (parts.length !== 2) continue;
-            const match = (part: string[], d: string[]) =>
-              d.some((t) => part.includes(t));
-            if (!((match(parts[0], segDistinct[0])
-                && match(parts[1], segDistinct[1]))
-              || (match(parts[0], segDistinct[1])
-                && match(parts[1], segDistinct[0])))) continue;
+            // Matched token must be distinctive to that part:
+            // "cooling mat and bandana" matched the vest+bandana
+            // bundle via the shared category word "cooling"
+            // (brain42) -- a token in both parts names neither.
+            const match = (part: string[], other: string[], d: string[]) =>
+              d.some((t) => part.includes(t) && !other.includes(t));
+            if (!((match(parts[0], parts[1], segDistinct[0])
+                && match(parts[1], parts[0], segDistinct[1]))
+              || (match(parts[0], parts[1], segDistinct[1])
+                && match(parts[1], parts[0], segDistinct[0])))) continue;
             const missingName = segDistinct[hasStandalone.findIndex((x) => !x)].join(' ');
+            // Pack-only form of the missing item (brain47: wording
+            // claimed no separate bandana while the Cooling
+            // Bandana 2-Pack card exists): name the pack and the
+            // separate-forms equation beside the bundle total.
+            const missingToks = segDistinct[hasStandalone.findIndex((x) => !x)];
+            const packCard47 = priced.find((c) => !isComboBundle(c.title)
+              && isBundleForm(c.title) && c.price && !c.price.includes('–')
+              && missingToks.every((t) => titleTerms(c.title).includes(t)));
+            const otherToks = segDistinct[hasStandalone.findIndex((x) => x)];
+            const otherCard47 = otherToks ? priced.find((c) =>
+              !isComboBundle(c.title) && !isBundleForm(c.title)
+              && singleVariantPrice(c)
+              && otherToks.every((t) => titleTerms(c.title).includes(t))) : undefined;
+            const otherPrice47 = otherCard47 ? singleVariantPrice(otherCard47) : null;
+            const packValue47 = packCard47?.price ? moneyValue(packCard47.price) : null;
+            const otherValue47 = otherPrice47 ? moneyValue(otherPrice47) : null;
+            const bundleValue47 = card.price ? moneyValue(card.price) : null;
+            if (packCard47 && packCard47.price && packValue47 !== null
+              && otherPrice47 && otherValue47 !== null && bundleValue47 !== null
+              && currencyOf(packCard47.price) === currencyOf(card.price)) {
+              const cur47 = currencyOf(card.price);
+              const separate47 = `${cur47}${money2(otherValue47 + packValue47)}`;
+              const cheaper47 = bundleValue47 < otherValue47 + packValue47;
+              return language === 'roman-urdu'
+                ? `Dono mila kar listed bundle hai — ${cleanDisplayTitle(card.title)} ${card.price} hai, yehi combined total hai. Alag single ${missingName} listed nahi hai; sirf ${cleanDisplayTitle(packCard47.title)} ${packCard47.price} listed hai, to alag alag lene par ${otherPrice47} + ${packCard47.price} = ${separate47} parega${cheaper47 ? ' — bundle sasta hai' : ''}.`
+                : `Together they are listed as a bundle — the ${cleanDisplayTitle(card.title)} is ${card.price}, and that is the combined total. A separate single ${missingName} is not listed; only the ${cleanDisplayTitle(packCard47.title)} at ${packCard47.price} is listed, so buying separately would be ${otherPrice47} + ${packCard47.price} = ${separate47}${cheaper47 ? ' — the bundle is cheaper' : ''}.`;
+            }
             return language === 'roman-urdu'
               ? `Dono mila kar listed bundle hai — ${cleanDisplayTitle(card.title)} ${card.price} hai. Alag single ${missingName} yahan listed nahi hai, is liye combined total bundle wala hi hai.`
               : `Together they are listed as a bundle — the ${cleanDisplayTitle(card.title)} is ${card.price}. A separate single ${missingName} is not listed here, so the bundle price is the combined total.`;
@@ -8770,7 +9132,34 @@ export function buildMultiItemTotalReply(
       }
     }
   }
+  // Bare shared-head segment (brain47: "do vest aur ek hammock"
+  // totalled only the Cat Window Hammock): remember the tied
+  // candidates so the final answer quotes every tied total and
+  // asks which one — never a silent pick. Category context from
+  // the other segment resolves it only when exactly one candidate
+  // shares a non-species context term ("vest aur mat" -> cooling
+  // mat); species words (dog/cat) never resolve it, a vest buyer
+  // may still mean the cat product.
+  let ambiguous47: {
+    token: string;
+    candidates: Array<{ card: ProductCard; price: string; value: number }>;
+  } | null = null;
+  for (const [segIdx47, seg47] of segments.entries()) {
+    const token47 = bareHeadToken(seg47);
+    if (!token47) continue;
+    const candidates47 = bareHeadCandidates(priced, token47);
+    if (!candidates47.length) continue;
+    const ctx47 = new Set([...(segContext[segIdx47] || [])]
+      .filter((t) => !/^(dog|cat|pet|puppy|kitten)$/.test(t)
+        && t !== stemTerm(token47)));
+    const ctxMatched47 = candidates47.filter((cand) =>
+      titleTerms(cand.card.title).some((t) => ctx47.has(stemTerm(t))));
+    if (ctxMatched47.length === 1) continue;
+    ambiguous47 = { token: token47, candidates: candidates47 };
+    break;
+  }
   const items: Array<{ qty: number; title: string; label: string; price: string; value: number; valueHigh?: number; addends: string[] }> = [];
+  const packNotes: string[] = [];
   const seenBases = new Set<string>();
   for (const [segIndex, segment] of segments.entries()) {
     const qtyMatch = segment.match(/\b(\d{1,2})\b/)
@@ -8873,6 +9262,15 @@ export function buildMultiItemTotalReply(
         continue;
       }
     }
+    // Bare-head segment whose candidates ALL carry the token as
+    // head ("ek shirt aur ek jacket" — Rain/Trail Jacket) binds
+    // to nothing and the whole total canned (brain47): price the
+    // cheapest candidate as the placeholder item; the ambiguity
+    // note below quotes every tied total and asks which one.
+    if (!bound.length && ambiguous47
+      && bareHeadToken(segment) === ambiguous47.token) {
+      bound = [ambiguous47.candidates[0].card];
+    }
     if (!bound.length) return null;
     const anchor = bound.find((c) => singleVariantPrice(c)) || bound[0];
     const base = baseProductTitle(anchor.title);
@@ -8965,6 +9363,60 @@ export function buildMultiItemTotalReply(
       }
     }
     const formList = [...forms.values()].filter((f) => f.size <= qty);
+    // Pack-count quantity ("ek vest aur do bandana pack, total",
+    // brain45): a quantity beside a pack NOUN counts packs, not
+    // units — qty 2 was composed as one 2-Pack and the total
+    // understated by a whole pack. A digit size label ("vest
+    // 2-pack") is the pack's size, never a count; plural
+    // "two packs" is a count.
+    {
+      const sizeLabel = segment.match(/\b(\d)[- ]?pack\b/);
+      const packNounCount = qty > 1 && /\bpacks?\b/.test(segment)
+        && !(sizeLabel && parseInt(sizeLabel[1], 10) === qty
+          && !/\bpacks\b/.test(segment));
+      if (packNounCount) {
+        const packForm = [...forms.values()].filter((f) => f.size >= 2)
+          .sort((a, b) => a.size - b.size)[0];
+        if (packForm) {
+          items.push({
+            qty, title: anchor.title,
+            label: `${qty} x ${packForm.label}`,
+            price: `${currencyOf(packForm.price)}${money2(packForm.value * qty)}`,
+            value: packForm.value * qty,
+            addends: Array.from({ length: qty }, () => packForm.price),
+          });
+          continue;
+        }
+      }
+    }
+    // Pack-only product (brain42: "mat aur bandana mila kar
+    // kitna?" answered mat-only -- bandana exists only as a
+    // 2-Pack card, no single, so the segment nulled the whole
+    // total): price the listed pack form, labelled, with the
+    // single-not-listed note. Quantity under the pack size
+    // still buys the pack; quantity the pack cannot compose
+    // exactly rounds up to whole packs, stated honestly.
+    if (!singlePrice) {
+      const packForms = [...forms.values()].filter((f) => f.size >= 2)
+        .sort((a, b) => a.size - b.size);
+      const packForm = packForms[0];
+      if (packForm && (qty < packForm.size
+        || qty % packForm.size !== 0)) {
+        const packs = Math.max(1, Math.ceil(qty / packForm.size));
+        const units = packs * packForm.size;
+        items.push({
+          qty, title: anchor.title,
+          label: packs > 1 ? `${packs} x ${packForm.label}` : packForm.label,
+          price: `${currencyOf(packForm.price)}${money2(packForm.value * packs)}`,
+          value: packForm.value * packs,
+          addends: Array.from({ length: packs }, () => packForm.price),
+        });
+        packNotes.push(language === 'roman-urdu'
+          ? `Alag single listed nahi hai, is liye ${cleanDisplayTitle(packForm.label)} wala price liya hai${units > qty ? ` (${qty} ke liye ${units} ho jayenge)` : ''}.`
+          : `A separate single is not listed here, so the ${cleanDisplayTitle(packForm.label)} price is used${units > qty ? ` (${units} units for the ${qty} asked)` : ''}.`);
+        continue;
+      }
+    }
     if (!formList.length) return null;
     const best: Array<{ cost: number; parts: Form[] } | null> =
       Array.from({ length: qty + 1 }, () => null);
@@ -9017,9 +9469,28 @@ export function buildMultiItemTotalReply(
       ? ' Shipping free listed hai, is liye total yehi rahega.'
       : ' Shipping is listed as free, so that is the delivered total.')
     : '';
+  let ambiguityNote = '';
+  if (ambiguous47 && totalHigh <= total + 0.001) {
+    const chosen47 = items.find((i) => ambiguous47!.candidates
+      .some((cand) => baseProductTitle(cand.card.title)
+        === baseProductTitle(i.title)));
+    if (chosen47) {
+      const options47 = ambiguous47.candidates.map((cand) => {
+        const altTotal47 = total - chosen47.value
+          + cand.value * chosen47.qty;
+        return `${cleanDisplayTitle(cand.card.title)} (${cand.price})`
+          + ` — total ${cur}${money2(altTotal47)}`;
+      }).join('; ');
+      ambiguityNote = language === 'roman-urdu'
+        ? ` Note: yahan "${ambiguous47.token}" naam ke ${ambiguous47.candidates.length} products listed hain, is liye dono totals ye hain: ${options47}. Aap konsa wala keh rahe hain?`
+        : ` Note: ${ambiguous47.candidates.length} listed products match "${ambiguous47.token}", so both totals are: ${options47}. Which one did you mean?`;
+    }
+  }
   return (language === 'roman-urdu'
     ? `Total ${totalText} hoga — ${desc}: ${equation}.`
-    : `That would be ${totalText} in total — ${desc}: ${equation}.`) + shippingNote;
+    : `That would be ${totalText} in total — ${desc}: ${equation}.`)
+    + ambiguityNote
+    + (packNotes.length ? ` ${packNotes.join(' ')}` : '') + shippingNote;
 }
 
 
@@ -9305,6 +9776,30 @@ function buildQuantityAnswerInner(
   if (multi) return multi;
   const qty = parseRequestedQuantity(message);
   if (!qty || qty < 2) return null;
+  // Bare shared head, one product asked (brain47: "do hammock ka
+  // total" quoted only the Cat Window Hammock): quote every tied
+  // product's quantity total and ask which — never a silent pick.
+  if (!/\b(aur|and|plus|pack|packs)\b/i.test(message)) {
+    const token47 = bareHeadToken(message);
+    const candidates47 = token47
+      ? bareHeadCandidates(dedupeRichestCards(cards.filter((c) => c.price)), token47)
+      : [];
+    if (token47 && candidates47.length) {
+      const options47 = candidates47.map((cand) => {
+        const pack47 = packVariantPrice(cand.card, qty);
+        const packValue47 = pack47 ? moneyValue(pack47.price) : null;
+        if (pack47 && packValue47 !== null
+          && packValue47 < cand.value * qty) {
+          return `${cleanDisplayTitle(cand.card.title)} ${qty}-Pack (${pack47.price}) — total ${pack47.price}`;
+        }
+        const total47 = `${currencyOf(cand.price)}${money2(cand.value * qty)}`;
+        return `${qty} × ${cleanDisplayTitle(cand.card.title)} (${cand.price}) — total ${total47}`;
+      }).join('; ');
+      return language === 'roman-urdu'
+        ? `Yahan "${token47}" naam ke ${candidates47.length} products listed hain, is liye dono totals ye hain: ${options47}. Aap konsa wala keh rahe hain?`
+        : `${candidates47.length} listed products match "${token47}", so both totals are: ${options47}. Which one did you mean?`;
+    }
+  }
   // Comparison/objection flows own those phrasings. A bulk/
   // discount word beside a quantity ("10 vests, bulk discount
   // milega? total kitna?") is a quantity-total ask first — the
@@ -9382,6 +9877,12 @@ function buildQuantityAnswerInner(
     'piece', 'pieces', 'rate', 'wahi', 'rahe', 'rahega', 'rahegi',
     'har', 'doston', 'dost', 'logon', 'banday', 'bande', 'zyada', 'pare', 'bane',
     'hon', 'hoon', 'ho', 'ge', 'ga', 'gi',
+    // brain46: percent/kya named phantom products and nulled
+    // the bulk-discount total; animal nouns likewise (2 dogs
+    // ke liye vest total — dogs is not the product).
+    'percent', 'percentage', 'off', 'kya', 'kia', 'dogs', 'dog',
+    'cats', 'cat', 'pets', 'pet', 'kutte', 'billi', 'puppies',
+    'kittens', 'dono', 'donon', 'types', 'type',
   ]);
   const namedTerms = Array.from(new Set(
     message.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
@@ -9436,6 +9937,36 @@ function buildQuantityAnswerInner(
   const base = baseProductTitle(anchor.title);
   const single = priced.find((c) => !isBundleForm(c.title)
     && baseProductTitle(c.title) === base);
+  // Pack-count quantity, single item (brain46: "do bandana
+  // pack" totalled one 2-Pack A$24.95; "paanch bandana pack"
+  // canned — brain45 fixed the multi-item shape only). A qty
+  // beside a product word + pack noun counts PACKS; the digit
+  // size label ("vest 2-pack") has no product word between the
+  // number and "pack" and is never a count.
+  {
+    const mLow46 = (message || '').toLowerCase();
+    const packCountMatch = mLow46.match(
+      /\b(do|teen|char|chaar|panch|paanch|chhe|saat|aath|nau|das|two|three|four|five|six|seven|eight|nine|ten|[2-9]|10)\s+([a-z][a-z-]*)\s+(packs?)\b/);
+    if (packCountMatch && qty >= 2) {
+      const packCard46 = priced.find((c) => !isComboBundle(c.title)
+        && packSizeOf(c.title) && baseProductTitle(c.title) === base
+        && c.price && !c.price.includes('\u2013'));
+      const variantPack46 = !packCard46
+        ? [single, anchor].filter(Boolean)
+          .map((c) => packVariantPrice(c as ProductCard, 2)).find(Boolean)
+        : null;
+      const packPrice46 = packCard46?.price || variantPack46?.price || null;
+      const packValue46 = packPrice46 ? moneyValue(packPrice46) : null;
+      if (packPrice46 && packValue46 !== null) {
+        const cur46 = currencyOf(packPrice46);
+        const total46 = `${cur46}${money2(packValue46 * qty)}`;
+        const title46 = cleanDisplayTitle((packCard46 || anchor).title);
+        return language === 'roman-urdu'
+          ? `Total ${total46} hoga \u2014 ${qty} \u00d7 ${title46} (${packPrice46} har pack): ${qty} \u00d7 ${packPrice46} = ${total46}.`
+          : `That would be ${total46} in total \u2014 ${qty} \u00d7 the ${title46} (${packPrice46} per pack): ${qty} \u00d7 ${packPrice46} = ${total46}.`;
+      }
+    }
+  }
   // Named size variant ("2 XL cooling mat ka total"): the XL
   // variant price is the unit price, never the cheapest variant
   // (brain24 fixture: XL A$64.95 totalled at M A$49.95).
@@ -9611,6 +10142,31 @@ function buildQuantityAnswerInner(
       return `${capQty} ka total ${totalText} hai — ye ${packTitle} hai${savingRu}.`;
     }
     return `${capQty} would be ${totalText} in total — that's the ${packTitle}${saving}.`;
+  }
+  // Pack-only product, unit quantity not divisible by the pack
+  // size (brain46: "paanch bandana" canned — no single is
+  // listed, only the 2-Pack): cheapest listed route is
+  // ceil(qty/packSize) packs, stated plainly with the unit
+  // count actually received — never a silent round-up.
+  {
+    const packOnlyCard = priced.find((c) => !isComboBundle(c.title)
+      && packSizeOf(c.title) && baseProductTitle(c.title) === base
+      && c.price && !c.price.includes('\u2013'));
+    const packOnlySize = packOnlyCard ? packSizeOf(packOnlyCard.title) : null;
+    const hasSingleForm = !!(single && singleVariantPrice(single));
+    if (packOnlyCard && packOnlySize && !hasSingleForm && qty % packOnlySize !== 0) {
+      const packsNeeded46 = Math.ceil(qty / packOnlySize);
+      const packValue46 = moneyValue(packOnlyCard.price);
+      if (packValue46 !== null) {
+        const cur46 = currencyOf(packOnlyCard.price as string);
+        const total46 = `${cur46}${money2(packValue46 * packsNeeded46)}`;
+        const title46 = cleanDisplayTitle(packOnlyCard.title);
+        const units46 = packsNeeded46 * packOnlySize;
+        return language === 'roman-urdu'
+          ? `${capQty} ke liye single listed nahi hai, sirf ${title46} (${packOnlyCard.price}) listed hai \u2014 ${packsNeeded46} pack lene par ${units46} milen ge aur total ${total46} hoga: ${packsNeeded46} \u00d7 ${packOnlyCard.price} = ${total46}.`
+          : `No single is listed for ${qtyWord}, only the ${title46} (${packOnlyCard.price}) \u2014 ${packsNeeded46} packs give you ${units46} and come to ${total46}: ${packsNeeded46} \u00d7 ${packOnlyCard.price} = ${total46}.`;
+      }
+    }
   }
   if (opts.requirePack) return null;
   const singleOnlyPrice = sizedSinglePrice || (single ? singleVariantPrice(single) : null);
@@ -10103,6 +10659,17 @@ export function buildReturnPolicyAnswer(
       }
       return parts.join(' ') + timingSentence;
     }
+    // Faulty ask but no faulty fact listed (brain46: "product
+    // kharab nikla to paisay wapas milenge?" served the
+    // wrong-size exchange policy as the answer): lead with the
+    // honest not-listed, scope the exchange terms to wrong size.
+    if (faultyAsk && !faulty) {
+      parts.push('Item kharab/faulty niklay to refund ya replacement ki tafseel yahan listed nahi hai, is liye main paisay wapas ka wada nahi kar sakta \u2014 team se confirm kar dein, main connect kar dunga.');
+      if (exchangeDays) {
+        parts.push(`Jo listed hai woh sirf size ghalat honay par ${exchangeDays[1]} din ke andar exchange hai${customerPaysPostage ? ', return postage aap ko dena hota hai' : ''}${replacementFree ? ' aur replacement free bheja jata hai' : ''} \u2014 ye faulty case ki policy nahi hai.`);
+      }
+      return parts.join(' ') + timingSentence;
+    }
     if (exchangeDays) {
       parts.push(`Size ghalat ho jaye to delivery ke ${exchangeDays[1]} din ke andar exchange ho jata hai`
         + `${customerPaysPostage ? ', lekin return postage aap ko khud dena hota hai' : ''}`
@@ -10129,6 +10696,13 @@ export function buildReturnPolicyAnswer(
     const parts = [`If your item arrives faulty or damaged, ${faultyPhoto ? 'send us a photo and ' : ''}we will offer a ${faultyRefund ? 'refund or replacement' : 'replacement'}.`];
     if (exchangeDays && customerPaysPostage) {
       parts.push(`The return-postage rule applies to wrong-size exchanges within ${exchangeDays[1]} days — for a faulty item the team will confirm from your photo.`);
+    }
+    return parts.join(' ') + timingSentence;
+  }
+  if (faultyAsk && !faulty) {
+    const parts = ['A refund or replacement for a faulty/damaged item is not listed here, so I cannot promise your money back \u2014 please confirm with the team and I can connect you.'];
+    if (exchangeDays) {
+      parts.push(`What is listed is only a wrong-size exchange within ${exchangeDays[1]} days${customerPaysPostage ? ', with return postage at your cost' : ''}${replacementFree ? ' and the replacement sent free' : ''} \u2014 that is not a faulty-item policy.`);
     }
     return parts.join(' ') + timingSentence;
   }
@@ -10177,6 +10751,15 @@ export function returnPolicyNotListedReply(
   const m = (message || '').toLowerCase();
   const faultyAsk = /\b(faulty|damaged|defective|kharab|phati|phata|phate|torn|ripped|tooti|toota|cracked|shattered|smashed)\b/.test(m) || /\bmoney[- ]back\b/.test(m) || /\b(paisay|paisa|paise)\s+(wapis|wapas)\b/.test(m);
   const timingAsk = /\b(kitne din|kitna time|how many days|how long|kab tak)\b/.test(m);
+  // Size-exchange ask on a tenant with no exchange policy
+  // listed (brain48 apparel proof): name the missing policy
+  // honestly instead of the canned decline.
+  const exchangeAsk = /\b(exchange|size)\b/.test(m) && !faultyAsk;
+  if (exchangeAsk) {
+    return language === 'roman-urdu'
+      ? 'Sach ye hai ke size exchange ki tafseel yahan listed nahi hai, is liye main exchange ka wada nahi kar sakta. Team exact process confirm kar degi — chahein to main aap ko team se connect kar dun?'
+      : "Honestly, a size exchange is not listed in the information here, so I cannot promise one. The team can confirm the exact process — want me to connect you with them?";
+  }
   if (language === 'roman-urdu') {
     return faultyAsk
       ? `Sach ye hai ke faulty ya damaged item par refund/replacement ki tafseel yahan listed nahi hai${timingAsk ? ' aur refund kitne din mein process hota hai ye muddat bhi listed nahi hai' : ''}, is liye main andaza nahi lagaunga. Team exact process confirm kar degi — chahein to main aap ko team se connect kar dun?`
@@ -11872,7 +12455,11 @@ export function everydayParaphraseReply(
       // product" canned). Negated/aadhi shapes keep their flows.
       if (/\b(se mehenga|se zyada price|pricier|more expensive|se sasta|cheaper than)\b/.test(m)
         && !/\b(nahi|nahin|aadhi|adhi|half)\b/.test(m)
-        && !/\bsab se\b/.test(m)) {
+        && !/\bsab se\b/.test(m)
+        // Pairwise compare ("which is more expensive, the vest
+        // or the mat?", brain45) is not pricier-than-anchor —
+        // the pairwise composer below owns it.
+        && !(/\b(which|konsa|konsi)\b/.test(m) && /\b(or|aur|ya)\b/.test(m))) {
         const pricier = /\b(se mehenga|se zyada price|pricier|more expensive)\b/.test(m);
         let anchorVal: number | null = null;
         let anchorTitle = '';
@@ -13013,7 +13600,10 @@ export function everydayParaphraseReply(
       : `Sorry your order is late.${tracking ? ' Tracking is provided once the order is dispatched, and the listed delivery estimate is 7-17 days after dispatch.' : ''} Send your order number and order details and the team will check the parcel status for you.`;
   }
   // Pickup / store address / support email contact asks.
-  if (/\b(pickup|pick up|collect in store|store se le|dukaan se le)\b/.test(m)) {
+  // Brain47: "store se khud pick kar sakta hun?" / "shop par aa
+  // kar product le sakta hun?" canned — self-pickup phrasings
+  // beyond the pickup noun belong to this honest handler.
+  if (/\b(pickup|pick up|collect in store|store se le|dukaan se le|khud pick|pick kar|pick karke|self[- ]?pick|collect kar|aa kar le|aa ke le|aakar le|khud aa kar|khud le sakta|khud le sakti)\b/.test(m)) {
     const line = kbLine(/\b(pickup|pick up|collect in store|click and collect)\b/i);
     return line
       ? (ru ? `Pickup ke baray mein yahan ye listed hai: ${line}.` : `On pickup, here is what is listed: ${line}.`)
@@ -13270,7 +13860,6 @@ export function everydayParaphraseReply(
   // hain?", "XL vest kab restock hoga?" answered price/card,
   // brain29).
   if (/\b(restock|out of stock|stock mein|stock me|kitne piece|how many left|in stock hai|stock hai)\b/.test(m)) {
-    const line = kbLine(/\b(restock|back in stock|in stock|out of stock)\b/i);
     const bound = bindForQuantity(cards, message, 1)
       .find((c) => !isComboBundle(c.title) && singleVariantPrice(c));
     const priceBit = bound
@@ -13278,18 +13867,57 @@ export function everydayParaphraseReply(
         ? ` ${cleanDisplayTitle(bound.title)} yahan listed hai — price ${singleVariantPrice(bound)} hai.`
         : ` The ${cleanDisplayTitle(bound.title)} is listed here at ${singleVariantPrice(bound)}.`)
       : '';
+    // Brain47 residual: the first KB line mentioning stock was a
+    // raw variant field ("Variant: XS / Single | Price: ... |
+    // Availability: In stock") dumped verbatim — for a mat ask it
+    // was the VEST variant. A crawled availability field is a
+    // snapshot, never a live promise, and another product's line
+    // is not this product's stock. Quote only a genuine stock
+    // sentence tied to the bound product; count/restock asks are
+    // honest-not-listed regardless.
+    const countAsk47 = /\b(kitne piece|how many left|restock)\b/.test(m);
+    const rawLine47 = kbLine(/\b(restock|back in stock|in stock|out of stock)\b/i);
+    const boundTerms47 = bound
+      ? titleTerms(bound.title).filter((t) => t.length >= 3) : [];
+    const line = !countAsk47 && rawLine47
+      && !/^(variant|availability|price|product)\s*:/i.test(rawLine47)
+      && !/\|\s*(price|availability)\s*:/i.test(rawLine47)
+      && (!bound || boundTerms47.some((t) =>
+        new RegExp(`\\b${t}\\b`, 'i').test(rawLine47)))
+      ? rawLine47 : null;
     if (line) {
       return ru
         ? `Stock ke baray mein yahan ye listed hai: ${line}.${priceBit}`
         : `On stock, here is what is listed: ${line}.${priceBit}`;
     }
-    return /\brestock\b/.test(m)
-      ? (ru
+    if (/\brestock\b/.test(m)) {
+      return ru
         ? `Restock ki date yahan listed nahi hai, is liye main andaza nahi lagaunga.${priceBit} Chahein to main team se confirm karwa dun?`
-        : `A restock date is not listed here, so I will not guess one.${priceBit} Shall I have the team confirm?`)
-      : (ru
+        : `A restock date is not listed here, so I will not guess one.${priceBit} Shall I have the team confirm?`;
+    }
+    if (/\b(kitne piece|how many left)\b/.test(m)) {
+      return ru
         ? `Stock mein kitne piece bache hain, ye tadaad yahan listed nahi hai, is liye main andaza nahi lagaunga.${priceBit}`
-        : `How many pieces are left in stock is not listed here, so I will not guess a count.${priceBit}`);
+        : `How many pieces are left in stock is not listed here, so I will not guess a count.${priceBit}`;
+    }
+    return ru
+      ? `${bound ? `${cleanDisplayTitle(bound.title)} ka ` : ''}live stock status yahan listed nahi hai, is liye main stock ka wada nahi kar sakta.${priceBit} Order page ya team se confirm kar dein — chahein to main team se confirm karwa dun?`
+      : `Live stock status${bound ? ` for the ${cleanDisplayTitle(bound.title)}` : ''} is not listed here, so I cannot promise stock.${priceBit} Please confirm on the order page or with the team — shall I have the team confirm?`;
+  }
+  // Gift card / voucher (brain48: "gift card hai aapke paas"
+  // and "voucher hai koi gift ke liye" answered gift-shipping
+  // address, never said the card itself is not listed).
+  if (/\b(gift card|gift voucher|voucher)\b/.test(m)) {
+    const noun = /\bgift card\b/.test(m) ? 'Gift card' : 'Voucher';
+    const line = kbLine(/\b(gift card|gift voucher|voucher)\b/i);
+    if (line && !/\b(not|no|nahi)\b[^.]{0,25}\b(gift card|voucher)\b/i.test(line)) {
+      return ru
+        ? `${noun} ke baray mein yahan ye listed hai: ${line}.`
+        : `On ${noun.toLowerCase()}s, here is what is listed: ${line}.`;
+    }
+    return ru
+      ? `${noun} yahan listed nahi hai, is liye main is ka wada nahi kar sakta. Gift ke liye product seedha lene wale ke address par bhejna listed tareeqa hai — chahein to listed products bata dun?`
+      : `A ${noun.toLowerCase()} is not listed here, so I cannot promise one. Sending a product straight to the recipient's address is the listed gift route — want me to share the listed products?`;
   }
   // Gift wrap ("gift wrapping free hai kya?" answered gift
   // shipping address, brain29).
@@ -13339,6 +13967,157 @@ export function everydayParaphraseReply(
         : `The most expensive listed product is the ${cleanDisplayTitle(top.card.title)} at ${top.price}. Lower-priced options are listed too — tell me your budget and I will share them.`;
     }
   }
+  // Budget-fit verdict for NAMED items (brain48: "150 dollar ke
+  // andar vest aur mat mil jayega", "mere paas 100 dollar hain,
+  // vest aur bandana aa jayega", "do vest 100 ke andar", "50 ke
+  // andar vest" canned / currency-lecture / card dump with no
+  // fit verdict). Total the named items from typed cards (pack
+  // variant / listed bundle when that is the cheaper listed
+  // form, bare-head ambiguity kept as both totals), then judge
+  // against the stated budget. A budget LIST ask names no item
+  // and never binds here; the remainder composer below keeps
+  // "aur kya aa sakta hai".
+  {
+    const budgetMatch48 = m.match(/\bbudget\s*(?:hai|is|:)?\s*(?:a\$|\$)?\s*(\d+(?:\.\d+)?)/)
+      || m.match(/\b(\d+(?:\.\d+)?)\s*(?:dollar|dollars|\$|aud)?\s*(?:ke budget|ke andar)\b/)
+      || m.match(/\b(\d+(?:\.\d+)?)\s*(?:dollar|dollars)\s*(?:mein|me)\b/)
+      || m.match(/\bmere paas\s*(?:a\$|\$)?\s*(\d+(?:\.\d+)?)\s*(?:dollar|dollars)?\b/)
+      || m.match(/\b(?:under|within)\s*(?:a\$|\$)?\s*(\d+(?:\.\d+)?)\b[^?]{0,40}\b(fit|aa jayega|aa jayenge|mil jayega|mil jayenge)\b/);
+    if (budgetMatch48 && !saas && pricedSingles.length
+      && /\b(aa jayega|aa jayenge|aa jayegi|mil jayega|mil jayenge|mil jayegi|fit|budget|andar)\b/.test(m)
+      && !/\b(aur kya|kya aa sakta|kya aa sakti|darmiyan|darmiyaan|beech|sab se sasta|cheapest)\b/.test(m)) {
+      const budget48 = Number(budgetMatch48[1]);
+      const cleaned48 = m
+        .replace(/\bmere paas\s*(?:a\$|\$)?\s*\d+(?:\.\d+)?\s*(?:dollar|dollars)?\s*(?:hain|hai)?\b/g, ' ')
+        .replace(/\bbudget\s*(?:hai|is|:)?\s*(?:a\$|\$)?\s*\d+(?:\.\d+)?\s*(?:hai|hain)?\b/g, ' ')
+        .replace(/\b\d+(?:\.\d+)?\s*(?:dollar|dollars|\$|aud)?\s*(?:ke budget mein|ke budget me|ke andar|dollar ke andar|dollar mein|dollar me)\b/g, ' ')
+        .replace(/\b(?:under|within)\s*(?:a\$|\$)?\s*\d+(?:\.\d+)?\b/g, ' ');
+      const FILLER48 = new Set(['mere', 'paas', 'hain', 'hai', 'dono', 'bhi',
+        'chahiye', 'chaiye', 'aa', 'jayega', 'jayenge', 'jayegi', 'mil',
+        'fit', 'andar', 'budget', 'dollar', 'dollars', 'ke', 'ki', 'ka',
+        'mein', 'me', 'ek', 'aik', 'one', 'the', 'a', 'an', 'kya', 'kia',
+        'hoga', 'hogi', 'total', 'wala', 'wali', 'walay', 'please',
+        'do', 'teen', 'char', 'chaar', 'panch', 'paanch', 'two', 'three',
+        'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']);
+      const singleBases48 = new Set(pricedSingles.map((x) => baseProductTitle(x.card.title)));
+      const pool48 = [...pricedSingles, ...dedupeRichestCards(cards)
+        .filter((c) => !isComboBundle(c.title) && packSizeOf(c.title)
+          && c.price && !c.price.includes('\u2013')
+          && !singleBases48.has(baseProductTitle(c.title)))
+        .map((c) => ({ card: c, price: c.price as string, value: moneyValue(c.price) }))
+        .filter((x): x is { card: ProductCard; price: string; value: number } => x.value !== null)];
+      const segs48 = cleaned48.split(/\b(?:aur|and|plus)\b|\+|,/)
+        .map((x) => x.trim())
+        .filter((x) => x.replace(/[^a-z ]/g, ' ').split(/\s+/)
+          .some((w) => w.length > 2 && !FILLER48.has(w)));
+      type Cand48 = { card: ProductCard; price: string; value: number; qty: number; lineValue: number };
+      const segCands48: Cand48[][] = [];
+      let boundAll48 = segs48.length >= 1 && segs48.length <= 3;
+      for (const seg of segs48) {
+        const qtyMatch48 = seg.match(/\b(\d{1,2})\b/)
+          || seg.match(/\b(two|three|four|five|six|seven|eight|nine|ten|do|teen|char|chaar|panch|paanch)\b/);
+        const qty48 = qtyMatch48
+          ? (parseInt(qtyMatch48[1], 10) || QTY_WORDS[qtyMatch48[1]] || QTY_WORDS_RU[qtyMatch48[1]] || 1) : 1;
+        const toks48 = seg.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+          .filter((w) => w.length > 2 && !FILLER48.has(w) && !/^\d+$/.test(w));
+        if (!toks48.length) { boundAll48 = false; break; }
+        const head48 = toks48[toks48.length - 1];
+        let cands48 = pool48.filter((x) =>
+          titleTerms(x.card.title).map((t) => stemTerm(t)).includes(stemTerm(head48)));
+        const extras48 = toks48.slice(0, -1);
+        if (cands48.length > 1 && extras48.length) {
+          const narrowed48 = cands48.filter((x) => extras48.some((t) =>
+            titleTerms(x.card.title).map((u) => stemTerm(u)).includes(stemTerm(t))));
+          if (narrowed48.length) cands48 = narrowed48;
+        }
+        // One entry per product family.
+        const distinct48: typeof cands48 = [];
+        for (const c of cands48) {
+          if (distinct48.some((d) => baseProductTitle(d.card.title) === baseProductTitle(c.card.title))) continue;
+          distinct48.push(c);
+        }
+        if (!distinct48.length) { boundAll48 = false; break; }
+        segCands48.push(distinct48.map((x) => {
+          const packVariant48 = qty48 > 1
+            ? (x.card.variantPrices || []).find((vp) => packSizeOf(vp.variant) === qty48)
+            : undefined;
+          const packPrice48 = packVariant48 ? moneyValue(packVariant48.price) : null;
+          const titlePack48 = packSizeOf(x.card.title);
+          const lineValue48 = packPrice48 !== null ? packPrice48
+            : titlePack48 && qty48 > 1
+              ? Math.ceil(qty48 / titlePack48) * x.value
+              : qty48 * x.value;
+          return { ...x, qty: qty48, lineValue: lineValue48 };
+        }));
+      }
+      if (boundAll48 && segCands48.length === segs48.length) {
+        const cur48 = currencyOf(segCands48[0][0].price);
+        // Listed bundle form: two named items, one with no
+        // standalone single (pack-only), bundle card parts are
+        // exactly those items and cheaper than separate forms.
+        let bundle48: { title: string; price: string; value: number } | null = null;
+        if (segs48.length === 2 && segCands48.every((c) => c.length === 1 && c[0].qty === 1)
+          && segCands48.some((c) => !!packSizeOf(c[0].card.title))) {
+          const heads48 = segCands48.map((c) =>
+            titleTerms(c[0].card.title).filter((t) => t.length > 2));
+          for (const card of dedupeRichestCards(cards)) {
+            if (!isComboBundle(card.title) || !card.price || card.price.includes('\u2013')) continue;
+            const parts48 = card.title.split(/\s\+\s/)
+              .map((part) => titleTerms(part.replace(/\bbundle\b/gi, ' ')));
+            if (parts48.length !== 2) continue;
+            const match48 = (part: string[], other: string[], terms: string[]) =>
+              terms.some((t) => part.includes(t) && !other.includes(t));
+            if (!((match48(parts48[0], parts48[1], heads48[0])
+                && match48(parts48[1], parts48[0], heads48[1]))
+              || (match48(parts48[0], parts48[1], heads48[1])
+                && match48(parts48[1], parts48[0], heads48[0])))) continue;
+            const value48 = moneyValue(card.price);
+            const separate48 = segCands48[0][0].lineValue + segCands48[1][0].lineValue;
+            if (value48 !== null && value48 < separate48) {
+              bundle48 = { title: card.title, price: card.price, value: value48 };
+            }
+          }
+        }
+        const combos48: Array<{ label: string; total: number }> = [];
+        if (bundle48) {
+          combos48.push({ label: cleanDisplayTitle(bundle48.title), total: bundle48.value });
+        } else {
+          const walk48 = (i: number, parts: string[], total: number) => {
+            if (combos48.length >= 4) return;
+            if (i === segCands48.length) {
+              combos48.push({ label: parts.join(' + '), total });
+              return;
+            }
+            for (const c of segCands48[i]) {
+              walk48(i + 1,
+                [...parts, `${cleanDisplayTitle(c.card.title)}${c.qty > 1 ? ` x${c.qty}` : ''} (${cur48}${money2(c.lineValue)})`],
+                total + c.lineValue);
+            }
+          };
+          walk48(0, [], 0);
+        }
+        if (combos48.length) {
+          const verdict48 = (total: number) => total <= budget48
+            ? (ru
+              ? `${cur48}${money2(total)} — ${budget48} dollar budget ke andar hai, ${cur48}${money2(budget48 - total)} bach jayenge`
+              : `${cur48}${money2(total)} — within your ${budget48} dollar budget, leaving ${cur48}${money2(budget48 - total)}`)
+            : (ru
+              ? `${cur48}${money2(total)} — ${budget48} dollar budget se ${cur48}${money2(total - budget48)} zyada hai`
+              : `${cur48}${money2(total)} — ${cur48}${money2(total - budget48)} over your ${budget48} dollar budget`);
+          if (combos48.length === 1) {
+            const only48 = combos48[0];
+            return ru
+              ? `${only48.total <= budget48 ? 'Ji haan' : 'Nahi'} — ${only48.label} ka total ${verdict48(only48.total)}.`
+              : `${only48.total <= budget48 ? 'Yes' : 'No'} — ${only48.label} totals ${verdict48(only48.total)}.`;
+          }
+          const lines48 = combos48.map((c) => `${c.label}: ${verdict48(c.total)}`).join('; ');
+          return ru
+            ? `Ye is par hai konsa wala matlab hai — ${lines48}. Aap konsa wala keh rahe hain?`
+            : `It depends which one you mean — ${lines48}. Which one did you mean?`;
+        }
+      }
+    }
+  }
   // Budget fit / budget remainder with a named product ("mera
   // budget 60 dollar hai, vest aa jayega?", "100 dollar mein
   // vest ke sath aur kya aa sakta hai?" canned, brain29).
@@ -13380,11 +14159,137 @@ export function everydayParaphraseReply(
   // Cheapest listed product RU/EN (\"sab se sasta product konsa
   // hai?\" canned-declined; EN cheapest already worked).
   if (pricedSingles.length && /\b(sab se sasta|sub se sasta|sabse sasta|cheapest|lowest[- ]priced|kam price wala|sasta wala|sasti wali)\b/.test(m)) {
-    const top = pricedSingles.slice(0, 3);
-    const list = top.map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
+    const singleBases = new Set(pricedSingles.map((x) => baseProductTitle(x.card.title)));
+    const packOnly = dedupeRichestCards(cards)
+      .filter((c) => !isComboBundle(c.title) && packSizeOf(c.title)
+        && c.price && !c.price.includes('\u2013')
+        && !singleBases.has(baseProductTitle(c.title)))
+      .map((c) => ({ card: c, price: c.price as string, value: moneyValue(c.price) }))
+      .filter((x): x is { card: ProductCard; price: string; value: number } => x.value !== null);
+    // Cheapest-except (brain46: "bandana ke ilawa sab se sasta"
+    // crowned the bandana; "except the vest" listed the vest):
+    // a named exclusion leaves the ranked pool entirely.
+    const exceptMatch = m.match(/\b([a-z][a-z-]*)\s+(?:ke ilawa|ko chor kar|ko chhor kar|ke siwa)\b/)
+      || m.match(/\bexcept(?:ing)?\s+(?:the\s+)?([a-z][a-z-]*)\b/)
+      || m.match(/\bother than\s+(?:the\s+)?([a-z][a-z-]*)\b/);
+    const exceptStem = exceptMatch ? stemTerm(exceptMatch[1]) : null;
+    const rankedAll = [...pricedSingles, ...packOnly]
+      .sort((a, b) => a.value - b.value);
+    const ranked = exceptStem
+      ? rankedAll.filter((x) => !titleTerms(x.card.title)
+          .map((t) => stemTerm(t)).includes(exceptStem))
+      : rankedAll;
+    if (ranked.length) {
+    // Tie honesty (brain44 live partial): several products share
+    // the lowest price (Roller/Paw Cleaner/Bandana 2-Pack all
+    // A$24.95) — crowning one and slicing the rest off at 3 hid
+    // tied products. Name every tie (cap 6, count the overflow);
+    // a single winner keeps the old wording.
+    const ties = ranked.filter((x) => x.value === ranked[0].value);
+    const shown = ranked.slice(0, Math.max(3, Math.min(ties.length, 6)));
+    const list = shown.map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
+    const overflow = ties.length - shown.filter((x) => x.value === ranked[0].value).length;
+    const moreBit = overflow > 0
+      ? (ru ? ` Isi price par ${overflow} aur listed products bhi hain.` : ` ${overflow} more listed products share this price.`)
+      : '';
+    if (ties.length > 1) {
+      return ru
+        ? `Sab se kam listed price ${ranked[0].price} hai, aur is price par ek se zyada products hain: ${list}.${moreBit} Konsa dekhna hai?`
+        : `The lowest listed price is ${ranked[0].price}, shared by more than one product: ${list}.${moreBit} Which would you like?`;
+    }
     return ru
-      ? `Sab se sasta listed product ${cleanDisplayTitle(top[0].card.title)} hai — ${top[0].price}. Kam price wale listed options ye hain: ${list}. Konsa dekhna hai?`
-      : `The cheapest listed product is the ${cleanDisplayTitle(top[0].card.title)} at ${top[0].price}. The lowest-priced listed options are: ${list}. Which would you like?`;
+      ? `Sab se sasta listed product ${cleanDisplayTitle(ranked[0].card.title)} hai — ${ranked[0].price}. Kam price wale listed options ye hain: ${list}. Konsa dekhna hai?`
+      : `The cheapest listed product is the ${cleanDisplayTitle(ranked[0].card.title)} at ${ranked[0].price}. The lowest-priced listed options are: ${list}. Which would you like?`;
+    }
+  }
+  // Brain45: budget RANGE + pairwise compare. A range ask
+  // (50 se 70 dollar ke darmiyan) fell through the under/tak
+  // budget shapes to the currency line; a pairwise compare
+  // (vest aur mat mein mehenga konsa) hit haggle boilerplate
+  // (mehenga is its trigger) instead of comparing the two named
+  // products. Pool includes pack-only products, like cheapest.
+  {
+    const singleBases45 = new Set(pricedSingles.map((x) => baseProductTitle(x.card.title)));
+    const pool45 = [...pricedSingles, ...dedupeRichestCards(cards)
+      .filter((c) => !isComboBundle(c.title) && packSizeOf(c.title)
+        && c.price && !c.price.includes('–')
+        && !singleBases45.has(baseProductTitle(c.title)))
+      .map((c) => ({ card: c, price: c.price as string, value: moneyValue(c.price) }))
+      .filter((x): x is { card: ProductCard; price: string; value: number } => x.value !== null)]
+      .sort((a, b) => a.value - b.value);
+    const rangeMatch = m.match(/\b(\d+(?:\.\d+)?)\s*(?:dollar|dollars|aud|\$)?\s*se\s*(\d+(?:\.\d+)?)\s*(?:dollar|dollars|aud|\$)?\s*(?:ke\s*)?(?:darmiyan|darmiyaan|beech)\b/)
+      || m.match(/\bbetween\s*(?:a\$|\$)?\s*(\d+(?:\.\d+)?)\s*(?:and|to|-)\s*(?:a\$|\$)?\s*(\d+(?:\.\d+)?)\b/);
+    if (rangeMatch && pool45.length) {
+      const lo = Math.min(Number(rangeMatch[1]), Number(rangeMatch[2]));
+      const hi = Math.max(Number(rangeMatch[1]), Number(rangeMatch[2]));
+      const inRange = pool45.filter((x) => x.value >= lo && x.value <= hi);
+      if (!inRange.length) {
+        return ru
+          ? `${lo} se ${hi} dollar ke darmiyan koi listed product nahi hai — sab se kam listed price ${cleanDisplayTitle(pool45[0].card.title)} ki ${pool45[0].price} hai. Range badal kar bata dein, main options bata dunga.`
+          : `Nothing listed is between ${lo} and ${hi} dollars — the lowest listed price is the ${cleanDisplayTitle(pool45[0].card.title)} at ${pool45[0].price}. Tell me a different range and I will share options.`;
+      }
+      const list = inRange.slice(0, 6)
+        .map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
+      return ru
+        ? `${lo} se ${hi} dollar ke darmiyan listed cheezein ye hain: ${list}. Konsi cheez ki tafseel bata dun?`
+        : `Listed items between ${lo} and ${hi} dollars are: ${list}. Which one would you like details on?`;
+    }
+    const pricier45 = /\b(mehenga|mehengi|mehnga|more expensive|pricier)\b/.test(m);
+    const cheaper45 = /\b(sasta|sasti|cheaper)\b/.test(m);
+    if ((pricier45 || cheaper45) && /\b(konsa|konsi|which)\b/.test(m)
+      && /\b(aur|and|or|ya)\b/.test(m)
+      && !/\b(sab se|most expensive|cheapest)\b/.test(m) && pool45.length >= 2) {
+      const FILLER45 = new Set(['mein', 'me', 'konsa', 'konsi', 'which', 'is',
+        'the', 'more', 'expensive', 'pricier', 'cheaper', 'mehenga', 'mehengi',
+        'mehnga', 'sasta', 'sasti', 'hai', 'hain', 'wala', 'wali', 'price',
+        'prices', 'of', 'ka', 'ki', 'ke']);
+      const segments45 = m.split(/\b(?:aur|and|or|ya)\b|,/).map((s) => s.trim())
+        .filter((s) => /[a-z]/.test(s));
+      const picked: typeof pool45 = [];
+      const pickedBases = new Set<string>();
+      let boundSegments = 0;
+      for (const seg of segments45) {
+        const toks = seg.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+          .filter((w) => w.length > 2 && !FILLER45.has(w));
+        if (!toks.length) continue;
+        const head = toks[toks.length - 1];
+        let cands = pool45.filter((x) =>
+          titleTerms(x.card.title).map((t) => stemTerm(t)).includes(stemTerm(head)));
+        // A disambiguating extra term (car hammock) narrows a
+        // shared-head tie; a bare head (hammock) keeps every
+        // tied product in the answer, never guesses one.
+        const extras = toks.slice(0, -1);
+        if (cands.length > 1 && extras.length) {
+          const narrowed = cands.filter((x) => extras.some((t) =>
+            titleTerms(x.card.title).map((u) => stemTerm(u)).includes(stemTerm(t))));
+          if (narrowed.length) cands = narrowed;
+        }
+        if (!cands.length) continue;
+        boundSegments += 1;
+        for (const c of cands) {
+          const base = baseProductTitle(c.card.title);
+          if (!pickedBases.has(base)) { pickedBases.add(base); picked.push(c); }
+        }
+      }
+      if (boundSegments >= 2 && picked.length >= 2) {
+        const sorted = [...picked].sort((a, b) => a.value - b.value);
+        const winnerValue = pricier45
+          ? sorted[sorted.length - 1].value : sorted[0].value;
+        const winners = sorted.filter((x) => x.value === winnerValue);
+        const list = sorted
+          .map((x) => `${cleanDisplayTitle(x.card.title)} — ${x.price}`).join('; ');
+        const winnerNames = winners
+          .map((x) => cleanDisplayTitle(x.card.title)).join(' aur ');
+        if (winners.length > 1) {
+          return ru
+            ? `Dono ki listed prices ye hain: ${list}. Price barabar hai — ${winnerNames} dono ${winners[0].price} ke hain.`
+            : `Their listed prices are: ${list}. They cost the same — ${winnerNames} are both ${winners[0].price}.`;
+        }
+        return ru
+          ? `Listed prices ye hain: ${list}. In mein ${pricier45 ? 'mehenga' : 'sasta'} ${winnerNames} hai — ${winners[0].price}.`
+          : `Their listed prices are: ${list}. The ${pricier45 ? 'more expensive' : 'cheaper'} one is the ${winnerNames} at ${winners[0].price}.`;
+      }
+    }
   }
   // Budget list / gift-budget recommend (\"under 25 dollars kya
   // kya hai?\", \"50 dollar se kam wali cheezein\", \"gift ke liye
@@ -13398,7 +14303,18 @@ export function everydayParaphraseReply(
       const budget = Number(budgetMatch[1]);
       const species = /\b(dog|kutta|kutte|puppy)\b/.test(m) ? 'dog'
         : /\b(cat|billi|kitten)\b/.test(m) ? 'cat' : null;
-      let inBudget = pricedSingles.filter((x) => x.value <= budget);
+      // Pool includes pack-only products (brain46: "under 30
+      // dollars" said nothing listed, cheapest A$44.95 — the
+      // bandana 2-Pack at A$24.95 was excluded as pack-only).
+      const budgetSingleBases = new Set(pricedSingles.map((x) => baseProductTitle(x.card.title)));
+      const budgetPool = [...pricedSingles, ...dedupeRichestCards(cards)
+        .filter((c) => !isComboBundle(c.title) && packSizeOf(c.title)
+          && c.price && !c.price.includes('\u2013')
+          && !budgetSingleBases.has(baseProductTitle(c.title)))
+        .map((c) => ({ card: c, price: c.price as string, value: moneyValue(c.price) }))
+        .filter((x): x is { card: ProductCard; price: string; value: number } => x.value !== null)]
+        .sort((a, b) => a.value - b.value);
+      let inBudget = budgetPool.filter((x) => x.value <= budget);
       if (species) {
         const matched = inBudget.filter((x) =>
           new RegExp(`\\b${species}\\b`, 'i').test(x.card.title)
@@ -13406,7 +14322,7 @@ export function everydayParaphraseReply(
         if (matched.length) inBudget = matched;
       }
       if (!inBudget.length) {
-        const cheapest = pricedSingles[0];
+        const cheapest = budgetPool[0] || pricedSingles[0];
         return ru
           ? `${budget} dollar tak koi listed product nahi hai — sab se kam listed price ${cleanDisplayTitle(cheapest.card.title)} ki ${cheapest.price} hai. Budget barha kar bata dein, main options bata dunga.`
           : `Nothing listed is under ${budget} dollars — the lowest listed price is the ${cleanDisplayTitle(cheapest.card.title)} at ${cheapest.price}. Tell me a higher budget and I will share options.`;
@@ -13420,6 +14336,66 @@ export function everydayParaphraseReply(
         : (ru
           ? `${budget} dollar se kam listed cheezein ye hain: ${list}. Konsi cheez ki tafseel bata dun?`
           : `Listed items under ${budget} dollars are: ${list}. Which one would you like details on?`);
+    }
+  }
+  // Above-budget list (brain46: "60 dollar se zyada walay
+  // products konsay hain?" / "products over 60 dollars" canned
+  // — only the under/tak shapes existed). Pool includes
+  // pack-only, like the budget list; a mila-kar comparison or
+  // a named-product fit ask keeps its own composer.
+  {
+    const aboveMatch = m.match(/\b(?:over|above|more than|greater than)\s*(?:a\$|\$)?\s*(\d+(?:\.\d+)?)\s*(?:dollars?|aud|\$)?\b/)
+      || m.match(/\b(\d+(?:\.\d+)?)\s*(?:dollar|dollars|\$|aud)?\s*(?:se zyada|se upar|se oopar|se mehenga|se mehngi)\b/);
+    if (aboveMatch && pricedSingles.length
+      && /\b(products?|items?|cheezein|cheezain|options?|walay|wali|wala|konsay|konsi|which|what|list|batao|dikhao|hai|hain)\b/.test(m)
+      && !/\b(mila kar|mila ke|milakar|dono|combined|together|budget)\b/.test(m)) {
+      const floor46 = Number(aboveMatch[1]);
+      const aboveSingleBases = new Set(pricedSingles.map((x) => baseProductTitle(x.card.title)));
+      // Combo kits are listed products too (brain33: Road Trip
+      // Kit A$109.95 is the only product over 100).
+      // Brain47 residual: pack-VARIANT prices (vest 2-Pack variant
+      // A$99.95 on the vest card, no separate card) were invisible
+      // — "over 90" said nothing listed, priciest A$79.95. A pack
+      // variant is a listed form over the floor, labelled as such;
+      // size variants at the single price add nothing.
+      const packVariantEntries47: Array<{ card: ProductCard; price: string; value: number; label?: string }> = [];
+      const packVariantSeen47 = new Set<string>();
+      for (const c of dedupeRichestCards(cards)) {
+        if (isComboBundle(c.title)) continue;
+        for (const vp of c.variantPrices || []) {
+          const packSize47 = packSizeOf(vp.variant);
+          if (!packSize47) continue;
+          const value47 = moneyValue(vp.price);
+          if (value47 === null) continue;
+          const label47 = `${cleanDisplayTitle(c.title)} ${packSize47}-Pack`;
+          const key47 = `${label47.toLowerCase()}|${vp.price}`;
+          if (packVariantSeen47.has(key47)) continue;
+          packVariantSeen47.add(key47);
+          packVariantEntries47.push({ card: c, price: vp.price, value: value47, label: label47 });
+        }
+      }
+      const abovePool = [...pricedSingles, ...dedupeRichestCards(cards)
+        .filter((c) => (isComboBundle(c.title) || packSizeOf(c.title))
+          && c.price && !c.price.includes('\u2013')
+          && !aboveSingleBases.has(baseProductTitle(c.title)))
+        .map((c) => ({ card: c, price: c.price as string, value: moneyValue(c.price) }))
+        .filter((x): x is { card: ProductCard; price: string; value: number } => x.value !== null),
+        ...packVariantEntries47]
+        .sort((a, b) => a.value - b.value);
+      const above = abovePool.filter((x) => x.value > floor46);
+      if (!above.length) {
+        const priciest46 = abovePool[abovePool.length - 1];
+        const priciestLabel47 = (priciest46 as { label?: string }).label
+          || cleanDisplayTitle(priciest46.card.title);
+        return ru
+          ? `${floor46} dollar se zyada ka koi listed product nahi hai \u2014 sab se mehenga listed product ${priciestLabel47} hai, ${priciest46.price}.`
+          : `Nothing listed is over ${floor46} dollars \u2014 the most expensive listed product is the ${priciestLabel47} at ${priciest46.price}.`;
+      }
+      const list46 = above.slice(0, 6)
+        .map((x) => `${(x as { label?: string }).label || cleanDisplayTitle(x.card.title)} \u2014 ${x.price}`).join('; ');
+      return ru
+        ? `${floor46} dollar se zyada walay listed products ye hain: ${list46}. Konsi cheez ki tafseel bata dun?`
+        : `Listed products over ${floor46} dollars are: ${list46}. Which one would you like details on?`;
     }
   }
   // Change back ("100 dollar diye to vest ke baad kitne wapas
@@ -13566,7 +14542,10 @@ export function everydayParaphraseReply(
       : `Tomorrow or urgent/express delivery is not listed here, so I cannot promise it for tomorrow.${estimate ? ` The listed estimate is delivery ${estimate} after dispatch, with free shipping listed.` : ''} Tell me if you would like the order link.`;
   }
   // Physical shop visit / try-before-buy (brain30 canned).
-  if (/\b(shop|store|dukaan)\b/.test(m) && /\b(visit|aa sakta|aa sakti|ja sakta|dekhne aa)\b/.test(m)) {
+  // Brain47: "shop par aa kar product dekh sakta hun?" canned —
+  // aa kar + dekh sakta is the same visit ask as aa sakta.
+  if (/\b(shop|store|dukaan)\b/.test(m)
+    && /\b(visit|aa sakta|aa sakti|ja sakta|dekhne aa|aa kar|aa ke|aakar|ja kar|dekh sakta|dekh sakti|dekhne)\b/.test(m)) {
     const line = kbLine(/\b(visit us|located at|store address|shop address)\b/i);
     return line
       ? (ru ? `Shop visit ke baray mein yahan ye listed hai: ${line}.` : `On visiting the shop, here is what is listed: ${line}.`)
@@ -13769,6 +14748,47 @@ export function everydayParaphraseReply(
           : `The ${cleanDisplayTitle(bound.title)} is listed at ${price} — one every month comes to ${yearly} over a year: 12 × ${price} = ${yearly}.`;
       }
     }
+    // Shared-head both-rates (brain46: hammock ke dono types ke
+    // price / dono hammock ke price / car ya window dono ke
+    // rates / hammock ke rates all named only the Cat Window
+    // Hammock): dono/both or a plural rates/types word over a
+    // head noun tying distinct products lists every tied listed
+    // price — never a silent pick. A total ask keeps its own
+    // composer; a colour ask keeps the colour path.
+    if ((/\b(dono|donon|both)\b/.test(m) || /\b(rates|prices|types)\b/.test(m))
+      && /\b(price|prices|rates?|types|kitna|kitne|qeemat|keemat)\b/.test(m)
+      && !/\b(total|colour|color|rang|couler|black|orange|red|blue|green|yellow|pink|purple|white|grey|gray|brown|beige|navy|teal|cream|kala|narangi|laal|neela|hara|safed)\b/.test(m)) {
+      const FILLER46 = new Set(['dono', 'donon', 'both', 'types', 'type',
+        'price', 'prices', 'rate', 'rates', 'kitna', 'kitne', 'qeemat',
+        'keemat', 'batao', 'bata', 'hai', 'hain', 'ke', 'ka', 'ki',
+        'liye', 'wala', 'wali', 'walay', 'the', 'for', 'and', 'aur',
+        'ya', 'or', 'kya', 'konsa', 'konsi', 'which', 'what', 'are',
+        'mein', 'par', 'se', 'to', 'of']);
+      const headWords = [...new Set(m.replace(/[^a-z0-9 ]/g, ' ')
+        .split(/\s+/).filter((w) => w.length > 2 && !FILLER46.has(w))
+        .map((w) => stemTerm(w)))];
+      for (const head of headWords) {
+        const tiedByBase = new Map<string, { card: ProductCard; price: string; value: number }>();
+        for (const c of cards) {
+          if (isComboBundle(c.title)) continue;
+          if (!titleTerms(c.title).map((t) => stemTerm(t)).includes(head)) continue;
+          const price = singleVariantPrice(c)
+            || (c.price && !c.price.includes('\u2013') ? c.price : null);
+          const value = price ? moneyValue(price) : null;
+          if (!price || value === null) continue;
+          const base = baseProductTitle(c.title);
+          if (!tiedByBase.has(base)) tiedByBase.set(base, { card: c, price, value });
+        }
+        const tied = [...tiedByBase.values()].sort((a, b) => a.value - b.value);
+        if (tied.length > 1 && new Set(tied.map((x) => x.value)).size > 1) {
+          const list = tied.slice(0, 4)
+            .map((x) => `${cleanDisplayTitle(x.card.title)} \u2014 ${x.price}`).join('; ');
+          return ru
+            ? `Is naam ke listed options aur un ki prices ye hain: ${list}. Konsa wala chahiye, bata dein main usi ki tafseel dunga.`
+            : `The listed options with that name and their prices are: ${list}. Tell me which one and I will share its details.`;
+        }
+      }
+    }
     // Bare-head typo tying distinct products ("hammok ki price"
     // quoted only the window hammock, brain31): list the tied
     // listed options, never guess one. Exact spellings keep
@@ -13802,7 +14822,7 @@ export function everydayParaphraseReply(
       }
     }
     // Material ask ("vest ka material kya hai" canned, brain31).
-    if (/\b(material|fabric|kapra|kapde|kis cheez se bana|made of)\b/.test(m)) {
+    if (/\b(material|matirial|materiel|fabric|fabrik|kapra|kapde|kis cheez se bana|made of)\b/.test(m)) {
       const line = kbLine(/\b(material|fabric|made of|mesh|nylon|polyester|cotton)\b/i);
       const bound = boundSingle();
       if (line && /\b(material|fabric|made of)\b/i.test(line)) {
@@ -13813,6 +14833,31 @@ export function everydayParaphraseReply(
       return ru
         ? `${bound ? `${cleanDisplayTitle(bound.title)} ka ` : ''}material yahan listed nahi hai, is liye main andaza nahi lagaunga.${priceBitOf(bound)} Chahein to main team se confirm karwa dun?`
         : `The material${bound ? ` of the ${cleanDisplayTitle(bound.title)}` : ''} is not listed here, so I will not guess.${priceBitOf(bound)} Shall I have the team confirm?`;
+    }
+    // Waterproof attribute ask (brain46: "vest watarproof hai
+    // kya?" dumped the vest card; correct spelling served the
+    // car-hammock card because "Waterproof" is in its title).
+    // Answer only from a listed line about the BOUND product;
+    // another product's waterproof title is not this product's
+    // attribute.
+    if (/\b(waterproof|watarproof|water proof|water-proof)\b/.test(m)
+      && !/\b(swimming|swim|pool)\b/.test(m)) {
+      const bound = boundSingle();
+      const boundTerms = bound
+        ? titleTerms(bound.title).filter((t) => t.length >= 4
+          && !/^(cooling|waterproof)$/.test(t))
+        : [];
+      const line = kbLine(/\bwaterproof\b/i);
+      const lineAboutBound = !!line && boundTerms.length > 0
+        && boundTerms.some((t) => new RegExp(`\\b${t}\\b`, 'i').test(line));
+      if (lineAboutBound) {
+        return ru
+          ? `Waterproof ke baray mein yahan ye listed hai: ${line}.${priceBitOf(bound)}`
+          : `On waterproofing, here is what is listed: ${line}.${priceBitOf(bound)}`;
+      }
+      return ru
+        ? `${bound ? `${cleanDisplayTitle(bound.title)} ke ` : ''}waterproof honay ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga.${priceBitOf(bound)} Chahein to main team se confirm karwa dun?`
+        : `Whether ${bound ? `the ${cleanDisplayTitle(bound.title)}` : 'it'} is waterproof is not listed here, so I will not guess.${priceBitOf(bound)} Shall I have the team confirm?`;
     }
     // Swimming / pool use ("vest pehna kar swimming kara sakta
     // hun" canned, brain31): safety use is never invented.
@@ -14282,9 +15327,21 @@ export function everydayParaphraseReply(
           ? `${weightBit} \u2014 main andaza nahi lagaunga.${chartBit} Chest ka measure (cm) bata dein, team sahi size confirm kar degi.${priceBitOf(bound)}`
           : `${weightBit} \u2014 I will not guess.${chartBit} Share the chest measurement (cm) and the team will confirm the right size.${priceBitOf(bound)}`;
       }
+      // Chest may already be stated beside the weight (brain44:
+      // "weight 8 kg aur chest 60 cm" still got "sirf weight" +
+      // a chest ask). Acknowledge both, ask only what is missing,
+      // echo the stated values.
+      const statedKg = m.match(/\b(\d+(?:\.\d+)?)\s*(?:kilo|kg|kilogram)/);
+      const statedChest = m.match(/\bchest\b[^0-9]{0,20}(\d+(?:\.\d+)?)\s*cm/)
+        || m.match(/\b(\d+(?:\.\d+)?)\s*cm\b[^?]{0,20}\bchest\b/);
+      if (statedChest) {
+        return ru
+          ? `${statedKg ? `${statedKg[1]} kg weight aur ` : ''}chest ${statedChest[1]} cm note kar liya. Published size chart yahan listed nahi hai, is liye weight aur chest dono se bhi exact size listed nahi hai aur main andaza nahi lagaunga.${sizes.length ? ` Listed sizes ye hain: ${sizes.join(', ')}.` : ''} Ye details team ko bhej dein, woh sahi size confirm kar degi.${priceBitOf(bound)}`
+          : `Noted${statedKg ? ` ${statedKg[1]} kg weight and` : ''} chest ${statedChest[1]} cm. No published size chart is listed here, so an exact size even from weight and chest together is not listed and I will not guess.${sizes.length ? ` Listed sizes are: ${sizes.join(', ')}.` : ''} Pass these details to the team and they will confirm the right size.${priceBitOf(bound)}`;
+      }
       return ru
-        ? `Sirf weight se exact size yahan listed nahi hai — published size chart listed nahi hai, is liye main andaza nahi lagaunga.${sizes.length ? ` Listed sizes ye hain: ${sizes.join(', ')}.` : ''} Weight ke sath chest ka measure (cm) bata dein, team sahi size confirm kar degi.${priceBitOf(bound)}`
-        : `An exact size from weight alone is not listed here — no published size chart is listed, so I will not guess.${sizes.length ? ` Listed sizes are: ${sizes.join(', ')}.` : ''} Share the chest measurement (cm) with the weight and the team will confirm the right size.${priceBitOf(bound)}`;
+        ? `${statedKg ? `${statedKg[1]} kg weight se` : 'Sirf weight se'} exact size yahan listed nahi hai — published size chart listed nahi hai, is liye main andaza nahi lagaunga.${sizes.length ? ` Listed sizes ye hain: ${sizes.join(', ')}.` : ''} Weight ke sath chest ka measure (cm) bata dein, team sahi size confirm kar degi.${priceBitOf(bound)}`
+        : `An exact size ${statedKg ? `for ${statedKg[1]} kg weight` : 'from weight alone'} is not listed here — no published size chart is listed, so I will not guess.${sizes.length ? ` Listed sizes are: ${sizes.join(', ')}.` : ''} Share the chest measurement (cm) with the weight and the team will confirm the right size.${priceBitOf(bound)}`;
     }
     // Sirf-X switch (\"vest pehle se hai, sirf cooling mat
     // chahiye, price batao\" canned, brain33): bind only the

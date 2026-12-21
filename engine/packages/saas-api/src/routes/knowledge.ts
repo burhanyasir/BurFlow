@@ -128,15 +128,40 @@ const inFlightUploads = new Map<string, number>();
 // counted in-flight documents but not their bytes, so a parallel
 // burst all passed against the same pre-burst total (security7).
 const inFlightUploadBytes = new Map<string, number>();
+// Per-tenant ingestion concurrency cap (security9): reservations
+// bounded documents/bytes against the plan, but nothing bounded how
+// many ingestions ran in parallel — one tenant could burst dozens of
+// concurrent chunk+embed jobs (paid embedding spend, event-loop and
+// DB pressure) inside its storage allowance. Applies whether or not
+// plan enforcement is wired.
+export const MAX_CONCURRENT_UPLOADS_PER_TENANT = 3;
+const inFlightIngestions = new Map<string, number>();
 
-function reserveKnowledgeUpload(
+export function reserveKnowledgeUpload(
   res: Response,
   deps: KnowledgeRouteDeps,
   tenantId: string,
   contentBytes: number,
   newDocument: boolean,
 ): (() => void) | null {
-  if (!deps.subRepo) return () => {};
+  if ((inFlightIngestions.get(tenantId) || 0) >= MAX_CONCURRENT_UPLOADS_PER_TENANT) {
+    res.status(429).json({
+      error: 'Too many knowledge uploads in progress',
+      code: 'UPLOAD_CONCURRENCY_LIMIT',
+      message: 'Please wait for the current uploads to finish, then try again.',
+    });
+    return null;
+  }
+  inFlightIngestions.set(tenantId, (inFlightIngestions.get(tenantId) || 0) + 1);
+  let concurrencyReleased = false;
+  const releaseConcurrency = () => {
+    if (concurrencyReleased) return;
+    concurrencyReleased = true;
+    const remaining = (inFlightIngestions.get(tenantId) || 1) - 1;
+    if (remaining <= 0) inFlightIngestions.delete(tenantId);
+    else inFlightIngestions.set(tenantId, remaining);
+  };
+  if (!deps.subRepo) return releaseConcurrency;
   try {
     if (newDocument) {
       const row = deps.db.prepare(
@@ -145,7 +170,7 @@ function reserveKnowledgeUpload(
            AND (source_url LIKE 'upload://%' OR source_url IS NULL)`,
       ).get(tenantId) as { c: number | string };
       const current = Number(row.c) + (inFlightUploads.get(tenantId) || 0);
-      if (refuseIfOverPlanLimit(res, deps.subRepo, tenantId, 'documents', current)) return null;
+      if (refuseIfOverPlanLimit(res, deps.subRepo, tenantId, 'documents', current)) { releaseConcurrency(); return null; }
     }
     const stored = deps.db.prepare(
       `SELECT COALESCE(SUM(LENGTH(content)), 0) + COALESCE(SUM(LENGTH(embedding)), 0) as bytes
@@ -168,6 +193,7 @@ function reserveKnowledgeUpload(
         upgradeUrl: '/dashboard/billing',
         message: `Your ${check.plan} plan allows ${check.limit} MB of knowledge storage. Upgrade your plan to add more.`,
       });
+      releaseConcurrency();
       return null;
     }
   } catch (err) {
@@ -179,6 +205,7 @@ function reserveKnowledgeUpload(
       code: 'PLAN_LIMIT_CHECK_FAILED',
       message: 'The service is temporarily unable to verify your plan limits. Please try again shortly.',
     });
+    releaseConcurrency();
     return null;
   }
   const reservedBytes = contentBytes
@@ -191,6 +218,7 @@ function reserveKnowledgeUpload(
   return () => {
     if (released) return;
     released = true;
+    releaseConcurrency();
     const remainingBytes = (inFlightUploadBytes.get(tenantId) || reservedBytes) - reservedBytes;
     if (remainingBytes <= 0) inFlightUploadBytes.delete(tenantId);
     else inFlightUploadBytes.set(tenantId, remainingBytes);

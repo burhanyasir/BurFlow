@@ -127,7 +127,7 @@ function OrderFeedConnect({ navigate }: { navigate: (to: string) => void }) {
               </button>
               , create a key with <strong>Write</strong> permission and copy it — it is shown only once. Keep it on your store’s server, never in website/widget code.
             </li>
-            <li>When an order is paid, your store system (or an automation acting for it) sends one POST per order to the address below. BurFlow has no direct Shopify/Whop order-webhook receiver, so a raw platform webhook must first be mapped to this shape — it is not accepted as-is.</li>
+            <li>When an order is paid, your store system (or an automation acting for it) sends one POST per order to the address below. Shopify owners can instead forward Shopify’s own order JSON unchanged to the same address with <code>/shopify</code> added at the end (your automation adds the Write key header) — BurFlow maps it for you. BurFlow has no direct Shopify/Whop order-webhook receiver, so Shopify cannot send it on its own yet.</li>
             <li>Re-sending the same order is safe: it is counted once. If it is later refunded or cancelled, send the same <code>orderId</code> again with <code>status</code> set to <code>refunded</code> or <code>cancelled</code> and it stops counting. Do not send customer name, email, phone or address — BurFlow does not store them.</li>
           </ol>
           <pre className="mt-3 overflow-x-auto rounded-xl bg-surface p-3 text-xs text-foreground">{orderFeedCurlExample(orderFeedEndpoint(API_BASE, window.location.origin))}</pre>

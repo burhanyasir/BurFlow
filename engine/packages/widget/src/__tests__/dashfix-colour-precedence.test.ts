@@ -50,16 +50,18 @@ describe('embed colour vs owner dashboard colour', () => {
     const w = mount({ primaryColor: '#111111' });
     // effectivePrimary here is only the scanner-detected colour; an
     // explicit embed choice outranks a detected guess.
-    (w as any).applyRemoteConfig({ effectivePrimary: '#abcdef', effectiveHeaderBg: '#fedcba' });
+    (w as any).applyRemoteConfig({ effectivePrimary: '#1d4ed8', effectiveHeaderBg: '#7c2d12' });
     expect((w as any).config.primaryColor).toBe('#111111');
     expect((w as any).config.effectiveHeaderBg).toBe('#111111');
   });
 
   it('without an embed colour the remote effective colour applies', () => {
     const w = mount();
-    (w as any).applyRemoteConfig({ effectivePrimary: '#abcdef', effectiveHeaderBg: '#fedcba' });
-    expect((w as any).config.primaryColor).toBe('#abcdef');
-    expect((w as any).config.effectiveHeaderBg).toBe('#fedcba');
+    // AA-passing stand-ins: light dummies (#abcdef) are now darkened
+    // by the A1 contrast guard — see a11y-contrast-guard-1432.test.ts.
+    (w as any).applyRemoteConfig({ effectivePrimary: '#1d4ed8', effectiveHeaderBg: '#7c2d12' });
+    expect((w as any).config.primaryColor).toBe('#1d4ed8');
+    expect((w as any).config.effectiveHeaderBg).toBe('#7c2d12');
   });
 
   it('custom header background wins over embed and owner primary', () => {
