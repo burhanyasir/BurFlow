@@ -1657,8 +1657,16 @@ export function createWidgetRoutes(
       const description = typeof (businessProfile as any).description === 'string' ? (businessProfile as any).description.slice(0, 500) : null;
 
       const branding = brandingFallbackFor(tenantId);
+      // Echo only the public identifier (slug) — never the internal
+      // tenant id. A public token is mintable by anyone from the slug
+      // in the embed snippet, so returning payload.tenantId here
+      // resolved slug -> internal id and undid security19. A tenant
+      // with no slug gets null rather than the internal id; an
+      // unresolved id (demo tenants) is already the public name the
+      // caller supplied.
+      const contextTenant = resolveTenantRecord(tenantId);
       res.json({
-        tenantId,
+        tenantId: contextTenant ? (contextTenant.slug || null) : tenantId,
         companyName: resolveCompanyName(tenantId, config?.companyName) || null,
         greeting: config?.greeting || null,
         primaryColor: resolveEffectiveWidgetColors(config || {}, branding).ownerPrimaryColor || null,

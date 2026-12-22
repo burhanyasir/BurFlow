@@ -70,11 +70,15 @@ function strongSecret(minLength) {
 function validateEnv(env = process.env) {
   const errors = [];
   const warnings = [];
-  const production = env.NODE_ENV === 'production';
+  // Production rules apply to every env that is not explicit
+  // development/test: an unset/typo'd NODE_ENV on a deployed box must
+  // not make the preflight validate as dev and pass (security21).
+  const normalizedEnv = (env.NODE_ENV || '').trim().toLowerCase();
+  const production = normalizedEnv !== 'development' && normalizedEnv !== 'test';
   const get = (key) => (env[key] || '').trim();
 
-  // Every production guard in the runtime keys on exact
-  // NODE_ENV === 'production' (saas-api index.ts: DATABASE_URL /
+  // Every production guard in the runtime keys on the exact
+  // production NODE_ENV value (saas-api index.ts: DATABASE_URL /
   // APP_URL / PIPELINE_URL requirements, strong-secret checks,
   // dangerous-flag refusal, Resend-required boot refusal). A
   // near-miss ("Production", " production ", "prod") silently turns
@@ -84,7 +88,7 @@ function validateEnv(env = process.env) {
   // wider: error, not warning (warn-only boot still logs it; strict
   // mode aborts). Never normalise at runtime.
   const nodeEnvNearMiss = get('NODE_ENV').toLowerCase();
-  if (!production && (nodeEnvNearMiss === 'production' || nodeEnvNearMiss === 'prod')) {
+  if (get('NODE_ENV') !== 'production' && (nodeEnvNearMiss === 'production' || nodeEnvNearMiss === 'prod')) {
     errors.push('NODE_ENV: only the exact value "production" enables production guards — this near-miss value leaves them ALL off (no DATABASE_URL/strong-secret/dangerous-flag/Resend boot checks)');
   }
 

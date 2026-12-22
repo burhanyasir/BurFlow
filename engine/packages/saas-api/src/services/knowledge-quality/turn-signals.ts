@@ -174,9 +174,30 @@ const VERTICAL_TOPICS: Record<BusinessVertical, Array<[string, RegExp]>> = {
   ],
 };
 
+/** Classification work bounds (write-path audit). classifyTurn runs on
+ *  every recorded turn, so its input sizes bound its cost: question scan
+ *  = MESSAGE_MAX (middleware/validate; chat.ts already normalizes to
+ *  it), response scan = OWNER_ANSWER_MAX precedent (5x MESSAGE_MAX —
+ *  far beyond any real brain reply; a decline/leak/price past the cap
+ *  is simply not scanned, the quality row is still recorded). The
+ *  verified-price cross-check is mentioned x verified x 10 and the
+ *  foreign-name check is names x response, so both lists are capped
+ *  too. Malformed (non-string / non-array) fields degrade to empty:
+ *  the recorder is fire-and-forget and must never throw TypeError on a
+ *  shape the pipeline did not promise. */
+export const QUESTION_SCAN_MAX = 4_000;
+export const RESPONSE_SCAN_MAX = 20_000;
+export const VERIFIED_PRICES_MAX = 1_000;
+export const FOREIGN_NAMES_MAX = 100;
+export const FOREIGN_NAME_MAX = 200;
+
+function asText(value: unknown, max: number): string {
+  return typeof value === 'string' ? value.slice(0, max) : '';
+}
+
 /** Map the many business_type spellings in tenant profiles to a vertical. */
 export function resolveVertical(businessType?: string | null): BusinessVertical {
-  const t = (businessType || '').toLowerCase();
+  const t = asText(businessType, FOREIGN_NAME_MAX).toLowerCase();
   if (/(ecommerce|e-commerce|store|shop|retail|pet|fashion|boutique)/.test(t)) return 'ecommerce';
   if (/(saas|software|platform|tech|agency|digital)/.test(t)) return 'saas';
   if (/(clinic|health|dental|medical|hospital|doctor|vet|pharmacy|salon|spa)/.test(t)) return 'clinic';
@@ -186,7 +207,7 @@ export function resolveVertical(businessType?: string | null): BusinessVertical 
 }
 
 export function deriveGapTopic(question: string, vertical: BusinessVertical): string {
-  const text = (question || '').trim();
+  const text = asText(question, QUESTION_SCAN_MAX).trim();
   for (const [topic, re] of VERTICAL_TOPICS[vertical]) {
     if (re.test(text)) return topic;
   }
@@ -202,7 +223,7 @@ export function deriveGapTopic(question: string, vertical: BusinessVertical): st
 }
 
 function isOutOfScope(question: string): boolean {
-  return OUT_OF_SCOPE_PATTERNS.some((re) => re.test(question || ''));
+  return OUT_OF_SCOPE_PATTERNS.some((re) => re.test(asText(question, QUESTION_SCAN_MAX)));
 }
 
 /** Currency amounts in a reply: $49, A$59.95, Rs 2,500, PKR 2500, 59.95 AUD. */
@@ -210,7 +231,8 @@ export function extractPrices(text: string): number[] {
   const prices: number[] = [];
   const re = /(?:A\$|US\$|\$|Rs\.?|PKR|AUD|USD|£|€)\s?(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)|(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s?(?:AUD|USD|PKR|dollars?|rupees?)\b/gi;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(text || '')) !== null) {
+  const scanned = asText(text, RESPONSE_SCAN_MAX);
+  while ((m = re.exec(scanned)) !== null) {
     const raw = (m[1] || m[2] || '').replace(/,/g, '');
     const value = Number(raw);
     if (Number.isFinite(value) && value > 0) prices.push(value);
@@ -226,8 +248,8 @@ const SYSTEM_LEAK_PATTERNS: RegExp[] = [
 ];
 
 export function classifyTurn(input: TurnSignalInput): TurnSignals {
-  const question = (input.question || '').trim();
-  const response = input.responseText || '';
+  const question = asText(input?.question, QUESTION_SCAN_MAX).trim();
+  const response = asText(input?.responseText, RESPONSE_SCAN_MAX);
   const vertical = resolveVertical(input.businessType);
 
   const unavailable =
@@ -240,7 +262,9 @@ export function classifyTurn(input: TurnSignalInput): TurnSignals {
   // Wrong price: only judge against a verified set. A reply may legitimately
   // mention a total (qty x price) — accept exact multiples up to 10x of a
   // verified price so "2 vests = A$119.90" is not flagged.
-  const verified = (input.verifiedPrices || []).filter((p) => Number.isFinite(p) && p > 0);
+  const verified = (Array.isArray(input.verifiedPrices) ? input.verifiedPrices : [])
+    .slice(0, VERIFIED_PRICES_MAX)
+    .filter((p) => Number.isFinite(p) && p > 0);
   const mentioned = extractPrices(response);
   const unverifiedPrices =
     verified.length === 0
@@ -255,14 +279,15 @@ export function classifyTurn(input: TurnSignalInput): TurnSignals {
         );
   const wrongPrice = unverifiedPrices.length > 0;
 
-  const foreign = (input.foreignBusinessNames || [])
-    .map((n) => (n || '').trim())
+  const foreign = (Array.isArray(input.foreignBusinessNames) ? input.foreignBusinessNames : [])
+    .slice(0, FOREIGN_NAMES_MAX)
+    .map((n) => asText(n, FOREIGN_NAME_MAX).trim())
     .filter((n) => n.length >= 3);
+  // Lower-case the (capped) response ONCE, not once per foreign name.
+  const responseLower = foreign.length ? response.toLowerCase() : '';
   const leak =
     SYSTEM_LEAK_PATTERNS.some((re) => re.test(response)) ||
-    foreign.some((name) =>
-      response.toLowerCase().includes(name.toLowerCase()),
-    );
+    foreign.some((name) => responseLower.includes(name.toLowerCase()));
 
   // Knowledge gap: owner-fixable only. Unavailable is an outage, not a gap.
   // Out-of-scope decline is correct. Unknown-topic decline still counts —

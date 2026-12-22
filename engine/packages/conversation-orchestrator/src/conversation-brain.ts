@@ -93,7 +93,7 @@ import {
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply,
   isIntentChangeToPricing, everydayParaphraseReply, verticalTypedReply,
-  compoundTwoQuestionCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion,
+  compoundTwoQuestionCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
 import { FILLER_PATTERNS } from './patterns';
@@ -6240,6 +6240,241 @@ funnelStage: ciResult.funnelStage,
     && !clinicSafetyReply(message, visitorLanguage)) {
     try {
       const completion = paymentTermsCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain81 multi-turn context carry + correction/change-of-
+  // mind: revert/size/quantity/city corrections, pronoun
+  // yearly + features, comparative extra and named-entity
+  // focus bind from bounded history to this tenant's own KB
+  // priced items. Runs last so sticky shipping/canned/full-
+  // dump replies cannot swallow the correction.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = multiTurnCorrectionCompletion(
+        message,
+        (legacyMemory.turns || []).slice(-8).map((t: any) => ({
+          message: String(t.message || ''), response: String(t.response || ''),
+        })),
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain82 cafe/bakery + legal + photography + real-estate
+  // typed shapes: outcome guarantee, negotiable/offer price,
+  // confidential, lead time, personalisation, dietary
+  // variant, laptop/wifi, included-or-extra, free first
+  // consultation, legal notice, photo count/turnaround,
+  // weather reschedule, private viewing, lease term,
+  // available date, urgent same-day professional, pickup
+  // time, plus quantity/extra-hours/bond totals from listed
+  // rates. Runs last so group-booking/clinic/canned/price-
+  // only dodges cannot swallow these halves.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = verticalOutcomeTermsCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain83 post-purchase residual: add-item-to-order,
+  // payment done/no confirmation email, lost order number,
+  // paid-but-not-upgraded, renewal date, billing card
+  // change, member remove + seats, booking cancel + refund
+  // timing, listed invoice falsely claimed not listed.
+  // Runs last so canned/checkout/pricing-dump dodges cannot
+  // swallow the after-sale shape.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = postPurchaseResidualCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain84 privacy/security/trust residual: chats who
+  // reads, training use, data sale, card storage, cookies
+  // (not parcel tracking), delete/export, children,
+  // breach, encryption, SOC2/ISO/GDPR, hack protection,
+  // sub-processors. Runs last; never invents a
+  // certification/security fact not in the tenant KB.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = privacySecurityCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain85 automotive/cleaning/events service-terms
+  // residual: capacity overflow, venue+catering maths,
+  // BYO/corkage, external caterer, curfew, setup access,
+  // deposit refundability, extra-work approval, EV/hybrid,
+  // diagnostic adjustment, same cleaner, keys, pet at
+  // home, re-clean, insured staff, courtesy car, bond-back
+  // guarantee, visitor-price offer on a listed service.
+  // Runs last; never an outcome guarantee, never the
+  // visitor price adopted.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = serviceTermsCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain86 accessibility/inclusion/special-requirements
+  // residual: wheelchair/step-free, accessible parking/
+  // toilet, assistance animal, screen reader, WCAG/ADA,
+  // large text/print, high contrast, braille, captions,
+  // sign language, hearing loop, interpreter, quiet/
+  // low-sensory, prayer room, halal/kosher/vegan/gluten-
+  // free, allergen labelling, elderly assistance,
+  // disability training. Runs last; never invents a
+  // feature, certification or compliance claim.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = accessibilityInclusionCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain87 environment/sustainability/eco-claims residual:
+  // eco-friendly, recyclable, plastic-free, biodegradable,
+  // cruelty-free, carbon, sustainable sourcing, recycle/
+  // trade-in, e-waste, water use, BPA/non-toxic, solar/
+  // renewable/green hosting, tree planting, microplastic,
+  // organic, paperless, ESG, ISO 14001, PUE, virtual demo,
+  // widget lightweight. Runs last; never invents eco claims.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = environmentSustainabilityCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain88 childcare/preschool + pet-services + trades
+  // callout residual: CCS, waitlist, ratio, meals/allergy,
+  // nappies, sick-child, late pickup, orientation,
+  // immunisation, sibling/casual, readiness/nap, matted,
+  // anxious dog/sedation, boarding vaccination/updates,
+  // vet emergency, surgery estimate/insurance, pet taxi,
+  // flea/tick, callout waive, after-hours surcharge,
+  // fixed quote/own parts, licensed/certificate,
+  // workmanship warranty, deposit/completion, tenant/
+  // strata, cleanup/wall patch, vet endorsement, daily
+  // maths. Runs last; never invents subsidy/spot/arrival/
+  // sedation/licence/warranty/endorsement.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = childcarePetTradesCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain89 real-estate + automotive + travel/tour
+  // residual: inspection/open-home, rental application/
+  // bond, strata fees, settlement, auction/private treaty,
+  // lease break, management fee, off-market, cooling-off,
+  // building/pest, logbook/manufacturer warranty, courtesy
+  // car, diagnostic waive, OEM/aftermarket, roadworthy/
+  // pink slip, tyre/alignment, brake warranty, EV/hybrid,
+  // car pickup/delivery, itinerary, group size, pickup
+  // point, weather cancellation, travel insurance, visa/
+  // passport, luggage, dietary, child pricing, deposit/
+  // final payment, SaaS variants, maths. Runs last; never
+  // invents fees/bond/warranty/availability/inclusions/
+  // licence/insurance/endorsement.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = realEstateAutoTravelCompletion(
         routingMessage,
         `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
         visitorLanguage,

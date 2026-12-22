@@ -1,4 +1,14 @@
 #!/usr/bin/env node
+// Local-dev only: refused outside an explicit development/test NODE_ENV
+// (unset/typo'd fails closed — see engine/scripts/seed-guard.js), so a
+// production WIDGET_SECRET in the environment can't mint a demo token.
+// Usage: NODE_ENV=development node scripts/generate-dev-widget-token.js
+const { seedRefusalReason } = require('../../../scripts/seed-guard');
+const refusal = seedRefusalReason(process.env, 'generate a dev widget token');
+if (refusal) {
+  console.error(refusal);
+  process.exit(1);
+}
 const { createHmac } = require('crypto');
 
 const WIDGET_SECRET = process.env.WIDGET_SECRET ?? 'local-dev-widget-secret-1234567890123456789012345678901234567890';

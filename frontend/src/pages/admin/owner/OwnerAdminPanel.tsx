@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useId, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { cn } from '../../../utils/cn';
+import { nextMenuIndex, menuOpenFocusIndex } from '../../../hooks/menuKeyboardCore';
 import { useTheme } from '../../../theme/ThemeProvider';
 import OwnerInbox from './OwnerInbox';
 import OwnerPowers from './OwnerPowers';
@@ -405,6 +406,145 @@ function LoginView({ onLogin }: { onLogin: (user: OwnerUser) => void }) {
           </button>
         </form>
       </div>
+    </div>
+  );
+}
+
+// Single-choice menu button (Plan / Status per tenant row), APG menu
+// pattern. Before this, both dropdowns were bare buttons: no
+// expanded/haspopup state, no Escape/outside close, current value only
+// bold + check icon, and selecting unmounted the focused option so
+// focus dropped to <body> under the confirm() dialog. Trigger aria-label
+// (passed in) names the tenant + current value — every row otherwise
+// announces an identical "Plan"/"Status".
+function OwnerChoiceMenu<T extends string>({
+  label,
+  icon,
+  ariaLabel,
+  menuLabel,
+  options,
+  currentId,
+  open,
+  onOpenChange,
+  onSelect,
+  disabled,
+}: {
+  label: string;
+  icon?: ReactNode;
+  ariaLabel: string;
+  menuLabel: string;
+  options: { id: T; label: string }[];
+  currentId: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSelect: (id: T) => void;
+  disabled?: boolean;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const pendingFocusRef = useRef<number | null>(null);
+  const menuId = useId().replace(/:/g, '');
+  const currentIndex = options.findIndex((o) => o.id === currentId);
+
+  useEffect(() => {
+    if (!open) return;
+    if (pendingFocusRef.current !== null) {
+      itemRefs.current[pendingFocusRef.current]?.focus();
+      pendingFocusRef.current = null;
+    }
+    const onPointerDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) onOpenChange(false);
+    };
+    // Escape unmounts the focused menu item; without restoring focus
+    // to the trigger it drops to <body> (WCAG 2.4.3). Outside click
+    // deliberately does not steal focus.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { onOpenChange(false); triggerRef.current?.focus(); }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open, onOpenChange]);
+
+  const onRootKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key === 'Tab' && open) {
+      // Menu pattern: Tab closes and moves on. Re-home focus to the
+      // trigger first (no preventDefault) so the browser tabs onward
+      // from there instead of from the unmounting menu item.
+      onOpenChange(false);
+      triggerRef.current?.focus();
+      return;
+    }
+    if (!open) {
+      const idx = menuOpenFocusIndex(e.key, currentIndex, options.length);
+      if (idx !== null) {
+        e.preventDefault();
+        pendingFocusRef.current = idx;
+        onOpenChange(true);
+      }
+      return;
+    }
+    const activeIndex = itemRefs.current.indexOf(document.activeElement as HTMLButtonElement | null);
+    const next = nextMenuIndex(e.key, activeIndex, options.length);
+    if (next !== null) {
+      e.preventDefault();
+      itemRefs.current[next]?.focus();
+    }
+  };
+
+  return (
+    <div ref={rootRef} className="relative" onKeyDown={onRootKeyDown}>
+      <button
+        type="button"
+        ref={triggerRef}
+        onClick={() => onOpenChange(!open)}
+        disabled={disabled}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={menuId}
+        aria-label={ariaLabel}
+        className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
+      >
+        {icon} {label} <ChevronDown className="size-3" aria-hidden="true" />
+      </button>
+      {open && (
+        <div
+          id={menuId}
+          role="menu"
+          aria-label={menuLabel}
+          className="absolute right-0 top-full z-20 mt-1 w-40 overflow-hidden rounded-xl border border-hairline bg-surface shadow-lift"
+        >
+          {options.map((option, i) => {
+            const isCurrent = currentId === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                ref={(el) => { itemRefs.current[i] = el; }}
+                role="menuitemradio"
+                aria-checked={isCurrent}
+                tabIndex={-1}
+                onClick={() => {
+                  onOpenChange(false);
+                  triggerRef.current?.focus();
+                  onSelect(option.id);
+                }}
+                className={cn(
+                  "flex w-full items-center gap-2 px-3 py-2 text-sm transition hover:bg-surface-2",
+                  isCurrent && "font-semibold text-primary",
+                )}
+              >
+                {isCurrent && <CheckCircle className="size-3" aria-hidden="true" />}
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -1205,59 +1345,30 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
                       </div>
 
                       <div className="flex items-center gap-2">
-                        <div className="relative">
-                          <button
-                            onClick={() => { setShowPlanDropdown(showPlanDropdown === t.id ? null : t.id); setShowStatusDropdown(null); }}
-                            disabled={isBusy("plan-" + t.id)}
-                            className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
-                          >
-                            <Zap className="size-3" /> Plan <ChevronDown className="size-3" />
-                          </button>
-                          {showPlanDropdown === t.id && (
-                            <div className="absolute right-0 top-full z-20 mt-1 w-40 overflow-hidden rounded-xl border border-hairline bg-surface shadow-lift">
-                              {PLAN_OPTIONS.map((p) => (
-                                <button
-                                  key={p.id}
-                                  onClick={() => handlePlanChange(t.id, p.id)}
-                                  className={cn(
-                                    "flex w-full items-center gap-2 px-3 py-2 text-sm transition hover:bg-surface-2",
-                                    t.plan === p.id && "font-semibold text-primary",
-                                  )}
-                                >
-                                  {t.plan === p.id && <CheckCircle className="size-3" />}
-                                  {p.label}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
+                        <OwnerChoiceMenu
+                          label="Plan"
+                          icon={<Zap className="size-3" aria-hidden="true" />}
+                          ariaLabel={`Plan for ${t.name}, currently ${planLabel(t.plan)}`}
+                          menuLabel={`Plan for ${t.name}`}
+                          options={PLAN_OPTIONS}
+                          currentId={t.plan}
+                          open={showPlanDropdown === t.id}
+                          onOpenChange={(open) => { setShowPlanDropdown(open ? t.id : null); if (open) setShowStatusDropdown(null); }}
+                          onSelect={(plan) => handlePlanChange(t.id, plan)}
+                          disabled={isBusy("plan-" + t.id)}
+                        />
 
-                        <div className="relative">
-                          <button
-                            onClick={() => { setShowStatusDropdown(showStatusDropdown === t.id ? null : t.id); setShowPlanDropdown(null); }}
-                            disabled={isBusy("status-" + t.id)}
-                            className="flex min-h-11 items-center gap-1 rounded-lg border border-hairline bg-surface-2 px-3 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
-                          >
-                            Status <ChevronDown className="size-3" />
-                          </button>
-                          {showStatusDropdown === t.id && (
-                            <div className="absolute right-0 top-full z-20 mt-1 w-40 overflow-hidden rounded-xl border border-hairline bg-surface shadow-lift">
-                              {STATUS_OPTIONS.map((s) => (
-                                <button
-                                  key={s.id}
-                                  onClick={() => handleStatusChange(t.id, s.id)}
-                                  className={cn(
-                                    "flex w-full items-center gap-2 px-3 py-2 text-sm transition hover:bg-surface-2",
-                                    t.subscriptionStatus === s.id && "font-semibold text-primary",
-                                  )}
-                                >
-                                  {t.subscriptionStatus === s.id && <CheckCircle className="size-3" />}
-                                  {s.label}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
+                        <OwnerChoiceMenu
+                          label="Status"
+                          ariaLabel={`Status for ${t.name}, currently ${statusLabel(t.subscriptionStatus)}`}
+                          menuLabel={`Status for ${t.name}`}
+                          options={STATUS_OPTIONS}
+                          currentId={t.subscriptionStatus}
+                          open={showStatusDropdown === t.id}
+                          onOpenChange={(open) => { setShowStatusDropdown(open ? t.id : null); if (open) setShowPlanDropdown(null); }}
+                          onSelect={(status) => handleStatusChange(t.id, status)}
+                          disabled={isBusy("status-" + t.id)}
+                        />
 
                         <button
                           onClick={() => setShowManage(showManage === t.id ? null : t.id)}

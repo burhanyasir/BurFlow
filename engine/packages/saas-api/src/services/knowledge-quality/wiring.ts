@@ -43,6 +43,14 @@ export interface KnowledgeQualityMountDeps {
   auth: Middleware;
   /** requireTenant(tenantRepo) instance from index.ts. */
   tenantGuard: Middleware;
+  /**
+   * enforceTenantAccess() from middleware/tenant — same body/param
+   * tenant-mismatch 403 the other tenant-scoped mounts (tenants,
+   * data-sources) apply. Handlers only ever read req.tenantId, so a
+   * mismatched body tenantId could never act cross-tenant, but it was
+   * silently ignored (404) instead of refused like everywhere else.
+   */
+  tenantAccessGuard: Middleware;
   /** adminOrOwner(tenantRepo) from middleware/roles. */
   ownerGate: Middleware;
   /** Async pool; null/undefined = pool flag off = mount nothing. */
@@ -53,7 +61,7 @@ export interface KnowledgeQualityMountDeps {
 }
 
 /**
- * Mount /api/knowledge-quality behind auth + tenantGuard + adminOrOwner,
+ * Mount /api/knowledge-quality behind auth + tenantGuard + enforceTenantAccess + adminOrOwner,
  * but only when the flag is ON and the async pool exists.
  * Returns whether anything was mounted.
  */
@@ -67,6 +75,7 @@ export function mountKnowledgeQualityRoutes(
     '/api/knowledge-quality',
     deps.auth,
     deps.tenantGuard,
+    deps.tenantAccessGuard,
     createKnowledgeQualityRoutesAsync(deps.asyncDb, {
       kbWriter: deps.kbWriter,
       ownerGate: deps.ownerGate,

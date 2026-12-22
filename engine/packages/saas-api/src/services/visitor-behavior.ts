@@ -507,7 +507,8 @@ export interface VisitorFunnelSummary {
   sources: VisitorSourceStat[];
   /** First page viewed per session. */
   entryPages: VisitorPathStat[];
-  /** Last page exited per session (page_exit). */
+  /** Last page before leaving per session: the final page_exit
+   *  with no later page view after it in the same session. */
   exitPages: VisitorPathStat[];
   /** Dwell distribution across measured page exits. */
   dwellBuckets: VisitorDwellStat[];
@@ -746,14 +747,39 @@ export function getVisitorFunnelSummary(
   };
   const ownSteps = (steps: JourneyStep[]) =>
     steps.filter((step) => !isCommercePath(step.pageType));
+  // "First page they landed on" must mean landed: pick the first
+  // view overall, then gate it. Gating first promoted the next page
+  // into a landing page it never was (a clinic session that landed
+  // on a stray /shop page was reported as landing on /services).
+  // A gated landing page contributes no entry — it neither leaks
+  // nor promotes its successor. Symmetric with exitPages below.
   const entryPages = countPaths(
     [...viewsBySession.values()]
-      .map((steps) => ownSteps([...steps].sort(byOrder))[0]).filter(Boolean),
+      .map((steps) => [...steps].sort(byOrder)[0])
+      .filter((step) => step && !isCommercePath(step.pageType)),
   );
+  // "Last page before leaving" must mean leaving: the widget emits
+  // page_exit on every SPA route change and tab hide, so the last
+  // exit of a session that then viewed another page is a page the
+  // visitor moved FROM, not the page they left the site from (a
+  // session still on /pricing was reported as leaving from home).
+  // An exit counts only when no later page view in the same
+  // session follows it. The comparison runs against ALL views —
+  // including commerce pages gated out of the list itself — so a
+  // clinic session that moved on to a stray /shop page neither
+  // reports its previous page as an exit nor leaks the shop page.
+  // Hide/show dwell segments and an SPA return to an already-seen
+  // path (widget de-dupes that page_view) still count: their final
+  // exit has no later view after it. Legacy events without seq
+  // share one order key, so an exit at the same key as the last
+  // view still counts, as it did before.
   const exitPages = countPaths(
-    [...exitsBySession.values()]
-      .map((steps) => {
-        const own = ownSteps([...steps].sort(byOrder));
+    [...exitsBySession.entries()]
+      .map(([session, steps]) => {
+        const views = [...(viewsBySession.get(session) || [])].sort(byOrder);
+        const lastView = views[views.length - 1];
+        const own = ownSteps([...steps].sort(byOrder))
+          .filter((step) => !lastView || byOrder(step, lastView) >= 0);
         return own[own.length - 1];
       })
       .filter(Boolean),

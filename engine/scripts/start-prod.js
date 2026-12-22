@@ -106,6 +106,12 @@ function log(level, msg, extra) {
 let shuttingDown = false;
 let orchestrator = null;
 let saasApi = null;
+// Tracked so gracefulShutdown can terminate it: until migration
+// finishes both services are null, and a SIGTERM in that window
+// used to count zero children, exit 0 instantly, and orphan the
+// migration child (still holding its DB connection / advisory
+// lock into the next instance's boot).
+let migrationChild = null;
 
 // ---------------------------------------------------------------------------
 // Child-process helpers
@@ -172,29 +178,100 @@ function escalateToKill(child, label) {
 // Migration
 // ---------------------------------------------------------------------------
 
-function runMigration() {
-  log('info', 'Running database migration', { script: MIGRATE_SCRIPT });
+// Overall bound on the migration child. Connect (15s) and the
+// advisory-lock wait (120s, migrate-core) are bounded, but a hung
+// query / dead DB socket mid-migration had NO bound: the API never
+// listens, the supervisor never exits, Render never restarts —
+// cold wake becomes infinite. 240s leaves room for the full lock
+// wait plus the migration queries themselves. Override with
+// BURFLOW_MIGRATION_TIMEOUT_MS; garbage/disabling values fall back
+// to the bounded default, never to "no timeout".
+const MIGRATION_TIMEOUT_MS = 240_000;
+const MIGRATION_KILL_GRACE_MS = 10_000;
+
+function resolveMigrationTimeoutMs(raw) {
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1000 || parsed > 900_000) {
+    return MIGRATION_TIMEOUT_MS;
+  }
+  return parsed;
+}
+
+function runMigration(options = {}) {
+  const command = options.command || process.execPath;
+  const args = options.args || [MIGRATE_SCRIPT];
+  const timeoutMs = options.timeoutMs ?? resolveMigrationTimeoutMs(process.env.BURFLOW_MIGRATION_TIMEOUT_MS);
+  const killGraceMs = options.killGraceMs ?? MIGRATION_KILL_GRACE_MS;
+  log('info', 'Running database migration', { script: MIGRATE_SCRIPT, timeoutMs });
 
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [MIGRATE_SCRIPT], {
+    const child = spawn(command, args, {
       env: process.env,
       stdio: ['ignore', 'inherit', 'inherit'],
       shell: false,
     });
+    migrationChild = child;
+
+    let settled = false;
+    let timedOut = false;
+    let killTimer = null;
+    let confirmTimer = null;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutTimer);
+      if (killTimer) clearTimeout(killTimer);
+      if (confirmTimer) clearTimeout(confirmTimer);
+      fn(value);
+    };
+
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      log('error', `Migration timed out after ${timeoutMs}ms — terminating migration child`, {
+        pid: child.pid, timeoutMs,
+      });
+      try { child.kill('SIGTERM'); } catch { /* already gone */ }
+      killTimer = setTimeout(() => {
+        if (isChildRunning(child)) {
+          log('error', 'Migration child ignored SIGTERM — sending SIGKILL', { pid: child.pid });
+          try { child.kill('SIGKILL'); } catch { /* already gone */ }
+        }
+      }, killGraceMs);
+      // Do NOT reject yet: main() exits(1) the moment this rejects,
+      // which would kill the SIGKILL escalation timer above and
+      // orphan a SIGTERM-ignoring child still holding its DB
+      // connection / advisory lock into the next instance's boot.
+      // The exit handler rejects once the child is actually dead;
+      // this confirm timer bounds that wait (grace + 2s) so a child
+      // whose exit event never arrives still cannot hang boot.
+      confirmTimer = setTimeout(() => {
+        log('error', 'Migration child death unconfirmed after SIGKILL — rejecting anyway', {
+          pid: child.pid,
+        });
+        finish(reject, new Error(`Migration timed out after ${timeoutMs}ms`));
+      }, killGraceMs + 2_000);
+    }, timeoutMs);
 
     child.on('error', (err) => {
+      if (migrationChild === child) migrationChild = null;
       log('error', 'Migration process failed to start', { error: err.message });
-      reject(err);
+      finish(reject, err);
     });
 
     child.on('exit', (code, signal) => {
+      if (migrationChild === child) migrationChild = null;
+      if (timedOut) {
+        // Child confirmed dead — now main() may exit safely.
+        finish(reject, new Error(`Migration timed out after ${timeoutMs}ms`));
+        return;
+      }
       if (code === 0) {
         log('info', 'Migration succeeded');
-        resolve();
+        finish(resolve, undefined);
       } else {
         const detail = signal ? `signal ${signal}` : `code ${code}`;
         log('error', `Migration failed (${detail})`, { code, signal });
-        reject(new Error(`Migration failed: ${detail}`));
+        finish(reject, new Error(`Migration failed: ${detail}`));
       }
     });
   });
@@ -265,35 +342,46 @@ function startServices() {
 // Graceful shutdown
 // ---------------------------------------------------------------------------
 
-function gracefulShutdown(signal) {
+function gracefulShutdown(signal, options = {}) {
   if (shuttingDown) return;
   shuttingDown = true;
+  const rawExit = options.exit || ((code) => process.exit(code));
+  // Escalation timer and last-child-exit can both fire; exit once.
+  let exited = false;
+  const exit = (code) => {
+    if (exited) return;
+    exited = true;
+    rawExit(code);
+  };
+  const timeoutMs = options.timeoutMs ?? SHUTDOWN_TIMEOUT_MS;
 
   log('info', `Received ${signal} — shutting down`, {
     orchestratorPid: orchestrator?.pid,
     saasApiPid: saasApi?.pid,
+    migrationPid: migrationChild?.pid,
   });
 
   // Attach exit listeners BEFORE signalling: a child that exits
   // between counting and listening would otherwise hang shutdown
-  // until the force-kill timer.
+  // until the force-kill timer. The migration child counts too:
+  // SIGTERM mid-migration must terminate it, not orphan it.
   const children = [
+    [migrationChild, 'db-migration'],
     [orchestrator, 'pipeline-orchestrator'],
     [saasApi, 'saas-api'],
   ].filter(([child]) => isChildRunning(child));
 
   if (children.length === 0) {
     log('info', 'All services already stopped');
-    process.exit(0);
+    exit(0);
     return;
   }
 
   let remaining = children.length;
   const timer = setTimeout(() => {
-    escalateToKill(orchestrator, 'pipeline-orchestrator');
-    escalateToKill(saasApi, 'saas-api');
-    process.exit(0);
-  }, SHUTDOWN_TIMEOUT_MS);
+    for (const [child, label] of children) escalateToKill(child, label);
+    exit(0);
+  }, timeoutMs);
 
   for (const [child] of children) {
     child.on('exit', () => {
@@ -301,7 +389,7 @@ function gracefulShutdown(signal) {
       if (remaining <= 0) {
         clearTimeout(timer);
         log('info', 'All services stopped');
-        process.exit(0);
+        exit(0);
       }
     });
   }
@@ -363,9 +451,16 @@ async function main() {
   try {
     await runMigration();
   } catch (err) {
+    // SIGTERM mid-migration: gracefulShutdown terminated the
+    // child and owns the exit — not a crash, don't exit 1.
+    if (shuttingDown) return;
     log('error', 'Migration failed — aborting startup', { error: err.message });
     process.exit(1);
   }
+
+  // SIGTERM landed as migration finished: shutdown owns the exit,
+  // never launch services into a container that is going away.
+  if (shuttingDown) return;
 
   // 2. Launch both services
   startServices();
@@ -383,4 +478,8 @@ module.exports = {
   orchestratorRestartDelayMs,
   ORCHESTRATOR_MAX_RESTARTS,
   runEnvPreflight,
+  runMigration,
+  resolveMigrationTimeoutMs,
+  MIGRATION_TIMEOUT_MS,
+  gracefulShutdown,
 };

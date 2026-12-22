@@ -379,6 +379,7 @@ export function summarizeOrderFeed(
   // equal rank a lead-linked row beats a bare one.
   const latest = new Map<string, any>();
   const latestAt = new Map<string, string>();
+  const eventsByHash = new Map<string, { status: string; at: string }[]>();
   for (const row of rows) {
     let props: any = {};
     try {
@@ -387,6 +388,9 @@ export function summarizeOrderFeed(
     if (!props.orderHash) continue;
     const hash = String(props.orderHash);
     const at = String(row.occurred_at || '');
+    const seq = eventsByHash.get(hash) || [];
+    seq.push({ status: String(props.status || ''), at });
+    eventsByHash.set(hash, seq);
     const prev = latest.get(hash);
     const prevAt = latestAt.get(hash) || '';
     if (!prev || at > prevAt
@@ -398,11 +402,80 @@ export function summarizeOrderFeed(
       latestAt.set(hash, at);
     }
   }
+  // Window attribution: an order belongs to the window in which it
+  // BECAME a bought order. If it was already counted before `since`
+  // and the in-window events are only continuations (partial
+  // refund, completion, a lead-link correction reposted with a
+  // fresh timestamp), it must not reappear in this window's Bought
+  // count/revenue — the same order would be counted in two windows.
+  // A genuine re-entry (refunded/cancelled, then counted again)
+  // belongs to this window, and a first-ever report that is
+  // already partially_refunded still counts. The pre-window scan
+  // is bounded like the main one; past its cap an order with no
+  // pre-window row found may be misattributed, flagged truncated.
+  const preLatestStatus = new Map<string, string>();
+  const preLatestAt = new Map<string, string>();
+  let preTruncated = false;
+  if (latest.size > 0) {
+    try {
+      const preRows = db
+        .prepare(
+          `SELECT properties, occurred_at FROM analytics_events
+           WHERE tenant_id = ? AND event = 'order_purchase' AND occurred_at < ?
+           ORDER BY occurred_at DESC LIMIT ${ORDER_SCAN_LIMIT}`,
+        )
+        .all(tenantId, since) as any[];
+      preTruncated = preRows.length >= ORDER_SCAN_LIMIT;
+      for (const row of preRows) {
+        let props: any = {};
+        try {
+          props = typeof row.properties === 'string' ? JSON.parse(row.properties) : (row.properties || {});
+        } catch { continue; }
+        if (!props.orderHash) continue;
+        const hash = String(props.orderHash);
+        if (!latest.has(hash)) continue;
+        const at = String(row.occurred_at || '');
+        const prevStatus = preLatestStatus.get(hash);
+        const prevAt = preLatestAt.get(hash) || '';
+        if (prevStatus === undefined || at > prevAt
+          || (at === prevAt && statusTieRank(String(props.status)) > statusTieRank(prevStatus))) {
+          preLatestStatus.set(hash, String(props.status || ''));
+          preLatestAt.set(hash, at);
+        }
+      }
+    } catch {
+      // Pre-window state unreadable: keep the in-window result
+      // rather than dropping real orders.
+      preLatestStatus.clear();
+    }
+  }
+  const belongsToEarlierWindow = (hash: string): boolean => {
+    const preStatus = preLatestStatus.get(hash);
+    if (preStatus === undefined || !COUNTED_STATUSES.has(preStatus)) return false;
+    // Already counted before the window: only a refund/cancel
+    // followed by a counted event inside the window is a new
+    // purchase of this window.
+    let counted = true;
+    const seq = [...(eventsByHash.get(hash) || [])].sort((a, b) =>
+      a.at < b.at ? -1 : a.at > b.at ? 1
+        : statusTieRank(a.status) - statusTieRank(b.status));
+    for (const event of seq) {
+      if (COUNTED_STATUSES.has(event.status)) {
+        if (!counted) return false;
+        counted = true;
+      } else {
+        counted = false;
+      }
+    }
+    return true;
+  };
+
   const byCurrency = new Map<string, { currency: string; amount: number; orders: number }>();
   const leadIds = new Set<string>();
   let orders = 0;
-  for (const props of latest.values()) {
+  for (const [hash, props] of latest.entries()) {
     if (!COUNTED_STATUSES.has(String(props.status))) continue;
+    if (belongsToEarlierWindow(hash)) continue;
     orders += 1;
     if (typeof props.leadId === 'string' && props.leadId) leadIds.add(props.leadId);
     const amount = Number(props.amount);
@@ -418,6 +491,7 @@ export function summarizeOrderFeed(
     orders,
     revenueByCurrency: [...byCurrency.values()].sort((a, b) => b.amount - a.amount),
     leadIds: [...leadIds],
-    truncated: rows.length >= ORDER_SCAN_LIMIT,
+    truncated: rows.length >= ORDER_SCAN_LIMIT
+      || (preTruncated && [...latest.keys()].some((hash) => !preLatestStatus.has(hash))),
   };
 }

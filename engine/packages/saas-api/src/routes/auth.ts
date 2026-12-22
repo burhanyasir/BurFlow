@@ -11,6 +11,7 @@ import { frontendBaseUrl } from '../services/frontend-url';
 import { randomBytes, createHmac, timingSafeEqual } from 'crypto';
 import type { KbJobQueue } from '../workers/kb-job-queue';
 import { purgePrehijackPersistence, type PrehijackPurgeDeps } from '../services/prehijack-purge';
+import { isExplicitDevOrTestEnv } from '../utils/env-config';
 
 const baseLogger = createLogger('saas-api:auth');
 const PIPELINE_URL = (process.env.PIPELINE_URL || '').replace(/\/+$/, '');
@@ -658,7 +659,9 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
     res.cookie(GOOGLE_STATE_COOKIE, state, {
       httpOnly: true,
       sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
+      // Secure unless explicit development/test: an unset/typo'd
+      // NODE_ENV on a deployed box must not drop the flag (security21).
+      secure: !isExplicitDevOrTestEnv(),
       maxAge: 10 * 60 * 1000,
       path: '/api/auth/google',
     });

@@ -23,10 +23,13 @@ function migrateDown(): void {
 }
 
 function seed(): void {
-  // Demo seeding is a local-dev convenience only: never in production, and
-  // never with a hardcoded/default credential.
-  if (process.env.NODE_ENV === 'production') {
-    console.error('[seed] Refusing to seed demo data in production.');
+  // Demo seeding is a local-dev convenience only: refused outside an
+  // explicit development/test NODE_ENV (unset/typo'd fails closed — see
+  // seed-guard.js), and never with a hardcoded/default credential.
+  const { seedRefusalReason } = require('./seed-guard');
+  const refusal = seedRefusalReason();
+  if (refusal) {
+    console.error(`[seed] ${refusal}`);
     process.exit(1);
   }
   const seedPassword = process.env.SEED_PASSWORD;

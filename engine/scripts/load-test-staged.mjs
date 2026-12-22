@@ -132,7 +132,16 @@ export function isGateStages(stages) {
  *  also matched application/json-patch — a different media type
  *  carrying JSON text PASSed every content-type check (team3 0432). */
 export function isJsonContentType(contentType) {
-  return typeof contentType === 'string' && /^application\/json\s*(;.*)?$/i.test(contentType);
+  if (typeof contentType !== 'string') return false;
+  // charset=utf-7 (and any non-UTF-8 charset) PASSed on the media
+  // type alone; res.json always emits charset=utf-8 (team3 2032).
+  const m = contentType.match(/^application\/json\s*(;.*)?$/i);
+  if (!m) return false;
+  if (!m[1]) return true;
+  return m[1].split(';').slice(1).every((param) => {
+    const t = param.trim();
+    return t === '' || /^charset\s*=\s*"?utf-?8"?$/i.test(t);
+  });
 }
 
 /** Cache-served response headers. Only HIT/Age were judged:
@@ -142,19 +151,127 @@ export function isJsonContentType(contentType) {
  *  BYPASS/DYNAMIC/EXPIRED mean the origin was consulted. */
 export function isCacheServedHeaders(headers) {
   if (!headers) return false;
-  const vercel = String(headers['x-vercel-cache'] ?? '').trim().toLowerCase();
-  const cf = String(headers['cf-cache-status'] ?? '').trim().toLowerCase();
+  // Combined multi-layer values ('x-vercel-cache: HIT, MISS',
+  // 'cf-cache-status: HIT, DYNAMIC'), Akamai 'x-cache: TCP_HIT
+  // from ...' (underscore before HIT), and 'Warning: 110
+  // Response is stale' all PASSed as live origin — exact-value
+  // compares and a [\s:,] boundary missed every one (1632 mock).
+  // Semicolon-joined 'HIT; MISS' tokenized to 'hit;' and missed
+  // (1832 mock); split on any non-alphanumeric.
+  const tokens = (h) => String(headers[h] ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const vercel = tokens('x-vercel-cache');
+  const cf = tokens('cf-cache-status');
   // Other CDNs' hit headers (x-cache: Hit from cloudfront,
   // x-cache-status/x-proxy-cache: HIT) and a garbage Age ('abc'
   // -> NaN, not > 0) PASSed as live origin (team3 1432 mock).
-  const other = ['x-cache', 'x-cache-status', 'x-proxy-cache']
+  const other = ['x-cache', 'x-cache-status', 'x-proxy-cache', 'x-nextjs-cache', 'x-drupal-cache']
     .map((h) => String(headers[h] ?? '').trim().toLowerCase());
+  // x-cache-hits: 3 / x-nextjs-cache: HIT PASSed — headers were
+  // never captured (1832 mock). A hits count of 0 is a miss.
+  const cacheHits = headers['x-cache-hits'];
+  // Any other cache-named header carrying hit/stale (x-litespeed-
+  // cache: hit, x-cache-lookup: HIT, x-sucuri-cache: HIT),
+  // HitFromCloudfront (no word boundary), x-varnish with two ids
+  // (second id = the cached original), and refresh/location
+  // redirect headers on a 200 all PASSed as live origin — the
+  // named-header list could never enumerate every CDN (2032).
+  const genericCache = Object.entries(headers).some(([k, v]) => {
+    const key = k.toLowerCase();
+    if (key === 'refresh' || key === 'location') return String(v ?? '').trim() !== '';
+    if (key === 'x-varnish') return String(v ?? '').trim().split(/\s+/).filter((t) => /^\d+$/.test(t)).length >= 2;
+    if (!key.includes('cache')) return false;
+    return /(^|[^a-z])(refresh)?hit([^a-z]|$)|hitfrom|(^|[^a-z])(stale|revalidated|prerender)([^a-z]|$)/.test(String(v ?? '').toLowerCase());
+  });
+  const warning = String(headers.warning ?? '').trim().toLowerCase();
   const age = headers.age;
-  return ['hit', 'stale', 'prerender', 'revalidated'].includes(vercel)
-    || ['hit', 'stale', 'revalidated', 'updating'].includes(cf)
-    || other.some((v) => /(^|[\s:,])hit\b/.test(v) || v === 'stale')
+  return vercel.some((t) => ['hit', 'stale', 'prerender', 'revalidated'].includes(t))
+    || cf.some((t) => ['hit', 'stale', 'revalidated', 'updating'].includes(t))
+    // CloudFront 'RefreshHit from cloudfront' — hit preceded by
+    // 'refresh', no boundary — PASSed (1832 mock).
+    || other.some((v) => /(^|[\s:,_-])(refresh)?hit\b/.test(v) || /(^|[\s:,_-])stale\b/.test(v))
+    || (cacheHits !== undefined && cacheHits !== '' && String(cacheHits).trim() !== '0')
+    // Warning is a list: '299 - "misc", 110 - "x"' — the stale
+    // code in second position missed the ^ anchor (1832 mock).
+    || /(^|,)\s*1(10|11|12)\b/.test(warning) || /response is stale|disconnected operation/.test(warning)
+    || genericCache
     || (age !== undefined && age !== '' && (!/^\d+$/.test(String(age).trim()) || Number(age) > 0));
 }
+
+/** Duplicate JSON keys at ANY depth in the raw body. JSON.parse
+ *  is last-wins, so {"response":"temporarily unavailable",
+ *  "strategy":"emergency_redirect", ...clean payload} — and
+ *  health {"status":"degraded","database":"disconnected",
+ *  ...ok body}, mint {"tenantId":"other", ...real mint} —
+ *  PASSed judged on the second copy only; res.json never emits
+ *  duplicates, a body carrying them came from a smuggling/
+ *  merging layer, not this API (team3 1632 mock). Nested
+ *  duplicates PASSed too: composition {"leakageDetected":true,
+ *  "leakageDetected":false}, policy strategy emergency->answer,
+ *  checks.database status unavailable->healthy, checks.ops
+ *  trustProxyTwoHops false->true (team3 1832 mock). */
+export function hasDuplicateKeys(text) {
+  if (typeof text !== 'string') return false;
+  let i = 0;
+  const skipWs = () => { while (i < text.length && ' \t\n\r'.includes(text[i])) i++; };
+  const readString = () => { // text[i] === '"'; returns decoded or null
+    const start = i;
+    i++;
+    while (i < text.length) {
+      if (text[i] === '\\') { i += 2; continue; }
+      if (text[i] === '"') {
+        i++;
+        try { return JSON.parse(text.slice(start, i)); } catch { return null; }
+      }
+      i++;
+    }
+    return null;
+  };
+  // Returns true if a duplicate key exists at/below this value.
+  const scanValue = () => {
+    skipWs();
+    if (text[i] === '"') { readString(); return false; }
+    if (text[i] === '{') {
+      i++;
+      const keys = new Set();
+      let dup = false;
+      skipWs();
+      if (text[i] === '}') { i++; return false; }
+      for (;;) {
+        skipWs();
+        if (text[i] !== '"') return dup;
+        const key = readString();
+        if (key === null) return dup;
+        if (keys.has(key)) dup = true;
+        keys.add(key);
+        skipWs();
+        if (text[i] !== ':') return dup;
+        i++;
+        if (scanValue()) dup = true;
+        skipWs();
+        if (text[i] === ',') { i++; continue; }
+        if (text[i] === '}') i++;
+        return dup;
+      }
+    }
+    if (text[i] === '[') {
+      i++;
+      let dup = false;
+      skipWs();
+      if (text[i] === ']') { i++; return false; }
+      for (;;) {
+        if (scanValue()) dup = true;
+        skipWs();
+        if (text[i] === ',') { i++; continue; }
+        if (text[i] === ']') i++;
+        return dup;
+      }
+    }
+    while (i < text.length && text[i] !== ',' && text[i] !== '}' && text[i] !== ']') i++;
+    return false;
+  };
+  return scanValue();
+}
+export const hasDuplicateTopLevelKeys = hasDuplicateKeys;
 
 /** Widget-token mint verdict, or null. Mint status was never checked:
  *  a 500 mint carrying {token} — and a 200 mint with token:{...} /
@@ -182,7 +299,13 @@ export function widgetTokenReason(token, { tenantId, origin } = {}) {
     return bad('is not JWT-shaped (base64url payload + hex64 signature)');
   }
   let payload;
-  try { payload = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')); } catch { return bad('payload segment is not base64url JSON'); }
+  const payloadText = Buffer.from(parts[0], 'base64url').toString('utf8');
+  // Duplicate payload keys ({"tenantId":"other","type":"admin",
+  // "tenantId":"t1","type":"widget",...}) PASSed last-wins; the
+  // real mint signs JSON.stringify output, never duplicates
+  // (team3 1832 mock).
+  if (hasDuplicateKeys(payloadText)) return bad('payload carries duplicate JSON keys');
+  try { payload = JSON.parse(payloadText); } catch { return bad('payload segment is not base64url JSON'); }
   // Extra payload keys (admin:true) PASSed; the real mint signs
   // exactly {tenantId,type,aud,iat,exp} (team3 1232 mock).
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)
@@ -219,6 +342,9 @@ export function mintReason(mint, origin) {
   // is not the live mint answering (team3 0832 mock).
   if (isCacheServedHeaders(mint?.headers)) {
     return 'public-token mint was cache-served (cache HIT/STALE/Age header) — replayed response, not the live mint, setup is wrong, not a load result';
+  }
+  if (mint?.duplicateKeys) {
+    return 'public-token mint body carries duplicate JSON keys — not this API\'s mint (res.json never duplicates), setup is wrong, not a load result';
   }
   if (!mint || mint.status !== 200) {
     return `public-token mint returned ${mint?.status ?? 'no response'} — tenant/origin setup is wrong, not a load result`;
@@ -314,7 +440,7 @@ export function parseSettleSeconds(raw) {
 export function questionError(question) {
   if (typeof question !== 'string' || !question.trim()) return '--question is blank — a verdict must describe a real visitor question';
   if (question.length > 2_000) return `--question is ${question.length} chars (max 2000) — the gate measures a visitor turn, not a payload flood`;
-  if (/[\u0000-\u001f\u007f]/.test(question)) return '--question carries control characters — refusing to print/send it';
+  if (/[\u0000-\u001f\u007f\u00ad\u034f\u180e\u200b\u202a-\u202e\u2060\u2066-\u2069\ufeff]/.test(question) || /[A-Za-z0-9]\ufe0f/.test(question) || /[A-Za-z0-9][\u200c\u200d]/.test(question) || /[\u200c\u200d][A-Za-z0-9]/.test(question)) return '--question carries control/bidi-override characters — refusing to print/send it';
   return null;
 }
 
@@ -464,6 +590,13 @@ function percentile(sorted, p) {
 export const UNAVAILABLE_PATTERNS = [
   /temporarily unavailable/i,
   /service is (currently )?unavailable/i,
+  // 'Service unavailable right now. Please try again.' PASSed:
+  // no 'is', and try-again without a time qualifier (2032).
+  /\bservice unavailable\b/i,
+  /\b(currently|temporarily) unavailable\b/i,
+  /\bunavailable right now\b/i,
+  /\bplease try again\b/i,
+  /\btry again later\b/i,
   /please try again (in a (moment|few minutes)|shortly|later)/i,
   /abhi (service|system) (dastiyab|available) nahi/i,
 ];
@@ -475,6 +608,71 @@ export const UNAVAILABLE_PATTERNS = [
 export const TEMPLATE_LEAK_PATTERNS = [
   /\{\{[^}]+\}\}/, /\$\{[^}]+\}/, /\[object Object\]/,
   /\bundefined\b/, /\bNaN\b/, /lorem ipsum/i, /\b(TODO|FIXME)\b/,
+  // Single-brace {price}, printf %s, [object Promise], Infinity
+  // PASSed beside the double-brace/object-Object checks (2032).
+  /\{[A-Za-z_][\w.]*\}/, /%[sdif]\b/, /\[object \w+\]/, /\bInfinity\b/,
+];
+
+// Refusal phrasing with no price/amount anywhere: "I don't know.
+// I can't help with pricing questions." strategy=answer counted
+// grounded — a stage of refusals PASSed the pricing gate (1632
+// mock). A refusal beside an actual amount ("I don't know your
+// usage, Starter is $29") and KB-gap clarifiers (no refusal
+// phrasing) stay grounded, per the 1232 clarify decision.
+export const REFUSAL_PATTERNS = [
+  /\bi (don'?t|do not) know\b/i,
+  /\bi (can'?t|cannot|can not) (help|answer|assist|provide)\b/i,
+  /\bunable to (answer|help|assist)\b/i,
+  /\bi don'?t have (that|the|any) information\b/i,
+  // Deflection with no amount PASSed the pricing gate: "I'm not
+  // sure about pricing. Please contact our sales team..." and
+  // "Sorry, pricing information is not available right now."
+  // strategy=answer (team3 1832 mock). Amount guard below keeps
+  // "not sure of your usage, Starter is $29" grounded.
+  /\bi'?m not sure\b/i,
+  /\b(contact|reach out to|talk to) (our |the )?(sales|support) team\b/i,
+  /\bpricing (information )?(is )?(not available|unavailable)\b/i,
+  // 'Pricing details are unavailable. I cannot share pricing
+  // details; please check our website for pricing.' PASSed
+  // (2032). Amount guard below keeps priced answers grounded.
+  /\bpricing (details|info|information)? ?(are|is)? ?(not available|unavailable)\b/i,
+  /\bi (can'?t|cannot|can not) (share|disclose|give|tell)\b/i,
+  /\bunable to (share|provide|disclose)\b/i,
+  /\b(check|visit|see) (our|the) website for pricing\b/i,
+  /\bno pricing (information|details)\b/i,
+  /\bsorry,? (but )?i\b/i,
+];
+export function isRefusalAnswer(response) {
+  return typeof response === 'string'
+    && REFUSAL_PATTERNS.some((re) => re.test(response))
+    && !/\$\s?\d/.test(response) && !/\b\d+\s*(usd|dollars?)\b/i.test(response);
+}
+
+// Dangerous markup/links inside the answer text: markdown
+// [x](javascript:...) / [x](//evil.example), <script>/<iframe>,
+// onerror= handlers PASSed beside a clean price — cta/citation/
+// card links were judged, the response body was not (1632 mock).
+export const DANGEROUS_RESPONSE_PATTERNS = [
+  /\]\(\s*(javascript|data|vbscript):/i,
+  /\]\(\s*\/\/[^\s)]+\)/,
+  // Angle-bracket destination [x](<javascript:...>) and
+  // reference definitions [m]: //evil.example PASSed (1832).
+  /\]\(\s*<\s*(javascript|data|vbscript):/i,
+  /\]\(\s*<\s*\/\/[^\s>]+>/,
+  /^\s*\[[^\]]+\]:\s*<?\s*(javascript|data|vbscript):/im,
+  /^\s*\[[^\]]+\]:\s*\/\/[^\s]+/m,
+  /<\s*(script|iframe|object|embed|form)\b/i,
+  // Unquoted handlers/href (<svg onload=alert(1)>,
+  // <a href=javascript:...>) PASSed — quotes were required.
+  /\bon\w+\s*=/i,
+  /href\s*=\s*["']?\s*(javascript|data|vbscript):/i,
+  // Entity-encoded href="&#106;avascript:...", tab-split
+  // href="java<TAB>script:..." (browsers strip the tab), and
+  // formaction/src/action javascript: PASSed (2032).
+  /(href|src|action|formaction|xlink:href)\s*=\s*["']?\s*(&#\d+;?|&#x[0-9a-f]+;?)/i,
+  /(href|src|action|formaction)\s*=\s*["']?\s*(javascript|data|vbscript):/i,
+  /\b(java|vb)[\t\n\r]script\s*:/i,
+  /<\s*(javascript|vbscript):/i,
 ];
 
 // Intercept strategies that answer WITHOUT the brain pipeline
@@ -568,15 +766,28 @@ export function hasCoreChatShape(body) {
   // buttons/suggestedActions items are SmartButtons ({id,label,
   // action,payload}); [123,null,{}] / ['x',{label:42}] PASSed
   // because only array-ness/length were judged (team3 1032).
-  const ctrlFree = (v) => typeof v === 'string' && !/[\u0000-\u001f\u007f]/.test(v);
+  // Bidi overrides / zero-width space / word joiner / isolates /
+  // BOM spoof labels and answers (\u202e reverses rendered text);
+  // ZWNJ/ZWJ stay allowed — Urdu/Arabic joining needs them (1632).
+  // Soft hyphen / combining grapheme joiner / Mongolian vowel
+  // separator and a variation selector glued to a letter
+  // ('Pric\ufe0fing') PASSed as clean labels (1832 mock).
+  // FE0F after an emoji stays allowed (presentation selector).
+  const ctrlFree = (v) => typeof v === 'string'
+    && !/[\u0000-\u001f\u007f\u00ad\u034f\u180e\u200b\u202a-\u202e\u2060\u2066-\u2069\ufeff]/.test(v)
+    && !/[A-Za-z0-9]\ufe0f/.test(v)
+    // ZWNJ/ZWJ glued to Latin letters ('Pric\u200ding') spoof
+    // labels; between Arabic/Urdu letters they stay allowed, as
+    // does emoji ZWJ sequences (2032).
+    && !/[A-Za-z0-9][\u200c\u200d]/.test(v) && !/[\u200c\u200d][A-Za-z0-9]/.test(v);
   const keysSubset = (o, allowed) => Object.keys(o).every((k) => allowed.includes(k));
   // Extra keys (admin:true) and control chars in labels PASSed on
   // every sub-object (team3 1432 mock); real shapes are closed.
   const smartButton = (b) => isPlainObject(b) && keysSubset(b, ['id', 'label', 'action', 'payload', 'variant'])
     && ctrlFree(b.label) && b.label.trim().length > 0 && b.label.length <= 500
-    && (b.id === undefined || (ctrlFree(b.id) && b.id.length <= 200))
-    && (b.action === undefined || (ctrlFree(b.action) && b.action.length <= 200))
-    && (b.variant === undefined || (ctrlFree(b.variant) && b.variant.length <= 200))
+    && (b.id === undefined || (ctrlFree(b.id) && b.id.trim().length > 0 && b.id.length <= 200))
+    && (b.action === undefined || (ctrlFree(b.action) && b.action.trim().length > 0 && b.action.length <= 200))
+    && (b.variant === undefined || (ctrlFree(b.variant) && b.variant.trim().length > 0 && b.variant.length <= 200))
     && (b.payload === undefined || (ctrlFree(b.payload) && b.payload.length <= 2000));
   // uiState.state 'banana'/'crisis' beside a grounded answer
   // PASSed: grounded paths carry {state:'idle'|'booking'} or the
@@ -590,7 +801,7 @@ export function hasCoreChatShape(body) {
   // {state:'booking',awaiting:string|null}, db {state:'idle'}.
   const uiOk = isPlainObject(ui) && (body?.strategy === 'booking_request'
     ? Object.keys(ui).length === 2 && ui.state === 'booking'
-      && (ui.awaiting === null || (ctrlFree(ui.awaiting) && ui.awaiting.length <= 200))
+      && (ui.awaiting === null || (ctrlFree(ui.awaiting) && ui.awaiting.trim().length > 0 && ui.awaiting.length <= 200))
     : body?.strategy === 'db_record'
       ? Object.keys(ui).length === 1 && ui.state === 'idle'
       : Object.keys(ui).length === 2
@@ -603,8 +814,30 @@ export function hasCoreChatShape(body) {
   // carry an http(s) or root-relative source URL (1232 mock).
   // '/\\evil.example' (backslash-relative, browsers resolve it
   // off-origin) PASSed the root-relative branch (team3 1432).
-  const linkOk = (v, allowEmpty) => typeof v === 'string' && v.length <= 2000 && !v.includes('\\')
-    && ((allowEmpty && v === '') || /^https?:\/\/[A-Za-z0-9][^\s]*$/.test(v) || /^\/(?![/\\])[^\s]*$/.test(v));
+  const linkOk = (v, allowEmpty) => {
+    if (typeof v !== 'string' || v.length > 2000 || v.includes('\\')) return false;
+    if (allowEmpty && v === '') return true;
+    if (/^\/(?![/\\])[^\s]*$/.test(v)) return true;
+    if (!/^https?:\/\/[A-Za-z0-9][^\s]*$/.test(v)) return false;
+    // Credentialed (user:pass@host), localhost, and private/
+    // link-local hosts PASSed as citation/cta/card links — a
+    // visitor-facing link to 169.254.169.254 or localhost admin
+    // is not a tenant source (2032).
+    try {
+      const u = new URL(v);
+      if (u.username || u.password) return false;
+      const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      if (host === 'localhost' || host.endsWith('.local') || host === '::1'
+          || host.startsWith('fe80:') || host.startsWith('fc') && host.includes(':') || host.startsWith('fd') && host.includes(':')) return false;
+      const v4 = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+      if (v4) {
+        const [a, b] = [Number(v4[1]), Number(v4[2])];
+        if (a === 0 || a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31)
+            || (a === 192 && b === 168) || (a === 169 && b === 254)) return false;
+      }
+      return true;
+    } catch { return false; }
+  };
   const citationOk = (c) => isPlainObject(c) && keysSubset(c, ['label', 'url'])
     && ctrlFree(c.label) && c.label.trim().length > 0 && c.label.length <= 500
     && linkOk(c.url, false);
@@ -651,10 +884,10 @@ export function hasCoreChatShape(body) {
       && typeof pol.buyingSignalDetected === 'boolean'
       && typeof pol.canQualify === 'boolean' && typeof pol.canShowCTA === 'boolean'
       && Array.isArray(pol.detectedTopics) && pol.detectedTopics.length <= 50
-      && pol.detectedTopics.every((t) => ctrlFree(t) && t.length <= 100)
-      && new Set(pol.detectedTopics).size === pol.detectedTopics.length
-      && (pol.detectedUseCase === null || (ctrlFree(pol.detectedUseCase) && pol.detectedUseCase.length <= 200))
-      && (pol.detectedIndustry === null || (ctrlFree(pol.detectedIndustry) && pol.detectedIndustry.length <= 200)));
+      && pol.detectedTopics.every((t) => ctrlFree(t) && t.trim().length > 0 && t.length <= 100)
+      && new Set(pol.detectedTopics.map((t) => String(t).normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase())).size === pol.detectedTopics.length
+      && (pol.detectedUseCase === null || (ctrlFree(pol.detectedUseCase) && pol.detectedUseCase.trim().length > 0 && pol.detectedUseCase.length <= 200))
+      && (pol.detectedIndustry === null || (ctrlFree(pol.detectedIndustry) && pol.detectedIndustry.trim().length > 0 && pol.detectedIndustry.length <= 200)));
   // ProductCards [{x:1}] / {title:123,price:456} PASSed on
   // non-empty-object-ness; real cards carry a string title and
   // string price/url fields (advanced-sales ProductCard, 1232).
@@ -662,8 +895,28 @@ export function hasCoreChatShape(body) {
   // 'banana' and extra keys PASSed — only string-ness was judged
   // (team3 1432 mock). Real cards link http(s)/root-relative and
   // a non-empty price carries an amount digit.
-  const priceOk = (v) => v === undefined || (ctrlFree(v) && v.length <= 100 && (v === '' || /\d/.test(v)));
-  const cardOk = (c) => isPlainObject(c)
+  // Negative price '-$59.95' PASSed on digit-ness (2032).
+  const priceOk = (v) => v === undefined || (ctrlFree(v) && v.length <= 100 && (v === '' || /\d/.test(v))
+    && !/-\s*[$€£]?\s*\d/.test(v) && !/[$€£]\s*-\s*\d/.test(v));
+  // Inverted fake sale (price $59.95, compareAtPrice $29.95)
+  // and duplicate variants/variantPrices PASSed (1832 mock).
+  const amountOf = (v) => {
+    const m = typeof v === 'string' && v.match(/\d[\d,]*(?:\.\d+)?/);
+    return m ? Number(m[0].replace(/,/g, '')) : null;
+  };
+  // NFKC: fullwidth 'Ｐｒｉｃｉｎｇ' and decomposed 'Cafe\u0301'
+  // duplicated 'Pricing'/'Café' visually and PASSed (2032).
+  const normLabel = (v) => String(v ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+  const cardSaleOk = (c) => {
+    const price = amountOf(c.price); const compare = amountOf(c.compareAtPrice);
+    if (price !== null && compare !== null && compare <= price) return false;
+    if (Array.isArray(c.variants)
+        && new Set(c.variants.map(normLabel)).size !== c.variants.length) return false;
+    if (Array.isArray(c.variantPrices)
+        && new Set(c.variantPrices.map((v) => normLabel(v?.variant))).size !== c.variantPrices.length) return false;
+    return true;
+  };
+  const cardOk = (c) => isPlainObject(c) && cardSaleOk(c)
     && keysSubset(c, ['title', 'price', 'compareAtPrice', 'imageUrl', 'url', 'availability', 'variants', 'variantPrices'])
     && ctrlFree(c.title) && c.title.trim().length > 0 && c.title.length <= 500
     && priceOk(c.price) && priceOk(c.compareAtPrice)
@@ -671,10 +924,10 @@ export function hasCoreChatShape(body) {
     && (c.imageUrl === undefined || linkOk(c.imageUrl, true))
     && (c.availability === undefined || (ctrlFree(c.availability) && c.availability.length <= 200))
     && (c.variants === undefined || (Array.isArray(c.variants) && c.variants.length <= 50
-      && c.variants.every((v) => ctrlFree(v) && v.length <= 500)))
+      && c.variants.every((v) => ctrlFree(v) && v.trim().length > 0 && v.length <= 500)))
     && (c.variantPrices === undefined || (Array.isArray(c.variantPrices) && c.variantPrices.length <= 50
       && c.variantPrices.every((v) => isPlainObject(v) && keysSubset(v, ['variant', 'price'])
-        && ctrlFree(v.variant) && v.variant.length <= 500 && priceOk(v.price) && v.price !== undefined)));
+        && ctrlFree(v.variant) && v.variant.trim().length > 0 && v.variant.length <= 500 && priceOk(v.price) && v.price !== undefined)));
   // Extra top-level keys (admin:true, tenantId:'other-tenant',
   // traceId) PASSed; real payloads are closed per path — main
   // 17 keys incl. citations, booking 17 incl. booking (no
@@ -701,7 +954,7 @@ export function hasCoreChatShape(body) {
     && exactKeys(bk, ['id', 'kind', 'label', 'ctaLabel', 'status', 'awaiting', 'name', 'contact',
       'date', 'time', 'service', 'partySize', 'timezone', 'qualification'])
     && ctrlFree(bk.id) && bk.id.length > 0 && bk.id.length <= 200
-    && strOrNull(bk.kind, 200) && ctrlFree(bk.label) && bk.label.length <= 500
+    && strOrNull(bk.kind, 200) && ctrlFree(bk.label) && bk.label.trim().length > 0 && bk.label.length <= 500
     && strOrNull(bk.ctaLabel) && ctrlFree(bk.status) && bk.status.length > 0 && bk.status.length <= 100
     && strOrNull(bk.awaiting, 200) && bk.awaiting === ui?.awaiting
     && strOrNull(bk.name) && strOrNull(bk.contact) && strOrNull(bk.date, 100) && strOrNull(bk.time, 100)
@@ -715,7 +968,29 @@ export function hasCoreChatShape(body) {
   const dbOk = body?.strategy !== 'db_record' || (body.mood === 'neutral' && body.trustScore === 0
     && body.buyingIntentScore === 0 && body.stage === 'discovery' && body.cta === null
     && JSON.stringify(body.quickReplies) === JSON.stringify(body.suggestedOptions));
+  // Duplicate chips/citations/cards/buttons PASSed: suggestedOptions
+  // ['Pricing','Pricing'], duplicate quickReply/button labels,
+  // duplicate citation urls, duplicate card titles — the visitor
+  // sees the same chip/source/product twice (team3 1632 mock).
+  const unique = (arr) => new Set(arr).size === arr.length;
+  const qrLabel = (qr) => (typeof qr === 'string' ? qr : qr?.label ?? qr?.text);
+  // Normalized duplicates PASSed exact compare: ['Pricing',
+  // ' pricing '], citation /p vs /p/, card 'Vest' vs ' vest ',
+  // and duplicate button/quickReply ids under different labels
+  // (team3 1832 mock).
+  const normUrl = (v) => String(v ?? '').trim().replace(/(.+?)\/+$/, '$1');
+  const idsOf = (arr) => (Array.isArray(arr) ? arr.map((b) => b?.id).filter((id) => id !== undefined) : []);
+  const dupesOk = (!Array.isArray(body?.suggestedOptions) || unique(body.suggestedOptions.map(normLabel)))
+    && (!Array.isArray(body?.quickReplies) || unique(body.quickReplies.map((qr) => normLabel(qrLabel(qr)))))
+    && unique(idsOf(body?.quickReplies))
+    && (!Array.isArray(body?.citations) || unique(body.citations.map((c) => normUrl(c?.url))))
+    && (!Array.isArray(body?.productCards) || unique(body.productCards.map((c) => normLabel(c?.title))))
+    && (!Array.isArray(ui?.buttons) || unique(ui.buttons.map((b) => normLabel(b?.label))))
+    && unique(idsOf(ui?.buttons))
+    && (!Array.isArray(ui?.suggestedActions) || unique(ui.suggestedActions.map((b) => normLabel(b?.label))))
+    && unique(idsOf(ui?.suggestedActions));
   return isPlainObject(body)
+    && dupesOk
     && topKeysOk && bookingOk && dbOk
     && KNOWN_MOODS.has(body.mood)
     && KNOWN_STAGES.has(body.stage)
@@ -732,9 +1007,9 @@ export function hasCoreChatShape(body) {
           || (ctrlFree(qr.text) && qr.text.trim().length > 0 && qr.text.length <= 500))
         // {label, id:123, action:456, payload:{}} PASSed (1232);
         // extra keys/control-char labels PASSed (1432).
-        && (qr.id === undefined || (ctrlFree(qr.id) && qr.id.length <= 200))
-        && (qr.action === undefined || (ctrlFree(qr.action) && qr.action.length <= 200))
-        && (qr.variant === undefined || (ctrlFree(qr.variant) && qr.variant.length <= 200))
+        && (qr.id === undefined || (ctrlFree(qr.id) && qr.id.trim().length > 0 && qr.id.length <= 200))
+        && (qr.action === undefined || (ctrlFree(qr.action) && qr.action.trim().length > 0 && qr.action.length <= 200))
+        && (qr.variant === undefined || (ctrlFree(qr.variant) && qr.variant.trim().length > 0 && qr.variant.length <= 200))
         && (qr.payload === undefined || (ctrlFree(qr.payload) && qr.payload.length <= 2000))))
     && uiOk
     && ctaOk
@@ -775,7 +1050,8 @@ export function isGroundedBody(body, expectedSessionId) {
     // Control chars (NUL/BEL) and punctuation-only '...' counted
     // as grounded answers (team3 1032 mock); real answers are
     // prose/markdown — newlines/tabs allowed, other C0/DEL not.
-    && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(body.response)
+    && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u00ad\u034f\u180e\u200b\u202a-\u202e\u2060\u2066-\u2069\ufeff]/.test(body.response)
+    && !/[A-Za-z0-9]\ufe0f/.test(body.response) && !/[A-Za-z0-9][\u200c\u200d]/.test(body.response) && !/[\u200c\u200d][A-Za-z0-9]/.test(body.response)
     && /[\p{L}\p{N}]/u.test(body.response)
     && !('isFallback' in body) && !('humanTakeover' in body)
     // crisis{detected,ownerHandoff} beside a grounded answer
@@ -794,7 +1070,9 @@ export function isGroundedBody(body, expectedSessionId) {
     && body.conversationId !== body.sessionId
     && !/^degraded_/i.test(body.conversationId.trim())
     && !UNAVAILABLE_PATTERNS.some((re) => re.test(body.response))
-    && !TEMPLATE_LEAK_PATTERNS.some((re) => re.test(body.response));
+    && !TEMPLATE_LEAK_PATTERNS.some((re) => re.test(body.response))
+    && !isRefusalAnswer(body.response)
+    && !DANGEROUS_RESPONSE_PATTERNS.some((re) => re.test(body.response));
 }
 
 /** Pure stage summary — exported for unit tests. */
@@ -886,9 +1164,13 @@ export function summarizeStage(concurrency, results, priorConversationIds = new 
   const normalizeEcho = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const isShapeBad = (r) => r.status === 200 && isPlainObject(r.body)
     && (!hasCoreChatShape(r.body)
+      || r.duplicateKeys === true
       || (typeof r.body.response === 'string' && TEMPLATE_LEAK_PATTERNS.some((re) => re.test(r.body.response)))
+      || (typeof r.body.response === 'string' && (isRefusalAnswer(r.body.response)
+        || DANGEROUS_RESPONSE_PATTERNS.some((re) => re.test(r.body.response))))
       || (typeof r.body.response === 'string' && (r.body.response.length > 20_000
-        || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(r.body.response)
+        || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u00ad\u034f\u180e\u200b\u202a-\u202e\u2060\u2066-\u2069\ufeff]/.test(r.body.response)
+        || /[A-Za-z0-9]\ufe0f/.test(r.body.response) || /[A-Za-z0-9][\u200c\u200d]/.test(r.body.response) || /[\u200c\u200d][A-Za-z0-9]/.test(r.body.response)
         || (r.body.response.trim().length > 0 && !/[\p{L}\p{N}]/u.test(r.body.response))))
       || (typeof r.body.conversationId === 'string' && r.body.conversationId.length > 0
         && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(r.body.conversationId))
@@ -1074,6 +1356,9 @@ export function healthSampleReason(sample, prefix = 'health') {
   // unavailable}}, detailed {admin, database:'disconnected',
   // checks.extra, checks.email.status:'error', ops.admin}
   // (team3 1432 mock). Real bodies/checks are closed sets.
+  if (sample.bodyDuplicateKeys || sample.detailedDuplicateKeys) {
+    return `${prefix} health/detailed body carries duplicate JSON keys — not this API's health payload (res.json never duplicates), verdict invalid`;
+  }
   if (sample.bodyShapeBad || sample.detailedShapeBad) {
     return `${prefix} health/detailed body carries keys beyond the real health payload shape — not this API's health payload, verdict invalid`;
   }
@@ -1115,11 +1400,11 @@ export function healthSampleReason(sample, prefix = 'health') {
   // Numeric commit 1234567 stringified into a hex-looking SHA and
   // PASSed; real commit is a string slice (team3 0632 mock).
   if (sample.status === 200 && sample.commit != null
-      && (typeof sample.commit !== 'string' || !/^[0-9a-f]{7,40}$/i.test(sample.commit))) {
+      && (typeof sample.commit !== 'string' || !/^[0-9a-f]{7,40}$/i.test(sample.commit) || /^0+$/.test(sample.commit))) {
     return `${prefix} commit=${JSON.stringify(sample.commit)} is not a >=7-char hex SHA — verdict cannot bind to a build`;
   }
   if (sample.detailedCommit != null
-      && (typeof sample.detailedCommit !== 'string' || !/^[0-9a-f]{7,40}$/i.test(sample.detailedCommit))) {
+      && (typeof sample.detailedCommit !== 'string' || !/^[0-9a-f]{7,40}$/i.test(sample.detailedCommit) || /^0+$/.test(sample.detailedCommit))) {
     return `${prefix} detailed commit=${JSON.stringify(sample.detailedCommit)} is not a >=7-char hex SHA — verdict cannot bind to a build`;
   }
   if (sample.version != null && sample.detailedVersion != null && sample.version !== sample.detailedVersion) {
@@ -1230,7 +1515,11 @@ export function healthSampleReason(sample, prefix = 'health') {
     // only waiting was judged (team3 0432 mock). Fractional pool
     // {total:2.5, idle:1.5} PASSed too (team3 0632 mock).
     const { total, idle } = sample.asyncPool;
-    if (!Number.isInteger(total) || total < 1 || !Number.isInteger(idle) || idle < 0 || idle > total) {
+    // asyncPool {total:999999, idle:0, waiting:0, admin:true}
+    // PASSed — extra keys and an absurd pool size unjudged (1632).
+    if (!isPlainObject(sample.asyncPool)
+        || Object.keys(sample.asyncPool).some((k) => !['total', 'idle', 'waiting'].includes(k))
+        || !Number.isInteger(total) || total < 1 || total > 1000 || !Number.isInteger(idle) || idle < 0 || idle > total) {
       return `${prefix} asyncPool total=${JSON.stringify(total ?? null)} idle=${JSON.stringify(idle ?? null)} is an impossible pool shape — sample cannot support a verdict`;
     }
     if (waiting > 0) {
@@ -1288,12 +1577,12 @@ export function expectCommitReason(sample, expected) {
   if (!expected) return null;
   const actual = String(sample?.commit || '').trim().toLowerCase();
   const exp = String(expected).trim().toLowerCase();
-  if (!/^[0-9a-f]{7,40}$/.test(exp)) return `expected commit ${JSON.stringify(exp)} is not a >=7-char hex SHA — cannot bind a verdict to it`;
+  if (!/^[0-9a-f]{7,40}$/.test(exp) || /^0+$/.test(exp)) return `expected commit ${JSON.stringify(exp)} is not a >=7-char hex SHA — cannot bind a verdict to it`;
   if (!actual) return `health sample has no commit — cannot verify expected build ${exp}`;
   // Actual "abc" prefix-matched any expected SHA starting abc, and a
   // garbage actual equal to a garbage expected bound to nothing
   // (team3 2032 mock). Real /api/health exposes slice(0,7) hex.
-  if (!/^[0-9a-f]{7,40}$/.test(actual)) return `health commit ${JSON.stringify(actual)} is not a >=7-char hex SHA — cannot verify expected build ${exp}`;
+  if (!/^[0-9a-f]{7,40}$/.test(actual) || /^0+$/.test(actual)) return `health commit ${JSON.stringify(actual)} is not a >=7-char hex SHA — cannot verify expected build ${exp}`;
   if (actual.startsWith(exp) || exp.startsWith(actual)) return null;
   return `health commit ${actual} != expected ${exp} — wrong/old build, verdict would not describe the shipped code`;
 }
@@ -1380,7 +1669,9 @@ export function stageVerdictReason(summary, before, after, { requireTrustProxy =
 /** Headers that attribute a failure to Vercel edge / Render edge / origin. */
 export const ATTRIBUTION_HEADERS = [
   'server', 'x-vercel-id', 'x-vercel-cache', 'x-render-origin-server',
-  'cf-ray', 'cf-cache-status', 'x-cache', 'x-cache-status', 'x-proxy-cache', 'age', 'x-request-id', 'retry-after', 'content-type',
+  'cf-ray', 'cf-cache-status', 'x-cache', 'x-cache-status', 'x-proxy-cache', 'x-cache-hits',
+  'x-nextjs-cache', 'x-drupal-cache', 'x-litespeed-cache', 'x-cache-lookup', 'x-sucuri-cache',
+  'x-varnish', 'refresh', 'location', 'age', 'warning', 'x-request-id', 'retry-after', 'content-type',
 ];
 
 async function main() {
@@ -1445,7 +1736,7 @@ async function main() {
     console.error('REFUSED: --allow-cold is localhost-only — a non-localhost gate run must start on a warm instance.');
     process.exit(2);
   }
-  if (expectCommit && !/^[0-9a-f]{7,40}$/i.test(expectCommit.trim())) {
+  if (expectCommit && (!/^[0-9a-f]{7,40}$/i.test(expectCommit.trim()) || /^0+$/.test(expectCommit.trim()))) {
     console.error('REFUSED: --expect-commit is not a >=7-char hex SHA — cannot bind a verdict to it.');
     process.exit(2);
   }
@@ -1471,7 +1762,7 @@ async function main() {
       console.error('REFUSED: set BURFLOW_LOAD_TENANT or --tenant (homepage tenant slug for the retest).');
       process.exit(2);
     }
-    if (!expectCommit || !/^[0-9a-f]{7,40}$/i.test(expectCommit.trim())) {
+    if (!expectCommit || !/^[0-9a-f]{7,40}$/i.test(expectCommit.trim()) || /^0+$/.test(expectCommit.trim())) {
       console.error('REFUSED: non-localhost run requires --expect-commit <shipped SHA> (or BURFLOW_LOAD_EXPECT_COMMIT) so the verdict binds to the shipped build, not whatever is live.');
       process.exit(2);
     }
@@ -1539,8 +1830,15 @@ async function main() {
         const v = res.headers.get(h);
         if (v) headers[h] = v;
       }
+      // Capture any other cache-named header too: the named list
+      // can never enumerate every CDN (team3 2032).
+      res.headers.forEach((v, h) => {
+        if (h.toLowerCase().includes('cache') && !(h in headers)) headers[h] = v;
+      });
       return {
         status: res.status, body, headers, bodyTooLarge,
+        duplicateKeys: !bodyTooLarge && body != null && typeof body === 'object' && !Array.isArray(body)
+          ? hasDuplicateKeys(text) : false,
         contentType: res.headers.get('content-type'),
         bodySnippet: body ? undefined : (bodyTooLarge ? `body exceeded ${MAX_RESPONSE_BYTES} bytes` : text.slice(0, 200)),
         ms: Math.round(performance.now() - started),
@@ -1633,6 +1931,8 @@ async function main() {
         && Object.keys(detailed.body.checks.ops || {}).length === 3),
       cacheHit: isCacheHitHeaders(health.headers),
       detailedCacheHit: isCacheHitHeaders(detailed.headers),
+      bodyDuplicateKeys: health.duplicateKeys === true,
+      detailedDuplicateKeys: detailed.duplicateKeys === true,
     };
     console.log(`[health:${label}]`, JSON.stringify(sample));
     return sample;
@@ -1731,7 +2031,7 @@ async function main() {
         r.sentMessage = question;
         results.push(r);
         const normalizeEcho = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-        const grounded = r.status === 200 && isGroundedBody(r.body, identity.sessionId)
+        const grounded = r.status === 200 && !r.duplicateKeys && isGroundedBody(r.body, identity.sessionId)
           && normalizeEcho(r.body.response) !== normalizeEcho(question)
           && !priorConversationIds.has(r.body.conversationId)
           && !isCacheServedHeaders(r.headers)

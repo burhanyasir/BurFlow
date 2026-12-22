@@ -75,10 +75,11 @@ export function assertStrongProductionSecret(name: string, value: string | undef
  * the Vercel egress IP and per-IP rate limits were shared across
  * visitors (load502b hunt 2026-12-21).
  *
- * Default: 1 in production, false elsewhere.
+ * Default: 1 in production-like envs (anything not explicit
+ * development/test — see requiresProductionHardening), false elsewhere.
  */
 export function parseTrustProxy(raw: string | undefined, nodeEnv: string): boolean | number {
-  if (raw === undefined || raw === '') return nodeEnv === 'production' ? 1 : false;
+  if (raw === undefined || raw === '') return isProductionLikeNodeEnv(nodeEnv) ? 1 : false;
   const v = raw.trim().toLowerCase();
   if (v === 'true') return true;
   if (v === 'false') return false;
@@ -105,7 +106,7 @@ export function parseCorsOrigin(raw: string | undefined, nodeEnv: string): strin
   const value = (raw || '').trim();
   if (!value || value.toLowerCase() === 'false') return false;
   if (value === '*') {
-    if (nodeEnv === 'production') {
+    if (isProductionLikeNodeEnv(nodeEnv)) {
       throw new Error(
         'CORS_ORIGIN="*" is not allowed in production (it reflects any origin with credentials). ' +
         'Set CORS_ORIGIN to a comma-separated list of exact origins, or "false" to block cross-origin.',
@@ -147,7 +148,7 @@ export const DANGEROUS_PRODUCTION_FLAGS = [
 export function assertNoDangerousProductionFlags(
   env: NodeJS.ProcessEnv = process.env,
 ): void {
-  if (env.NODE_ENV !== 'production') return;
+  if (!requiresProductionHardening(env)) return;
   const enabled = DANGEROUS_PRODUCTION_FLAGS.filter(
     (key) => (env[key] || '').trim().toLowerCase() === 'true',
   );
@@ -171,4 +172,26 @@ export function assertNoDangerousProductionFlags(
 export function isExplicitDevOrTestEnv(env: NodeJS.ProcessEnv = process.env): boolean {
   const value = (env.NODE_ENV || '').trim().toLowerCase();
   return value === 'development' || value === 'test';
+}
+
+/**
+ * Production hardening (required prod env vars, strong-secret checks,
+ * RESEND requirement, SSRF escape-hatch refusal, CORS "*" refusal,
+ * Secure cookies, no SQLite fallback) applies to every env that is
+ * not explicit development/test. Keying it off an exact
+ * 'production' comparison failed OPEN on a deployed box with NODE_ENV unset or
+ * typo'd ('prodution', 'staging'): weak secrets were accepted, the
+ * primary DB silently fell back to SQLite, and auth email fell back
+ * to the console provider (reset links in logs). Deploy configs pin
+ * production (render.yaml/Dockerfile) and local dev/test pin
+ * development/test, so failing closed breaks neither (security21).
+ */
+export function requiresProductionHardening(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !isExplicitDevOrTestEnv(env);
+}
+
+/** String form of requiresProductionHardening for nodeEnv parameters. */
+export function isProductionLikeNodeEnv(nodeEnv: string | undefined): boolean {
+  const value = (nodeEnv || '').trim().toLowerCase();
+  return value !== 'development' && value !== 'test';
 }
