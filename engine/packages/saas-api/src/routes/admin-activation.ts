@@ -145,7 +145,9 @@ export function createActivationRoutes(
       if (err) return res.status(400).json({ error: err.message, field: err.field });
       const target = suggestionRepo.findById(req.params.id);
       if (!target || target.tenantId !== req.tenantId) return res.status(404).json({ error: 'Suggestion not found' });
-      suggestionRepo.dismiss(req.params.id);
+      if (!suggestionRepo.dismiss(req.params.id, req.tenantId!)) {
+        return res.status(409).json({ error: 'Suggestion already handled' });
+      }
       res.json({ success: true });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Dismiss suggestion failed');
@@ -159,7 +161,9 @@ export function createActivationRoutes(
       if (err) return res.status(400).json({ error: err.message, field: err.field });
       const target = suggestionRepo.findById(req.params.id);
       if (!target || target.tenantId !== req.tenantId) return res.status(404).json({ error: 'Suggestion not found' });
-      suggestionRepo.apply(req.params.id);
+      if (!suggestionRepo.apply(req.params.id, req.tenantId!)) {
+        return res.status(409).json({ error: 'Suggestion already handled' });
+      }
       res.json({ success: true });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Apply suggestion failed');

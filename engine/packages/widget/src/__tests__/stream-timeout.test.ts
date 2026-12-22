@@ -47,8 +47,14 @@ describe('streamChat hang protection', () => {
       apiUrl: 'https://example.test', tenantId: 't1', message: 'price?',
       onToken: vi.fn(), onDone: vi.fn(), onComplete, onError,
     } as any);
-    await vi.advanceTimersByTimeAsync(10_000);
+    // Full retry ladder: 1.5s backoff + JSON, 4s backoff + JSON, then
+    // the 8s cold-wake attempt (#162) + JSON. Advancing less than the
+    // 13.5s total leaves `done` pending under fake timers forever.
+    await vi.advanceTimersByTimeAsync(1_500);
+    await vi.advanceTimersByTimeAsync(4_000);
+    await vi.advanceTimersByTimeAsync(8_000);
     await done;
+    expect(global.fetch).toHaveBeenCalledTimes(4); // 1 stream + 3 JSON attempts
     expect(onComplete).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledWith('Empty response from server');
   });

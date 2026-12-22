@@ -32,6 +32,7 @@ import { isAdmin } from '../../lib/rbac';
 import { fetchWithAuth } from '../../lib/api-client';
 import { fetchActionInbox, useBackoffPolling, type ActionInbox, type ActionKind } from '../../hooks/useConversationIntelligence';
 import { useBusinessKind, showsBooking, shouldShowBookingRow, customersLabel, bookingRequestLabel, bookingRequestsLabel, type BusinessKind } from '../../lib/business-kind';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 
 const ACTION_KIND_LABELS: Record<Exclude<ActionKind, 'booking'>, string> = {
   handoff: 'Waiting for you',
@@ -73,6 +74,7 @@ function ActionInboxBell({
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const load = onRefresh;
 
   useEffect(() => {
@@ -81,7 +83,11 @@ function ActionInboxBell({
     const onPointerDown = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    // Escape unmounts the focused menu item; without restoring focus
+    // to the bell it drops to <body> (WCAG 2.4.3).
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { setOpen(false); triggerRef.current?.focus(); }
+    };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKey);
     return () => {
@@ -105,6 +111,7 @@ function ActionInboxBell({
   return (
     <div ref={rootRef} className="relative shrink-0">
       <button
+        ref={triggerRef}
         aria-label={total > 0 ? `Needs your attention, ${total} item${total === 1 ? '' : 's'} waiting` : 'Needs your attention'}
         aria-haspopup="true"
         aria-expanded={open}
@@ -320,6 +327,11 @@ export function DashShell({
   const [search, setSearch] = useState('');
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const moreSheetRef = useRef<HTMLDivElement>(null);
+  const mobileSearchToggleRef = useRef<HTMLButtonElement>(null);
+  // Mobile More sheet is modal (backdrop blocks the page): trap Tab
+  // inside, move focus in on open, restore to the More button on close.
+  useFocusTrap(moreSheetRef, moreOpen);
   // Desktop "More" section: collapsed by default, opens on its own when
   // the current page lives inside it so the active item is never hidden.
   const [moreExpanded, setMoreExpanded] = useState(false);
@@ -365,7 +377,18 @@ export function DashShell({
     if (!moreOpen) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMoreOpen(false); };
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    // The sheet is md:hidden; if the viewport grows to desktop while it
+    // is open, close it instead of trapping focus in an invisible panel.
+    const desktop = window.matchMedia('(min-width: 768px)');
+    const onDesktop = (e: MediaQueryListEvent) => { if (e.matches) setMoreOpen(false); };
+    desktop.addEventListener('change', onDesktop);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      desktop.removeEventListener('change', onDesktop);
+      document.body.style.overflow = prevOverflow;
+    };
   }, [moreOpen]);
   // Landing on a More page (deep link, bell, home tile) opens the
   // section; the owner can still collapse it afterwards.
@@ -655,6 +678,7 @@ export function DashShell({
             )}
           </div>
           <button
+            ref={mobileSearchToggleRef}
             aria-label="Search chats"
             aria-expanded={mobileSearchOpen}
             onClick={() => setMobileSearchOpen((o) => !o)}
@@ -680,7 +704,7 @@ export function DashShell({
                 aria-label="Search chats"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && search.trim()) navigate(`/dashboard/conversations?q=${encodeURIComponent(search.trim())}`); if (e.key === 'Escape') setSearch(''); }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && search.trim()) navigate(`/dashboard/conversations?q=${encodeURIComponent(search.trim())}`); if (e.key === 'Escape') { setSearch(''); setMobileSearchOpen(false); mobileSearchToggleRef.current?.focus(); } }}
                 placeholder="Search chats…"
                 className="h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-11 text-base outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:shadow-glow"
               />
@@ -711,15 +735,20 @@ export function DashShell({
         {/* ─── Mobile bottom nav: 4 primary + More sheet ────────── */}
         {moreOpen && (
           <>
-            <button
-              aria-label="Close menu"
+            {/* Mouse-only backdrop: keyboard close is the labelled X /
+                Escape. A focusable full-screen button was the first
+                (invisible) tab stop. */}
+            <div
+              aria-hidden="true"
               onClick={() => setMoreOpen(false)}
               className="fixed inset-0 z-40 bg-black/40 md:hidden"
             />
             <div
+              ref={moreSheetRef}
               role="dialog"
-              aria-modal="false"
+              aria-modal="true"
               aria-label="All dashboard sections"
+              tabIndex={-1}
               className="fixed inset-x-0 bottom-0 z-50 rounded-t-3xl border-t border-hairline bg-surface px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 shadow-lift md:hidden"
             >
               <div className="mb-2 flex items-center justify-between">

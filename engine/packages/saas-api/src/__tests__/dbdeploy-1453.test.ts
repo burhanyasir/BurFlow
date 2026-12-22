@@ -140,8 +140,12 @@ describe('migration drift + lock', () => {
     };
     await expect(withMigrationLock(adapter, async () => { throw new Error('boom'); }))
       .rejects.toThrow('boom');
-    expect(queries[0]).toMatch(/pg_advisory_lock/);
-    expect(queries[queries.length - 1]).toMatch(/pg_advisory_unlock/);
+    // Bounded wait first (ops 2026-12-22 14:32), then lock; unlock
+    // before the lock_timeout reset, both even on error.
+    expect(queries[0]).toMatch(/SET lock_timeout = \d+/);
+    expect(queries[1]).toMatch(/pg_advisory_lock/);
+    expect(queries[queries.length - 2]).toMatch(/pg_advisory_unlock/);
+    expect(queries[queries.length - 1]).toMatch(/SET lock_timeout = 0/);
   });
 
   it('does not lock non-pg adapters (bridge/test seams)', async () => {

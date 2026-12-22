@@ -37,7 +37,7 @@ import { createLogger, createContextLogger, metrics } from '@conversation-engine
 import { authMiddleware, publicChatAuth, serverToServerAuth, requireAllowedOrigin, guardPublicWidgetRoutes, isDemoSeedAllowed } from './middleware/auth';
 import { createRateLimit, loginIpEmailKey, loginEmailKey, hasEmailBody } from './middleware/rate-limit';
 import { requireTenant, enforceTenantAccess } from './middleware/tenant';
-import { staffOrAbove } from './middleware/roles';
+import { staffOrAbove, adminOrOwner } from './middleware/roles';
 import { requireVerifiedForPersistence } from './middleware/verified-persistence';
 import type { PrehijackPurgeDeps } from './services/prehijack-purge';
 import { createAuthRoutes } from './routes/auth';
@@ -99,6 +99,9 @@ import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertN
 import { countTenantKnowledgeChunks, enqueueReindexIfKnowledgeEmpty } from './utils/knowledge-chunks';
 import { embeddingProviderFromEnv } from './utils/knowledge-indexing';
 import { KbJobQueue, KbIndexWorker, WebhookDeliveryWorker } from './workers';
+import { knowledgeQualityEnabled } from './services/knowledge-quality/knowledge-quality-store';
+import { createKbWriter } from './services/knowledge-quality/kb-writer';
+import { mountKnowledgeQualityRoutes } from './services/knowledge-quality/wiring';
 
 const logger = createLogger('saas-api');
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -534,6 +537,44 @@ app.use('/api/support', smallJson);
 app.use('/api/auth', smallJson);
 app.use('/api/owner/auth', smallJson);
 app.use('/api/webhooks/whatsapp', smallJson);
+// Debug surface (security17): GET env/memory + POST gc read no body at
+// all, but fell through to the 10MB global parser — an unauthenticated
+// caller could force 10MB buffering + parsing before the NODE_ENV gate
+// in the handler ever ran.
+app.use('/api/debug', smallJson);
+// Authenticated small-payload surfaces get a 1MB cap (security10):
+// config saves, notes/tags, team/lead/webhook management, analytics
+// and dashboard actions are all small JSON, but previously an
+// unauthenticated caller could force 10MB of buffering + parsing on
+// any of them before auth ran. Mounted after the signature-verified
+// parsers above (whop raw, whatsapp + owner-auth smallJson) so those
+// bodies are already parsed and never re-read. /api/knowledge
+// (document uploads) and /api/chat (inline base64 images) keep the
+// global limit below. /api/knowledge-bases is small JSON only
+// (name/description, filename/sourceType/sourceUrl) and joins this
+// list (security17) — app.use('/api/knowledge', ...) never matched it
+// (segment boundary), so it previously fell through to 10MB pre-auth.
+const authedJson = express.json({ limit: '1mb', verify: (req, _res, buf) => { (req as any).rawBody = buf; } });
+app.use('/api/admin', authedJson);
+app.use('/api/owner', authedJson);
+app.use('/api/billing', authedJson);
+app.use('/api/team', authedJson);
+app.use('/api/leads', authedJson);
+app.use('/api/webhooks', authedJson);
+app.use('/api/tenants', authedJson);
+app.use('/api/account', authedJson);
+app.use('/api/api-keys', authedJson);
+app.use('/api/conversations', authedJson);
+app.use('/api/usage', authedJson);
+app.use('/api/data-sources', authedJson);
+app.use('/api/agency', authedJson);
+app.use('/api/onboarding', authedJson);
+app.use('/api/audit', authedJson);
+app.use('/api/trust', authedJson);
+app.use('/api/analytics', authedJson);
+app.use('/api/autopilot', authedJson);
+app.use('/api/sessions', authedJson);
+app.use('/api/knowledge-bases', authedJson);
 app.use(express.json({ limit: MAX_BODY_SIZE, verify: (req, _res, buf) => { (req as any).rawBody = buf; } }));
 
 
@@ -665,6 +706,36 @@ app.use('/api/api-keys', auth, tenantGuard, requireVerifiedForPersistence(userRe
 app.use('/api/conversations', auth, tenantGuard, createConversationRoutes(conversationRepo, messageRepo));
 app.use('/api/usage', auth, tenantGuard, createUsageRoutes(usageRepo));
 app.use('/api/knowledge-bases', auth, tenantGuard, createKnowledgeBaseRoutes(kbRepo, docRepo, subRepo));
+// P0 Phase 1 knowledge-quality (gaps + quality score): wired but DARK.
+// Flag BURFLOW_KNOWLEDGE_QUALITY defaults OFF — nothing mounts, chat
+// records nothing, behaviour is exactly as before (zero-asar proven in
+// team8-p0-phase1-wiring.test.ts). Flag ON additionally requires the
+// async pool; without it nothing mounts either (no sync-bridge
+// fallback on the chat hot path). Deploy order is migrate-first
+// (migration 025 applied before deploy; boot assert fails closed),
+// and the flag stays OFF until the sell-ready gates pass.
+if (knowledgeQualityEnabled() && asyncDb) {
+  const mounted = mountKnowledgeQualityRoutes(app, {
+    auth,
+    tenantGuard,
+    ownerGate: adminOrOwner(tenantRepo),
+    asyncDb,
+    kbWriter: createKbWriter({
+      db,
+      kbRepo,
+      docRepo,
+      chunkRepo: kbChunkRepo,
+      subRepo,
+      embedTexts: embeddingProviderFromEnv(),
+      onKnowledgeChanged: clearTenantKnowledgeCache,
+    }),
+  });
+  logger.info({ mounted }, 'Knowledge-quality routes mounted (flag ON, async pool)');
+} else if (knowledgeQualityEnabled()) {
+  logger.warn(
+    'BURFLOW_KNOWLEDGE_QUALITY is ON but the async DB pool is off — knowledge-quality routes NOT mounted, chat recording disabled',
+  );
+}
 // kb_chunks lives on the primary db in both deployments (PostgreSQL in
 // production, SQLite locally) — always pass it, or local tenants' chunks
 // are invisible to retrieval.
@@ -897,7 +968,7 @@ app.use('/api/webhooks/whatsapp', createWhatsAppRoutes({
 app.use('/api/webhooks', auth, tenantGuard, requireVerifiedForPersistence(userRepo), createWebhookRoutes(webhookRepo, webhookDeliveryRepo, auditLogRepo));
 
 // Leads
-app.use('/api/leads', auth, tenantGuard, createLeadRoutes(leadRepo, webhookRepo, webhookDeliveryRepo, conversationRepo, tenantRepo));
+app.use('/api/leads', auth, tenantGuard, createLeadRoutes(leadRepo, webhookRepo, webhookDeliveryRepo, conversationRepo, tenantRepo, db));
 
 // Store order feed ingest (real "bought" signal): staff JWT or
 // write-permission API key only — never the public widget token, or
@@ -929,7 +1000,7 @@ app.use('/api/analytics', createRateLimit({ windowMs: 60_000, max: 300, keyFn: (
 app.use('/api/analytics', auth, tenantGuard, createAnalyticsRoutes(analyticsService, db));
 
 // Copilot drafts, SLA + presence, follow-up autopilot, channel hub, ROI reports
-const autopilotDeps = { tenantRepo, conversationRepo, messageRepo, leadRepo, widgetConfigRepo };
+const autopilotDeps = { tenantRepo, conversationRepo, messageRepo, leadRepo, widgetConfigRepo, db };
 app.use('/api/autopilot', createRateLimit({ windowMs: 60_000, max: 300, keyFn: (req) => `autopilot:${req.ip || 'unknown'}` }));
 app.use('/api/autopilot', auth, tenantGuard, createCopilotAutopilotRoutes(autopilotDeps));
 

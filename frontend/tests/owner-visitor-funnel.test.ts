@@ -21,7 +21,8 @@ test('store: bought row from order feed, no booking row at zero', () => {
     orderFeed: { businessKind: 'store', orders: 3 },
   });
   assert.deepEqual(rows.map((r) => r.label), [
-    'Visited', 'Looked at a product', 'Added to cart', 'Reached checkout',
+    'Visited', 'Looked at a product', 'Added to cart', 'Looked at their cart',
+    'Reached checkout',
     'Opened chat', 'Sent a message', 'Left their details', 'Bought (orders reported)',
   ]);
   assert.equal(rows.at(-1)?.value, 4);

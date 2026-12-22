@@ -361,3 +361,159 @@ describe('order feed latest-status wins (dash1832)', () => {
     }
   });
 });
+
+describe('order feed partial refunds (dash2032)', () => {
+  it('partial refund keeps the bought order at its net amount; full refund then removes it', () => {
+    // Net-amount contract: amount on partially_refunded is what
+    // REMAINS of the sale, and it is required like a paid amount.
+    expect(validateOrderEvent({ orderId: 'x', status: 'partially_refunded' }, 't').ok).toBe(false);
+    expect(validateOrderEvent(
+      { orderId: 'x', status: 'partially_refunded', amount: 59.95, currency: 'AUD' }, 't').ok).toBe(true);
+
+    const unitDb = createDatabase(':memory:');
+    try {
+      const owner = new UserRepository(unitDb).create({ email: 'partial@orderfeed.test', password: 'password123', name: 'Partial' });
+      const tenant = new TenantRepository(unitDb).create({ name: 'Partial Co', ownerId: owner.id }).id;
+      const send = (body: Record<string, unknown>, nowIso: string) => {
+        const v = validateOrderEvent(body, tenant, Date.parse(nowIso));
+        expect(v.ok).toBe(true);
+        if (!v.ok) throw new Error(v.error);
+        return recordOrderEvent(unitDb as any, tenant, v.event);
+      };
+      const summary = () => summarizeOrderFeed(unitDb as any, tenant, '2026-12-01T00:00:00Z');
+      send({ orderId: 'ORD-P', amount: 119.9, currency: 'AUD', occurredAt: '2026-12-20T10:00:00Z' }, '2026-12-20T10:00:00Z');
+      // One of two vests refunded: still bought, revenue is the net.
+      expect(send(
+        { orderId: 'ORD-P', status: 'partially_refunded', amount: 59.95, currency: 'AUD', occurredAt: '2026-12-20T12:00:00Z' },
+        '2026-12-20T12:00:00Z',
+      )).toMatchObject({ recorded: true, duplicate: false });
+      expect(summary()).toMatchObject({
+        orders: 1, revenueByCurrency: [{ currency: 'AUD', amount: 59.95, orders: 1 }],
+      });
+      // Webhook retry of the same partial refund: duplicate, no change.
+      expect(send(
+        { orderId: 'ORD-P', status: 'partially_refunded', amount: 59.95, currency: 'AUD', occurredAt: '2026-12-20T12:00:00Z' },
+        '2026-12-20T12:01:00Z',
+      )).toMatchObject({ recorded: false, duplicate: true });
+      // Second partial refund lowers the net further.
+      send(
+        { orderId: 'ORD-P', status: 'partially_refunded', amount: 29.95, currency: 'AUD', occurredAt: '2026-12-20T13:00:00Z' },
+        '2026-12-20T13:00:00Z',
+      );
+      expect(summary()).toMatchObject({
+        orders: 1, revenueByCurrency: [{ currency: 'AUD', amount: 29.95, orders: 1 }],
+      });
+      // Rest refunded: no longer bought.
+      send({ orderId: 'ORD-P', status: 'refunded', occurredAt: '2026-12-20T14:00:00Z' }, '2026-12-20T14:00:00Z');
+      expect(summary().orders).toBe(0);
+    } finally {
+      unitDb.close();
+    }
+  });
+
+  it('paid and partially_refunded at the same timestamp resolve to the net amount, either insert order', () => {
+    const unitDb = createDatabase(':memory:');
+    try {
+      const owner = new UserRepository(unitDb).create({ email: 'ptie@orderfeed.test', password: 'password123', name: 'PTie' });
+      const tenantA = new TenantRepository(unitDb).create({ name: 'PTie A', ownerId: owner.id }).id;
+      const tenantB = new TenantRepository(unitDb).create({ name: 'PTie B', ownerId: owner.id }).id;
+      const same = '2026-12-20T10:00:00Z';
+      const send = (tenant: string, body: Record<string, unknown>) => {
+        const v = validateOrderEvent(body, tenant, Date.parse('2026-12-20T11:00:00Z'));
+        expect(v.ok).toBe(true);
+        if (!v.ok) throw new Error(v.error);
+        return recordOrderEvent(unitDb as any, tenant, v.event);
+      };
+      send(tenantA, { orderId: 'ORD-T', amount: 119.9, currency: 'AUD', occurredAt: same });
+      send(tenantA, { orderId: 'ORD-T', status: 'partially_refunded', amount: 59.95, currency: 'AUD', occurredAt: same });
+      send(tenantB, { orderId: 'ORD-T', status: 'partially_refunded', amount: 59.95, currency: 'AUD', occurredAt: same });
+      send(tenantB, { orderId: 'ORD-T', amount: 119.9, currency: 'AUD', occurredAt: same });
+      for (const tenant of [tenantA, tenantB]) {
+        expect(summarizeOrderFeed(unitDb as any, tenant, '2026-12-01T00:00:00Z')).toMatchObject({
+          orders: 1, revenueByCurrency: [{ currency: 'AUD', amount: 59.95, orders: 1 }],
+        });
+      }
+    } finally {
+      unitDb.close();
+    }
+  });
+});
+
+describe('order feed replay corrections (dash2232)', () => {
+  it('a lead-link correction is not swallowed as a duplicate; a bare replay cannot erase it', () => {
+    const unitDb = createDatabase(':memory:');
+    try {
+      const users = new UserRepository(unitDb);
+      const tenants = new TenantRepository(unitDb);
+      const owner = users.create({ email: 'leadlink@test.example', password: 'password123', name: 'LeadLink' });
+      const tenantId = tenants.create({ name: 'LeadLink Co', ownerId: owner.id }).id;
+      const send = (body: any) => {
+        const validated = validateOrderEvent(body, tenantId);
+        expect(validated.ok).toBe(true);
+        if (!validated.ok) throw new Error(validated.error);
+        return recordOrderEvent(unitDb as any, tenantId, validated.event);
+      };
+      const since = new Date(Date.now() - 86_400_000).toISOString();
+
+      // Store reports the paid order first without the BurFlow lead id,
+      // then corrects it with the link at the SAME order timestamp.
+      // Swallowing the correction as a duplicate (or losing the
+      // equal-timestamp tie to the bare row) leaves the lead's manual
+      // revenue double-counted.
+      const orderedAt = new Date(Date.now() - 3_600_000).toISOString();
+      expect(send({ orderId: 'LL-1', amount: 59.95, currency: 'AUD', occurredAt: orderedAt }))
+        .toEqual({ recorded: true, duplicate: false });
+      expect(send({ orderId: 'LL-1', amount: 59.95, currency: 'AUD', leadId: 'lead-1', occurredAt: orderedAt }))
+        .toEqual({ recorded: true, duplicate: false });
+      expect(summarizeOrderFeed(unitDb as any, tenantId, since).leadIds).toEqual(['lead-1']);
+      // A bare retry of the original payload must not erase the link.
+      expect(send({ orderId: 'LL-1', amount: 59.95, currency: 'AUD', occurredAt: orderedAt }))
+        .toEqual({ recorded: false, duplicate: true });
+      expect(summarizeOrderFeed(unitDb as any, tenantId, since).leadIds).toEqual(['lead-1']);
+      // Moving the link to another lead is a real correction.
+      expect(send({ orderId: 'LL-1', amount: 59.95, currency: 'AUD', leadId: 'lead-2' }))
+        .toEqual({ recorded: true, duplicate: false });
+      const summary = summarizeOrderFeed(unitDb as any, tenantId, since);
+      expect(summary.orders).toBe(1);
+      expect(summary.leadIds).toEqual(['lead-2']);
+    } finally {
+      unitDb.close();
+    }
+  });
+
+  it('past the scan cap the newest state wins: a recent refund is never lost behind old paid rows', () => {
+    const unitDb = createDatabase(':memory:');
+    try {
+      const users = new UserRepository(unitDb);
+      const tenants = new TenantRepository(unitDb);
+      const owner = users.create({ email: 'cap@test.example', password: 'password123', name: 'Cap' });
+      const tenantId = tenants.create({ name: 'Cap Co', ownerId: owner.id }).id;
+      const insert = unitDb.prepare(
+        'INSERT INTO analytics_events (id, tenant_id, event, properties, occurred_at) VALUES (?, ?, ?, ?, ?)',
+      );
+      const base = Date.now() - 86_400_000;
+      const at = (i: number) => new Date(base + i * 1000).toISOString();
+      const props = (orderHash: string, status: string) => JSON.stringify({
+        orderHash, status, amount: 59.95, currency: 'AUD', source: 'api',
+      });
+      // Oldest row: order A paid. Then 20,000 other paid orders push
+      // the scan past its cap, and A's refund is the newest row. An
+      // oldest-first scan counts A as bought forever; a newest-first
+      // scan sees the refund (older orders undercount, flagged
+      // truncated, but no included order shows a stale state).
+      insert.run('cap-a-paid', tenantId, 'order_purchase', props('hash-a', 'paid'), at(0));
+      for (let i = 0; i < 20_000; i += 1) {
+        insert.run(`cap-${i}`, tenantId, 'order_purchase', props(`hash-${i}`, 'paid'), at(i + 1));
+      }
+      insert.run('cap-a-refund', tenantId, 'order_purchase', props('hash-a', 'refunded'), at(20_001));
+      const summary = summarizeOrderFeed(
+        unitDb as any, tenantId, new Date(base - 1000).toISOString(),
+      );
+      expect(summary.truncated).toBe(true);
+      // 19,999 of the other orders fit beside the refund; A is not bought.
+      expect(summary.orders).toBe(19_999);
+    } finally {
+      unitDb.close();
+    }
+  });
+});

@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { WidgetConfigRepository, TenantRepository, UserRepository, OnboardingProgressRepository, deriveWidgetDefaults, assertPublicUrl, fetchPublicUrl, isPrivateHostname, isAllowedUrlPort, isAllowedRedirectTarget } from '@conversation-engine/saas-core';
+import { WidgetConfigRepository, TenantRepository, UserRepository, OnboardingProgressRepository, deriveWidgetDefaults, assertPublicUrl, fetchPublicUrl, isPrivateHostname, isAllowedUrlPort, isAllowedRedirectTarget, linearRemoveHtmlComments } from '@conversation-engine/saas-core';
 import type { WidgetDerivedDefaults } from '@conversation-engine/saas-core';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { loadWidgetKnowledgeChunks, registerKnowledgeCacheClearer } from '../utils/knowledge-chunks';
@@ -14,38 +14,11 @@ import { requireJsonObject, validateRequiredString, validationError, LABEL_MAX }
 import { createRateLimit } from '../middleware/rate-limit';
 import { authMiddleware, isDemoSeedAllowed, invalidateWidgetAuthCache, checkTokenVersion } from '../middleware/auth';
 import { DEMO_TENANT_IDS } from '../middleware/tenant';
-import { createHmac, timingSafeEqual } from 'crypto';
+import { getWidgetSecret, mintWidgetToken, verifyWidgetTokenPayload, WidgetTokenPayload } from '../utils/widget-token';
 import { resolveCapabilityProfile, optionAllowedForCapability } from '@conversation-engine/conversation-orchestrator';
 
 const logger = createLogger('saas-api:widget');
 
-interface WidgetTokenPayload {
-  tenantId: string;
-  type: 'widget';
-  aud?: string;  // Origin the token was issued for (e.g. "https://example.com")
-  iat: number;
-  exp: number;
-}
-
-const DEV_ONLY_WIDGET_SECRETS = new Set([
-  'development-widget-secret-do-not-use-in-production',
-  'dev-widget-secret',
-  'local-dev-widget-secret-1234567890123456789012345678901234567890',
-]);
-
-/**
- * Resolves the configured widget-token secret. Returns null when the secret is
- * missing or (in production) set to a known development value, so verification
- * always fails instead of falling back to a hardcoded secret.
- */
-function getWidgetSecret(): string | null {
-  const secret = process.env.WIDGET_SECRET;
-  if (!secret) return null;
-  if (process.env.NODE_ENV === 'production' && DEV_ONLY_WIDGET_SECRETS.has(secret)) {
-    return null;
-  }
-  return secret;
-}
 
 const HEX_COLOR_RE = /^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -712,10 +685,6 @@ export function publicWidgetConfig(
   };
 }
 
-function signWidgetToken(encoded: string, secret: string): string {
-  return createHmac('sha256', secret).update(encoded).digest('hex');
-}
-
 export interface WidgetRouteDbs {
   /** Primary SaaS db — holds kb_chunks (PostgreSQL in production). */
   primaryDb?: SqlDatabase;
@@ -890,9 +859,9 @@ export function createWidgetRoutes(
       iat: Math.floor(Date.now() / 1000),
       exp: Math.floor(Date.now() / 1000) + 1800,  // 30 min TTL
     };
-    const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
-    const sig = signWidgetToken(encoded, secret);
-    return `${encoded}.${sig}`;
+    // Opaque encrypted payload (security19): the internal tenant id
+    // inside must not be readable by the visitor holding the token.
+    return mintWidgetToken(payload, secret);
   }
 
   function getDemoWidgetConfig(tenantId?: string): Record<string, unknown> {
@@ -993,29 +962,7 @@ export function createWidgetRoutes(
   function verifyWidgetToken(token: string, requestOrigin?: string): { tenantId: string } | null {
     const secret = getWidgetSecret();
     if (!secret) return null;
-    try {
-      const [encoded, sig] = token.split('.');
-      if (!sig) return null;
-
-      const expected = signWidgetToken(encoded, secret);
-      const sigBuf = Buffer.from(sig, 'hex');
-      const expectedBuf = Buffer.from(expected, 'hex');
-      if (sigBuf.length === expectedBuf.length && timingSafeEqual(sigBuf, expectedBuf)) {
-        const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString()) as WidgetTokenPayload;
-        if (payload.type !== 'widget' || payload.exp < Math.floor(Date.now() / 1000)) return null;
-        // Origin binding: if token has aud, verify it matches request origin
-        if (payload.aud && !requestOrigin) return null;
-        if (payload.aud && requestOrigin) {
-          const tokenOrigin = new URL(payload.aud).origin;
-          const reqOrigin = new URL(requestOrigin).origin;
-          if (tokenOrigin !== reqOrigin) return null;
-        }
-        return { tenantId: payload.tenantId };
-      }
-      return null;
-    } catch {
-      return null;
-    }
+    return verifyWidgetTokenPayload(token, secret, requestOrigin);
   }
 
 // Effective dashboard role: database role wins over the JWT claim, so
@@ -1161,7 +1108,10 @@ export function createWidgetRoutes(
       }
 
       const token = generateWidgetToken(resolvedTenantId, origin);
-      res.json({ token, tenantId: resolvedTenantId, expiresIn: 1800 });
+      // Echo only the public identifier (slug, or the id the caller
+      // already supplied) — never resolve slug -> internal id for an
+      // unauthenticated caller (security19).
+      res.json({ token, tenantId: tenant?.slug || tenantId, expiresIn: 1800 });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Public widget token generation failed');
       res.status(500).json({ error: 'Failed to generate widget token' });
@@ -1180,7 +1130,7 @@ export function createWidgetRoutes(
         return res.status(401).json({ error: 'Invalid or expired widget token' });
       }
       const config = getConfigCached(payload.tenantId);
-      res.json({ valid: true, tenantId: payload.tenantId, config: publicWidgetConfig(config, hideBrandingFor(payload.tenantId), brandingFallbackFor(payload.tenantId)) });
+      res.json({ valid: true, config: publicWidgetConfig(config, hideBrandingFor(payload.tenantId), brandingFallbackFor(payload.tenantId)) });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Widget token verification failed');
       res.status(500).json({ error: 'Failed to verify widget token' });
@@ -1593,7 +1543,9 @@ export function createWidgetRoutes(
       // snippet is present in the served HTML — it cannot prove the
       // launcher renders (CSP, theme JS errors, consent blockers can
       // still stop it), so copy must not claim more than that.
-      const liveHtml = html.replace(/<!--[\s\S]*?-->/g, '');
+      // Linear comment strip (security14): the lazy regex was quadratic
+      // on a 2MB page full of unclosed '<!--'.
+      const liveHtml = linearRemoveHtmlComments(html);
       const scriptFound = /<script[^>]+src=["'][^"']*\/widget\/widget\.js(?:\?[^"']*)?["']/i.test(liveHtml)
         || /\.src\s*=\s*["'][^"']*\/widget\/widget\.js(?:\?[^"']*)?["']/.test(liveHtml);
       const escSlug = String(slug).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

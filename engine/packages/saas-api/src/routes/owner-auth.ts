@@ -33,7 +33,7 @@ export function createOwnerAuthRoutes(
     try {
       const { email, password } = req.body;
 
-      if (!email || !password) {
+      if (!email || typeof password !== 'string' || !password) {
         return res.status(400).json({ error: 'Email and password required' });
       }
 
@@ -47,9 +47,15 @@ export function createOwnerAuthRoutes(
         return res.status(401).json({ error: 'Invalid credentials' });
       }
 
-      // Check owner password (bcrypt) or user's own password
+      // Check owner password (bcrypt) or user's own password. The
+      // account-password path requires a verified email: public signup
+      // accepts the OWNER_EMAIL address unverified with a caller-chosen
+      // password, so without mailbox proof a pre-registered squatter
+      // account (fresh deploy, rotated OWNER_EMAIL, deleted owner row)
+      // would mint a full owner-panel token. The env OWNER_PASSWORD is
+      // the operator recovery credential and stays usable unverified.
       const isOwnerPassword = comparePassword(password, OWNER_PASSWORD);
-      const isUserPassword = comparePassword(password, user.passwordHash);
+      const isUserPassword = !!user.emailVerified && comparePassword(password, user.passwordHash);
       if (!isOwnerPassword && !isUserPassword) {
         createContextLogger(logger).info({ email }, 'Owner login failed - wrong password');
         return res.status(401).json({ error: 'Invalid credentials' });

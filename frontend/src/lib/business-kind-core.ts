@@ -287,38 +287,61 @@ export function shouldShowBoughtNote(kind: BusinessKind, recordedPurchases: numb
 }
 
 /**
- * Owner (platform) per-business visitor funnel rows. The summary API
- * already gates server-side: booking/SaaS workspaces get no purchase
- * stage and orderFeed=null, so row presence here follows the data,
- * never a guessed kind. Bought shows for a known store even at zero
- * (owner must see the feed is empty, not missing); unknown kind only
- * when a sale/order was recorded — same rule as shouldShowBoughtRow.
- * Booking/demo and lead rows show only when recorded, so a store's
- * owner view never gains a booking signal and vice versa.
+ * Owner (platform) per-business visitor funnel rows, at parity with
+ * the tenant VisitorInsights funnel over the same summary payload:
+ * product/add/checkout use the sequential in-order counts when the
+ * summary carries them, the cart-view row sits between add and
+ * checkout, and a known store keeps its commerce rows visible at
+ * zero. The summary API already gates server-side (booking/SaaS get
+ * no commerce stages, no purchase stage, orderFeed=null; a store
+ * gets no booking stage) — the kind checks here are defence in
+ * depth so a stray stage can never leak a signal across types.
+ * Bought shows for a known store even at zero (owner must see the
+ * feed is empty, not missing); unknown kind only when a sale/order
+ * was recorded — same rule as shouldShowBoughtRow.
  */
 export interface OwnerVisitorSummary {
   totalSessions?: number;
   stages?: { type: string; sessions: number }[];
+  sequentialFunnel?: { type: string; sessions: number }[];
   engagementFunnel?: { stages: { type: string; count: number }[] };
   orderFeed?: { businessKind: BusinessKind; orders: number } | null;
 }
 
 export function ownerVisitorFunnelRows(v: OwnerVisitorSummary): { label: string; value: number }[] {
   const stage = (type: string) => v.stages?.find((s) => s.type === type)?.sessions ?? 0;
+  const seq = (type: string) => v.sequentialFunnel?.find((s) => s.type === type)?.sessions;
   const recordedStage = v.engagementFunnel?.stages.find((s) => s.type === 'purchase');
   const recorded = (type: string) =>
     v.engagementFunnel?.stages.find((s) => s.type === type)?.count ?? 0;
+  const kind = v.orderFeed?.businessKind;
+  // orderFeed=null is the server's known booking/SaaS marker: no
+  // commerce or bought signal may render for those types.
+  const commerceAllowed = v.orderFeed !== null;
+  const commerce = [
+    { label: 'Looked at a product', value: seq('product_view') ?? stage('product_view') },
+    { label: 'Added to cart', value: seq('add_to_cart') ?? stage('add_to_cart') },
+    // cart_view is not a sequential stage (direct-to-checkout must
+    // not drop out), so this counts cart-view sessions, as tenant.
+    { label: 'Looked at their cart', value: stage('cart_view') },
+    { label: 'Reached checkout', value: seq('checkout_view') ?? stage('checkout_view') },
+  ].filter((r) => commerceAllowed && (kind === 'store' || r.value > 0));
   const rows = [
-    { label: 'Visited', value: stage('page_view') || v.totalSessions || 0 },
-    { label: 'Looked at a product', value: stage('product_view') },
-    { label: 'Added to cart', value: stage('add_to_cart') },
-    { label: 'Reached checkout', value: stage('checkout_view') },
-    { label: 'Opened chat', value: stage('widget_open') },
-    { label: 'Sent a message', value: stage('message_sent') },
-    { label: 'Left their details', value: recorded('lead') },
-    { label: 'Booking/demo requests', value: recorded('booking') },
-  ].filter((r, i) => i === 0 || r.value > 0);
-  if (recordedStage && (v.orderFeed?.businessKind === 'store' || recordedStage.count > 0)) {
+    { label: 'Visited', value: stage('page_view') || v.totalSessions || 0, keep: true },
+    // A known store's commerce rows stay visible at zero (tenant
+    // parity); every other row shows only when recorded.
+    ...commerce.map((r) => ({ ...r, keep: kind === 'store' })),
+    { label: 'Opened chat', value: stage('widget_open'), keep: false },
+    { label: 'Sent a message', value: stage('message_sent'), keep: false },
+    { label: 'Left their details', value: recorded('lead'), keep: false },
+    // A known store never gains a booking signal.
+    ...(kind === 'store'
+      ? []
+      : [{ label: 'Booking/demo requests', value: recorded('booking'), keep: false }]),
+  ].filter((r) => r.keep || r.value > 0)
+    .map(({ label, value }) => ({ label, value }));
+  if (commerceAllowed && recordedStage
+    && (kind === 'store' || recordedStage.count > 0)) {
     rows.push({
       label: (v.orderFeed?.orders ?? 0) > 0 ? 'Bought (orders reported)' : 'Bought (sale recorded)',
       value: recordedStage.count,

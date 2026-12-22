@@ -27,6 +27,37 @@ function validateSupportId(value: unknown, field: string): { field: string; mess
 }
 const VALID_PAYMENT_PLANS = ['free', 'starter', 'pro', 'professional', 'advanced', 'enterprise'];
 
+// security16: this router stored ticket/payment fields with no type or
+// length check — an object subject/amount/content reached the DB bind
+// and 500'd, a body-cap-sized subject/message was stored verbatim for
+// the owner inbox, and screenshotUrl accepted any scheme even though
+// the owner inbox renders it as an <img src> (same stored-URL class the
+// knowledge-base sourceUrl guard exists for). Caps are generous versus
+// the dashboard form; they bound storage/rendering, not real use.
+const MAX_SUBJECT_LENGTH = 200;
+const MAX_MESSAGE_LENGTH = 10_000;
+const MAX_SOURCE_LENGTH = 32;
+const MAX_AMOUNT_LENGTH = 32;
+const MAX_WALLET_LENGTH = 128;
+const MAX_SCREENSHOT_URL_LENGTH = 2048;
+const MAX_NOTES_LENGTH = 2000;
+// Same bound the aggregated owner inbox already uses; the ticket and
+// payment lists returned the whole table in one synchronous read.
+const SUPPORT_LIST_LIMIT = 200;
+
+/** Trimmed string within cap, or null when missing/wrong type/oversized. */
+function boundedString(value: unknown, maxLength: number): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed && trimmed.length <= maxLength ? trimmed : null;
+}
+
+/** Optional field: undefined/empty -> '', valid string -> trimmed, else null. */
+function optionalBoundedString(value: unknown, maxLength: number): string | null {
+  if (value === undefined || value === null || value === '') return '';
+  return boundedString(value, maxLength);
+}
+
 export function createSupportRoutes(
   userRepo: UserRepository,
   tenantRepo: TenantRepository,
@@ -167,8 +198,12 @@ export function createSupportRoutes(
       const tenants = user ? tenantRepo.findByOwner(user.id) : [];
       const tenant = tenants[0];
 
-      const { subject, message, source } = req.body;
-      if (!subject || !message) return res.status(400).json({ error: 'Subject and message required' });
+      const subject = boundedString(req.body?.subject, MAX_SUBJECT_LENGTH);
+      const message = boundedString(req.body?.message, MAX_MESSAGE_LENGTH);
+      const source = optionalBoundedString(req.body?.source, MAX_SOURCE_LENGTH);
+      if (!subject || !message || source === null) {
+        return res.status(400).json({ error: 'Subject and message required (subject max 200 chars, message max 10000 chars)' });
+      }
 
       const id = generateId();
       const now = new Date().toISOString();
@@ -205,7 +240,7 @@ export function createSupportRoutes(
       const args: any[] = [];
       if (!isPlatformOwner) { clauses.push('user_email = ?'); args.push(typeof payload.email === 'string' ? payload.email : ''); }
       if (status !== 'all') { clauses.push('status = ?'); args.push(status); }
-      const sql = `SELECT * FROM support_tickets${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''} ORDER BY updated_at DESC`;
+      const sql = `SELECT * FROM support_tickets${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''} ORDER BY updated_at DESC LIMIT ${SUPPORT_LIST_LIMIT}`;
       const rows = db.prepare(sql).all(...args);
       res.json({ tickets: rows });
     } catch (err: any) { res.status(500).json({ error: 'Failed' }); }
@@ -228,8 +263,8 @@ export function createSupportRoutes(
     const err = validateEntityId(req.params.ticketId, 'ticketId');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
     try {
-      const { content } = req.body;
-      if (!content) return res.status(400).json({ error: 'Message required' });
+      const content = boundedString(req.body?.content, MAX_MESSAGE_LENGTH);
+      if (!content) return res.status(400).json({ error: 'Message required (max 10000 chars)' });
       if (!db.prepare('SELECT id FROM support_tickets WHERE id = ?').get(req.params.ticketId)) {
         return res.status(404).json({ error: 'Ticket not found' });
       }
@@ -270,7 +305,24 @@ export function createSupportRoutes(
         return res.status(403).json({ error: 'Insufficient permissions' });
       }
 
-      const { amount, walletAccount, screenshotUrl } = req.body;
+      const rawAmount = req.body?.amount;
+      const amount = rawAmount === undefined || rawAmount === null || rawAmount === ''
+        ? '0'
+        : boundedString(typeof rawAmount === 'number' ? String(rawAmount) : rawAmount, MAX_AMOUNT_LENGTH);
+      const walletAccount = optionalBoundedString(req.body?.walletAccount, MAX_WALLET_LENGTH);
+      const screenshotUrl = optionalBoundedString(req.body?.screenshotUrl, MAX_SCREENSHOT_URL_LENGTH);
+      if (amount === null || walletAccount === null || screenshotUrl === null) {
+        return res.status(400).json({ error: 'Invalid amount, walletAccount or screenshotUrl' });
+      }
+      // Rendered as an <img src> in the owner inbox: http(s) only, no
+      // embedded credentials (mirrors the knowledge-base sourceUrl guard).
+      if (screenshotUrl) {
+        let parsed: URL | null = null;
+        try { parsed = new URL(screenshotUrl); } catch { /* handled below */ }
+        if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) {
+          return res.status(400).json({ error: 'screenshotUrl must be an http(s) URL' });
+        }
+      }
       const requestedPlan = typeof req.body.requestedPlan === 'string' ? req.body.requestedPlan : '';
       if (!requestedPlan) return res.status(400).json({ error: 'Plan required' });
       if (!VALID_PAYMENT_PLANS.includes(requestedPlan)) {
@@ -283,7 +335,7 @@ export function createSupportRoutes(
       const now = new Date().toISOString();
       db.prepare(
         'INSERT INTO payment_confirmations (id, tenant_id, user_email, requested_plan, billing_period, amount, currency, wallet_account, screenshot_url, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-      ).run(id, tenant?.id || null, user?.email || payload.email, normalizePlanId(requestedPlan), billingPeriod, amount || '0', 'PKR', walletAccount || process.env.DEFAULT_WALLET_ACCOUNT || '', screenshotUrl || null, 'pending', now, now);
+      ).run(id, tenant?.id || null, user?.email || payload.email, normalizePlanId(requestedPlan), billingPeriod, amount, 'PKR', walletAccount || process.env.DEFAULT_WALLET_ACCOUNT || '', screenshotUrl || null, 'pending', now, now);
 
       createContextLogger(logger).info({ paymentId: id, email: user?.email, plan: requestedPlan }, 'Payment confirmation submitted');
       res.json({ ok: true, paymentId: id, billingPeriod });
@@ -298,8 +350,8 @@ export function createSupportRoutes(
     try {
       const status = (req.query.status as string) || 'all';
       const sql = status === 'all'
-        ? 'SELECT * FROM payment_confirmations ORDER BY created_at DESC'
-        : 'SELECT * FROM payment_confirmations WHERE status = ? ORDER BY created_at DESC';
+        ? `SELECT * FROM payment_confirmations ORDER BY created_at DESC LIMIT ${SUPPORT_LIST_LIMIT}`
+        : `SELECT * FROM payment_confirmations WHERE status = ? ORDER BY created_at DESC LIMIT ${SUPPORT_LIST_LIMIT}`;
       const rows = (status === 'all' ? db.prepare(sql).all() : db.prepare(sql).all(status)) as any[];
       res.json({ payments: rows.map(r => ({ ...r, billing_period: normalizeBillingPeriod(r.billing_period) ?? 'month' })) });
     } catch (err: any) { res.status(500).json({ error: 'Failed' }); }
@@ -309,6 +361,11 @@ export function createSupportRoutes(
   router.post('/payments/:id/approve', ownerOnly, (req: Request, res: Response) => {
     const err = validateEntityId(req.params.id, 'id');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
+    // Validate notes before touching the row: previously an object
+    // notes value activated the plan first and only then failed the
+    // DB bind, leaving a 500 with the upgrade already applied.
+    const notes = optionalBoundedString(req.body?.notes, MAX_NOTES_LENGTH);
+    if (notes === null) return res.status(400).json({ error: 'notes must be a string (max 2000 chars)' });
     try {
       const { id } = req.params;
       const row = db.prepare('SELECT * FROM payment_confirmations WHERE id = ?').get(id) as any;
@@ -348,7 +405,7 @@ export function createSupportRoutes(
 
       db.prepare(
         'UPDATE payment_confirmations SET status = ?, owner_notes = ?, updated_at = ? WHERE id = ?'
-      ).run('approved', req.body.notes || '', now, id);
+      ).run('approved', notes, now, id);
 
       createContextLogger(logger).info({ paymentId: id, plan }, 'Payment approved');
       res.json({ ok: true });
@@ -362,6 +419,8 @@ export function createSupportRoutes(
   router.post('/payments/:id/reject', ownerOnly, (req: Request, res: Response) => {
     const err = validateEntityId(req.params.id, 'id');
     if (err) return res.status(400).json({ error: err.message, field: err.field });
+    const reason = optionalBoundedString(req.body?.reason, MAX_NOTES_LENGTH);
+    if (reason === null) return res.status(400).json({ error: 'reason must be a string (max 2000 chars)' });
     try {
       const row = db.prepare('SELECT status FROM payment_confirmations WHERE id = ?').get(req.params.id) as any;
       if (!row) return res.status(404).json({ error: 'Payment not found' });
@@ -369,7 +428,7 @@ export function createSupportRoutes(
       const now = new Date().toISOString();
       db.prepare(
         'UPDATE payment_confirmations SET status = ?, owner_notes = ?, updated_at = ? WHERE id = ?'
-      ).run('rejected', req.body.reason || '', now, req.params.id);
+      ).run('rejected', reason, now, req.params.id);
       res.json({ ok: true });
     } catch (err: any) { res.status(500).json({ error: 'Failed' }); }
   });
@@ -511,8 +570,8 @@ export function createSupportRoutes(
     if (err) return res.status(400).json({ error: err.message, field: err.field });
     try {
       const { convId } = req.params;
-      const { content } = req.body;
-      if (!content) return res.status(400).json({ error: 'Content required' });
+      const content = boundedString(req.body?.content, MAX_MESSAGE_LENGTH);
+      if (!content) return res.status(400).json({ error: 'Content required (max 10000 chars)' });
 
       const conv = conversationRepo.findById(convId);
       if (!conv) return res.status(404).json({ error: 'Conversation not found' });

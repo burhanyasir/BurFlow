@@ -12,6 +12,7 @@ import { Switch } from '../../../components/ui/Switch';
 import { apiClient } from '../../../lib/api-client';
 import { useToast } from '../../../components/ui/Toast';
 import { useAuth } from '../../../lib/auth-context';
+import { canRemoveTeamMember } from '../../../lib/owner-powers-core';
 import { cn } from '../../../utils/cn';
 import { safeHexColor, safeImageUrl } from '../../../lib/branding-safe';
 import { toCsv } from '../../../lib/csv';
@@ -107,7 +108,7 @@ const API_KEY_PERMISSIONS = [
 ];
 
 interface TeamMember {
-  id: string; name: string; email: string; role: string; status: string;
+  id: string; userId?: string; name: string; email: string; role: string; status: string;
   joinedAt: string;
 }
 
@@ -451,6 +452,7 @@ function BrandingSection() {
 
 function TeamMembersSection() {
   const { addToast } = useToast();
+  const { user } = useAuth();
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [showInvite, setShowInvite] = useState(false);
@@ -597,7 +599,14 @@ function TeamMembersSection() {
                     </td>
                     <td className="py-3 pr-4 text-muted-foreground text-xs">{new Date(m.joinedAt).toLocaleDateString()}</td>
                     <td className="py-3">
-                      <Button size="sm" variant="ghost" onClick={() => handleRemove(m.id)} aria-label={`Remove ${m.name}`}>Remove</Button>
+                      {/* Removal is owner-only server-side and refuses
+                          self/owner rows — only offer it where it works. */}
+                      {canRemoveTeamMember({
+                        actorRole: user?.role, actorId: user?.id,
+                        memberUserId: m.userId, memberRole: m.role,
+                      }) && (
+                        <Button size="sm" variant="ghost" onClick={() => handleRemove(m.id)} aria-label={`Remove ${m.name}`}>Remove</Button>
+                      )}
                     </td>
                   </tr>
                 ))}

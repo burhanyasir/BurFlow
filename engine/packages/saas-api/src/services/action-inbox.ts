@@ -13,7 +13,9 @@
  * disqualified leads never appear (same exclusion as the follow-up queue).
  */
 
+import { UNANSWERED_QUESTION_MAX } from '@conversation-engine/saas-core';
 import { bookingCardLabel } from './booking';
+import { resolveTenantBusinessKind } from './order-feed';
 
 export type ActionKind = 'handoff' | 'booking' | 'unanswered' | 'followup';
 
@@ -136,13 +138,20 @@ export function getActionInbox(
       kind: 'unanswered',
       priority: 'normal',
       title: 'Unanswered question',
-      detail: String(row.question || ''),
+      detail: String(row.question || '').slice(0, UNANSWERED_QUESTION_MAX),
       href: '/dashboard/unanswered',
       createdAt: String(row.created_at),
     });
   }
 
   // ── Booking requests + hot-lead follow-ups (from leads) ───
+  // Per-type gate, same as the engagement funnel's booking stage:
+  // booking/demo is an appointment signal, so a known store gets no
+  // booking count/item in the bell even if stray booking metadata
+  // sits on a lead — and that stray booking must not swallow the
+  // lead's hot follow-up. Booking/SaaS/unknown (recorded-data
+  // rescue) keep the booking item.
+  const bookingAllowed = resolveTenantBusinessKind(db, tenantId) !== 'store';
   const leads = db.prepare(
     `SELECT id, name, email, qualification_status, lead_score, buying_intent, metadata, created_at
      FROM leads
@@ -155,7 +164,7 @@ export function getActionInbox(
     const metadata = parseMetadata(lead.metadata);
     if (followUpExcluded(metadata, now)) continue;
     const who = String(lead.name || lead.email || 'New lead');
-    const booking = pendingBooking(metadata);
+    const booking = bookingAllowed ? pendingBooking(metadata) : null;
     if (booking) {
       counts.booking += 1;
       items.push({

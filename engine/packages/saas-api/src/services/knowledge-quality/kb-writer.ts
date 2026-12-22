@@ -1,5 +1,6 @@
 /**
- * Team 8 — P0 Phase 1 kbWriter adapter (NOT yet wired into index.ts).
+ * Team 8 — P0 Phase 1 kbWriter adapter (wired dark in index.ts behind
+ * BURFLOW_KNOWLEDGE_QUALITY, default OFF — see wiring.ts).
  *
  * The store/routes take an injected kbWriter; until now no production
  * adapter existed, so wiring would have meant a stub (approve silently
@@ -36,11 +37,12 @@
  *    marked 'failed' — never left 'published' with partial content —
  *    and the error rethrows so the suggestion stays active for retry.
  *
- * Wiring (separate batch, flag + migrate-first gates still apply):
+ * Wiring (index.ts, only constructed when flag ON + async pool):
  *   const kbWriter = createKbWriter({ db, kbRepo, docRepo,
  *     chunkRepo: kbChunkRepo, subRepo,
  *     embedTexts: embeddingProviderFromEnv(),
  *     onKnowledgeChanged: clearTenantKnowledgeCache });
+ * Migrate-first + sell-ready gates still apply before flag ON.
  */
 import {
   KnowledgeBaseRepository,
@@ -48,8 +50,15 @@ import {
   KbChunkRepository,
   SubscriptionRepository,
   chunkText,
+  CLUSTER_TOPIC_MAX,
+  SUGGESTION_TITLE_MAX,
 } from '@conversation-engine/saas-core';
 import { checkPlanLimit } from '../../utils/plan-enforcement';
+import {
+  OWNER_ANSWER_MAX,
+  OwnerAnswerTooLargeError,
+  EXAMPLE_QUESTION_MAX,
+} from './knowledge-quality-store';
 import type { KbWriter, QualityDb } from './knowledge-quality-store';
 
 export class KbWriterPlanLimitError extends Error {
@@ -110,10 +119,25 @@ export function createKbWriter(deps: KbWriterDeps): KbWriter {
     if (answer.length < 3) {
       throw new Error('kbWriter: owner answer is required — KB is never auto-filled');
     }
-    const title = (entry.title || '').trim() || 'Owner answer';
-    const topic = (entry.topic || '').trim() || 'general';
+    // Defense in depth: store already caps, but kbWriter is the last gate
+    // before chunk/embed work — never chunk an unbounded answer.
+    if (answer.length > OWNER_ANSWER_MAX) {
+      throw new OwnerAnswerTooLargeError(OWNER_ANSWER_MAX, answer.length);
+    }
+    // Title/topic capped at the same shared limits as the store: title
+    // goes into the document content AND every chunk's metadata, topic
+    // into metadata — an uncapped suggestion title (megabyte cluster
+    // topic embedded by another writer) would otherwise dwarf the
+    // capped owner answer in chunk/embed work. Filename was already
+    // capped at 100; content/metadata now are too.
+    const title = (entry.title || '').trim().slice(0, SUGGESTION_TITLE_MAX) || 'Owner answer';
+    const topic = (entry.topic || '').trim().slice(0, CLUSTER_TOPIC_MAX) || 'general';
+    // Count AND per-example length capped: store already caps at read,
+    // but this is the last gate before chunk/embed work — 3 uncapped
+    // examples (admin-recorded rows can be ~10MB each) would otherwise
+    // dwarf the capped owner answer in the KB document.
     const exampleQuestions = (entry.exampleQuestions || [])
-      .map((q) => String(q || '').trim())
+      .map((q) => String(q || '').trim().slice(0, EXAMPLE_QUESTION_MAX))
       .filter(Boolean)
       .slice(0, 3);
 

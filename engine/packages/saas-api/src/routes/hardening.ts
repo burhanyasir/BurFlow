@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import Database from 'better-sqlite3';
 import { createLogger } from '@conversation-engine/logger';
+import { isExplicitDevOrTestEnv } from '../utils/env-config';
 
 const logger = createLogger('saas-api:hardening');
 
@@ -118,8 +119,8 @@ export function createHardeningRoutes(getDependencies: () => HealthCheckDependen
 
   // GET /debug/env (development only)
   router.get('/debug/env', (_req: Request, res: Response) => {
-    if (process.env.NODE_ENV === 'production') {
-      res.status(403).json({ error: 'Not available in production' });
+    if (!isExplicitDevOrTestEnv()) {
+      res.status(403).json({ error: 'Not available outside development' });
       return;
     }
 
@@ -146,8 +147,8 @@ export function createHardeningRoutes(getDependencies: () => HealthCheckDependen
 
   // GET /debug/memory (development only)
   router.get('/debug/memory', (_req: Request, res: Response) => {
-    if (process.env.NODE_ENV === 'production') {
-      res.status(403).json({ error: 'Not available in production' });
+    if (!isExplicitDevOrTestEnv()) {
+      res.status(403).json({ error: 'Not available outside development' });
       return;
     }
     const mem = process.memoryUsage();
@@ -162,11 +163,11 @@ export function createHardeningRoutes(getDependencies: () => HealthCheckDependen
 
   // POST /debug/gc (stub)
   router.post('/debug/gc', (_req: Request, res: Response) => {
-    if (process.env.NODE_ENV === 'production') {
-      logger.warn('GC requested in production — no-op');
-    } else {
-      logger.info('GC requested stub called');
+    if (!isExplicitDevOrTestEnv()) {
+      res.status(403).json({ error: 'Not available outside development' });
+      return;
     }
+    logger.info('GC requested stub called');
 
     res.json({
       message: 'GC requested',

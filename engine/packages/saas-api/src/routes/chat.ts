@@ -37,6 +37,7 @@ import { consentRecord, isStopMessage, STOP_REPLY } from '../services/booking-li
 import { seedBookingCrm } from '../services/lead-crm';
 import { isValidTimezone } from '../services/booking-calendar';
 import { randomUUID } from 'crypto';
+import { recordTurnQualityFireAndForget } from '../services/knowledge-quality/wiring';
 import { detectDbQuestion, answerFromSyncedRecords } from '../services/db-connector';
 import type { DataSourceStore } from '../services/db-connector';
 
@@ -1435,6 +1436,39 @@ export function createChatRoutes(
           } catch (err: any) {
             createContextLogger(logger).error({ err }, 'Failed to record unanswered question');
           }
+        }
+
+        // P0 Phase 1 knowledge-quality recording: fire-and-forget in
+        // this post-response block, never awaited, failures only logged.
+        // Flag BURFLOW_KNOWLEDGE_QUALITY defaults OFF (and no async pool
+        // = also off): then this is a synchronous no-op with zero DB
+        // work and the turn is exactly as before — proven in
+        // team8-p0-phase1-wiring.test.ts. Fallback turns are quality-
+        // flagged but never captured as gaps, so this never duplicates
+        // the fallback capture above; decline turns become owner-fixable
+        // gaps clustered by per-vertical topic (business_type wins over
+        // a stale businessType alias, same rule as the booking flow).
+        try {
+          recordTurnQualityFireAndForget(
+            {
+              asyncDb,
+              onError: (err) =>
+                createContextLogger(logger).error({ err }, 'Knowledge-quality recording failed — answer already returned'),
+            },
+            {
+              tenantId: tenantId!,
+              conversationId: conversation.id,
+              question: normalizedText,
+              responseText: finalResponse,
+              isFallback: pipelineResult.isFallback === true,
+              businessType:
+                (typeof (businessProfile as any)?.business_type === 'string' && (businessProfile as any).business_type)
+                || (typeof (businessProfile as any)?.businessType === 'string' && (businessProfile as any).businessType)
+                || undefined,
+            },
+          );
+        } catch (err: any) {
+          createContextLogger(logger).error({ err }, 'Knowledge-quality recording failed — answer already returned');
         }
 
         // (stale-turn takeover check stays pre-response; deferred writes only persist)

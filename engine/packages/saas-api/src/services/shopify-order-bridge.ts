@@ -46,10 +46,12 @@ function itemCount(lineItems: unknown): number | undefined {
  * own financial_status / cancelled_at decide.
  *
  * Only states that change the bought count produce an event:
- * paid → paid, fully refunded / voided → refunded, cancelled →
- * cancelled. Pending/authorized/partially-paid/partially-refunded
- * orders are acknowledged as ignored (200, no count change) rather
- * than guessed into a sale or a lost sale.
+ * paid → paid, partially refunded → partially_refunded at the NET
+ * remaining amount (Shopify current_total_price; total_price is the
+ * pre-refund total and would overstate revenue), fully refunded /
+ * voided → refunded, cancelled → cancelled. Pending/authorized/
+ * partially-paid orders are acknowledged as ignored (200, no count
+ * change) rather than guessed into a sale or a lost sale.
  */
 export function mapShopifyOrderPayload(body: unknown, topic?: string | null): ShopifyBridgeResult {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -95,6 +97,36 @@ export function mapShopifyOrderPayload(body: unknown, topic?: string | null): Sh
       body: { orderId, status: 'refunded', source: 'shopify', occurredAt: p.updated_at ?? occurredAt },
     };
   }
+  if (financial === 'partially_refunded') {
+    // Net remaining amount only: current_total_price is Shopify's
+    // post-refund/post-edit total. Without it the remaining amount
+    // cannot be proved (total_price is pre-refund), so acknowledge
+    // and wait rather than overstate revenue.
+    const net = num(p.current_total_price);
+    if (net === undefined) {
+      return {
+        ok: true, ignored: true,
+        reason: 'Shopify partially-refunded order without current_total_price does not prove the remaining amount; nothing recorded.',
+      };
+    }
+    if (net <= 0) {
+      return {
+        ok: true, ignored: false,
+        body: { orderId, status: 'refunded', source: 'shopify', occurredAt: p.updated_at ?? occurredAt },
+      };
+    }
+    const currency = typeof p.currency === 'string' ? p.currency : undefined;
+    if (!currency) {
+      return { ok: false, error: 'Shopify order payload is missing currency', field: 'currency' };
+    }
+    return {
+      ok: true, ignored: false,
+      body: {
+        orderId, status: 'partially_refunded', amount: net, currency,
+        source: 'shopify', occurredAt: p.updated_at ?? occurredAt,
+      },
+    };
+  }
   if (t !== 'orders/paid' && financial !== 'paid') {
     return {
       ok: true, ignored: true,
@@ -102,7 +134,9 @@ export function mapShopifyOrderPayload(body: unknown, topic?: string | null): Sh
     };
   }
 
-  const amount = num(p.total_price ?? p.current_total_price);
+  // Current total first: after an order edit current_total_price is
+  // the amount actually standing; total_price is the original.
+  const amount = num(p.current_total_price ?? p.total_price);
   if (amount === undefined) {
     return { ok: false, error: 'Shopify order payload is missing total_price', field: 'total_price' };
   }

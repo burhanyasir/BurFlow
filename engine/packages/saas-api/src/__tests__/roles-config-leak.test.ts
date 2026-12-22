@@ -55,8 +55,8 @@ let adminToken = '';
 let adminId = '';
 let apiKeyId = '';
 
-async function request(method: string, path: string, body?: any, token?: string) {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+async function request(method: string, path: string, body?: any, token?: string, extraHeaders?: Record<string, string>) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(extraHeaders || {}) };
   if (token) headers['Authorization'] = `Bearer ${token}`;
   return new Promise<{ status: number; body: any; raw: string }>((resolve) => {
     const http = require('http');
@@ -274,18 +274,22 @@ describe('admin cannot escalate to owner', () => {
 describe('invitation accept requires the invitee identity', () => {
   it('another signed-in user cannot accept; the invitee can, without a tenant claim', async () => {
     const invitee = userRepo.create({ email: 'joiner@test.com', password: 'password123', name: 'Joiner' });
+    // Pre-hijack guard: only a verified mailbox may accept.
+    userRepo.update(invitee.id, { emailVerified: true } as any);
     const invite = await request('POST', '/api/team/invite', { email: 'joiner@test.com', role: 'support_agent' }, ownerToken);
     expect(invite.status).toBe(201);
-    const stored = invitationRepo.listByTenant(tenantId, 'pending')
-      .find(i => i.email === 'joiner@test.com')!;
+    // Create returns the raw token once; the stored row carries only
+    // its hash, which must not work as a bearer token (security20).
+    const rawToken = invite.body.token;
+    expect(rawToken).toBeTruthy();
 
-    const wrongUser = await request('POST', `/api/team/invitations/accept/${stored.token}`, {}, viewerToken);
+    const wrongUser = await request('POST', `/api/team/invitations/accept/${rawToken}`, {}, viewerToken);
     expect(wrongUser.status).toBe(403);
     expect(teamRepo.findByTenantAndUser(tenantId, invitee.id)).toBeNull();
 
     // Invitee owns no workspace, so their login token has no tenant claim.
     const inviteeToken = await login('joiner@test.com');
-    const accepted = await request('POST', `/api/team/invitations/accept/${stored.token}`, {}, inviteeToken);
+    const accepted = await request('POST', `/api/team/invitations/accept/${rawToken}`, {}, inviteeToken);
     expect(accepted.status).toBe(200);
     expect(teamRepo.findByTenantAndUser(tenantId, invitee.id)?.role).toBe('support_agent');
   }, 60000);
@@ -295,6 +299,10 @@ describe('public widget config strips secrets on every public surface', () => {
   it('verify, token config and slug config never leak webhook URLs or alert emails', async () => {
     const patch = await request('PATCH', '/api/widget/config', {
       greeting: 'Hello there',
+      // Fresh tenants are allowlistRequired with no domains seeded
+      // (no website at signup), so mint/config fail closed until the
+      // owner adds their domain — configure it like a real owner.
+      allowedDomains: ['shop.example.com'],
       notificationEmail: 'alerts@test.com',
       slackWebhookUrl: 'https://hooks.slack.com/services/T000/B000/SECRET',
       customWebhookUrl: 'https://example.com/hook-secret',
@@ -303,13 +311,14 @@ describe('public widget config strips secrets on every public surface', () => {
     }, ownerToken);
     expect(patch.status).toBe(200);
 
-    const minted = await request('GET', `/api/widget/public-token?tenantId=${encodeURIComponent(tenantSlug)}`);
+    const origin = { Origin: 'https://shop.example.com' };
+    const minted = await request('GET', `/api/widget/public-token?tenantId=${encodeURIComponent(tenantSlug)}`, undefined, undefined, origin);
     expect(minted.status).toBe(200);
     const surfaces = [
-      await request('POST', '/api/widget/verify', { token: minted.body.token }),
-      await request('GET', `/api/widget/config?token=${encodeURIComponent(minted.body.token)}`),
-      await request('GET', `/api/widget/config/${encodeURIComponent(tenantSlug)}`),
-      await request('GET', `/api/widget/context?token=${encodeURIComponent(minted.body.token)}`),
+      await request('POST', '/api/widget/verify', { token: minted.body.token }, undefined, origin),
+      await request('GET', `/api/widget/config?token=${encodeURIComponent(minted.body.token)}`, undefined, undefined, origin),
+      await request('GET', `/api/widget/config/${encodeURIComponent(tenantSlug)}`, undefined, undefined, origin),
+      await request('GET', `/api/widget/context?token=${encodeURIComponent(minted.body.token)}`, undefined, undefined, origin),
     ];
     for (const res of surfaces) {
       expect(res.status).toBe(200);

@@ -11,7 +11,7 @@ import {
 import { SourceType, ParsedDocument } from '@conversation-engine/knowledge-pipeline';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { validateId, validationError, validateRequiredString, LABEL_MAX } from '../middleware/validate';
-import { UnansweredQuestionRepository, BrandExtractor, WidgetConfigRepository, SubscriptionRepository, assertPublicUrl, SsrfBlockedError } from '@conversation-engine/saas-core';
+import { UnansweredQuestionRepository, BrandExtractor, WidgetConfigRepository, SubscriptionRepository, assertPublicUrl, SsrfBlockedError, KNOWLEDGE_GAP_LIST_MAX } from '@conversation-engine/saas-core';
 import { checkPlanLimit, refuseIfOverPlanLimit } from '../utils/plan-enforcement';
 import Groq from 'groq-sdk';
 import { INSTRUCTION_HIERARCHY, quarantineUntrusted, hasInstructionInjection } from '@conversation-engine/conversation-orchestrator';
@@ -710,14 +710,23 @@ export function createKnowledgeRoutes(deps: KnowledgeRouteDeps): Router {
 
       // Resolve this gap plus any unresolved duplicates of the same question
       // so the gap list stays clean after the FAQ lands in the knowledge base.
-      const unresolved = deps.unansweredRepo.listByTenant(tenantId, { resolved: false });
+      // listByTenant is one bounded page now, so page through every
+      // unresolved row — duplicates past the cap must not stay open.
+      // Collect matches first: resolving while paging would shift the
+      // unresolved set under the offset and skip rows.
       const normalize = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
-      let resolvedCount = 0;
-      for (const u of unresolved) {
-        if (u.id === gap.id || normalize(u.question) === normalize(question)) {
-          deps.unansweredRepo.resolve(u.id);
-          resolvedCount++;
+      const duplicateIds: string[] = [];
+      for (let offset = 0; ; offset += KNOWLEDGE_GAP_LIST_MAX) {
+        const page = deps.unansweredRepo.listByTenant(tenantId, { resolved: false, limit: KNOWLEDGE_GAP_LIST_MAX, offset });
+        for (const u of page) {
+          if (u.id === gap.id || normalize(u.question) === normalize(question)) duplicateIds.push(u.id);
         }
+        if (page.length < KNOWLEDGE_GAP_LIST_MAX) break;
+      }
+      let resolvedCount = 0;
+      for (const id of duplicateIds) {
+        deps.unansweredRepo.resolve(id);
+        resolvedCount++;
       }
 
       const status = pipeline.getQueueStatus(docId);

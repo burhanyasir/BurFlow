@@ -44,8 +44,12 @@ describe('a11y/i18n 0832', () => {
       expect(t('product.view', loc), loc).not.toBe('View product →');
       expect(t('product.view', loc), loc).toBeTruthy();
     }
-    // Untranslated locales fall back to English text, never a raw key/blank.
-    expect(t('product.view', 'bg')).toBe('View product →');
+    // Team4 2032: bg (and every other locale) now has product.* translated.
+    expect(t('product.view', 'bg')).toBe('Виж продукта →');
+    // Team4 0432: placeholder rotations are translated too — bg no
+    // longer falls back to English for saas placeholders.
+    expect(t('placeholder.saas_0', 'bg')).not.toBe(t('placeholder.saas_0', 'en'));
+    expect(t('placeholder.saas_0', 'bg')).toBeTruthy();
   });
 
   it('message content and input carry dir=auto so Arabic/Urdu render RTL', () => {
@@ -59,14 +63,17 @@ describe('a11y/i18n 0832', () => {
     expect(content?.getAttribute('dir')).toBe('auto');
   });
 
-  it('char counter is described-by linked and polite, colour passes contrast', () => {
+  it('char counter is visual-only (no live-region spam), colour passes contrast', () => {
+    // 00:32 2026-12-22: aria-live counter spoke the count on every
+    // keystroke past 1500; threshold announcements moved to the
+    // body-level announcer (a11y-char-counter-0032.test.ts).
     const w = mount();
     w.toggle();
     const input = document.querySelector('.cw-input') as HTMLTextAreaElement;
     const counter = document.querySelector('.cw-char-counter') as HTMLElement;
     expect(counter.id).toBeTruthy();
-    expect(input.getAttribute('aria-describedby')).toBe(counter.id);
-    expect(counter.getAttribute('aria-live')).toBe('polite');
+    expect(counter.getAttribute('aria-live')).toBeNull();
+    expect(counter.getAttribute('aria-hidden')).toBe('true');
     input.value = 'x'.repeat(1600);
     (w as any).updateCharCounter();
     expect(counter.style.color).not.toContain('156, 163, 175'); // #9CA3AF

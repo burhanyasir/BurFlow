@@ -8,6 +8,7 @@ import { staffOrAbove, adminOrOwner } from '../middleware/roles';
 import { requireJsonObject, validateUUID } from '../middleware/validate';
 import { getEmailService, EmailPayload } from '../services/email';
 import { mergeLeadMetadata } from '../services/lead-metadata-merge';
+import { resolveTenantBusinessKind } from '../services/order-feed';
 import {
   AutopilotConfig, DEFAULT_AUTOPILOT_CONFIG, PresenceStore, SlaEntryInput,
   autopilotStateOf, buildChannelHub, buildCopilotDrafts, buildRoiReport,
@@ -26,6 +27,10 @@ export interface AutopilotDeps {
   leadRepo: LeadRepository;
   widgetConfigRepo: WidgetConfigRepository;
   presenceStore?: PresenceStore;
+  /** Optional raw db for the per-type business-kind gate (ROI
+   *  booking count). Absent = unknown kind = recorded-data rescue,
+   *  never a guessed gate. */
+  db?: any;
   sendEmail?: (payload: EmailPayload) => Promise<boolean | void>;
   whatsappConfiguredFor?: (tenantId: string) => boolean;
 }
@@ -34,6 +39,13 @@ function settingsOf(tenantRepo: TenantRepository, tenantId: string): Record<stri
   const tenant = tenantRepo.findById(tenantId);
   const settings = (tenant as any)?.settings;
   return settings && typeof settings === 'object' ? settings : {};
+}
+
+/** Booking/demo is an appointment signal: a known store gets no
+ *  booking count in its ROI report (overview, /reports/roi, dry-run
+ *  and the scheduled email all build through here). */
+function includeBookingsFor(deps: AutopilotDeps, tenantId: string): boolean {
+  return !deps.db || resolveTenantBusinessKind(deps.db, tenantId) !== 'store';
 }
 
 export function getAutopilotConfig(deps: AutopilotDeps, tenantId: string): AutopilotConfig {
@@ -150,6 +162,7 @@ async function sendRoiReport(deps: AutopilotDeps, tenantId: string, now = new Da
     monthlyCost: config.roi.monthlyCost,
     currency: config.roi.currency,
     now,
+    includeBookings: includeBookingsFor(deps, tenantId),
   });
   const text = renderRoiReportText(report, tenant?.name || 'your workspace');
   const send = deps.sendEmail || ((payload: EmailPayload) => getEmailService().send(payload));
@@ -310,6 +323,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
           entries, leads, periodDays: config.roi.periodDays,
           avgDealValue: config.roi.avgDealValue, closeRatePct: config.roi.closeRatePct,
           monthlyCost: config.roi.monthlyCost, currency: config.roi.currency,
+          includeBookings: includeBookingsFor(deps, tenantId),
         }),
       });
     } catch (err) {
@@ -563,6 +577,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       entries, leads, periodDays,
       avgDealValue: config.roi.avgDealValue, closeRatePct: config.roi.closeRatePct,
       monthlyCost: config.roi.monthlyCost, currency: config.roi.currency,
+      includeBookings: includeBookingsFor(deps, tenantId),
     });
     const tenant = deps.tenantRepo.findById(tenantId);
     res.json({ report, text: renderRoiReportText(report, tenant?.name || 'your workspace'), schedule: config.roi });
@@ -577,6 +592,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
         entries, leads, periodDays: config.roi.periodDays,
         avgDealValue: config.roi.avgDealValue, closeRatePct: config.roi.closeRatePct,
         monthlyCost: config.roi.monthlyCost, currency: config.roi.currency,
+        includeBookings: includeBookingsFor(deps, tenantId),
       });
       const tenant = deps.tenantRepo.findById(tenantId);
       return res.json({ dryRun: true, report, text: renderRoiReportText(report, tenant?.name || 'your workspace') });

@@ -44,7 +44,8 @@ export function Drawer({ open, onClose, title, children, side = 'right', size = 
             ref={contentRef}
             role="dialog"
             aria-modal="true"
-            aria-label={title}
+            aria-label={title ?? 'Dialog'}
+            tabIndex={-1}
             className={cn(
               'relative h-full w-full bg-white shadow-xl overflow-y-auto',
               side === 'right' ? 'ml-auto' : 'mr-auto',

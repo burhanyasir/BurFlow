@@ -29,9 +29,31 @@
  */
 import { createHash, randomUUID } from 'crypto';
 
-export const ORDER_STATUSES = ['paid', 'completed', 'refunded', 'cancelled'] as const;
+export const ORDER_STATUSES = ['paid', 'completed', 'partially_refunded', 'refunded', 'cancelled'] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
-const COUNTED_STATUSES = new Set<string>(['paid', 'completed']);
+/**
+ * Counted = the order is still a bought order. A partially refunded
+ * order counts at its NET amount: `amount` on a partially_refunded
+ * event is what remains of the sale after the refund, never the
+ * refunded part — a partial refund must neither erase the bought
+ * order (status refunded) nor leave revenue at the pre-refund total.
+ */
+const COUNTED_STATUSES = new Set<string>(['paid', 'completed', 'partially_refunded']);
+
+/**
+ * Equal-timestamp precedence, newest-state-first: a refund/cancel
+ * notice can carry the original payment timestamp but never precedes
+ * the payment, and a partial refund likewise happens after payment,
+ * so at a tie refunded/cancelled beats partially_refunded beats
+ * paid/completed regardless of insert/row order. A genuine reversal
+ * (refund undone, order re-paid) carries its own later time, which
+ * the default occurredAt=now already gives.
+ */
+function statusTieRank(status: string): number {
+  if (status === 'refunded' || status === 'cancelled') return 2;
+  if (status === 'partially_refunded') return 1;
+  return 0;
+}
 
 export type BusinessKind = 'store' | 'booking' | 'saas' | 'unknown';
 
@@ -178,7 +200,7 @@ export function validateOrderEvent(
   if (counted && (amount === undefined || currency === undefined)) {
     return {
       ok: false,
-      error: 'amount and currency are required for a paid/completed order',
+      error: 'amount and currency are required for a paid/completed/partially_refunded order (for partially_refunded, amount is the net amount remaining after the refund)',
       field: amount === undefined ? 'amount' : 'currency',
     };
   }
@@ -272,9 +294,10 @@ export function recordOrderEvent(
     )
     .all(tenantId, event.orderHash) as any[];
   // Effective latest event, same rule as summarizeOrderFeed: newest
-  // occurred_at wins; at an equal timestamp a non-counted status
-  // (refunded/cancelled) beats a counted one, because a refund can
-  // carry the original payment timestamp but never precedes payment.
+  // occurred_at wins; at an equal timestamp statusTieRank decides
+  // (refunded/cancelled > partially_refunded > paid/completed), and
+  // at equal rank a lead-linked row beats a bare one (a lead-link
+  // correction often carries the original order timestamp).
   let latest: any = null;
   let latestAt = '';
   for (const row of existing) {
@@ -284,16 +307,25 @@ export function recordOrderEvent(
     } catch { props = {}; }
     const at = String(row.occurred_at || '');
     if (!latest || at > latestAt
-      || (at === latestAt && COUNTED_STATUSES.has(String(latest.status))
-        && !COUNTED_STATUSES.has(String(props.status)))) {
+      || (at === latestAt
+        && (statusTieRank(String(props.status)) > statusTieRank(String(latest.status))
+          || (statusTieRank(String(props.status)) === statusTieRank(String(latest.status))
+            && props.leadId && !latest.leadId)))) {
       latest = props;
       latestAt = at;
     }
   }
+  // Duplicate = same status/amount/currency AND no new lead link. A
+  // correction that adds or moves the leadId must append, or the
+  // lead's manually recorded revenue double-counts beside this
+  // order. A bare retry that omits leadId never erases a known link.
+  const leadLinkChanges = event.leadId !== undefined
+    && String(latest?.leadId || '') !== event.leadId;
   if (latest
     && latest.status === event.status
     && Number(latest.amount || 0) === Number(event.amount || 0)
-    && String(latest.currency || '') === String(event.currency || '')) {
+    && String(latest.currency || '') === String(event.currency || '')
+    && !leadLinkChanges) {
     return { recorded: false, duplicate: true };
   }
   const { occurredAt, ...properties } = event;
@@ -325,23 +357,26 @@ export function summarizeOrderFeed(
   const empty: OrderFeedSummary = { orders: 0, revenueByCurrency: [], leadIds: [], truncated: false };
   let rows: any[];
   try {
+    // Newest first: past the cap, an oldest-first scan keeps stale
+    // paid rows while their refunds fall off the end, so refunded
+    // orders count as bought. Newest-first may undercount older
+    // orders (flagged truncated) but every included order shows its
+    // latest state.
     rows = db
       .prepare(
         `SELECT properties, occurred_at FROM analytics_events
          WHERE tenant_id = ? AND event = 'order_purchase' AND occurred_at >= ?
-         ORDER BY occurred_at ASC LIMIT ${ORDER_SCAN_LIMIT}`,
+         ORDER BY occurred_at DESC LIMIT ${ORDER_SCAN_LIMIT}`,
       )
       .all(tenantId, since) as any[];
   } catch {
     return empty;
   }
   // Latest event per order wins: paid then refunded in the window is
-  // not a bought order; duplicate paid reposts count once. At an
-  // equal timestamp a non-counted status beats a counted one
-  // regardless of row order — a refund/cancel notice can carry the
-  // original payment timestamp, but it never precedes the payment,
-  // so the sale is gone. (A genuine re-payment must carry its own
-  // later time, which the default occurredAt=now already gives.)
+  // not a bought order; paid then partially_refunded counts once at
+  // the net amount; duplicate reposts count once. At an equal
+  // timestamp statusTieRank decides regardless of row order, and at
+  // equal rank a lead-linked row beats a bare one.
   const latest = new Map<string, any>();
   const latestAt = new Map<string, string>();
   for (const row of rows) {
@@ -355,8 +390,10 @@ export function summarizeOrderFeed(
     const prev = latest.get(hash);
     const prevAt = latestAt.get(hash) || '';
     if (!prev || at > prevAt
-      || (at === prevAt && COUNTED_STATUSES.has(String(prev.status))
-        && !COUNTED_STATUSES.has(String(props.status)))) {
+      || (at === prevAt
+        && (statusTieRank(String(props.status)) > statusTieRank(String(prev.status))
+          || (statusTieRank(String(props.status)) === statusTieRank(String(prev.status))
+            && props.leadId && !prev.leadId)))) {
       latest.set(hash, props);
       latestAt.set(hash, at);
     }

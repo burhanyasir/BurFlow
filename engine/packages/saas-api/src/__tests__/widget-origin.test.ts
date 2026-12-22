@@ -100,12 +100,15 @@ describe('requireAllowedOrigin (fail-closed)', () => {
     expect(result.status).toBe(404);
   });
 
-  it('rejects an inactive tenant', () => {
+  it('rejects an inactive tenant indistinguishably from a nonexistent one', () => {
+    // Enumeration uniformity (security9): 404, not 403 — a distinct
+    // 'not active' response confirmed the slug exists and revealed
+    // its billing state to unauthenticated probing.
     const cancelled = { ...REAL_TENANT, subscriptionStatus: 'cancelled' };
     const mw = requireAllowedOrigin(configRepoWith([]), tenantRepoWith([cancelled]));
     const result = run(mw, { headers: { Origin: 'https://shop.example.com' } });
     expect(result.nextCalled).toBe(false);
-    expect(result.status).toBe(403);
+    expect(result.status).toBe(404);
   });
 
   it('does not allow the request when the config lookup throws', () => {

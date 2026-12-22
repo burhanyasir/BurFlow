@@ -674,6 +674,11 @@ export function buildRoiReport(input: {
   monthlyCost: number | null;
   currency: string;
   now?: Date;
+  /** False for a known store: booking/demo counts are an
+   *  appointment signal and must not leak into its ROI report or
+   *  the emailed report text (same server gate as revenue
+   *  attribution). Absent = recorded-data rescue. */
+  includeBookings?: boolean;
 }) {
   const now = input.now || new Date();
   const cutoff = now.getTime() - input.periodDays * 86_400_000;
@@ -715,7 +720,7 @@ export function buildRoiReport(input: {
     conversations: entries.length,
     leads: leads.length,
     qualifiedLeads: qualified.length,
-    bookingRequests: bookingRequested.length,
+    bookingRequests: input.includeBookings === false ? null : bookingRequested.length,
     handoffs: handoffs.length,
     leadConversionPct: entries.length ? Math.round((leads.length / entries.length) * 100) : null,
     qualifiedPct: leads.length ? Math.round((qualified.length / leads.length) * 100) : null,
@@ -744,7 +749,7 @@ export function renderRoiReportText(report: ReturnType<typeof buildRoiReport>, t
     `Conversations: ${report.conversations}`,
     `Leads captured: ${report.leads} (${report.leadConversionPct ?? '—'}% of conversations)`,
     `Sales-qualified leads: ${report.qualifiedLeads} (${report.qualifiedPct ?? '—'}% of leads)`,
-    `Booking requests: ${report.bookingRequests}`,
+    ...(report.bookingRequests === null ? [] : [`Booking requests: ${report.bookingRequests}`]),
     `Human handoffs: ${report.handoffs}`,
     `Average first response: ${report.avgFirstResponseMinutes ?? '—'} min`,
     `Currently breaching SLA: ${report.slaBreaches}`,

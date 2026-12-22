@@ -9,6 +9,9 @@ import { fetchLeads, updateLeadCrm } from '../../../hooks/useConversationIntelli
 import { statusVariant, qualificationVariant } from '../../../types/conversation-intelligence';
 import type { LeadSummary } from '../../../types/conversation-intelligence';
 import { apiClient } from '../../../lib/api-client';
+import { useAuth } from '../../../lib/auth-context';
+import { canExportDashboardData } from '../../../lib/owner-powers-core';
+import { downloadDashboardExport } from '../../../lib/owner-export';
 import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, bookingRequestsLabel, intentLabel, shouldShowPartyColumn, type BusinessKind } from '../../../lib/business-kind';
 import {
   canReschedule, bookingActionsFor, validateReschedule, reschedulePayload,
@@ -213,6 +216,7 @@ function RescheduleForm({ booking, busy, date, time, error, onDate, onTime, onSa
 
 export default function LeadInboxPage() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const { kind } = useBusinessKind();
   const isStore = kind === 'store';
   const [leads, setLeads] = useState<LeadSummary[]>([]);
@@ -238,6 +242,7 @@ export default function LeadInboxPage() {
   const [revenueMessage, setRevenueMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [bookingMessage, setBookingMessage] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [rescheduleId, setRescheduleId] = useState<string | null>(null);
   const [rescheduleDate, setRescheduleDate] = useState('');
   const [rescheduleTime, setRescheduleTime] = useState('');
@@ -396,6 +401,20 @@ export default function LeadInboxPage() {
     } finally { setRevenueSaving(false); }
   };
 
+  // Bulk export is admin/owner-only server-side (visitor PII); the
+  // button follows the same gate so staff never hit a dead 403.
+  const handleExportLeads = async () => {
+    setExporting(true);
+    setActionError(null);
+    try {
+      setBookingMessage(await downloadDashboardExport('leads'));
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to export leads');
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const totalPages = Math.ceil(total / pageSize);
 
   return (
@@ -406,6 +425,11 @@ export default function LeadInboxPage() {
           sub={isStore
             ? `${total} customer${total === 1 ? '' : 's'} left their details${qualifiedTotal !== null ? ` · ${qualifiedTotal} ready to contact` : ''} — use these for offers and follow-ups.`
             : `${total} lead${total === 1 ? '' : 's'}${qualifiedTotal !== null ? ` · ${qualifiedTotal} ready to contact` : ''}${bookingVisible ? ` — ${bookingRequestsLabel(kind).toLowerCase()} and follow-ups in one place.` : ''}`}
+          actions={canExportDashboardData(user?.role) ? (
+            <DashButton variant="ghost" disabled={exporting} onClick={handleExportLeads}>
+              {exporting ? 'Exporting…' : 'Export CSV'}
+            </DashButton>
+          ) : undefined}
         />
 
 

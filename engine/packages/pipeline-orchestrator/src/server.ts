@@ -137,11 +137,13 @@ const knowledgeRetriever = new KnowledgeRetriever(knowledgeEmbedder, knowledgeVe
 knowledgeWorker.start();
 logger.info('Knowledge worker started');
 
-// Seed default test tenant if SEED_DEMO=true — never in production, where
-// a copied dev flag would register a demo tenant + API key in the live
-// tenant registry.
-if (process.env.SEED_DEMO === 'true' && NODE_ENV === 'production') {
-  logger.error('SEED_DEMO=true ignored in production — demo tenant seeding is disabled there');
+// Seed default test tenant if SEED_DEMO=true — only in an explicit
+// development/test env. Keying off `!== 'production'` failed open when
+// NODE_ENV was unset/typo'd on a deployed box, where a copied dev flag
+// would register a demo tenant + API key in the live tenant registry.
+const seedDemoEnv = (process.env.NODE_ENV || '').trim().toLowerCase();
+if (process.env.SEED_DEMO === 'true' && seedDemoEnv !== 'development' && seedDemoEnv !== 'test') {
+  logger.error('SEED_DEMO=true ignored outside development — demo tenant seeding is disabled there');
 } else if (process.env.SEED_DEMO === 'true') {
   async function seedDefaults(): Promise<void> {
     const tenant = await tenantRegistry.lookupTenant('demo-tenant');

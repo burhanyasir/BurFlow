@@ -50,7 +50,8 @@ export function Modal({ open, onClose, title, description, children, size = 'md'
             ref={contentRef}
             role="dialog"
             aria-modal="true"
-            aria-label={title}
+            aria-label={title ?? 'Dialog'}
+            tabIndex={-1}
             className={cn(
               'relative w-full bg-white rounded-xl shadow-xl max-h-[85vh] overflow-y-auto',
               sizeStyles[size],
@@ -61,12 +62,18 @@ export function Modal({ open, onClose, title, description, children, size = 'md'
             animate="visible"
             exit="exit"
           >
-            {title && (
+            {(title || description) ? (
               <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--color-neutral-200)]">
                 <div>
-                  <h2 className="text-lg font-semibold text-[var(--color-neutral-900)]">{title}</h2>
+                  {title && <h2 className="text-lg font-semibold text-[var(--color-neutral-900)]">{title}</h2>}
                   {description && <p className="text-sm text-[var(--color-neutral-500)] mt-0.5">{description}</p>}
                 </div>
+                <button onClick={onClose} className="p-1 rounded-md text-[var(--color-neutral-500)] hover:text-[var(--color-neutral-900)] hover:bg-[var(--color-neutral-50)] transition-colors" aria-label="Close modal">
+                  <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+                </button>
+              </div>
+            ) : (
+              <div className="flex justify-end px-4 pt-4">
                 <button onClick={onClose} className="p-1 rounded-md text-[var(--color-neutral-500)] hover:text-[var(--color-neutral-900)] hover:bg-[var(--color-neutral-50)] transition-colors" aria-label="Close modal">
                   <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
                 </button>

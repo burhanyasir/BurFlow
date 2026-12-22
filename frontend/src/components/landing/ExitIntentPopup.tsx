@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { track } from '../../lib/analytics';
 import { API_BASE } from '../../lib/api-client';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 
 export function ExitIntentPopup() {
   const [isVisible, setIsVisible] = useState(false);
@@ -10,6 +11,19 @@ export function ExitIntentPopup() {
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  // Modal dialog behaviour (team4 2026-12-22): trap Tab inside the panel,
+  // take focus on appear (close button first — unsolicited popup), and
+  // restore focus to where the visitor was on dismiss. Previously there
+  // was no dialog role, no Escape and no trap at all.
+  useFocusTrap(dialogRef, isVisible);
+
+  // Success swap unmounts the focused submit button; re-home focus to the
+  // panel instead of dropping it to <body> with the dialog still open.
+  useEffect(() => {
+    if (isVisible && isSubmitted) dialogRef.current?.focus();
+  }, [isVisible, isSubmitted]);
 
   const handleMouseLeave = useCallback((e: MouseEvent) => {
     // Only trigger when mouse leaves from the top of the viewport
@@ -82,11 +96,36 @@ export function ExitIntentPopup() {
     track('exit_intent_popup_dismissed');
   };
 
+  // Escape dismisses (same path as the Close button); body scroll locks
+  // while the modal is up, matching Modal/LeadCaptureModal.
+  useEffect(() => {
+    if (!isVisible) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') handleDismiss();
+    };
+    document.addEventListener('keydown', onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+    // handleDismiss only flips state + session flag; safe to rebind per show.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isVisible]);
+
   if (!isVisible) return null;
 
   return (
     <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 backdrop-blur-sm px-4">
-      <div className="relative w-full max-w-lg rounded-3xl bg-white p-8 shadow-2xl">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="exit-intent-title"
+        tabIndex={-1}
+        className="relative w-full max-w-lg rounded-3xl bg-white p-8 shadow-2xl"
+      >
         {/* Close button */}
         <button
           onClick={handleDismiss}
@@ -106,7 +145,7 @@ export function ExitIntentPopup() {
                 <path d="M20 6L9 17l-5-5" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </div>
-            <h3 className="text-2xl font-bold text-[var(--color-neutral-900)]">
+            <h3 id="exit-intent-title" className="text-2xl font-bold text-[var(--color-neutral-900)]">
               You're all set!
             </h3>
             <p className="mt-3 text-[var(--color-neutral-500)]">
@@ -129,7 +168,7 @@ export function ExitIntentPopup() {
               <span className="inline-block rounded-full bg-[var(--color-accent-600)]/10 px-3 py-1 text-xs font-semibold text-[var(--color-accent-600)]">
                 Free website review
               </span>
-              <h3 className="mt-3 text-2xl font-bold text-[var(--color-neutral-900)]">
+              <h3 id="exit-intent-title" className="mt-3 text-2xl font-bold text-[var(--color-neutral-900)]">
                 Don't lose another visitor
               </h3>
               <p className="mt-2 text-[var(--color-neutral-500)]">

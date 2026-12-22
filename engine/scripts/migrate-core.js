@@ -198,16 +198,33 @@ function detectDrift(migrations, applied) {
 // a finally; a crashed holder releases it with its connection.
 // Key is an arbitrary fixed bigint ('BURF' in hex-ish form).
 const MIGRATION_LOCK_KEY = 0x42555246;
+// Bounded lock wait: start-prod migrates BEFORE the API listens, so an
+// unbounded pg_advisory_lock wait on a stuck holder (hung overlapping
+// deploy, dead session not yet reaped) hung boot forever — cold wake
+// became infinite and the supervisor never exited for Render to
+// restart. 120s is far above a normal migration run; past it, boot
+// fails loudly and the platform restart retries. The same
+// lock_timeout also bounds DDL table-lock waits inside the run.
+const MIGRATION_LOCK_TIMEOUT_MS = 120_000;
 async function withMigrationLock(adapter, fn) {
   if (adapter.kind !== 'pg' && adapter.kind !== 'pglite') return fn();
-  await adapter.query(`SELECT pg_advisory_lock(${MIGRATION_LOCK_KEY})`);
+  await adapter.query(`SET lock_timeout = ${MIGRATION_LOCK_TIMEOUT_MS}`);
   try {
-    return await fn();
+    await adapter.query(`SELECT pg_advisory_lock(${MIGRATION_LOCK_KEY})`);
+    try {
+      return await fn();
+    } finally {
+      try {
+        await adapter.query(`SELECT pg_advisory_unlock(${MIGRATION_LOCK_KEY})`);
+      } catch {
+        // connection may be gone — the lock dies with the session anyway
+      }
+    }
   } finally {
     try {
-      await adapter.query(`SELECT pg_advisory_unlock(${MIGRATION_LOCK_KEY})`);
+      await adapter.query('SET lock_timeout = 0');
     } catch {
-      // connection may be gone — the lock dies with the session anyway
+      // connection may be gone — session setting dies with it anyway
     }
   }
 }
@@ -276,6 +293,7 @@ module.exports = {
   detectDrift,
   withMigrationLock,
   MIGRATION_LOCK_KEY,
+  MIGRATION_LOCK_TIMEOUT_MS,
   migrate,
   migrationStatus,
 };

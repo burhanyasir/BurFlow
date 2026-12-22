@@ -16,6 +16,7 @@ import {
   buildIcsCalendar, buildReminders, isValidTimezone, zonedTimeToUtc, REMINDER_DELIVERY_NOTE,
 } from '../services/booking-calendar';
 import { buildRevenueAttribution, validateRevenueInput } from '../services/revenue-attribution';
+import { resolveTenantBusinessKind } from '../services/order-feed';
 import { bookingCardLabel, bookingCtaLabel } from '../services/booking';
 import { validateDateRange } from '../services/date-range';
 import { explainLeadScore } from '../services/lead-scoring';
@@ -79,6 +80,10 @@ export function createLeadRoutes(
   webhookDeliveryRepo?: WebhookDeliveryRepository,
   conversationRepo?: ConversationRepository,
   tenantRepo?: TenantRepository,
+  // Optional raw db for the per-type business-kind gate (revenue
+  // attribution booking counts). Absent = unknown kind = recorded
+  // data rescue, never a guessed gate.
+  db?: any,
 ): Router {
   const router = Router();
   const leadService = new LeadService(leadRepo);
@@ -353,6 +358,8 @@ export function createLeadRoutes(
       const { leads, total } = leadRepo.searchLeads(req.tenantId!, { page: 1, limit: CAP, maxLimit: CAP });
       res.json(buildRevenueAttribution(leads, collectBookings(req.tenantId!), {
         startDate, endDate, truncated: total > leads.length,
+        // Known store: no booking/demo counts in the ROI funnel.
+        includeBookings: !db || resolveTenantBusinessKind(db, req.tenantId!) !== 'store',
       }));
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Revenue attribution failed');

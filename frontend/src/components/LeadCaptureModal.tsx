@@ -3,6 +3,7 @@ import { CheckCircle2, Loader2, Mail, X } from 'lucide-react';
 import { apiClient } from '../lib/api-client';
 import { track } from '../lib/analytics';
 import { cn } from '../utils/cn';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 
 interface LeadCaptureModalProps {
   open: boolean;
@@ -23,6 +24,19 @@ export default function LeadCaptureModal({ open, onClose, toolSlug, toolName, re
   const [status, setStatus] = useState<Status>('idle');
   const [error, setError] = useState('');
   const emailRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const doneRef = useRef<HTMLButtonElement>(null);
+
+  // Trap Tab inside the panel and restore focus to the opener on close
+  // (team4 2026-12-22: aria-modal was claimed with no trap, and the
+  // full-screen backdrop button was the first tab stop).
+  useFocusTrap(dialogRef, open);
+
+  // Success swap unmounts the focused submit button; re-home focus to
+  // Done instead of dropping it to <body> with the dialog still open.
+  useEffect(() => {
+    if (open && status === 'success') doneRef.current?.focus();
+  }, [open, status]);
 
   useEffect(() => {
     if (open) {
@@ -78,14 +92,22 @@ export default function LeadCaptureModal({ open, onClose, toolSlug, toolName, re
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={`Save your ${resultType}`}>
-      <button
-        type="button"
-        aria-label="Close"
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      {/* Backdrop: mouse-only dismiss layer, never a tab stop (keyboard
+          users have the labelled Close button and Escape). */}
+      <div
+        aria-hidden="true"
         onClick={onClose}
         className="absolute inset-0 h-full w-full cursor-default bg-[var(--color-neutral-900)]/50 backdrop-blur-sm"
       />
-      <div className="relative w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-[var(--color-neutral-200)]">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Save your ${resultType}`}
+        tabIndex={-1}
+        className="relative w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-[var(--color-neutral-200)]"
+      >
         <button
           type="button"
           onClick={onClose}
@@ -104,6 +126,7 @@ export default function LeadCaptureModal({ open, onClose, toolSlug, toolName, re
               to show how an autonomous sales agent would capture and qualify leads like this on your site — no spam, ever.
             </p>
             <button
+              ref={doneRef}
               type="button"
               onClick={onClose}
               className="mt-6 inline-flex items-center rounded-xl bg-[var(--color-accent-600)] px-6 py-3 text-sm font-semibold text-white shadow-md transition-all hover:bg-[var(--color-accent-700)]"

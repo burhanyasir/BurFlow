@@ -158,3 +158,17 @@ export function assertNoDangerousProductionFlags(
     );
   }
 }
+
+/**
+ * True only for an explicit development/test NODE_ENV. Security guards
+ * that unlock local-dev behaviour (debug endpoints, demo seeding,
+ * dev-only widget secrets) must key off this, not `!== 'production'`:
+ * an unset or typo'd NODE_ENV ('Production', 'prod', 'staging') on a
+ * deployed box previously failed OPEN. Deploy configs pin production
+ * and local dev pins development (start-local.js) / test (vitest), so
+ * failing closed here breaks neither.
+ */
+export function isExplicitDevOrTestEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = (env.NODE_ENV || '').trim().toLowerCase();
+  return value === 'development' || value === 'test';
+}

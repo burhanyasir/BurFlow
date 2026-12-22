@@ -1,13 +1,10 @@
 /**
- * Team 4 — P0 Phase 1 routes (NOT yet wired into saas-api index.ts).
- *
- * Deliberately a standalone factory so this slice does not touch the hot
- * files other teams are editing (index.ts / chat.ts / admin-activation.ts).
- * Wiring is three lines, specified in the Team 4 report:
- *   app.use('/api/knowledge-quality', authMiddleware, requireTenant,
- *           createKnowledgeQualityRoutes(db, { kbWriter, ownerGate }));
- * ownerGate must be the existing adminOrOwner(tenantRepo) middleware so only
- * the tenant owner/admin sees gaps and can approve KB writes.
+ * Team 4 — P0 Phase 1 routes. Wired DARK by Team 8 (2026-12-21):
+ * index.ts mounts the async factory via services/knowledge-quality/
+ * wiring.ts only when BURFLOW_KNOWLEDGE_QUALITY is ON and the async
+ * pool exists, behind auth + tenantGuard with adminOrOwner(tenantRepo)
+ * as ownerGate — only the tenant owner/admin sees gaps and can approve
+ * KB writes. Flag OFF (default) mounts nothing: these routes 404.
  */
 import { Router, Request, Response, NextFunction } from 'express';
 import {
@@ -43,6 +40,32 @@ function tenantIdOf(req: Request): string | null {
   return typeof id === 'string' && id.length > 0 ? id : null;
 }
 
+/** Path ids are system-generated UUIDs (36 chars). Anything far longer is
+ *  not a real id: 404 with the same shape as not-found, before any DB
+ *  work, instead of sending an unbounded string into an indexed lookup
+ *  (and echoing it back on draft/approve). 128 leaves generous headroom
+ *  for non-UUID ids other writers may have stored. */
+const MAX_ID_PARAM_LENGTH = 128;
+
+function idParam(req: Request, name: string): string | null {
+  const value = req.params[name];
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_PARAM_LENGTH
+    ? value
+    : null;
+}
+
+/** Single finite numeric query value, else undefined (store default).
+ *  `Number(raw) || undefined` also swallowed an explicit 0, so limit=0 /
+ *  days=0 silently became the default page/window instead of reaching
+ *  the store clamp minimum; array/object query shapes (?limit[]=1)
+ *  likewise fall back to the default rather than NaN. */
+function numericQueryParam(req: Request, name: string): number | undefined {
+  const raw = req.query[name];
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
+
 export function createKnowledgeQualityRoutes(
   db: QualityDb,
   deps: KnowledgeQualityRouteDeps,
@@ -54,16 +77,22 @@ export function createKnowledgeQualityRoutes(
   router.get('/gaps', (req: Request, res: Response) => {
     const tenantId = tenantIdOf(req);
     if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
-    const limit = Number(req.query.limit) || undefined;
-    res.json({ gaps: rankedKnowledgeGaps(db, tenantId, { limit }) });
+    try {
+      const limit = numericQueryParam(req, 'limit');
+      res.json({ gaps: rankedKnowledgeGaps(db, tenantId, { limit }) });
+    } catch {
+      res.status(500).json({ error: 'Failed to load knowledge gaps' });
+    }
   });
 
   // One-click draft suggestion for a gap. Never writes the KB.
   router.post('/gaps/:clusterId/draft', (req: Request, res: Response) => {
     const tenantId = tenantIdOf(req);
     if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
+    const clusterId = idParam(req, 'clusterId');
+    if (!clusterId) return res.status(404).json({ error: 'Knowledge gap not found' });
     try {
-      res.status(201).json(draftKbSuggestion(db, tenantId, req.params.clusterId));
+      res.status(201).json(draftKbSuggestion(db, tenantId, clusterId));
     } catch {
       res.status(404).json({ error: 'Knowledge gap not found' });
     }
@@ -79,10 +108,12 @@ export function createKnowledgeQualityRoutes(
         .status(400)
         .json({ error: 'Write the answer first — nothing is added to your knowledge base without it.' });
     }
+    const suggestionId = idParam(req, 'id');
+    if (!suggestionId) return res.status(404).json({ error: 'Suggestion not found' });
     try {
       const result = await approveKbSuggestion(db, {
         tenantId,
-        suggestionId: req.params.id,
+        suggestionId,
         ownerAnswer,
         kbWriter: deps.kbWriter,
       });
@@ -91,6 +122,9 @@ export function createKnowledgeQualityRoutes(
       const msg = String(err?.message || '');
       if (msg.includes('not found')) return res.status(404).json({ error: 'Suggestion not found' });
       if (msg.includes('not active')) return res.status(409).json({ error: 'Suggestion already handled' });
+      if (err?.code === 'OWNER_ANSWER_TOO_LARGE') {
+        return res.status(413).json({ error: msg, code: 'OWNER_ANSWER_TOO_LARGE', limit: err.limit, current: err.current });
+      }
       if (err?.code === 'PLAN_LIMIT_EXCEEDED') {
         return res.status(402).json({
           error: msg,
@@ -109,10 +143,15 @@ export function createKnowledgeQualityRoutes(
   router.post('/suggestions/:id/dismiss', (req: Request, res: Response) => {
     const tenantId = tenantIdOf(req);
     if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
+    const suggestionId = idParam(req, 'id');
+    if (!suggestionId) return res.status(404).json({ error: 'Suggestion not found' });
     try {
-      dismissKbSuggestion(db, tenantId, req.params.id);
+      dismissKbSuggestion(db, tenantId, suggestionId);
       res.json({ success: true });
-    } catch {
+    } catch (err: any) {
+      if (String(err?.message || '').includes('not active')) {
+        return res.status(409).json({ error: 'Suggestion already handled' });
+      }
       res.status(404).json({ error: 'Suggestion not found' });
     }
   });
@@ -121,17 +160,27 @@ export function createKnowledgeQualityRoutes(
   router.get('/quality/summary', (req: Request, res: Response) => {
     const tenantId = tenantIdOf(req);
     if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
-    const days = Number(req.query.days) || undefined;
-    res.json(qualitySummary(db, tenantId, { days }));
+    try {
+      const days = numericQueryParam(req, 'days');
+      res.json(qualitySummary(db, tenantId, { days }));
+    } catch {
+      res.status(500).json({ error: 'Failed to load quality summary' });
+    }
   });
 
   // Per-chat quality badge.
   router.get('/quality/conversations/:conversationId', (req: Request, res: Response) => {
     const tenantId = tenantIdOf(req);
     if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
-    const quality = conversationQuality(db, tenantId, req.params.conversationId);
-    if (!quality) return res.status(404).json({ error: 'Conversation quality not found' });
-    res.json(quality);
+    const conversationId = idParam(req, 'conversationId');
+    if (!conversationId) return res.status(404).json({ error: 'Conversation quality not found' });
+    try {
+      const quality = conversationQuality(db, tenantId, conversationId);
+      if (!quality) return res.status(404).json({ error: 'Conversation quality not found' });
+      res.json(quality);
+    } catch {
+      res.status(500).json({ error: 'Failed to load conversation quality' });
+    }
   });
 
   return router;
@@ -139,11 +188,9 @@ export function createKnowledgeQualityRoutes(
 
 /**
  * Async-pool twin of createKnowledgeQualityRoutes — the factory the
- * production wiring must use (asyncDb). Still UNWIRED: mount only behind
- * knowledgeQualityEnabled() + authMiddleware + requireTenant + ownerGate:
- *   if (knowledgeQualityEnabled()) app.use('/api/knowledge-quality',
- *     authMiddleware, requireTenant,
- *     createKnowledgeQualityRoutesAsync(asyncDb, { kbWriter, ownerGate }));
+ * production wiring uses (asyncDb), mounted by wiring.ts only behind
+ * knowledgeQualityEnabled() + auth + tenantGuard + ownerGate
+ * (adminOrOwner). Flag OFF / no pool = not mounted at all.
  * Every handler is tenant-scoped via req.tenantId; a store error becomes
  * a 500/404 JSON, never a thrown request or another tenant's data.
  */
@@ -158,7 +205,7 @@ export function createKnowledgeQualityRoutesAsync(
     const tenantId = tenantIdOf(req);
     if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
     try {
-      const limit = Number(req.query.limit) || undefined;
+      const limit = numericQueryParam(req, 'limit');
       res.json({ gaps: await rankedKnowledgeGapsAsync(db, tenantId, { limit }) });
     } catch {
       res.status(500).json({ error: 'Failed to load knowledge gaps' });
@@ -169,7 +216,9 @@ export function createKnowledgeQualityRoutesAsync(
     const tenantId = tenantIdOf(req);
     if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
     try {
-      res.status(201).json(await draftKbSuggestionAsync(db, tenantId, req.params.clusterId));
+      const clusterId = idParam(req, 'clusterId');
+      if (!clusterId) return res.status(404).json({ error: 'Knowledge gap not found' });
+      res.status(201).json(await draftKbSuggestionAsync(db, tenantId, clusterId));
     } catch {
       res.status(404).json({ error: 'Knowledge gap not found' });
     }
@@ -185,9 +234,11 @@ export function createKnowledgeQualityRoutesAsync(
         .json({ error: 'Write the answer first — nothing is added to your knowledge base without it.' });
     }
     try {
+      const suggestionId = idParam(req, 'id');
+      if (!suggestionId) return res.status(404).json({ error: 'Suggestion not found' });
       const result = await approveKbSuggestionAsync(db, {
         tenantId,
-        suggestionId: req.params.id,
+        suggestionId,
         ownerAnswer,
         kbWriter: deps.kbWriter,
       });
@@ -196,6 +247,9 @@ export function createKnowledgeQualityRoutesAsync(
       const msg = String(err?.message || '');
       if (msg.includes('not found')) return res.status(404).json({ error: 'Suggestion not found' });
       if (msg.includes('not active')) return res.status(409).json({ error: 'Suggestion already handled' });
+      if (err?.code === 'OWNER_ANSWER_TOO_LARGE') {
+        return res.status(413).json({ error: msg, code: 'OWNER_ANSWER_TOO_LARGE', limit: err.limit, current: err.current });
+      }
       if (err?.code === 'PLAN_LIMIT_EXCEEDED') {
         return res.status(402).json({
           error: msg,
@@ -215,9 +269,14 @@ export function createKnowledgeQualityRoutesAsync(
     const tenantId = tenantIdOf(req);
     if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
     try {
-      await dismissKbSuggestionAsync(db, tenantId, req.params.id);
+      const suggestionId = idParam(req, 'id');
+      if (!suggestionId) return res.status(404).json({ error: 'Suggestion not found' });
+      await dismissKbSuggestionAsync(db, tenantId, suggestionId);
       res.json({ success: true });
-    } catch {
+    } catch (err: any) {
+      if (String(err?.message || '').includes('not active')) {
+        return res.status(409).json({ error: 'Suggestion already handled' });
+      }
       res.status(404).json({ error: 'Suggestion not found' });
     }
   });
@@ -226,7 +285,7 @@ export function createKnowledgeQualityRoutesAsync(
     const tenantId = tenantIdOf(req);
     if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
     try {
-      const days = Number(req.query.days) || undefined;
+      const days = numericQueryParam(req, 'days');
       res.json(await qualitySummaryAsync(db, tenantId, { days }));
     } catch {
       res.status(500).json({ error: 'Failed to load quality summary' });
@@ -237,7 +296,9 @@ export function createKnowledgeQualityRoutesAsync(
     const tenantId = tenantIdOf(req);
     if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
     try {
-      const quality = await conversationQualityAsync(db, tenantId, req.params.conversationId);
+      const conversationId = idParam(req, 'conversationId');
+      if (!conversationId) return res.status(404).json({ error: 'Conversation quality not found' });
+      const quality = await conversationQualityAsync(db, tenantId, conversationId);
       if (!quality) return res.status(404).json({ error: 'Conversation quality not found' });
       res.json(quality);
     } catch {

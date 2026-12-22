@@ -35,8 +35,8 @@ describe('shopify order bridge mapping', () => {
     }
   });
 
-  it('pending/partially-paid/partially-refunded are ignored, never guessed', () => {
-    for (const fs of ['pending', 'authorized', 'partially_paid', 'partially_refunded']) {
+  it('pending/partially-paid are ignored, never guessed', () => {
+    for (const fs of ['pending', 'authorized', 'partially_paid']) {
       const m = mapShopifyOrderPayload({ ...paidOrder, financial_status: fs }, 'orders/updated');
       expect(m.ok && m.ignored).toBe(true);
     }
@@ -86,5 +86,39 @@ describe('shopify bridge superseding timestamps (dash1832)', () => {
     }, 'orders/paid');
     expect(paid.ok && !paid.ignored && paid.body)
       .toMatchObject({ status: 'paid', occurredAt: '2026-12-21T09:00:05+11:00' });
+  });
+});
+
+describe('shopify bridge partial refunds (dash2032)', () => {
+  it('partially_refunded maps to the NET remaining amount at updated_at, not the pre-refund total', () => {
+    const m = mapShopifyOrderPayload({
+      ...paidOrder, financial_status: 'partially_refunded',
+      current_total_price: '59.95', updated_at: '2026-12-21T15:00:00+11:00',
+    }, 'orders/updated');
+    expect(m.ok && !m.ignored && m.body).toMatchObject({
+      orderId: 'shopify:5123456789012', status: 'partially_refunded',
+      amount: 59.95, currency: 'AUD', occurredAt: '2026-12-21T15:00:00+11:00',
+    });
+    if (m.ok && !m.ignored) {
+      expect(validateOrderEvent(m.body, 'tenant-a', Date.parse('2026-12-21T12:00:00Z')).ok).toBe(true);
+    }
+  });
+
+  it('partially_refunded without current_total_price is ignored (remaining amount unprovable), zero remaining is refunded', () => {
+    const noNet = mapShopifyOrderPayload(
+      { ...paidOrder, financial_status: 'partially_refunded' }, 'orders/updated');
+    expect(noNet.ok && noNet.ignored).toBe(true);
+    const zero = mapShopifyOrderPayload({
+      ...paidOrder, financial_status: 'partially_refunded',
+      current_total_price: '0.00', updated_at: '2026-12-21T15:00:00+11:00',
+    }, 'orders/updated');
+    expect(zero.ok && !zero.ignored && zero.body)
+      .toMatchObject({ status: 'refunded', occurredAt: '2026-12-21T15:00:00+11:00' });
+  });
+
+  it('paid amount is the current (post-edit) total when Shopify sends one', () => {
+    const m = mapShopifyOrderPayload(
+      { ...paidOrder, current_total_price: '99.90' }, 'orders/paid');
+    expect(m.ok && !m.ignored && m.body).toMatchObject({ status: 'paid', amount: 99.9 });
   });
 });

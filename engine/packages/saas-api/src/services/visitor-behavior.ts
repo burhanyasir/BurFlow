@@ -300,11 +300,48 @@ export function recordVisitorEvents(
   batch: VisitorBehaviorBatch,
   now: Date = new Date(),
 ): number {
+  // Replay dedupe: the widget's seq is unique per event within a tab
+  // session (persisted in sessionStorage beside the session key), so
+  // the same session+type+seq arriving again is the same event — a
+  // double widget embed or a retried POST — never a second page view /
+  // add-to-cart / dwell exit. Events without seq (legacy clients)
+  // cannot be told apart from a genuine repeat and always record.
+  // The check-then-insert is not atomic, so two truly simultaneous
+  // copies can still both land; sequential replays cannot.
+  const seen = new Set<string>();
+  if (batch.events.some((event) => event.seq !== undefined)) {
+    const jsonExpr = (field: string) =>
+      db.dialect === 'postgres'
+        ? `CAST(properties AS jsonb)->>'${field}'`
+        : `json_extract(properties, '$.${field}')`;
+    try {
+      const rows = db
+        .prepare(
+          `SELECT event, ${jsonExpr('seq')} AS seq FROM analytics_events
+           WHERE tenant_id = ? AND event LIKE 'visitor_%'
+             AND ${jsonExpr('sessionHash')} = ? AND ${jsonExpr('seq')} IS NOT NULL
+           ORDER BY occurred_at DESC LIMIT 1000`,
+        )
+        .all(tenantId, batch.sessionHash) as any[];
+      for (const row of rows) {
+        seen.add(`${String(row.event).replace(/^visitor_/, '')}:${Number(row.seq)}`);
+      }
+    } catch {
+      // Unreadable history (test doubles): record as before rather
+      // than dropping real visitor events.
+    }
+  }
   const stmt = db.prepare(
     'INSERT INTO analytics_events (id, tenant_id, event, properties, occurred_at) VALUES (?, ?, ?, ?, ?)',
   );
   const occurredAt = now.toISOString();
+  let recorded = 0;
   for (const event of batch.events) {
+    if (event.seq !== undefined) {
+      const key = `${event.type}:${event.seq}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
     stmt.run(
       randomUUID(),
       tenantId,
@@ -312,8 +349,9 @@ export function recordVisitorEvents(
       JSON.stringify({ ...event, type: undefined, sessionHash: batch.sessionHash }),
       occurredAt,
     );
+    recorded += 1;
   }
-  return batch.events.length;
+  return recorded;
 }
 
 export interface VisitorFunnelStage {
@@ -378,6 +416,10 @@ export interface SequentialFunnelStage {
  * manually recorded revenue that no feed order already references.
  * A known booking/SaaS workspace gets no purchase stage at all —
  * "bought" is a store signal and must not leak across types.
+ * Symmetrically a known store gets no booking stage: booking/demo
+ * is an appointment signal, and the gate is server-side, not just
+ * frontend hiding. An unknown kind keeps both stages so recorded
+ * data rescues a tenant that skipped onboarding.
  */
 export const ENGAGEMENT_SEQUENTIAL_STAGES = ['page_view', 'widget_open', 'message_sent'] as const;
 export interface EngagementFunnelStage {
@@ -398,6 +440,15 @@ export interface EngagementFunnel {
   sequentialTruncated: boolean;
   note: string;
 }
+
+/** Commerce-only visitor signals: a store signal, gated server-side
+ *  for known booking/SaaS kinds everywhere they could surface (raw
+ *  stages, comparison, commerce paths) — not just frontend hiding.
+ *  Store + unknown (recorded-data rescue) keep them. */
+export const COMMERCE_EVENT_TYPES = [
+  'product_view', 'cart_view', 'add_to_cart', 'checkout_view',
+] as const;
+export const COMMERCE_PAGE_TYPES = ['product', 'cart', 'checkout'] as const;
 
 export interface FunnelComparison {
   /** Length of each compared window, in days. */
@@ -423,8 +474,16 @@ export interface VisitorFunnelSummary {
   days: number;
   /** Distinct hashed sessions with any visitor event in the window. */
   totalSessions: number;
+  /** Raw per-type stage counts. Commerce types (product/cart/
+   *  checkout) are omitted entirely for a known booking/SaaS kind. */
   stages: VisitorFunnelStage[];
-  /** In-order commerce funnel; a step only counts after the earlier steps. */
+  /**
+   * In-order commerce funnel; a step only counts after the earlier
+   * steps. Empty for a known booking/SaaS workspace — product/cart/
+   * checkout is a store signal and must not leak across types even
+   * when a stray /shop page recorded commerce events there. A store
+   * and an unknown kind (recorded-data rescue) get the full funnel.
+   */
   sequentialFunnel: SequentialFunnelStage[];
   /** True when a bounded event scan hit its cap; counts may undercount. */
   sequentialTruncated: boolean;
@@ -436,8 +495,13 @@ export interface VisitorFunnelSummary {
    * signal does not leak across types).
    */
   orderFeed: (Omit<OrderFeedSummary, 'leadIds'> & { businessKind: BusinessKind }) | null;
-  /** Previous equal-length window comparison, when requested. */
+  /** Previous equal-length window comparison, when requested.
+   *  Commerce stage types are omitted for known booking/SaaS kinds,
+   *  in both windows and the deltas. */
   comparison?: FunnelComparison;
+  /** Most-viewed paths; commerce page types (product/cart/checkout)
+   *  are omitted for known booking/SaaS kinds, as they are from
+   *  entryPages/exitPages/topJourneys. */
   topPaths: { path: string; pageType: string; views: number; sessions: number }[];
   /** Where sessions came from (source bucket on page_view). */
   sources: VisitorSourceStat[];
@@ -520,10 +584,27 @@ export function getVisitorFunnelSummary(
       .get(...(to ? [tenantId, from, to] : [tenantId, from])) as any;
     return { byType: map, totalSessions: Number(total?.sessions) || 0 };
   };
+  // Per-type gating, resolved server-side from the saved business
+  // type up front so every surface below (raw stages, comparison,
+  // paths, sequential/engagement funnels, order feed) applies the
+  // same gate: a known booking/SaaS workspace never receives store
+  // signals even if a client renders whatever the API returns.
+  // Unknown kind keeps them (recorded-data rescue for a tenant that
+  // skipped onboarding).
+  const businessKind = resolveTenantBusinessKind(db, tenantId);
+  const mayRecordOrders = kindMayRecordOrders(businessKind);
+  const visibleEventTypes = VISITOR_EVENT_TYPES.filter(
+    (type) => mayRecordOrders
+      || !(COMMERCE_EVENT_TYPES as readonly string[]).includes(type),
+  );
+  const isCommercePath = (pageType: string) =>
+    !mayRecordOrders
+    && (COMMERCE_PAGE_TYPES as readonly string[]).includes(pageType);
+
   const currentWindow = stageCounts(since);
   const byType = currentWindow.byType;
   const pageViewSessions = byType.get('page_view')?.sessions || 0;
-  const stages: VisitorFunnelStage[] = VISITOR_EVENT_TYPES.map((type) => {
+  const stages: VisitorFunnelStage[] = visibleEventTypes.map((type) => {
     const counts = byType.get(type) || { events: 0, sessions: 0 };
     return {
       type,
@@ -546,7 +627,7 @@ export function getVisitorFunnelSummary(
          WHERE tenant_id = ? AND event = 'visitor_page_view' AND occurred_at >= ?
          GROUP BY path, page_type
          ORDER BY views DESC, path ASC
-         LIMIT 10`,
+         LIMIT 50`,
       )
       .all(tenantId, since) as any[]
   ).map((row) => ({
@@ -554,7 +635,11 @@ export function getVisitorFunnelSummary(
     pageType: String(row.page_type || 'other'),
     views: Number(row.views) || 0,
     sessions: Number(row.sessions) || 0,
-  }));
+  }))
+    // Commerce paths are a store signal (headroom above so gating
+    // them out still leaves a full top-10 of the tenant's own pages).
+    .filter((row) => !isCommercePath(row.pageType))
+    .slice(0, 10);
 
   const totalSessions = currentWindow.totalSessions;
 
@@ -659,17 +744,23 @@ export function getVisitorFunnelSummary(
       .sort((a, b) => b.sessions - a.sessions || (a.path < b.path ? -1 : 1))
       .slice(0, 10);
   };
+  const ownSteps = (steps: JourneyStep[]) =>
+    steps.filter((step) => !isCommercePath(step.pageType));
   const entryPages = countPaths(
-    [...viewsBySession.values()].map((steps) => [...steps].sort(byOrder)[0]).filter(Boolean),
+    [...viewsBySession.values()]
+      .map((steps) => ownSteps([...steps].sort(byOrder))[0]).filter(Boolean),
   );
   const exitPages = countPaths(
     [...exitsBySession.values()]
-      .map((steps) => [...steps].sort(byOrder)[steps.length - 1])
+      .map((steps) => {
+        const own = ownSteps([...steps].sort(byOrder));
+        return own[own.length - 1];
+      })
       .filter(Boolean),
   );
   const journeyCounts = new Map<string, number>();
   for (const steps of viewsBySession.values()) {
-    const ordered = [...steps].sort(byOrder).map((s) => s.path);
+    const ordered = ownSteps([...steps].sort(byOrder)).map((s) => s.path);
     const collapsed = ordered.filter((p, i) => i === 0 || p !== ordered[i - 1]).slice(0, 8);
     if (collapsed.length === 0) continue;
     const journey = collapsed.join(' → ');
@@ -736,14 +827,10 @@ export function getVisitorFunnelSummary(
     conversionFromFirstPct: pctOf(sequentialCounts[i], sequentialCounts[0]),
   }));
 
-  // Per-type gating, resolved server-side from the saved business
-  // type so a clinic/SaaS workspace never receives a purchase stage
-  // or order-feed aggregate even if a client renders whatever the
-  // API returns. Unknown kind keeps the stage (a real store that
-  // skipped onboarding); the dashboard shows its row only when a
+  // Purchase stage / order feed use the same gate resolved above:
+  // unknown kind keeps the stage (a real store that skipped
+  // onboarding); the dashboard shows its row only when a
   // sale/order was actually recorded.
-  const businessKind = resolveTenantBusinessKind(db, tenantId);
-  const mayRecordOrders = kindMayRecordOrders(businessKind);
   const orderFeedSummary = mayRecordOrders
     ? summarizeOrderFeed(db, tenantId, since)
     : null;
@@ -803,7 +890,20 @@ export function getVisitorFunnelSummary(
         conversionFromFirstPct: pctOf(engagementCounts[i], engagementCounts[0]),
       })),
       { type: 'lead' as const, count: recordedLeadCount, basis: 'recorded' as const, unit: 'leads' as const, conversionFromPreviousPct: null, conversionFromFirstPct: null },
-      { type: 'booking' as const, count: recordedBookingCount, basis: 'recorded' as const, unit: 'leads_with_booking' as const, conversionFromPreviousPct: null, conversionFromFirstPct: null },
+      // Booking/demo is an appointment signal: a known store gets no
+      // booking stage at all (server-side gate, symmetric with the
+      // purchase gate below). Booking/SaaS always get it; unknown
+      // keeps it so recorded bookings rescue a skipped onboarding.
+      ...(businessKind !== 'store'
+        ? [{
+            type: 'booking' as const,
+            count: recordedBookingCount,
+            basis: 'recorded' as const,
+            unit: 'leads_with_booking' as const,
+            conversionFromPreviousPct: null,
+            conversionFromFirstPct: null,
+          }]
+        : []),
       // Store/unknown only: a known booking/SaaS workspace gets no
       // purchase stage at all (server-side gate, not just UI hiding).
       ...(mayRecordOrders
@@ -819,9 +919,11 @@ export function getVisitorFunnelSummary(
     ],
     recordedTruncated: recordedTruncated || (orderFeedSummary?.truncated ?? false),
     sequentialTruncated,
-    note: mayRecordOrders
-      ? 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead, booking and purchase are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Booking counts leads with a booking request; purchase counts orders reported to the store order feed plus leads with recorded revenue that no feed order already references.'
-      : 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead and booking are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Booking counts leads with a booking request.',
+    note: businessKind === 'store'
+      ? 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead and purchase are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Purchase counts orders reported to the store order feed plus leads with recorded revenue that no feed order already references.'
+      : mayRecordOrders
+        ? 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead, booking and purchase are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Booking counts leads with a booking request; purchase counts orders reported to the store order feed plus leads with recorded revenue that no feed order already references.'
+        : 'Page view, widget open and first message are in-order steps on the same anonymous visitor session. Lead and booking are recorded counts in the same window — they cannot be joined to an anonymous session, so no sequential conversion is shown for them. Booking counts leads with a booking request.',
   };
   const orderFeed = orderFeedSummary
     ? {
@@ -836,7 +938,7 @@ export function getVisitorFunnelSummary(
   if (options.compare) {
     const prevSince = new Date(now.getTime() - windowDays * 2 * 86_400_000).toISOString();
     const previousWindow = stageCounts(prevSince, since);
-    const stageList = (window: typeof currentWindow) => VISITOR_EVENT_TYPES.map((type) => ({
+    const stageList = (window: typeof currentWindow) => visibleEventTypes.map((type) => ({
       type,
       events: window.byType.get(type)?.events || 0,
       sessions: window.byType.get(type)?.sessions || 0,
@@ -847,7 +949,7 @@ export function getVisitorFunnelSummary(
       days: windowDays,
       current: { totalSessions, stages: stageList(currentWindow) },
       previous: { totalSessions: previousWindow.totalSessions, stages: stageList(previousWindow) },
-      stageDeltas: VISITOR_EVENT_TYPES.map((type) => {
+      stageDeltas: visibleEventTypes.map((type) => {
         const current = byType.get(type)?.sessions || 0;
         const previous = previousWindow.byType.get(type)?.sessions || 0;
         return { type, sessionsDelta: current - previous, sessionsDeltaPct: deltaPct(current, previous) };
@@ -941,7 +1043,9 @@ export function getVisitorFunnelSummary(
     totalSessions,
     dailySessions,
     stages,
-    sequentialFunnel,
+    // Commerce steps are a store signal: known booking/SaaS kinds
+    // get an empty funnel server-side, not just hidden rows.
+    sequentialFunnel: mayRecordOrders ? sequentialFunnel : [],
     sequentialTruncated,
     journeysTruncated,
     engagementFunnel,
