@@ -1,5 +1,8 @@
 // Seed script for development/test tenant data
-// Run: npx ts-node packages/pipeline-orchestrator/src/seed.ts
+// Run: NODE_ENV=development npx ts-node packages/pipeline-orchestrator/src/seed.ts
+// Refused outside an explicit development/test NODE_ENV (unset/typo'd
+// fails closed, matching engine/scripts/seed-guard.js): this creates
+// known demo/premium tenants with API keys in the tenant registry.
 
 import { SqliteTenantRegistry } from '@conversation-engine/tenant-registry';
 import { SqliteSessionStore } from '@conversation-engine/session-store';
@@ -10,6 +13,11 @@ import { join } from 'path';
 const DATA_DIR = process.env.DATA_DIR || join(__dirname, '..', '..', '..', 'data');
 
 async function seed(): Promise<void> {
+  const nodeEnv = (process.env.NODE_ENV || '').trim().toLowerCase();
+  if (nodeEnv !== 'development' && nodeEnv !== 'test') {
+    console.error('Refusing to seed demo data outside development. Set NODE_ENV=development to run this locally.');
+    process.exit(1);
+  }
   const tenantRegistry = new SqliteTenantRegistry(join(DATA_DIR, 'tenant-registry.db'));
   const sessionStore = new SqliteSessionStore(join(DATA_DIR, 'sessions.db'));
   const configStore = new FileConfigStore(join(DATA_DIR, 'configs'));

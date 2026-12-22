@@ -26,7 +26,11 @@ export interface CreatePrimaryDatabaseOptions {
   databaseUrl?: string;
   /** Local SQLite fallback path — used ONLY when databaseUrl is absent. */
   sqlitePath: string;
-  /** 'production' makes DATABASE_URL mandatory (no SQLite fallback). */
+  /**
+   * Anything other than explicit 'development'/'test' (including unset
+   * or typo'd values) makes DATABASE_URL mandatory — no SQLite
+   * fallback on a deployed box whose NODE_ENV was mistyped.
+   */
   nodeEnv?: string;
   /** Test seam: inject a PgDatabase factory instead of constructing one. */
   pgFactory?: (url: string) => SqlDatabase;
@@ -37,9 +41,10 @@ export interface CreatePrimaryDatabaseOptions {
 export function createPrimaryDatabase(opts: CreatePrimaryDatabaseOptions): SqlDatabase {
   const { databaseUrl, sqlitePath } = opts;
 
-  if (opts.nodeEnv === 'production' && !databaseUrl) {
+  const normalizedEnv = (opts.nodeEnv || '').trim().toLowerCase();
+  if (normalizedEnv !== 'development' && normalizedEnv !== 'test' && !databaseUrl) {
     throw new Error(
-      'DATABASE_URL is required in production (PostgreSQL). Refusing to start with the SQLite fallback for the primary SaaS database.',
+      'DATABASE_URL is required in production (PostgreSQL; NODE_ENV is not explicit development/test). Refusing to start with the SQLite fallback for the primary SaaS database.',
     );
   }
 

@@ -167,7 +167,20 @@ export function OnboardingPage() {
             <span className="rounded-full bg-ember-soft px-2.5 py-1 text-xs font-semibold text-primary">Onboarding</span>
           </div>
           {state.data.currentStep > 1 && state.data.currentStep < 9 && (
-            <button type="button" onClick={() => state.goToStep(1)} className="inline-flex min-h-11 items-center rounded-full px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground">
+            <button
+              type="button"
+              onClick={() => {
+                // "Start Over" must start over: a bare jump to step 1
+                // kept completed ticks, embed token and the verified
+                // flag, so gates passed on the old setup. Reset the
+                // local progress (same reset as Step 9); the workspace
+                // and imported business info on the server stay.
+                if (window.confirm('Start over? This clears your setup progress on this device. Your workspace and imported business info are not deleted.')) {
+                  state.resetOnboarding();
+                }
+              }}
+              className="inline-flex min-h-11 items-center rounded-full px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+            >
               Start Over
             </button>
           )}

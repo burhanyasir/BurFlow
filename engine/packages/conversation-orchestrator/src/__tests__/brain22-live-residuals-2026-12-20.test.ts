@@ -95,6 +95,13 @@ describe('brain22-2: sick-pet symptom medical, no sales pitch', () => {
     expect(out.responseText).not.toMatch(/59\.95/);
     expect(out.responseText).not.toMatch(/will fix it|will cure/i);
   });
+  it('live 2026-12-22 ship retest: no pet noun, vest pehna dun', async () => {
+    const out = await wag('garmi mein ulti kar raha hai vest pehna dun?');
+    expect(out.responseText).not.toMatch(CANNED);
+    expect(out.responseText).toMatch(/vet/i);
+    expect(out.responseText).toMatch(/listed nahi|not listed|ilaaj|treatment/i);
+    expect(out.responseText).not.toMatch(/59\.95|74\.90/);
+  });
   it('plain heat need still gets listed option (neighbour)', async () => {
     const out = await wag('mera kutta garmi mein hai, kuch hai thandak ke liye?');
     expect(out.responseText).toMatch(/59\.95/);

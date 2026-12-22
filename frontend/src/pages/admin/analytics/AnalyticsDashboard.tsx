@@ -196,7 +196,10 @@ export default function AnalyticsDashboard() {
           actions={
             <>
               <DashButton onClick={() => navigate('/dashboard/widget')}>Check website chat</DashButton>
-              <DashButton variant="ghost" onClick={reload}>
+              {/* Refresh must reload every source this empty state
+                  is gated on — chats, visitor funnel and revenue —
+                  or first visits never clear "No results yet". */}
+              <DashButton variant="ghost" onClick={() => { reload(); visitor.reload(); loadRevenue(); }}>
                 <RefreshCw className="size-4" /> Refresh
               </DashButton>
             </>

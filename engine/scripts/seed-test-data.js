@@ -3,15 +3,22 @@
  * in the runtime database (same data directory the saas-api server uses).
  *
  * Usage:
- *   npm run seed
- *   DATABASE_PATH=/path/to/saas.db npm run seed
- *   SEED_EMAIL=dev@example.com SEED_PASSWORD=<choose-a-password> npm run seed
+ *   NODE_ENV=development npm run seed
+ *   DATABASE_PATH=/path/to/saas.db NODE_ENV=development npm run seed
+ *   SEED_EMAIL=dev@example.com SEED_PASSWORD=<choose-a-password> NODE_ENV=development npm run seed
  *
  * SEED_PASSWORD is required (no default credential) and seeding is
- * refused when NODE_ENV=production.
+ * refused outside an explicit development/test NODE_ENV (unset/typo'd
+ * NODE_ENV fails closed — see seed-guard.js).
  *
  * Idempotent: existing demo user is skipped, remaining records are created.
  */
+const { seedRefusalReason } = require('./seed-guard');
+const refusal = seedRefusalReason();
+if (refusal) {
+  console.error(refusal);
+  process.exit(1);
+}
 const path = require('path');
 const fs = require('fs');
 const { createDatabase, UserRepository, TenantRepository, ApiKeyRepository, WidgetConfigRepository, TopicResponseTemplateRepository } = require('@conversation-engine/saas-core');
@@ -22,10 +29,6 @@ const DEMO_EMAIL = process.env.SEED_EMAIL || 'demo@burflow.ai';
 const DEMO_PASSWORD = process.env.SEED_PASSWORD;
 const DEMO_COMPANY = process.env.SEED_COMPANY || 'Demo Company';
 
-if (process.env.NODE_ENV === 'production') {
-  console.error('Refusing to seed demo data in production.');
-  process.exit(1);
-}
 if (!DEMO_PASSWORD) {
   console.error('SEED_PASSWORD env var is required (no default demo credential).');
   process.exit(1);

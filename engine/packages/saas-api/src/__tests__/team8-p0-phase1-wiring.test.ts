@@ -21,6 +21,7 @@ import { createDatabase } from '@conversation-engine/saas-core';
 import { createChatRoutes } from '../routes/chat';
 import { executePipeline } from '../orchestrator';
 import { adminOrOwner } from '../middleware/roles';
+import { enforceTenantAccess } from '../middleware/tenant';
 import {
   mountKnowledgeQualityRoutes,
   recordTurnQualityFireAndForget,
@@ -142,6 +143,7 @@ function routesApp(env: Record<string, string | undefined>, asyncDb: any) {
   const mounted = mountKnowledgeQualityRoutes(app, {
     auth: fakeAuth,
     tenantGuard: fakeTenantGuard,
+    tenantAccessGuard: enforceTenantAccess(),
     ownerGate: adminOrOwner(),
     asyncDb,
     kbWriter: async () => {},

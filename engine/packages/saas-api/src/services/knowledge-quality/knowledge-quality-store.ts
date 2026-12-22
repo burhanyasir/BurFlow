@@ -147,6 +147,25 @@ function capSuggestionDescription(description: unknown): string {
   return String(description ?? '').slice(0, SUGGESTION_DESCRIPTION_MAX);
 }
 
+/** Write-path id bound (record audit). tenantId/conversationId were only
+ *  truthiness-checked, so an over-long, numeric or whitespace id was
+ *  stored verbatim in conversation_quality_turns (and
+ *  unanswered_questions on gap turns), indexed, and echoed uncapped by
+ *  worstConversations. Same 128 cap as the route path-id audit (real
+ *  ids are UUIDs / tenant slugs). Over-long ids are REJECTED before any
+ *  DB work, never truncated — truncation would merge distinct
+ *  conversations/tenants into one quality bucket. */
+export const RECORD_ID_MAX = 128;
+
+function assertRecordId(fn: string, name: string, value: unknown): void {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`${fn}: ${name} is required`);
+  }
+  if (value.length > RECORD_ID_MAX) {
+    throw new Error(`${fn}: ${name} exceeds ${RECORD_ID_MAX} characters`);
+  }
+}
+
 export interface RecordTurnInput extends TurnSignalInput {
   tenantId: string;
   conversationId: string;
@@ -167,8 +186,8 @@ export interface RecordTurnResult {
  * is synchronous and side-effect contained.
  */
 export function recordTurnQuality(db: QualityDb, input: RecordTurnInput): RecordTurnResult {
-  if (!input.tenantId) throw new Error('recordTurnQuality: tenantId is required');
-  if (!input.conversationId) throw new Error('recordTurnQuality: conversationId is required');
+  assertRecordId('recordTurnQuality', 'tenantId', input?.tenantId);
+  assertRecordId('recordTurnQuality', 'conversationId', input?.conversationId);
   ensureKnowledgeQualitySchema(db);
   const signals = classifyTurn(input);
   const id = randomUUID();
@@ -183,7 +202,7 @@ export function recordTurnQuality(db: QualityDb, input: RecordTurnInput): Record
     id,
     input.tenantId,
     input.conversationId,
-    (input.question || '').slice(0, 500),
+    (typeof input.question === 'string' ? input.question : '').slice(0, 500),
     signals.topic,
     signals.score,
     signals.flags.unavailable ? 1 : 0,
@@ -200,33 +219,75 @@ export function recordTurnQuality(db: QualityDb, input: RecordTurnInput): Record
     // topic rules in UnansweredQuestionRepository.capture — a clinic's
     // "insurance" gap and a store's "shipping" gap must not share a bucket,
     // and the same words mean different gaps per vertical.
-    const question = (input.question || '').slice(0, 500);
+    const question = (typeof input.question === 'string' ? input.question : '').slice(0, 500);
     const confidence = signals.gapReason === 'decline_in_scope' ? 0.2 : 0.1;
-    const existingCluster = db
-      .prepare('SELECT * FROM unanswered_question_clusters WHERE tenant_id = ? AND topic = ?')
-      .get(input.tenantId, signals.topic) as any;
-    let clusterId: string;
-    if (existingCluster) {
-      db.prepare(
-        'UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (avg_confidence + ?) / 2, last_occurrence_at = ? WHERE id = ? AND tenant_id = ?',
-      ).run(confidence, now, existingCluster.id, input.tenantId);
-      clusterId = existingCluster.id;
-    } else {
-      clusterId = randomUUID();
-      db.prepare(
-        'INSERT INTO unanswered_question_clusters (id, tenant_id, topic, question_pattern, occurrence_count, avg_confidence, last_occurrence_at, created_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?)',
-      ).run(clusterId, input.tenantId, signals.topic, question.slice(0, 200), confidence, now, now);
+    // Partial-write compensation (no transaction wrapper on either db
+    // surface): the quality row above already says is_knowledge_gap=1,
+    // so a cluster/question failure must not leave a gap flag with no
+    // gap row, an incremented cluster, or an orphan cluster. Best
+    // effort, then the original error rethrows: reset the flag (the
+    // quality score itself is real and stays), restore the cluster
+    // counters we changed, drop a cluster we created if still empty.
+    // A concurrent turn racing the compensation is the remaining
+    // cluster-race blocker (unique index + dedupe migration).
+    let existingCluster: any = null;
+    let createdClusterId: string | null = null;
+    let clusterIncremented = false;
+    try {
+      existingCluster = db
+        .prepare('SELECT * FROM unanswered_question_clusters WHERE tenant_id = ? AND topic = ?')
+        .get(input.tenantId, signals.topic) as any;
+      let clusterId: string;
+      if (existingCluster) {
+        db.prepare(
+          'UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (avg_confidence + ?) / 2, last_occurrence_at = ? WHERE id = ? AND tenant_id = ?',
+        ).run(confidence, now, existingCluster.id, input.tenantId);
+        clusterIncremented = true;
+        clusterId = existingCluster.id;
+      } else {
+        clusterId = randomUUID();
+        db.prepare(
+          'INSERT INTO unanswered_question_clusters (id, tenant_id, topic, question_pattern, occurrence_count, avg_confidence, last_occurrence_at, created_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?)',
+        ).run(clusterId, input.tenantId, signals.topic, question.slice(0, 200), confidence, now, now);
+        createdClusterId = clusterId;
+      }
+      const repo = new UnansweredQuestionRepository(db as any);
+      const captured = repo.create({
+        tenantId: input.tenantId,
+        conversationId: input.conversationId,
+        question,
+        confidence,
+        retrievalStatus: 'unanswered',
+        clusterId,
+      });
+      gapQuestionId = captured.id;
+    } catch (err) {
+      try {
+        db.prepare(
+          'UPDATE conversation_quality_turns SET is_knowledge_gap = 0 WHERE id = ? AND tenant_id = ?',
+        ).run(id, input.tenantId);
+      } catch { /* best effort — original error is the one that matters */ }
+      try {
+        if (createdClusterId) {
+          db.prepare(
+            `DELETE FROM unanswered_question_clusters
+              WHERE id = ? AND tenant_id = ?
+                AND NOT EXISTS (SELECT 1 FROM unanswered_questions WHERE cluster_id = ?)`,
+          ).run(createdClusterId, input.tenantId, createdClusterId);
+        } else if (clusterIncremented && existingCluster) {
+          db.prepare(
+            'UPDATE unanswered_question_clusters SET occurrence_count = ?, avg_confidence = ?, last_occurrence_at = ? WHERE id = ? AND tenant_id = ?',
+          ).run(
+            existingCluster.occurrence_count,
+            existingCluster.avg_confidence,
+            existingCluster.last_occurrence_at,
+            existingCluster.id,
+            input.tenantId,
+          );
+        }
+      } catch { /* best effort */ }
+      throw err;
     }
-    const repo = new UnansweredQuestionRepository(db as any);
-    const captured = repo.create({
-      tenantId: input.tenantId,
-      conversationId: input.conversationId,
-      question,
-      confidence,
-      retrievalStatus: 'unanswered',
-      clusterId,
-    });
-    gapQuestionId = captured.id;
   }
   return { signals, qualityTurnId: id, gapQuestionId };
 }
@@ -738,8 +799,8 @@ export async function recordTurnQualityAsync(
   db: QualityAsyncDb,
   input: RecordTurnInput,
 ): Promise<RecordTurnResult> {
-  if (!input.tenantId) throw new Error('recordTurnQualityAsync: tenantId is required');
-  if (!input.conversationId) throw new Error('recordTurnQualityAsync: conversationId is required');
+  assertRecordId('recordTurnQualityAsync', 'tenantId', input?.tenantId);
+  assertRecordId('recordTurnQualityAsync', 'conversationId', input?.conversationId);
   await ensureKnowledgeQualitySchemaAsync(db);
   const signals = classifyTurn(input);
   const id = randomUUID();
@@ -754,7 +815,7 @@ export async function recordTurnQualityAsync(
       id,
       input.tenantId,
       input.conversationId,
-      (input.question || '').slice(0, 500),
+      (typeof input.question === 'string' ? input.question : '').slice(0, 500),
       signals.topic,
       signals.score,
       signals.flags.unavailable ? 1 : 0,
@@ -768,31 +829,72 @@ export async function recordTurnQualityAsync(
 
   let gapQuestionId: string | null = null;
   if (signals.isKnowledgeGap) {
-    const question = (input.question || '').slice(0, 500);
+    const question = (typeof input.question === 'string' ? input.question : '').slice(0, 500);
     const confidence = signals.gapReason === 'decline_in_scope' ? 0.2 : 0.1;
-    const existingCluster = await db.get<any>(
-      'SELECT * FROM unanswered_question_clusters WHERE tenant_id = ? AND topic = ?',
-      [input.tenantId, signals.topic],
-    );
-    let clusterId: string;
-    if (existingCluster) {
-      await db.run(
-        'UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (avg_confidence + ?) / 2, last_occurrence_at = ? WHERE id = ? AND tenant_id = ?',
-        [confidence, now, existingCluster.id, input.tenantId],
+    // Partial-write compensation — see the sync twin for the rationale:
+    // no transaction wrapper on the async pool interface, so on cluster/
+    // question failure reset the quality row's gap flag, undo the
+    // cluster change, and rethrow the original error.
+    let existingCluster: any = null;
+    let createdClusterId: string | null = null;
+    let clusterIncremented = false;
+    try {
+      existingCluster = await db.get<any>(
+        'SELECT * FROM unanswered_question_clusters WHERE tenant_id = ? AND topic = ?',
+        [input.tenantId, signals.topic],
       );
-      clusterId = existingCluster.id;
-    } else {
-      clusterId = randomUUID();
+      let clusterId: string;
+      if (existingCluster) {
+        await db.run(
+          'UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (avg_confidence + ?) / 2, last_occurrence_at = ? WHERE id = ? AND tenant_id = ?',
+          [confidence, now, existingCluster.id, input.tenantId],
+        );
+        clusterIncremented = true;
+        clusterId = existingCluster.id;
+      } else {
+        clusterId = randomUUID();
+        await db.run(
+          'INSERT INTO unanswered_question_clusters (id, tenant_id, topic, question_pattern, occurrence_count, avg_confidence, last_occurrence_at, created_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?)',
+          [clusterId, input.tenantId, signals.topic, question.slice(0, 200), confidence, now, now],
+        );
+        createdClusterId = clusterId;
+      }
+      gapQuestionId = randomUUID();
       await db.run(
-        'INSERT INTO unanswered_question_clusters (id, tenant_id, topic, question_pattern, occurrence_count, avg_confidence, last_occurrence_at, created_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?)',
-        [clusterId, input.tenantId, signals.topic, question.slice(0, 200), confidence, now, now],
+        'INSERT INTO unanswered_questions (id, tenant_id, conversation_id, question, confidence, retrieval_status, escalation_status, cluster_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [gapQuestionId, input.tenantId, input.conversationId, question, confidence, 'unanswered', 'none', clusterId, now],
       );
+    } catch (err) {
+      gapQuestionId = null;
+      try {
+        await db.run(
+          'UPDATE conversation_quality_turns SET is_knowledge_gap = 0 WHERE id = ? AND tenant_id = ?',
+          [id, input.tenantId],
+        );
+      } catch { /* best effort — original error is the one that matters */ }
+      try {
+        if (createdClusterId) {
+          await db.run(
+            `DELETE FROM unanswered_question_clusters
+              WHERE id = ? AND tenant_id = ?
+                AND NOT EXISTS (SELECT 1 FROM unanswered_questions WHERE cluster_id = ?)`,
+            [createdClusterId, input.tenantId, createdClusterId],
+          );
+        } else if (clusterIncremented && existingCluster) {
+          await db.run(
+            'UPDATE unanswered_question_clusters SET occurrence_count = ?, avg_confidence = ?, last_occurrence_at = ? WHERE id = ? AND tenant_id = ?',
+            [
+              existingCluster.occurrence_count,
+              existingCluster.avg_confidence,
+              existingCluster.last_occurrence_at,
+              existingCluster.id,
+              input.tenantId,
+            ],
+          );
+        }
+      } catch { /* best effort */ }
+      throw err;
     }
-    gapQuestionId = randomUUID();
-    await db.run(
-      'INSERT INTO unanswered_questions (id, tenant_id, conversation_id, question, confidence, retrieval_status, escalation_status, cluster_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [gapQuestionId, input.tenantId, input.conversationId, question, confidence, 'unanswered', 'none', clusterId, now],
-    );
   }
   return { signals, qualityTurnId: id, gapQuestionId };
 }

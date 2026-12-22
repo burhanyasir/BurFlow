@@ -58,6 +58,7 @@ import {
   OWNER_ANSWER_MAX,
   OwnerAnswerTooLargeError,
   EXAMPLE_QUESTION_MAX,
+  RECORD_ID_MAX,
 } from './knowledge-quality-store';
 import type { KbWriter, QualityDb } from './knowledge-quality-store';
 
@@ -113,9 +114,30 @@ function alreadyWritten(db: QualityDb, tenantId: string, suggestionId: string): 
 
 export function createKbWriter(deps: KbWriterDeps): KbWriter {
   return async (entry) => {
-    const tenantId = (entry.tenantId || '').trim();
+    // Last-gate shape/id bounds (write-consistency audit): malformed
+    // fields must reject/degrade cleanly, never TypeError, and ids are
+    // bounded at the same 128 cap as the record path — an over-long
+    // suggestionId would become a huge LIKE needle in the dedupe
+    // lookup and be stored in every chunk's metadata. Ids are rejected
+    // over the cap, never truncated: a truncated suggestionId could
+    // false-dedupe a different suggestion and silently drop its answer.
+    const raw: any = entry ?? {};
+    const tenantId = typeof raw.tenantId === 'string' ? raw.tenantId.trim() : '';
     if (!tenantId) throw new Error('kbWriter: tenantId is required');
-    const answer = (entry.answer || '').trim();
+    if (tenantId.length > RECORD_ID_MAX) {
+      throw new Error(`kbWriter: tenantId exceeds ${RECORD_ID_MAX} characters`);
+    }
+    let suggestionId: string | undefined;
+    if (raw.suggestionId !== undefined && raw.suggestionId !== null && raw.suggestionId !== '') {
+      if (typeof raw.suggestionId !== 'string' || raw.suggestionId.trim().length === 0) {
+        throw new Error('kbWriter: suggestionId must be a non-empty string');
+      }
+      if (raw.suggestionId.length > RECORD_ID_MAX) {
+        throw new Error(`kbWriter: suggestionId exceeds ${RECORD_ID_MAX} characters`);
+      }
+      suggestionId = raw.suggestionId;
+    }
+    const answer = typeof raw.answer === 'string' ? raw.answer.trim() : '';
     if (answer.length < 3) {
       throw new Error('kbWriter: owner answer is required — KB is never auto-filled');
     }
@@ -130,20 +152,26 @@ export function createKbWriter(deps: KbWriterDeps): KbWriter {
     // topic embedded by another writer) would otherwise dwarf the
     // capped owner answer in chunk/embed work. Filename was already
     // capped at 100; content/metadata now are too.
-    const title = (entry.title || '').trim().slice(0, SUGGESTION_TITLE_MAX) || 'Owner answer';
-    const topic = (entry.topic || '').trim().slice(0, CLUSTER_TOPIC_MAX) || 'general';
+    const title =
+      (typeof raw.title === 'string' ? raw.title.trim().slice(0, SUGGESTION_TITLE_MAX) : '') ||
+      'Owner answer';
+    const topic =
+      (typeof raw.topic === 'string' ? raw.topic.trim().slice(0, CLUSTER_TOPIC_MAX) : '') ||
+      'general';
     // Count AND per-example length capped: store already caps at read,
     // but this is the last gate before chunk/embed work — 3 uncapped
     // examples (admin-recorded rows can be ~10MB each) would otherwise
-    // dwarf the capped owner answer in the KB document.
-    const exampleQuestions = (entry.exampleQuestions || [])
-      .map((q) => String(q || '').trim().slice(0, EXAMPLE_QUESTION_MAX))
+    // dwarf the capped owner answer in the KB document. Non-string
+    // examples are dropped, never String()-coerced into the KB.
+    const exampleQuestions = (Array.isArray(raw.exampleQuestions) ? raw.exampleQuestions : [])
+      .filter((q: unknown): q is string => typeof q === 'string')
+      .map((q: string) => q.trim().slice(0, EXAMPLE_QUESTION_MAX))
       .filter(Boolean)
       .slice(0, 3);
 
     // Retry of an already-applied approval: no duplicate write, but the
     // cache-clear still runs (it may be what failed last time).
-    if (entry.suggestionId && alreadyWritten(deps.db, tenantId, entry.suggestionId)) {
+    if (suggestionId && alreadyWritten(deps.db, tenantId, suggestionId)) {
       deps.onKnowledgeChanged?.(tenantId);
       return;
     }
@@ -224,7 +252,7 @@ export function createKbWriter(deps: KbWriterDeps): KbWriter {
           embedding: embeddings[i],
           metadata: {
             source: 'knowledge-quality',
-            ...(entry.suggestionId ? { suggestionId: entry.suggestionId } : {}),
+            ...(suggestionId ? { suggestionId } : {}),
             topic,
             title,
             chunkIndex: i,

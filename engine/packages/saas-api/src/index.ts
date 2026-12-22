@@ -95,7 +95,7 @@ import { createAgentChatRoutes } from './routes/agent-chat';
 import { createWebsiteScannerRoutes } from './routes/website-scanner';
 import { createAgencyRoutes } from './routes/agency';
 import { dispatchLeadAlerts, LeadNotificationConfig } from './services/lead-notifier';
-import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags } from './utils/env-config';
+import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags, requiresProductionHardening } from './utils/env-config';
 import { countTenantKnowledgeChunks, enqueueReindexIfKnowledgeEmpty } from './utils/knowledge-chunks';
 import { embeddingProviderFromEnv } from './utils/knowledge-indexing';
 import { KbJobQueue, KbIndexWorker, WebhookDeliveryWorker } from './workers';
@@ -110,6 +110,11 @@ if (!JWT_SECRET) {
 }
 
 const NODE_ENV = process.env.NODE_ENV || 'development';
+// Production hardening keys off "not explicit development/test", not
+// an exact-'production' comparison: unset/typo'd NODE_ENV on a deployed box
+// previously skipped every boot check below (weak secrets, SQLite
+// fallback, console email provider). NODE_ENV above stays display-only.
+const PRODUCTION_HARDENING = requiresProductionHardening();
 
 // ─── Required ENV Validation ────────────────────────────────────
 const REQUIRED_ENV_VARS: { key: string; purpose: string }[] = [
@@ -118,7 +123,7 @@ const REQUIRED_ENV_VARS: { key: string; purpose: string }[] = [
 ];
 
 // In production, APP_URL and PIPELINE_URL are required
-if (NODE_ENV === 'production') {
+if (PRODUCTION_HARDENING) {
   REQUIRED_ENV_VARS.push(
     { key: 'DATABASE_URL', purpose: 'PostgreSQL connection string (production uses Neon; the app refuses to fall back to SQLite)' },
     { key: 'APP_URL', purpose: 'Public URL for email links and webhook redirects (no localhost fallback in production)' },
@@ -160,13 +165,13 @@ for (const { key, purpose } of REQUIRED_ENV_VARS) {
 // dev .env into production.
 assertNoDangerousProductionFlags();
 
-if (NODE_ENV === 'production') {
+if (PRODUCTION_HARDENING) {
   assertStrongProductionSecret('JWT_SECRET', process.env.JWT_SECRET);
   assertStrongProductionSecret('WIDGET_SECRET', process.env.WIDGET_SECRET);
   assertStrongProductionSecret('INTERNAL_SYNC_KEY', process.env.INTERNAL_SYNC_KEY);
 }
 
-for (const { key, purpose } of NODE_ENV === 'production' ? OPTIONAL_WARN_ENV_VARS : []) {
+for (const { key, purpose } of PRODUCTION_HARDENING ? OPTIONAL_WARN_ENV_VARS : []) {
   if (!process.env[key]) {
     logger.warn({ key, purpose }, `Missing optional environment variable ${key} — ${purpose}`);
   }
@@ -187,17 +192,17 @@ if (RESEND_API_KEY) {
   // be rejected by the provider — say so loudly at every boot instead
   // of letting it fail silently per-email.
   const emailFrom = process.env.EMAIL_FROM || '';
-  if (NODE_ENV === 'production' && !isCustomerDeliverableSender(emailFrom)) {
+  if (PRODUCTION_HARDENING && !isCustomerDeliverableSender(emailFrom)) {
     logger.error(
       { emailFrom: emailFrom || '(unset)', emailDeliverableToCustomers: false },
       'EMAIL_FROM is unset, malformed or on resend.dev — Resend will only deliver to the account owner. Verify a sending domain in Resend and set EMAIL_FROM to an address on it, or customer auth/invite/booking email will not arrive. NOT sell-ready until this is set.',
     );
-  } else if (NODE_ENV === 'production') {
+  } else if (PRODUCTION_HARDENING) {
     logger.info(
       { emailDeliverableToCustomers: true, replyToConfigured: !!resolveReplyTo() },
       'Email sender is on a non-resend.dev domain (domain must be verified in Resend); per-tenant Reply-To is wired, EMAIL_REPLY_TO is the operator fallback');
   }
-} else if (NODE_ENV === 'production') {
+} else if (PRODUCTION_HARDENING) {
   throw new Error('RESEND_API_KEY is required in production for sending auth emails (signup, password reset, verification). Set RESEND_API_KEY (SENDGRID_API_KEY is accepted as a legacy fallback).');
 } else {
   logger.warn('RESEND_API_KEY not set — using ConsoleEmailProvider. Auth emails will be logged to console only.');
@@ -210,7 +215,7 @@ if (RESEND_API_KEY) {
 // taking the whole API down for a degraded optional gate would turn a
 // config mistake into a visitor-facing outage. scripts/validate-env.js
 // is the preflight that errors on the lockout combination.
-if (NODE_ENV === 'production') {
+if (PRODUCTION_HARDENING) {
   const encStatus = encryptionKeyStatus();
   if (encStatus !== 'configured') {
     logger.error(
@@ -242,8 +247,8 @@ if (NODE_ENV === 'production') {
   }
 }
 
-const CORS_ORIGIN: string[] | false | true = parseCorsOrigin(process.env.CORS_ORIGIN, NODE_ENV);
-if (!CORS_ORIGIN && process.env.NODE_ENV === 'production') {
+const CORS_ORIGIN: string[] | false | true = parseCorsOrigin(process.env.CORS_ORIGIN, process.env.NODE_ENV ?? '');
+if (!CORS_ORIGIN && PRODUCTION_HARDENING) {
   logger.warn('CORS_ORIGIN not set — API will reject all cross-origin requests. Set CORS_ORIGIN to a comma-separated list of allowed origins.');
 }
 const DB_PATH = process.env.DATABASE_PATH || process.env.DB_PATH || join(__dirname, '..', '..', '..', 'data', 'saas.db');
@@ -281,7 +286,7 @@ function createSaaSDatabase(): SqlDatabase {
   const db = createPrimaryDatabase({
     databaseUrl: DATABASE_URL,
     sqlitePath: DB_PATH,
-    nodeEnv: NODE_ENV,
+    nodeEnv: process.env.NODE_ENV,
   });
   try {
     // Explicit deployment gate: the app never auto-migrates. If PostgreSQL is
@@ -417,7 +422,7 @@ const app = express();
 // Behind the production reverse proxy, req.ip must reflect the real client
 // (rate limiting, audit logs) without trusting spoofable forwarded headers
 // beyond the proxy hop. TRUST_PROXY overrides; default 1 hop in production.
-app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY, NODE_ENV));
+app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY, process.env.NODE_ENV ?? ''));
 
 // Request ID + error-shape normalization first: body-parser, CORS and
 // rate-limit failures all happen before routing and must still carry
@@ -718,6 +723,7 @@ if (knowledgeQualityEnabled() && asyncDb) {
   const mounted = mountKnowledgeQualityRoutes(app, {
     auth,
     tenantGuard,
+    tenantAccessGuard: enforceTenantAccess(),
     ownerGate: adminOrOwner(tenantRepo),
     asyncDb,
     kbWriter: createKbWriter({

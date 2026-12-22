@@ -39,9 +39,12 @@ if (isNaN(PORT) || PORT < 1 || PORT > 65535) {
 }
 const DATA_DIR = process.env.DATA_DIR || join(__dirname, '..', '..', '..', 'data');
 
-// Production guard: reject development-only configurations
+// Production guard: reject development-only configurations. Keyed off
+// "not explicit development/test" (raw env, not the display default
+// below) so an unset/typo'd NODE_ENV on a deployed box still warns.
 const NODE_ENV = process.env.NODE_ENV || 'development';
-if (NODE_ENV === 'production' && embeddingRetrievalMode() !== 'hybrid') {
+const normalizedNodeEnv = (process.env.NODE_ENV || '').trim().toLowerCase();
+if (normalizedNodeEnv !== 'development' && normalizedNodeEnv !== 'test' && embeddingRetrievalMode() !== 'hybrid') {
   // Honest degradation, not a boot failure and never mock vectors:
   // retrieval runs keyword (BM25) only until a key is configured.
   logger.warn('No OPENROUTER_API_KEY/OPENAI_API_KEY: knowledge retrieval is keyword (BM25) only, not hybrid');

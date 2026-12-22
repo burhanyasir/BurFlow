@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type ComponentType } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type ComponentType } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
@@ -33,6 +33,7 @@ import { fetchWithAuth } from '../../lib/api-client';
 import { fetchActionInbox, useBackoffPolling, type ActionInbox, type ActionKind } from '../../hooks/useConversationIntelligence';
 import { useBusinessKind, showsBooking, shouldShowBookingRow, customersLabel, bookingRequestLabel, bookingRequestsLabel, type BusinessKind } from '../../lib/business-kind';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
+import { nextMenuIndex, menuOpenFocusIndex } from '../../hooks/menuKeyboardCore';
 
 const ACTION_KIND_LABELS: Record<Exclude<ActionKind, 'booking'>, string> = {
   handoff: 'Waiting for you',
@@ -75,11 +76,28 @@ function ActionInboxBell({
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  // Ref on the whole popup panel (header + menu + footer); menuitems
+  // are queried inside it at key time.
+  const popupRef = useRef<HTMLDivElement>(null);
+  // Set when ArrowDown/Up on the closed trigger opens the menu: focus
+  // lands on the first/last item once it mounts (APG menu pattern,
+  // same as OwnerChoiceMenu). Items are queried at key time because
+  // the inbox list refreshes while the menu is open.
+  const pendingFocusRef = useRef<'first' | 'last' | null>(null);
+  const menuId = useId().replace(/:/g, '');
   const load = onRefresh;
 
   useEffect(() => {
     if (!open) return;
     load();
+    if (pendingFocusRef.current !== null) {
+      const items = popupRef.current
+        ? [...popupRef.current.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+        : [];
+      const target = pendingFocusRef.current === 'first' ? items[0] : items[items.length - 1];
+      target?.focus();
+      pendingFocusRef.current = null;
+    }
     const onPointerDown = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     };
@@ -108,13 +126,60 @@ function ActionInboxBell({
       ? inbox.total
       : inbox.counts.handoff + inbox.counts.unanswered + inbox.counts.followup
     : 0;
+
+  // APG menu keyboard pattern (menuKeyboardCore, shared with the owner
+  // Plan/Status menus): roving tabindex items, trigger ArrowDown/Up
+  // opens onto first/last, arrows wrap, Home/End jump, Tab closes and
+  // continues from the trigger. role="menu" sits only on the item list
+  // (and the one-item Retry menu in the error state) — the header,
+  // status line, empty/loading text and "Showing X of Y" footer are
+  // plain popup content, because non-menuitem text inside a menu can
+  // be skipped in SR menu mode. The status line is role="status" so
+  // loading -> waiting/all-caught-up announces while the popup is open.
+  // Loading/empty states render no menu, so aria-controls only points
+  // at the menu when one exists.
+  const hasMenu = (error && !inbox) || visibleItems.length > 0;
+
+  const onRootKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key === 'Tab' && open) {
+      // Menu pattern: Tab closes and moves on. Re-home focus to the
+      // trigger first (no preventDefault) so the browser tabs onward
+      // from there instead of from the unmounting menu item.
+      setOpen(false);
+      triggerRef.current?.focus();
+      return;
+    }
+    if (!open) {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      // Open even when loading/all-caught-up (Enter/click parity);
+      // pending focus only lands when there is an item to land on.
+      const navigable = visibleItems.length + (error && !inbox ? 1 : 0);
+      pendingFocusRef.current = menuOpenFocusIndex(e.key, -1, navigable) !== null
+        ? (e.key === 'ArrowDown' ? 'first' : 'last')
+        : null;
+      setOpen(true);
+      return;
+    }
+    const items = popupRef.current
+      ? [...popupRef.current.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      : [];
+    const activeIndex = items.indexOf(document.activeElement as HTMLElement);
+    const next = nextMenuIndex(e.key, activeIndex, items.length);
+    if (next !== null) {
+      e.preventDefault();
+      items[next]?.focus();
+    }
+  };
+
   return (
-    <div ref={rootRef} className="relative shrink-0">
+    <div ref={rootRef} className="relative shrink-0" onKeyDown={onRootKeyDown}>
       <button
         ref={triggerRef}
         aria-label={total > 0 ? `Needs your attention, ${total} item${total === 1 ? '' : 's'} waiting` : 'Needs your attention'}
-        aria-haspopup="true"
+        aria-haspopup="menu"
         aria-expanded={open}
+        aria-controls={hasMenu ? menuId : undefined}
         title="Needs your attention"
         onClick={() => setOpen((o) => !o)}
         className="relative grid size-11 place-items-center rounded-full border border-hairline bg-surface text-muted-foreground transition hover:text-foreground sm:size-10"
@@ -128,13 +193,12 @@ function ActionInboxBell({
       </button>
       {open && (
         <div
-          role="menu"
-          aria-label="Needs your attention"
+          ref={popupRef}
           className="absolute right-0 top-12 z-40 w-[min(22rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-hairline bg-surface shadow-soft"
         >
           <div className="flex items-center justify-between border-b border-hairline px-4 py-3">
             <p className="text-sm font-semibold">Needs your attention</p>
-            <span className="text-xs text-muted-foreground">
+            <span role="status" className="text-xs text-muted-foreground">
               {error && !inbox
                 ? 'Could not load'
                 : error
@@ -149,9 +213,11 @@ function ActionInboxBell({
           {error && !inbox ? (
             <div className="px-4 py-6 text-center">
               <p className="text-sm text-muted-foreground">Could not load what needs your attention.</p>
-              <button onClick={load} className="mt-2 text-xs font-semibold text-primary hover:underline">
-                Retry
-              </button>
+              <div id={menuId} role="menu" aria-label="Needs your attention">
+                <button role="menuitem" tabIndex={-1} onClick={load} className="mt-2 text-xs font-semibold text-primary hover:underline focus:underline">
+                  Retry
+                </button>
+              </div>
             </div>
           ) : !inbox ? (
             <div className="space-y-2 px-4 py-4" aria-label="Loading what needs your attention">
@@ -166,13 +232,14 @@ function ActionInboxBell({
                 : 'All caught up — nothing needs you right now. Customers waiting for you and questions to answer will appear here.'}
             </p>
           ) : (
-            <ul className="max-h-[min(24rem,70vh)] overflow-y-auto py-1">
+            <ul id={menuId} role="menu" aria-label="Needs your attention" className="max-h-[min(24rem,70vh)] overflow-y-auto py-1">
               {visibleItems.map((item) => (
-                <li key={item.id}>
+                <li key={item.id} role="none">
                   <button
                     role="menuitem"
+                    tabIndex={-1}
                     onClick={() => { setOpen(false); navigate(item.href); }}
-                    className="flex w-full items-start gap-3 px-4 py-2.5 text-left transition hover:bg-surface-2"
+                    className="flex w-full items-start gap-3 px-4 py-2.5 text-left transition hover:bg-surface-2 focus:bg-surface-2"
                   >
                     <span className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                       item.priority === 'high' ? 'bg-primary text-primary-foreground' : 'bg-ember-soft text-foreground'

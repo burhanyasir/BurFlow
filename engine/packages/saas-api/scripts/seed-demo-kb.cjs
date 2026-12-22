@@ -17,10 +17,19 @@
  * BurFlow SaaS content.
  *
  * Idempotent: safe to re-run. Usage (from engine/packages/saas-api):
- *   node scripts/seed-demo-kb.cjs
+ *   NODE_ENV=development node scripts/seed-demo-kb.cjs
+ * Refused outside an explicit development/test NODE_ENV (unset/typo'd
+ * fails closed — see engine/scripts/seed-guard.js).
  * Honors DB_PATH / DATABASE_PATH env vars, defaulting to ./data/saas.db.
  */
 'use strict';
+
+const { seedRefusalReason } = require('../../../scripts/seed-guard');
+const refusal = seedRefusalReason();
+if (refusal) {
+  console.error(refusal);
+  process.exit(1);
+}
 
 const path = require('path');
 const crypto = require('crypto');
