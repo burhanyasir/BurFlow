@@ -136,10 +136,14 @@ describe('team invitations', () => {
     }
   });
 
-  it('still resolves legacy plaintext invite tokens', async () => {
+  it('no longer resolves legacy plaintext invite tokens (security20)', async () => {
+    // The plaintext fallback also accepted the stored hash itself as
+    // a live join token (DB leak = join links). Pre-hashing invites
+    // carried a 7-day TTL, so legacy rows are expired; lookup is
+    // hash-only now and a plaintext-stored row does not resolve.
     const res = await request('POST', '/api/team/invite', { email: 'legacy@example.com', role: 'viewer' }, ownerToken);
     db.prepare('UPDATE invitations SET token = ? WHERE id = ?').run('legacy-plaintext-token', res.body.id);
-    expect(invitationRepo.findByToken('legacy-plaintext-token')?.id).toBe(res.body.id);
+    expect(invitationRepo.findByToken('legacy-plaintext-token')).toBeNull();
   });
 
   it('refuses accept from an unverified account, allows it once verified', async () => {

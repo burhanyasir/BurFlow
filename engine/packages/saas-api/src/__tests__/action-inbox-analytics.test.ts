@@ -11,6 +11,7 @@ import { createAnalyticsRoutes } from '../routes/analytics';
 import { createActionInboxRoutes } from '../routes/action-inbox';
 import { getActionInbox } from '../services/action-inbox';
 import { getVisitorFunnelSummary } from '../services/visitor-behavior';
+import { buildRevenueAttribution } from '../services/revenue-attribution';
 
 const JWT_SECRET = 'action-inbox-analytics-test-secret';
 let db: any;
@@ -204,5 +205,71 @@ describe('analytics ranges: sequential funnel + previous-period compare', () => 
     const checkout = res.body.comparison.stageDeltas.find((d: any) => d.type === 'checkout_view');
     expect(checkout.sessionsDeltaPct).toBeNull();
     expect(res.body.sequentialFunnel).toHaveLength(4);
+  });
+});
+
+describe('per-type booking signal server gate: action inbox + revenue attribution (dash0432)', () => {
+  it('known store gets no booking inbox item/count and its hot follow-up is not suppressed; clinic/SaaS/unknown keep booking', () => {
+    const gateDb = createDatabase(':memory:');
+    try {
+      const users = new UserRepository(gateDb);
+      const tenants = new TenantRepository(gateDb);
+      const mk = (email: string, name: string, businessType?: string) => {
+        const owner = users.create({ email, password: 'password123', name });
+        const tenantId = tenants.create({ name, ownerId: owner.id }).id;
+        const now = new Date().toISOString();
+        if (businessType) {
+          gateDb.prepare(
+            `INSERT INTO onboarding_progress (tenant_id, completed_steps, skipped_steps, completion_percentage, onboarding_status, business_type, started_at, updated_at)
+             VALUES (?, '[]', '[]', 0, 'in_progress', ?, ?, ?)`,
+          ).run(tenantId, businessType, now, now);
+        }
+        // Same stray pending booking on every tenant, on a hot lead:
+        // a store must not see the appointment signal (same server
+        // gate as the engagement funnel booking stage), and the
+        // booking must not swallow the lead's hot follow-up either.
+        gateDb.prepare(
+          `INSERT INTO leads (id, tenant_id, session_id, email, name, qualification_status,
+             lead_score, buying_intent, source, metadata, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'Hot Booker', 'sales_qualified', 80, 'high', 'chat', ?, ?, ?)`,
+        ).run(
+          `lead-${tenantId}`, tenantId, `sess-${tenantId}`, `hot-${tenantId}@example.com`,
+          JSON.stringify({
+            bookingRequests: [{ id: 'bk-stray', status: 'requested', service: 'Demo', date: '2026-12-24', time: '10:00' }],
+          }),
+          now, now,
+        );
+        return getActionInbox(gateDb, tenantId);
+      };
+
+      const store = mk('inbox-gate-store@test.example', 'Inbox Gate Store', 'ecommerce');
+      expect(store.counts.booking).toBe(0);
+      expect(store.items.some((i) => i.kind === 'booking')).toBe(false);
+      expect(store.counts.followup).toBe(1);
+      expect(store.total).toBe(1);
+
+      for (const [email, name, type] of [
+        ['inbox-gate-clinic@test.example', 'Inbox Gate Clinic', 'clinic'],
+        ['inbox-gate-saas@test.example', 'Inbox Gate SaaS', 'saas'],
+        ['inbox-gate-unknown@test.example', 'Inbox Gate Unknown', undefined],
+      ] as const) {
+        const inbox = mk(email, name, type);
+        expect(inbox.counts.booking).toBe(1);
+        expect(inbox.items.some((i) => i.kind === 'booking')).toBe(true);
+      }
+    } finally {
+      try { gateDb.close(); } catch { /* already closed */ }
+    }
+  });
+
+  it('revenue attribution booking counts are gated out for a known store, kept otherwise', () => {
+    const bookings = [
+      { status: 'requested' }, { status: 'confirmed' }, { status: 'declined' },
+    ] as any[];
+    const gated = buildRevenueAttribution([], bookings, { includeBookings: false });
+    expect(gated.funnel.bookings).toEqual({ requested: 0, confirmed: 0, declined: 0 });
+    expect(gated.funnel.bookingConfirmPct).toBeNull();
+    const kept = buildRevenueAttribution([], bookings);
+    expect(kept.funnel.bookings).toEqual({ requested: 1, confirmed: 1, declined: 1 });
   });
 });

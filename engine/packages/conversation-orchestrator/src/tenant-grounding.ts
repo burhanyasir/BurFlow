@@ -2310,6 +2310,10 @@ function scrubFalseFriends(text: string): string {
 function verticalFromTypeText(raw: string): Vertical | null {
   const text = scrubFalseFriends(raw).replace(/_/g, ' ');
   if (!text.trim() || /^(other|general|generic)$/.test(text.trim())) return null;
+  // Brain73: a barber shop is a service, not a store — the
+  // bare "shop" below classified it ecommerce and every typed
+  // ask got store wording / canned decline.
+  if (/\b(barber|barbershop|hairdresser|hair salon)\b/.test(text)) return 'services';
   if (/\b(beauty|hair|nail)\s+(salon|spa|studio)\b|\bsalon\b|\bspa\b/.test(text)
     && !/\b(store|shop|products?|supplies)\b/.test(text)) return 'services';
   if (/\bhome\s+(services?|care|cleaning|repair|renovation)\b/.test(text)) return 'services';
@@ -2341,7 +2345,7 @@ const VERTICAL_KB_SIGNALS: Array<{ vertical: Vertical; signals: RegExp[] }> = [
   { vertical: 'real-estate', signals: [/\b(real estate|realtor|estate agent)\b/, /\b(listings?|property|properties)\b/, /\b(bedrooms?|bathrooms?|ensuite)\b/, /\b(rent|rental|landlord|lease|per month)\b/, /\b(mortgage|viewing|for sale|apartment|townhouse)\b/] },
   { vertical: 'education', signals: [/\b(courses?|curriculum|degree program)\b/, /\b(tuition|fees|enrol\w*|admission)\b/, /\b(school|university|college|academy|institute|campus)\b/, /\b(students?|classes|lessons?)\b/, /\b(counselling|counseling|trial lesson)\b/] },
   { vertical: 'saas', signals: [/\b(saas|software platform|cloud platform)\b/, /\b(free trial|book a demo|watch demo)\b/, /\b(pricing plans|per user|per seat)\b/, /\b(dashboard|integrations?|api)\b/, /\b(plan|user|seat|software)\b[^.]{0,40}\bper month\b|\bper month\b[^.]{0,40}\b(plan|user|seat)\b/] },
-  { vertical: 'services', signals: [/\b(salon|spa|haircut|massage|facial)\b/, /\b(repair|plumber|electrician|handyman|cleaning service)\b/, /\b(our services|book an appointment|consultation)\b/, /\b(quote|agency|consulting|law firm|attorney)\b/, /\b(gym|fitness|personal trainer|membership)\b/] },
+  { vertical: 'services', signals: [/\b(salon|spa|haircut|massage|facial|barber|beard trim|skin fade)\b/, /\b(repair|plumber|electrician|handyman|cleaning service)\b/, /\b(our services|book an appointment|consultation)\b/, /\b(quote|agency|consulting|law firm|attorney)\b/, /\b(gym|fitness|personal trainer|membership)\b/] },
   { vertical: 'ecommerce', signals: [/\badd to cart\b/, /\b(shop now|buy now)\b/, /\b(free shipping|shipping policy)\b/, /\/products\//, /\b(e-?commerce|online store)\b/] },
 ];
 
@@ -2426,11 +2430,17 @@ export function resolveCapabilityProfile(
   // catalogue is dog harnesses is pet, and a non-store domain whose
   // pages are trial/demo/plans is SaaS. A specific explicit type is
   // never refined away by knowledge.
+  // Brain59: a declared trade type ("House cleaning service",
+  // plumbing, gym, salon) is specific, not generic services — its
+  // own KB words (end-of-lease, bedroom, membership) must not flip
+  // it to real-estate/clinic, which leaked viewing/listings copy.
+  const declaredTradeType = /\b(cleaning|plumbing|plumber|electrician|gym|fitness|salon|spa|barber|mechanic|workshop|handyman|landscaping|removalist)\b/
+    .test(scrubFalseFriends(`${primaryType} ${secondaryType}`));
   const refined = explicit === 'ecommerce' && kbVertical
     && (kbVertical === 'pet' || kbVertical === 'beauty' || kbVertical === 'home'
       || (kbVertical === 'saas' && !storeDomain))
     ? kbVertical
-    : explicit === 'services' && kbVertical
+    : explicit === 'services' && kbVertical && !declaredTradeType
       && ['clinic', 'restaurant', 'education', 'real-estate', 'pet'].includes(kbVertical)
       ? kbVertical
       : explicit;
@@ -3871,12 +3881,22 @@ export function buildGroundedExtractiveAnswer(
       (asksBundle || !/\bbundle\b/i.test(u.context))
       && (named.length === 0
         || named.some((t) => termInText(t, `${u.context} ${u.text}`))));
+    // Brain57: pool colours only from units whose CONTEXT binds
+    // to the named product — any-term matching pooled the car
+    // hammock's black/orange into the harness answer via the
+    // shared word "dog" in history. Duplicate listings of the
+    // same product differ by a descriptor, so max-1 keeps them.
+    const ctxHits57 = (u: typeof matching[number]) =>
+      named.filter((t) => termInText(t, u.context || '')).length;
+    const maxCtx57 = Math.max(0, ...matching.map(ctxHits57));
+    const pooled57 = maxCtx57 >= 2
+      ? matching.filter((u) => ctxHits57(u) >= maxCtx57 - 1) : matching;
     const colourNames = ['sky blue', 'yellow', 'blue', 'mint', 'grey', 'gray', 'pink',
       'black', 'white', 'red', 'green', 'orange', 'purple', 'brown', 'beige',
       'cream', 'teal', 'coral', 'navy', 'silver', 'gold'];
     const found: string[] = [];
     let colourContext = '';
-    for (const unit of matching) {
+    for (const unit of pooled57) {
       let text = ` ${unit.text.toLowerCase()} `;
       for (const colour of colourNames) {
         if (new RegExp(`\\b${colour}\\b`).test(text)) {

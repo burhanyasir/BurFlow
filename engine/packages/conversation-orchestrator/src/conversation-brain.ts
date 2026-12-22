@@ -93,6 +93,7 @@ import {
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply,
   isIntentChangeToPricing, everydayParaphraseReply, verticalTypedReply,
+  compoundTwoQuestionCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
 import { FILLER_PATTERNS } from './patterns';
@@ -105,6 +106,20 @@ import {
 // unavailable/decline fallback on both tenants. Generic core: safe
 // recursive-descent evaluation, no eval, no tenant facts involved.
 export function arithmeticReply(message: string, romanUrdu = false): string | null {
+  // Percent-of shapes ("200 ka 15 percent kitna hota hai?", "what is
+  // 15% of 200?") are the same deterministic general question —
+  // live brain62 hunt the RU form hit the price decline.
+  const pctMsg = message.trim().toLowerCase().replace(/,/g, '');
+  const pctRu = pctMsg.match(/^(\d+(?:\.\d+)?)\s+(?:ka|ki|ke)\s+(\d+(?:\.\d+)?)\s*(?:percent|%|feesad)\b/);
+  const pctEn = pctMsg.match(/^(?:what(?:'s| is)\s+)?(\d+(?:\.\d+)?)\s*(?:percent|%)\s+of\s+(\d+(?:\.\d+)?)\b/);
+  if (pctRu || pctEn) {
+    const baseNum = Number(pctRu ? pctRu[1] : pctEn![2]);
+    const pct = Number(pctRu ? pctRu[2] : pctEn![1]);
+    const value = Math.round((baseNum * pct / 100) * 1e10) / 1e10;
+    return romanUrdu
+      ? `${baseNum} ka ${pct} percent = ${value}. Aur kuch janna hai to bata dein, main yahan hoon.`
+      : `${pct}% of ${baseNum} = ${value}. Anything else I can help with?`;
+  }
   let expr = message.trim().toLowerCase()
     .replace(/^(?:what(?:'s| is)|calculate|compute|solve|kitna hota hai|kitne hote hain)\s+/i, '')
     .replace(/[=?]+\s*$/, '')
@@ -113,7 +128,12 @@ export function arithmeticReply(message: string, romanUrdu = false): string | nu
     .trim();
   if (!expr || expr.length > 60) return null;
   if (/^\d{1,2}[-/](?:0?[1-9]|1[0-2])(?:[-/]\d{2,4})?$/.test(expr)) return null; // date, not maths
-  expr = expr.replace(/[x×]/g, '*').replace(/÷/g, '/');
+  // Word operators (brain63 live: "45 guna 12" price-declined):
+  // guna/zarb/times/multiplied-by, plus/jama, minus/tafreeq.
+  expr = expr.replace(/\b(?:guna|zarb|times|multiplied by)\b/g, '*')
+    .replace(/\b(?:plus|jama)\b/g, '+')
+    .replace(/\b(?:minus|tafreeq)\b/g, '-')
+    .replace(/[x×]/g, '*').replace(/÷/g, '/');
   if (!/^[0-9.+\-*/()\s]+$/.test(expr)) return null;
   if (!/[+\-*/]/.test(expr.replace(/^-/, ''))) return null;
   const tokens = expr.match(/\d+(?:\.\d+)?|[+\-*/()]/g);
@@ -153,6 +173,91 @@ export function arithmeticReply(message: string, romanUrdu = false): string | nu
       ? 'Yeh hisaab nahi ban raha — zero se divide nahi ho sakta. Koi aur sawal hai to bata dein.'
       : "That one doesn't work out — you can't divide by zero. Anything else I can help with?";
   }
+}
+
+// Capital-city general questions ("Australia ka capital konsa
+// sheher hai?") canned-declined live (brain62 hunt) — Burhan's
+// rule: random general questions get a proper general answer,
+// never the unavailable/decline fallback. Small deterministic
+// table for the common asks; anything else falls through.
+const CAPITALS62: Record<string, string> = {
+  australia: 'Canberra', pakistan: 'Islamabad', india: 'New Delhi',
+  'united kingdom': 'London', uk: 'London', england: 'London',
+  'united states': 'Washington, D.C.', usa: 'Washington, D.C.', america: 'Washington, D.C.',
+  canada: 'Ottawa', china: 'Beijing', japan: 'Tokyo', france: 'Paris',
+  germany: 'Berlin', italy: 'Rome', spain: 'Madrid', uae: 'Abu Dhabi',
+  'saudi arabia': 'Riyadh', turkey: 'Ankara', bangladesh: 'Dhaka',
+  nepal: 'Kathmandu', 'sri lanka': 'Colombo', 'new zealand': 'Wellington',
+  egypt: 'Cairo', russia: 'Moscow', brazil: 'Brasilia', mexico: 'Mexico City',
+  indonesia: 'Jakarta', malaysia: 'Kuala Lumpur', singapore: 'Singapore',
+  thailand: 'Bangkok', 'south korea': 'Seoul',
+  'south africa': 'Pretoria', afghanistan: 'Kabul', iran: 'Tehran',
+  iraq: 'Baghdad', qatar: 'Doha', kuwait: 'Kuwait City', oman: 'Muscat',
+  bahrain: 'Manama', philippines: 'Manila', vietnam: 'Hanoi',
+  'north korea': 'Pyongyang', portugal: 'Lisbon', netherlands: 'Amsterdam',
+  switzerland: 'Bern', austria: 'Vienna', poland: 'Warsaw', ukraine: 'Kyiv',
+  greece: 'Athens', norway: 'Oslo', sweden: 'Stockholm', denmark: 'Copenhagen',
+  finland: 'Helsinki', ireland: 'Dublin', belgium: 'Brussels',
+  argentina: 'Buenos Aires', chile: 'Santiago', peru: 'Lima',
+  colombia: 'Bogota', kenya: 'Nairobi', nigeria: 'Abuja', ghana: 'Accra',
+  morocco: 'Rabat', algeria: 'Algiers', tunisia: 'Tunis',
+  ethiopia: 'Addis Ababa', tanzania: 'Dodoma', uganda: 'Kampala',
+  zimbabwe: 'Harare', zambia: 'Lusaka', angola: 'Luanda',
+  mozambique: 'Maputo', madagascar: 'Antananarivo', myanmar: 'Naypyidaw',
+  cambodia: 'Phnom Penh', laos: 'Vientiane', mongolia: 'Ulaanbaatar',
+  kazakhstan: 'Astana', uzbekistan: 'Tashkent', azerbaijan: 'Baku',
+  georgia: 'Tbilisi', armenia: 'Yerevan', lebanon: 'Beirut', jordan: 'Amman',
+  yemen: 'Sanaa', syria: 'Damascus', libya: 'Tripoli', sudan: 'Khartoum',
+  iceland: 'Reykjavik', croatia: 'Zagreb', serbia: 'Belgrade',
+  romania: 'Bucharest', bulgaria: 'Sofia', hungary: 'Budapest',
+  'czech republic': 'Prague', slovakia: 'Bratislava', slovenia: 'Ljubljana',
+  estonia: 'Tallinn', latvia: 'Riga', lithuania: 'Vilnius', belarus: 'Minsk',
+  moldova: 'Chisinau', albania: 'Tirana', montenegro: 'Podgorica',
+  'north macedonia': 'Skopje', cyprus: 'Nicosia', malta: 'Valletta',
+  luxembourg: 'Luxembourg', fiji: 'Suva', 'papua new guinea': 'Port Moresby',
+  bolivia: 'Sucre', ecuador: 'Quito', venezuela: 'Caracas',
+  uruguay: 'Montevideo', paraguay: 'Asuncion', guatemala: 'Guatemala City',
+  cuba: 'Havana', jamaica: 'Kingston', panama: 'Panama City',
+  'costa rica': 'San Jose', 'dominican republic': 'Santo Domingo',
+  haiti: 'Port-au-Prince', bahamas: 'Nassau', barbados: 'Bridgetown',
+  guyana: 'Georgetown', belize: 'Belmopan', nicaragua: 'Managua',
+  honduras: 'Tegucigalpa', 'el salvador': 'San Salvador', bhutan: 'Thimphu',
+  maldives: 'Male', taiwan: 'Taipei',
+};
+export function generalKnowledgeReply(message: string, romanUrdu = false): string | null {
+  const m = message.trim().toLowerCase().replace(/[?.!]+$/, '');
+  const hit = m.match(/^(.+?)\s+(?:ka|ki)\s+capital(?:\s+(?:konsa|konsi|kya|sheher|city|hai|hota))*$/)
+    || m.match(/^(?:what(?:'s| is)\s+)?(?:the\s+)?capital(?:\s+city)?\s+of\s+(.+)$/)
+    || m.match(/^(.+?)\s+capital\s+(?:city\s+)?(?:kya hai|konsa hai|konsi hai)$/);
+  if (!hit) return null;
+  const country = hit[1].trim().replace(/^(?:the)\s+/, '');
+  const capital = CAPITALS62[country];
+  if (!capital) return null;
+  const label = country.replace(/\b\w/g, (c) => c.toUpperCase());
+  return romanUrdu
+    ? `${label} ka capital ${capital} hai. Aur kuch janna hai to bata dein, main yahan hoon.`
+    : `The capital of ${label} is ${capital}. Anything else I can help with?`;
+}
+
+// Compound two-part general questions (brain63 live: "Pakistan ka
+// capital konsa hai aur 45 guna 12 kitna hota hai?" got the price
+// decline): when BOTH halves are deterministic general questions,
+// answer both briefly and steer back. One half only = fall through.
+export function compoundGeneralReply(message: string, romanUrdu = false): string | null {
+  const parts = message.trim().split(/\s+(?:aur|and)\s+/i)
+    .map((x) => x.trim()).filter(Boolean);
+  if (parts.length !== 2) return null;
+  const strip = (t: string) => t
+    .replace(/\s*Aur kuch janna hai to bata dein, main yahan hoon\.?\s*$/, '')
+    .replace(/\s*Anything else I can help with\??\s*$/, '')
+    .replace(/\.?\s*$/, '');
+  const answers = parts.map((part) =>
+    arithmeticReply(part, romanUrdu) || generalKnowledgeReply(part, romanUrdu));
+  if (answers.some((a) => !a)) return null;
+  const body = answers.map((a) => strip(a as string)).join('. ');
+  return romanUrdu
+    ? `${body}. Aur kuch janna hai to bata dein, main yahan hoon.`
+    : `${body}. Anything else I can help with?`;
 }
 
 function detectSentimentPolarity(message: string): number {
@@ -3254,7 +3359,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     && !ackReply && !greetingReply
     ? 'Got it — what can I help you with?'
     : null;
-  const fillerReply = arithmeticReply(message, visitorLanguage === 'roman-urdu') || greetingReply || ackReply || freshAffirmationReply || ((symbolOnly || FILLER_PATTERNS.test(message.trim()))
+  const fillerReply = compoundGeneralReply(message, visitorLanguage === 'roman-urdu') || arithmeticReply(message, visitorLanguage === 'roman-urdu') || generalKnowledgeReply(message, visitorLanguage === 'roman-urdu') || greetingReply || ackReply || freshAffirmationReply || ((symbolOnly || FILLER_PATTERNS.test(message.trim()))
       && (!fillerAffirmation || historyTexts.length === 0)
     ? (visitorLanguage === 'roman-urdu'
       ? 'Ji, main yahan hoon — aap kya janna chahte hain?'
@@ -4812,6 +4917,13 @@ buyingIntentDetected: memory.buyingIntentDetected,
           declineReply = null;
         }
       } else if (!fastFactualAnswer
+        // Two named cooling forms + comparison word ("vest aur mat
+        // mein se zyada behtar konsa", brain62) keeps the both-forms
+        // comparison answer — this single-option pitch overwrote it
+        // with a bundle headline live.
+        && !(['vest', 'bandana', 'mat'].filter((f) =>
+            new RegExp(`\\b${f}\\b`, 'i').test(message)).length >= 2
+          && /\b(behtar|better|mein se|versus|vs\.?|konsa|konsi|which)\b/i.test(message))
         && (/\b(kutta|kutte|billi|dog|cat|pet)\b/i.test(message)
           || /\b(cooling|vest|bandana|mat)\b/i.test(message))
         && /\b(garmi|garam|thandak|heatstroke|heat|hot)\b/i.test(message)
@@ -5204,7 +5316,21 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     }
   }
-  if (!declineReply && scopeProtectedReply && !quantityAsk && !multiItemAsk
+  // Brain57: a quantity-CHANGE follow-up ("2 ki jagah 3 kar do")
+  // parses as quantity 2, so the generic quantity answer quoted
+  // the old 2-pack total over the anchored change answer.
+  const qtyChange57 = (/\b(ki jagah|make it)\b/i.test(routingMessage)
+      && anchorHistoryTexts.length > 0)
+    // Brain58: "10km delivery fee" parses as quantity 10, so the
+    // extractive fee line beat the vertical distance answer.
+    || /\d+(?:\.\d+)?\s*km\b/i.test(routingMessage)
+    // Brain64: "year 12 maths mehnga hai ya year 10 maths" parses
+    // year 10 as quantity 10 — the year-level comparison answer
+    // (scope reply) must win over the quantity total.
+    || (/\byear\s*\d{1,2}\b[^?]*\byear\s*\d{1,2}\b/i.test(routingMessage)
+      && /\b(sasta|sasti|mehnga|mehenga|mehngi|cheaper|expensive)\b/i.test(routingMessage));
+  if (!declineReply && scopeProtectedReply && (!quantityAsk || qtyChange57)
+    && !multiItemAsk
     && !switchReply && !petSafetyReply) {
     declineReply = scopeProtectedReply;
   }
@@ -5910,6 +6036,222 @@ funnelStage: ciResult.funnelStage,
       `${groundingKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
       visitorLanguage);
     if (shipHalf) enrichedResponse = `${enrichedResponse} ${shipHalf}`;
+  }
+  // Brain71 compound two-questions-in-one-message: whichever
+  // composer answered the first half, a dropped second half is
+  // completed here from this tenant's own knowledge (quote when
+  // a line covers it, specific honest otherwise). Single-topic,
+  // comparison and quantity-total turns are untouched inside.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = compoundTwoQuestionCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion) {
+        if (completion.prepend) {
+          enrichedResponse = `${completion.prepend} ${enrichedResponse}`;
+        }
+        if (completion.append
+          && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+          enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        }
+      }
+    } catch {}
+  }
+  // Brain72 conditional/hypothetical ("agar X ho to Y?"): the
+  // consequence half (guarantee, compensation, gift return,
+  // visitors-vs-conversations, non-platform embed, widget
+  // removal, human handoff, upgrade data, late/rain/no-show
+  // rules) is completed from this tenant's own knowledge —
+  // quote when a line covers it, specific honest otherwise.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = conditionalConsequenceCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain74 comparison/typo/garbled: two named priced things
+  // in a comparison get both own-KB prices + cheaper/farq
+  // verdict; pack-vs-singles both totals + saving; plan
+  // comparisons listed conversation limits; demo-vs-free a
+  // grounded recommendation instead of a plans dump.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = comparisonCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain75 objection/trust: discount code, scam/trust,
+  // price match, COD, effectiveness doubt, mehnga-kyun, DIY,
+  // student discount, Urdu language, small-traffic fit and
+  // data-training answered head-on from own KB — honest
+  // not-listed beside listed price/policy/features, visitor
+  // price/code never adopted.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = objectionTrustCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain76 restaurant/gym/dental/vet detail: quantity and
+  // two-item totals, compound second halves (minimum order,
+  // capacity, kitchen close, delivery distance, puppy weeks,
+  // same-day emergency, payment plan), listed student/PT/
+  // sauna/classes/boarding/dessert quotes over canned or
+  // leaking answers, negated-item price guard.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = verticalDetailCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain77 post-purchase/account lifecycle: damaged-item
+  // photo, pre-dispatch change, missed delivery, missing
+  // item, payment deducted/no confirmation, invoice,
+  // account delete/export, payment-fail grace, deposit
+  // refund and reschedule answered from own KB — listed
+  // line quoted, else specific honest + team/order route.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = postPurchaseAccountCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain78 gift/bulk/corporate: gift price-tag/invoice in
+  // parcel, corporate/bulk invoice and rates, gift-recipient
+  // exchange without receipt, split addresses, gift-by-
+  // tomorrow timing, donate special rate, gift subscription,
+  // direct reseller, white-label/logo, startup free months,
+  // yearly rate/saving, agency bulk discount and listed gift
+  // card/voucher — own-KB listed line quoted, else specific
+  // honest + team route. Runs after Brain77 so its generic
+  // invoice answer cannot swallow the corporate shape.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = giftBulkCorporateCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain79 suitability/safety/care: pregnancy, allergy
+  // cross-contamination, high chair, under-age membership,
+  // injury programme, child check-up, interpreter, cot/
+  // extra-bed, late check-out, keyboard/Arabic/browser
+  // widget access, filter replacement and lifespan+cooling
+  // duration — own-KB listed line quoted, else specific
+  // honest + team route, never a safety promise.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = suitabilitySafetyCareCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain80 payment terms: installments/BNPL, partial
+  // payment, deposit/reserve/rate-lock/layby, split payment,
+  // trade-in, price-match against a named price, purchase
+  // order / Net 30 and named methods — own-KB listed line
+  // quoted, else specific honest + team route, never an
+  // invented installment/credit/permission. Runs last so
+  // earlier generic checkout/competitor dodges cannot
+  // swallow the payment shape.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = paymentTermsCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
   }
   enrichedResponse = decodeHtmlEntities(stripPageBoilerplate(enrichedResponse));
   // A demo the visitor just declined is never re-offered in the

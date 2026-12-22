@@ -1,13 +1,14 @@
 /**
  * Local-dev demo seed: creates a demo user + tenant in ./data/saas.db.
  *
- * Security: refused in production and requires an operator-supplied
- * password — there is no default/hardcoded demo credential.
+ * Security: refused outside an explicit development/test NODE_ENV
+ * (unset/typo'd NODE_ENV fails closed, matching the API guards) and
+ * requires an operator-supplied password — no default demo credential.
  * Usage: SEED_PASSWORD=<choose-a-password> node create-demo.js
  *        (optional SEED_EMAIL, defaults to demo@example.com)
  */
-if (process.env.NODE_ENV === 'production') {
-  console.error('Refusing to seed demo data in production.');
+if (!['development', 'test'].includes((process.env.NODE_ENV || '').trim().toLowerCase())) {
+  console.error('Refusing to seed demo data outside development. Set NODE_ENV=development.');
   process.exit(1);
 }
 const seedPassword = process.env.SEED_PASSWORD;

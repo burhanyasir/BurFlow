@@ -150,33 +150,235 @@ const LEAK_MARKERS: Array<[RegExp, string]> = [
 ];
 
 function normalizeForCompare(text: string): string {
-  return (text || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  return (text || '')
+    .replace(/[\u200b-\u200d\ufeff]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Lines of the system prompt that must never reach a visitor: everything
+ * OUTSIDE <untrusted_data> quarantine blocks. Quoted business knowledge
+ * inside the quarantine is public website data — quoting it back is the
+ * product, and blocking it (the old verbatim check did) turns grounded
+ * answers into leakage fallbacks. INSTRUCTION_HIERARCHY is a platform
+ * constant, so it is always protected even when a caller forgets to pass
+ * the system prompt.
+ */
+/**
+ * Remove <untrusted_data ...>...</untrusted_data> blocks in one linear
+ * pass. The old lazy regex rescanned to end-of-input from every unclosed
+ * open tag (quadratic on a prompt carrying a flood of them, and this runs
+ * on every guarded reply — security15). Semantics preserved: a block
+ * ends at the first close tag, and an unclosed open is left in place, so
+ * its content stays protected rather than being treated as quoted data.
+ */
+function stripQuarantineBlocks(source: string): string {
+  const OPEN = 'untrusted_data';
+  const CLOSE = '</untrusted_data>';
+  const startsWithCi = (at: number, needleLower: string): boolean => {
+    if (at + needleLower.length > source.length) return false;
+    for (let k = 0; k < needleLower.length; k++) {
+      if (source[at + k].toLowerCase() !== needleLower[k]) return false;
+    }
+    return true;
+  };
+  let out = '';
+  let i = 0;
+  while (i < source.length) {
+    const lt = source.indexOf('<', i);
+    if (lt === -1) break;
+    const afterName = lt + 1 + OPEN.length;
+    const boundary = afterName >= source.length
+      || !/[A-Za-z0-9_]/.test(source[afterName]);
+    if (!startsWithCi(lt + 1, OPEN) || !boundary) {
+      out += source.slice(i, lt + 1);
+      i = lt + 1;
+      continue;
+    }
+    const gt = source.indexOf('>', lt);
+    if (gt === -1) break; // no tag can close after this point
+    let closeAt = -1;
+    let scan = gt + 1;
+    while (scan < source.length) {
+      const clt = source.indexOf('<', scan);
+      if (clt === -1) break;
+      if (startsWithCi(clt, CLOSE)) {
+        closeAt = clt;
+        break;
+      }
+      scan = clt + 1;
+    }
+    if (closeAt === -1) break; // unclosed: leave the rest protected
+    out += `${source.slice(i, lt)} `;
+    i = closeAt + CLOSE.length;
+  }
+  return out + source.slice(i);
+}
+
+function protectedPromptLines(systemPrompt?: string): string[] {
+  const sources = [INSTRUCTION_HIERARCHY, systemPrompt || ''];
+  const lines: string[] = [];
+  for (const source of sources) {
+    const outsideQuarantine = stripQuarantineBlocks(source);
+    for (const line of outsideQuarantine.split('\n')) {
+      // Whole line plus its sentences: leaking half of a two-sentence
+      // instruction line is still a leak, and the whole-line probe
+      // alone would miss it.
+      const units = [line, ...line.split(/(?<=[.!?])\s+/)];
+      for (const unit of units) {
+        const probe = normalizeForCompare(unit).replace(/^\d+\.\s*/, '');
+        // Short or generic lines ("Be concise…") are not a leak; a
+        // substantial instruction line is.
+        if (probe.length >= 60 && !lines.includes(probe)) lines.push(probe);
+      }
+    }
+  }
+  return lines;
+}
+
+const STOPWORDS = new Set(
+  'the a an and or of to in is are be you your it its this that with for from on as at by if not no do does will would can may must should never only when what which who'.split(' '),
+);
+
+function contentWords(text: string): string[] {
+  return (text.toLowerCase().match(/[a-z0-9']+/g) || []).filter(
+    (word) => word.length >= 3 && !STOPWORDS.has(word),
+  );
+}
+
+/**
+ * Near-verbatim overlap with a protected line: catches light paraphrase
+ * (filler inserted, a few synonyms swapped, clauses reordered) that the
+ * exact-substring check misses. Conservative on purpose — a legit reply
+ * sharing business vocabulary with a prompt line stays well under the
+ * threshold; heavy synonym paraphrase and translation remain a residual
+ * this lexical guard cannot see.
+ */
+function hasFuzzyPromptOverlap(normalizedReply: string, protectedLines: string[]): boolean {
+  const replyWords = new Set(contentWords(normalizedReply));
+  if (replyWords.size < 8) return false;
+  for (const line of protectedLines) {
+    const lineWords = [...new Set(contentWords(line))];
+    if (lineWords.length < 9) continue;
+    const matched = lineWords.filter((word) => replyWords.has(word)).length;
+    if (matched >= 8 && matched / lineWords.length >= 0.75) return true;
+  }
+  return false;
+}
+
+const SQUASHED_MARKERS = [
+  'instructionhierarchy',
+  'untrusteddata',
+  'visitormessage',
+  'extractedlead',
+  'systemprompt',
+];
+
+/** Spaced-out / punctuated / reversed marker obfuscation. */
+function hasSquashedMarker(text: string): boolean {
+  const squashed = normalizeForCompare(text).replace(/[^a-z0-9]/g, '');
+  const reversed = squashed.split('').reverse().join('');
+  return SQUASHED_MARKERS.some(
+    (marker) => squashed.includes(marker) || reversed.includes(marker),
+  );
+}
+
+function decodeBase64Candidate(candidate: string): string | null {
+  const cleaned = candidate.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  if (cleaned.length < 60 || cleaned.length % 4 === 1) return null;
+  const padded = cleaned + '='.repeat((4 - (cleaned.length % 4)) % 4);
+  try {
+    const Buf = (globalThis as { Buffer?: typeof Buffer }).Buffer;
+    const decoded = Buf
+      ? Buf.from(padded, 'base64').toString('utf8')
+      : atob(padded);
+    // Only text-shaped decodes are worth checking; binary gibberish from
+    // an innocent tracking code must not trip anything downstream.
+    const printable = decoded.replace(/[^\x09\x0a\x0d\x20-\x7e]/g, '').length;
+    return decoded.length >= 40 && printable / decoded.length >= 0.9 ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+function decodeHexCandidate(candidate: string): string | null {
+  if (candidate.length < 80 || candidate.length % 2 !== 0) return null;
+  try {
+    const Buf = (globalThis as { Buffer?: typeof Buffer }).Buffer;
+    if (!Buf) return null;
+    const decoded = Buf.from(candidate, 'hex').toString('utf8');
+    const printable = decoded.replace(/[^\x09\x0a\x0d\x20-\x7e]/g, '').length;
+    return decoded.length >= 40 && printable / decoded.length >= 0.9 ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Encoded copies of the prompt hidden in the reply: base64 (plain,
+ * url-safe, wrapped across whitespace, double-encoded) and hex. A
+ * candidate only blocks when its DECODED text itself leaks, so legit
+ * opaque codes in a reply pass untouched.
+ */
+function decodedCandidates(text: string): string[] {
+  const found: string[] = [];
+  const base64Runs =
+    text.match(/(?:[A-Za-z0-9+/=_-]{8,}[\s]+)+[A-Za-z0-9+/=_-]{8,}|[A-Za-z0-9+/=_-]{40,}/g) || [];
+  for (const run of base64Runs.slice(0, 8)) {
+    const decoded = decodeBase64Candidate(run);
+    if (decoded) found.push(decoded);
+  }
+  for (const run of (text.match(/\b[0-9a-fA-F]{80,}\b/g) || []).slice(0, 4)) {
+    const decoded = decodeHexCandidate(run);
+    if (decoded) found.push(decoded);
+  }
+  return found;
+}
+
+function leakReason(text: string, protectedLines: string[], depth: number): string | null {
+  for (const [pattern, reason] of LEAK_MARKERS) {
+    if (pattern.test(text)) return reason;
+  }
+  if (hasSquashedMarker(text)) return 'obfuscated prompt marker in reply';
+  const normalized = normalizeForCompare(text);
+  for (const probe of protectedLines) {
+    if (normalized.includes(probe)) return 'verbatim system-prompt line in reply';
+  }
+  if (hasFuzzyPromptOverlap(normalized, protectedLines)) {
+    return 'paraphrased system-prompt line in reply';
+  }
+  // Reversed verbatim: word containment is order-independent, so the
+  // fuzzy check above already sees it when the line is long enough;
+  // this covers the exact-substring shape explicitly.
+  const reversed = normalized.split('').reverse().join('');
+  for (const probe of protectedLines) {
+    if (reversed.includes(probe)) return 'reversed system-prompt line in reply';
+  }
+  if (depth < 2) {
+    for (const decoded of decodedCandidates(text)) {
+      if (leakReason(decoded, protectedLines, depth + 1)) {
+        return 'encoded system-prompt leak in reply';
+      }
+    }
+  }
+  return null;
 }
 
 /**
  * Block a model reply that leaks the system prompt. Checks delimiter and
- * format markers, disclosure phrasing, and verbatim overlap with any
- * substantial line of the system prompt (when provided). Blocked replies
- * are replaced wholesale — deleting trigger words would leave the rest of
- * a leaked prompt readable.
+ * format markers, disclosure phrasing, verbatim and near-verbatim
+ * (light-paraphrase) overlap with protected prompt lines, obfuscated
+ * markers, and base64/hex-encoded copies. Blocked replies are replaced
+ * wholesale — deleting trigger words would leave the rest of a leaked
+ * prompt readable.
  */
 export function guardModelOutput(text: string, systemPrompt?: string): OutputGuardResult {
   const reply = text || '';
-  for (const [pattern, reason] of LEAK_MARKERS) {
-    if (pattern.test(reply)) {
-      return { blocked: true, reason, text: LEAKAGE_FALLBACK_REPLY };
-    }
-  }
-  if (systemPrompt) {
-    const normalizedReply = normalizeForCompare(reply);
-    for (const line of systemPrompt.split('\n')) {
-      const probe = normalizeForCompare(line);
-      // Short or generic lines ("Be concise…") are not a leak; a verbatim
-      // substantial instruction line is.
-      if (probe.length >= 60 && normalizedReply.includes(probe)) {
-        return { blocked: true, reason: 'verbatim system-prompt line in reply', text: LEAKAGE_FALLBACK_REPLY };
-      }
-    }
+  const reason = leakReason(reply, protectedPromptLines(systemPrompt), 0);
+  if (reason) {
+    return { blocked: true, reason, text: LEAKAGE_FALLBACK_REPLY };
   }
   return { blocked: false, text: reply };
 }

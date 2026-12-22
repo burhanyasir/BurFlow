@@ -15,7 +15,7 @@ import {
 } from '../routes/copilot-autopilot';
 import {
   PresenceStore, buildCopilotDrafts, buildRoiReport, computeSla,
-  nextReportRun, planFollowups, sanitizeAutopilotConfig, DEFAULT_AUTOPILOT_CONFIG,
+  nextReportRun, planFollowups, renderRoiReportText, sanitizeAutopilotConfig, DEFAULT_AUTOPILOT_CONFIG,
 } from '../services/copilot-autopilot';
 
 const TEST_DB = join(__dirname, '__test_batch5_autopilot__.db');
@@ -296,5 +296,89 @@ describe('autopilot API', () => {
   it('enabling a schedule without recipients is rejected', async () => {
     const res = await request('PUT', '/api/autopilot/config', { roi: { enabled: true, recipients: [] } }, tokenB);
     expect(res.status).toBe(400);
+  });
+});
+
+describe('per-type booking signal server gate: copilot ROI report (dash0632)', () => {
+  const strayBookingLead = {
+    id: 'l-stray', tenantId: 't', sessionId: 's', qualificationStatus: 'sales_qualified',
+    leadScore: 90, buyingIntent: 'high', source: 'chat',
+    metadata: { bookingRequests: [{ id: 'bk-stray', status: 'requested', kind: 'demo' }] },
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  } as any;
+  const roiInput = {
+    entries: [], leads: [strayBookingLead], periodDays: 7,
+    avgDealValue: null, closeRatePct: null, monthlyCost: null, currency: 'USD',
+  };
+
+  it('gated ROI report carries no booking count and its text omits the booking line', () => {
+    const gated = buildRoiReport({ ...roiInput, includeBookings: false });
+    expect(gated.bookingRequests).toBeNull();
+    expect(renderRoiReportText(gated, 'Store')).not.toMatch(/Booking requests/);
+    // Ungated (booking/SaaS/unknown rescue) keeps the measured count.
+    const kept = buildRoiReport(roiInput);
+    expect(kept.bookingRequests).toBe(1);
+    expect(renderRoiReportText(kept, 'Clinic')).toContain('Booking requests: 1');
+  });
+
+  it('routes gate the ROI booking count for a known store, keep it for a clinic', async () => {
+    const gateDb = createDatabase(':memory:');
+    try {
+      const users = new UserRepository(gateDb);
+      const tenants = new TenantRepository(gateDb);
+      const gateDeps: AutopilotDeps = {
+        tenantRepo: tenants,
+        conversationRepo: new ConversationRepository(gateDb),
+        messageRepo: new MessageRepository(gateDb),
+        leadRepo: new LeadRepository(gateDb),
+        widgetConfigRepo: new WidgetConfigRepository(gateDb),
+        db: gateDb,
+      };
+      const gateApp = express();
+      gateApp.use(express.json());
+      gateApp.use('/api/autopilot', authMiddleware(SECRET), requireTenant(tenants), createCopilotAutopilotRoutes(gateDeps));
+      const gateRequest = (path: string, token: string) => new Promise<{ status: number; body: any }>((resolve) => {
+        const http = require('http');
+        const server = gateApp.listen(0, () => {
+          const port = (server.address() as any).port;
+          const r = http.request({ hostname: '127.0.0.1', port, path, method: 'GET', headers: { Authorization: `Bearer ${token}` } }, (res: any) => {
+            let data = '';
+            res.on('data', (c: string) => { data += c; });
+            res.on('end', () => { server.close(); resolve({ status: res.statusCode, body: data ? JSON.parse(data) : null }); });
+          });
+          r.end();
+        });
+      });
+      const mk = (email: string, name: string, businessType: string) => {
+        const owner = users.create({ email, password: 'password123', name });
+        const tenantId = tenants.create({ name, ownerId: owner.id }).id;
+        const now = new Date().toISOString();
+        gateDb.prepare(
+          `INSERT INTO onboarding_progress (tenant_id, completed_steps, skipped_steps, completion_percentage, onboarding_status, business_type, started_at, updated_at)
+           VALUES (?, '[]', '[]', 0, 'in_progress', ?, ?, ?)`,
+        ).run(tenantId, businessType, now, now);
+        gateDeps.leadRepo.create({
+          tenantId, sessionId: `sess-${tenantId}`, email: `lead-${tenantId}@example.com`,
+          qualificationStatus: 'sales_qualified', leadScore: 90, buyingIntent: 'high', source: 'chat',
+          metadata: { bookingRequests: [{ id: 'bk-stray', status: 'requested', kind: 'demo' }] },
+        } as any);
+        return jwt.sign({ sub: owner.id, email, name, tenantId, role: 'owner' }, SECRET, { expiresIn: '1h' });
+      };
+
+      const storeToken = mk('roi-gate-store@test.example', 'ROI Gate Store', 'ecommerce');
+      const storeRoi = await gateRequest('/api/autopilot/reports/roi', storeToken);
+      expect(storeRoi.status).toBe(200);
+      expect(storeRoi.body.report.bookingRequests).toBeNull();
+      expect(storeRoi.body.text).not.toMatch(/Booking requests/);
+      const storeOverview = await gateRequest('/api/autopilot/overview', storeToken);
+      expect(storeOverview.body.roi.bookingRequests).toBeNull();
+
+      const clinicToken = mk('roi-gate-clinic@test.example', 'ROI Gate Clinic', 'clinic');
+      const clinicRoi = await gateRequest('/api/autopilot/reports/roi', clinicToken);
+      expect(clinicRoi.body.report.bookingRequests).toBe(1);
+      expect(clinicRoi.body.text).toContain('Booking requests: 1');
+    } finally {
+      try { gateDb.close(); } catch { /* already closed */ }
+    }
   });
 });
