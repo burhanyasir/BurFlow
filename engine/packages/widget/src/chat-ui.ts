@@ -531,6 +531,11 @@ export class ChatWidget {
   private autoOpenFired = false;
   private headerLogoEl: HTMLImageElement | null = null;
   private charCounterEl: HTMLDivElement | null = null;
+  /** Char-limit band last announced: 0 ok, 1 >1500, 2 >1900, 3 >2000.
+   *  Announcements fire only when the band rises, so typing past 1500
+   *  does not make the screen reader speak the count every keystroke;
+   *  dropping back down re-arms the higher bands. */
+  private charLimitBand = 0;
   private footerEl: HTMLDivElement | null = null;
   /** The primaryColor from the embed data-attribute — preserved over remote config. */
   private embedPrimaryColor: string | null = null;
@@ -794,7 +799,8 @@ export class ChatWidget {
          styles set outline:none / border:none on several of them. */
       .cw-bubble:focus-visible, .cw-container button:focus-visible, .cw-container a:focus-visible,
       .cw-container input:focus-visible, .cw-container textarea:focus-visible,
-      .cw-preopen-panel button:focus-visible, .cw-product-cards:focus-visible {
+      .cw-preopen-panel button:focus-visible, .cw-product-cards:focus-visible,
+      .cw-messages:focus-visible, .cw-active-card:focus-visible {
         outline:3px solid var(--cw-primary-color,#006248) !important; outline-offset:2px !important; }
       .cw-handoff-input:focus { border-color:var(--cw-primary-color,#006248) !important; box-shadow:0 0 0 3px color-mix(in srgb, var(--cw-primary-color,#006248) 12%, transparent) !important; background:#fff !important; }
       .cw-chip { min-height:36px; }
@@ -1045,6 +1051,9 @@ export class ChatWidget {
   private announcementText(content: string): string {
     const tmp = document.createElement('div');
     tmp.innerHTML = this.renderMarkdown(content).replace(/<\/(li|ul|p)>/g, ' </$1>');
+    // The sr-only "(opens in a new tab)" suffix belongs to link
+    // activation, not to the spoken reply text.
+    tmp.querySelectorAll('.cw-sr-only').forEach((el) => el.remove());
     return (tmp.textContent || '').replace(/\s+/g, ' ').trim();
   }
 
@@ -1061,6 +1070,14 @@ export class ChatWidget {
     const text = this.announcementText(msg.content || '');
     if (!text) return;
     this.announcedMessageIds.add(msg.id);
+    this.announceStatus(text);
+  }
+
+  /** Speak a status change (e.g. human takeover) through the same
+   *  body-level announcer. Clear-then-set so a repeat of the same text
+   *  is still a real change the screen reader picks up. */
+  private announceStatus(text: string): void {
+    if (!text) return;
     this.setupSrAnnouncer();
     const el = this.srAnnouncerEl;
     if (!el) return;
@@ -1070,6 +1087,24 @@ export class ChatWidget {
       this.srAnnounceTimer = null;
       if (this.srAnnouncerEl === el) el.textContent = text;
     }, 50);
+  }
+
+  /** True when keyboard/SR focus sits inside `el`. Background
+   *  re-renders (config poll, takeover, stream completion) rebuild or
+   *  remove widget chrome the visitor may be tabbing through; removing
+   *  the focused node drops focus to <body> and the visitor loses
+   *  their place. Every such path captures this first and restores
+   *  focus afterwards — and only then, so focus outside the widget
+   *  (host page checkout etc.) is never stolen. */
+  private focusInside(el: Element | null | undefined): boolean {
+    return Boolean(el && typeof document !== 'undefined'
+      && document.activeElement && el.contains(document.activeElement));
+  }
+
+  /** After a removal that held focus, land on the composer instead of
+   *  <body>. No-op when the widget is closed (composer is detached). */
+  private refocusComposerIfLost(wasInside: boolean): void {
+    if (wasInside && this.isOpen) this.inputEl?.focus();
   }
 
   /** A2: 70dvh/100dvh does not shrink on iOS Safari when the on-screen
@@ -1502,6 +1537,10 @@ export class ChatWidget {
     if (!this.preOpenPanelEl) return;
     const wrap = this.preOpenPanelEl.querySelector('.cw-preopen-options');
     if (!wrap) return;
+    // Config polling rebuilds these buttons; keep a keyboard visitor
+    // on the same option instead of dropping them to <body>.
+    const focusedIdx = [...wrap.querySelectorAll('.cw-preopen-option')]
+      .indexOf(document.activeElement as Element);
     wrap.innerHTML = '';
 
     const options = overrideOptions?.length
@@ -1545,6 +1584,10 @@ export class ChatWidget {
       });
       wrap.appendChild(row);
     });
+    if (focusedIdx >= 0) {
+      const rows = wrap.querySelectorAll('.cw-preopen-option');
+      (rows[Math.min(focusedIdx, rows.length - 1)] as HTMLElement | undefined)?.focus();
+    }
   }
 
   private showPreOpenPanel(): void {
@@ -1703,6 +1746,10 @@ export class ChatWidget {
     const el = document.createElement('div');
     el.className = 'cw-messages';
     el.setAttribute('role', 'log');
+    // Scrollable region must be keyboard-focusable: in a plain-text
+    // conversation there may be no link/chip inside to tab to, leaving
+    // keyboard-only visitors unable to scroll history (WCAG 2.1.1).
+    el.setAttribute('tabindex', '0');
     el.setAttribute('aria-label', t('chat.messages', this.config.locale));
     el.setAttribute('aria-live', 'polite');
     el.setAttribute('aria-relevant', 'additions');
@@ -1730,7 +1777,6 @@ export class ChatWidget {
     textarea.setAttribute('aria-label', t('input.label', this.config.locale));
     textarea.setAttribute('dir', 'auto');
     textarea.setAttribute('enterkeyhint', 'send');
-    textarea.setAttribute('aria-describedby', 'cw-char-counter');
     textarea.placeholder = this.placeholders[0];
     textarea.rows = 1;
     textarea.style.cssText = 'flex:1;resize:none;border:1.5px solid #E0E4EB;border-radius:12px;padding:10px 12px;font-size:13.5px;font-family:inherit;outline:none;max-height:120px;min-height:40px;line-height:1.4;transition:border-color 0.15s ease,box-shadow 0.15s ease;background:#F8F9FB;';
@@ -1759,7 +1805,11 @@ export class ChatWidget {
     const charCounter = document.createElement('div');
     charCounter.className = 'cw-char-counter';
     charCounter.id = 'cw-char-counter';
-    charCounter.setAttribute('aria-live', 'polite');
+    // Visual only. As an aria-live region it spoke "1501/2000,
+    // 1502/2000, ..." on every keystroke; threshold crossings are
+    // announced once via the body-level announcer instead
+    // (updateCharCounter), including why send disables past 2000.
+    charCounter.setAttribute('aria-hidden', 'true');
     charCounter.style.cssText = 'font-size:11px;color:#6B7280;text-align:right;padding:2px 0 0;display:none;line-height:1.3;';
     this.charCounterEl = charCounter;
 
@@ -1801,13 +1851,17 @@ export class ChatWidget {
     this.takeoverShown = true;
     this.takeoverEl.style.display = 'block';
     this.takeoverEl.innerHTML = `
-      <div style="display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border-radius:12px;background:#fff;border:1px solid #E0E7FF;">
+      <div role="status" style="display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border-radius:12px;background:#fff;border:1px solid #E0E7FF;">
         <span aria-hidden="true" style="font-size:14px;flex-shrink:0;">👤</span>
         <div>
           <p style="margin:0;font-size:12px;font-weight:600;color:${this.sanitizeColor(this.config.primaryColor)};">${t('takeover.banner_title', this.config.locale)}</p>
           <p style="margin:2px 0 0;font-size:12px;color:#6B7280;line-height:1.5;">${t('takeover.banner_desc', this.config.locale)}</p>
         </div>
       </div>`;
+    // The banner container starts display:none (and the whole window
+    // may be detached while closed), so a status region alone may
+    // never fire — speak it through the body-level announcer too.
+    this.announceStatus(`${t('takeover.banner_title', this.config.locale)}. ${t('takeover.banner_desc', this.config.locale)}`);
   }
 
   /** Hides the takeover banner when the agent releases control or disconnects. */
@@ -1819,7 +1873,13 @@ export class ChatWidget {
   /** Removes the starter chips while a human agent is driving the session. */
   private hideStarterChips(): void {
     if (!this.messagesEl) return;
-    this.messagesEl.querySelectorAll('.cw-starter-chips,.cw-welcome-cards,.cw-welcome-section,.cw-welcome-escape,.cw-welcome-icon').forEach((el) => el.remove());
+    // Chips render as .cw-message-chips now; the legacy selectors alone
+    // matched nothing, so AI starter chips stayed tabbable/clickable
+    // while a human was driving the session.
+    const targets = this.messagesEl.querySelectorAll('.cw-message-chips,.cw-starter-chips,.cw-welcome-cards,.cw-welcome-section,.cw-welcome-escape,.cw-welcome-icon');
+    const wasInside = [...targets].some((el) => this.focusInside(el));
+    targets.forEach((el) => el.remove());
+    this.refocusComposerIfLost(wasInside);
   }
 
   private createHandoffArea(): HTMLDivElement {
@@ -1985,7 +2045,14 @@ export class ChatWidget {
     // keeps the typed details for the next explicit reopen.
     this.saveHandoffDraft();
     this.handoffSubmitting = true;
-    if (submitBtn) submitBtn.disabled = true;
+    // aria-disabled, not disabled: disabling the button while it holds
+    // keyboard focus drops focus to <body>, and the failure path never
+    // restored it. Double-send is already blocked by handoffSubmitting.
+    if (submitBtn) {
+      submitBtn.setAttribute('aria-disabled', 'true');
+      submitBtn.style.opacity = '0.6';
+      submitBtn.style.cursor = 'wait';
+    }
     // Failure keeps the form and every typed value, with the error shown
     // inline and submit re-enabled for retry (P1-6) — previously the form
     // was replaced by error text and the lead was silently lost.
@@ -2020,7 +2087,11 @@ export class ChatWidget {
     } finally {
       this.handoffSubmitting = false;
       const btn = this.handoffEl?.querySelector('.cw-handoff-submit') as HTMLButtonElement | null;
-      if (btn) btn.disabled = false;
+      if (btn) {
+        btn.removeAttribute('aria-disabled');
+        btn.style.opacity = '';
+        btn.style.cursor = '';
+      }
     }
   }
 
@@ -2130,6 +2201,7 @@ export class ChatWidget {
 
     this.inputEl!.value = '';
     this.inputEl!.style.height = 'auto';
+    this.updateCharCounter();
     if (this.isOpen && !this.container?.contains(document.activeElement)) this.inputEl?.focus();
     else if (this.isOpen && document.activeElement !== this.inputEl && (document.activeElement as HTMLElement)?.closest?.('.cw-message-chips,.cw-action-panel')) this.inputEl?.focus();
     this.clearUiState();
@@ -2324,11 +2396,13 @@ export class ChatWidget {
         if (msgEl) {
           // Only the latest turn's chips stay visible — starter/static
           // chips lingering under the welcome bubble read as a loop.
-          this.messagesEl?.querySelectorAll('.cw-message-chips').forEach((el) => {
-            if (!msgEl.contains(el)) el.remove();
-          });
+          const staleChips = [...(this.messagesEl?.querySelectorAll('.cw-message-chips') || [])]
+            .filter((el) => !msgEl.contains(el));
+          const chipFocusLost = staleChips.some((el) => this.focusInside(el));
+          staleChips.forEach((el) => el.remove());
           this.renderProductCards(msgEl);
           this.renderMessageChips(msgEl, this.quickReplies, this.suggestedOptions);
+          this.refocusComposerIfLost(chipFocusLost);
         }
 
         if (this.suggestedOptions.length > 0 || this.quickReplies.length > 0 || this.uiState || this.cta) {
@@ -2413,6 +2487,9 @@ export class ChatWidget {
   }
 
   resetConversation(): void {
+    const transcriptFocusLost = this.focusInside(this.messagesEl)
+      || this.focusInside(this.handoffEl) || this.focusInside(this.takeoverEl)
+      || this.focusInside(this.actionPanel);
     this.releaseSendLock();
     const oldMsgKey = this.getMessageStorageKey();
     this.abort();
@@ -2456,6 +2533,9 @@ export class ChatWidget {
     this.welcomeMessageId = this.addMessage({ role: 'assistant', content: this.getWelcomeMessage() }).id;
     this.renderInitialActions();
     this.scrollToBottom();
+    // The transcript wipe removed whatever held focus; land on the
+    // composer. Focus on the restart button itself is untouched.
+    this.refocusComposerIfLost(transcriptFocusLost);
   }
 
   private addMessage(partial: Omit<ChatMessage, 'id' | 'timestamp'>): ChatMessage {
@@ -2620,6 +2700,7 @@ export class ChatWidget {
           body.appendChild(ask);
         }
         el.appendChild(body);
+        if (safeUrl) this.appendNewTabWarning(el);
         wrap.appendChild(el);
       }
       msgEl.appendChild(wrap);
@@ -2642,6 +2723,7 @@ export class ChatWidget {
         const a = document.createElement('a');
         a.href = safeUrl; a.target = '_blank'; a.rel = 'noopener noreferrer';
         a.textContent = c.label || safeUrl;
+        this.appendNewTabWarning(a);
         a.style.cssText = 'color:#0f766e;text-decoration:underline;';
         cite.appendChild(a);
       }
@@ -2650,8 +2732,15 @@ export class ChatWidget {
   }
 
   private renderMessageChips(msgEl: HTMLDivElement, chips: any[], options: string[]): void {
+    // A config-poll re-render rebuilds the starter chips under the
+    // welcome bubble; keep a keyboard visitor on the same chip.
+    const focusedIdx = [...msgEl.querySelectorAll('.cw-message-chips .cw-chip')]
+      .indexOf(document.activeElement as Element);
     msgEl.querySelectorAll('.cw-message-chips').forEach(el => el.remove());
-    if (chips.length === 0 && options.length === 0) return;
+    if (chips.length === 0 && options.length === 0) {
+      this.refocusComposerIfLost(focusedIdx >= 0);
+      return;
+    }
 
     const container = document.createElement('div');
     container.className = 'cw-message-chips';
@@ -2688,6 +2777,13 @@ export class ChatWidget {
       btn.type = 'button';
       btn.className = `cw-chip cw-chip-${category || 'default'}`;
       btn.textContent = label;
+      // A navigate chip that really opens a new tab warns AT first;
+      // same-origin and store-funnel-fallback chips stay in-tab/chat.
+      const funnelOnStore = action === 'navigate' && this.isStoreWidget()
+        && /sign ?up|trial|demo/i.test(`${label} ${payload}`);
+      if (action === 'navigate' && !funnelOnStore && this.opensNewTab(payload)) {
+        btn.setAttribute('aria-label', `${label}${this.newTabWarningText()}`);
+      }
       btn.style.cssText = getChipStyle(category, variant);
       btn.addEventListener('mouseenter', () => { btn.style.transform = 'translateY(-1px)'; btn.style.boxShadow = '0 2px 8px rgba(0,0,0,0.1)'; });
       btn.addEventListener('mouseleave', () => { btn.style.transform = ''; btn.style.boxShadow = ''; });
@@ -2725,6 +2821,12 @@ export class ChatWidget {
     }
 
     msgEl.appendChild(container);
+    if (focusedIdx >= 0) {
+      const btns = container.querySelectorAll('.cw-chip');
+      const target = btns[Math.min(focusedIdx, btns.length - 1)] as HTMLElement | undefined;
+      if (target) target.focus();
+      else this.refocusComposerIfLost(true);
+    }
   }
 
   private updateMessageContent(msg: ChatMessage): void {
@@ -2761,6 +2863,15 @@ export class ChatWidget {
 
   private renderUiState(): void {
     if (!this.actionPanel) return;
+    // Same-index focus preservation as chips/pre-open: a stream
+    // ui_state update rebuilds this panel under a tabbing visitor.
+    // [tabindex="0"] included: the scrollable .cw-active-card region is
+    // a tab stop too — counting only button/a dropped focus to <body>
+    // when the panel rebuilt under a visitor sitting on the card.
+    const panelFocusables = 'button,a[href],[tabindex="0"]';
+    const panelFocusedIdx = [...this.actionPanel.querySelectorAll(panelFocusables)]
+      .indexOf(document.activeElement as Element);
+    const panelFocusInside = this.focusInside(this.actionPanel);
 
     const buttonGroup = [
       ...(this.config.suggestedActions || []),
@@ -2775,6 +2886,7 @@ export class ChatWidget {
     if (!hasActiveCard && !hasCta) {
       this.actionPanel.style.display = 'none';
       this.actionPanel.innerHTML = '';
+      this.refocusComposerIfLost(panelFocusInside);
       return;
     }
 
@@ -2794,6 +2906,12 @@ export class ChatWidget {
       if (ctaButton) {
         this.actionPanel.appendChild(ctaButton);
       }
+    }
+    if (panelFocusedIdx >= 0) {
+      const focusables = this.actionPanel.querySelectorAll(panelFocusables);
+      const target = focusables[Math.min(panelFocusedIdx, focusables.length - 1)] as HTMLElement | undefined;
+      if (target) target.focus();
+      else this.refocusComposerIfLost(true);
     }
   }
 
@@ -2848,8 +2966,10 @@ export class ChatWidget {
     this.suggestedOptions = [];
     this.quickReplies = [];
     if (this.actionPanel) {
+      const panelFocusLost = this.focusInside(this.actionPanel);
       this.actionPanel.style.display = 'none';
       this.actionPanel.innerHTML = '';
+      this.refocusComposerIfLost(panelFocusLost);
     }
   }
 
@@ -2857,11 +2977,27 @@ export class ChatWidget {
     const el = document.createElement('div');
     el.className = 'cw-active-card';
     el.style.cssText = 'background:linear-gradient(135deg,#fff 0%,#f8fafc 100%);border:1px solid #E5E7EB;border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;box-shadow:0 16px 40px rgba(15, 23, 42, 0.08);max-height:280px;overflow-y:auto;';
+    // Localized title — the raw server card.type ("lead_form" -> "Lead
+    // Form") was shown in English to every locale. Unknown types get the
+    // generic localized title, never the raw English identifier.
+    const titleKeys: Record<string, string> = {
+      pricing: 'card.active_pricing',
+      demo_booking: 'card.active_demo_booking',
+      lead_form: 'card.active_lead_form',
+      code_snippet: 'card.active_code_snippet',
+      trust_summary: 'card.active_trust_summary',
+    };
+    const cardTitle = t(titleKeys[card.type] || 'card.active_default', this.config.locale);
+    // Scrollable (max-height + overflow-y) region: keyboard-focusable and
+    // named, same rule as the messages log.
+    el.setAttribute('tabindex', '0');
+    el.setAttribute('role', 'group');
+    el.setAttribute('aria-label', cardTitle);
 
     const title = document.createElement('div');
     title.style.cssText = 'font-size:12.5px;font-weight:700;color:#111827;display:flex;justify-content:space-between;align-items:center;';
     const titleText = document.createElement('span');
-    titleText.textContent = card.type.replace(/_/g, ' ').replace(/\b\w/g, (chr) => chr.toUpperCase());
+    titleText.textContent = cardTitle;
     title.appendChild(titleText);
     const badge = document.createElement('span');
     badge.textContent = t('welcome.recommended', this.config.locale);
@@ -2950,6 +3086,15 @@ export class ChatWidget {
       const iconMap: Record<string, string> = { demo: '🎯', plans: '💰', guidance: '🧠', sales: '🤝', faq: '❓', products: '📦' };
       btn.textContent = `${iconMap[button.category] || '•'} ${button.label}`;
     }
+    // navigate/open_modal buttons that really open a new tab warn AT
+    // first (aria-label also drops the decorative category emoji from
+    // the accessible name); same-tab/store-fallback ones do not warn.
+    const funnelOnStore = this.isStoreWidget()
+      && /sign ?up|trial|demo/i.test(`${button.label} ${button.payload}`);
+    if ((button.action === 'navigate' || button.action === 'open_modal')
+      && !funnelOnStore && this.opensNewTab(String(button.payload || ''))) {
+      btn.setAttribute('aria-label', `${button.label}${this.newTabWarningText()}`);
+    }
     btn.addEventListener('mouseenter', () => {
       btn.style.transform = 'translateY(-1px)';
     });
@@ -2991,6 +3136,7 @@ export class ChatWidget {
 
   private renderTypingIndicator(): void {
     if (!this.actionPanel) return;
+    const panelFocusLost = this.focusInside(this.actionPanel);
     this.actionPanel.innerHTML = '';
     this.actionPanel.style.display = 'flex';
     const indicator = document.createElement('div');
@@ -3000,6 +3146,7 @@ export class ChatWidget {
     indicator.style.cssText = 'display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:999px;background:#F3F4F6;color:#4B5563;font-size:13px;';
     indicator.innerHTML = `<span aria-hidden="true" style="display:inline-flex;gap:4px"><span style="width:6px;height:6px;border-radius:50%;background:#6B7280;animation: cw-pulse 1s ease-in-out infinite"></span><span style="width:6px;height:6px;border-radius:50%;background:#6B7280;animation: cw-pulse 1s ease-in-out infinite 0.15s"></span><span style="width:6px;height:6px;border-radius:50%;background:#6B7280;animation: cw-pulse 1s ease-in-out infinite 0.3s"></span></span> ${t('typing.thinking', this.config.locale)}`;
     this.actionPanel.appendChild(indicator);
+    this.refocusComposerIfLost(panelFocusLost);
   }
 
   private hideTypingIndicator(): void {
@@ -3037,6 +3184,7 @@ export class ChatWidget {
         && typeof window !== 'undefined' && parsed.origin !== window.location.origin) {
         btn.target = '_blank';
         btn.rel = 'noopener noreferrer';
+        this.appendNewTabWarning(btn);
       }
     } catch { /* sanitized href stays same-tab */ }
     btn.style.cssText = `display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;padding:10px 14px;min-height:44px;border:none;border-radius:10px;background:${this.config.primaryColor || '#006248'};color:#fff;font-weight:700;cursor:pointer;font-size:13px;text-decoration:none;text-align:center;`;
@@ -3075,6 +3223,22 @@ export class ChatWidget {
     } else {
       this.charCounterEl.style.display = 'none';
     }
+    // Threshold announcements (once per rising band, never per
+    // keystroke) + aria-invalid so the disabled send button past
+    // 2000 has a stated, localized reason, not colour alone.
+    const band = len > 2000 ? 3 : len > 1900 ? 2 : len > 1500 ? 1 : 0;
+    if (band > this.charLimitBand) {
+      if (band === 3) {
+        this.announceStatus(t('input.too_long', this.config.locale));
+      } else {
+        this.announceStatus(
+          t('input.limit_warning', this.config.locale).replace('{remaining}', String(2000 - len)),
+        );
+      }
+    }
+    this.charLimitBand = band;
+    if (len > 2000) this.inputEl.setAttribute('aria-invalid', 'true');
+    else this.inputEl.removeAttribute('aria-invalid');
     // Also update send button state
     if (this.sendBtnEl && !this.isStreaming) {
       this.sendBtnEl.disabled = len > 2000;
@@ -3088,7 +3252,9 @@ export class ChatWidget {
     if (this.unreadCount > 0) {
       this.unreadBadge.textContent = this.unreadCount > 9 ? '9+' : String(this.unreadCount);
       this.unreadBadge.style.display = 'flex';
-      this.bubbleEl?.setAttribute('aria-label', `${this.launcherLabelText()}, ${this.unreadCount} unread message${this.unreadCount === 1 ? '' : 's'}`);
+      const unreadKey = this.unreadCount === 1 ? 'bubble.unread_one' : 'bubble.unread_many';
+      const unreadText = t(unreadKey, this.config.locale).replace('{count}', String(this.unreadCount));
+      this.bubbleEl?.setAttribute('aria-label', `${this.launcherLabelText()}, ${unreadText}`);
     } else {
       this.unreadBadge.style.display = 'none';
       this.bubbleEl?.setAttribute('aria-label', this.launcherLabelText());
@@ -3113,15 +3279,22 @@ export class ChatWidget {
     // Links: [text](url) — only http/https/mailto URLs become anchors.
     // Anything else (javascript:, data:, protocol-relative, relative, or a
     // URL containing whitespace/quotes) renders as plain label text.
+    // Visually-hidden new-tab warning inside every target="_blank"
+    // anchor; mailto:/tel: hand off to the mail/phone app in-tab, so
+    // they get neither target="_blank" nor the warning.
+    const srWarning = `<span class="cw-sr-only" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0;">${this.newTabWarningText().replace(/&/g, '&amp;').replace(/</g, '&lt;')}</span>`;
     html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_match, label: string, rawUrl: string) => {
       const url = rawUrl.trim();
       if (!/^(?:https?:\/\/|mailto:|tel:)[^\s"'<>]+$/i.test(url)) return label;
       const href = url.replace(/"/g, '&quot;');
-      return `<a href="${href}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">${label}</a>`;
+      if (/^(?:mailto:|tel:)/i.test(url)) {
+        return `<a href="${href}" style="color:#1d4ed8;text-decoration:underline;">${label}</a>`;
+      }
+      return `<a href="${href}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">${label}${srWarning}</a>`;
     });
     // Bare URLs — only match http(s) URLs already present after HTML escaping
     html = html.replace(/(?<!["'=])(https?:\/\/[^\s<>&"']+)/g, (match) => {
-      return `<a href="${match}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">${match}</a>`;
+      return `<a href="${match}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">${match}${srWarning}</a>`;
     });
 
     // Convert lines starting with - or * to list items
@@ -3377,6 +3550,37 @@ export class ChatWidget {
    *  CTA dead for visitors (live report 2026-12-20). Cross-origin
    *  product/order links keep opening a new tab so the host store page
    *  stays put. */
+  /** True only when openSafeUrl(url) would really open a NEW tab:
+   *  cross-origin http(s). Same-origin, mailto: and tel: navigate the
+   *  same tab, so warning about a new tab there would lie to AT. */
+  private opensNewTab(url: string | undefined | null): boolean {
+    const safe = sanitizeWidgetUrl(url);
+    if (!safe) return false;
+    try {
+      const parsed = new URL(safe);
+      return /^https?:$/.test(parsed.protocol)
+        && typeof window !== 'undefined'
+        && parsed.origin !== window.location.origin;
+    } catch { return false; }
+  }
+
+  /** Localized "(opens in a new tab)" suffix for AT (WCAG G200/G201):
+   *  every target="_blank" anchor and every button that window.open()s
+   *  a new tab must warn before activation, in the visitor's locale. */
+  private newTabWarningText(): string {
+    return ` (${t('link.new_tab', this.config.locale)})`;
+  }
+
+  private appendNewTabWarning(el: HTMLElement): void {
+    const span = document.createElement('span');
+    span.className = 'cw-sr-only';
+    // Visually hidden, NOT display:none (that drops it from the
+    // accessibility tree and the warning is never spoken).
+    span.style.cssText = 'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0;';
+    span.textContent = this.newTabWarningText();
+    el.appendChild(span);
+  }
+
   private openSafeUrl(url: string | undefined | null): boolean {
     const safe = sanitizeWidgetUrl(url);
     if (!safe) return false;

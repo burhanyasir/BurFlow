@@ -7,7 +7,7 @@ import {
   WebsiteScan, ScannedPageStatus, ScanSchedule,
 } from '../types';
 import { BrandExtractor } from './brand-extractor';
-import { extractJsonLdText, formatShopifyProducts } from './structured-data';
+import { extractJsonLdText, formatShopifyProducts, linearRemoveHtmlComments, linearRemoveTagBlocks, linearStripTags, linearTagBlockInners } from './structured-data';
 
 export { extractJsonLdText, formatShopifyProducts } from './structured-data';
 import { assertPublicUrl, isPrivateHostname, isAllowedRedirectTarget } from './ssrf-guard';
@@ -72,13 +72,12 @@ export interface ScannerDeps {
 }
 
 const NON_HTML_EXTENSIONS = /\.(pdf|png|jpe?g|gif|svg|webp|ico|zip|tar|gz|7z|mp3|mp4|mov|avi|wav|css|js|json|xml|woff2?|ttf|eot|xlsx?|docx?|pptx?|exe|dmg|apk|deb|rpm)$/i;
-const STRIP_TAGS = /<(script|style|noscript|iframe|svg|nav|footer|header|form|template)\b[\s\S]*?<\/\1\s*>/gi;
-const HTML_COMMENTS = /<!--[\s\S]*?-->/g;
+// security14: block/comment/tag stripping is linear indexOf scanning
+// (structured-data helpers) — the old lazy-span regexes were quadratic
+// on unclosed-tag pages up to the 5MB scanner body cap.
+const STRIP_TAG_NAMES = new Set(['script', 'style', 'noscript', 'iframe', 'svg', 'nav', 'footer', 'header', 'form', 'template']);
 const BLOCK_TAGS = /<\/(p|div|h1|h2|h3|h4|h5|h6|li|section|article|tr|br|blockquote)\s*>/gi;
-const ALL_TAGS = /<[^>]+>/g;
 const LINK_PATTERN = /href\s*=\s*["']([^"']+)["']/gi;
-const TITLE_PATTERN = /<title[^>]*>([^<]+)<\/title>/i;
-const HEADING_PATTERN = /<h1[^>]*>([^<]+)<\/h1>/i;
 const MULTI_WHITESPACE = /\s+/g;
 
 // S4: Prompt-injection patterns — strip or neutralize during ingestion
@@ -122,11 +121,10 @@ export function hashContent(text: string): string {
 }
 
 export function cleanHtml(html: string): string {
-  let cleaned = html
-    .replace(STRIP_TAGS, ' ')
-    .replace(HTML_COMMENTS, ' ')
-    .replace(BLOCK_TAGS, ' ')
-    .replace(ALL_TAGS, ' ')
+  let cleaned = linearStripTags(
+    linearRemoveHtmlComments(linearRemoveTagBlocks(html, STRIP_TAG_NAMES))
+      .replace(BLOCK_TAGS, ' '),
+  )
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
@@ -137,9 +135,12 @@ export function cleanHtml(html: string): string {
 }
 
 export function extractTitle(html: string): string {
-  const titleMatch = html.match(TITLE_PATTERN) || html.match(HEADING_PATTERN);
-  if (!titleMatch) return '';
-  return titleMatch[1].replace(MULTI_WHITESPACE, ' ').trim();
+  // Linear block scan (the old `<title[^>]*>` regex rescanned to
+  // end-of-input from every unclosed '<title').
+  const inner = linearTagBlockInners(html, 'title', 1)[0]
+    ?? linearTagBlockInners(html, 'h1', 1)[0];
+  if (!inner || inner.includes('<')) return '';
+  return inner.replace(MULTI_WHITESPACE, ' ').trim();
 }
 
 /** Max links taken from one page (scanner P1-2: link-farm pages). */
@@ -603,21 +604,21 @@ export class WebsiteScannerService {
     const fetchText = (url: string): Promise<string | null> =>
       this.fetchHtml(fetchImpl, url, timeoutMs, false, true, deadlineAt);
 
-    const parseLocs = (xml: string): string[] => {
-      const locs: string[] = [];
-      const re = /<loc[^>]*>([^<]+)<\/loc>/gi;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(xml)) !== null) locs.push(m[1].trim().replace(/&amp;/gi, '&'));
-      return locs;
-    };
+    const parseLocs = (xml: string): string[] =>
+      // Linear block scan, capped (old `<loc[^>]*>` regex quadratic
+      // on unclosed-tag sitemaps up to the body cap).
+      linearTagBlockInners(xml, 'loc', 1000)
+        .filter((inner) => inner.length > 0 && !inner.includes('<'))
+        .map((inner) => inner.trim().replace(/&amp;/gi, '&'));
 
     for (const path of ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']) {
       if (collected.length > 0 || isCancelled?.()) break;
       const xml = await fetchText(`${root.origin}${path}`);
       if (!xml) continue;
-      const rawChildSitemaps = [...xml.matchAll(/<sitemap[^>]*>[\s\S]*?<loc[^>]*>([^<]+)<\/loc>[\s\S]*?<\/sitemap>/gi)];
+      const rawChildSitemaps = linearTagBlockInners(xml, 'sitemap', 100)
+        .map((inner) => parseLocs(inner)[0])
+        .filter((loc): loc is string => Boolean(loc));
       const childSitemaps = rawChildSitemaps
-        .map((m) => m[1].trim().replace(/&amp;/gi, '&'))
         // P2-2: same-site (host or www/apex) check BEFORE fetching a
         // child sitemap — a sitemap index must not make BurFlow GET
         // arbitrary third-party URLs.

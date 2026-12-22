@@ -8,6 +8,7 @@ import { API_BASE } from '../../lib/api-client';
 import { orderFeedConnectMode, orderFeedEndpoint, orderFeedCurlExample } from '../../lib/order-feed-connect-core';
 import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
+import { visitorSourceLabel, visitorPageLabel, visitorJourneyLabel, visitorDwellLabel } from '../../lib/visitor-labels-core';
 
 /**
  * Visitor behaviour — the core product, first-class on Home + Results.
@@ -20,26 +21,6 @@ import { isAdmin } from '../../lib/rbac';
  * omits the purchase stage entirely for booking/SaaS workspaces, and
  * shouldShowBoughtRow gates the row again here by kind.
  */
-
-const SOURCE_LABELS: Record<string, string> = {
-  direct: 'Typed the address / bookmark',
-  google: 'Google', bing: 'Bing', duckduckgo: 'DuckDuckGo',
-  facebook: 'Facebook', instagram: 'Instagram', tiktok: 'TikTok',
-  youtube: 'YouTube', x: 'X (Twitter)', linkedin: 'LinkedIn',
-  whatsapp: 'WhatsApp', email: 'Email', newsletter: 'Newsletter',
-  search: 'Search', social: 'Social media', campaign: 'Campaign link',
-  referral: 'Another website', unknown: 'Not recorded',
-};
-
-const DWELL_LABELS: Record<string, string> = {
-  '<10s': 'Under 10 seconds', '10-30s': '10–30 seconds',
-  '30-60s': '30–60 seconds', '60-180s': '1–3 minutes', '180s+': 'Over 3 minutes',
-};
-
-function pageLabel(path: string): string {
-  if (!path || path === '/') return 'Home page';
-  return path;
-}
 
 function Bars({ rows, empty }: {
   rows: { label: string; value: number; display?: string }[];
@@ -197,24 +178,24 @@ export default function VisitorInsights({ kind, compact = false }: {
   const funnelMax = Math.max(...funnel.map((r) => r.value), 1);
   const sources = (v.sources || []).filter((s) => s.sessions > 0).slice(0, 6)
     .map((s) => ({
-      label: SOURCE_LABELS[s.source] || s.source,
+      label: visitorSourceLabel(s.source),
       value: s.sessions,
       display: s.sharePct != null ? `${s.sessions} · ${s.sharePct}%` : String(s.sessions),
     }));
   const entry = (v.entryPages || []).slice(0, 5)
-    .map((p) => ({ label: pageLabel(p.path), value: p.sessions }));
+    .map((p) => ({ label: visitorPageLabel(p.path), value: p.sessions }));
   const top = (v.topPaths || []).slice(0, 5)
-    .map((p) => ({ label: pageLabel(p.path), value: p.views, display: `${p.views} views` }));
+    .map((p) => ({ label: visitorPageLabel(p.path), value: p.views, display: `${p.views} views` }));
   const exit = (v.exitPages || []).slice(0, 5)
-    .map((p) => ({ label: pageLabel(p.path), value: p.sessions }));
+    .map((p) => ({ label: visitorPageLabel(p.path), value: p.sessions }));
   const dwell = (v.dwellBuckets || []).filter((d) => d.exits > 0)
     .map((d) => ({
-      label: DWELL_LABELS[d.bucket] || d.bucket,
+      label: visitorDwellLabel(d.bucket),
       value: d.exits,
       display: d.sharePct != null ? `${d.exits} · ${d.sharePct}%` : String(d.exits),
     }));
   const journeys = (v.topJourneys || []).slice(0, 4)
-    .map((j) => ({ label: j.journey, value: j.sessions }));
+    .map((j) => ({ label: visitorJourneyLabel(j.journey), value: j.sessions }));
 
   return (
     <Panel>

@@ -3,6 +3,7 @@ import { Activity, Eye, RefreshCw } from 'lucide-react';
 import { API_BASE } from '../../../lib/api-client';
 import { DayBars, HBar } from '../../../components/dash/charts';
 import { ownerVisitorFunnelRows } from '../../../lib/business-kind-core';
+import { ownerVisitorDetailSections, ownerBoughtNote, ownerVisitorSourceRows, ownerVisitorTopPathRows } from '../../../lib/owner-powers-core';
 
 /**
  * Owner powers: platform health at a glance, any business's visitor
@@ -207,26 +208,52 @@ export default function OwnerPowers({ tenants, notify }: {
               {funnel.map((row, i) => (
                 <HBar key={row.label} label={row.label} value={row.value} max={funnelMax} muted={i > 0} />
               ))}
+              {/* Same bought/order-feed disclosure the tenant owner
+                  sees — an empty feed must not read as no sales. */}
+              {ownerBoughtNote(visitors) && (
+                <p className="pt-1 text-xs text-muted-foreground">{ownerBoughtNote(visitors)}</p>
+              )}
             </div>
-            {(visitors.topPaths || []).filter((t: any) => t.views > 0).length > 0 && (
+            {/* Human labels identical to the tenant panel — never the
+                raw source bucket or raw home path. */}
+            {ownerVisitorTopPathRows(visitors).length > 0 && (
               <div className="space-y-3">
                 <h4 className="text-sm font-bold">Pages they opened most</h4>
-                {visitors.topPaths.filter((t: any) => t.views > 0).slice(0, 5).map((t: any, i: number) => (
-                  <HBar key={`${t.path}-${t.pageType}`} label={t.path} value={t.views}
-                    max={Math.max(...visitors.topPaths.map((x: any) => x.views), 1)} muted={i > 0}
-                    display={`${t.views} views · ${t.sessions} visits`} />
+                {ownerVisitorTopPathRows(visitors).map((row, i, rows) => (
+                  <HBar key={`${row.label}-${i}`} label={row.label} value={row.value}
+                    max={Math.max(...rows.map((r) => r.value), 1)} muted={i > 0}
+                    display={row.display} />
                 ))}
               </div>
             )}
-            {(visitors.sources || []).filter((s: any) => s.sessions > 0).length > 0 && (
+            {ownerVisitorSourceRows(visitors).length > 0 && (
               <div className="space-y-3">
                 <h4 className="text-sm font-bold">Where they came from</h4>
-                {visitors.sources.filter((s: any) => s.sessions > 0).slice(0, 5).map((s: any, i: number) => (
-                  <HBar key={s.source} label={s.source} value={s.sessions}
-                    max={visitors.sources[0].sessions} muted={i > 0}
-                    display={s.sharePct != null ? `${s.sessions} · ${s.sharePct}%` : String(s.sessions)} />
+                {ownerVisitorSourceRows(visitors).map((row, i, rows) => (
+                  <HBar key={`${row.label}-${i}`} label={row.label} value={row.value}
+                    max={Math.max(...rows.map((r) => r.value), 1)} muted={i > 0}
+                    display={row.display} />
                 ))}
               </div>
+            )}
+            {/* Same page-from/to, time-stayed and journey signals the
+                tenant owner sees — the route already returns them. */}
+            {ownerVisitorDetailSections(visitors).map((section) => (
+              <div key={section.title} className="space-y-3">
+                <h4 className="text-sm font-bold">{section.title}</h4>
+                {section.rows.map((row, i) => (
+                  <HBar key={`${row.label}-${i}`} label={row.label} value={row.value}
+                    max={Math.max(...section.rows.map((r) => r.value), 1)} muted={i > 0}
+                    display={row.display} />
+                ))}
+              </div>
+            ))}
+            {(visitors.sequentialTruncated || visitors.journeysTruncated
+              || visitors.engagementFunnel?.recordedTruncated
+              || visitors.engagementFunnel?.sequentialTruncated) && (
+              <p className="text-xs text-muted-foreground">
+                Busy period — these counts may undercount slightly.
+              </p>
             )}
           </div>
         )}

@@ -274,7 +274,10 @@ export function createTeamRoutes(
       res.status(500).json({ error: 'Failed to accept invitation' });
     }
   };
-  router.get('/invitations/accept/:token', acceptInvitation);
+  // POST only (security20): accept mutates membership, so it must not
+  // ride a safe method — GET accept was replayable by prefetchers, log
+  // readers and link scanners carrying the invitee's Authorization
+  // header. The frontend accept page only ever POSTs.
   router.post('/invitations/accept/:token', acceptInvitation);
 
   // ── Remove Member ──
@@ -421,7 +424,7 @@ export function createInvitationAcceptRoutes(
   const router = Router();
   router.use((req: Request, res: Response, next: Function) => {
     if (/^\/invitations\/accept\/[^/]+$/.test(req.path)
-      && (req.method === 'GET' || req.method === 'POST')) {
+      && req.method === 'POST') {
       return (full as any)(req, res, next);
     }
     return next();

@@ -2,8 +2,9 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { JwtPayload, verifyApiKey, isApiKeyExpired, apiKeyCan, TenantRepository, WidgetConfigRepository, PAST_DUE_GRACE_DAYS } from '@conversation-engine/saas-core';
 import type { ApiKeyRepository } from '@conversation-engine/saas-core';
-import { createHmac, timingSafeEqual } from 'crypto';
 import { DEMO_TENANT_IDS } from './tenant';
+import { isExplicitDevOrTestEnv } from '../utils/env-config';
+import { getWidgetSecret, verifyWidgetTokenPayload, WidgetTokenPayload } from '../utils/widget-token';
 
 function verifyTokenWithAlg(token: string, secret: string): JwtPayload | null {
   try {
@@ -22,47 +23,17 @@ declare global {
   }
 }
 
-const DEV_ONLY_WIDGET_SECRETS = new Set([
-  'development-widget-secret-do-not-use-in-production',
-  'dev-widget-secret',
-  'local-dev-widget-secret-1234567890123456789012345678901234567890',
-]);
 
 /**
- * Resolves the configured widget-token secret. Returns null when the secret is
- * missing or (in production) set to a known development value, so verification
- * always fails instead of falling back to a hardcoded secret.
- */
-function getWidgetSecret(): string | null {
-  const secret = process.env.WIDGET_SECRET;
-  if (!secret) return null;
-  if (process.env.NODE_ENV === 'production' && DEV_ONLY_WIDGET_SECRETS.has(secret)) {
-    return null;
-  }
-  return secret;
-}
-
-function signWidgetToken(encoded: string, secret: string): string {
-  return createHmac('sha256', secret).update(encoded).digest('hex');
-}
-
-interface WidgetTokenPayload {
-  tenantId: string;
-  type: 'widget';
-  aud?: string;
-  iat: number;
-  exp: number;
-}
-
-/**
- * Demo/hardcoded tenants may only be bootstrapped or served outside
- * production, or in production when the operator explicitly opts in with
- * ALLOW_DEMO_SEED=true. In production without that opt-in they are treated
- * as nonexistent (404), so a fresh deploy can never silently serve demo
- * branding or mint tokens for a hardcoded tenant id.
+ * Demo/hardcoded tenants may only be bootstrapped or served in an
+ * explicit development/test env, or when the operator explicitly opts
+ * in with ALLOW_DEMO_SEED=true. Everywhere else (production, unset or
+ * typo'd NODE_ENV) without that opt-in they are treated as nonexistent
+ * (404), so a fresh deploy can never silently serve demo branding or
+ * mint tokens for a hardcoded tenant id.
  */
 export function isDemoSeedAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env.NODE_ENV !== 'production') return true;
+  if (isExplicitDevOrTestEnv(env)) return true;
   const flag = (env.ALLOW_DEMO_SEED || '').trim().toLowerCase();
   return flag === 'true' || flag === '1';
 }
@@ -362,27 +333,9 @@ function validatePublicWidgetTenant(
 export function verifyWidgetToken(token: string, requestOrigin?: string): { tenantId: string } | null {
   const secret = getWidgetSecret();
   if (!secret) return null;
-  try {
-    const [encoded, sig] = token.split('.');
-    if (!sig) return null;
-    const expected = signWidgetToken(encoded, secret);
-    const sigBuf = Buffer.from(sig, 'hex');
-    const expectedBuf = Buffer.from(expected, 'hex');
-    if (sigBuf.length === expectedBuf.length && timingSafeEqual(sigBuf, expectedBuf)) {
-      const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString()) as WidgetTokenPayload;
-      if (payload.type !== 'widget' || payload.exp < Math.floor(Date.now() / 1000)) return null;
-      // Origin binding: a token minted for one origin must not be replayable
-      // from another origin, or with no Origin/Referer at all (e.g. curl).
-      if (payload.aud) {
-        if (!requestOrigin) return null;
-        if (new URL(payload.aud).origin !== new URL(requestOrigin).origin) return null;
-      }
-      return { tenantId: payload.tenantId };
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  // Opaque v2 tokens (security19) + legacy plaintext during transition;
+  // origin binding enforced inside verifyWidgetTokenPayload.
+  return verifyWidgetTokenPayload(token, secret, requestOrigin);
 }
 
 export interface TokenVersionLookup {

@@ -28,6 +28,9 @@ export {
   SubscriptionRepository, InvoiceRepository, PaymentRepository,
   BillingEventRepository, PaddleCustomerRepository,
   UnansweredQuestionRepository, UnansweredQuestionClusterRepository, deriveUnansweredTopic,
+  CLUSTER_TOPIC_MAX, SUGGESTION_TITLE_MAX, SUGGESTION_DESCRIPTION_MAX,
+  UNANSWERED_QUESTION_MAX, CLUSTER_QUESTION_PATTERN_MAX,
+  KNOWLEDGE_GAP_LIST_MAX, SUGGESTION_GENERATE_MAX,
   KnowledgeSuggestionRepository, CitationAnalyticsRepository,
   ConversationInsightsRepository,
   // Enterprise
@@ -61,7 +64,7 @@ export type { WhatsAppClientConfig, WhatsAppSendResult } from './services/whatsa
 export { SessionHandoffService, TAKEOVER_ACKNOWLEDGEMENT } from './services/session-handoff';
 export { AnalyticsService } from './services/analytics';
 export {
-  WebsiteScannerService, computeNextScanAt, hashContent, cleanHtml,
+  WebsiteScannerService, computeNextScanAt, hashContent, cleanHtml, extractJsonLdText,
   chunkText, extractLinks, isSameOrigin, validateRootUrl, extractTitle,
   sanitizeCrawledContent, mergeDuplicatePages, scanHostKey,
 } from './services/website-scanner';
@@ -69,6 +72,7 @@ export type {
   CrawlPage, ScannerOptions, ScanStartOptions, ScannerDeps, CrawlDetailedResult,
 } from './services/website-scanner';
 export { BrandExtractor } from './services/brand-extractor';
+export { linearRemoveHtmlComments } from './services/structured-data';
 export { assertPublicUrl, resolvePublicUrl, isPrivateHostname, isPrivateIpAddress, isAllowedUrlPort, isAllowedRedirectTarget, SsrfBlockedError } from './services/ssrf-guard';
 export type { AssertPublicUrlOptions, DnsLookupAll, ResolvedPublicUrl } from './services/ssrf-guard';
 export { fetchPublicUrl } from './services/safe-fetch';

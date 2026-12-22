@@ -340,9 +340,111 @@ function normalizeTableName(name: string): string {
   return parts[parts.length - 1].replace(/^["'`[]|["'`\]]$/g, '').toLowerCase();
 }
 
-/** Replace string literals with '' so keyword/table parsing can't be fooled. */
+/**
+ * Replace string literals with '' so keyword/table/column parsing can't
+ * be fooled. Must mirror Postgres lexing: E'...' (and U&'...') treat
+ * backslash as an escape, so E'\'' is a one-quote string and whatever
+ * follows it is real SQL — a naive '...' stripper would swallow that
+ * SQL into the literal and hide it from every check below. Tagged
+ * dollar quotes ($tag$...$tag$) are strings too, not just $$...$$.
+ */
 function stripStringLiterals(sql: string): string {
-  return sql.replace(/'(?:[^']|'')*'/g, "''").replace(/\$\$[\s\S]*?\$\$/g, "''");
+  // Hand scanner, not the old alternation regex: distinct unclosed
+  // dollar-quote tags ($t1$ $t2$ ...) made the regex rescan to
+  // end-of-input hunting each closer — quadratic in query length
+  // (security15). This scan is left-to-right like the regex, and every
+  // character a literal-body/closer search examines is charged against
+  // a budget a few times the input length (a well-formed query charges
+  // at most its own length: literal spans are disjoint). Pathological
+  // unclosed-literal floods blow the budget and fail closed instead of
+  // pinning the event loop. An unclosed literal is left verbatim, as
+  // the regex left it, so its contents stay visible to the checks.
+  const n = sql.length;
+  let budget = 4 * n + 1024;
+  const charge = (chars: number): void => {
+    budget -= chars;
+    if (budget < 0) {
+      throw new Error('Query is too complex to validate safely');
+    }
+  };
+  const isIdentStart = (c: string | undefined): boolean =>
+    c !== undefined && /[A-Za-z_]/.test(c);
+  const isIdentChar = (c: string | undefined): boolean =>
+    c !== undefined && /[A-Za-z0-9_]/.test(c);
+
+  let out = '';
+  let i = 0;
+  while (i < n) {
+    const ch = sql[i];
+    // Prefixed string: E'...' / B'...' / X'...' / U&'...' at a word
+    // boundary (the regex's \b), backslash escapes inside.
+    let bodyStart = -1;
+    let backslashEscapes = false;
+    if (ch === "'") {
+      bodyStart = i + 1;
+    } else if (!isIdentChar(sql[i - 1])) {
+      if (/[EeBbXx]/.test(ch) && sql[i + 1] === "'") {
+        bodyStart = i + 2;
+        backslashEscapes = true;
+      } else if (/[Uu]/.test(ch) && sql[i + 1] === '&' && sql[i + 2] === "'") {
+        bodyStart = i + 3;
+        backslashEscapes = true;
+      }
+    }
+    if (bodyStart !== -1) {
+      let j = bodyStart;
+      let closedAt = -1;
+      while (j < n) {
+        const c = sql[j];
+        if (backslashEscapes && c === '\\') {
+          j += 2;
+          continue;
+        }
+        if (c === "'") {
+          if (sql[j + 1] === "'") {
+            j += 2;
+            continue;
+          }
+          closedAt = j;
+          break;
+        }
+        j++;
+      }
+      charge((closedAt === -1 ? n : closedAt) - bodyStart);
+      if (closedAt === -1) {
+        out += ch;
+        i++;
+        continue;
+      }
+      out += "''";
+      i = closedAt + 1;
+      continue;
+    }
+    if (ch === '$') {
+      // Dollar quote opener: $$ or $tag$ (tag = identifier).
+      let j = i + 1;
+      if (isIdentStart(sql[j])) {
+        j++;
+        while (isIdentChar(sql[j])) j++;
+      }
+      if (sql[j] === '$' && (j === i + 1 || isIdentStart(sql[i + 1]))) {
+        const opener = sql.slice(i, j + 1);
+        const closerAt = sql.indexOf(opener, j + 1);
+        charge((closerAt === -1 ? n : closerAt) - (j + 1));
+        if (closerAt === -1) {
+          out += ch;
+          i++;
+          continue;
+        }
+        out += "''";
+        i = closerAt + opener.length;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
 }
 
 function referencedTables(scan: string): string[] {
@@ -355,7 +457,10 @@ function referencedTables(scan: string): string[] {
 
   const ident = '["\'`\\[]?([A-Za-z_][A-Za-z0-9_]*(?:\\s*\\.\\s*["\'`\\[]?[A-Za-z_][A-Za-z0-9_]*["\'`\\]]?)?)["\'`\\]]?';
   const fromJoinRe = new RegExp(`\\b(?:FROM|JOIN)\\s+(?!\\()${ident}`, 'gi');
+  const specialFrom = specialSyntaxFromPositions(scan);
   while ((m = fromJoinRe.exec(scan)) !== null) {
+    // extract(year FROM created_at): that FROM introduces no table.
+    if (specialFrom.has(m.index)) continue;
     const table = normalizeTableName(m[1].replace(/\s+/g, ''));
     if (!cteNames.has(table)) tables.push(table);
   }
@@ -383,6 +488,346 @@ function referencedTables(scan: string): string[] {
     }
   }
   return [...new Set(tables)];
+}
+
+/** Functions whose SQL syntax uses FROM without introducing a table. */
+const SPECIAL_SYNTAX_FUNCTIONS = new Set(['extract', 'substring', 'trim', 'position', 'overlay']);
+
+/** Indexes of FROM keywords inside extract()/substring()/trim() syntax. */
+function specialSyntaxFromPositions(scan: string): Set<number> {
+  const positions = new Set<number>();
+  const stack: string[] = [];
+  let pending = '';
+  const tokenRe = /([A-Za-z_][A-Za-z0-9_]*)|(\()|(\))/g;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(scan)) !== null) {
+    if (m[2]) {
+      stack.push(pending);
+      pending = '';
+    } else if (m[3]) {
+      stack.pop();
+      pending = '';
+    } else {
+      const word = m[1].toLowerCase();
+      if (word === 'from' && SPECIAL_SYNTAX_FUNCTIONS.has(stack[stack.length - 1] || '')) {
+        positions.add(m.index);
+      }
+      pending = word;
+    }
+  }
+  return positions;
+}
+
+// Column/function allowlist enforcement (security13). The allowlist's
+// explicit columns used to restrict only SELECT *; any other column of
+// an allowlisted table could be named directly, and any function
+// (pg_read_file, pg_sleep, LOAD_FILE, query_to_xml, dblink, ...) could
+// run. Only the generated sync query reaches this validator today, so
+// strictness here costs nothing live and keeps the stated contract if a
+// custom-query surface is ever exposed: unknown columns/functions are
+// rejected, output aliases never whitelist a real column of the same
+// name (alias references are honoured only in a top-level ORDER BY,
+// where Postgres resolves the output name first), and whole-row
+// references (SELECT p FROM products p) are rejected like any other
+// non-allowlisted column.
+const SQL_KEYWORDS = new Set([
+  'select', 'from', 'where', 'group', 'by', 'order', 'having', 'limit',
+  'offset', 'union', 'intersect', 'except', 'all', 'distinct', 'as', 'on',
+  'join', 'left', 'right', 'inner', 'outer', 'full', 'cross', 'natural',
+  'using', 'lateral', 'and', 'or', 'not', 'null', 'true', 'false',
+  'unknown', 'is', 'isnull', 'notnull', 'in', 'like', 'ilike', 'similar',
+  'escape', 'between', 'exists', 'any', 'some', 'case', 'when', 'then',
+  'else', 'end', 'asc', 'desc', 'nulls', 'first', 'last', 'with',
+  'recursive', 'over', 'partition', 'window', 'filter', 'within', 'rows',
+  'range', 'groups', 'unbounded', 'preceding', 'following', 'current',
+  'row', 'exclude', 'ties', 'no', 'others', 'fetch', 'next', 'only',
+  'percent', 'for', 'share', 'nowait', 'skip', 'locked', 'interval',
+  'both', 'leading', 'trailing', 'placing', 'collate', 'at', 'zone',
+  'overlaps', 'array', 'cast', 'extract', 'substring', 'trim', 'position',
+  'overlay',
+]);
+
+/** Safe scalar/aggregate functions; everything else is rejected. */
+const ALLOWED_FUNCTIONS = new Set([
+  'count', 'sum', 'avg', 'min', 'max', 'string_agg', 'array_agg',
+  'bool_and', 'bool_or', 'every', 'coalesce', 'nullif', 'greatest',
+  'least', 'ifnull', 'lower', 'upper', 'initcap', 'length', 'char_length',
+  'character_length', 'octet_length', 'bit_length', 'ltrim', 'rtrim',
+  'btrim', 'concat', 'concat_ws', 'left', 'right', 'replace', 'split_part',
+  'strpos', 'substr', 'repeat', 'reverse', 'abs', 'ceil', 'ceiling',
+  'floor', 'round', 'trunc', 'mod', 'power', 'sqrt', 'exp', 'ln', 'log',
+  'sign', 'now', 'date_trunc', 'date_part', 'date_format', 'age', 'to_char',
+  'to_number', 'year', 'month', 'day', 'hour', 'minute', 'second',
+  'curdate', 'curtime', 'datediff', 'row_number', 'rank', 'dense_rank',
+  'lag', 'lead', 'first_value', 'last_value', 'ntile', 'row',
+]);
+
+interface IdentToken {
+  name: string;
+  lower: string;
+  quoted: boolean;
+  start: number;
+  end: number;
+}
+
+function identTokens(scan: string): IdentToken[] {
+  const tokens: IdentToken[] = [];
+  const re = /"([^"]+)"|`([^`]+)`|\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_]*)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(scan)) !== null) {
+    const name = m[1] ?? m[2] ?? m[3] ?? m[4];
+    tokens.push({
+      name,
+      lower: name.toLowerCase(),
+      quoted: m[4] === undefined,
+      start: m.index,
+      end: m.index + m[0].length,
+    });
+  }
+  return tokens;
+}
+
+/**
+ * Enforce the column allowlist on every column reference and the
+ * function allowlist on every call. `allowed` maps table -> entry,
+ * `tables` are the referenced real tables (CTEs already excluded).
+ */
+function assertColumnsAndFunctionsAllowed(
+  scan: string,
+  allowed: Map<string, DataSourceAllowlistEntry>,
+  tables: string[],
+): void {
+  if (/\bFOR\s+(?:UPDATE|SHARE|NO\s+KEY\s+UPDATE|KEY\s+SHARE)\b/i.test(scan)) {
+    throw new Error('Locking reads (FOR UPDATE / FOR SHARE) are not allowed in a read-only query');
+  }
+
+  const tokens = identTokens(scan);
+  const skipStarts = new Set<number>();
+  // qualifier (table name or alias) -> table, or null for CTE/subquery
+  // aliases whose output columns were already checked at their source.
+  const qualifiers = new Map<string, string | null>();
+  const definedAliases = new Set<string>();
+
+  const skipTokenAt = (index: number) => {
+    const tok = tokens.find((t) => t.start === index);
+    if (tok) skipStarts.add(tok.start);
+  };
+
+  // CTE definitions: name and optional column list are definitions, and
+  // the CTE name is a qualifier for its (already checked) output.
+  const cteRe = /(?:\bWITH\b|,)\s+["'`]?([A-Za-z_][A-Za-z0-9_]*)["'`]?\s*(\([^)]*\))?\s+AS\s*\(/gi;
+  let m: RegExpExecArray | null;
+  while ((m = cteRe.exec(scan)) !== null) {
+    qualifiers.set(m[1].toLowerCase(), null);
+    const nameAt = m.index + m[0].indexOf(m[1]);
+    skipTokenAt(nameAt);
+    if (m[2]) {
+      const listAt = m.index + m[0].indexOf(m[2]);
+      for (const tok of tokens) {
+        if (tok.start > listAt && tok.start < listAt + m[2].length) skipStarts.add(tok.start);
+      }
+    }
+  }
+
+  // Table definitions (FROM/JOIN [schema.]table [[AS] alias], comma
+  // joins, subquery aliases): definition occurrences are skipped, the
+  // alias becomes a qualifier for that table.
+  const tableDefRe = /\b(?:FROM|JOIN)\s+(?:LATERAL\s+)?(?:(\()|["'`[]?([A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*["'`[]?([A-Za-z_][A-Za-z0-9_]*)["'`\]]?)?["'`\]]?)(?:\s+(?:AS\s+|(?!(?:WHERE|GROUP|ORDER|LIMIT|HAVING|UNION|INTERSECT|EXCEPT|JOIN|LEFT|RIGHT|INNER|OUTER|FULL|CROSS|NATURAL|ON|USING|FETCH|FOR|WINDOW|OFFSET)\b))["'`[]?([A-Za-z_][A-Za-z0-9_]*)["'`\]]?)?/gi;
+  const specialFrom = specialSyntaxFromPositions(scan);
+  const recordTableDef = (match: RegExpExecArray, tableName: string | null) => {
+    const whole = match[0];
+    for (const tok of tokens) {
+      if (tok.start >= match.index && tok.start < match.index + whole.length) {
+        // The alias is the last token of the match when it is not the
+        // table itself and not a keyword that merely follows the table.
+        skipStarts.add(tok.start);
+      }
+    }
+    const alias = match[4];
+    if (alias && !SQL_KEYWORDS.has(alias.toLowerCase())) {
+      qualifiers.set(alias.toLowerCase(), tableName);
+    }
+    if (tableName) qualifiers.set(tableName, tableName);
+  };
+  while ((m = tableDefRe.exec(scan)) !== null) {
+    if (specialFrom.has(m.index)) continue;
+    if (m[1]) {
+      // Subquery: alias sits after the closing paren, handled below by
+      // the generic AS/implicit alias rules; nothing to record here.
+      continue;
+    }
+    const table = normalizeTableName(m[3] || m[2]);
+    // A following keyword (WHERE/JOIN/ON/...) is not an alias; the
+    // regex may have consumed it, so un-skip it for normal checking
+    // (keywords are skipped there anyway) and never register it.
+    // A CTE shadowing an allowlisted table name must not un-restrict
+    // qualified references to the real table inside the CTE body.
+    recordTableDef(m, !allowed.has(table) && qualifiers.get(table) === null ? null : table);
+  }
+  // Comma-join definitions: FROM a, b [alias] — reuse the clause split.
+  const fromClauseRe = /\bFROM\s+([\s\S]*?)(?=\bWHERE\b|\bGROUP\b|\bORDER\b|\bLIMIT\b|\bHAVING\b|\bUNION\b|\bJOIN\b|\bON\b|\)|$)/gi;
+  while ((m = fromClauseRe.exec(scan)) !== null) {
+    if (specialFrom.has(m.index)) continue;
+    const clause = m[1];
+    if (!clause.includes(',')) continue;
+    const clauseStart = m.index + m[0].indexOf(clause);
+    let depth = 0;
+    let segmentStart = 0;
+    const segments: Array<{ text: string; at: number }> = [];
+    for (let i = 0; i < clause.length; i++) {
+      const ch = clause[i];
+      if (ch === '(') depth++;
+      if (ch === ')') depth--;
+      if (ch === ',' && depth === 0) {
+        segments.push({ text: clause.slice(segmentStart, i), at: clauseStart + segmentStart });
+        segmentStart = i + 1;
+      }
+    }
+    segments.push({ text: clause.slice(segmentStart), at: clauseStart + segmentStart });
+    for (const segment of segments.slice(1)) {
+      const seg = segment.text.match(/^\s*(?:["'`[]?([A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*["'`[]?([A-Za-z_][A-Za-z0-9_]*)["'`\]]?)?["'`\]]?)(?:\s+(?:AS\s+)?["'`[]?([A-Za-z_][A-Za-z0-9_]*)["'`\]]?)?/);
+      if (!seg) continue;
+      const table = normalizeTableName(seg[2] || seg[1]);
+      for (const tok of tokens) {
+        if (tok.start >= segment.at && tok.start < segment.at + seg[0].length) skipStarts.add(tok.start);
+      }
+      qualifiers.set(table, !allowed.has(table) && qualifiers.get(table) === null ? null : table);
+      if (seg[3] && !SQL_KEYWORDS.has(seg[3].toLowerCase())) {
+        qualifiers.set(seg[3].toLowerCase(), table);
+      }
+    }
+  }
+
+  // First top-level FROM: output aliases are defined before it, table
+  // aliases after it. Only output aliases may be referenced in ORDER BY.
+  let firstFromAt = Number.POSITIVE_INFINITY;
+  {
+    let depth = 0;
+    const re = /\(|\)|\bFROM\b/gi;
+    let fm: RegExpExecArray | null;
+    while ((fm = re.exec(scan)) !== null) {
+      if (fm[0] === '(') depth++;
+      else if (fm[0] === ')') depth--;
+      else if (depth === 0 && !specialFrom.has(fm.index)) { firstFromAt = fm.index; break; }
+    }
+  }
+
+  // AS aliases (output/table/subquery). CAST(x AS type) is a type name,
+  // not an alias definition, and must not whitelist that name.
+  const asAliasRe = /\bAS\s+["'`[]?([A-Za-z_][A-Za-z0-9_]*)["'`\]]?/gi;
+  while ((m = asAliasRe.exec(scan)) !== null) {
+    const aliasAt = m.index + m[0].indexOf(m[1]);
+    skipTokenAt(aliasAt);
+    const before = scan.slice(0, m.index);
+    const castAt = before.toLowerCase().lastIndexOf('cast(');
+    const insideCast = castAt >= 0
+      && (before.slice(castAt).match(/\(/g) || []).length
+        > (before.slice(castAt).match(/\)/g) || []).length;
+    if (!insideCast && m.index < firstFromAt) definedAliases.add(m[1].toLowerCase());
+  }
+
+  // Top-level ORDER BY: output-alias references are honoured only after
+  // it (Postgres resolves ORDER BY names to output columns first).
+  let orderByAt = -1;
+  {
+    let depth = 0;
+    const re = /\(|\)|\bORDER\s+BY\b/gi;
+    let om: RegExpExecArray | null;
+    while ((om = re.exec(scan)) !== null) {
+      if (om[0] === '(') depth++;
+      else if (om[0] === ')') depth--;
+      else if (depth === 0) orderByAt = om.index;
+    }
+  }
+
+  const restrictedTables = tables.filter((t) => (allowed.get(t)?.columns || []).length > 0);
+  const allUnrestricted = restrictedTables.length === 0;
+  const allowedColumns = new Set<string>();
+  for (const t of restrictedTables) {
+    for (const c of allowed.get(t)?.columns || []) allowedColumns.add(c.toLowerCase());
+  }
+
+  const prevNonSpace = (index: number) => {
+    let i = index - 1;
+    while (i >= 0 && /\s/.test(scan[i])) i--;
+    return i;
+  };
+  const nextNonSpace = (index: number) => {
+    let i = index;
+    while (i < scan.length && /\s/.test(scan[i])) i++;
+    return i;
+  };
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (skipStarts.has(tok.start)) continue;
+    const prevIdx = prevNonSpace(tok.start);
+    const prevChar = prevIdx >= 0 ? scan[prevIdx] : '';
+    const nextIdx = nextNonSpace(tok.end);
+    const nextChar = nextIdx < scan.length ? scan[nextIdx] : '';
+    const prevTok = i > 0 ? tokens[i - 1] : undefined;
+    const prevWord = prevTok && prevNonSpace(tok.start) < prevTok.end + 1
+      && scan.slice(prevTok.end, tok.start).trim() === ''
+      ? prevTok.lower
+      : '';
+
+    // Function call: name must be allowlisted (keyword constructs such
+    // as IN (...), EXISTS (...), CAST(...) are not functions here).
+    if (nextChar === '(' && !SQL_KEYWORDS.has(tok.lower)) {
+      if (!ALLOWED_FUNCTIONS.has(tok.lower)) {
+        throw new Error(`Function "${tok.name}" is not allowed in a read-only query`);
+      }
+      continue;
+    }
+    if (!tok.quoted && SQL_KEYWORDS.has(tok.lower)) continue;
+    // Qualifier of a qualified reference (p.id, public.products).
+    if (nextChar === '.') continue;
+    // Type name in a cast: price::numeric, price::pg_catalog.numeric.
+    if (prevChar === ':' && scan[prevIdx - 1] === ':') continue;
+    // extract(year FROM ...) date part; AT TIME ZONE.
+    if (prevChar === '(' && prevTok && SPECIAL_SYNTAX_FUNCTIONS.has(prevTok.lower)) continue;
+    if (tok.lower === 'time' && prevWord === 'at') continue;
+    if (tok.lower === 'zone' && prevWord === 'time') continue;
+
+    // Qualified column: qualifier.column.
+    if (prevChar === '.') {
+      const qualifier = prevTok?.lower || '';
+      const table = qualifiers.get(qualifier);
+      if (table) {
+        const cols = allowed.get(table)?.columns || [];
+        if (cols.length > 0 && !cols.some((c) => c.toLowerCase() === tok.lower)) {
+          throw new Error(`Column "${tok.name}" is not in the allowlist for table "${table}"`);
+        }
+      }
+      // CTE/subquery output or schema-qualified table name: the source
+      // was checked where it was defined / by the table allowlist.
+      continue;
+    }
+
+    // Implicit alias definition: <column|expr> alias, FROM t alias,
+    // (subquery) alias, 'literal' alias. The definition occurrence is
+    // skipped; later references still go through the checks below.
+    const prevIsExprEnd = prevChar === ')' || prevChar === "'"
+      || (prevTok !== undefined && prevWord !== '' && !SQL_KEYWORDS.has(prevTok.lower));
+    if (prevIsExprEnd && prevWord !== 'as') {
+      const after = tokens[i + 1];
+      const followedByClause = nextChar === ',' || nextChar === ')' || nextIdx >= scan.length
+        || (after !== undefined && SQL_KEYWORDS.has(after.lower));
+      // Juxtaposition is valid SQL only as an alias definition.
+      if (followedByClause) {
+        if (tok.start < firstFromAt) definedAliases.add(tok.lower);
+        continue;
+      }
+    }
+
+    // Output-alias reference in a top-level ORDER BY.
+    if (orderByAt >= 0 && tok.start > orderByAt && definedAliases.has(tok.lower)) continue;
+
+    if (allUnrestricted) continue;
+    if (!allowedColumns.has(tok.lower)) {
+      throw new Error(`Column "${tok.name}" is not in the allowlist for this data source`);
+    }
+  }
 }
 
 /**
@@ -435,6 +880,8 @@ export function validateSelectQuery(sql: string, allowlist: DataSourceAllowlistE
       throw new Error('SELECT * is not allowed when the allowlist restricts columns; list columns explicitly');
     }
   }
+
+  assertColumnsAndFunctionsAllowed(scan, allowed, tables);
 
   if (/\bFETCH\s+(?:FIRST|NEXT)\b/i.test(scan)) {
     throw new Error('FETCH FIRST is not supported; use LIMIT');

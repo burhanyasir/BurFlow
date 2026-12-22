@@ -365,3 +365,224 @@ describe('proactive playbook A/B', () => {
     db.close();
   });
 });
+
+describe('visitor batch replay dedupe (dash2232)', () => {
+  it('replaying the same session+seq batch does not double-count events', () => {
+    const db = createDatabase(':memory:');
+    try {
+      const users = new UserRepository(db);
+      const tenants = new TenantRepository(db);
+      const owner = users.create({ email: 'replay@test.example', password: 'password123', name: 'Replay' });
+      const tenantId = tenants.create({ name: 'Replay Co', ownerId: owner.id }).id;
+      const payload = {
+        consent: 'not_denied', sessionKey: 'sess_replay_1',
+        events: [
+          { type: 'page_view', path: '/', source: 'google', seq: 1 },
+          { type: 'add_to_cart', path: '/products/vest', seq: 2 },
+          { type: 'page_exit', path: '/products/vest', dwellMs: 45_000, seq: 3 },
+        ],
+      };
+      const first = validateVisitorBatch(payload, tenantId);
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      expect(recordVisitorEvents(db as any, tenantId, first.batch)).toBe(3);
+      // Exact replay (double embed / retried POST): nothing new stored.
+      const replay = validateVisitorBatch(payload, tenantId);
+      expect(replay.ok).toBe(true);
+      if (!replay.ok) return;
+      expect(recordVisitorEvents(db as any, tenantId, replay.batch)).toBe(0);
+      // A later genuine event from the same session still records, and
+      // the same seq on a different type is a different event.
+      const next = validateVisitorBatch({
+        consent: 'not_denied', sessionKey: 'sess_replay_1',
+        events: [
+          { type: 'page_view', path: '/cart', seq: 4 },
+          { type: 'cart_view', path: '/cart', seq: 4 },
+          // Duplicate inside one batch: second copy dropped.
+          { type: 'checkout_view', path: '/checkout', seq: 5 },
+          { type: 'checkout_view', path: '/checkout', seq: 5 },
+        ],
+      }, tenantId);
+      expect(next.ok).toBe(true);
+      if (!next.ok) return;
+      expect(recordVisitorEvents(db as any, tenantId, next.batch)).toBe(3);
+      // Legacy events without seq cannot be told apart from a genuine
+      // repeat, so they still record every time.
+      const legacy = validateVisitorBatch({
+        consent: 'not_denied', sessionKey: 'sess_replay_1',
+        events: [{ type: 'proactive_shown', path: '/cart', trigger: 'hesitation' }],
+      }, tenantId);
+      expect(legacy.ok).toBe(true);
+      if (!legacy.ok) return;
+      expect(recordVisitorEvents(db as any, tenantId, legacy.batch)).toBe(1);
+      expect(recordVisitorEvents(db as any, tenantId, legacy.batch)).toBe(1);
+
+      const summary = getVisitorFunnelSummary(db as any, tenantId, 30);
+      const stage = (type: string) => summary.stages.find((s) => s.type === type);
+      expect(stage('page_view')?.events).toBe(2);
+      expect(stage('add_to_cart')?.events).toBe(1);
+      expect(stage('checkout_view')?.events).toBe(1);
+      expect(summary.dwellBuckets.find((d) => d.bucket === '30-60s')?.exits).toBe(1);
+      expect(summary.dailySessions.reduce((sum, d) => sum + d.pageViews, 0)).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('per-type funnel signals server gate (dash0032)', () => {
+  it('store gets no booking stage; clinic/SaaS get no commerce sequential funnel; unknown keeps both rescues', () => {
+    const db = createDatabase(':memory:');
+    try {
+      const users = new UserRepository(db);
+      const tenants = new TenantRepository(db);
+      const mk = (email: string, name: string, businessType?: string) => {
+        const owner = users.create({ email, password: 'password123', name });
+        const tenantId = tenants.create({ name, ownerId: owner.id }).id;
+        if (businessType) {
+          const now = new Date().toISOString();
+          db.prepare(
+            `INSERT INTO onboarding_progress (tenant_id, completed_steps, skipped_steps, completion_percentage, onboarding_status, business_type, started_at, updated_at)
+             VALUES (?, '[]', '[]', 0, 'in_progress', ?, ?, ?)`,
+          ).run(tenantId, businessType, now, now);
+        }
+        // Same recorded commerce journey on every tenant: a stray
+        // /shop page on a clinic must not turn it into a store.
+        const batch = validateVisitorBatch({
+          consent: 'not_denied', sessionKey: 'sess_gate_1234',
+          events: [
+            { type: 'page_view', path: '/', seq: 1 },
+            { type: 'product_view', path: '/products/vest', seq: 2 },
+            { type: 'add_to_cart', path: '/products/vest', seq: 3 },
+            { type: 'checkout_view', path: '/checkout', seq: 4 },
+          ],
+        }, tenantId);
+        expect(batch.ok).toBe(true);
+        if (batch.ok) recordVisitorEvents(db as any, tenantId, batch.batch);
+        return tenantId;
+      };
+      const store = getVisitorFunnelSummary(db as any, mk('gate-store@test.example', 'Gate Store', 'ecommerce'), 30);
+      const clinic = getVisitorFunnelSummary(db as any, mk('gate-clinic@test.example', 'Gate Clinic', 'clinic'), 30);
+      const saas = getVisitorFunnelSummary(db as any, mk('gate-saas@test.example', 'Gate SaaS', 'saas'), 30);
+      const unknown = getVisitorFunnelSummary(db as any, mk('gate-unknown@test.example', 'Gate Unknown'), 30);
+      const stageTypes = (s: typeof store) => s.engagementFunnel.stages.map((x) => x.type);
+
+      // Known store: bought row yes, booking/demo row never (server-side,
+      // not just frontend hiding), commerce funnel intact.
+      expect(stageTypes(store)).toContain('purchase');
+      expect(stageTypes(store)).not.toContain('booking');
+      expect(store.engagementFunnel.note).not.toMatch(/booking/i);
+      expect(store.sequentialFunnel.map((s) => s.type)).toEqual(
+        ['page_view', 'product_view', 'add_to_cart', 'checkout_view']);
+
+      // Known clinic/SaaS: booking/demo row yes, no purchase (existing
+      // gate) and no product/cart/checkout sequential funnel at all.
+      for (const summary of [clinic, saas]) {
+        expect(stageTypes(summary)).toContain('booking');
+        expect(stageTypes(summary)).not.toContain('purchase');
+        expect(summary.sequentialFunnel).toEqual([]);
+        expect(summary.orderFeed).toBeNull();
+      }
+
+      // Unknown kind: both recorded-data rescues stay available so a
+      // tenant that skipped onboarding loses neither signal.
+      expect(stageTypes(unknown)).toContain('booking');
+      expect(stageTypes(unknown)).toContain('purchase');
+      expect(unknown.sequentialFunnel).toHaveLength(4);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('per-type raw stages/comparison/topPaths server gate (dash0232)', () => {
+  it('clinic/SaaS get no commerce raw stages, comparison stages or commerce paths; store/unknown keep them', () => {
+    const db = createDatabase(':memory:');
+    try {
+      const users = new UserRepository(db);
+      const tenants = new TenantRepository(db);
+      const mk = (email: string, name: string, businessType?: string) => {
+        const owner = users.create({ email, password: 'password123', name });
+        const tenantId = tenants.create({ name, ownerId: owner.id }).id;
+        if (businessType) {
+          const now = new Date().toISOString();
+          db.prepare(
+            `INSERT INTO onboarding_progress (tenant_id, completed_steps, skipped_steps, completion_percentage, onboarding_status, business_type, started_at, updated_at)
+             VALUES (?, '[]', '[]', 0, 'in_progress', ?, ?, ?)`,
+          ).run(tenantId, businessType, now, now);
+        }
+        // Same recorded commerce journey on every tenant, including
+        // commerce page views (topPaths/entry/exit/journeys) and a
+        // pricing view (generic — must survive every gate).
+        const batch = validateVisitorBatch({
+          consent: 'not_denied', sessionKey: 'sess_rawgate_1',
+          events: [
+            { type: 'page_view', path: '/', seq: 1 },
+            { type: 'page_view', path: '/products/vest', seq: 2 },
+            { type: 'product_view', path: '/products/vest', seq: 3 },
+            { type: 'add_to_cart', path: '/products/vest', seq: 4 },
+            { type: 'page_view', path: '/cart', seq: 5 },
+            { type: 'cart_view', path: '/cart', seq: 6 },
+            { type: 'page_view', path: '/checkout', seq: 7 },
+            { type: 'checkout_view', path: '/checkout', seq: 8 },
+            { type: 'page_view', path: '/pricing', seq: 9 },
+            { type: 'widget_open', path: '/pricing', seq: 10 },
+            { type: 'page_exit', path: '/checkout', dwellMs: 20_000, seq: 11 },
+          ],
+        }, tenantId);
+        expect(batch.ok).toBe(true);
+        if (batch.ok) recordVisitorEvents(db as any, tenantId, batch.batch);
+        return tenantId;
+      };
+      const summaries = {
+        store: getVisitorFunnelSummary(db as any, mk('raw-store@test.example', 'Raw Store', 'ecommerce'), 30, new Date(), { compare: true }),
+        clinic: getVisitorFunnelSummary(db as any, mk('raw-clinic@test.example', 'Raw Clinic', 'clinic'), 30, new Date(), { compare: true }),
+        saas: getVisitorFunnelSummary(db as any, mk('raw-saas@test.example', 'Raw SaaS', 'saas'), 30, new Date(), { compare: true }),
+        unknown: getVisitorFunnelSummary(db as any, mk('raw-unknown@test.example', 'Raw Unknown'), 30, new Date(), { compare: true }),
+      };
+      const commerce = ['product_view', 'cart_view', 'add_to_cart', 'checkout_view'];
+      const commercePaths = ['/products/vest', '/cart', '/checkout'];
+
+      for (const summary of [summaries.clinic, summaries.saas]) {
+        // Raw stage counts: no commerce types at all server-side.
+        expect(summary.stages.map((s) => s.type)).not.toEqual(
+          expect.arrayContaining(commerce));
+        // Generic stages survive.
+        expect(summary.stages.map((s) => s.type)).toEqual(
+          expect.arrayContaining(['page_view', 'widget_open', 'message_sent']));
+        // Comparison: neither window nor deltas carry commerce types.
+        expect(summary.comparison?.current.stages.map((s) => s.type)).not.toEqual(
+          expect.arrayContaining(commerce));
+        expect(summary.comparison?.previous.stages.map((s) => s.type)).not.toEqual(
+          expect.arrayContaining(commerce));
+        expect(summary.comparison?.stageDeltas.map((s) => s.type)).not.toEqual(
+          expect.arrayContaining(commerce));
+        // Paths: no commerce page types/paths anywhere they surface.
+        for (const list of [summary.topPaths, summary.entryPages, summary.exitPages]) {
+          expect(list.map((p) => p.path)).not.toEqual(expect.arrayContaining(commercePaths));
+          expect(list.map((p) => p.pageType)).not.toEqual(
+            expect.arrayContaining(['product', 'cart', 'checkout']));
+        }
+        expect(summary.topPaths.map((p) => p.path)).toContain('/pricing');
+        for (const j of summary.topJourneys) {
+          for (const p of commercePaths) expect(j.journey).not.toContain(p);
+        }
+      }
+
+      // Store + unknown (recorded-data rescue) keep every commerce signal.
+      for (const summary of [summaries.store, summaries.unknown]) {
+        expect(summary.stages.map((s) => s.type)).toEqual(expect.arrayContaining(commerce));
+        expect(summary.stages.find((s) => s.type === 'add_to_cart')?.events).toBe(1);
+        expect(summary.comparison?.current.stages.map((s) => s.type)).toEqual(
+          expect.arrayContaining(commerce));
+        expect(summary.comparison?.stageDeltas.map((s) => s.type)).toEqual(
+          expect.arrayContaining(commerce));
+        expect(summary.topPaths.map((p) => p.path)).toEqual(
+          expect.arrayContaining(commercePaths));
+        expect(summary.topJourneys.some((j) => j.journey.includes('/checkout'))).toBe(true);
+      }
+    } finally {
+      db.close();
+    }
+  });
+});

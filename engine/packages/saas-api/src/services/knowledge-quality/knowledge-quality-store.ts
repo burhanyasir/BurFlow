@@ -17,7 +17,12 @@
  *    knowledge gaps (see turn-signals.ts).
  */
 import { randomUUID } from 'crypto';
-import { UnansweredQuestionRepository } from '@conversation-engine/saas-core';
+import {
+  UnansweredQuestionRepository,
+  CLUSTER_TOPIC_MAX,
+  SUGGESTION_TITLE_MAX,
+  SUGGESTION_DESCRIPTION_MAX,
+} from '@conversation-engine/saas-core';
 import { classifyTurn, TurnSignalInput, TurnSignals } from './turn-signals';
 
 export interface QualityDb {
@@ -31,8 +36,18 @@ export interface QualityDb {
 
 /** Idempotent SQLite schema for the new table (PostgreSQL: migration 025).
  *  Mirrors the database.ts pattern so tests and local runs work before the
- *  migration is applied in production. */
+ *  migration is applied in production.
+ *
+ *  DDL runs ONCE per db instance, not per call: recordTurn* is on the
+ *  chat hot path (flag ON = every turn), and 3 DDL statements per turn
+ *  on the production pool is pure lock/catalog contention for a table
+ *  migration 025 already created. A new instance (restart/reconnect,
+ *  fresh test db) re-runs the idempotent IF NOT EXISTS once. A failed
+ *  attempt is NOT memoized — the next call retries. */
+const schemaReadySync = new WeakSet<object>();
+
 export function ensureKnowledgeQualitySchema(db: QualityDb): void {
+  if (schemaReadySync.has(db)) return;
   db.exec(`
     CREATE TABLE IF NOT EXISTS conversation_quality_turns (
       id TEXT PRIMARY KEY,
@@ -53,6 +68,83 @@ export function ensureKnowledgeQualitySchema(db: QualityDb): void {
     CREATE INDEX IF NOT EXISTS idx_quality_turns_tenant_conversation
       ON conversation_quality_turns(tenant_id, conversation_id);
   `);
+  schemaReadySync.add(db);
+}
+
+/** Affected-row count from a sync/async run() result (better-sqlite3 and
+ *  both async adapters return { changes }). Missing = 0: state-transition
+ *  claims below fail closed rather than assume the update landed. */
+function changesOf(result: any): number {
+  return Number(result?.changes ?? result?.rowCount ?? 0) || 0;
+}
+
+/** Owner-answer cap for approve. The global JSON body limit is 10mb, so
+ *  without this one approve could chunk/embed ~10MB into the KB (thousands
+ *  of chunks + embedding batches) from a single dashboard click. 20k chars
+ *  is 5x MESSAGE_MAX (middleware/validate) — generous for a policy answer,
+ *  bounded work. Over-cap is REJECTED, never silently truncated (a cut-off
+ *  answer in the KB would be a wrong answer). Routes map it to 413, the
+ *  same shape as knowledge.ts MAX_INLINE_CONTENT_BYTES. */
+export const OWNER_ANSWER_MAX = 20_000;
+
+export class OwnerAnswerTooLargeError extends Error {
+  readonly code = 'OWNER_ANSWER_TOO_LARGE';
+  readonly status = 413;
+  constructor(readonly limit: number, readonly current: number) {
+    super(`Owner answer is ${current} characters; the maximum is ${limit}. Shorten it and approve again — nothing was added to your knowledge base.`);
+    this.name = 'OwnerAnswerTooLargeError';
+  }
+}
+
+function assertOwnerAnswerSize(answer: string): void {
+  if (answer.length > OWNER_ANSWER_MAX) {
+    throw new OwnerAnswerTooLargeError(OWNER_ANSWER_MAX, answer.length);
+  }
+}
+
+/** NaN/Infinity-safe integer clamp (clampInt precedent in routes/knowledge).
+ *  Math.min/max alone propagate NaN: days=NaN made `since` an Invalid Date
+ *  and toISOString() threw (500 on ?days=abc at store level), limit=NaN
+ *  silently emptied the gap list, worstLimit=NaN reached SQL LIMIT. */
+function clampBoundedInt(value: number | undefined, fallback: number, min: number, max: number): number {
+  const n = Math.trunc(Number(value ?? fallback));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(Math.max(n, min), max);
+}
+
+/** Example questions are capped at the visitor-capture size (500) on
+ *  EVERY read back. Capture paths slice to 500, but not every writer of
+ *  unanswered_questions does (admin-only POST /unanswered/record passes
+ *  the body question through uncapped, JSON limit 10mb) — without a
+ *  read-side cap one draft could embed ~30MB (3 examples) into the stored
+ *  suggestion description, the ranked-gaps page could carry
+ *  limit(100) x 3 uncapped examples in one dashboard response, and
+ *  approve would hand kbWriter ~30MB to chunk/embed into the KB.
+ *  kbWriter re-applies the same cap as the last gate (defense in depth,
+ *  owner-answer precedent). */
+export const EXAMPLE_QUESTION_MAX = 500;
+
+function capExampleQuestions(rows: any[]): string[] {
+  return rows.map((e) => String(e.question ?? '').slice(0, EXAMPLE_QUESTION_MAX));
+}
+
+/** Same read-side rule for topic/title/description: cluster topics are
+ *  derived from question words (an admin-recorded ~10MB question makes a
+ *  ~10MB topic) and suggestion rows come from more than one writer
+ *  (this store's draft, saas-core generateFromClusters), so every value
+ *  returned to the dashboard or handed to kbWriter is capped at the
+ *  shared saas-core limits, whatever is stored. Draft construction uses
+ *  the capped topic too, so new rows are stored bounded. */
+function capTopic(topic: unknown): string {
+  return String(topic ?? '').slice(0, CLUSTER_TOPIC_MAX);
+}
+
+function capSuggestionTitle(title: unknown): string {
+  return String(title ?? '').slice(0, SUGGESTION_TITLE_MAX);
+}
+
+function capSuggestionDescription(description: unknown): string {
+  return String(description ?? '').slice(0, SUGGESTION_DESCRIPTION_MAX);
 }
 
 export interface RecordTurnInput extends TurnSignalInput {
@@ -151,6 +243,32 @@ export interface RankedKnowledgeGap {
   exampleQuestions: string[];
 }
 
+/** Candidate cap for the ranked-gaps aggregate. `limit` bounded only the
+ *  RESPONSE before: the aggregate fetched every cluster the tenant ever
+ *  captured (full topic strings included) into JS, then sliced — so
+ *  limit=5 still cost O(all topics) on every dashboard load. The SQL now
+ *  returns at most the 500 highest-open-count candidates (freshest first
+ *  on ties; same top-500 precedent as the saas-core list caps) and caps
+ *  the topic in SQL so a stored ~10MB topic never crosses the wire.
+ *  Beyond 500 open clusters the page is ranked within those candidates —
+ *  a recency-boosted cluster outside them can be missed; whether the
+ *  dashboard should surface that truncation is Burhan's call. */
+export const RANKED_GAP_CANDIDATE_MAX = 500;
+
+const RANKED_GAPS_SQL = `SELECT c.id AS cluster_id,
+            substr(c.topic, 1, ${CLUSTER_TOPIC_MAX}) AS topic,
+            COUNT(q.id) AS total_count,
+            SUM(CASE WHEN q.resolved_at IS NULL THEN 1 ELSE 0 END) AS open_count,
+            MAX(q.created_at) AS last_seen_at
+       FROM unanswered_question_clusters c
+       JOIN unanswered_questions q
+         ON q.cluster_id = c.id AND q.tenant_id = c.tenant_id
+      WHERE c.tenant_id = ?
+      GROUP BY c.id, c.topic
+     HAVING SUM(CASE WHEN q.resolved_at IS NULL THEN 1 ELSE 0 END) > 0
+      ORDER BY open_count DESC, last_seen_at DESC
+      LIMIT ?`;
+
 /**
  * Owner's ranked knowledge-gap list: most-asked unresolved topics first,
  * recent activity breaks ties upward. Tenant-scoped; example questions come
@@ -162,23 +280,15 @@ export function rankedKnowledgeGaps(
   opts: { limit?: number; now?: Date } = {},
 ): RankedKnowledgeGap[] {
   if (!tenantId) throw new Error('rankedKnowledgeGaps: tenantId is required');
-  const limit = Math.min(Math.max(opts.limit ?? 20, 1), 100);
+  const limit = clampBoundedInt(opts.limit, 20, 1, 100);
   const nowMs = (opts.now ?? new Date()).getTime();
   const clusters = db
-    .prepare(
-      `SELECT c.id AS cluster_id, c.topic AS topic,
-              COUNT(q.id) AS total_count,
-              SUM(CASE WHEN q.resolved_at IS NULL THEN 1 ELSE 0 END) AS open_count,
-              MAX(q.created_at) AS last_seen_at
-         FROM unanswered_question_clusters c
-         JOIN unanswered_questions q
-           ON q.cluster_id = c.id AND q.tenant_id = c.tenant_id
-        WHERE c.tenant_id = ?
-        GROUP BY c.id, c.topic
-       HAVING SUM(CASE WHEN q.resolved_at IS NULL THEN 1 ELSE 0 END) > 0`,
-    )
-    .all(tenantId) as any[];
+    .prepare(RANKED_GAPS_SQL)
+    .all(tenantId, RANKED_GAP_CANDIDATE_MAX) as any[];
 
+  // Rank first, fetch examples only for the returned page: the old order
+  // ran one examples query per cluster (unbounded N+1) before slicing to
+  // limit, so dashboard cost grew with every topic ever captured.
   const ranked = clusters.map((row) => {
     const openCount = Number(row.open_count) || 0;
     const lastSeenMs = row.last_seen_at ? Date.parse(row.last_seen_at) : NaN;
@@ -187,26 +297,30 @@ export function rankedKnowledgeGaps(
       : 30;
     // Recency weight decays over ~2 weeks; frequency dominates.
     const rankScore = openCount * (1 + 1 / (1 + ageDays / 7));
+    return {
+      clusterId: row.cluster_id,
+      topic: capTopic(row.topic),
+      openCount,
+      totalCount: Number(row.total_count) || 0,
+      lastSeenAt: row.last_seen_at || null,
+      rankScore: Math.round(rankScore * 100) / 100,
+      exampleQuestions: [] as string[],
+    } as RankedKnowledgeGap;
+  });
+
+  ranked.sort((a, b) => b.rankScore - a.rankScore || b.openCount - a.openCount);
+  const page = ranked.slice(0, limit);
+  for (const gap of page) {
     const examples = db
       .prepare(
         `SELECT question FROM unanswered_questions
           WHERE tenant_id = ? AND cluster_id = ? AND resolved_at IS NULL
           ORDER BY created_at DESC LIMIT 3`,
       )
-      .all(tenantId, row.cluster_id) as any[];
-    return {
-      clusterId: row.cluster_id,
-      topic: row.topic,
-      openCount,
-      totalCount: Number(row.total_count) || 0,
-      lastSeenAt: row.last_seen_at || null,
-      rankScore: Math.round(rankScore * 100) / 100,
-      exampleQuestions: examples.map((e) => e.question),
-    } as RankedKnowledgeGap;
-  });
-
-  ranked.sort((a, b) => b.rankScore - a.rankScore || b.openCount - a.openCount);
-  return ranked.slice(0, limit);
+      .all(tenantId, gap.clusterId) as any[];
+    gap.exampleQuestions = capExampleQuestions(examples);
+  }
+  return page;
 }
 
 export interface ConversationQuality {
@@ -269,6 +383,25 @@ export interface QualitySummary {
   worstConversations: ConversationQuality[];
 }
 
+/** Worst conversations WITH their aggregates, over the summary window.
+ *  Selection, ordering and displayed numbers must all describe the same
+ *  window: re-aggregating each entry all-time (the old conversationQuality
+ *  call per row) contradicted the window totals above the list, inflated
+ *  flags with out-of-window turns and made "worst first" look unsorted.
+ *  One GROUP BY also replaces the per-row N+1 (worstLimit ≤ 50 queries). */
+const WORST_CONVERSATIONS_SQL = `SELECT conversation_id,
+              COUNT(*) AS turns, COALESCE(AVG(score), 0) AS avg_score,
+              COALESCE(SUM(flag_unavailable), 0) AS unavailable,
+              COALESCE(SUM(flag_decline_in_scope), 0) AS decline_in_scope,
+              COALESCE(SUM(flag_wrong_price), 0) AS wrong_price,
+              COALESCE(SUM(flag_leak), 0) AS leak,
+              COALESCE(SUM(is_knowledge_gap), 0) AS gaps
+         FROM conversation_quality_turns
+        WHERE tenant_id = ? AND created_at >= ?
+        GROUP BY conversation_id
+        ORDER BY AVG(score) ASC, COUNT(*) DESC, conversation_id ASC
+        LIMIT ?`;
+
 /** Weekly summary for the dashboard. Tenant-scoped throughout. */
 export function qualitySummary(
   db: QualityDb,
@@ -277,7 +410,7 @@ export function qualitySummary(
 ): QualitySummary {
   if (!tenantId) throw new Error('qualitySummary: tenantId is required');
   ensureKnowledgeQualitySchema(db);
-  const days = Math.min(Math.max(opts.days ?? 7, 1), 90);
+  const days = clampBoundedInt(opts.days, 7, 1, 90);
   const since = new Date((opts.now ?? new Date()).getTime() - days * 86_400_000).toISOString();
   const row = db
     .prepare(
@@ -295,14 +428,8 @@ export function qualitySummary(
     .get(tenantId, since) as any;
 
   const worstRows = db
-    .prepare(
-      `SELECT conversation_id FROM conversation_quality_turns
-        WHERE tenant_id = ? AND created_at >= ?
-        GROUP BY conversation_id
-        ORDER BY AVG(score) ASC, COUNT(*) DESC
-        LIMIT ?`,
-    )
-    .all(tenantId, since, Math.min(Math.max(opts.worstLimit ?? 10, 1), 50)) as any[];
+    .prepare(WORST_CONVERSATIONS_SQL)
+    .all(tenantId, since, clampBoundedInt(opts.worstLimit, 10, 1, 50)) as any[];
 
   return {
     tenantId,
@@ -318,7 +445,7 @@ export function qualitySummary(
     },
     knowledgeGapTurns: Number(row?.gaps) || 0,
     worstConversations: worstRows
-      .map((r) => conversationQuality(db, tenantId, r.conversation_id))
+      .map((r) => toConversationQuality(r.conversation_id, r))
       .filter((c): c is ConversationQuality => c !== null),
   };
 }
@@ -348,43 +475,45 @@ export function draftKbSuggestion(
     .prepare('SELECT * FROM unanswered_question_clusters WHERE id = ? AND tenant_id = ?')
     .get(clusterId, tenantId) as any;
   if (!cluster) throw new Error('draftKbSuggestion: cluster not found for tenant');
+  const topic = capTopic(cluster.topic);
 
-  const examples = (
+  const examples = capExampleQuestions(
     db
       .prepare(
         `SELECT question FROM unanswered_questions
           WHERE tenant_id = ? AND cluster_id = ? AND resolved_at IS NULL
           ORDER BY created_at DESC LIMIT 3`,
       )
-      .all(tenantId, clusterId) as any[]
-  ).map((e) => e.question as string);
+      .all(tenantId, clusterId) as any[],
+  );
 
   const existing = db
     .prepare(
       `SELECT * FROM knowledge_suggestions
         WHERE tenant_id = ? AND cluster_id = ? AND status = 'active'
-        ORDER BY created_at DESC LIMIT 1`,
+        ORDER BY created_at ASC, id ASC LIMIT 1`,
     )
     .get(tenantId, clusterId) as any;
   if (existing) {
     return {
       suggestionId: existing.id,
       clusterId,
-      topic: cluster.topic,
-      title: existing.title,
-      description: existing.description || '',
+      topic,
+      title: capSuggestionTitle(existing.title),
+      description: capSuggestionDescription(existing.description),
       exampleQuestions: examples,
       status: 'active',
     };
   }
 
-  const title = `Answer "${cluster.topic}" questions in your knowledge base`;
-  const description =
-    `Visitors asked about "${cluster.topic}" and the agent could not answer. ` +
+  const title = capSuggestionTitle(`Answer "${topic}" questions in your knowledge base`);
+  const description = capSuggestionDescription(
+    `Visitors asked about "${topic}" and the agent could not answer. ` +
     (examples.length
       ? `Examples: ${examples.map((q) => `"${q}"`).join(' ')} `
       : '') +
-    'Write the answer once and approve it to add it to your knowledge base. Nothing is added without your approval.';
+    'Write the answer once and approve it to add it to your knowledge base. Nothing is added without your approval.',
+  );
   const id = randomUUID();
   const now = new Date().toISOString();
   db.prepare(
@@ -404,7 +533,7 @@ export function draftKbSuggestion(
   return {
     suggestionId: id,
     clusterId,
-    topic: cluster.topic,
+    topic,
     title,
     description,
     exampleQuestions: examples,
@@ -443,6 +572,7 @@ export async function approveKbSuggestion(
   if (answer.length < 3) {
     throw new Error('approveKbSuggestion: owner answer is required — KB is never auto-filled');
   }
+  assertOwnerAnswerSize(answer);
   if (typeof input.kbWriter !== 'function') {
     throw new Error('approveKbSuggestion: kbWriter is required');
   }
@@ -459,45 +589,66 @@ export async function approveKbSuggestion(
         .get(suggestion.cluster_id, input.tenantId) as any)
     : null;
   const examples = suggestion.cluster_id
-    ? (
+    ? capExampleQuestions(
         db
           .prepare(
             `SELECT question FROM unanswered_questions
               WHERE tenant_id = ? AND cluster_id = ? AND resolved_at IS NULL
               ORDER BY created_at DESC LIMIT 3`,
           )
-          .all(input.tenantId, suggestion.cluster_id) as any[]
-      ).map((e) => e.question as string)
+          .all(input.tenantId, suggestion.cluster_id) as any[],
+      )
     : [];
 
-  await input.kbWriter({
-    tenantId: input.tenantId,
-    suggestionId: input.suggestionId,
-    title: suggestion.title,
-    answer,
-    topic: cluster?.topic || 'general',
-    exampleQuestions: examples,
-  });
-
-  db.prepare("UPDATE knowledge_suggestions SET status = 'applied' WHERE id = ? AND tenant_id = ?").run(
-    input.suggestionId,
-    input.tenantId,
-  );
+  // Atomic claim BEFORE kbWriter: the read above is only for error
+  // messages/title/examples. Two concurrent approves (double-click, two
+  // tabs) both pass that read; exactly one wins this UPDATE, the loser
+  // gets 'not active' and never reaches kbWriter (whose own dedupe is
+  // check-then-write). A dismiss racing the claim likewise loses, so a
+  // dismissed suggestion can never be flipped to applied behind the
+  // owner. Status CHECK allows only active/applied/dismissed, so the
+  // claim is 'applied' itself, reverted to 'active' if kbWriter throws
+  // (plan limit etc.) so the owner can retry. A process crash mid-write
+  // leaves 'applied' with the cluster still open — re-draftable, and no
+  // duplicate KB document, which is the safer side to fail on.
+  const claim = db
+    .prepare(
+      "UPDATE knowledge_suggestions SET status = 'applied' WHERE id = ? AND tenant_id = ? AND status = 'active'",
+    )
+    .run(input.suggestionId, input.tenantId);
+  if (changesOf(claim) !== 1) {
+    throw new Error('approveKbSuggestion: suggestion is no longer active, not active');
+  }
+  try {
+    await input.kbWriter({
+      tenantId: input.tenantId,
+      suggestionId: input.suggestionId,
+      title: capSuggestionTitle(suggestion.title),
+      answer,
+      topic: capTopic(cluster?.topic) || 'general',
+      exampleQuestions: examples,
+    });
+  } catch (err) {
+    try {
+      db.prepare(
+        "UPDATE knowledge_suggestions SET status = 'active' WHERE id = ? AND tenant_id = ? AND status = 'applied'",
+      ).run(input.suggestionId, input.tenantId);
+    } catch { /* best effort — original error is the one that matters */ }
+    throw err;
+  }
   let resolvedQuestions = 0;
   if (suggestion.cluster_id) {
-    const open = db
-      .prepare(
-        `SELECT id FROM unanswered_questions
-          WHERE tenant_id = ? AND cluster_id = ? AND resolved_at IS NULL`,
-      )
-      .all(input.tenantId, suggestion.cluster_id) as any[];
+    // One bulk UPDATE, not SELECT-all + one UPDATE per open question: a
+    // hot cluster can hold thousands of open rows and approve must stay
+    // O(1) statements. resolved_at IS NULL keeps it idempotent/race-safe;
+    // changesOf is the exact resolved count for resolution_count.
     const now = new Date().toISOString();
-    for (const q of open) {
-      db.prepare(
-        "UPDATE unanswered_questions SET resolved_at = ?, escalation_status = 'resolved' WHERE id = ? AND tenant_id = ?",
-      ).run(now, q.id, input.tenantId);
-      resolvedQuestions += 1;
-    }
+    const r = db
+      .prepare(
+        "UPDATE unanswered_questions SET resolved_at = ?, escalation_status = 'resolved' WHERE tenant_id = ? AND cluster_id = ? AND resolved_at IS NULL",
+      )
+      .run(now, input.tenantId, suggestion.cluster_id);
+    resolvedQuestions = changesOf(r);
     if (resolvedQuestions > 0) {
       db.prepare(
         'UPDATE unanswered_question_clusters SET resolution_count = COALESCE(resolution_count, 0) + ? WHERE id = ? AND tenant_id = ?',
@@ -507,16 +658,23 @@ export async function approveKbSuggestion(
   return { suggestionId: input.suggestionId, resolvedQuestions };
 }
 
-/** Dismiss a draft. Never touches the KB. Tenant-scoped. */
+/** Dismiss a draft. Never touches the KB. Tenant-scoped. Only an ACTIVE
+ *  suggestion can be dismissed: dismissing an applied one would rewrite
+ *  history and make the gap re-draftable under a new suggestionId (the
+ *  kbWriter dedupe could not catch the duplicate), and dismissing during
+ *  an in-flight approve must lose to the approve claim. */
 export function dismissKbSuggestion(db: QualityDb, tenantId: string, suggestionId: string): void {
+  const r = db
+    .prepare(
+      "UPDATE knowledge_suggestions SET status = 'dismissed' WHERE id = ? AND tenant_id = ? AND status = 'active'",
+    )
+    .run(suggestionId, tenantId);
+  if (changesOf(r) === 1) return;
   const suggestion = db
-    .prepare('SELECT id FROM knowledge_suggestions WHERE id = ? AND tenant_id = ?')
+    .prepare('SELECT status FROM knowledge_suggestions WHERE id = ? AND tenant_id = ?')
     .get(suggestionId, tenantId) as any;
   if (!suggestion) throw new Error('dismissKbSuggestion: suggestion not found for tenant');
-  db.prepare("UPDATE knowledge_suggestions SET status = 'dismissed' WHERE id = ? AND tenant_id = ?").run(
-    suggestionId,
-    tenantId,
-  );
+  throw new Error(`dismissKbSuggestion: suggestion is ${suggestion.status}, not active`);
 }
 
 /** Minimal async surface (AsyncSqlDatabase from saas-core satisfies this).
@@ -530,8 +688,17 @@ export interface QualityAsyncDb {
   exec(sql: string): Promise<void>;
 }
 
-export async function ensureKnowledgeQualitySchemaAsync(db: QualityAsyncDb): Promise<void> {
-  await db.exec(`
+/** Async twin of the sync memo above: one in-flight DDL promise per db
+ *  instance, shared by concurrent first calls (no DDL race between
+ *  simultaneous first turns); evicted on failure so the next call
+ *  retries instead of replaying a cached rejection forever. */
+const schemaReadyAsync = new WeakMap<object, Promise<void>>();
+
+export function ensureKnowledgeQualitySchemaAsync(db: QualityAsyncDb): Promise<void> {
+  const existing = schemaReadyAsync.get(db);
+  if (existing) return existing;
+  const pending = (async () => {
+    await db.exec(`
     CREATE TABLE IF NOT EXISTS conversation_quality_turns (
       id TEXT PRIMARY KEY,
       tenant_id TEXT NOT NULL,
@@ -551,11 +718,17 @@ export async function ensureKnowledgeQualitySchemaAsync(db: QualityAsyncDb): Pro
     CREATE INDEX IF NOT EXISTS idx_quality_turns_tenant_conversation
       ON conversation_quality_turns(tenant_id, conversation_id);
   `);
+  })();
+  schemaReadyAsync.set(db, pending);
+  pending.catch(() => {
+    if (schemaReadyAsync.get(db) === pending) schemaReadyAsync.delete(db);
+  });
+  return pending;
 }
 
 /**
- * Async-pool mirror of recordTurnQuality (production wiring path, still
- * UNWIRED until ship approval + gates). Identical semantics: quality row
+ * Async-pool mirror of recordTurnQuality (production wiring path:
+ * chat.ts calls it fire-and-forget via wiring.ts, flag default OFF). Identical semantics: quality row
  * always, gap capture only for owner-fixable gaps, cluster keyed by the
  * per-vertical topic, every statement tenant-scoped. Unlike
  * UnansweredQuestionRepository.captureAsync it does NOT re-derive the
@@ -643,47 +816,40 @@ export async function rankedKnowledgeGapsAsync(
   opts: { limit?: number; now?: Date } = {},
 ): Promise<RankedKnowledgeGap[]> {
   if (!tenantId) throw new Error('rankedKnowledgeGapsAsync: tenantId is required');
-  const limit = Math.min(Math.max(opts.limit ?? 20, 1), 100);
+  const limit = clampBoundedInt(opts.limit, 20, 1, 100);
   const nowMs = (opts.now ?? new Date()).getTime();
-  const clusters = await db.query<any>(
-    `SELECT c.id AS cluster_id, c.topic AS topic,
-            COUNT(q.id) AS total_count,
-            SUM(CASE WHEN q.resolved_at IS NULL THEN 1 ELSE 0 END) AS open_count,
-            MAX(q.created_at) AS last_seen_at
-       FROM unanswered_question_clusters c
-       JOIN unanswered_questions q
-         ON q.cluster_id = c.id AND q.tenant_id = c.tenant_id
-      WHERE c.tenant_id = ?
-      GROUP BY c.id, c.topic
-     HAVING SUM(CASE WHEN q.resolved_at IS NULL THEN 1 ELSE 0 END) > 0`,
-    [tenantId],
-  );
-  const ranked: RankedKnowledgeGap[] = [];
-  for (const row of clusters) {
+  const clusters = await db.query<any>(RANKED_GAPS_SQL, [tenantId, RANKED_GAP_CANDIDATE_MAX]);
+  // Rank first, examples only for the returned page (see sync twin: the
+  // per-cluster examples query before slicing was an unbounded N+1).
+  const ranked: RankedKnowledgeGap[] = clusters.map((row) => {
     const openCount = Number(row.open_count) || 0;
     const lastSeenMs = row.last_seen_at ? Date.parse(row.last_seen_at) : NaN;
     const ageDays = Number.isFinite(lastSeenMs)
       ? Math.max(0, (nowMs - lastSeenMs) / 86_400_000)
       : 30;
     const rankScore = openCount * (1 + 1 / (1 + ageDays / 7));
-    const examples = await db.query<any>(
-      `SELECT question FROM unanswered_questions
-        WHERE tenant_id = ? AND cluster_id = ? AND resolved_at IS NULL
-        ORDER BY created_at DESC LIMIT 3`,
-      [tenantId, row.cluster_id],
-    );
-    ranked.push({
+    return {
       clusterId: row.cluster_id,
-      topic: row.topic,
+      topic: capTopic(row.topic),
       openCount,
       totalCount: Number(row.total_count) || 0,
       lastSeenAt: row.last_seen_at || null,
       rankScore: Math.round(rankScore * 100) / 100,
-      exampleQuestions: examples.map((e) => e.question),
-    });
-  }
+      exampleQuestions: [] as string[],
+    };
+  });
   ranked.sort((a, b) => b.rankScore - a.rankScore || b.openCount - a.openCount);
-  return ranked.slice(0, limit);
+  const page = ranked.slice(0, limit);
+  for (const gap of page) {
+    const examples = await db.query<any>(
+      `SELECT question FROM unanswered_questions
+        WHERE tenant_id = ? AND cluster_id = ? AND resolved_at IS NULL
+        ORDER BY created_at DESC LIMIT 3`,
+      [tenantId, gap.clusterId],
+    );
+    gap.exampleQuestions = capExampleQuestions(examples);
+  }
+  return page;
 }
 
 function toConversationQuality(
@@ -733,7 +899,7 @@ export async function qualitySummaryAsync(
 ): Promise<QualitySummary> {
   if (!tenantId) throw new Error('qualitySummaryAsync: tenantId is required');
   await ensureKnowledgeQualitySchemaAsync(db);
-  const days = Math.min(Math.max(opts.days ?? 7, 1), 90);
+  const days = clampBoundedInt(opts.days, 7, 1, 90);
   const since = new Date((opts.now ?? new Date()).getTime() - days * 86_400_000).toISOString();
   const row = await db.get<any>(
     `SELECT COUNT(*) AS turns,
@@ -748,19 +914,14 @@ export async function qualitySummaryAsync(
       WHERE tenant_id = ? AND created_at >= ?`,
     [tenantId, since],
   );
-  const worstRows = await db.query<any>(
-    `SELECT conversation_id FROM conversation_quality_turns
-      WHERE tenant_id = ? AND created_at >= ?
-      GROUP BY conversation_id
-      ORDER BY AVG(score) ASC, COUNT(*) DESC
-      LIMIT ?`,
-    [tenantId, since, Math.min(Math.max(opts.worstLimit ?? 10, 1), 50)],
-  );
-  const worstConversations: ConversationQuality[] = [];
-  for (const r of worstRows) {
-    const c = await conversationQualityAsync(db, tenantId, r.conversation_id);
-    if (c !== null) worstConversations.push(c);
-  }
+  const worstRows = await db.query<any>(WORST_CONVERSATIONS_SQL, [
+    tenantId,
+    since,
+    clampBoundedInt(opts.worstLimit, 10, 1, 50),
+  ]);
+  const worstConversations = worstRows
+    .map((r) => toConversationQuality(r.conversation_id, r))
+    .filter((c): c is ConversationQuality => c !== null);
   return {
     tenantId,
     days,
@@ -790,36 +951,38 @@ export async function draftKbSuggestionAsync(
     [clusterId, tenantId],
   );
   if (!cluster) throw new Error('draftKbSuggestionAsync: cluster not found for tenant');
-  const examples = (
+  const topic = capTopic(cluster.topic);
+  const examples = capExampleQuestions(
     await db.query<any>(
       `SELECT question FROM unanswered_questions
         WHERE tenant_id = ? AND cluster_id = ? AND resolved_at IS NULL
         ORDER BY created_at DESC LIMIT 3`,
       [tenantId, clusterId],
-    )
-  ).map((e) => e.question as string);
+    ),
+  );
   const existing = await db.get<any>(
     `SELECT * FROM knowledge_suggestions
       WHERE tenant_id = ? AND cluster_id = ? AND status = 'active'
-      ORDER BY created_at DESC LIMIT 1`,
+      ORDER BY created_at ASC, id ASC LIMIT 1`,
     [tenantId, clusterId],
   );
   if (existing) {
     return {
       suggestionId: existing.id,
       clusterId,
-      topic: cluster.topic,
-      title: existing.title,
-      description: existing.description || '',
+      topic,
+      title: capSuggestionTitle(existing.title),
+      description: capSuggestionDescription(existing.description),
       exampleQuestions: examples,
       status: 'active',
     };
   }
-  const title = `Answer "${cluster.topic}" questions in your knowledge base`;
-  const description =
-    `Visitors asked about "${cluster.topic}" and the agent could not answer. ` +
-    (examples.length ? `Examples: ${examples.map((q) => `"${q}"`).join(' ')} ` : '') +
-    'Write the answer once and approve it to add it to your knowledge base. Nothing is added without your approval.';
+  const title = capSuggestionTitle(`Answer "${topic}" questions in your knowledge base`);
+  const description = capSuggestionDescription(
+    `Visitors asked about "${topic}" and the agent could not answer. ` +
+      (examples.length ? `Examples: ${examples.map((q) => `"${q}"`).join(' ')} ` : '') +
+      'Write the answer once and approve it to add it to your knowledge base. Nothing is added without your approval.',
+  );
   const id = randomUUID();
   const now = new Date().toISOString();
   await db.run(
@@ -837,7 +1000,38 @@ export async function draftKbSuggestionAsync(
       now,
     ],
   );
-  return { suggestionId: id, clusterId, topic: cluster.topic, title, description, exampleQuestions: examples, status: 'active' };
+  // Concurrent drafts both pass the existing-check above and both insert.
+  // Converge deterministically: the earliest active suggestion (created_at,
+  // id tiebreak — both racers compute the same winner) survives; the loser
+  // deletes its own still-active row and returns the winner, so one cluster
+  // never carries two active suggestions an owner could approve twice under
+  // different suggestionIds. If our row was already claimed (applied) in the
+  // meantime the guarded delete touches nothing and we return our own draft.
+  const actives = await db.query<any>(
+    `SELECT * FROM knowledge_suggestions
+      WHERE tenant_id = ? AND cluster_id = ? AND status = 'active'
+      ORDER BY created_at ASC, id ASC`,
+    [tenantId, clusterId],
+  );
+  const winner = actives[0];
+  if (winner && winner.id !== id) {
+    const removed = await db.run(
+      "DELETE FROM knowledge_suggestions WHERE id = ? AND tenant_id = ? AND status = 'active'",
+      [id, tenantId],
+    );
+    if (changesOf(removed) === 1) {
+      return {
+        suggestionId: winner.id,
+        clusterId,
+        topic,
+        title: capSuggestionTitle(winner.title),
+        description: capSuggestionDescription(winner.description),
+        exampleQuestions: examples,
+        status: 'active',
+      };
+    }
+  }
+  return { suggestionId: id, clusterId, topic, title, description, exampleQuestions: examples, status: 'active' };
 }
 
 /** Async mirror of approveKbSuggestion — still the ONLY KB-writing path,
@@ -851,6 +1045,7 @@ export async function approveKbSuggestionAsync(
   if (answer.length < 3) {
     throw new Error('approveKbSuggestionAsync: owner answer is required — KB is never auto-filled');
   }
+  assertOwnerAnswerSize(answer);
   if (typeof input.kbWriter !== 'function') {
     throw new Error('approveKbSuggestionAsync: kbWriter is required');
   }
@@ -869,42 +1064,52 @@ export async function approveKbSuggestionAsync(
       )
     : null;
   const examples = suggestion.cluster_id
-    ? (
+    ? capExampleQuestions(
         await db.query<any>(
           `SELECT question FROM unanswered_questions
             WHERE tenant_id = ? AND cluster_id = ? AND resolved_at IS NULL
             ORDER BY created_at DESC LIMIT 3`,
           [input.tenantId, suggestion.cluster_id],
-        )
-      ).map((e) => e.question as string)
+        ),
+      )
     : [];
-  await input.kbWriter({
-    tenantId: input.tenantId,
-    suggestionId: input.suggestionId,
-    title: suggestion.title,
-    answer,
-    topic: cluster?.topic || 'general',
-    exampleQuestions: examples,
-  });
-  await db.run("UPDATE knowledge_suggestions SET status = 'applied' WHERE id = ? AND tenant_id = ?", [
-    input.suggestionId,
-    input.tenantId,
-  ]);
+  // Atomic claim before kbWriter — see approveKbSuggestion for the full
+  // rationale (concurrent approve/dismiss, revert on kbWriter failure).
+  const claim = await db.run(
+    "UPDATE knowledge_suggestions SET status = 'applied' WHERE id = ? AND tenant_id = ? AND status = 'active'",
+    [input.suggestionId, input.tenantId],
+  );
+  if (changesOf(claim) !== 1) {
+    throw new Error('approveKbSuggestionAsync: suggestion is no longer active, not active');
+  }
+  try {
+    await input.kbWriter({
+      tenantId: input.tenantId,
+      suggestionId: input.suggestionId,
+      title: capSuggestionTitle(suggestion.title),
+      answer,
+      topic: capTopic(cluster?.topic) || 'general',
+      exampleQuestions: examples,
+    });
+  } catch (err) {
+    try {
+      await db.run(
+        "UPDATE knowledge_suggestions SET status = 'active' WHERE id = ? AND tenant_id = ? AND status = 'applied'",
+        [input.suggestionId, input.tenantId],
+      );
+    } catch { /* best effort — original error is the one that matters */ }
+    throw err;
+  }
   let resolvedQuestions = 0;
   if (suggestion.cluster_id) {
-    const open = await db.query<any>(
-      `SELECT id FROM unanswered_questions
-        WHERE tenant_id = ? AND cluster_id = ? AND resolved_at IS NULL`,
-      [input.tenantId, suggestion.cluster_id],
-    );
+    // One bulk UPDATE (see sync twin) — O(1) statements however many
+    // open questions the cluster holds.
     const now = new Date().toISOString();
-    for (const q of open) {
-      await db.run(
-        "UPDATE unanswered_questions SET resolved_at = ?, escalation_status = 'resolved' WHERE id = ? AND tenant_id = ?",
-        [now, q.id, input.tenantId],
-      );
-      resolvedQuestions += 1;
-    }
+    const r = await db.run(
+      "UPDATE unanswered_questions SET resolved_at = ?, escalation_status = 'resolved' WHERE tenant_id = ? AND cluster_id = ? AND resolved_at IS NULL",
+      [now, input.tenantId, suggestion.cluster_id],
+    );
+    resolvedQuestions = changesOf(r);
     if (resolvedQuestions > 0) {
       await db.run(
         'UPDATE unanswered_question_clusters SET resolution_count = COALESCE(resolution_count, 0) + ? WHERE id = ? AND tenant_id = ?',
@@ -915,19 +1120,21 @@ export async function approveKbSuggestionAsync(
   return { suggestionId: input.suggestionId, resolvedQuestions };
 }
 
-/** Async mirror of dismissKbSuggestion. Never touches the KB. */
+/** Async mirror of dismissKbSuggestion — active-only, never touches KB. */
 export async function dismissKbSuggestionAsync(
   db: QualityAsyncDb,
   tenantId: string,
   suggestionId: string,
 ): Promise<void> {
+  const r = await db.run(
+    "UPDATE knowledge_suggestions SET status = 'dismissed' WHERE id = ? AND tenant_id = ? AND status = 'active'",
+    [suggestionId, tenantId],
+  );
+  if (changesOf(r) === 1) return;
   const suggestion = await db.get<any>(
-    'SELECT id FROM knowledge_suggestions WHERE id = ? AND tenant_id = ?',
+    'SELECT status FROM knowledge_suggestions WHERE id = ? AND tenant_id = ?',
     [suggestionId, tenantId],
   );
   if (!suggestion) throw new Error('dismissKbSuggestionAsync: suggestion not found for tenant');
-  await db.run("UPDATE knowledge_suggestions SET status = 'dismissed' WHERE id = ? AND tenant_id = ?", [
-    suggestionId,
-    tenantId,
-  ]);
+  throw new Error(`dismissKbSuggestionAsync: suggestion is ${suggestion.status}, not active`);
 }

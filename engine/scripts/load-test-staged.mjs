@@ -77,6 +77,8 @@ export const DEFAULT_SETTLE_SECONDS = 65; // > 60s limiter window
 export const DEFAULT_QUESTION = 'how much does it cost per month?'; // exact 2026-12-20 failing question
 export const MIN_WARM_UPTIME_SECONDS = 120; // below this the instance just cold-woke / restarted
 export const MAX_HEALTH_MS = 10_000; // a health sample slower than this is a cold wake or a stall, not a warm origin
+export const MAX_SETTLE_SECONDS = 3600; // beyond this the run is not a gate retest, it is a hang
+export const MAX_RESPONSE_BYTES = 2_000_000; // chat/health/mint JSON is KBs; an unbounded body read OOMs the harness
 
 export const ABORT = {
   maxErrorRate: 0.05,
@@ -117,30 +119,812 @@ export function parseStages(raw) {
   return stages;
 }
 
+/** The load gate is exactly stage 5 -> 10. --stages 1 (or 5 alone)
+ *  printed ALL STAGES PASS exit 0 on 3 turns — a sub-gate run that
+ *  reads exactly like the gate verdict in a report (team3 2232 mock).
+ *  Non-localhost runs must be the gate sequence; localhost non-gate
+ *  runs finish with a NON-GATE label, never ALL STAGES PASS. */
+export function isGateStages(stages) {
+  return Array.isArray(stages) && stages.length === 2 && stages[0] === 5 && stages[1] === 10;
+}
+
+/** Exact JSON media type (params allowed). /^application\/json\b/
+ *  also matched application/json-patch — a different media type
+ *  carrying JSON text PASSed every content-type check (team3 0432). */
+export function isJsonContentType(contentType) {
+  return typeof contentType === 'string' && /^application\/json\s*(;.*)?$/i.test(contentType);
+}
+
+/** Cache-served response headers. Only HIT/Age were judged:
+ *  x-vercel-cache: STALE (and cf-cache-status STALE/REVALIDATED/
+ *  UPDATING) on chat/health/mint PASSed — a stale cached replay
+ *  is not the live origin answering (team3 1232 mock). MISS/
+ *  BYPASS/DYNAMIC/EXPIRED mean the origin was consulted. */
+export function isCacheServedHeaders(headers) {
+  if (!headers) return false;
+  const vercel = String(headers['x-vercel-cache'] ?? '').trim().toLowerCase();
+  const cf = String(headers['cf-cache-status'] ?? '').trim().toLowerCase();
+  // Other CDNs' hit headers (x-cache: Hit from cloudfront,
+  // x-cache-status/x-proxy-cache: HIT) and a garbage Age ('abc'
+  // -> NaN, not > 0) PASSed as live origin (team3 1432 mock).
+  const other = ['x-cache', 'x-cache-status', 'x-proxy-cache']
+    .map((h) => String(headers[h] ?? '').trim().toLowerCase());
+  const age = headers.age;
+  return ['hit', 'stale', 'prerender', 'revalidated'].includes(vercel)
+    || ['hit', 'stale', 'revalidated', 'updating'].includes(cf)
+    || other.some((v) => /(^|[\s:,])hit\b/.test(v) || v === 'stale')
+    || (age !== undefined && age !== '' && (!/^\d+$/.test(String(age).trim()) || Number(age) > 0));
+}
+
+/** Widget-token mint verdict, or null. Mint status was never checked:
+ *  a 500 mint carrying {token} — and a 200 mint with token:{...} /
+ *  token:12345, coerced into the x-widget-token header — both PASSed
+ *  a full stage against a mock that accepted anything (team3 2232).
+ *  The real mint (widget.ts) always returns {token, tenantId,
+ *  expiresIn:1800} as JSON; a 200 {token, expiresIn:0} with no
+ *  tenantId and a text/html content-type PASSed too (team3 0232). */
+/** Widget-token structure/payload verdict, or null. The real token
+ *  (widget.ts generateWidgetToken) is base64url({tenantId,
+ *  type:'widget', aud:origin, iat, exp:iat+1800}) + '.' + hex64 HMAC.
+ *  Charset alone PASSed 'abc.def', an already-expired token, a token
+ *  minted for a different tenant than the mint body claims, and a
+ *  token bound to a different origin — all forwarded as
+ *  x-widget-token against an accept-all mock (team3 0632). The
+ *  payload segment is unsigned-readable by design; decoding it here
+ *  judges binding/expiry, the server still verifies the HMAC.
+ *  tenantId compares to the MINT BODY tenantId (both are the
+ *  resolved id), never to the requested slug. */
+export function widgetTokenReason(token, { tenantId, origin } = {}) {
+  const bad = (why) => `widget token ${why} — not this API's mint, setup is wrong, not a load result`;
+  if (typeof token !== 'string' || !token.trim()) return bad('is missing/not a string');
+  const parts = token.split('.');
+  if (parts.length !== 2 || !/^[A-Za-z0-9_-]+$/.test(parts[0]) || !/^[0-9a-f]{64}$/.test(parts[1])) {
+    return bad('is not JWT-shaped (base64url payload + hex64 signature)');
+  }
+  let payload;
+  try { payload = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')); } catch { return bad('payload segment is not base64url JSON'); }
+  // Extra payload keys (admin:true) PASSed; the real mint signs
+  // exactly {tenantId,type,aud,iat,exp} (team3 1232 mock).
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)
+      || Object.keys(payload).some((k) => !['tenantId', 'type', 'aud', 'iat', 'exp'].includes(k))) {
+    return bad('payload carries keys beyond tenantId/type/aud/iat/exp — not this API\'s mint');
+  }
+  if (payload.type !== 'widget') {
+    return bad(`payload type=${JSON.stringify(payload?.type ?? null)} is not 'widget'`);
+  }
+  if (typeof payload.tenantId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(payload.tenantId)) {
+    return bad(`payload tenantId=${JSON.stringify(payload.tenantId ?? null)} is not a tenant id/slug`);
+  }
+  if (tenantId !== undefined && payload.tenantId !== tenantId) {
+    return bad(`payload tenantId=${JSON.stringify(payload.tenantId)} != mint tenantId=${JSON.stringify(tenantId)} — token bound to a different tenant than the mint claims`);
+  }
+  if (origin !== undefined && payload.aud !== origin) {
+    return bad(`payload aud=${JSON.stringify(payload.aud ?? null)} != origin ${JSON.stringify(origin)} — token bound to a different origin`);
+  }
+  const now = Math.floor(Date.now() / 1000);
+  // Real mint TTL is exactly 1800s; an 86400s token beside
+  // expiresIn:1800 PASSed (team3 0832 mock). 2100 allows clock
+  // rounding, nothing like a day-long replayable token.
+  if (!Number.isInteger(payload.iat) || !Number.isInteger(payload.exp)
+      || payload.exp - payload.iat < 60 || payload.exp - payload.iat > 2_100) {
+    return bad(`payload iat/exp (${JSON.stringify(payload.iat ?? null)}/${JSON.stringify(payload.exp ?? null)}) is not a sane TTL — real mint is 1800s`);
+  }
+  if (payload.iat > now + 300) return bad('payload iat is in the future — clock or mint is wrong');
+  if (payload.exp - now < 60) return bad('is already expired (or dies within 60s) — stage would 401 mid-run, not a load result');
+  return null;
+}
+
+export function mintReason(mint, origin) {
+  // Cache-served mint (HIT/Age) PASSed: a replayed token response
+  // is not the live mint answering (team3 0832 mock).
+  if (isCacheServedHeaders(mint?.headers)) {
+    return 'public-token mint was cache-served (cache HIT/STALE/Age header) — replayed response, not the live mint, setup is wrong, not a load result';
+  }
+  if (!mint || mint.status !== 200) {
+    return `public-token mint returned ${mint?.status ?? 'no response'} — tenant/origin setup is wrong, not a load result`;
+  }
+  // contentType null = header absent on a real response (res.json
+  // always sets it); only undefined (unit fixture) is unjudged.
+  // A headerless mint/health/chat PASSed (team3 1432 mock).
+  if (mint.contentType === null || (mint.contentType != null && !isJsonContentType(mint.contentType))) {
+    return `public-token mint returned content-type ${JSON.stringify(mint.contentType)} — not the JSON API, tenant/origin setup is wrong, not a load result`;
+  }
+  if (typeof mint.body?.token !== 'string' || !mint.body.token.trim()) {
+    return 'public-token mint returned 200 without a non-empty string token — tenant/origin setup is wrong, not a load result';
+  }
+  if (typeof mint.body?.tenantId !== 'string' || !mint.body.tenantId.trim()) {
+    return 'public-token mint returned 200 without a tenantId — token is not bound to a tenant, setup is wrong, not a load result';
+  }
+  if (mint.body.tenantId.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(mint.body.tenantId)) {
+    return `public-token mint tenantId=${JSON.stringify(mint.body.tenantId)} is not a tenant id/slug — token bound to garbage, setup is wrong, not a load result`;
+  }
+  // error/success keys beside a token PASSed; real mint body is
+  // exactly {token, tenantId, expiresIn} (team3 0832 mock).
+  if (mint.body && ('error' in mint.body || 'code' in mint.body
+      || ('success' in mint.body && mint.body.success !== true))) {
+    return 'public-token mint 200 carries error/code/success-false keys — not this API\'s mint, setup is wrong, not a load result';
+  }
+  // degraded:true/note beside a token PASSed; real mint body is
+  // exactly {token, tenantId, expiresIn} (team3 1032 mock).
+  if (mint.body && Object.keys(mint.body).some((k) => !['token', 'tenantId', 'expiresIn'].includes(k))) {
+    return 'public-token mint 200 carries keys beyond token/tenantId/expiresIn — not this API\'s mint, setup is wrong, not a load result';
+  }
+  if (!Number.isInteger(mint.body?.expiresIn) || mint.body.expiresIn < 60 || mint.body.expiresIn > 2_100) {
+    return `public-token mint expiresIn=${JSON.stringify(mint.body?.expiresIn ?? null)} — real mint is 1800s; a dead, fractional, or effectively-never-expiring token is not this API's mint, setup is wrong, not a load result`;
+  }
+  // "not a jwt!!" (0432) and well-formed-but-wrong tokens (expired /
+  // other tenant / other origin, 0632) both PASSed on charset alone.
+  const tokenBad = widgetTokenReason(mint.body.token, { tenantId: mint.body.tenantId, origin });
+  if (tokenBad) return `public-token mint ${tokenBad}`;
+  // expiresIn must describe THIS token: expiresIn:1800 beside a
+  // token whose exp-iat was 86400 PASSed (team3 0832 mock).
+  try {
+    const payload = JSON.parse(Buffer.from(mint.body.token.split('.')[0], 'base64url').toString('utf8'));
+    if (payload.exp - payload.iat !== mint.body.expiresIn) {
+      return `public-token mint expiresIn=${mint.body.expiresIn} != token TTL ${payload.exp - payload.iat}s — mint body does not describe this token, setup is wrong, not a load result`;
+    }
+  } catch { return 'public-token mint token payload unreadable — setup is wrong, not a load result'; }
+  return null;
+}
+
+/** Origin shape, or an error string. --origin was only protocol-
+ *  checked: credentials in it printed verbatim into the run log
+ *  (same leak --base was fixed for) and a path origin is not an
+ *  Origin header value at all (team3 0232 dry-run). */
+export function originUrlError(origin) {
+  let url;
+  try { url = new URL(origin); } catch { return '--origin is not a valid URL (value not echoed: it may carry credentials)'; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return `--origin protocol ${url.protocol} is not http/https`;
+  if (url.username || url.password) return '--origin must not carry credentials (they would print into the run log)';
+  if (url.pathname !== '/' && url.pathname !== '') return `--origin path ${JSON.stringify(url.pathname)} — an Origin is scheme://host[:port] only`;
+  if (url.search || url.hash) return '--origin must not carry a query string or fragment';
+  return null;
+}
+
+/** Tenant slug shape, or an error string. The tenant prints raw in
+ *  the header and in the bound verdict line: a newline tenant
+ *  forged a bare "ALL STAGES PASS (base=fake ...)" line into the
+ *  log before any request was sent (team3 0232 dry-run). Real
+ *  tenant ids/slugs are [A-Za-z0-9._-]. */
+export function tenantError(tenant) {
+  if (!tenant) return null; // unset is refused separately, after dry-run
+  if (tenant.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(tenant)) {
+    return `--tenant ${JSON.stringify(tenant)} is not a tenant id/slug ([A-Za-z0-9._-], max 128) — refusing to print it into the run log`;
+  }
+  return null;
+}
+
+/** Settle seconds, or null. Number('Infinity') passed the
+ *  non-localhost `settle < 65` check (Infinity is not < 65) and
+ *  setTimeout(Infinity) collapses to 1ms with a TimeoutOverflow
+ *  warning — stage 10 would start inside the 20/min/IP limiter
+ *  window while the log printed "waiting Infinitys" (team3 0032
+ *  mock: full 5,10 run finished in 4.2s). Same for any settle
+ *  whose ms overflow a signed 32-bit timer (>~24.8 days). */
+export function parseSettleSeconds(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || n > MAX_SETTLE_SECONDS) return null;
+  return n;
+}
+
+/** Visitor-question shape, or an error string. A 5000-char
+ *  --question PASSed a full stage: that measures a payload-size
+ *  path, not the visitor pricing turn the gate describes, and
+ *  control chars forge log lines (team3 0832 mock). */
+export function questionError(question) {
+  if (typeof question !== 'string' || !question.trim()) return '--question is blank — a verdict must describe a real visitor question';
+  if (question.length > 2_000) return `--question is ${question.length} chars (max 2000) — the gate measures a visitor turn, not a payload flood`;
+  if (/[\u0000-\u001f\u007f]/.test(question)) return '--question carries control characters — refusing to print/send it';
+  return null;
+}
+
+/** Non-localhost gate binding, or an error string. A prod dry-run
+ *  plan with --origin https://evil.example --question hi printed
+ *  clean: the verdict line bound base/commit/tenant/stages but
+ *  not the origin the token was bound to or the question asked,
+ *  so a cheap greeting from a foreign origin could be recorded
+ *  as the homepage pricing gate (team3 1032). The gate is the
+ *  homepage tenant on the base origin answering the exact
+ *  2026-12-20 failing question. Localhost smoke is unbound. */
+export function gateBindingReason({ base, origin, question }) {
+  if (isLocalhost(base)) return null;
+  let baseOrigin;
+  try { baseOrigin = new URL(base).origin; } catch { return '--base is not a valid URL'; }
+  if (origin !== baseOrigin) {
+    return `--origin ${JSON.stringify(origin)} != base origin ${JSON.stringify(baseOrigin)} — a non-localhost gate run must describe the homepage widget on the base origin, not a foreign embed`;
+  }
+  if (question !== DEFAULT_QUESTION) {
+    return `--question ${JSON.stringify(question)} is not the gate question ${JSON.stringify(DEFAULT_QUESTION)} — a non-localhost verdict must describe the exact failing pricing turn, not a cheaper one`;
+  }
+  return null;
+}
+
+/** Mint tenant continuity across stages, or an error string.
+ *  Stage-10 re-mint resolving to a different tenant PASSed: half
+ *  the verdict described another tenant's pipeline (1032 mock). */
+export function mintTenantReason(prevTenantId, nextTenantId) {
+  if (prevTenantId && nextTenantId && prevTenantId !== nextTenantId) {
+    return `public-token mint tenantId changed ${JSON.stringify(prevTenantId)} -> ${JSON.stringify(nextTenantId)} between stages — verdict would describe two tenants, setup is wrong, not a load result`;
+  }
+  return null;
+}
+
+/** Supplied-token lifetime vs the run, or an error string. A
+ *  supplied token with 70s left passed the >=60s check, then
+ *  expired inside stage 10 after the 65s settle — a 401 setup
+ *  abort recorded as a load result (team3 1032). Minted tokens
+ *  re-mint per stage; a supplied one cannot. */
+export function suppliedTokenLifetimeReason(token, settleSeconds) {
+  let payload;
+  try { payload = JSON.parse(Buffer.from(String(token).split('.')[0], 'base64url').toString('utf8')); }
+  catch { return 'supplied BURFLOW_LOAD_TOKEN payload unreadable — setup is wrong, not a load result'; }
+  const remaining = payload.exp - Math.floor(Date.now() / 1000);
+  const needed = settleSeconds + 180;
+  if (!Number.isInteger(payload.exp) || remaining < needed) {
+    return `supplied BURFLOW_LOAD_TOKEN expires in ${remaining}s but settle+stages need >=${needed}s — it would die mid-run; mint a fresh token or drop BURFLOW_LOAD_TOKEN so the harness mints per stage`;
+  }
+  return null;
+}
+
+/** TRUST_PROXY proven state, or an error string. Detailed health
+ *  exposes checks.ops.trustProxyTwoHops (ship-stack ops batch),
+ *  but the harness never captured/judged it: a prod run could
+ *  PASS 5->10 while TRUST_PROXY!=2, because each stage alone is
+ *  under the shared 20/min/IP limiter — the visitor limiter
+ *  would still be broken (team3 1032 mock, trustproxy-false
+ *  PASSed). Non-localhost verdicts require it proven true;
+ *  localhost dev legitimately runs fewer hops. */
+export function trustProxyReason(sample) {
+  if (sample?.detailedChecks?.trustProxyTwoHops !== true) {
+    return `health detailed checks.ops.trustProxyTwoHops=${JSON.stringify(sample?.detailedChecks?.trustProxyTwoHops ?? null)} — TRUST_PROXY=2 is not proven live on this instance (Vercel rewrite + Render edge); a stage PASS under a shared per-IP limiter is not the load gate. Set TRUST_PROXY=2 on the Render service, let the restart settle, rerun`;
+  }
+  return null;
+}
+
+const VALUE_FLAGS = ['--base', '--stages', '--question', '--tenant', '--origin', '--settle-seconds', '--expect-commit'];
+const BOOL_FLAGS = ['--i-have-approval', '--dry-run', '--allow-cold'];
+
+/** Strict CLI parse: { values, flags, error }. The old indexOf
+ *  parse silently ignored unknown flags (--dryrun typo RAN the
+ *  stage, 15 chats), ignored --flag=value entirely (--stages=1
+ *  ran the default 5,10), took the first of duplicate flags
+ *  (--stages 5 --stages 1 ran 5), and swallowed the next flag as
+ *  a value (--tenant --stages 1 minted for tenant "--stages")
+ *  — team3 0032 mock, all exit 0. */
+export function parseCliArgs(args) {
+  const values = {};
+  const flags = new Set();
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const eq = arg.indexOf('=');
+    const name = eq > 0 ? arg.slice(0, eq) : arg;
+    if (BOOL_FLAGS.includes(name)) {
+      if (eq > 0) return { error: `${name} takes no value` };
+      if (flags.has(name)) return { error: `duplicate flag ${name}` };
+      flags.add(name);
+    } else if (VALUE_FLAGS.includes(name)) {
+      if (name in values) return { error: `duplicate flag ${name}` };
+      let value;
+      if (eq > 0) {
+        value = arg.slice(eq + 1);
+      } else {
+        value = args[i + 1];
+        if (value === undefined || value.startsWith('--')) {
+          return { error: `${name} needs a value (got ${value === undefined ? 'end of args' : value})` };
+        }
+        i++;
+      }
+      values[name] = value;
+    } else {
+      return { error: `unknown argument ${JSON.stringify(arg)} — refusing to guess (a typo must never run a load stage)` };
+    }
+  }
+  return { values, flags, error: null };
+}
+
+/** Base URL shape, or an error string. Credentials in the base
+ *  were printed verbatim into the run log (team3 0032 dry-run:
+ *  base=http://user:secretpass123@...), and a path/query/fragment
+ *  base silently produced /api paths under the wrong prefix. */
+export function baseUrlError(base) {
+  let url;
+  try { url = new URL(base); } catch { return '--base is not a valid URL (value not echoed: it may carry credentials)'; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return `--base protocol ${url.protocol} is not http/https`;
+  if (url.username || url.password) return '--base must not carry credentials (they would print into the run log)';
+  if (url.pathname !== '/' && url.pathname !== '') return `--base path ${JSON.stringify(url.pathname)} — the API mounts at /api on the origin root`;
+  if (url.search || url.hash) return '--base must not carry a query string or fragment';
+  return null;
+}
+
+/** Per-turn identity. Session AND idempotency key must be unique
+ *  per stage: stage 10 reused stage 5's sessions with the same
+ *  turnIndex keys, so 10 (session, key) pairs repeated — against
+ *  the real DB unique index on messages(conversation_id,
+ *  idempotency_key) those user-message inserts throw, the turn
+ *  answers persistence-degraded, and the harness still PASSed
+ *  (team3 0032 mock: dupSessionKeyPairs=10 of 33). Fresh sessions
+ *  per stage also keep stage 10 visitors, not returning stage-5
+ *  conversations with grown history. */
+export function turnIdentity(runId, stage, workerId, turnIndex) {
+  return {
+    sessionId: `loadtest-${runId}-s${stage}-${workerId}`,
+    idempotencyKey: `loadtest-${runId}-s${stage}-${turnIndex}`,
+  };
+}
+
 function percentile(sorted, p) {
   if (sorted.length === 0) return 0;
   return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)];
 }
 
+// Unavailable-bubble phrasing (mirrors turn-signals UNAVAILABLE_PATTERNS).
+// A 200 carrying this text WITHOUT isFallback counted as grounded and
+// PASSed a stage where every visitor got the unavailable bubble
+// (team3 2032 mock).
+export const UNAVAILABLE_PATTERNS = [
+  /temporarily unavailable/i,
+  /service is (currently )?unavailable/i,
+  /please try again (in a (moment|few minutes)|shortly|later)/i,
+  /abhi (service|system) (dastiyab|available) nahi/i,
+];
+
+// Template/serialization leaks in the answer text: a stage of
+// 'Starter is {{price}}/month (undefined, NaN) [object Object]'
+// counted grounded — visitors got a broken template, not a price
+// (team3 1432 mock).
+export const TEMPLATE_LEAK_PATTERNS = [
+  /\{\{[^}]+\}\}/, /\$\{[^}]+\}/, /\[object Object\]/,
+  /\bundefined\b/, /\bNaN\b/, /lorem ipsum/i, /\b(TODO|FIXME)\b/,
+];
+
+// Intercept strategies that answer WITHOUT the brain pipeline
+// (chat.ts crisis/opt-out/emergency/diagnosis/store-booking-block/
+// takeover paths carry no isFallback flag): a stage of cheap
+// intercepts PASSed as grounded load although the pipeline/DB/LLM
+// path under test never ran (team3 0032 mock: 15/15
+// emergency_redirect, stage PASS). Any *_fallback / *_redirect
+// strategy is likewise not a grounded answer.
+export const NON_ANSWER_STRATEGIES = new Set([
+  'crisis_redirect', 'emergency_redirect', 'diagnosis_redirect',
+  'opt_out', 'booking_not_available', 'human_takeover', 'human_handoff',
+  'error_fallback', 'deadline_fallback',
+]);
+
+export function isNonAnswerStrategy(strategy) {
+  return typeof strategy === 'string'
+    && (NON_ANSWER_STRATEGIES.has(strategy) || /_(fallback|redirect)$/.test(strategy));
+}
+
+// Every strategy a grounded turn can carry: orchestrator Strategy
+// union (types.ts) minus human_handoff, plus chat.ts booking/db
+// paths. An unknown snake_case strategy ('banana') PASSed as
+// grounded — snake_case shape is not evidence the brain pipeline
+// ran (team3 0632 mock).
+export const GROUNDED_STRATEGIES = new Set([
+  'answer', 'educate', 'clarify',
+  'retrieve_knowledge', 'qualify', 'trust_building',
+  'objection_handling', 'buying_discussion', 'booking',
+  'action_execution', 'cta',
+  'booking_request', 'db_record',
+]);
+// greeting / repair_confusion / close_conversation were grounded:
+// a stage of "Hi, how can I help?" — and the brain-threw repair
+// reply, whose isFallback flag chat.ts never puts in the payload —
+// PASSed the pricing gate without answering it (team3 1232 mock).
+
+// ConversationMood union (types.ts); stage = ConversationStage
+// union + chat.ts intercept stages + brain funnelStage values.
+export const KNOWN_MOODS = new Set([
+  'positive', 'neutral', 'confused', 'frustrated', 'skeptical',
+  'angry', 'hesitant', 'humorous', 'appreciative',
+]);
+export const KNOWN_STAGES = new Set([
+  'greeting', 'rapport', 'discovery', 'education', 'evaluation',
+  'qualification', 'buying_discussion', 'objection_handling',
+  'closing', 'booking', 'action_execution',
+  'store', 'interest', 'purchase_intent',
+]);
+// Intercept/finished stages (crisis/opt_out/emergency/safety/
+// handoff/human_handoff/finished) beside a grounded strategy
+// PASSed — those stages only accompany non-answer paths (1232).
+
+/** A grounded turn: string answer, no fallback/takeover/unavailable.
+ *  response:{...} / response:123 stringified to "[object Object]" /
+ *  "123" and counted grounded before (team3 2032 mock). A 200 that
+ *  also carries error/code (e.g. spend-cap shape at 200) counted
+ *  grounded too — the real grounded payload has neither (team3 2232).
+ *  Every real chat payload also echoes sessionId + conversationId
+ *  (chat.ts, all paths); a 200 echoing someone else's session with
+ *  no conversationId (cached/replayed/wrong-service body) counted
+ *  grounded before (team3 0032 mock). */
+const isPlainObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
+
+/** Core payload shape every real grounded/intercept path carries
+ *  (chat.ts main, booking_request, db_record, emergency, blocked,
+ *  opt_out): mood/stage strings, finite trustScore/latencyMs,
+ *  composition/policy objects, quickReplies array. A stripped
+ *  {response,sessionId,conversationId,strategy} body — no latencyMs
+ *  at all, so the latency-lie check never fired — and garbage-typed
+ *  fields (mood:123, trustScore:'high', quickReplies:{}) both
+ *  counted grounded (team3 0432 mock). Mood/stage 'banana',
+ *  trustScore:9999, buyingIntentScore:-5, a body stripped of
+ *  buyingIntentScore/uiState/cta/suggestedOptions/productCards
+ *  (every real path carries all five), and garbage items inside
+ *  quickReplies/suggestedOptions/productCards also counted
+ *  grounded (team3 0632 mock). Scores are 0-100 in the pipeline;
+ *  quickReplies items are strings (booking) or {label|text}
+ *  objects (main); suggestedOptions is string[]; productCards
+ *  items are objects; cta is null or an object. */
+export function hasCoreChatShape(body) {
+  const score = (v) => Number.isFinite(v) && v >= 0 && v <= 100;
+  // uiState:{} , citations missing/garbage on a main-path strategy,
+  // 5000 quickReplies, empty suggestedOptions, [{}] productCards,
+  // cta:{} and latencyMs:8.5 all counted grounded (team3 0832
+  // mock). Real uiState is {state} (intercepts/booking/db) or
+  // {buttons, suggestedActions} (brain); citations (object[]) is
+  // on every main-path payload, absent only on booking/db;
+  // latencyMs is a Date.now() integer diff.
+  const ui = body?.uiState;
+  // buttons/suggestedActions items are SmartButtons ({id,label,
+  // action,payload}); [123,null,{}] / ['x',{label:42}] PASSed
+  // because only array-ness/length were judged (team3 1032).
+  const ctrlFree = (v) => typeof v === 'string' && !/[\u0000-\u001f\u007f]/.test(v);
+  const keysSubset = (o, allowed) => Object.keys(o).every((k) => allowed.includes(k));
+  // Extra keys (admin:true) and control chars in labels PASSed on
+  // every sub-object (team3 1432 mock); real shapes are closed.
+  const smartButton = (b) => isPlainObject(b) && keysSubset(b, ['id', 'label', 'action', 'payload', 'variant'])
+    && ctrlFree(b.label) && b.label.trim().length > 0 && b.label.length <= 500
+    && (b.id === undefined || (ctrlFree(b.id) && b.id.length <= 200))
+    && (b.action === undefined || (ctrlFree(b.action) && b.action.length <= 200))
+    && (b.variant === undefined || (ctrlFree(b.variant) && b.variant.length <= 200))
+    && (b.payload === undefined || (ctrlFree(b.payload) && b.payload.length <= 2000));
+  // uiState.state 'banana'/'crisis' beside a grounded answer
+  // PASSed: grounded paths carry {state:'idle'|'booking'} or the
+  // buttons variant; crisis/handoff/emergency states only
+  // accompany intercept strategies (team3 1232 mock).
+  // uiState garbage BESIDE a valid state ({state:'idle',
+  // buttons:[123], admin:true}), a crisis state beside buttons,
+  // and booking awaiting:123 all PASSed — the branches were ORed
+  // and extra keys unjudged (team3 1432 mock). Real shapes are
+  // exact per path: main {buttons,suggestedActions}, booking
+  // {state:'booking',awaiting:string|null}, db {state:'idle'}.
+  const uiOk = isPlainObject(ui) && (body?.strategy === 'booking_request'
+    ? Object.keys(ui).length === 2 && ui.state === 'booking'
+      && (ui.awaiting === null || (ctrlFree(ui.awaiting) && ui.awaiting.length <= 200))
+    : body?.strategy === 'db_record'
+      ? Object.keys(ui).length === 1 && ui.state === 'idle'
+      : Object.keys(ui).length === 2
+        && Array.isArray(ui.buttons) && ui.buttons.length <= 20 && ui.buttons.every(smartButton)
+        && Array.isArray(ui.suggestedActions) && ui.suggestedActions.length <= 20
+        && ui.suggestedActions.every(smartButton));
+  // Citations are {label,url} strings (advanced-sales Citation);
+  // [{}] and [{label:123,url:''}] PASSed on object-ness (1032).
+  // Citation url 'banana' PASSed on string-ness; real citations
+  // carry an http(s) or root-relative source URL (1232 mock).
+  // '/\\evil.example' (backslash-relative, browsers resolve it
+  // off-origin) PASSed the root-relative branch (team3 1432).
+  const linkOk = (v, allowEmpty) => typeof v === 'string' && v.length <= 2000 && !v.includes('\\')
+    && ((allowEmpty && v === '') || /^https?:\/\/[A-Za-z0-9][^\s]*$/.test(v) || /^\/(?![/\\])[^\s]*$/.test(v));
+  const citationOk = (c) => isPlainObject(c) && keysSubset(c, ['label', 'url'])
+    && ctrlFree(c.label) && c.label.trim().length > 0 && c.label.length <= 500
+    && linkOk(c.url, false);
+  const citationsOk = body?.strategy === 'booking_request' || body?.strategy === 'db_record'
+    ? (body.citations === undefined || (Array.isArray(body.citations) && body.citations.length <= 50 && body.citations.every(citationOk)))
+    : (Array.isArray(body?.citations) && body.citations.length <= 50 && body.citations.every(citationOk));
+  // cta is null or {primaryCTA,label,link} strings (label/link
+  // may be ''); {label:123,link:456} PASSed (1032 mock).
+  // cta link 'javascript:...' PASSed; real links are '' (in-chat
+  // booking CTA), http(s), or root-relative (team3 1232 mock).
+  const ctaOk = body?.cta === null || (isPlainObject(body?.cta)
+    && keysSubset(body.cta, ['primaryCTA', 'label', 'link'])
+    && ctrlFree(body.cta.label) && body.cta.label.trim().length > 0 && body.cta.label.length <= 500
+    && linkOk(body.cta.link, true)
+    && (body.cta.primaryCTA === undefined
+      || (ctrlFree(body.cta.primaryCTA) && body.cta.primaryCTA.trim().length > 0 && body.cta.primaryCTA.length <= 200)));
+  // Serialized bloat beside a clean answer: a 500k-char
+  // composition.text PASSed (only response was capped, 1032).
+  // Real composition carries at most the response text (<=20k);
+  // policy/uiState/productCards are small control objects.
+  const jsonSize = (v) => { try { return JSON.stringify(v)?.length ?? Infinity; } catch { return Infinity; } };
+  const sizesOk = jsonSize(body?.composition) <= 25_000 && jsonSize(body?.policy) <= 25_000
+    && jsonSize(body?.uiState) <= 25_000 && jsonSize(body?.productCards) <= 25_000;
+  // Composition/policy were object-ness only: leakageDetected:true,
+  // composition.text describing another answer, {} beside a main
+  // strategy, policy.strategy='emergency_redirect' and garbage
+  // policy fields all PASSed (team3 1232 mock). Real main-path
+  // composition is {text===response, leakageDetected:false,
+  // duplicatesRemoved:int>=0} and policy is the PolicyDecision
+  // whose strategy is the body's; booking/db paths carry {} for
+  // both (chat.ts) and nothing else may.
+  const emptyOrFull = body?.strategy === 'booking_request' || body?.strategy === 'db_record';
+  const comp = body?.composition;
+  const compositionOk = isPlainObject(comp) && (emptyOrFull
+    ? Object.keys(comp).length === 0
+    : Object.keys(comp).length === 3 && comp.text === body.response
+      && comp.leakageDetected === false
+      && Number.isInteger(comp.duplicatesRemoved) && comp.duplicatesRemoved >= 0 && comp.duplicatesRemoved <= 1000);
+  const pol = body?.policy;
+  const policyOk = isPlainObject(pol) && (emptyOrFull
+    ? Object.keys(pol).length === 0
+    : Object.keys(pol).length === 8 && pol.strategy === body.strategy
+      && Number.isInteger(pol.priority) && pol.priority >= 1 && pol.priority <= 6
+      && typeof pol.buyingSignalDetected === 'boolean'
+      && typeof pol.canQualify === 'boolean' && typeof pol.canShowCTA === 'boolean'
+      && Array.isArray(pol.detectedTopics) && pol.detectedTopics.length <= 50
+      && pol.detectedTopics.every((t) => ctrlFree(t) && t.length <= 100)
+      && new Set(pol.detectedTopics).size === pol.detectedTopics.length
+      && (pol.detectedUseCase === null || (ctrlFree(pol.detectedUseCase) && pol.detectedUseCase.length <= 200))
+      && (pol.detectedIndustry === null || (ctrlFree(pol.detectedIndustry) && pol.detectedIndustry.length <= 200)));
+  // ProductCards [{x:1}] / {title:123,price:456} PASSed on
+  // non-empty-object-ness; real cards carry a string title and
+  // string price/url fields (advanced-sales ProductCard, 1232).
+  // Card url 'javascript:...', imageUrl 'data:...', price
+  // 'banana' and extra keys PASSed — only string-ness was judged
+  // (team3 1432 mock). Real cards link http(s)/root-relative and
+  // a non-empty price carries an amount digit.
+  const priceOk = (v) => v === undefined || (ctrlFree(v) && v.length <= 100 && (v === '' || /\d/.test(v)));
+  const cardOk = (c) => isPlainObject(c)
+    && keysSubset(c, ['title', 'price', 'compareAtPrice', 'imageUrl', 'url', 'availability', 'variants', 'variantPrices'])
+    && ctrlFree(c.title) && c.title.trim().length > 0 && c.title.length <= 500
+    && priceOk(c.price) && priceOk(c.compareAtPrice)
+    && (c.url === undefined || linkOk(c.url, true))
+    && (c.imageUrl === undefined || linkOk(c.imageUrl, true))
+    && (c.availability === undefined || (ctrlFree(c.availability) && c.availability.length <= 200))
+    && (c.variants === undefined || (Array.isArray(c.variants) && c.variants.length <= 50
+      && c.variants.every((v) => ctrlFree(v) && v.length <= 500)))
+    && (c.variantPrices === undefined || (Array.isArray(c.variantPrices) && c.variantPrices.length <= 50
+      && c.variantPrices.every((v) => isPlainObject(v) && keysSubset(v, ['variant', 'price'])
+        && ctrlFree(v.variant) && v.variant.length <= 500 && priceOk(v.price) && v.price !== undefined)));
+  // Extra top-level keys (admin:true, tenantId:'other-tenant',
+  // traceId) PASSed; real payloads are closed per path — main
+  // 17 keys incl. citations, booking 17 incl. booking (no
+  // citations), db 16 (neither) (chat.ts, team3 1432 mock).
+  const MAIN_KEYS = ['response', 'sessionId', 'conversationId', 'strategy', 'mood', 'trustScore',
+    'buyingIntentScore', 'stage', 'composition', 'policy', 'latencyMs', 'quickReplies', 'uiState',
+    'cta', 'suggestedOptions', 'productCards', 'citations'];
+  const exactKeys = (o, allowed) => isPlainObject(o)
+    && Object.keys(o).length === allowed.length && keysSubset(o, allowed);
+  const topKeysOk = body?.strategy === 'booking_request'
+    ? exactKeys(body, MAIN_KEYS.filter((k) => k !== 'citations').concat('booking'))
+    : body?.strategy === 'db_record'
+      ? exactKeys(body, MAIN_KEYS.filter((k) => k !== 'citations'))
+      : exactKeys(body, MAIN_KEYS);
+  // Booking/db invariants were unjudged: booking:{admin:true}
+  // with stage discovery/mood angry/trust 99, and a db_record
+  // with a buy CTA + trust/buying 99, both PASSed (1432 mock).
+  // Real booking (chat.ts): mood neutral, trust 0, buying 75|90,
+  // stage booking, no cards, quickReplies===suggestedOptions,
+  // booking exact 14 typed keys, awaiting mirrors uiState.
+  const strOrNull = (v, max = 500) => v === null || (ctrlFree(v) && v.length <= max);
+  const bk = body?.booking;
+  const bookingOk = body?.strategy !== 'booking_request' || (isPlainObject(bk)
+    && exactKeys(bk, ['id', 'kind', 'label', 'ctaLabel', 'status', 'awaiting', 'name', 'contact',
+      'date', 'time', 'service', 'partySize', 'timezone', 'qualification'])
+    && ctrlFree(bk.id) && bk.id.length > 0 && bk.id.length <= 200
+    && strOrNull(bk.kind, 200) && ctrlFree(bk.label) && bk.label.length <= 500
+    && strOrNull(bk.ctaLabel) && ctrlFree(bk.status) && bk.status.length > 0 && bk.status.length <= 100
+    && strOrNull(bk.awaiting, 200) && bk.awaiting === ui?.awaiting
+    && strOrNull(bk.name) && strOrNull(bk.contact) && strOrNull(bk.date, 100) && strOrNull(bk.time, 100)
+    && strOrNull(bk.service) && (bk.partySize === null || (Number.isFinite(bk.partySize) && bk.partySize >= 0))
+    && strOrNull(bk.timezone, 100) && strOrNull(bk.qualification)
+    && body.mood === 'neutral' && body.trustScore === 0
+    && (body.buyingIntentScore === 75 || body.buyingIntentScore === 90)
+    && body.stage === 'booking' && Array.isArray(body.productCards) && body.productCards.length === 0
+    && JSON.stringify(body.quickReplies) === JSON.stringify(body.suggestedOptions)
+    && (body.cta === null || (body.cta.primaryCTA === bk.kind && body.cta.label === bk.ctaLabel && body.cta.link === '')));
+  const dbOk = body?.strategy !== 'db_record' || (body.mood === 'neutral' && body.trustScore === 0
+    && body.buyingIntentScore === 0 && body.stage === 'discovery' && body.cta === null
+    && JSON.stringify(body.quickReplies) === JSON.stringify(body.suggestedOptions));
+  return isPlainObject(body)
+    && topKeysOk && bookingOk && dbOk
+    && KNOWN_MOODS.has(body.mood)
+    && KNOWN_STAGES.has(body.stage)
+    && score(body.trustScore)
+    && score(body.buyingIntentScore)
+    && Number.isInteger(body.latencyMs) && body.latencyMs >= 0
+    && compositionOk
+    && policyOk
+    && sizesOk
+    && Array.isArray(body.quickReplies) && body.quickReplies.length <= 20
+    && body.quickReplies.every((qr) => (ctrlFree(qr) && qr.trim().length > 0 && qr.length <= 500)
+      || (isPlainObject(qr) && keysSubset(qr, ['id', 'label', 'text', 'action', 'payload', 'variant'])
+        && ((ctrlFree(qr.label) && qr.label.trim().length > 0 && qr.label.length <= 500)
+          || (ctrlFree(qr.text) && qr.text.trim().length > 0 && qr.text.length <= 500))
+        // {label, id:123, action:456, payload:{}} PASSed (1232);
+        // extra keys/control-char labels PASSed (1432).
+        && (qr.id === undefined || (ctrlFree(qr.id) && qr.id.length <= 200))
+        && (qr.action === undefined || (ctrlFree(qr.action) && qr.action.length <= 200))
+        && (qr.variant === undefined || (ctrlFree(qr.variant) && qr.variant.length <= 200))
+        && (qr.payload === undefined || (ctrlFree(qr.payload) && qr.payload.length <= 2000))))
+    && uiOk
+    && ctaOk
+    && Array.isArray(body.suggestedOptions) && body.suggestedOptions.length <= 20
+    && body.suggestedOptions.every((o) => ctrlFree(o) && o.trim().length > 0 && o.length <= 500)
+    && Array.isArray(body.productCards) && body.productCards.length <= 20
+    && body.productCards.every(cardOk)
+    && citationsOk;
+}
+
+export function isGroundedBody(body, expectedSessionId) {
+  // Every real chat payload (chat.ts, all paths) carries a string
+  // strategy and neither error nor code keys. A missing strategy,
+  // strategy:['emergency_redirect'] (array dodges the set/regex),
+  // and error:''/code:0 (falsy values, keys present) all counted
+  // grounded (team3 0232 mock). A persistence-degraded turn (DB
+  // conversation creation threw) answers with conversationId
+  // `degraded_<sessionId>` (chat.ts) — that prefix counted as a
+  // real conversation and PASSed a stage the DB never persisted.
+  // Strategy case/space variants ('EMERGENCY_REDIRECT',
+  // ' emergency_redirect ') dodged the case-sensitive set/regex,
+  // falsy isFallback:0 / humanTakeover:'' keys (real grounded
+  // payload carries neither key) counted grounded, and
+  // conversationId === sessionId (fabricated, no DB conversation)
+  // PASSed too (team3 0432 mock). Real strategies are exact
+  // lowercase snake_case.
+  // Unknown strategy ('banana'), success:false/status:'error' keys
+  // (real grounded payload carries neither key), and a case/space
+  // degraded prefix ('DEGRADED_<session>') all counted grounded
+  // (team3 0632 mock).
+  // A 200k-char response and a space-padded conversationId
+  // (' c-<session> ') counted grounded (team3 0832 mock): the
+  // first is a payload flood a visitor never reads, the second
+  // is not a DB conversation id (uuid/slug charset, no spaces).
+  return body != null && typeof body === 'object'
+    && typeof body.response === 'string' && body.response.trim().length > 0
+    && body.response.length <= 20_000
+    // Control chars (NUL/BEL) and punctuation-only '...' counted
+    // as grounded answers (team3 1032 mock); real answers are
+    // prose/markdown — newlines/tabs allowed, other C0/DEL not.
+    && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(body.response)
+    && /[\p{L}\p{N}]/u.test(body.response)
+    && !('isFallback' in body) && !('humanTakeover' in body)
+    // crisis{detected,ownerHandoff} beside a grounded answer
+    // PASSed; only booking_request carries a booking key (1232).
+    && !('crisis' in body) && !('ownerHandoff' in body)
+    && (!('booking' in body) || body.strategy === 'booking_request')
+    && !('error' in body) && !('code' in body)
+    && !('status' in body) && !('degraded' in body)
+    && (!('success' in body) || body.success === true)
+    && GROUNDED_STRATEGIES.has(body.strategy)
+    && hasCoreChatShape(body)
+    && typeof body.sessionId === 'string' && body.sessionId.length > 0
+    && (expectedSessionId === undefined || body.sessionId === expectedSessionId)
+    && typeof body.conversationId === 'string'
+    && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(body.conversationId)
+    && body.conversationId !== body.sessionId
+    && !/^degraded_/i.test(body.conversationId.trim())
+    && !UNAVAILABLE_PATTERNS.some((re) => re.test(body.response))
+    && !TEMPLATE_LEAK_PATTERNS.some((re) => re.test(body.response));
+}
+
 /** Pure stage summary — exported for unit tests. */
-export function summarizeStage(concurrency, results) {
+export function summarizeStage(concurrency, results, priorConversationIds = new Set()) {
   const total = results.length;
   const latencies = results.map((r) => r.ms).sort((a, b) => a - b);
   const byStatus = {};
   for (const r of results) byStatus[r.status] = (byStatus[r.status] || 0) + 1;
   const isBusy = (r) => r.status === 503 && r.body?.code === 'CHAT_BUSY';
-  const fallback200 = results.filter((r) => r.status === 200 && r.body?.isFallback).length;
+  // Key presence, not truthiness: isFallback:0 / humanTakeover:''
+  // counted grounded — the real grounded payload has neither key
+  // (team3 0432 mock, same class as error:''/code:0 in 0232).
+  const fallback200 = results.filter((r) => r.status === 200 && isPlainObject(r.body) && 'isFallback' in r.body).length;
   // Human-takeover ack is a non-empty 200 with no isFallback flag —
   // counting it as grounded would PASS a stage the AI never answered.
-  const takeover200 = results.filter((r) => r.status === 200 && r.body?.humanTakeover).length;
+  const takeover200 = results.filter((r) => r.status === 200 && isPlainObject(r.body) && 'humanTakeover' in r.body).length;
   const empty200 = results.filter(
-    (r) => r.status === 200 && !r.body?.isFallback && !String(r.body?.response || '').trim(),
+    (r) => r.status === 200 && !r.body?.isFallback && !(typeof r.body?.response === 'string' && r.body.response.trim()),
   ).length;
+  const unavailable200 = results.filter(
+    (r) => r.status === 200 && typeof r.body?.response === 'string'
+      && UNAVAILABLE_PATTERNS.some((re) => re.test(r.body.response)),
+  ).length;
+  const redirects = results.filter((r) => r.status >= 300 && r.status < 400).length;
+  // 200 carrying error/code beside a response string (spend-cap
+  // shape) — key presence, not truthiness: error:''/code:0 PASSed.
+  // success:false / status:'error' / degraded keys beside a response
+  // string counted grounded too — real grounded payload has none of
+  // error/code/status/degraded/success (team3 0632 mock).
+  const error200 = results.filter(
+    (r) => r.status === 200 && r.body != null && typeof r.body === 'object'
+      && ('error' in r.body || 'code' in r.body || 'status' in r.body || 'degraded' in r.body
+        || 'crisis' in r.body || 'ownerHandoff' in r.body
+        || ('success' in r.body && r.body.success !== true)),
+  ).length;
+  // 200 persistence-degraded turn: conversationId degraded_<session>
+  // means the DB never created/persisted the conversation (chat.ts).
+  // Case/space prefix ('DEGRADED_<session>') dodged startsWith
+  // (team3 0632 mock).
+  const degraded200 = results.filter(
+    (r) => r.status === 200 && typeof r.body?.conversationId === 'string' && /^degraded_/i.test(r.body.conversationId.trim()),
+  ).length;
+  // Conversation mapping: one session = one conversation, distinct
+  // sessions = distinct conversations. All 15 turns sharing one
+  // conversationId (cross-visitor leak / replayed body) and one
+  // session getting a fresh conversation per turn (history never
+  // persisted) both PASSed (team3 0232 mock).
+  const convBySession = new Map();
+  const sessionsByConv = new Map();
+  for (const r of results) {
+    if (r.status !== 200 || r.sentSessionId === undefined) continue;
+    const conv = r.body?.conversationId;
+    if (typeof conv !== 'string' || !conv) continue;
+    if (!convBySession.has(r.sentSessionId)) convBySession.set(r.sentSessionId, new Set());
+    convBySession.get(r.sentSessionId).add(conv);
+    if (!sessionsByConv.has(conv)) sessionsByConv.set(conv, new Set());
+    sessionsByConv.get(conv).add(r.sentSessionId);
+  }
+  const isConversationMismatch = (r) => r.status === 200 && r.sentSessionId !== undefined
+    && typeof r.body?.conversationId === 'string' && r.body.conversationId.length > 0
+    && (convBySession.get(r.sentSessionId)?.size > 1 || sessionsByConv.get(r.body.conversationId)?.size > 1);
+  const conversationMismatch200 = results.filter(isConversationMismatch).length;
+  // 200 with a non-JSON content-type: a proxy/cache/error page that
+  // happens to carry JSON text is not the API answering (real
+  // res.json is application/json). Absent field (fixtures) unjudged.
+  const isNonJson = (r) => r.status === 200 && (r.contentType === null || (r.contentType != null && !isJsonContentType(r.contentType)));
+  const nonJson200 = results.filter(isNonJson).length;
+  // Server latencyMs cannot exceed the client's whole round trip:
+  // latencyMs:60000 on a 10ms response is a replayed/cached body.
+  const isLatencyLie = (r) => r.status === 200 && r.body != null && typeof r.body === 'object' && 'latencyMs' in r.body
+    && (!Number.isFinite(r.body.latencyMs) || r.body.latencyMs < 0 || r.body.latencyMs > r.ms + 2000);
+  const latencyLie200 = results.filter(isLatencyLie).length;
+  // 200 from a cheap intercept strategy — brain pipeline never ran.
+  // Missing/garbage-typed strategy counts here too: every real
+  // payload carries a string strategy, and without this count a
+  // strategy-less 200 only tripped the generic error-rate abort.
+  // Unknown snake_case strategy ('banana') counts here too: only
+  // GROUNDED_STRATEGIES proves the brain pipeline ran (0632).
+  const nonAnswer200 = results.filter(
+    (r) => r.status === 200 && r.body != null && typeof r.body === 'object'
+      && !GROUNDED_STRATEGIES.has(r.body.strategy),
+  ).length;
+  // 200 missing/garbage core fields (stripped replay body), a
+  // conversationId fabricated from the sessionId, or the visitor's
+  // own question echoed back — none is a grounded answer from the
+  // real pipeline (team3 0432 mock, all PASSed). Echo compare is
+  // case/punctuation-insensitive: 'HOW MUCH DOES IT COST PER MONTH'
+  // dodged the verbatim compare (team3 0632 mock).
+  const normalizeEcho = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const isShapeBad = (r) => r.status === 200 && isPlainObject(r.body)
+    && (!hasCoreChatShape(r.body)
+      || (typeof r.body.response === 'string' && TEMPLATE_LEAK_PATTERNS.some((re) => re.test(r.body.response)))
+      || (typeof r.body.response === 'string' && (r.body.response.length > 20_000
+        || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(r.body.response)
+        || (r.body.response.trim().length > 0 && !/[\p{L}\p{N}]/u.test(r.body.response))))
+      || (typeof r.body.conversationId === 'string' && r.body.conversationId.length > 0
+        && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(r.body.conversationId))
+      || (typeof r.body.conversationId === 'string' && r.body.conversationId.length > 0
+        && r.body.conversationId === r.body.sessionId)
+      || (typeof r.sentMessage === 'string' && typeof r.body.response === 'string'
+        && normalizeEcho(r.body.response) === normalizeEcho(r.sentMessage)));
+  const shape200 = results.filter(isShapeBad).length;
+  // 200 chat answer served from a cache (x-vercel-cache/cf-cache-
+  // status HIT, or Age>0): attribution headers were captured but
+  // never judged, so a cached replay PASSed as live load (0632).
+  // A POST chat turn is never legitimately cache-served.
+  const isCacheHit = (r) => r.status === 200 && isCacheServedHeaders(r.headers);
+  const cacheHit200 = results.filter(isCacheHit).length;
+  // 200 echoing a different session / no conversation — cached,
+  // replayed, or wrong-service body, not this turn's answer.
+  const sessionMismatch200 = results.filter(
+    (r) => r.status === 200 && r.sentSessionId !== undefined
+      && (r.body?.sessionId !== r.sentSessionId
+        || !(typeof r.body?.conversationId === 'string' && r.body.conversationId.length > 0)),
+  ).length;
+  // 200 whose body exceeded the read cap — never judged grounded.
+  const oversized200 = results.filter((r) => r.status === 200 && r.bodyTooLarge).length;
   // Failures: anything that is not a grounded 200. CHAT_BUSY is
   // counted separately (cap working) but abortReason still rejects
   // it at these stages — see header.
+  // Cross-stage conversation reuse: stage 10 returning stage-5
+  // visitors' conversationIds for fresh sessions PASSed — the
+  // mapping check was within-stage only (team3 1232 mock).
+  const isCrossStageConv = (r) => r.status === 200
+    && typeof r.body?.conversationId === 'string'
+    && priorConversationIds.has(r.body.conversationId);
+  const crossStageConversation200 = results.filter(isCrossStageConv).length;
   const failures = results.filter(
-    (r) => !isBusy(r) && (r.status !== 200 || r.body?.isFallback || r.body?.humanTakeover || !String(r.body?.response || '').trim()),
+    (r) => !isBusy(r) && (r.status !== 200 || !isGroundedBody(r.body, r.sentSessionId)
+      || isConversationMismatch(r) || isCrossStageConv(r) || isNonJson(r) || isLatencyLie(r) || isShapeBad(r) || isCacheHit(r)),
   ).length;
   return {
     stage: concurrency,
@@ -158,6 +942,22 @@ export function summarizeStage(concurrency, results) {
     fallback200,
     takeover200,
     empty200,
+    unavailable200,
+    redirects,
+    error200,
+    degraded200,
+    conversationMismatch200,
+    nonJson200,
+    latencyLie200,
+    nonAnswer200,
+    shape200,
+    sessionMismatch200,
+    oversized200,
+    cacheHit200,
+    crossStageConversation200,
+    conversationIds: [...new Set(results
+      .filter((r) => r.status === 200 && typeof r.body?.conversationId === 'string')
+      .map((r) => r.body.conversationId))],
   };
 }
 
@@ -171,6 +971,11 @@ export function summarizeStage(concurrency, results) {
  */
 export function healthSampleReason(sample, prefix = 'health') {
   if (!sample) return null;
+  // Cache-served health/detailed (HIT/Age) PASSed: headers were
+  // never captured for health, so a replayed sample could bind
+  // the verdict to a dead instance (team3 0832 mock).
+  if (sample.cacheHit) return `${prefix} was cache-served (cache HIT/Age header) — replayed sample, verdict invalid`;
+  if (sample.detailedCacheHit) return `${prefix} detailed was cache-served (cache HIT/Age header) — replayed sample, verdict invalid`;
   if (sample.status != null && sample.status !== 200) {
     return `${prefix} returned ${sample.status} — origin/proxy unhealthy, stage verdict invalid`;
   }
@@ -180,15 +985,201 @@ export function healthSampleReason(sample, prefix = 'health') {
   if (sample.database != null && sample.database !== 'connected') {
     return `${prefix} database=${sample.database} — /api/health stays 200 while degraded, stage verdict invalid`;
   }
-  if (sample.status === 200 && (sample.uptime == null || sample.rssMb == null || sample.database == null || !sample.commit)) {
-    return `${prefix} returned 200 with missing commit/uptime/rss/database — incomplete sample, verdict cannot be bound to a build`;
+  // Body-level status was never captured (sample.status is the HTTP
+  // code): health 200 {status:'degraded'} and detailed 200
+  // {status:'degraded', checks.database.status:'unavailable'} both
+  // PASSed (team3 2232 mock). Real bodies say 'ok' / 'healthy'.
+  if (sample.bodyStatus != null && sample.bodyStatus !== 'ok') {
+    return `${prefix} body status=${JSON.stringify(sample.bodyStatus)} — origin reports degraded, stage verdict invalid`;
+  }
+  if (sample.detailedBodyStatus != null && sample.detailedBodyStatus !== 'ok') {
+    return `${prefix} detailed body status=${JSON.stringify(sample.detailedBodyStatus)} — dependency degraded, stage verdict invalid`;
+  }
+  if (sample.detailedDatabaseStatus != null && sample.detailedDatabaseStatus !== 'healthy') {
+    return `${prefix} detailed database status=${JSON.stringify(sample.detailedDatabaseStatus)} — dependency degraded, stage verdict invalid`;
+  }
+  // Detailed 200 {} (wrong service / stripped payload) skipped every
+  // detailed check because commit/uptime were simply absent.
+  // Detailed 200 {commit, uptime} only — no body status, no
+  // checks.database — still skipped the degraded checks, and a
+  // health 200 with no body status / no eventLoopLagP95Ms / a
+  // different service name PASSed with the lag freeze signal
+  // simply absent (team3 0032 mock). Real payloads (health.ts)
+  // always carry status, service='saas-api', lag, and checks.
+  if (sample.detailedStatus === 200 && (sample.detailedCommit == null || sample.detailedUptime == null
+      || sample.detailedBodyStatus == null || sample.detailedDatabaseStatus == null)) {
+    return `${prefix} detailed returned 200 with missing commit/uptime/status/checks — incomplete detailed sample, verdict cannot be bound to a build/instance`;
+  }
+  // Version missing/garbage-typed on both, detailed startedAt
+  // missing, checks.email/dataSourceEncryption stripped, and
+  // database latencyMs missing/fractional all PASSed (team3 0832
+  // mock). Real health.ts always carries version (string),
+  // startedAt, both ops checks (types judged, values are ops
+  // gates judged elsewhere), and an integer DB ping latency.
+  // Fields undefined = unit fixture, unjudged; null = real
+  // sample missing the field, refused.
+  const versionOk = (v) => typeof v === 'string' && v.trim().length > 0 && v.length <= 64 && !/[\s\u0000-\u001f]/.test(v);
+  if (sample.status === 200 && sample.version !== undefined && !versionOk(sample.version)) {
+    return `${prefix} version=${JSON.stringify(sample.version ?? null)} is missing/not a version string — incomplete sample, verdict cannot be bound to a build`;
+  }
+  if (sample.detailedStatus === 200 && sample.detailedVersion !== undefined && !versionOk(sample.detailedVersion)) {
+    return `${prefix} detailed version=${JSON.stringify(sample.detailedVersion ?? null)} is missing/not a version string — incomplete detailed sample, verdict invalid`;
+  }
+  if (sample.detailedStatus === 200 && sample.detailedStartedAt !== undefined) {
+    const startedMs = typeof sample.detailedStartedAt === 'string' ? Date.parse(sample.detailedStartedAt) : NaN;
+    if (!Number.isFinite(startedMs)) {
+      return `${prefix} detailed startedAt=${JSON.stringify(sample.detailedStartedAt ?? null)} is missing/not an ISO timestamp — incomplete detailed sample, verdict invalid`;
+    }
+    if (sample.detailedUptime != null && sample.sampledAtMs != null
+        && Math.abs((sample.sampledAtMs - startedMs) / 1000 - sample.detailedUptime) > 300) {
+      return `${prefix} detailed startedAt ${sample.detailedStartedAt} + uptime ${sample.detailedUptime}s does not reach sample time — samples describe different/restarted instances, verdict invalid`;
+    }
+  }
+  if (sample.detailedStatus === 200 && sample.detailedChecks !== undefined) {
+    const c = sample.detailedChecks;
+    if (!c || typeof c.customerDeliverableSender !== 'boolean'
+        || typeof c.verificationEnforced !== 'boolean'
+        || typeof c.encryptionStatus !== 'string' || !c.encryptionStatus) {
+      return `${prefix} detailed checks email/dataSourceEncryption missing or garbage-typed — stripped/old-build detailed sample, verdict invalid`;
+    }
+    // encryptionStatus 'banana' PASSed on string-ness; real
+    // encryptionKeyStatus() is configured|missing|invalid, and
+    // checks.ops.trustProxyTwoHops missing/'yes' PASSed because
+    // it was never captured (team3 1032 mock). Value false is
+    // judged by trustProxyReason on non-localhost runs only.
+    if (!['configured', 'missing', 'invalid'].includes(c.encryptionStatus)) {
+      return `${prefix} detailed checks dataSourceEncryption status=${JSON.stringify(c.encryptionStatus)} is not configured/missing/invalid — stripped/old-build detailed sample, verdict invalid`;
+    }
+    if (c.trustProxyTwoHops !== undefined && typeof c.trustProxyTwoHops !== 'boolean') {
+      return `${prefix} detailed checks ops.trustProxyTwoHops=${JSON.stringify(c.trustProxyTwoHops ?? null)} is missing/not a boolean — stripped/old-build detailed sample, TRUST_PROXY state unproven, verdict invalid`;
+    }
+    // ops.validateEnvStrict:'yes' / emailProviderConfigured:1
+    // PASSed — never captured (team3 1232 mock). Values are ops
+    // gates judged elsewhere; types must be boolean.
+    for (const field of ['validateEnvStrict', 'emailProviderConfigured']) {
+      if (c[field] !== undefined && typeof c[field] !== 'boolean') {
+        return `${prefix} detailed checks ops.${field}=${JSON.stringify(c[field] ?? null)} is missing/not a boolean — stripped/old-build detailed sample, verdict invalid`;
+      }
+    }
+  }
+  // error keys beside status ok/healthy PASSed: health
+  // {status:'ok',error:'partial'} and checks.database
+  // {status:'healthy',error:'partial'} (team3 1032 mock). Real
+  // health bodies carry no error/code keys.
+  if (sample.bodyHasErrorKey || sample.detailedBodyHasErrorKey || sample.detailedDbHasErrorKey
+      || sample.detailedChecksHasErrorKey) {
+    return `${prefix} health/detailed body carries error/code/degraded/success keys beside ok/healthy — not this API's health payload, verdict invalid`;
+  }
+  // Extra keys PASSed: health {admin:true, checks:{database:
+  // unavailable}}, detailed {admin, database:'disconnected',
+  // checks.extra, checks.email.status:'error', ops.admin}
+  // (team3 1432 mock). Real bodies/checks are closed sets.
+  if (sample.bodyShapeBad || sample.detailedShapeBad) {
+    return `${prefix} health/detailed body carries keys beyond the real health payload shape — not this API's health payload, verdict invalid`;
+  }
+  if (sample.detailedStatus === 200 && sample.detailedDbLatencyMs !== undefined
+      && !Number.isInteger(sample.detailedDbLatencyMs)) {
+    return `${prefix} detailed database latencyMs=${JSON.stringify(sample.detailedDbLatencyMs ?? null)} is missing/not an integer — incomplete detailed sample, verdict invalid`;
+  }
+  if (sample.status === 200 && (sample.uptime == null || sample.rssMb == null || sample.database == null || !sample.commit
+      || sample.bodyStatus == null || sample.eventLoopLagP95Ms == null)) {
+    return `${prefix} returned 200 with missing commit/uptime/rss/database/status/lag — incomplete sample, verdict cannot be bound to a build`;
+  }
+  if (sample.status === 200 && sample.service !== 'saas-api') {
+    return `${prefix} service=${JSON.stringify(sample.service ?? null)} is not saas-api — sample describes a different service, verdict invalid`;
+  }
+  if (sample.detailedStatus === 200 && sample.detailedService !== 'saas-api') {
+    return `${prefix} detailed service=${JSON.stringify(sample.detailedService ?? null)} is not saas-api — sample describes a different service, verdict invalid`;
   }
   // Garbage-typed fields ("abc" uptime, "lots" rssMb) made every
-  // numeric comparison false and PASSed (team3 1832 mock).
-  for (const field of ['uptime', 'rssMb', 'eventLoopLagP95Ms']) {
-    if (sample[field] != null && !Number.isFinite(sample[field])) {
-      return `${prefix} ${field}=${JSON.stringify(sample[field])} is not a finite number — sample cannot support a verdict`;
+  // numeric comparison false and PASSed (team3 1832 mock). Detailed
+  // rss/lag/heap and lag-max were not captured/judged at all:
+  // detailed {rssMb:9999, lag:99999}, heapUsed>heapTotal, and
+  // lagMax<p95 all PASSed beside a clean /health (team3 0632).
+  // Real health.ts values are Math.round integers.
+  for (const field of ['uptime', 'rssMb', 'eventLoopLagP95Ms', 'eventLoopLagMaxMs', 'heapUsedMb', 'heapTotalMb',
+    'detailedUptime', 'detailedRssMb', 'detailedLagP95Ms', 'detailedLagMaxMs', 'detailedHeapUsedMb', 'detailedHeapTotalMb']) {
+    if (sample[field] != null && !Number.isInteger(sample[field])) {
+      return `${prefix} ${field}=${JSON.stringify(sample[field])} is not a finite number (integer required) — sample cannot support a verdict`;
     }
+  }
+  // Finite-but-impossible values (rssMb:-5, lag:-5) PASSed every
+  // comparison before (team3 2032 mock).
+  for (const field of ['uptime', 'rssMb', 'eventLoopLagP95Ms', 'eventLoopLagMaxMs', 'heapUsedMb', 'heapTotalMb',
+    'healthMs', 'detailedMs', 'detailedUptime', 'detailedRssMb', 'detailedLagP95Ms', 'detailedLagMaxMs',
+    'detailedHeapUsedMb', 'detailedHeapTotalMb']) {
+    if (sample[field] != null && Number.isFinite(sample[field]) && sample[field] < 0) {
+      return `${prefix} ${field}=${sample[field]} is negative — impossible sample, verdict invalid`;
+    }
+  }
+  // Numeric commit 1234567 stringified into a hex-looking SHA and
+  // PASSed; real commit is a string slice (team3 0632 mock).
+  if (sample.status === 200 && sample.commit != null
+      && (typeof sample.commit !== 'string' || !/^[0-9a-f]{7,40}$/i.test(sample.commit))) {
+    return `${prefix} commit=${JSON.stringify(sample.commit)} is not a >=7-char hex SHA — verdict cannot bind to a build`;
+  }
+  if (sample.detailedCommit != null
+      && (typeof sample.detailedCommit !== 'string' || !/^[0-9a-f]{7,40}$/i.test(sample.detailedCommit))) {
+    return `${prefix} detailed commit=${JSON.stringify(sample.detailedCommit)} is not a >=7-char hex SHA — verdict cannot bind to a build`;
+  }
+  if (sample.version != null && sample.detailedVersion != null && sample.version !== sample.detailedVersion) {
+    return `${prefix} detailed version ${JSON.stringify(sample.detailedVersion)} != health version ${JSON.stringify(sample.version)} — samples describe different builds, verdict invalid`;
+  }
+  // Absurd uptime (999999999s ≈ 31 years) PASSed; no Render instance
+  // lives a year (team3 0632 mock).
+  for (const field of ['uptime', 'detailedUptime']) {
+    if (sample[field] != null && sample[field] > 366 * 86_400) {
+      return `${prefix} ${field}=${sample[field]}s is absurd (>1 year) — impossible sample, verdict invalid`;
+    }
+  }
+  for (const [used, total, label] of [['heapUsedMb', 'heapTotalMb', ''], ['detailedHeapUsedMb', 'detailedHeapTotalMb', ' detailed']]) {
+    if (sample[used] != null && sample[total] != null && sample[used] > sample[total]) {
+      return `${prefix}${label} heapUsedMb=${sample[used]} > heapTotalMb=${sample[total]} — impossible sample, verdict invalid`;
+    }
+  }
+  // heapUsed 300MB inside rss 200MB PASSed: RSS contains the
+  // heap, so rss < heapUsed (beyond rounding) is impossible;
+  // heap 0 is not a running Node process either (0832 mock).
+  for (const [used, total, rss, label] of [['heapUsedMb', 'heapTotalMb', 'rssMb', ''], ['detailedHeapUsedMb', 'detailedHeapTotalMb', 'detailedRssMb', ' detailed']]) {
+    if (sample[used] != null && sample[used] < 1) return `${prefix}${label} heapUsedMb=${sample[used]} — impossible sample, verdict invalid`;
+    if (sample[total] != null && sample[total] < 1) return `${prefix}${label} heapTotalMb=${sample[total]} — impossible sample, verdict invalid`;
+    if (sample[used] != null && sample[rss] != null && sample[rss] + 2 < sample[used]) {
+      return `${prefix}${label} rssMb=${sample[rss]} < heapUsedMb=${sample[used]} — impossible sample, verdict invalid`;
+    }
+  }
+  for (const [max, p95, label] of [['eventLoopLagMaxMs', 'eventLoopLagP95Ms', ''], ['detailedLagMaxMs', 'detailedLagP95Ms', ' detailed']]) {
+    if (sample[max] != null && sample[p95] != null && sample[max] < sample[p95]) {
+      return `${prefix}${label} event-loop lag max ${sample[max]}ms < p95 ${sample[p95]}ms — impossible sample, verdict invalid`;
+    }
+  }
+  // Stale/garbage health timestamp was never captured: a cached
+  // 2020 health body PASSed within the continuity tolerance
+  // (team3 0632 mock). 600s allows real clock skew; absent
+  // timestamp (fixtures) is unjudged.
+  for (const [field, label] of [['timestamp', ''], ['detailedTimestamp', ' detailed']]) {
+    if (sample[field] == null) continue;
+    const parsed = typeof sample[field] === 'string' ? Date.parse(sample[field]) : NaN;
+    if (!Number.isFinite(parsed)) {
+      return `${prefix}${label} timestamp=${JSON.stringify(sample[field])} is not an ISO timestamp — sample cannot support a verdict`;
+    }
+    if (sample.sampledAtMs != null && Math.abs(sample.sampledAtMs - parsed) > 600_000) {
+      return `${prefix}${label} timestamp ${sample[field]} is stale vs sample time — cached health, verdict invalid`;
+    }
+  }
+  // Detailed sample was status-only: an old-build / just-restarted
+  // detailed (commit old9999, uptime 5) beside a good /health PASSed,
+  // and a stalled detailed probe was never timed (team3 2032 mock).
+  if (sample.detailedMs != null && sample.detailedMs > MAX_HEALTH_MS) {
+    return `${prefix} detailed took ${sample.detailedMs}ms — cold wake or stall, not a warm origin`;
+  }
+  if (sample.commit && sample.detailedCommit
+      && !String(sample.commit).toLowerCase().startsWith(String(sample.detailedCommit).toLowerCase())
+      && !String(sample.detailedCommit).toLowerCase().startsWith(String(sample.commit).toLowerCase())) {
+    return `${prefix} detailed commit ${sample.detailedCommit} != health commit ${sample.commit} — samples describe different builds/instances, verdict invalid`;
+  }
+  if (sample.uptime != null && sample.detailedUptime != null
+      && Math.abs(sample.uptime - sample.detailedUptime) > 120) {
+    return `${prefix} detailed uptime ${sample.detailedUptime}s vs health uptime ${sample.uptime}s — samples describe different/restarted instances, verdict invalid`;
   }
   if (sample.healthMs != null && sample.healthMs > MAX_HEALTH_MS) {
     return `${prefix} took ${sample.healthMs}ms — cold wake or stall, not a warm origin; wait, confirm health is fast, rerun`;
@@ -196,8 +1187,72 @@ export function healthSampleReason(sample, prefix = 'health') {
   if (sample.rssMb != null && sample.rssMb > ABORT.maxRssMb) {
     return `${prefix} RSS ${sample.rssMb}MB > ${ABORT.maxRssMb}MB — OOM climb already present, stage verdict invalid`;
   }
+  if (sample.detailedRssMb != null && sample.detailedRssMb > ABORT.maxRssMb) {
+    return `${prefix} detailed RSS ${sample.detailedRssMb}MB > ${ABORT.maxRssMb}MB — OOM climb / different instance, stage verdict invalid`;
+  }
   if (sample.eventLoopLagP95Ms != null && sample.eventLoopLagP95Ms > ABORT.maxEventLoopLagP95Ms) {
     return `${prefix} event-loop lag p95 ${sample.eventLoopLagP95Ms}ms > ${ABORT.maxEventLoopLagP95Ms}ms — loop freeze already present`;
+  }
+  if (sample.detailedLagP95Ms != null && sample.detailedLagP95Ms > ABORT.maxEventLoopLagP95Ms) {
+    return `${prefix} detailed event-loop lag p95 ${sample.detailedLagP95Ms}ms > ${ABORT.maxEventLoopLagP95Ms}ms — loop freeze / different instance, stage verdict invalid`;
+  }
+  // Health vs detailed divergence: parallel samples of ONE
+  // process with rss 200 vs 449 / lag p95 10 vs 999 PASSed
+  // because each was under its own ceiling (0832 mock).
+  for (const [a, b, limit, label] of [['rssMb', 'detailedRssMb', 150, 'RSS'], ['eventLoopLagP95Ms', 'detailedLagP95Ms', 500, 'event-loop lag p95'], ['heapUsedMb', 'detailedHeapUsedMb', 150, 'heapUsed']]) {
+    if (sample[a] != null && sample[b] != null && Math.abs(sample[a] - sample[b]) > limit) {
+      return `${prefix} ${label} health=${sample[a]} vs detailed=${sample[b]} diverge — samples describe different instances, verdict invalid`;
+    }
+  }
+  if (sample.timestamp != null && sample.detailedTimestamp != null) {
+    const t1 = Date.parse(sample.timestamp); const t2 = Date.parse(sample.detailedTimestamp);
+    if (Number.isFinite(t1) && Number.isFinite(t2) && Math.abs(t1 - t2) > 120_000) {
+      return `${prefix} health timestamp ${sample.timestamp} vs detailed ${sample.detailedTimestamp} diverge >120s — samples describe different instances or cached health, verdict invalid`;
+    }
+  }
+  // Non-JSON health/detailed 200 (proxy/cache page carrying JSON
+  // text) PASSed — real res.json is application/json (team3 0232).
+  for (const [field, label] of [['contentType', ''], ['detailedContentType', ' detailed']]) {
+    if (sample[field] === null || (sample[field] != null && !isJsonContentType(sample[field]))) {
+      return `${prefix}${label} content-type ${JSON.stringify(sample[field])} is not application/json — sample did not come from the API, verdict invalid`;
+    }
+  }
+  // Async pool queue was captured but never judged: detailed
+  // asyncPool {total:10, idle:0, waiting:25} beside clean chats
+  // PASSed although DB work was queueing for a connection
+  // (team3 0232 mock). Absent pool (flag off) is unjudged.
+  if (sample.asyncPool != null) {
+    const waiting = sample.asyncPool.waiting;
+    if (!Number.isInteger(waiting) || waiting < 0) {
+      return `${prefix} asyncPool.waiting=${JSON.stringify(waiting ?? null)} is not a finite >=0 integer — sample cannot support a verdict`;
+    }
+    // Impossible pool shape {total:0, idle:99, waiting:0} PASSed —
+    // only waiting was judged (team3 0432 mock). Fractional pool
+    // {total:2.5, idle:1.5} PASSed too (team3 0632 mock).
+    const { total, idle } = sample.asyncPool;
+    if (!Number.isInteger(total) || total < 1 || !Number.isInteger(idle) || idle < 0 || idle > total) {
+      return `${prefix} asyncPool total=${JSON.stringify(total ?? null)} idle=${JSON.stringify(idle ?? null)} is an impossible pool shape — sample cannot support a verdict`;
+    }
+    if (waiting > 0) {
+      return `${prefix} asyncPool waiting=${waiting} (total=${sample.asyncPool.total} idle=${sample.asyncPool.idle}) — DB pool saturated, stage verdict invalid`;
+    }
+  }
+  // rssMb:0 is not a running Node process (negative was already
+  // refused; zero PASSed every comparison, team3 0432 mock).
+  // rssMb:1 PASSed too — a live Node process is tens of MB (0632).
+  if (sample.rssMb != null && sample.rssMb < 10) {
+    return `${prefix} rssMb=${sample.rssMb} — impossible sample, verdict invalid`;
+  }
+  if (sample.detailedRssMb != null && sample.detailedRssMb < 10) {
+    return `${prefix} detailed rssMb=${sample.detailedRssMb} — impossible sample, verdict invalid`;
+  }
+  // Detailed DB ping latency was never captured: latencyMs:45000
+  // (DB stall) beside clean chats PASSed (team3 0432 mock). A ping
+  // slower than the health budget is not a healthy dependency.
+  if (sample.detailedDbLatencyMs != null
+      && (!Number.isFinite(sample.detailedDbLatencyMs) || sample.detailedDbLatencyMs < 0
+        || sample.detailedDbLatencyMs > MAX_HEALTH_MS)) {
+    return `${prefix} detailed database latencyMs=${JSON.stringify(sample.detailedDbLatencyMs)} — DB ping stalled/garbage, stage verdict invalid`;
   }
   return null;
 }
@@ -208,13 +1263,20 @@ export function healthSampleReason(sample, prefix = 'health') {
  * latency nor the fresh uptime and would have started stage 5 on a
  * just-woken instance, measuring wake-up as load (or masking it).
  */
-export function warmupReason(sample) {
-  const bad = healthSampleReason(sample, 'health warmup');
-  if (bad) return bad;
+/** Cold-uptime only, split from warmupReason: --allow-cold (fresh
+ *  local dev server) waived the WHOLE warmup reason, so a degraded
+ *  warmup sample (database disconnected) proceeded to mint + stage
+ *  + PASS on localhost (team3 0232 mock). Allow-cold may waive
+ *  this uptime check and nothing else. */
+export function coldUptimeReason(sample) {
   if (sample?.uptime != null && sample.uptime < MIN_WARM_UPTIME_SECONDS) {
     return `uptime ${sample.uptime}s < ${MIN_WARM_UPTIME_SECONDS}s — instance just cold-woke/restarted; wait for a warm instance and rerun, do not record a verdict`;
   }
   return null;
+}
+
+export function warmupReason(sample) {
+  return healthSampleReason(sample, 'health warmup') || coldUptimeReason(sample);
 }
 
 /**
@@ -224,21 +1286,48 @@ export function warmupReason(sample) {
  */
 export function expectCommitReason(sample, expected) {
   if (!expected) return null;
-  const actual = String(sample?.commit || '');
-  const exp = String(expected).trim();
-  if (exp.length < 7) return `expected commit ${JSON.stringify(exp)} too short to bind a verdict (need >= 7 chars)`;
+  const actual = String(sample?.commit || '').trim().toLowerCase();
+  const exp = String(expected).trim().toLowerCase();
+  if (!/^[0-9a-f]{7,40}$/.test(exp)) return `expected commit ${JSON.stringify(exp)} is not a >=7-char hex SHA — cannot bind a verdict to it`;
   if (!actual) return `health sample has no commit — cannot verify expected build ${exp}`;
+  // Actual "abc" prefix-matched any expected SHA starting abc, and a
+  // garbage actual equal to a garbage expected bound to nothing
+  // (team3 2032 mock). Real /api/health exposes slice(0,7) hex.
+  if (!/^[0-9a-f]{7,40}$/.test(actual)) return `health commit ${JSON.stringify(actual)} is not a >=7-char hex SHA — cannot verify expected build ${exp}`;
   if (actual.startsWith(exp) || exp.startsWith(actual)) return null;
   return `health commit ${actual} != expected ${exp} — wrong/old build, verdict would not describe the shipped code`;
 }
 
-/** Restart/deploy between two samples (e.g. during the 65s settle). */
+/** Restart/deploy between two samples (e.g. during the 65s settle).
+ *  Commit compare is case-insensitive: abc1234 -> ABC1234 aborted a
+ *  clean stage as a mid-run deploy (team3 2232 false-FAIL mock).
+ *  Uptime must also advance with wall time: +100000s between samples
+ *  (older instance behind the LB) PASSed, and a frozen uptime across
+ *  the 65s settle means stale/cached health (team3 2232 mock).
+ *  Samples carry sampledAtMs; fixtures without it skip the check. */
 export function continuityReason(prev, next) {
-  if (prev?.commit && next?.commit && prev.commit !== next.commit) {
+  if (prev?.commit && next?.commit
+      && String(prev.commit).toLowerCase() !== String(next.commit).toLowerCase()) {
     return `commit changed ${prev.commit} -> ${next.commit} between health samples — deploy landed mid-run, results invalid`;
+  }
+  // Version or startedAt changing mid-run is a deploy/restart
+  // even when commit/uptime happen to line up (team3 0832).
+  if (prev?.version && next?.version && prev.version !== next.version) {
+    return `version changed ${prev.version} -> ${next.version} between health samples — deploy landed mid-run, results invalid`;
+  }
+  if (prev?.detailedStartedAt && next?.detailedStartedAt && prev.detailedStartedAt !== next.detailedStartedAt) {
+    return `detailed startedAt changed ${prev.detailedStartedAt} -> ${next.detailedStartedAt} between health samples — process restarted mid-run, results invalid`;
   }
   if (prev?.uptime != null && next?.uptime != null && next.uptime < prev.uptime) {
     return `uptime reset ${prev.uptime}s -> ${next.uptime}s between health samples — process restarted mid-run`;
+  }
+  if (prev?.uptime != null && next?.uptime != null
+      && prev.sampledAtMs != null && next.sampledAtMs != null) {
+    const elapsed = (next.sampledAtMs - prev.sampledAtMs) / 1000;
+    const delta = next.uptime - prev.uptime;
+    if (elapsed >= 0 && Math.abs(delta - elapsed) > 30) {
+      return `uptime advanced ${delta}s over ${Math.round(elapsed)}s wall time between health samples — samples describe different instances or stale/cached health, verdict invalid`;
+    }
   }
   return null;
 }
@@ -257,20 +1346,17 @@ export function abortReason(summary, before, after) {
   if (summary.badGateway > 0) return `${summary.badGateway} HTTP 502 — proxy/origin failure, the exact 2026-12-20 failure class (see per-turn attribution headers above)`;
   if (summary.rateLimited > 0) return `${summary.rateLimited} HTTP 429 — chat rate-limit window (20/min/IP) hit; run is invalid, wait 65s and rerun, do not record as load pass/fail`;
   if (summary.chatBusy > 0) return `${summary.chatBusy} HTTP 503 CHAT_BUSY at stage ${summary.stage} — cap is 20 in-flight, so external load or a slot leak invalidates this run`;
-  if (summary.fallback200 > 0 || summary.empty200 > 0 || summary.takeover200 > 0) {
-    return `${summary.fallback200} fallback + ${summary.empty200} empty + ${summary.takeover200 ?? 0} human-takeover 200 answers — visitors did not get a grounded AI answer`;
+  if ((summary.redirects ?? 0) > 0) return `${summary.redirects} HTTP 3xx redirect — verdict must describe the named base/origin, not wherever a redirect chain lands (redirects are not followed)`;
+  if (summary.fallback200 > 0 || summary.empty200 > 0 || summary.takeover200 > 0 || (summary.unavailable200 ?? 0) > 0 || (summary.error200 ?? 0) > 0 || (summary.degraded200 ?? 0) > 0 || (summary.conversationMismatch200 ?? 0) > 0 || (summary.nonJson200 ?? 0) > 0 || (summary.latencyLie200 ?? 0) > 0 || (summary.nonAnswer200 ?? 0) > 0 || (summary.shape200 ?? 0) > 0 || (summary.sessionMismatch200 ?? 0) > 0 || (summary.oversized200 ?? 0) > 0 || (summary.cacheHit200 ?? 0) > 0 || (summary.crossStageConversation200 ?? 0) > 0) {
+    return `${summary.fallback200} fallback + ${summary.empty200} empty/non-string + ${summary.takeover200 ?? 0} human-takeover + ${summary.unavailable200 ?? 0} unavailable-text + ${summary.error200 ?? 0} error/code 200 + ${summary.degraded200 ?? 0} persistence-degraded + ${summary.conversationMismatch200 ?? 0} conversation-mismatch + ${summary.nonJson200 ?? 0} non-JSON + ${summary.latencyLie200 ?? 0} latency-lie + ${summary.nonAnswer200 ?? 0} non-answer-strategy + ${summary.shape200 ?? 0} stripped/garbage-shape-or-echo + ${summary.sessionMismatch200 ?? 0} session-mismatch + ${summary.oversized200 ?? 0} oversized-body + ${summary.cacheHit200 ?? 0} cache-hit + ${summary.crossStageConversation200 ?? 0} cross-stage-conversation-reuse 200 answers — visitors did not get a grounded AI answer`;
   }
   if (summary.total < turnsForStage(summary.stage)) {
     return `incomplete stage: ${summary.total}/${turnsForStage(summary.stage)} turns sent — a partial stage cannot PASS`;
   }
   if (summary.errorRate > ABORT.maxErrorRate) return `error rate ${(summary.errorRate * 100).toFixed(1)}% > ${ABORT.maxErrorRate * 100}%`;
   if (summary.p95Ms > ABORT.maxP95Ms) return `p95 ${summary.p95Ms}ms > ${ABORT.maxP95Ms}ms`;
-  if (before?.uptime != null && after?.uptime != null && after.uptime < before.uptime) {
-    return `uptime reset ${before.uptime}s -> ${after.uptime}s — process restarted mid-run`;
-  }
-  if (before?.commit && after?.commit && before.commit !== after.commit) {
-    return `commit changed ${before.commit} -> ${after.commit} — deploy landed mid-run, results invalid`;
-  }
+  const continuity = continuityReason(before, after);
+  if (continuity) return continuity;
   if (after?.rssMb != null && after.rssMb > ABORT.maxRssMb) return `RSS ${after.rssMb}MB > ${ABORT.maxRssMb}MB — OOM climb`;
   if (after?.eventLoopLagP95Ms != null && after.eventLoopLagP95Ms > ABORT.maxEventLoopLagP95Ms) {
     return `event-loop lag p95 ${after.eventLoopLagP95Ms}ms > ${ABORT.maxEventLoopLagP95Ms}ms — loop freeze (sync bridge?)`;
@@ -278,27 +1364,66 @@ export function abortReason(summary, before, after) {
   return null;
 }
 
+/** Full per-stage verdict. The after-stage sample was judged by
+ *  abortReason only: trustProxyTwoHops flipping false (or the
+ *  commit drifting) DURING stage 10 still printed ALL STAGES
+ *  PASS, because trust/commit were checked at warmup and
+ *  before-stage preflight but never on the final sample
+ *  (team3 1232). Non-localhost verdicts re-prove both after
+ *  every stage, the last one included. */
+export function stageVerdictReason(summary, before, after, { requireTrustProxy = false, expectCommit = '' } = {}) {
+  return abortReason(summary, before, after)
+    || (requireTrustProxy ? trustProxyReason(after) : null)
+    || expectCommitReason(after, expectCommit);
+}
+
 /** Headers that attribute a failure to Vercel edge / Render edge / origin. */
 export const ATTRIBUTION_HEADERS = [
   'server', 'x-vercel-id', 'x-vercel-cache', 'x-render-origin-server',
-  'cf-ray', 'x-request-id', 'retry-after', 'content-type',
+  'cf-ray', 'cf-cache-status', 'x-cache', 'x-cache-status', 'x-proxy-cache', 'age', 'x-request-id', 'retry-after', 'content-type',
 ];
 
 async function main() {
-  const args = process.argv.slice(2);
-  const has = (flag) => args.includes(flag);
-  const valueOf = (flag, fallback) => {
-    const i = args.indexOf(flag);
-    return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
-  };
+  const parsed = parseCliArgs(process.argv.slice(2));
+  if (parsed.error) {
+    console.error(`REFUSED: ${parsed.error}.`);
+    process.exit(2);
+  }
+  const has = (flag) => parsed.flags.has(flag);
+  const valueOf = (flag, fallback) => (flag in parsed.values ? parsed.values[flag] : fallback);
 
   const base = valueOf('--base', 'http://127.0.0.1:3000').replace(/\/$/, '');
+  const baseBad = baseUrlError(base);
+  if (baseBad) {
+    console.error(`REFUSED: ${baseBad}.`);
+    process.exit(2);
+  }
   const stages = parseStages(valueOf('--stages', '5,10'));
   const question = valueOf('--question', DEFAULT_QUESTION);
-  const tenant = valueOf('--tenant', process.env.BURFLOW_LOAD_TENANT || '');
+  const questionBad = questionError(question);
+  if (questionBad) {
+    console.error(`REFUSED: ${questionBad}.`);
+    process.exit(2);
+  }
+  const tenant = valueOf('--tenant', process.env.BURFLOW_LOAD_TENANT || '').trim();
+  const tenantBad = tenantError(tenant);
+  if (tenantBad) {
+    console.error(`REFUSED: ${tenantBad}.`);
+    process.exit(2);
+  }
   const suppliedToken = process.env.BURFLOW_LOAD_TOKEN || '';
-  const origin = valueOf('--origin', (() => { try { return new URL(base).origin; } catch { return ''; } })());
-  const settleSeconds = Math.max(0, Number(valueOf('--settle-seconds', String(DEFAULT_SETTLE_SECONDS))) || 0);
+  const originRaw = valueOf('--origin', new URL(base).origin);
+  const originBad = originUrlError(originRaw);
+  if (originBad) {
+    console.error(`REFUSED: ${originBad}.`);
+    process.exit(2);
+  }
+  const origin = new URL(originRaw).origin;
+  const settleSeconds = parseSettleSeconds(valueOf('--settle-seconds', String(DEFAULT_SETTLE_SECONDS)));
+  if (settleSeconds === null) {
+    console.error(`REFUSED: --settle-seconds must be a finite number 0-${MAX_SETTLE_SECONDS} — Infinity/huge values overflow the timer to 1ms and stage 10 would start inside the rate-limit window.`);
+    process.exit(2);
+  }
   const expectCommit = valueOf('--expect-commit', process.env.BURFLOW_LOAD_EXPECT_COMMIT || '');
 
   if (!stages) {
@@ -312,6 +1437,53 @@ async function main() {
     console.error('REFUSED: non-localhost base requires --i-have-approval AND BURFLOW_LOAD_APPROVED=1 (Burhan approval for this run).');
     process.exit(2);
   }
+  // --allow-cold on a prod plan, garbage --expect-commit on a
+  // localhost dry-run, and a garbage supplied token on a dry-run
+  // all printed clean plans (team3 1432): a plan that could
+  // never legally run must not read like an approved gate plan.
+  if (has('--allow-cold') && !isLocalhost(base)) {
+    console.error('REFUSED: --allow-cold is localhost-only — a non-localhost gate run must start on a warm instance.');
+    process.exit(2);
+  }
+  if (expectCommit && !/^[0-9a-f]{7,40}$/i.test(expectCommit.trim())) {
+    console.error('REFUSED: --expect-commit is not a >=7-char hex SHA — cannot bind a verdict to it.');
+    process.exit(2);
+  }
+  if (suppliedToken) {
+    const suppliedBad = widgetTokenReason(suppliedToken, { origin })
+      || suppliedTokenLifetimeReason(suppliedToken, settleSeconds);
+    if (suppliedBad) {
+      console.error(`REFUSED: supplied BURFLOW_LOAD_TOKEN ${suppliedBad}`);
+      process.exit(2);
+    }
+  }
+  const bindingBad = gateBindingReason({ base, origin, question });
+  if (bindingBad) {
+    console.error(`REFUSED: ${bindingBad}`);
+    process.exit(2);
+  }
+  // A non-localhost dry-run plan with --stages 1, settle 0, no
+  // tenant, or a garbage expect-commit printed clean exit 0 —
+  // a plan that could never legally run reads like an approved
+  // gate plan in a report (team3 1232). Same binding, dry or not.
+  if (!isLocalhost(base)) {
+    if (!tenant) {
+      console.error('REFUSED: set BURFLOW_LOAD_TENANT or --tenant (homepage tenant slug for the retest).');
+      process.exit(2);
+    }
+    if (!expectCommit || !/^[0-9a-f]{7,40}$/i.test(expectCommit.trim())) {
+      console.error('REFUSED: non-localhost run requires --expect-commit <shipped SHA> (or BURFLOW_LOAD_EXPECT_COMMIT) so the verdict binds to the shipped build, not whatever is live.');
+      process.exit(2);
+    }
+    if (!isGateStages(stages)) {
+      console.error(`REFUSED: non-localhost run must be the gate sequence --stages 5,10 (got ${stages.join(',')}) — a sub-gate run must never produce a verdict that reads like the load gate.`);
+      process.exit(2);
+    }
+    if (settleSeconds < DEFAULT_SETTLE_SECONDS) {
+      console.error(`REFUSED: --settle-seconds ${settleSeconds} < ${DEFAULT_SETTLE_SECONDS} on a non-localhost base — the 20/min/IP limiter window would carry into the next stage and 429 it.`);
+      process.exit(2);
+    }
+  }
   if (has('--dry-run')) {
     console.log('dry-run: plan only, no requests sent.');
     for (const s of stages) {
@@ -324,30 +1496,53 @@ async function main() {
     console.error('REFUSED: set BURFLOW_LOAD_TENANT or --tenant (homepage tenant slug for the retest).');
     process.exit(2);
   }
-  if (!isLocalhost(base) && !expectCommit) {
-    console.error('REFUSED: non-localhost run requires --expect-commit <shipped SHA> (or BURFLOW_LOAD_EXPECT_COMMIT) so the verdict binds to the shipped build, not whatever is live.');
-    process.exit(2);
-  }
-  if (!isLocalhost(base) && settleSeconds < DEFAULT_SETTLE_SECONDS) {
-    console.error(`REFUSED: --settle-seconds ${settleSeconds} < ${DEFAULT_SETTLE_SECONDS} on a non-localhost base — the 20/min/IP limiter window would carry into the next stage and 429 it.`);
-    process.exit(2);
-  }
+  // Supplied-token validation lives before the dry-run return
+  // (1432); it must be a live widget token bound to this origin.
 
   async function fetchJson(path, init = {}) {
     const started = performance.now();
     try {
-      const res = await fetch(`${base}${path}`, { ...init, signal: AbortSignal.timeout(60_000) });
-      const text = await res.text();
+      // redirect:'manual' — fetch followed 302 chains silently, so a
+      // wrong/aliased base PASSed against wherever the chain landed
+      // and the widget token was forwarded there (team3 2032 mock:
+      // 15/15 chats landed on the redirect target, ALL STAGES PASS).
+      const res = await fetch(`${base}${path}`, { ...init, redirect: 'manual', signal: AbortSignal.timeout(60_000) });
+      // Bounded read: res.text() buffered a 5MB chat body whole and
+      // judged it grounded (team3 0032 mock); a runaway/proxy body
+      // could OOM the harness mid-gate. Over-cap = unjudged, never
+      // grounded, never a complete health sample.
+      let text = '';
+      let bodyTooLarge = false;
+      if (res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let bytes = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          bytes += value.byteLength;
+          if (bytes > MAX_RESPONSE_BYTES) {
+            bodyTooLarge = true;
+            await reader.cancel().catch(() => {});
+            break;
+          }
+          text += decoder.decode(value, { stream: true });
+        }
+        if (!bodyTooLarge) text += decoder.decode();
+      }
       let body = null;
-      try { body = JSON.parse(text); } catch { /* non-JSON (proxy error page) */ }
+      if (!bodyTooLarge) {
+        try { body = JSON.parse(text); } catch { /* non-JSON (proxy error page) */ }
+      }
       const headers = {};
       for (const h of ATTRIBUTION_HEADERS) {
         const v = res.headers.get(h);
         if (v) headers[h] = v;
       }
       return {
-        status: res.status, body, headers,
-        bodySnippet: body ? undefined : text.slice(0, 200),
+        status: res.status, body, headers, bodyTooLarge,
+        contentType: res.headers.get('content-type'),
+        bodySnippet: body ? undefined : (bodyTooLarge ? `body exceeded ${MAX_RESPONSE_BYTES} bytes` : text.slice(0, 200)),
         ms: Math.round(performance.now() - started),
       };
     } catch (err) {
@@ -361,19 +1556,83 @@ async function main() {
       fetchJson('/api/health/detailed'),
     ]);
     const h = health.body || {};
+    const isCacheHitHeaders = (hdrs) => isCacheServedHeaders(hdrs);
     const sample = {
       label,
+      sampledAtMs: Date.now(),
       status: health.status,
+      contentType: health.contentType ?? null,
+      bodyStatus: h.status ?? null,
+      service: h.service ?? null,
       healthMs: health.ms,
       detailedStatus: detailed.status,
+      detailedContentType: detailed.contentType ?? null,
+      detailedBodyStatus: detailed.body?.status ?? null,
+      detailedService: detailed.body?.service ?? null,
+      detailedDatabaseStatus: detailed.body?.checks?.database?.status ?? null,
       detailedMs: detailed.ms,
+      detailedCommit: detailed.body?.commit ?? null,
+      detailedUptime: detailed.body?.uptime ?? null,
+      detailedVersion: detailed.body?.version ?? null,
+      detailedRssMb: detailed.body?.rssMb ?? null,
+      detailedHeapUsedMb: detailed.body?.heapUsedMb ?? null,
+      detailedHeapTotalMb: detailed.body?.heapTotalMb ?? null,
+      detailedLagP95Ms: detailed.body?.eventLoopLagP95Ms ?? null,
+      detailedLagMaxMs: detailed.body?.eventLoopLagMaxMs ?? null,
+      detailedTimestamp: detailed.body?.timestamp ?? null,
       commit: h.commit ?? null,
+      version: h.version ?? null,
       uptime: h.uptime ?? null,
       rssMb: h.rssMb ?? null,
+      heapUsedMb: h.heapUsedMb ?? null,
+      heapTotalMb: h.heapTotalMb ?? null,
       eventLoopLagP95Ms: h.eventLoopLagP95Ms ?? null,
       eventLoopLagMaxMs: h.eventLoopLagMaxMs ?? null,
+      timestamp: h.timestamp ?? null,
       database: h.database ?? null,
       asyncPool: detailed.body?.checks?.database?.asyncPool ?? null,
+      detailedDbLatencyMs: detailed.body?.checks?.database?.latencyMs ?? null,
+      detailedStartedAt: detailed.body?.startedAt ?? null,
+      detailedChecks: {
+        customerDeliverableSender: detailed.body?.checks?.email?.customerDeliverableSender ?? null,
+        verificationEnforced: detailed.body?.checks?.email?.verificationEnforced ?? null,
+        encryptionStatus: detailed.body?.checks?.dataSourceEncryption?.status ?? null,
+        trustProxyTwoHops: detailed.body?.checks?.ops?.trustProxyTwoHops ?? null,
+        validateEnvStrict: detailed.body?.checks?.ops?.validateEnvStrict ?? null,
+        emailProviderConfigured: detailed.body?.checks?.ops?.emailProviderConfigured ?? null,
+      },
+      // degraded:true / success:false beside status ok PASSed;
+      // real health bodies carry none of these keys (1232 mock).
+      bodyHasErrorKey: !!health.body && ('error' in health.body || 'code' in health.body
+        || 'degraded' in health.body || 'success' in health.body),
+      detailedBodyHasErrorKey: !!detailed.body && ('error' in detailed.body || 'code' in detailed.body
+        || 'degraded' in detailed.body || 'success' in detailed.body),
+      detailedDbHasErrorKey: !!detailed.body?.checks?.database
+        && ('error' in detailed.body.checks.database || 'code' in detailed.body.checks.database),
+      // error keys inside checks.email/dataSourceEncryption/ops
+      // PASSed — only checks.database was captured (1232 mock).
+      detailedChecksHasErrorKey: ['email', 'dataSourceEncryption', 'ops'].some((k) => {
+        const block = detailed.body?.checks?.[k];
+        return !!block && typeof block === 'object' && ('error' in block || 'code' in block);
+      }),
+      bodyShapeBad: !!health.body && typeof health.body === 'object' && !(
+        Object.keys(health.body).length === 12
+        && ['status', 'service', 'version', 'database', 'commit', 'rssMb', 'heapUsedMb', 'heapTotalMb',
+          'eventLoopLagP95Ms', 'eventLoopLagMaxMs', 'uptime', 'timestamp'].every((k) => k in health.body)),
+      detailedShapeBad: !!detailed.body && typeof detailed.body === 'object' && !(
+        Object.keys(detailed.body).length === 13
+        && ['status', 'service', 'version', 'commit', 'rssMb', 'heapUsedMb', 'heapTotalMb',
+          'eventLoopLagP95Ms', 'eventLoopLagMaxMs', 'uptime', 'checks', 'startedAt', 'timestamp']
+          .every((k) => k in detailed.body)
+        && !!detailed.body.checks && typeof detailed.body.checks === 'object'
+        && Object.keys(detailed.body.checks).length === 4
+        && ['database', 'email', 'dataSourceEncryption', 'ops'].every((k) => k in detailed.body.checks)
+        && Object.keys(detailed.body.checks.database || {}).every((k) => ['status', 'latencyMs', 'asyncPool'].includes(k))
+        && Object.keys(detailed.body.checks.email || {}).length === 2
+        && Object.keys(detailed.body.checks.dataSourceEncryption || {}).length === 1
+        && Object.keys(detailed.body.checks.ops || {}).length === 3),
+      cacheHit: isCacheHitHeaders(health.headers),
+      detailedCacheHit: isCacheHitHeaders(detailed.headers),
     };
     console.log(`[health:${label}]`, JSON.stringify(sample));
     return sample;
@@ -388,34 +1647,63 @@ async function main() {
     console.error(`REFUSED: ${commitBad}`);
     process.exit(1);
   }
-  const warmBad = warmupReason(warm);
+  // --allow-cold waives ONLY the cold-uptime check (fresh local dev
+  // server); a degraded/incomplete/wrong-service warmup sample
+  // refuses regardless (team3 0232: it waived the whole reason).
+  const warmBad = healthSampleReason(warm, 'health warmup');
   if (warmBad) {
+    console.error(`REFUSED: ${warmBad}`);
+    process.exit(1);
+  }
+  if (!isLocalhost(base)) {
+    const trustBad = trustProxyReason(warm);
+    if (trustBad) {
+      console.error(`REFUSED: ${trustBad}`);
+      process.exit(1);
+    }
+  }
+  const coldBad = coldUptimeReason(warm);
+  if (coldBad) {
     if (isLocalhost(base) && has('--allow-cold')) {
-      console.log(`WARNING (--allow-cold, localhost only): ${warmBad}`);
+      console.log(`WARNING (--allow-cold, localhost only): ${coldBad}`);
     } else {
-      console.error(`REFUSED: ${warmBad}`);
+      console.error(`REFUSED: ${coldBad}`);
       process.exit(1);
     }
   }
 
   // Widget-shaped auth: mint a public token bound to this origin,
   // exactly like stream-client.ts refreshToken(). A mint failure is a
-  // setup error and burns zero chat turns.
+  // setup error and burns zero chat turns. Re-minted before every
+  // stage: the token lives 1800s and a long settle must not turn
+  // stage 10 into a 401 setup abort (widget refreshes likewise).
   let token = suppliedToken;
-  if (!token) {
+  let mintedTenantId = null;
+  async function mintToken() {
+    if (suppliedToken) return;
     const mint = await fetchJson(`/api/widget/public-token?tenantId=${encodeURIComponent(tenant)}`, {
       headers: { origin },
     });
-    token = mint.body?.token || '';
-    if (!token) {
-      console.error(`REFUSED: public-token mint returned ${mint.status} ${JSON.stringify(mint.body || mint.bodySnippet || '')} — tenant/origin setup is wrong, not a load result.`);
+    const mintBad = mintReason(mint, origin);
+    if (mintBad) {
+      console.error(`REFUSED: ${mintBad} ${JSON.stringify(mint.body?.error || mint.bodySnippet || '')}`);
       process.exit(1);
     }
+    const tenantSwitch = mintTenantReason(mintedTenantId, mint.body.tenantId);
+    if (tenantSwitch) {
+      console.error(`REFUSED: ${tenantSwitch}`);
+      process.exit(1);
+    }
+    mintedTenantId = mint.body.tenantId;
+    token = mint.body.token;
     console.log('[auth] public widget token minted for tenant (value not printed)');
   }
+  await mintToken();
 
-  const runId = Date.now().toString(36);
-  async function runStage(concurrency) {
+  // Random suffix: two runs started in the same millisecond would
+  // otherwise reuse session/idempotency identities across runs.
+  const runId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  async function runStage(concurrency, priorConversationIds) {
     const total = turnsForStage(concurrency);
     const results = [];
     let next = 0;
@@ -423,6 +1711,7 @@ async function main() {
     async function worker(id) {
       while (!stopped && next < total) {
         const turnIndex = next++;
+        const identity = turnIdentity(runId, concurrency, id, turnIndex);
         const r = await fetchJson('/api/chat', {
           method: 'POST',
           headers: {
@@ -434,44 +1723,58 @@ async function main() {
           },
           body: JSON.stringify({
             message: question,
-            sessionId: `loadtest-${runId}-${id}`,
-            idempotencyKey: `loadtest-${runId}-${turnIndex}`,
+            sessionId: identity.sessionId,
+            idempotencyKey: identity.idempotencyKey,
           }),
         });
+        r.sentSessionId = identity.sessionId;
+        r.sentMessage = question;
         results.push(r);
-        const grounded = r.status === 200 && !r.body?.isFallback && !r.body?.humanTakeover && String(r.body?.response || '').trim();
+        const normalizeEcho = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        const grounded = r.status === 200 && isGroundedBody(r.body, identity.sessionId)
+          && normalizeEcho(r.body.response) !== normalizeEcho(question)
+          && !priorConversationIds.has(r.body.conversationId)
+          && !isCacheServedHeaders(r.headers)
+          && (r.contentType === undefined || isJsonContentType(r.contentType))
+          && !('latencyMs' in (r.body || {}) && (!Number.isFinite(r.body.latencyMs) || r.body.latencyMs < 0 || r.body.latencyMs > r.ms + 2000));
         console.log(`  turn ${results.length}/${total} status=${r.status} ${r.ms}ms${grounded ? '' : ' NOT-GROUNDED'}${r.error ? ` error=${r.error}` : ''}`);
         if (!grounded) {
           console.log(`    attribution: ${JSON.stringify({ headers: r.headers, code: r.body?.code ?? null, bodySnippet: r.bodySnippet ?? null })}`);
         }
         // First hard failure stops new turns: do not keep hammering a
         // failing origin, and do not dilute the failure count.
-        if (r.status === 502 || r.status === 401 || r.status === 403 || r.status === 429 || (r.status === 503 && r.body?.code === 'CHAT_BUSY')) stopped = true;
+        if (r.status === 502 || r.status === 401 || r.status === 403 || r.status === 429 || (r.status >= 300 && r.status < 400) || (r.status === 503 && r.body?.code === 'CHAT_BUSY')) stopped = true;
         if (!stopped && next < total) await new Promise((res) => setTimeout(res, 1_000));
       }
     }
     await Promise.all(Array.from({ length: concurrency }, (_, i) => worker(i)));
-    const summary = summarizeStage(concurrency, results);
+    const summary = summarizeStage(concurrency, results, priorConversationIds);
     console.log(`[stage ${concurrency}]`, JSON.stringify(summary));
     return summary;
   }
 
   let prevSample = warm;
+  const priorConversationIds = new Set();
   for (let stageIndex = 0; stageIndex < stages.length; stageIndex++) {
     const stage = stages[stageIndex];
     const before = await sampleHealth(`stage-${stage}-before`);
     // Never send turns into an unhealthy/restarted origin and judge
     // afterwards: a restart or deploy during the settle used to be
     // invisible because only within-stage before/after was compared.
-    const preflight = healthSampleReason(before, `health stage-${stage}-before`) || continuityReason(prevSample, before) || expectCommitReason(before, expectCommit);
+    const preflight = healthSampleReason(before, `health stage-${stage}-before`) || continuityReason(prevSample, before) || expectCommitReason(before, expectCommit)
+      || (isLocalhost(base) ? null : trustProxyReason(before));
     if (preflight) {
       console.error(`ABORT before stage ${stage}: ${preflight}`);
       process.exit(1);
     }
-    const summary = await runStage(stage);
+    await mintToken(); // fresh token per stage (1800s TTL vs long settle)
+    const summary = await runStage(stage, priorConversationIds);
     const after = await sampleHealth(`stage-${stage}-after`);
     prevSample = after;
-    const reason = abortReason(summary, before, after);
+    for (const id of summary.conversationIds ?? []) priorConversationIds.add(id);
+    const reason = stageVerdictReason(summary, before, after, {
+      requireTrustProxy: !isLocalhost(base), expectCommit,
+    });
     if (reason) {
       console.error(`ABORT after stage ${stage}: ${reason}`);
       console.error('Do not proceed to the next stage. Record health samples + status counts + attribution headers in the run report.');
@@ -483,7 +1786,14 @@ async function main() {
       await new Promise((r) => setTimeout(r, settleSeconds * 1000));
     }
   }
-  console.log('ALL STAGES PASS');
+  if (isGateStages(stages)) {
+    // Bind the verdict line itself to base/commit/tenant: a
+    // localhost (or staging) 5,10 run printed the identical bare
+    // "ALL STAGES PASS" as the production gate (team3 0032 mock).
+    console.log(`ALL STAGES PASS (base=${base} commit=${prevSample.commit} tenant=${tenant} origin=${origin} stages=5,10)${isLocalhost(base) ? ' — localhost run, NOT a production load-gate verdict' : ''}`);
+  } else {
+    console.log(`NON-GATE STAGES COMPLETE (${stages.join(',')}) — localhost smoke only, NOT a load-gate verdict; the gate is --stages 5,10`);
+  }
 }
 
 const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;

@@ -3,6 +3,9 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { apiClient } from '../../../lib/api-client';
+import { useAuth } from '../../../lib/auth-context';
+import { canExportDashboardData } from '../../../lib/owner-powers-core';
+import { downloadDashboardExport } from '../../../lib/owner-export';
 import { AlertTriangle, ChevronLeft, ChevronRight, Clock, MessageSquare, Users } from 'lucide-react';
 
 interface Conversation {
@@ -91,6 +94,25 @@ const FILTER_BUTTONS: { key: FilterStatus; label: string }[] = [
 
 export default function ConversationDashboard() {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const [exporting, setExporting] = useState(false);
+  const [exportMessage, setExportMessage] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  // Bulk export is admin/owner-only server-side (visitor PII); the
+  // button follows the same gate so staff never hit a dead 403.
+  const handleExportConversations = async () => {
+    setExporting(true);
+    setExportError(null);
+    setExportMessage(null);
+    try {
+      setExportMessage(await downloadDashboardExport('conversations'));
+    } catch (err: any) {
+      setExportError(err?.message || 'Failed to export conversations');
+    } finally {
+      setExporting(false);
+    }
+  };
   const [searchParams, setSearchParams] = useSearchParams();
   // The shell search navigates here with ?q=... — it must actually filter.
   const query = (searchParams.get('q') || '').trim();
@@ -151,7 +173,22 @@ export default function ConversationDashboard() {
         <PageHead
           title="Conversations"
           sub="Every chat with a visitor. Chats marked “Waiting for you” need a person to reply."
+          actions={canExportDashboardData(user?.role) ? (
+            <DashButton variant="ghost" disabled={exporting} onClick={handleExportConversations}>
+              {exporting ? 'Exporting…' : 'Export JSON'}
+            </DashButton>
+          ) : undefined}
         />
+        {exportMessage && (
+          <div role="status" className="rounded-2xl border border-hairline bg-ember-soft px-4 py-3 text-sm text-foreground">
+            {exportMessage}
+          </div>
+        )}
+        {exportError && (
+          <div role="alert" className="rounded-2xl border border-error-500/50 bg-error-300/20 px-4 py-3 text-sm font-medium text-error-500">
+            {exportError}
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-3">
           <StatCard

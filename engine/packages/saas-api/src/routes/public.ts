@@ -143,6 +143,193 @@ export function buildSampleQuestions(input: {
   return [...new Set(qs)].slice(0, 5);
 }
 
+
+// ─── Preview-scan HTML extraction (linear-time, security14) ───────────────
+// The fetched page is attacker-controlled (any public URL, no auth), so
+// extraction must be linear in the capped body size. Lazy-regex element
+// matching (`<p[^>]*>([\s\S]*?)</p>` global) rescans to end-of-input from
+// every unclosed open tag: 40KB of '<p' repeats took ~2.4s, and the 2MB
+// body cap made a single request block the event loop for minutes.
+// These scanners walk indexOf positions once, cap result counts and
+// per-element text, and never backtrack.
+const PREVIEW_MAX_ELEMENTS = 200;
+const PREVIEW_MAX_TEXT = 1000;
+const PREVIEW_MAX_META_TAGS = 500;
+const PREVIEW_MAX_JSONLD_BLOCKS = 20;
+const PREVIEW_MAX_JSONLD_NAMES = 100;
+
+/** Strip tags in one pass; an over-long unclosed '<…' is kept as text. */
+function stripTagsLinear(s: string): string {
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    const lt = s.indexOf('<', i);
+    if (lt === -1) { out += s.slice(i); break; }
+    out += s.slice(i, lt);
+    const gt = s.indexOf('>', lt + 1);
+    if (gt === -1) { out += s.slice(lt); break; }
+    if (gt - lt > 8192) {
+      // Implausibly long tag: everything up to 8192 chars before that
+      // '>' is text (no '<' there can close within the tag window).
+      // Jumping i there in one step keeps this linear — advancing one
+      // char per '<' would rescan to the same far '>' every time.
+      out += s.slice(lt, gt - 8192);
+      i = gt - 8192;
+      continue;
+    }
+    if (gt === lt + 1) out += '<>'; // '<>' was not a tag for the old regex either
+    i = gt + 1;
+  }
+  return out;
+}
+
+/** Next `<tag` open whose following char ends the tag name, or -1. */
+function findTagOpen(lower: string, tag: string, from: number): number {
+  const needle = `<${tag}`;
+  let pos = from;
+  for (;;) {
+    const idx = lower.indexOf(needle, pos);
+    if (idx === -1) return -1;
+    const next = lower[idx + needle.length];
+    if (next === undefined || next === '>' || next === '/' || /\s/.test(next)) return idx;
+    pos = idx + 1;
+  }
+}
+
+/** Inner HTML of complete `<tag>…</tag>` elements, in order, capped. */
+function elementInners(html: string, lower: string, tag: string, cap: number): string[] {
+  const results: string[] = [];
+  let pos = 0;
+  while (results.length < cap) {
+    const open = findTagOpen(lower, tag, pos);
+    if (open === -1) break;
+    const gt = html.indexOf('>', open);
+    if (gt === -1) break;
+    const close = lower.indexOf(`</${tag}`, gt + 1);
+    if (close === -1) break; // no complete element remains
+    const closeGt = html.indexOf('>', close);
+    if (closeGt === -1) break;
+    results.push(html.slice(gt + 1, close));
+    pos = closeGt + 1;
+  }
+  return results;
+}
+
+function elementTexts(html: string, lower: string, tag: string): string[] {
+  return elementInners(html, lower, tag, PREVIEW_MAX_ELEMENTS)
+    .map((inner) => stripTagsLinear(inner).trim().slice(0, PREVIEW_MAX_TEXT))
+    .filter(Boolean);
+}
+
+function attrValues(html: string, lower: string, tag: string, attr: string, cap: number): string[] {
+  const results: string[] = [];
+  const re = new RegExp(`\\s${attr}\\s*=\\s*["']([^"']*)["']`, 'i');
+  let pos = 0;
+  while (results.length < cap) {
+    const open = findTagOpen(lower, tag, pos);
+    if (open === -1) break;
+    const gt = html.indexOf('>', open);
+    if (gt === -1) break;
+    const m = html.slice(open, gt + 1).match(re);
+    if (m) results.push(m[1].trim().slice(0, 2048));
+    pos = gt + 1;
+  }
+  return results;
+}
+
+function metaContent(html: string, lower: string, keyAttr: string, keyValue: string): string {
+  let pos = 0;
+  for (let scanned = 0; scanned < PREVIEW_MAX_META_TAGS; scanned++) {
+    const open = findTagOpen(lower, 'meta', pos);
+    if (open === -1) return '';
+    const gt = html.indexOf('>', open);
+    if (gt === -1) return '';
+    const tagText = html.slice(open, gt + 1);
+    pos = gt + 1;
+    const attrs: Record<string, string> = {};
+    for (const m of tagText.matchAll(/([a-zA-Z:-]+)\s*=\s*["']([^"']*)["']/g)) {
+      attrs[m[1].toLowerCase()] = m[2];
+    }
+    if ((attrs[keyAttr] || '').toLowerCase() === keyValue && attrs.content) {
+      return attrs.content.trim().slice(0, PREVIEW_MAX_TEXT);
+    }
+  }
+  return '';
+}
+
+function jsonLdNames(html: string, lower: string): string[] {
+  const names: string[] = [];
+  let pos = 0;
+  let blocks = 0;
+  while (blocks < PREVIEW_MAX_JSONLD_BLOCKS && names.length < PREVIEW_MAX_JSONLD_NAMES) {
+    const open = findTagOpen(lower, 'script', pos);
+    if (open === -1) break;
+    const gt = html.indexOf('>', open);
+    if (gt === -1) break;
+    const close = lower.indexOf('</script', gt + 1);
+    if (close === -1) break;
+    const closeGt = html.indexOf('>', close);
+    if (closeGt === -1) break;
+    const tagText = html.slice(open, gt + 1);
+    const inner = html.slice(gt + 1, close);
+    pos = closeGt + 1;
+    if (!/type\s*=\s*["']application\/ld\+json["']/i.test(tagText)) continue;
+    blocks++;
+    try {
+      const parsed = JSON.parse(inner.slice(0, 262144));
+      // Iterative walk with a node budget: deeply nested JSON-LD must
+      // not overflow the stack or build an unbounded name list.
+      const stack: unknown[] = [parsed];
+      let budget = 10000;
+      while (stack.length && budget-- > 0 && names.length < PREVIEW_MAX_JSONLD_NAMES) {
+        const node = stack.pop();
+        if (!node || typeof node !== 'object') continue;
+        if (Array.isArray(node)) { stack.push(...node); continue; }
+        const obj = node as Record<string, unknown>;
+        if (typeof obj['@type'] === 'string'
+          && /(product|service|menu|item|offer|course|class|treatment)/.test(obj['@type'].toLowerCase())
+          && typeof obj.name === 'string' && obj.name.trim().length > 1) {
+          names.push(obj.name.trim().slice(0, PREVIEW_MAX_TEXT));
+        }
+        stack.push(...Object.values(obj));
+      }
+    } catch { /* malformed JSON-LD — skip */ }
+  }
+  return [...new Set(names)];
+}
+
+export function parsePreviewScanHtml(rawHtml: string, baseUrl: string) {
+  const lower = rawHtml.toLowerCase();
+  const origin = new URL(baseUrl).origin;
+  const title = elementTexts(rawHtml, lower, 'title')[0]
+    || metaContent(rawHtml, lower, 'property', 'og:title');
+  const description = metaContent(rawHtml, lower, 'name', 'description')
+    || metaContent(rawHtml, lower, 'property', 'og:description');
+  const rawLinks = attrValues(rawHtml, lower, 'a', 'href', 500)
+    .filter((href) => href.startsWith('/') || href.startsWith(origin))
+    .map((href) => { try { return new URL(href, origin).pathname; } catch { return href; } })
+    .filter((p) => p && !p.startsWith('#') && !p.includes('.'));
+  const headings = [...elementTexts(rawHtml, lower, 'h1'), ...elementTexts(rawHtml, lower, 'h2'), ...elementTexts(rawHtml, lower, 'h3')]
+    .filter((h) => h.length > 1 && !/^(home|menu|close|search|cart|login|sign|toggle|location|nav|skip|cookie|copyright|privacy|main menu|secondary|site footer|homepage|skip to)/i.test(h));
+  const noscript = elementInners(rawHtml, lower, 'noscript', 1)[0] || '';
+  const noscriptSentences = stripTagsLinear(noscript)
+    .replace(/\s+/g, ' ')
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 20 && s.length < 300);
+  const paragraphs = [...elementTexts(rawHtml, lower, 'p'), ...noscriptSentences].filter((t) => t.length > 20 && t.length < 300).slice(0, 30);
+  const lists = elementTexts(rawHtml, lower, 'li').filter((t) => t.length > 5 && t.length < 200).slice(0, 30);
+  return {
+    title,
+    description,
+    links: [...new Set(rawLinks)].slice(0, 50),
+    headings: [...new Set(headings.filter((h) => title.toLowerCase().length > 3 && h.toLowerCase() !== title.toLowerCase()))].slice(0, 20),
+    paragraphs,
+    lists,
+    jsonLd: jsonLdNames(rawHtml, lower),
+  };
+}
+
 export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantRepository): Router {
   const router = Router();
 
@@ -509,90 +696,11 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
         return { code: 'network', message: 'Could not reach the site.' };
       };
 
-      /** Regex-based HTML extraction — no jsdom needed.
-       *  NOTE: escape backslashes inside template literals — `\s` in a
-       *  template is an invalid escape that silently becomes `s`. */
-      const extractBetween = (html: string, tag: string): string[] => {
-        const re = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'gi');
-        const results: string[] = [];
-        let m: RegExpExecArray | null;
-        while ((m = re.exec(html))) {
-          const text = m[1].replace(/<[^>]+>/g, '').trim();
-          if (text) results.push(text);
-        }
-        return results;
-      };
-      const extractAttr = (html: string, tag: string, attr: string): string[] => {
-        const re = new RegExp(`<${tag}[^>]*\\s${attr}=["']([^"']*)["'][^>]*>`, 'gi');
-        const results: string[] = [];
-        let m: RegExpExecArray | null;
-        // Cap during extraction, not after (scanner P1-2): a link-farm
-        // page must not build an unbounded array first.
-        while ((m = re.exec(html)) && results.length < 500) results.push(m[1].trim());
-        return results;
-      };
-
-      /** Extract product/service names from JSON-LD structured data
-       *  (RESTAURANT menus, e-commerce ItemList/Product, Service pages…). */
-      const extractJsonLd = (html: string): string[] => {
-        const names: string[] = [];
-        const blocks = html.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
-        for (const block of blocks) {
-          const raw = block.replace(/^<script[^>]*>/, '').replace(/<\/script>$/, '');
-          try {
-            const parsed = JSON.parse(raw);
-            const walk = (node: unknown): void => {
-              if (!node || typeof node !== 'object') return;
-              if (Array.isArray(node)) { node.forEach(walk); return; }
-              const obj = node as Record<string, unknown>;
-              if (typeof obj['@type'] === 'string') {
-                const types = obj['@type'].toLowerCase();
-                if (/(product|service|menu|item|offer|course|class|treatment)/.test(types) && typeof obj.name === 'string' && obj.name.trim().length > 1) {
-                  names.push(obj.name.trim());
-                }
-              }
-              Object.values(obj).forEach(walk);
-            };
-            walk(parsed);
-          } catch { /* malformed JSON-LD — skip */ }
-        }
-        return [...new Set(names)];
-      };
-
-      const parseHtml = (rawHtml: string, baseUrl: string) => {
-        const origin = new URL(baseUrl).origin;
-        const titleMatch = rawHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-        const ogTitleMatch = rawHtml.match(/<meta[^>]*property=["']og:title["'][^>]*content=["']([^"']*)["']/i);
-        const title = titleMatch ? titleMatch[1].replace(/<[^>]+>/g, '').trim() : (ogTitleMatch ? ogTitleMatch[1].trim() : '');
-        const descMatch = rawHtml.match(/<meta[^>]*name=["']description["'][^>]*content=["']([^"']*)["']/i)
-          || rawHtml.match(/<meta[^>]*content=["']([^"']*)["'][^>]*name=["']description["']/i)
-          || rawHtml.match(/<meta[^>]*property=["']og:description["'][^>]*content=["']([^"']*)["']/i);
-        const description = descMatch ? descMatch[1].trim() : '';
-        const rawLinks = extractAttr(rawHtml, 'a', 'href')
-          .filter((href) => href.startsWith('/') || href.startsWith(origin))
-          .map((href) => { try { return new URL(href, origin).pathname; } catch { return href; } })
-          .filter((p) => p && !p.startsWith('#') && !p.includes('.'));
-        const headings = [...extractBetween(rawHtml, 'h1'), ...extractBetween(rawHtml, 'h2'), ...extractBetween(rawHtml, 'h3')]
-          .filter((h) => h.length > 1 && !/^(home|menu|close|search|cart|login|sign|toggle|location|nav|skip|cookie|copyright|privacy|main menu|secondary|site footer|homepage|skip to)/i.test(h));
-        const noscript = (rawHtml.match(/<noscript[^>]*>([\s\S]*?)<\/noscript>/i) || [])[1] || '';
-        const noscriptSentences = noscript
-          .replace(/<[^>]+>/g, ' ')
-          .replace(/\s+/g, ' ')
-          .split(/(?<=[.!?])\s+/)
-          .map((s) => s.trim())
-          .filter((s) => s.length > 20 && s.length < 300);
-        const paragraphs = [...extractBetween(rawHtml, 'p'), ...noscriptSentences].filter((t) => t.length > 20 && t.length < 300).slice(0, 30);
-        const lists = extractBetween(rawHtml, 'li').filter((t) => t.length > 5 && t.length < 200).slice(0, 30);
-        return {
-          title,
-          description,
-          links: [...new Set(rawLinks)].slice(0, 50),
-          headings: [...new Set(headings.filter((h) => title.toLowerCase().length > 3 && h.toLowerCase() !== title.toLowerCase()))].slice(0, 20),
-          paragraphs,
-          lists,
-          jsonLd: extractJsonLd(rawHtml),
-        };
-      };
+      // Linear-time extraction (security14): the old lazy-regex
+      // extractors were quadratic on unclosed-tag pages — a 40KB
+      // '<p<p<p…' body took ~2.4s and the 2MB cap allowed minutes of
+      // event-loop block per unauthenticated preview-scan request.
+      const parseHtml = parsePreviewScanHtml;
 
       // Fetch main page — a block/timeout must NOT fail the whole scan;
       // return a structured error the client can explain to the visitor.

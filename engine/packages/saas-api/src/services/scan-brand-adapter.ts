@@ -74,6 +74,25 @@ function isValidHexColor(color: string): boolean {
   return /^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$/.test(color);
 }
 
+/** Case-insensitive prefix check without copying/lowercasing the haystack. */
+function startsWithCi(content: string, at: number, needleLower: string): boolean {
+  if (at + needleLower.length > content.length) return false;
+  for (let k = 0; k < needleLower.length; k++) {
+    if (content[at + k].toLowerCase() !== needleLower[k]) return false;
+  }
+  return true;
+}
+
+// Crawled doc content can run to the crawler's 16M-char text budget and
+// is attacker-controlled (escaped markup in page text survives parsing).
+// The old lazy regexes (`<meta\s+[^>]*name=...`, `<header[^>]*>([\s\S]*?)
+// </header>`) rescanned to end-of-input from every unclosed fragment —
+// quadratic (security15, same class security14 closed in preview-scan /
+// scanner). The scans below are single-pass: the search cursor only moves
+// forward, the next-`>` position is cached and reused, and a missing
+// close tag ends the scan instead of retrying from every fragment.
+const MAX_BRAND_TAG_CHARS = 4096;
+
 function extractThemeColors(docs: ParsedDocument[]): {
   detectedPrimaryColor: string | null;
   detectedHeaderBg: string | null;
@@ -89,18 +108,34 @@ function extractThemeColors(docs: ParsedDocument[]): {
   for (const doc of docs) {
     const content = doc.content || '';
 
-    // 1. <meta name="theme-color" content="...">
-    const themeMetaRe = /<meta\s+[^>]*name=["']theme-color["'][^>]*content=["']([^"']+)["']/gi;
-    for (const match of content.matchAll(themeMetaRe)) {
-      const val = match[1].trim();
-      if (isValidHexColor(val)) incrementColor(val);
-    }
-
-    // Also match reversed attribute order: content before name
-    const themeMetaRe2 = /<meta\s+[^>]*content=["']([^"']+)["'][^>]*name=["']theme-color["']/gi;
-    for (const match of content.matchAll(themeMetaRe2)) {
-      const val = match[1].trim();
-      if (isValidHexColor(val)) incrementColor(val);
+    // 1. <meta name="theme-color" content="..."> (either attribute order)
+    {
+      let i = 0;
+      let cachedGt = -2;
+      while (i < content.length) {
+        const lt = content.indexOf('<', i);
+        if (lt === -1) break;
+        if (!startsWithCi(content, lt + 1, 'meta') || !/\s/.test(content[lt + 5] || '')) {
+          i = lt + 1;
+          continue;
+        }
+        const gt = cachedGt > lt ? cachedGt : content.indexOf('>', lt);
+        cachedGt = gt;
+        if (gt === -1) break;
+        if (gt - lt > MAX_BRAND_TAG_CHARS) {
+          // Not a plausible meta tag; a later <meta nearer the same '>'
+          // may still be one, and the cached '>' keeps this linear.
+          i = lt + 5;
+          continue;
+        }
+        const tag = content.slice(lt, gt);
+        const name = tag.match(/\bname\s*=\s*["']([^"']*)["']/i)?.[1];
+        if (name?.toLowerCase() === 'theme-color') {
+          const val = tag.match(/\bcontent\s*=\s*["']([^"']+)["']/i)?.[1]?.trim();
+          if (val && isValidHexColor(val)) incrementColor(val);
+        }
+        i = gt + 1;
+      }
     }
 
     // 2. CSS custom properties: --primary-color, --brand-color, etc.
@@ -111,16 +146,57 @@ function extractThemeColors(docs: ParsedDocument[]): {
     }
 
     // 3. background-color in header / nav elements
-    const headerSectionRe = /<(?:header|nav)[^>]*>([\s\S]*?)<\/(?:header|nav)>/gi;
-    for (const match of content.matchAll(headerSectionRe)) {
-      const section = match[1];
-      const bgRe = /background(?:-color)?\s*:\s*([^;}\n]+)/gi;
-      for (const bgMatch of section.matchAll(bgRe)) {
-        const val = bgMatch[1].trim();
-        if (isValidHexColor(val)) {
-          incrementColor(val);
-          if (!headerBgCandidate) headerBgCandidate = val.toLowerCase();
+    {
+      let i = 0;
+      let cachedGt = -2;
+      while (i < content.length) {
+        const lt = content.indexOf('<', i);
+        if (lt === -1) break;
+        const isHeader = startsWithCi(content, lt + 1, 'header');
+        const isNav = !isHeader && startsWithCi(content, lt + 1, 'nav');
+        if (!isHeader && !isNav) {
+          i = lt + 1;
+          continue;
         }
+        const gt = cachedGt > lt ? cachedGt : content.indexOf('>', lt);
+        cachedGt = gt;
+        if (gt === -1) break;
+        if (gt - lt > MAX_BRAND_TAG_CHARS) {
+          i = lt + 1;
+          continue;
+        }
+        // First </header> or </nav> closes the section (mismatched
+        // pairs counted under the old regex too). No close anywhere
+        // means no later fragment can match either — stop, don't retry.
+        let closeAt = -1;
+        let closeEnd = -1;
+        let scan = gt + 1;
+        while (scan < content.length) {
+          const clt = content.indexOf('<', scan);
+          if (clt === -1) break;
+          if (startsWithCi(content, clt, '</header>')) {
+            closeAt = clt;
+            closeEnd = clt + '</header>'.length;
+            break;
+          }
+          if (startsWithCi(content, clt, '</nav>')) {
+            closeAt = clt;
+            closeEnd = clt + '</nav>'.length;
+            break;
+          }
+          scan = clt + 1;
+        }
+        if (closeAt === -1) break;
+        const section = content.slice(gt + 1, closeAt);
+        const bgRe = /background(?:-color)?\s*:\s*([^;}\n]+)/gi;
+        for (const bgMatch of section.matchAll(bgRe)) {
+          const val = bgMatch[1].trim();
+          if (isValidHexColor(val)) {
+            incrementColor(val);
+            if (!headerBgCandidate) headerBgCandidate = val.toLowerCase();
+          }
+        }
+        i = closeEnd;
       }
     }
   }

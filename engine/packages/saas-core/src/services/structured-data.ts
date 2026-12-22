@@ -11,6 +11,120 @@
 // Extract them as clearly labelled lines so chunking/retrieval can
 // surface an exact price instead of the model guessing one.
 
+
+// ─── Linear HTML scanning (security14 ReDoS class) ────────────────────────
+// Fetched pages are attacker-controlled (tenant/visitor-supplied URLs,
+// multi-MB caps). Lazy-span regexes (`<script…>([\s\S]*?)</script>`,
+// `<[^>]+>`, `<!--[\s\S]*?-->`) rescan to end-of-input from every
+// unclosed opening tag — quadratic event-loop block per request
+// (40KB of '<p' repeats ≈ 2.4s; a capped 2-5MB page = minutes).
+// security5 fixed the knowledge-pipeline parsers; these are the same
+// class on the scanner/preview/widget surfaces. All scanners below
+// walk indexOf positions once and never backtrack.
+
+/** Replace every `<…>` tag with a space, linear. Unclosed '<' is text. */
+export function linearStripTags(html: string): string {
+  const parts: string[] = [];
+  let pos = 0;
+  for (;;) {
+    const lt = html.indexOf('<', pos);
+    if (lt === -1) { parts.push(html.slice(pos)); break; }
+    const gt = html.indexOf('>', lt + 1);
+    if (gt === -1) { parts.push(html.slice(pos)); break; }
+    if (gt === lt + 1) { parts.push(html.slice(pos, gt + 1)); pos = gt + 1; continue; }
+    parts.push(html.slice(pos, lt), ' ');
+    pos = gt + 1;
+  }
+  return parts.join('');
+}
+
+/** Remove complete `<!-- … -->` comments, linear. Unclosed stays. */
+export function linearRemoveHtmlComments(html: string): string {
+  const parts: string[] = [];
+  let pos = 0;
+  for (;;) {
+    const open = html.indexOf('<!--', pos);
+    if (open === -1) { parts.push(html.slice(pos)); break; }
+    const close = html.indexOf('-->', open + 4);
+    if (close === -1) { parts.push(html.slice(pos)); break; }
+    parts.push(html.slice(pos, open), ' ');
+    pos = close + 3;
+  }
+  return parts.join('');
+}
+
+/**
+ * Remove complete `<name …>…</name>` blocks for the given names
+ * (first close wins, like the old lazy regex), linear: a name whose
+ * close tag never appears is marked dead and never rescanned.
+ */
+export function linearRemoveTagBlocks(html: string, names: ReadonlySet<string>): string {
+  const lower = html.toLowerCase();
+  const dead = new Set<string>();
+  const parts: string[] = [];
+  let pos = 0; // emitted up to here
+  let i = 0;   // scan cursor
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) break;
+    let name: string | null = null;
+    for (const candidate of names) {
+      if (dead.has(candidate)) continue;
+      if (!lower.startsWith(candidate, lt + 1)) continue;
+      const next = lower[lt + 1 + candidate.length];
+      if (next === undefined || next === '>' || next === '/' || /\s/.test(next)) { name = candidate; break; }
+    }
+    if (!name) { i = lt + 1; continue; }
+    const gt = html.indexOf('>', lt + 1);
+    if (gt === -1) break;
+    const close = lower.indexOf(`</${name}`, gt + 1);
+    if (close === -1) { dead.add(name); i = gt + 1; continue; }
+    const closeGt = html.indexOf('>', close);
+    if (closeGt === -1) break;
+    parts.push(html.slice(pos, lt), ' ');
+    pos = closeGt + 1;
+    i = pos;
+  }
+  parts.push(html.slice(pos));
+  return parts.join('');
+}
+
+/** Inner HTML of complete `<tag>…</tag>` blocks whose open tag passes
+ *  `accept`, capped. Linear; no close tag remaining ends the scan. */
+export function linearTagBlockInners(
+  html: string,
+  tag: string,
+  cap: number,
+  accept?: (openTagText: string) => boolean,
+): string[] {
+  const lower = html.toLowerCase();
+  const results: string[] = [];
+  let pos = 0;
+  while (results.length < cap) {
+    let open = -1;
+    let scan = pos;
+    for (;;) {
+      const idx = lower.indexOf(`<${tag}`, scan);
+      if (idx === -1) break;
+      const next = lower[idx + tag.length + 1];
+      if (next === undefined || next === '>' || next === '/' || /\s/.test(next)) { open = idx; break; }
+      scan = idx + 1;
+    }
+    if (open === -1) break;
+    const gt = html.indexOf('>', open);
+    if (gt === -1) break;
+    const close = lower.indexOf(`</${tag}`, gt + 1);
+    if (close === -1) break;
+    const closeGt = html.indexOf('>', close);
+    if (closeGt === -1) break;
+    if (!accept || accept(html.slice(open, gt + 1))) {
+      results.push(html.slice(gt + 1, close));
+    }
+    pos = closeGt + 1;
+  }
+  return results;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -18,7 +132,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 function textOf(value: unknown): string {
-  if (typeof value === 'string') return value.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (typeof value === 'string') return linearStripTags(value.slice(0, 8192)).replace(/\s+/g, ' ').trim();
   if (typeof value === 'number') return String(value);
   const rec = asRecord(value);
   if (rec) return textOf(rec.name ?? rec['@value'] ?? '');
@@ -59,7 +173,8 @@ function offerLines(offers: unknown): string[] {
 
 /** Extract labelled product/FAQ/business facts from JSON-LD blocks. */
 export function extractJsonLdText(html: string): string {
-  const blocks = html.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
+  const blocks = linearTagBlockInners(html, 'script', 50,
+    (tagText) => /type\s*=\s*["']application\/ld\+json["']/i.test(tagText));
   const out: string[] = [];
   const seen = new Set<string>();
 
@@ -72,10 +187,17 @@ export function extractJsonLdText(html: string): string {
     out.push(clean.join('\n'));
   };
 
-  const walk = (node: unknown): void => {
-    if (Array.isArray(node)) { node.forEach(walk); return; }
+  // Iterative with a node budget: deeply nested JSON-LD must not
+  // overflow the stack (the old recursive walk could be crashed by a
+  // crafted page) or run unbounded.
+  const walk = (root: unknown): void => {
+    const stack: unknown[] = [root];
+    let budget = 20000;
+    while (stack.length && budget-- > 0) {
+    const node = stack.pop();
+    if (Array.isArray(node)) { stack.push(...[...node].reverse()); continue; }
     const obj = asRecord(node);
-    if (!obj) return;
+    if (!obj) continue;
     const type = (Array.isArray(obj['@type']) ? obj['@type'].map(textOf).join(' ') : textOf(obj['@type'])).toLowerCase();
     const name = textOf(obj.name);
 
@@ -124,12 +246,12 @@ export function extractJsonLdText(html: string): string {
       pushBlock([name ? `Offer: ${name}` : 'Offer:', ...offerLines(obj)]);
     }
 
-    for (const value of Object.values(obj)) walk(value);
+    stack.push(...Object.values(obj).reverse());
+    }
   };
 
   for (const block of blocks) {
-    const raw = block.replace(/^<script[^>]*>/i, '').replace(/<\/script>$/i, '').trim();
-    try { walk(JSON.parse(raw)); } catch { /* malformed JSON-LD — skip */ }
+    try { walk(JSON.parse(block.slice(0, 524288).trim())); } catch { /* malformed JSON-LD — skip */ }
   }
   return out.join('\n\n');
 }

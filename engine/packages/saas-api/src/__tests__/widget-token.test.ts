@@ -103,7 +103,9 @@ describe('widget token verification', () => {
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body);
     expect(body.token).toBeTruthy();
-    expect(body.tenantId).toBe('tenant-123');
+    // security19: public bootstrap echoes the slug, never the internal id
+    expect(body.tenantId).toBe('acme');
+    expect(body.token).not.toContain('tenant-123');
   });
 
   it('rejects public-token bootstrap for unknown or missing tenants', async () => {
@@ -150,7 +152,7 @@ describe('widget token verification', () => {
     expect(body.tenantId).toBe('demo-tenant');
   });
 
-  it('prefers the real tenant id over the demo fallback when the tenant exists', async () => {
+  it('mints for the real tenant behind a demo slug without leaking its id', async () => {
     process.env.WIDGET_SECRET = REAL_WIDGET_SECRET;
     const tenantRepo = {
       findById: () => null,
@@ -161,6 +163,7 @@ describe('widget token verification', () => {
 
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body);
-    expect(body.tenantId).toBe('tenant-999');
+    expect(body.tenantId).toBe('burflow-saas');
+    expect(body.token).not.toContain('tenant-999');
   });
 });

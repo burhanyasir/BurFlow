@@ -83,7 +83,14 @@ function pct(part: number, whole: number): number | null {
 export function buildRevenueAttribution(
   leads: AttributionLead[],
   bookings: AttributionBooking[],
-  options: { startDate?: string; endDate?: string; truncated?: boolean } = {},
+  options: {
+    startDate?: string; endDate?: string; truncated?: boolean;
+    /** False for a known store: booking/demo counts are an
+     *  appointment signal and must not leak into its ROI funnel
+     *  (same server gate as the engagement funnel booking stage).
+     *  Recorded lead revenue itself is generic CRM value and stays. */
+    includeBookings?: boolean;
+  } = {},
 ) {
   const inPeriod = (iso: string) =>
     (!options.startDate || iso.slice(0, 10) >= options.startDate) &&
@@ -132,10 +139,11 @@ export function buildRevenueAttribution(
     .sort((a, b) => b.leads - a.leads);
 
   const qualified = periodLeads.filter((l) => l.qualificationStatus === 'sales_qualified').length;
+  const visibleBookings = options.includeBookings === false ? [] : bookings;
   const bookingCounts = {
-    requested: bookings.filter((b) => b.status === 'requested').length,
-    confirmed: bookings.filter((b) => b.status === 'confirmed').length,
-    declined: bookings.filter((b) => b.status === 'declined').length,
+    requested: visibleBookings.filter((b) => b.status === 'requested').length,
+    confirmed: visibleBookings.filter((b) => b.status === 'confirmed').length,
+    declined: visibleBookings.filter((b) => b.status === 'declined').length,
   };
 
   return {
