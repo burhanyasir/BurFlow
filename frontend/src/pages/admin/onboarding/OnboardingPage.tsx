@@ -12,10 +12,12 @@ import { Step6Embed } from './steps/Step6Embed';
 import { Step7Verify } from './steps/Step7Verify';
 import { Step8FirstChat } from './steps/Step8FirstChat';
 import { Step9Success } from './steps/Step9Success';
+import { classifyBusinessType, firstChatQuestionPhrase } from '../../../lib/business-kind-core';
 import { Button } from '../../../components/ui/Button';
+import { progressAttrs } from '../../../hooks/progressCore';
 import { ArrowLeft, ArrowRight, Check, HelpCircle } from 'lucide-react';
 
-function HelpPanel({ stepId }: { stepId: string }) {
+function HelpPanel({ stepId, industry }: { stepId: string; industry?: string }) {
   const tips: Record<string, string> = {
     welcome: 'Deploy your autonomous AI sales agent: teach it your website once, and it qualifies, answers, and captures leads around the clock.',
     workspace: 'Your workspace is your digital sales employee\'s home base — brand, offers, industry, and the website it learns from.',
@@ -24,7 +26,7 @@ function HelpPanel({ stepId }: { stepId: string }) {
     customize: 'Dress your digital sales employee in your brand and point visitors toward the right next step.',
     embed: 'One install code puts your agent on every page of your site.',
     verify: "Check the install code is live on your site — or explicitly skip and check later. No fake green ticks.",
-    'first-chat': 'Put your sales agent through a real buying question — discovery, qualification, and handoff.',
+    'first-chat': `Put your sales agent through ${firstChatQuestionPhrase(classifyBusinessType(industry))} — discovery, qualification, and handoff.`,
     success: 'Review exactly what is live, what is still pending, and where your sales agent goes to work next.',
   };
 
@@ -46,6 +48,11 @@ export function OnboardingPage() {
   const { addToast } = useToast();
   const currentStepInfo = STEPS[state.data.currentStep];
   const progress = ((state.data.currentStep) / (STEPS.length - 1)) * 100;
+  const progressBar = progressAttrs(
+    Math.round(progress),
+    100,
+    `Onboarding progress: step ${state.data.currentStep + 1} of ${STEPS.length}${currentStepInfo ? `, ${currentStepInfo.label}` : ''}`,
+  );
   const isLastStep = state.data.currentStep >= STEPS.length - 1;
   const isFirstStep = state.data.currentStep === 0;
 
@@ -74,11 +81,12 @@ export function OnboardingPage() {
         onCrawlWebsites={state.crawlWebsites}
       />;
       case 3: return <Step4Processing
+        industry={state.data.workspace.industry}
         knowledge={state.data.knowledge}
         processing={state.data.processing}
         onCheckStatus={state.checkProcessingStatus}
       />;
-      case 4: return <Step5Customize data={state.data.custom} businessProfile={state.getBusinessProfile()} onChange={state.updateCustom} />;
+      case 4: return <Step5Customize industry={state.data.workspace.industry} data={state.data.custom} businessProfile={state.getBusinessProfile()} onChange={state.updateCustom} />;
       case 5: return <Step6Embed
         agentId={state.data.embed.agentId}
         widgetToken={state.data.embed.widgetToken}
@@ -89,6 +97,7 @@ export function OnboardingPage() {
         onGetSnippet={state.getWidgetSnippet}
       />;
       case 6: return <Step7Verify
+        industry={state.data.workspace.industry}
         verified={state.data.embed.widgetVerified}
         skipped={state.data.embed.verifySkipped}
         snippet={state.data.embed.snippet}
@@ -97,6 +106,7 @@ export function OnboardingPage() {
         onSkip={state.skipVerification}
       />;
       case 7: return <Step8FirstChat
+        industry={state.data.workspace.industry}
         agentId={state.data.embed.agentId}
         messages={state.data.testMessages}
         businessProfile={state.getBusinessProfile()}
@@ -185,15 +195,8 @@ export function OnboardingPage() {
             </button>
           )}
         </div>
-        <div
-          role="progressbar"
-          aria-label={`Onboarding progress: step ${state.data.currentStep + 1} of ${STEPS.length}${currentStepInfo ? `, ${currentStepInfo.label}` : ''}`}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(progress)}
-          className="h-1.5 bg-surface-2"
-        >
-          <div className="h-full bg-primary transition-all duration-500 ease-out" style={{ width: `${progress}%` }} />
+        <div className="h-1.5 bg-surface-2" {...progressBar.attrs}>
+          <div className="h-full bg-primary motion-safe:transition-all motion-safe:duration-500 motion-safe:ease-out" style={{ width: `${progressBar.pct ?? 0}%` }} />
         </div>
       </div>
 
@@ -248,7 +251,7 @@ export function OnboardingPage() {
             )}
             <div className="rounded-3xl border border-hairline bg-surface p-4 shadow-soft sm:p-6">
               {currentStepInfo && currentStepInfo.id !== 'welcome' && currentStepInfo.id !== 'success' && (
-                <HelpPanel stepId={currentStepInfo.id} />
+                <HelpPanel stepId={currentStepInfo.id} industry={state.data.workspace.industry} />
               )}
               {renderStep()}
 

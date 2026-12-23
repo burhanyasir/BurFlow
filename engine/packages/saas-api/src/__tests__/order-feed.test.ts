@@ -40,6 +40,31 @@ describe('order feed validation + kind classification', () => {
     expect(kindMayRecordOrders('saas')).toBe(false);
   });
 
+  it('dash0632: server kind matches frontend for store wording with a booking-fallback word', () => {
+    // Frontend business-kind-core tests store words BEFORE the
+    // booking fallback (restaurant/fitness/school/travel/agency…),
+    // so these legacy free-text labels are stores there. The server
+    // mirror merged both booking lists ahead of the store words, so
+    // the same workspace was booking server-side: order feed 422,
+    // no Bought row, booking stage instead — per-type signal leak
+    // plus bought-tracking dead for a real store. Appointment
+    // phrases (salon/clinic/grooming…) still win over store words.
+    for (const label of [
+      'fitness equipment store', 'restaurant supplies store',
+      'school supplies shop', 'travel accessories shop',
+      'gym equipment store', 'education store',
+    ]) {
+      expect(classifyBusinessKind(label), label).toBe('store');
+    }
+    for (const label of ['beauty salon', 'pet grooming', 'home services', 'dental clinic']) {
+      expect(classifyBusinessKind(label), label).toBe('booking');
+    }
+    // Bare fallback words with no store wording stay booking.
+    for (const label of ['fitness', 'restaurant', 'marketing agency', 'travel']) {
+      expect(classifyBusinessKind(label), label).toBe('booking');
+    }
+  });
+
   it('hashes the order id, drops PII, requires amount+currency when paid', () => {
     const ok = validateOrderEvent({
       orderId: 'ORDER-1001', amount: 59.95, currency: 'aud', itemCount: 1,
@@ -292,6 +317,57 @@ describe('order feed API', { timeout: 60_000 }, () => {
     expect(owner.status).toBe(202);
     expect(saasTenant).toBeTruthy();
   });
+
+  it('generic feed test orders (test:true) never count as bought, refund still cleans a pre-guard one (dash0432)', async () => {
+    const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
+    const before = summarizeOrderFeed(db, storeTenant, since).orders;
+
+    // Owner/automation testing the connection the natural way:
+    // same payload as a real order plus test:true. Acknowledged,
+    // never recorded — Bought/revenue must not gain a fake sale.
+    const testPaid = await request('POST', '/api/analytics/order-events', {
+      orderId: 'ORD-TEST-1', amount: 59.95, currency: 'AUD', test: true,
+    }, { 'x-api-key': writeKey });
+    expect(testPaid.status).toBe(200);
+    expect(testPaid.body).toMatchObject({ recorded: false, duplicate: false, ignored: true });
+
+    // Stringified boolean from an automation forwarder, counted
+    // status partially_refunded: still a test order, still ignored.
+    const testPartial = await request('POST', '/api/analytics/order-events', {
+      orderId: 'ORD-TEST-1', status: 'partially_refunded', amount: 30,
+      currency: 'AUD', test: 'true',
+    }, { 'x-api-key': writeKey });
+    expect(testPartial.status).toBe(200);
+    expect(testPartial.body).toMatchObject({ recorded: false, ignored: true });
+    expect(summarizeOrderFeed(db, storeTenant, since).orders).toBe(before);
+
+    // test:false is a real order and counts.
+    const real = await request('POST', '/api/analytics/order-events', {
+      orderId: 'ORD-REAL-1', amount: 10, currency: 'AUD', test: false,
+    }, { 'x-api-key': writeKey });
+    expect(real.status).toBe(202);
+    expect(summarizeOrderFeed(db, storeTenant, since).orders).toBe(before + 1);
+
+    // A test order recorded before this guard (plain paid, no flag)
+    // can still be removed: its refund carries test:true and must
+    // supersede, not be ignored into counting forever.
+    const preGuard = await request('POST', '/api/analytics/order-events', {
+      orderId: 'ORD-TEST-2', amount: 20, currency: 'AUD',
+    }, { 'x-api-key': writeKey });
+    expect(preGuard.status).toBe(202);
+    const cleanup = await request('POST', '/api/analytics/order-events', {
+      orderId: 'ORD-TEST-2', status: 'refunded', test: true,
+    }, { 'x-api-key': writeKey });
+    expect(cleanup.status).toBe(202);
+    expect(summarizeOrderFeed(db, storeTenant, since).orders).toBe(before + 1);
+
+    // Per-type gate still wins over the test acknowledgement:
+    // a clinic gets the same 422 as any order post.
+    const clinicTest = await request('POST', '/api/analytics/order-events', {
+      orderId: 'CLINIC-TEST-1', amount: 100, currency: 'USD', test: true,
+    }, { 'x-api-key': clinicWriteKey });
+    expect(clinicTest.status).toBe(422);
+  });
 });
 
 describe('order feed latest-status wins (dash1832)', () => {
@@ -512,6 +588,285 @@ describe('order feed replay corrections (dash2232)', () => {
       expect(summary.truncated).toBe(true);
       // 19,999 of the other orders fit beside the refund; A is not bought.
       expect(summary.orders).toBe(19_999);
+    } finally {
+      unitDb.close();
+    }
+  });
+});
+
+describe('order feed same-timestamp corrections + stale retries (dash2232)', () => {
+  const setup = (email: string) => {
+    const unitDb = createDatabase(':memory:');
+    const owner = new UserRepository(unitDb).create({ email, password: 'password123', name: 'Corr' });
+    const tenant = new TenantRepository(unitDb).create({ name: 'Corr Co', ownerId: owner.id }).id;
+    const send = (body: Record<string, unknown>, nowIso: string) => {
+      const v = validateOrderEvent(body, tenant, Date.parse(nowIso));
+      expect(v.ok).toBe(true);
+      if (!v.ok) throw new Error(v.error);
+      return recordOrderEvent(unitDb as any, tenant, v.event);
+    };
+    const summary = () => summarizeOrderFeed(unitDb as any, tenant, '2026-12-01T00:00:00Z');
+    const rowCount = () => (unitDb.prepare(
+      "SELECT COUNT(*) AS c FROM analytics_events WHERE event = 'order_purchase'",
+    ).get() as any).c as number;
+    return { unitDb, send, summary, rowCount };
+  };
+
+  it('an amount correction carrying the original order timestamp moves revenue (Shopify edit re-forward)', () => {
+    const { unitDb, send, summary } = setup('corr@orderfeed.test');
+    try {
+      const same = '2026-12-20T10:00:00Z';
+      send({ orderId: 'ORD-C', amount: 119.9, currency: 'AUD', occurredAt: same }, same);
+      expect(summary()).toMatchObject({
+        orders: 1, revenueByCurrency: [{ currency: 'AUD', amount: 119.9, orders: 1 }],
+      });
+      // Order edited (one item removed); the bridge re-forwards paid
+      // with current_total_price but the ORIGINAL processed_at, so the
+      // correction ties the first event's timestamp and rank. The
+      // later-received correction must win, not whichever row the DB
+      // happens to return first.
+      expect(send(
+        { orderId: 'ORD-C', amount: 99.9, currency: 'AUD', occurredAt: same },
+        '2026-12-20T11:00:00Z',
+      )).toMatchObject({ recorded: true, duplicate: false });
+      expect(summary()).toMatchObject({
+        orders: 1, revenueByCurrency: [{ currency: 'AUD', amount: 99.9, orders: 1 }],
+      });
+      // Retry of the correction is a duplicate, not another row.
+      expect(send(
+        { orderId: 'ORD-C', amount: 99.9, currency: 'AUD', occurredAt: same },
+        '2026-12-20T11:01:00Z',
+      )).toMatchObject({ recorded: false, duplicate: true });
+      // A second correction at the same timestamp wins again.
+      send({ orderId: 'ORD-C', amount: 89.9, currency: 'AUD', occurredAt: same }, '2026-12-20T12:00:00Z');
+      expect(summary()).toMatchObject({
+        orders: 1, revenueByCurrency: [{ currency: 'AUD', amount: 89.9, orders: 1 }],
+      });
+    } finally {
+      unitDb.close();
+    }
+  });
+
+  it('a partially_refunded net correction at the same timestamp moves revenue', () => {
+    const { unitDb, send, summary } = setup('pcorr@orderfeed.test');
+    try {
+      send(
+        { orderId: 'ORD-PC', amount: 119.9, currency: 'AUD', occurredAt: '2026-12-20T10:00:00Z' },
+        '2026-12-20T10:00:00Z',
+      );
+      send(
+        { orderId: 'ORD-PC', status: 'partially_refunded', amount: 59.95, currency: 'AUD', occurredAt: '2026-12-20T12:00:00Z' },
+        '2026-12-20T12:00:00Z',
+      );
+      // Refund amount itself corrected; updated_at unchanged to the
+      // second, so the net correction ties the first partial refund.
+      send(
+        { orderId: 'ORD-PC', status: 'partially_refunded', amount: 49.95, currency: 'AUD', occurredAt: '2026-12-20T12:00:00Z' },
+        '2026-12-20T12:05:00Z',
+      );
+      expect(summary()).toMatchObject({
+        orders: 1, revenueByCurrency: [{ currency: 'AUD', amount: 49.95, orders: 1 }],
+      });
+    } finally {
+      unitDb.close();
+    }
+  });
+
+  it('a stale webhook retry older than the latest event is a duplicate, not a new row every retry', () => {
+    const { unitDb, send, summary, rowCount } = setup('stale@orderfeed.test');
+    try {
+      send(
+        { orderId: 'ORD-S', amount: 119.9, currency: 'AUD', occurredAt: '2026-12-20T10:00:00Z' },
+        '2026-12-20T10:00:00Z',
+      );
+      send(
+        { orderId: 'ORD-S', amount: 99.9, currency: 'AUD', occurredAt: '2026-12-20T11:00:00Z' },
+        '2026-12-20T11:00:00Z',
+      );
+      expect(rowCount()).toBe(2);
+      // The store's retry queue replays the ORIGINAL paid payload
+      // (older timestamp, pre-correction amount). It differs from the
+      // latest event, so a latest-only duplicate check appends a row
+      // on every retry — unbounded row bloat for one order.
+      for (let i = 0; i < 3; i += 1) {
+        expect(send(
+          { orderId: 'ORD-S', amount: 119.9, currency: 'AUD', occurredAt: '2026-12-20T10:00:00Z' },
+          '2026-12-20T12:00:00Z',
+        )).toMatchObject({ recorded: false, duplicate: true });
+      }
+      expect(rowCount()).toBe(2);
+      expect(summary()).toMatchObject({
+        orders: 1, revenueByCurrency: [{ currency: 'AUD', amount: 99.9, orders: 1 }],
+      });
+      // A genuine re-payment after a refund still records: it carries
+      // its own later timestamp, never the original one.
+      send({ orderId: 'ORD-S', status: 'refunded', occurredAt: '2026-12-20T13:00:00Z' }, '2026-12-20T13:00:00Z');
+      expect(summary().orders).toBe(0);
+      expect(send(
+        { orderId: 'ORD-S', amount: 99.9, currency: 'AUD', occurredAt: '2026-12-20T14:00:00Z' },
+        '2026-12-20T14:00:00Z',
+      )).toMatchObject({ recorded: true, duplicate: false });
+      expect(summary()).toMatchObject({
+        orders: 1, revenueByCurrency: [{ currency: 'AUD', amount: 99.9, orders: 1 }],
+      });
+    } finally {
+      unitDb.close();
+    }
+  });
+
+  it('same-timestamp correction resolution does not depend on DB row order', () => {
+    const { unitDb, summary } = setup('roworder@orderfeed.test');
+    try {
+      const tenant = (unitDb.prepare('SELECT id FROM tenants LIMIT 1').get() as any).id;
+      const insert = unitDb.prepare(
+        'INSERT INTO analytics_events (id, tenant_id, event, properties, occurred_at) VALUES (?, ?, ?, ?, ?)',
+      );
+      const same = '2026-12-20T10:00:00.000Z';
+      const props = (amount: number, recordedSeq: number) => JSON.stringify({
+        orderHash: 'hash-roworder', status: 'paid', amount, currency: 'AUD', source: 'api', recordedSeq,
+      });
+      // Correction row physically first, original second: neither
+      // dialect guarantees tie row order, so summarize must decide
+      // by recorded sequence, not by whichever row arrives first.
+      insert.run('ro-correction', tenant, 'order_purchase', props(99.9, 2), same);
+      insert.run('ro-original', tenant, 'order_purchase', props(119.9, 1), same);
+      expect(summary()).toMatchObject({
+        orders: 1, revenueByCurrency: [{ currency: 'AUD', amount: 99.9, orders: 1 }],
+      });
+    } finally {
+      unitDb.close();
+    }
+  });
+});
+
+describe('order feed long correction history (dash0032)', () => {
+  const setup = (email: string) => {
+    const unitDb = createDatabase(':memory:');
+    const owner = new UserRepository(unitDb).create({ email, password: 'password123', name: 'Long' });
+    const tenant = new TenantRepository(unitDb).create({ name: 'Long Co', ownerId: owner.id }).id;
+    const send = (body: Record<string, unknown>, nowIso: string) => {
+      const v = validateOrderEvent(body, tenant, Date.parse(nowIso));
+      expect(v.ok).toBe(true);
+      if (!v.ok) throw new Error(v.error);
+      return recordOrderEvent(unitDb as any, tenant, v.event);
+    };
+    const summary = () => summarizeOrderFeed(unitDb as any, tenant, '2026-12-01T00:00:00Z');
+    const rowCount = () => (unitDb.prepare(
+      "SELECT COUNT(*) AS c FROM analytics_events WHERE event = 'order_purchase'",
+    ).get() as any).c as number;
+    return { unitDb, send, summary, rowCount };
+  };
+
+  it('more than 20 same-timestamp corrections: the last correction still wins revenue', () => {
+    const { unitDb, send, summary, rowCount } = setup('longcorr@orderfeed.test');
+    try {
+      // Shopify order edits re-forward paid with the ORIGINAL
+      // processed_at every time, so a much-edited order (items
+      // removed/added, discounts applied step by step) piles up
+      // same-timestamp corrections. Past 20 events the record-side
+      // lookback window must still see the true latest event and
+      // its receive sequence, or a new correction is stamped with
+      // a sequence that cannot beat the stored latest and revenue
+      // sticks at an older amount despite a 202 recorded:true.
+      const same = '2026-12-20T10:00:00Z';
+      // Insert the 25-event history in reverse physical order
+      // (newest correction first): neither dialect guarantees tie
+      // row order for ORDER BY occurred_at alone, so the record
+      // lookback must order by receive sequence too, or the true
+      // latest event (seq 25, amount 176) can fall outside the
+      // 20-row window and the next correction gets a sequence
+      // that cannot beat it. Sequential inserts on SQLite happen
+      // to return newest-first, which masked this.
+      const tenant = (unitDb.prepare('SELECT id FROM tenants LIMIT 1').get() as any).id;
+      const v = validateOrderEvent(
+        { orderId: 'ORD-L', amount: 200, currency: 'AUD', occurredAt: same },
+        tenant, Date.parse(same),
+      );
+      expect(v.ok).toBe(true);
+      if (!v.ok) throw new Error(v.error);
+      const insert = unitDb.prepare(
+        'INSERT INTO analytics_events (id, tenant_id, event, properties, occurred_at) VALUES (?, ?, ?, ?, ?)',
+      );
+      for (let seq = 25; seq >= 1; seq -= 1) {
+        insert.run(`long-${seq}`, tenant, 'order_purchase', JSON.stringify({
+          orderHash: v.event.orderHash, status: 'paid', amount: 201 - seq,
+          currency: 'AUD', source: 'shopify', recordedSeq: seq,
+        }), '2026-12-20T10:00:00.000Z');
+      }
+      expect(rowCount()).toBe(25);
+      expect(summary()).toMatchObject({
+        orders: 1, revenueByCurrency: [{ currency: 'AUD', amount: 176, orders: 1 }],
+      });
+      // Retry of the final correction is a duplicate, not a new row.
+      expect(send(
+        { orderId: 'ORD-L', amount: 176, currency: 'AUD', occurredAt: same },
+        '2026-12-20T11:01:00Z',
+      )).toMatchObject({ recorded: false, duplicate: true });
+      expect(rowCount()).toBe(25);
+      // One more correction after the long history still moves revenue.
+      send({ orderId: 'ORD-L', amount: 150, currency: 'AUD', occurredAt: same }, '2026-12-20T12:00:00Z');
+      expect(summary()).toMatchObject({
+        orders: 1, revenueByCurrency: [{ currency: 'AUD', amount: 150, orders: 1 }],
+      });
+    } finally {
+      unitDb.close();
+    }
+  });
+
+  it('a stale replay older than the 20-row lookback is still a duplicate, not a new row', () => {
+    const { unitDb, send, summary, rowCount } = setup('longstale@orderfeed.test');
+    try {
+      send(
+        { orderId: 'ORD-LS', amount: 119.9, currency: 'AUD', occurredAt: '2026-12-20T10:00:00Z' },
+        '2026-12-20T10:00:00Z',
+      );
+      // 22 later corrections push the original payload out of any
+      // 20-row lookback window.
+      for (let i = 1; i <= 22; i += 1) {
+        const at = new Date(Date.parse('2026-12-20T10:00:00Z') + i * 3_600_000).toISOString();
+        send(
+          { orderId: 'ORD-LS', amount: 119.9 - i, currency: 'AUD', occurredAt: at },
+          at,
+        );
+      }
+      expect(rowCount()).toBe(23);
+      expect(summary()).toMatchObject({
+        orders: 1, revenueByCurrency: [{ currency: 'AUD', amount: 97.9, orders: 1 }],
+      });
+      // The store retry queue finally replays the ORIGINAL payload.
+      // It is an exact, strictly-older match of a stored event, so
+      // it can never change the effective state: duplicate, no row,
+      // however many corrections landed in between.
+      for (let i = 0; i < 3; i += 1) {
+        expect(send(
+          { orderId: 'ORD-LS', amount: 119.9, currency: 'AUD', occurredAt: '2026-12-20T10:00:00Z' },
+          '2026-12-21T12:00:00Z',
+        )).toMatchObject({ recorded: false, duplicate: true });
+      }
+      expect(rowCount()).toBe(23);
+      expect(summary()).toMatchObject({
+        orders: 1, revenueByCurrency: [{ currency: 'AUD', amount: 97.9, orders: 1 }],
+      });
+    } finally {
+      unitDb.close();
+    }
+  });
+
+  it('a same-timestamp currency correction moves revenue to the corrected currency', () => {
+    const { unitDb, send, summary } = setup('currcorr@orderfeed.test');
+    try {
+      const same = '2026-12-20T10:00:00Z';
+      send({ orderId: 'ORD-CC', amount: 59.95, currency: 'AUD', occurredAt: same }, same);
+      // Store first reported the shop currency, then corrects to the
+      // currency the customer actually paid in, same order timestamp
+      // and amount. Revenue must move, not stay in AUD and not split.
+      expect(send(
+        { orderId: 'ORD-CC', amount: 59.95, currency: 'USD', occurredAt: same },
+        '2026-12-20T11:00:00Z',
+      )).toMatchObject({ recorded: true, duplicate: false });
+      expect(summary()).toMatchObject({
+        orders: 1, revenueByCurrency: [{ currency: 'USD', amount: 59.95, orders: 1 }],
+      });
     } finally {
       unitDb.close();
     }

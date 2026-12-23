@@ -268,7 +268,9 @@ describe('GET /api/leads/export', () => {
     expect(res.headers['content-disposition']).toContain('leads-export.csv');
 
     const csv = res.body as string;
-    expect(csv.startsWith('Date,Name,Email,Phone,Company,Score,Status,Source,Session ID,Stage,Tags,Assigned To,Next Follow-up\r\n')).toBe(true);
+    expect(csv.startsWith('Date,Name,Email,Phone,Company,Score,Status,Source,Stage,Tags,Assigned To,Next Follow-up\r\n')).toBe(true);
+    // security31: bearer session id never in the exported file.
+    expect(csv).not.toContain('export-session-1');
     expect(csv).toContain('Export One');
     expect(csv).toContain('export.one@seed.io');
     expect(csv).toContain('"Acme, ""Inc."""');
@@ -295,7 +297,9 @@ describe('GET /api/leads/export', () => {
     expect(res.headers['content-disposition']).toContain('leads-export.json');
     expect(Array.isArray(res.body)).toBe(true);
     expect(res.body.some((l: any) => l.email === 'export.one@seed.io')).toBe(true);
-    expect(res.body[0]).toHaveProperty('sessionId');
+    // security31: exported file carries no bearer session id.
+    expect(res.body[0]).not.toHaveProperty('sessionId');
+    expect(JSON.stringify(res.body)).not.toContain('export-session-');
   });
 
   it('does not leak other tenants\' leads in exports', async () => {

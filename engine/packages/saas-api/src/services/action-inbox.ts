@@ -126,7 +126,7 @@ export function getActionInbox(
        AND COALESCE(escalation_status, 'none') != 'resolved'`,
   ).get(tenantId) as any)?.c || 0);
   const unanswered = db.prepare(
-    `SELECT id, question, created_at
+    `SELECT id, substr(question, 1, ${UNANSWERED_QUESTION_MAX}) AS question, created_at
      FROM unanswered_questions
      WHERE tenant_id = ? AND resolved_at IS NULL
        AND COALESCE(escalation_status, 'none') != 'resolved'
@@ -151,7 +151,15 @@ export function getActionInbox(
   // sits on a lead — and that stray booking must not swallow the
   // lead's hot follow-up. Booking/SaaS/unknown (recorded-data
   // rescue) keep the booking item.
-  const bookingAllowed = resolveTenantBusinessKind(db, tenantId) !== 'store';
+  const businessKind = resolveTenantBusinessKind(db, tenantId);
+  const bookingAllowed = businessKind !== 'store';
+  // Owner words for the hot-lead signal, per kind — same labels as
+  // the dashboard's intentLabel. "High buying intent" in the bell
+  // was the store wording leaking to clinic/SaaS owners; unknown
+  // keeps it (recorded-data rescue, never a guessed label).
+  const hotIntentDetail = businessKind === 'booking'
+    ? 'High booking intent'
+    : businessKind === 'saas' ? 'High demo intent' : 'High buying intent';
   const leads = db.prepare(
     `SELECT id, name, email, qualification_status, lead_score, buying_intent, metadata, created_at
      FROM leads
@@ -188,7 +196,7 @@ export function getActionInbox(
         priority: 'normal',
         title: `Follow up — ${who}`,
         detail: lead.buying_intent === 'high'
-          ? 'High buying intent'
+          ? hotIntentDetail
           : `Lead score ${Number(lead.lead_score) || 0}`,
         href: '/dashboard/followups',
         createdAt: String(lead.created_at),

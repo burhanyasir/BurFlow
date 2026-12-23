@@ -8,6 +8,7 @@ import {
 } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { computeInsightOverview, computeInsightTrends } from '../services/conversation-intel';
+import { resolveTenantBusinessKind } from '../services/order-feed';
 import { validateUUID } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
 
@@ -48,6 +49,8 @@ export function createActivationRoutes(
   subRepo: SubscriptionRepository,
   conversationRepo: ConversationRepository,
   messageRepo: MessageRepository,
+  // Optional raw db for per-kind owner wording; absent = unknown.
+  db?: any,
 ): Router {
   const router = Router();
 
@@ -216,7 +219,7 @@ export function createActivationRoutes(
       // stored conversations so the InsightsDashboard renders actual data in
       // the contract it expects ({ insights: InsightItem[] }).
       res.json({
-        insights: computeInsightOverview(entries, days),
+        insights: computeInsightOverview(entries, days, db ? resolveTenantBusinessKind(db, req.tenantId!) : 'unknown'),
         scannedConversations: entries.length, totalConversations: total, sampled,
       });
     } catch (err: any) {
@@ -232,7 +235,7 @@ export function createActivationRoutes(
       // Match the frontend TrendItem[] contract ({ metric, currentPeriod,
       // previousPeriod, change }); the previous daily-aggregate shape crashed
       // the InsightsDashboard's trends table.
-      res.json(computeInsightTrends(entries, days));
+      res.json(computeInsightTrends(entries, days, db ? resolveTenantBusinessKind(db, req.tenantId!) : 'unknown'));
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Insights trend failed');
       res.status(500).json({ error: 'Failed to fetch insights trend' });

@@ -17,6 +17,7 @@ import { join } from 'path';
 import { createLogger, generateRequestId, runWithContext, RequestContext, createContextLogger, metrics } from '@conversation-engine/logger';
 import { enrichWithConversationIntelligence } from './conversation-intelligence';
 import { createChatStreamHandler } from './chat-stream';
+import { createInternalAuth } from './internal-auth';
 import { ResponseGenerator } from '@conversation-engine/response-generator';
 import { createAdminRouter } from './admin-api';
 import { AdminStore } from './admin-store';
@@ -592,50 +593,15 @@ app.get('/api/knowledge/worker-status', (_req, res) => {
 });
 
 // ─── Internal Sync Auth Middleware ─────────────────────────────
+// Guard lives in ./internal-auth (unit-testable; security25 seen-nonce
+// replay store + constant-time token compare).
 const INTERNAL_SYNC_KEY = process.env.INTERNAL_SYNC_KEY || '';
-const SYNC_TIMESTAMP_TOLERANCE_MS = 30000; // 30s clock skew tolerance
-
-function requireInternalAuth(req: express.Request): { ok: boolean; reason?: string } {
-  // Require INTERNAL_SYNC_KEY to be configured
-  if (!INTERNAL_SYNC_KEY) {
-    return { ok: false, reason: 'Internal sync not configured (INTERNAL_SYNC_KEY not set)' };
-  }
-
-  const authHeader = req.headers['authorization'] || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-
-  // Verify bearer token matches
-  if (!token || token !== INTERNAL_SYNC_KEY) {
-    return { ok: false, reason: 'Invalid or missing internal sync token' };
-  }
-
-  // Replay protection: require X-Timestamp header within tolerance window
-  const timestampStr = req.headers['x-timestamp'] as string;
-  if (!timestampStr) {
-    return { ok: false, reason: 'Missing X-Timestamp header (replay protection)' };
-  }
-  const timestamp = parseInt(timestampStr, 10);
-  if (isNaN(timestamp)) {
-    return { ok: false, reason: 'X-Timestamp must be a Unix epoch millisecond number' };
-  }
-  const now = Date.now();
-  if (Math.abs(now - timestamp) > SYNC_TIMESTAMP_TOLERANCE_MS) {
-    return { ok: false, reason: 'X-Timestamp is outside tolerance window (max 30s skew)' };
-  }
-
-  // Replay protection: require X-Nonce header not recently seen
-  const nonce = req.headers['x-nonce'] as string;
-  if (!nonce || nonce.length < 8) {
-    return { ok: false, reason: 'Missing or invalid X-Nonce header' };
-  }
-
-  return { ok: true };
-}
+const requireInternalAuth = createInternalAuth(() => INTERNAL_SYNC_KEY);
 
 // Internal endpoint for SaaS API to sync API keys into pipeline tenant registry
 app.post('/api/internal/sync-key', express.json(), async (req, res) => {
   try {
-    const auth = requireInternalAuth(req);
+    const auth = requireInternalAuth(req.headers);
     if (!auth.ok) {
       return res.status(401).json({ error: auth.reason });
     }
@@ -673,7 +639,7 @@ app.post('/api/internal/sync-key', express.json(), async (req, res) => {
 // authenticating after the SaaS side had revoked it.
 app.post('/api/internal/revoke-key', express.json(), async (req, res) => {
   try {
-    const auth = requireInternalAuth(req);
+    const auth = requireInternalAuth(req.headers);
     if (!auth.ok) {
       return res.status(401).json({ error: auth.reason });
     }
@@ -694,7 +660,7 @@ app.post('/api/internal/revoke-key', express.json(), async (req, res) => {
 // Internal endpoint for SaaS API to sync tenant config into pipeline config store
 app.post('/api/internal/sync-config', express.json(), async (req, res) => {
   try {
-    const auth = requireInternalAuth(req);
+    const auth = requireInternalAuth(req.headers);
     if (!auth.ok) {
       return res.status(401).json({ error: auth.reason });
     }

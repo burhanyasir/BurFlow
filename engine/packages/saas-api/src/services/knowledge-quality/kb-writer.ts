@@ -80,9 +80,9 @@ export class KbWriterPlanLimitError extends Error {
 }
 
 export interface KbWriterDeps {
-  /** Sync bridge DB (same handle the repos use); read-only dedupe lookup. */
+  /** Sync bridge DB (same handle the repos use); bounded dedupe + oldest-KB reads. */
   db: QualityDb;
-  kbRepo: Pick<KnowledgeBaseRepository, 'listByTenant' | 'create'>;
+  kbRepo: Pick<KnowledgeBaseRepository, 'create'>;
   docRepo: Pick<
     KbDocumentRepository,
     'create' | 'countByStatus' | 'updateChunkCount' | 'updateStatus' | 'deleteChunks'
@@ -101,15 +101,34 @@ const FILENAME_MAX = 100; // LABEL_MAX in middleware/validate
 
 function alreadyWritten(db: QualityDb, tenantId: string, suggestionId: string): boolean {
   // Tenant-scoped metadata lookup, same LIKE-escape pattern as
-  // KbChunkRepository.deleteBySourceUrl.
+  // KbChunkRepository.deleteBySourceUrl. Existence only: SELECT 1
+  // LIMIT 1 stops at the first matching chunk instead of COUNT(*)
+  // scanning/counting every tenant chunk in the embeddings table.
   const needle = `"suggestionId":${JSON.stringify(suggestionId)}`.replace(/[\\%_]/g, (c) => '\\' + c);
   const row = db
     .prepare(
-      `SELECT COUNT(*) AS c FROM kb_chunks
-        WHERE tenant_id = ? AND metadata LIKE ? ESCAPE '\\'`,
+      `SELECT 1 AS found FROM kb_chunks
+        WHERE tenant_id = ? AND metadata LIKE ? ESCAPE '\\'
+        LIMIT 1`,
     )
-    .get(tenantId, `%${needle}%`) as { c: number } | undefined;
-  return Number(row?.c || 0) > 0;
+    .get(tenantId, `%${needle}%`) as { found: number } | undefined;
+  return !!row;
+}
+
+/** Oldest KB id for the tenant, or null. One id row (LIMIT 1, id
+ *  tiebreak) instead of listByTenant loading every KB row SELECT *
+ *  (descriptions included) to sort and keep [0]. Same winner as the
+ *  old JS sort: created_at ASC, then id ASC. */
+function oldestKbId(db: QualityDb, tenantId: string): string | null {
+  const row = db
+    .prepare(
+      `SELECT id FROM knowledge_bases
+        WHERE tenant_id = ?
+        ORDER BY created_at ASC, id ASC
+        LIMIT 1`,
+    )
+    .get(tenantId) as { id: string } | undefined;
+  return row?.id ?? null;
 }
 
 export function createKbWriter(deps: KbWriterDeps): KbWriter {
@@ -162,12 +181,22 @@ export function createKbWriter(deps: KbWriterDeps): KbWriter {
     // but this is the last gate before chunk/embed work — 3 uncapped
     // examples (admin-recorded rows can be ~10MB each) would otherwise
     // dwarf the capped owner answer in the KB document. Non-string
-    // examples are dropped, never String()-coerced into the KB.
-    const exampleQuestions = (Array.isArray(raw.exampleQuestions) ? raw.exampleQuestions : [])
-      .filter((q: unknown): q is string => typeof q === 'string')
-      .map((q: string) => q.trim().slice(0, EXAMPLE_QUESTION_MAX))
-      .filter(Boolean)
-      .slice(0, 3);
+    // examples are dropped, never String()-coerced into the KB. The
+    // count cap bounds the SCAN, not just the output: filter/map over
+    // the whole array then slice(0, 3) paid trim+copy work for every
+    // element of an unbounded array before discarding all but 3, so
+    // collect the first 3 valid examples and stop touching the rest.
+    // Same selection as before: first 3 non-blank strings, in order.
+    const exampleQuestions: string[] = [];
+    if (Array.isArray(raw.exampleQuestions)) {
+      for (const q of raw.exampleQuestions as unknown[]) {
+        if (typeof q !== 'string') continue;
+        const capped = q.trim().slice(0, EXAMPLE_QUESTION_MAX);
+        if (!capped) continue;
+        exampleQuestions.push(capped);
+        if (exampleQuestions.length === 3) break;
+      }
+    }
 
     // Retry of an already-applied approval: no duplicate write, but the
     // cache-clear still runs (it may be what failed last time).
@@ -176,15 +205,10 @@ export function createKbWriter(deps: KbWriterDeps): KbWriter {
       return;
     }
 
-    // Oldest KB wins (ensureKnowledgeBase precedent); listByTenant is
-    // newest-first, so sort explicitly with an id tiebreak.
-    const existing = deps.kbRepo
-      .listByTenant(tenantId)
-      .slice()
-      .sort((a, b) =>
-        a.createdAt === b.createdAt ? a.id.localeCompare(b.id) : a.createdAt.localeCompare(b.createdAt),
-      );
-    const targetKb = existing[0] || null;
+    // Oldest KB wins (ensureKnowledgeBase precedent), one bounded
+    // id-only read; the knowledgeBases plan check only runs in the
+    // zero-KB branch, where the current count is 0 by construction.
+    const targetKbId = oldestKbId(deps.db, tenantId);
 
     // Every plan check before the first write.
     const docCheck = checkPlanLimit(deps.subRepo, tenantId, 'documents', () =>
@@ -193,20 +217,20 @@ export function createKbWriter(deps: KbWriterDeps): KbWriter {
     if (!docCheck.allowed) {
       throw new KbWriterPlanLimitError('documents', docCheck.plan, docCheck.limit, docCheck.current);
     }
-    if (!targetKb) {
-      const kbCheck = checkPlanLimit(deps.subRepo, tenantId, 'knowledgeBases', existing.length);
+    if (!targetKbId) {
+      const kbCheck = checkPlanLimit(deps.subRepo, tenantId, 'knowledgeBases', 0);
       if (!kbCheck.allowed) {
         throw new KbWriterPlanLimitError('knowledgeBases', kbCheck.plan, kbCheck.limit, kbCheck.current);
       }
     }
 
-    const kb =
-      targetKb ||
+    const kbId =
+      targetKbId ||
       deps.kbRepo.create(
         tenantId,
         OWNER_ANSWERS_KB_NAME,
         'Answers the owner approved from knowledge-gap suggestions.',
-      );
+      ).id;
 
     const content = [
       title,
@@ -237,14 +261,14 @@ export function createKbWriter(deps: KbWriterDeps): KbWriter {
     }
 
     const doc = deps.docRepo.create({
-      knowledgeBaseId: kb.id,
+      knowledgeBaseId: kbId,
       tenantId,
       filename: `Owner answer: ${title}`.slice(0, FILENAME_MAX),
       sourceType: 'faq',
     });
     try {
       deps.chunkRepo.insertMany(
-        kb.id,
+        kbId,
         tenantId,
         doc.id,
         pieces.map((piece, i) => ({

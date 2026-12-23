@@ -499,7 +499,10 @@ export function createPublicRoutes(leadRepo: LeadRepository, tenantRepo: TenantR
 
       const lead = leadRepo.create({
         tenantId: salesTenantId,
-        sessionId: `public-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        // Bearer join key (chat joins client sessionId to this lead
+        // row): CSPRNG UUID, not timestamp + 8 Math.random chars
+        // (~41 bits, timestamp known — brute-forceable online).
+        sessionId: `public-${randomUUID()}`,
         email: normalizedEmail,
         name: name || undefined,
         company: company || undefined,

@@ -241,12 +241,33 @@ export function buildCopilotDrafts(
   messages: Message[],
   lead: Lead | null,
   tone: DraftTone = 'friendly',
+  options: {
+    /** False for a known store: booking/demo is an appointment
+     *  signal, so generic words ("call", "meeting", "trial") must
+     *  not produce a booking topic or "booked in" draft. */
+    includeBookingTopic?: boolean;
+    /** False for a known booking/SaaS tenant: stock/shipping is a
+     *  store signal. Generic availability words ("available",
+     *  "when will") still match with a date-only draft/risk. */
+    includeStoreAvailabilityTopic?: boolean;
+  } = {},
 ): CopilotResult {
   const sorted = [...messages].sort((a, b) => a.sequenceNumber - b.sequenceNumber);
   const last = sorted[sorted.length - 1];
   const lastVisitor = [...sorted].reverse().find((m) => m.role === 'user');
   const intel = computeConversationIntel(conversation, sorted, lead);
-  const matched = lastVisitor ? TOPIC_PATTERNS.find((p) => p.re.test(lastVisitor.content)) : undefined;
+  const patterns = TOPIC_PATTERNS.flatMap((p) => {
+    if (p.topic === 'booking' && options.includeBookingTopic === false) return [];
+    if (p.topic === 'availability' && options.includeStoreAvailabilityTopic === false) {
+      return [{
+        topic: p.topic,
+        re: /\b(available|when will)\b/i,
+        risk: 'Visitor asked about availability — verify before promising a date.',
+      }];
+    }
+    return [p];
+  });
+  const matched = lastVisitor ? patterns.find((p) => p.re.test(lastVisitor.content)) : undefined;
   const topic = matched?.topic || 'general';
   const riskFlags: string[] = [];
   if (matched?.risk) riskFlags.push(matched.risk);
@@ -679,6 +700,12 @@ export function buildRoiReport(input: {
    *  the emailed report text (same server gate as revenue
    *  attribution). Absent = recorded-data rescue. */
   includeBookings?: boolean;
+  /** Owner words for the booking/demo count in the report text.
+   *  A SaaS owner asked for demos, not bookings — the dashboard
+   *  already labels it "Demo requests" (bookingRequestsLabel), so
+   *  the dry-run/scheduled-email text must say the same. Absent =
+   *  "Booking requests" (clinic/unknown recorded-data rescue). */
+  bookingRequestsLabel?: string;
 }) {
   const now = input.now || new Date();
   const cutoff = now.getTime() - input.periodDays * 86_400_000;
@@ -721,6 +748,7 @@ export function buildRoiReport(input: {
     leads: leads.length,
     qualifiedLeads: qualified.length,
     bookingRequests: input.includeBookings === false ? null : bookingRequested.length,
+    bookingRequestsLabel: input.bookingRequestsLabel || 'Booking requests',
     handoffs: handoffs.length,
     leadConversionPct: entries.length ? Math.round((leads.length / entries.length) * 100) : null,
     qualifiedPct: leads.length ? Math.round((qualified.length / leads.length) * 100) : null,
@@ -749,7 +777,7 @@ export function renderRoiReportText(report: ReturnType<typeof buildRoiReport>, t
     `Conversations: ${report.conversations}`,
     `Leads captured: ${report.leads} (${report.leadConversionPct ?? '—'}% of conversations)`,
     `Sales-qualified leads: ${report.qualifiedLeads} (${report.qualifiedPct ?? '—'}% of leads)`,
-    ...(report.bookingRequests === null ? [] : [`Booking requests: ${report.bookingRequests}`]),
+    ...(report.bookingRequests === null ? [] : [`${report.bookingRequestsLabel}: ${report.bookingRequests}`]),
     `Human handoffs: ${report.handoffs}`,
     `Average first response: ${report.avgFirstResponseMinutes ?? '—'} min`,
     `Currently breaching SLA: ${report.slaBreaches}`,

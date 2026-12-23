@@ -1,27 +1,11 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { generateRequestId, runWithContext, getRequestContext, createContextLogger, logAuditEvent, startTiming, metrics, createLogger } from '@conversation-engine/logger';
+import { generateRequestId, runWithContext, getRequestContext, createContextLogger, logAuditEvent, startTiming, metrics, createLogger, REDACT_PATHS } from '@conversation-engine/logger';
 import { metrics as sharedMetrics } from '@conversation-engine/logger';
 import pino from 'pino';
 import { Writable } from 'stream';
 
-const REDACT_PATHS = [
-  'password', 'passwordHash', 'currentPassword', 'newPassword',
-  '*.password', '*.passwordHash', '*.currentPassword', '*.newPassword',
-  'authorization', '*.authorization',
-  'key', 'keyHash', '*.key', '*.keyHash',
-  'token', '*.token',
-  'apiKey', 'apiKeyHash',
-  'secret', '*.secret',
-  'salt', '*.salt',
-  'Authorization',
-  'req.headers.authorization',
-  'req.headers["x-api-key"]',
-  'req.body.password',
-  'req.body.currentPassword',
-  'req.body.newPassword',
-  'headers.authorization',
-  'headers["x-api-key"]',
-];
+// Real list, imported — a copied list here drifted from production
+// and let bearer fields (sessionId etc.) go uncovered (security26).
 
 function createCaptureLogger(name: string) {
   const logs: any[] = [];

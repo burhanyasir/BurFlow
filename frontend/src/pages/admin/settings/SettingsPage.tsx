@@ -14,6 +14,7 @@ import { useToast } from '../../../components/ui/Toast';
 import { useAuth } from '../../../lib/auth-context';
 import { canRemoveTeamMember } from '../../../lib/owner-powers-core';
 import { cn } from '../../../utils/cn';
+import { progressAttrs } from '../../../hooks/progressCore';
 import { safeHexColor, safeImageUrl } from '../../../lib/branding-safe';
 import { toCsv } from '../../../lib/csv';
 import {
@@ -1021,6 +1022,8 @@ function BillingSection() {
   }
 
   const usagePct = (used: number, limit: number) => limit > 0 ? Math.min(Math.round((used / limit) * 100), 100) : 0;
+  const conversationsBar = plan ? progressAttrs(usagePct(plan.conversationsUsed, plan.conversationsLimit), 100, 'Conversations used') : null;
+  const documentsBar = plan ? progressAttrs(usagePct(plan.documentsUsed, plan.documentsLimit), 100, 'Documents used') : null;
 
   // Real subscription management: ask the API for a Whop customer-portal
   // session. Workspaces without a Whop subscription land on the billing
@@ -1092,8 +1095,8 @@ function BillingSection() {
                     <span className="text-muted-foreground">Conversations</span>
                     <span className="text-foreground">{plan.conversationsUsed} / {plan.conversationsLimit}</span>
                   </div>
-                  <div role="progressbar" aria-label="Conversations used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={usagePct(plan.conversationsUsed, plan.conversationsLimit)} className="h-2 overflow-hidden rounded-full bg-surface-2">
-                    <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${usagePct(plan.conversationsUsed, plan.conversationsLimit)}%` }} />
+                  <div className="h-2 overflow-hidden rounded-full bg-surface-2" {...conversationsBar?.attrs}>
+                    <div className="h-full rounded-full bg-primary motion-safe:transition-all" style={{ width: `${conversationsBar?.pct ?? 0}%` }} />
                   </div>
                 </div>
                 <div>
@@ -1101,8 +1104,8 @@ function BillingSection() {
                     <span className="text-muted-foreground">Documents</span>
                     <span className="text-foreground">{plan.documentsUsed} / {plan.documentsLimit}</span>
                   </div>
-                  <div role="progressbar" aria-label="Documents used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={usagePct(plan.documentsUsed, plan.documentsLimit)} className="h-2 overflow-hidden rounded-full bg-surface-2">
-                    <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${usagePct(plan.documentsUsed, plan.documentsLimit)}%` }} />
+                  <div className="h-2 overflow-hidden rounded-full bg-surface-2" {...documentsBar?.attrs}>
+                    <div className="h-full rounded-full bg-primary motion-safe:transition-all" style={{ width: `${documentsBar?.pct ?? 0}%` }} />
                   </div>
                 </div>
               </div>

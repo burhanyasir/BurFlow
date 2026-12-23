@@ -1,6 +1,7 @@
 import { Conversation, Message, Lead } from '@conversation-engine/saas-core';
 import { crmOf, type LeadCrm } from './lead-crm';
 import { explainLeadScore, type LeadScoring } from './lead-scoring';
+import { intentWordForKind, type BusinessKind } from './order-feed';
 
 /**
  * Lightweight conversation-intelligence derivation for the SaaS API.
@@ -119,21 +120,26 @@ export function deriveFunnelStage(turnCount: number): string {
   return 'purchase_intent';
 }
 
-function detectBuyingIntent(messages: Message[], lead: Lead | null): { detected: boolean; reason: string | null } {
+function detectBuyingIntent(messages: Message[], lead: Lead | null, kind: BusinessKind = 'unknown'): { detected: boolean; reason: string | null } {
   // Captured leads carry real buying-intent signals — prefer them over keywords.
   if (lead) {
     if (lead.buyingIntent === 'high' || lead.leadScore >= 60) {
-      return { detected: true, reason: `Lead ${lead.buyingIntent} buying intent (score ${lead.leadScore})` };
+      return { detected: true, reason: `Lead ${lead.buyingIntent} ${intentWordForKind(kind)} intent (score ${lead.leadScore})` };
     }
     if (lead.buyingIntent === 'medium' || lead.leadScore >= 30) {
-      return { detected: true, reason: `Lead ${lead.buyingIntent} buying intent (score ${lead.leadScore})` };
+      return { detected: true, reason: `Lead ${lead.buyingIntent} ${intentWordForKind(kind)} intent (score ${lead.leadScore})` };
     }
   }
   for (const m of messages) {
     if (m.role !== 'user') continue;
     for (const p of BUYING_INTENT_PATTERNS) {
       const match = m.content.match(p.regex);
-      if (match) return { detected: true, reason: `${p.label} ("${match[0]}") in visitor message` };
+      if (match) {
+        const label = p.label === 'Purchase intent' && kind !== 'store' && kind !== 'unknown'
+          ? `${intentWordForKind(kind)[0].toUpperCase()}${intentWordForKind(kind).slice(1)} intent`
+          : p.label;
+        return { detected: true, reason: `${label} ("${match[0]}") in visitor message` };
+      }
     }
   }
   return { detected: false, reason: null };
@@ -150,9 +156,9 @@ export function detectObjections(messages: Message[]): string[] {
   return Array.from(found);
 }
 
-export function computeConversationIntel(conversation: Conversation | null, messages: Message[], lead: Lead | null): ConversationIntel {
+export function computeConversationIntel(conversation: Conversation | null, messages: Message[], lead: Lead | null, kind: BusinessKind = 'unknown'): ConversationIntel {
   const turnCount = computeTurnCount(messages);
-  const buying = detectBuyingIntent(messages, lead);
+  const buying = detectBuyingIntent(messages, lead, kind);
   return {
     turnCount,
     hasIntel: messages.length > 0,
@@ -171,8 +177,8 @@ export function computeConversationIntel(conversation: Conversation | null, mess
  * id — every dashboard detail link resolves through GET /admin/sessions/:id,
  * which looks conversations up by id.
  */
-export function buildSessionSummary(conversation: Conversation, messages: Message[], lead: Lead | null): EnrichedSession {
-  const intel = computeConversationIntel(conversation, messages, lead);
+export function buildSessionSummary(conversation: Conversation, messages: Message[], lead: Lead | null, kind: BusinessKind = 'unknown'): EnrichedSession {
+  const intel = computeConversationIntel(conversation, messages, lead, kind);
   return {
     sessionId: conversation.id,
     tenantId: conversation.tenantId,
@@ -213,9 +219,9 @@ export function deriveConversationScore(intel: ConversationIntel, lead: Lead | n
  * the right session. When no conversation exists for the lead yet, falls back
  * to the lead id so the row still renders.
  */
-export function buildLeadSummary(conversation: Conversation | null, messages: Message[], lead: Lead): EnrichedSession & { leadId: string; leadScore: number; conversationScore: number; email: string | null; name: string | null; phone: string | null; company: string | null; qualificationStatus: string; buyingIntent: string; crm: LeadCrm; scoring: LeadScoring } {
-  const intel = computeConversationIntel(conversation, messages, lead);
-  const base = conversation ? buildSessionSummary(conversation, messages, lead) : {
+export function buildLeadSummary(conversation: Conversation | null, messages: Message[], lead: Lead, kind: BusinessKind = 'unknown'): EnrichedSession & { leadId: string; leadScore: number; conversationScore: number; email: string | null; name: string | null; phone: string | null; company: string | null; qualificationStatus: string; buyingIntent: string; crm: LeadCrm; scoring: LeadScoring } {
+  const intel = computeConversationIntel(conversation, messages, lead, kind);
+  const base = conversation ? buildSessionSummary(conversation, messages, lead, kind) : {
     sessionId: lead.conversationId || lead.id,
     tenantId: lead.tenantId,
     createdAt: lead.createdAt,
@@ -252,7 +258,7 @@ export function buildLeadSummary(conversation: Conversation | null, messages: Me
     qualificationStatus: lead.qualificationStatus,
     buyingIntent: lead.buyingIntent,
     crm: crmOf(lead),
-    scoring: explainLeadScore(lead),
+    scoring: explainLeadScore(lead, new Date(), kind),
   };
 }
 
@@ -310,9 +316,9 @@ export function deriveFollowUpReason(
   return 'needs_followup';
 }
 
-export function buildFollowUpSummary(conversation: Conversation | null, messages: Message[], lead: Lead) {
+export function buildFollowUpSummary(conversation: Conversation | null, messages: Message[], lead: Lead, kind: BusinessKind = 'unknown') {
   return {
-    ...buildLeadSummary(conversation, messages, lead),
+    ...buildLeadSummary(conversation, messages, lead, kind),
     followUpReason: deriveFollowUpReason(conversation, messages, lead),
     followUp: followUpStateOf(lead),
   };
@@ -344,7 +350,7 @@ function pctChange(cur: number, prev: number): number {
  * real conversations/messages — never hardcoded — so the section renders data
  * for any tenant that has had conversations.
  */
-export function computeInsightOverview(entries: AnalyticsEntry[], days = 30): InsightItem[] {
+export function computeInsightOverview(entries: AnalyticsEntry[], days = 30, kind: BusinessKind = 'unknown'): InsightItem[] {
   const cutoff = Date.now() - days * 86_400_000;
   const window = entries.filter(e => new Date(e.conversation.startedAt).getTime() >= cutoff);
   const total = window.length;
@@ -394,7 +400,7 @@ export function computeInsightOverview(entries: AnalyticsEntry[], days = 30): In
       id: 'buying-intent',
       type: 'INTENT',
       severity: 'success',
-      text: `Buying intent detected in ${pct(intent)}% of conversations — prioritize follow-up on these.`,
+      text: `${intentWordForKind(kind)[0].toUpperCase()}${intentWordForKind(kind).slice(1)} intent detected in ${pct(intent)}% of conversations — prioritize follow-up on these.`,
       dateGenerated: now,
     });
   }
@@ -441,7 +447,7 @@ export function computeInsightOverview(entries: AnalyticsEntry[], days = 30): In
  * Builds the InsightsDashboard "Insight Trends" table: current vs previous
  * half of the window, per metric, matching the TrendItem frontend contract.
  */
-export function computeInsightTrends(entries: AnalyticsEntry[], days = 30): InsightTrend[] {
+export function computeInsightTrends(entries: AnalyticsEntry[], days = 30, kind: BusinessKind = 'unknown'): InsightTrend[] {
   const now = Date.now();
   const currentStart = now - Math.floor(days / 2) * 86_400_000;
   const previousStart = now - days * 86_400_000;
@@ -477,7 +483,7 @@ export function computeInsightTrends(entries: AnalyticsEntry[], days = 30): Insi
     { metric: 'Conversations', currentPeriod: c.n, previousPeriod: p.n, change: pctChange(c.n, p.n) },
     { metric: 'Messages', currentPeriod: c.messages, previousPeriod: p.messages, change: pctChange(c.messages, p.messages) },
     { metric: 'Avg turns per conversation', currentPeriod: cAvgTurns, previousPeriod: pAvgTurns, change: pctChange(cAvgTurns, pAvgTurns) },
-    { metric: 'Buying intent rate', currentPeriod: cIntent, previousPeriod: pIntent, change: pctChange(cIntent, pIntent) },
+    { metric: `${intentWordForKind(kind)[0].toUpperCase()}${intentWordForKind(kind).slice(1)} intent rate`, currentPeriod: cIntent, previousPeriod: pIntent, change: pctChange(cIntent, pIntent) },
     { metric: 'Human handoffs', currentPeriod: c.handoffs, previousPeriod: p.handoffs, change: pctChange(c.handoffs, p.handoffs) },
   ];
 }

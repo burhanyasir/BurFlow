@@ -1,6 +1,7 @@
 import { type HTMLAttributes } from 'react';
 import { cn } from '../../../utils/cn';
 import { DashboardChartCard } from '../DashboardChartCard';
+import { progressAttrs } from '../../../hooks/progressCore';
 
 export interface AiHealthMetric {
   label: string;
@@ -32,21 +33,23 @@ export function DashboardAiHealthSection({ score, metrics, loading, empty, class
   // null = nothing measured yet. Render "—", never a fake 0/"Critical".
   const meta = score === null ? { label: 'Not measured yet', variant: 'default' as const } : scoreMeta(score);
   const c = variantColors[meta.variant];
+  // Score number + label are adjacent text; ring/bars decorative.
+  const ringPct = progressAttrs(score ?? -1, 100, undefined, true).pct ?? 0;
 
   return (
     <DashboardChartCard title="AI Health" subtitle={loading ? undefined : meta.label} loading={loading} empty={empty} className={cn('h-full', className)} {...props}>
       <div className="flex flex-col items-center py-4">
         {/* Ring gauge */}
         <div className="relative mb-4 flex h-28 w-28 items-center justify-center">
-          <svg className="absolute inset-0 h-full w-full -rotate-90" viewBox="0 0 120 120">
+          <svg aria-hidden className="absolute inset-0 h-full w-full -rotate-90" viewBox="0 0 120 120">
             <circle cx="60" cy="60" r="52" fill="none" stroke="oklch(1 0 0 / 0.06)" strokeWidth="8" />
             <circle
               cx="60" cy="60" r="52" fill="none"
               stroke={c.bar.includes('success') ? 'oklch(0.72 0.1 165)' : c.bar.includes('warning') ? 'oklch(0.78 0.1 80)' : 'oklch(0.58 0.16 25)'}
               strokeWidth="8"
               strokeLinecap="round"
-              strokeDasharray={`${((score ?? 0) / 100) * 326.7} 326.7`}
-              className="transition-all duration-1000 ease-out"
+              strokeDasharray={`${(ringPct / 100) * 326.7} 326.7`}
+              className="motion-safe:transition-all motion-safe:duration-1000 motion-safe:ease-out"
             />
           </svg>
           <span className={cn('text-3xl font-bold tabular-nums', c.text)}>{score ?? '\u2014'}</span>
@@ -57,15 +60,17 @@ export function DashboardAiHealthSection({ score, metrics, loading, empty, class
           <div className="w-full space-y-2.5">
             {metrics.map((m) => {
               const mc = variantColors[m.variant];
-              const pct = m.value === null ? 0 : m.max ? Math.round((m.value / m.max) * 100) : m.value;
+              const bar = progressAttrs(m.value ?? -1, m.max ?? 100, undefined, true);
               return (
                 <div key={m.label} className="flex items-center gap-3">
                   <span className="w-24 text-xs text-muted-foreground">{m.label}</span>
-                  <div className="flex-1 h-1.5 rounded-full bg-surface-2 overflow-hidden">
-                    <div
-                      className={cn('h-full rounded-full transition-all duration-500', mc.bar)}
-                      style={{ width: `${Math.min(pct, 100)}%` }}
-                    />
+                  <div aria-hidden className="flex-1 h-1.5 rounded-full bg-surface-2 overflow-hidden">
+                    {bar.pct !== null && (
+                      <div
+                        className={cn('h-full rounded-full motion-safe:transition-all motion-safe:duration-500', mc.bar)}
+                        style={{ width: `${bar.pct}%` }}
+                      />
+                    )}
                   </div>
                   <span className={cn('w-8 text-right text-xs tabular-nums font-medium', mc.text)}>{m.value === null ? '\u2014' : `${m.value}${m.max ? `/${m.max}` : '%'}`}</span>
                 </div>
