@@ -7,6 +7,7 @@ import { useAuth } from '../../../lib/auth-context';
 import { apiClient } from '../../../lib/api-client';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
+import { progressAttrs } from '../../../hooks/progressCore';
 import { Check, CreditCard, FileText, MessageSquare, RefreshCw, Zap, AlertTriangle, Clock, Send, Inbox } from 'lucide-react';
 import { openWhopCheckout } from '../../../lib/whop';
 import { planIntentFromSearchParams, planDisplayName } from '../../../lib/plan-intent';
@@ -260,6 +261,15 @@ export default function BillingDashboard() {
   const canCancel = !!currentSub && currentSub.planId !== 'free'
     && ['active', 'trialing', 'past_due'].includes(currentSub.status);
   const canResume = !!currentSub && currentSub.status === 'cancelled';
+  const usageBar = currentSub
+    ? progressAttrs(
+        usagePercent(currentSub.conversationsUsed, currentSub.conversationsLimit),
+        100,
+        'Conversations used this month',
+        false,
+        `${currentSub.conversationsUsed.toLocaleString()} of ${currentSub.conversationsLimit.toLocaleString()} conversations used`,
+      )
+    : null;
 
   const displayPlans = plans;
 
@@ -338,16 +348,8 @@ export default function BillingDashboard() {
                 </div>
               </div>
               <p className="mt-6 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Conversations</p>
-              <div
-                role="progressbar"
-                aria-label="Conversations used this month"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.min(usagePercent(currentSub.conversationsUsed, currentSub.conversationsLimit), 100)}
-                aria-valuetext={`${currentSub.conversationsUsed.toLocaleString()} of ${currentSub.conversationsLimit.toLocaleString()} conversations used`}
-                className="mt-3 h-2 overflow-hidden rounded-full bg-surface-2"
-              >
-                <div className="h-full rounded-full bg-primary" style={{ width: `${Math.min(usagePercent(currentSub.conversationsUsed, currentSub.conversationsLimit), 100)}%` }} />
+              <div className="mt-3 h-2 overflow-hidden rounded-full bg-surface-2" {...usageBar?.attrs}>
+                <div className="h-full rounded-full bg-primary" style={{ width: `${usageBar?.pct ?? 0}%` }} />
               </div>
               <p className="mt-3 text-sm text-muted-foreground">{currentSub.conversationsUsed.toLocaleString()} / {currentSub.conversationsLimit.toLocaleString()} conversations this month</p>
             </Panel>

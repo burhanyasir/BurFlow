@@ -40,6 +40,7 @@ import {
   KbChunkRepository,
   SubscriptionRepository,
   KnowledgeSuggestionRepository,
+  UnansweredQuestionClusterRepository,
   UnansweredQuestionRepository,
   deriveUnansweredTopic,
 } from '@conversation-engine/saas-core';
@@ -289,5 +290,72 @@ describe('saas-core KnowledgeSuggestionRepository caps', () => {
     });
     expect(created.title).toBe('Add documentation for "shipping"');
     expect(created.description).toBe('Customers have asked about "shipping" 3 time(s).');
+  });
+});
+
+describe('saas-core repo reads cap title/description/topic in SQL, not after SELECT *', () => {
+  // Output caps (mapRow slice) do not bound what crosses into process
+  // memory: listByTenant can return 500 rows, so SELECT * on pre-existing
+  // ~10MB title/description rows loads gigabytes just to slice in JS.
+  // Store reads already substr in SQL (c9c838c); the saas-core repos —
+  // the live admin /knowledge/suggestions + /unanswered/clusters reads —
+  // must do the same. Pin the issued SQL.
+  function captureSql(): string[] {
+    const sqls: string[] = [];
+    const orig = db.prepare.bind(db);
+    db.prepare = (sql: string) => {
+      sqls.push(sql);
+      return orig(sql);
+    };
+    return sqls;
+  }
+
+  it('suggestion findById/listByTenant: substr title/description, no SELECT *', () => {
+    seedSuggestion('sugg-huge-sql', null, HUGE, HUGE);
+    const sqls = captureSql();
+    const repo = new KnowledgeSuggestionRepository(db);
+    repo.findById('sugg-huge-sql');
+    repo.listByTenant(TENANT_A);
+    const reads = sqls.filter((s) => /FROM knowledge_suggestions/.test(s));
+    expect(reads.length).toBeGreaterThanOrEqual(2);
+    for (const sql of reads) {
+      expect(sql).not.toMatch(/SELECT \*/);
+      expect(sql).toContain(`substr(title, 1, ${TITLE_MAX})`);
+      expect(sql).toContain(`substr(description, 1, ${DESCRIPTION_MAX})`);
+    }
+  });
+
+  it('generateFromClusters: substr cluster topic, no c.*', () => {
+    seedCluster('cluster-huge-sql', HUGE);
+    const sqls = captureSql();
+    const repo = new KnowledgeSuggestionRepository(db);
+    const generated = repo.generateFromClusters(TENANT_A);
+    expect(generated).toHaveLength(1);
+    const reads = sqls.filter((s) => /FROM unanswered_question_clusters/.test(s));
+    expect(reads.length).toBeGreaterThanOrEqual(1);
+    for (const sql of reads) {
+      expect(sql).not.toMatch(/c\.\*/);
+      expect(sql).toContain(`substr(c.topic, 1, ${TOPIC_MAX})`);
+    }
+  });
+
+  it('cluster findById/listByTenant/findOrCreate: substr topic/question_pattern, no SELECT *', () => {
+    seedCluster('cluster-huge-topic-sql', 'x'.repeat(TOPIC_MAX));
+    const sqls = captureSql();
+    const repo = new UnansweredQuestionClusterRepository(db);
+    const found = repo.findById('cluster-huge-topic-sql');
+    expect(found!.topic.length).toBeLessThanOrEqual(TOPIC_MAX);
+    const listed = repo.listByTenant(TENANT_A);
+    expect(listed[0].topic.length).toBeLessThanOrEqual(TOPIC_MAX);
+    // Existing-cluster path: topic normalized to the cap before lookup.
+    const again = repo.findOrCreate(TENANT_A, HUGE, 'pattern', 0.5);
+    expect(again.id).toBe('cluster-huge-topic-sql');
+    const reads = sqls.filter((s) => /FROM unanswered_question_clusters/.test(s));
+    expect(reads.length).toBeGreaterThanOrEqual(3);
+    for (const sql of reads) {
+      expect(sql).not.toMatch(/SELECT \*/);
+      expect(sql).toContain(`substr(topic, 1, ${TOPIC_MAX})`);
+      expect(sql).toContain('substr(question_pattern, 1, 200)');
+    }
   });
 });

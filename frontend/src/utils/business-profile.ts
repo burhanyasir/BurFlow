@@ -1,3 +1,5 @@
+import { classifyBusinessType } from '../lib/business-kind-core.ts';
+
 export interface BusinessIntelligenceSnapshot {
   businessName: string;
   industry: string;
@@ -96,11 +98,33 @@ export function deriveBusinessIntelligenceSnapshot(params: {
   const productsAndServices = inferProductsAndServices(industry);
   const pricingModel = inferPricingModel(industry, hasFaqs);
   const trustSignals = inferTrustSignals(hasFiles, hasFaqs, hasWidget, hasWebsites);
-  const conversionOpportunities = [
-    'Clarify pricing and plan options',
-    'Surface a direct demo or contact CTA',
-    'Make product comparison obvious',
-  ];
+  // Kind from the industry the owner picked in Step 2: a store or
+  // clinic must never be handed SaaS demo/plan wording, and an
+  // unknown industry gets neutral next steps, not a guessed demo.
+  const kind = classifyBusinessType(params.industry);
+  const conversionOpportunities = kind === 'saas'
+    ? [
+        'Clarify pricing and plan options',
+        'Surface a direct demo or contact CTA',
+        'Make product comparison obvious',
+      ]
+    : kind === 'booking'
+      ? [
+          'Clarify services and pricing',
+          'Surface a direct booking or contact CTA',
+          'Make service comparison obvious',
+        ]
+      : kind === 'store'
+        ? [
+            'Clarify pricing and offers',
+            'Surface a direct order or sign-up CTA',
+            'Make product comparison obvious',
+          ]
+        : [
+            'Clarify pricing and options',
+            'Surface a direct contact CTA',
+            'Make comparison obvious',
+          ];
   const missingWebsiteContent = inferMissingContent(hasFiles, hasFaqs, hasWebsites);
 
   // Evidence-only: a score is the share of its real signals that are
@@ -121,17 +145,50 @@ export function deriveBusinessIntelligenceSnapshot(params: {
   const salesReadinessScore = pct([hasWidget, hasFaqs, hasFiles, hasConversations]);
 
   const serviceLabel = productsAndServices[0]?.toLowerCase() || 'service';
-  const welcomeMessage = `Welcome to ${businessName} 👋 I can help you choose the right ${serviceLabel}, compare pricing, answer questions, or request a demo.`;
+  const welcomeNextStep = kind === 'saas'
+    ? 'request a demo'
+    : kind === 'booking'
+      ? 'book an appointment'
+      : kind === 'store'
+        ? 'place an order'
+        : 'get in touch';
+  const welcomeMessage = `Welcome to ${businessName} 👋 I can help you choose the right ${serviceLabel}, compare pricing, answer questions, or ${welcomeNextStep}.`;
 
-  const suggestedQuestions = [
-    `View ${productsAndServices[0] || 'Products'}`,
-    'Compare Plans',
-    'Pricing',
-    'Services',
-    'Book Demo',
-    'Contact Sales',
-    'FAQs',
-  ];
+  const suggestedQuestions = kind === 'saas'
+    ? [
+        `View ${productsAndServices[0] || 'Products'}`,
+        'Compare Plans',
+        'Pricing',
+        'Services',
+        'Book Demo',
+        'Contact Sales',
+        'FAQs',
+      ]
+    : kind === 'booking'
+      ? [
+          `View ${productsAndServices[0] || 'Services'}`,
+          'Pricing',
+          'Services',
+          'Book Appointment',
+          'Contact Us',
+          'FAQs',
+        ]
+      : kind === 'store'
+        ? [
+            `View ${productsAndServices[0] || 'Products'}`,
+            'Pricing',
+            'Offers',
+            'Shipping & Returns',
+            'Contact Us',
+            'FAQs',
+          ]
+        : [
+            `View ${productsAndServices[0] || 'Offerings'}`,
+            'Pricing',
+            'Services',
+            'Contact Us',
+            'FAQs',
+          ];
 
   return {
     businessName,
@@ -149,9 +206,21 @@ export function deriveBusinessIntelligenceSnapshot(params: {
     evidenceCount: evidenceSignals.length,
     evidenceTotal: evidence.length,
     evidenceSignals,
-    recommendedNextAction: hasWidget
-      ? 'Turn this profile into a guided demo flow and keep the widget focused on pricing, services, and next-step CTAs.'
-      : 'Install the widget and make the first message point visitors toward products, pricing, and demo booking.',
+    recommendedNextAction: kind === 'saas'
+      ? (hasWidget
+          ? 'Turn this profile into a guided demo flow and keep the widget focused on pricing, services, and next-step CTAs.'
+          : 'Install the widget and make the first message point visitors toward products, pricing, and demo booking.')
+      : kind === 'booking'
+        ? (hasWidget
+            ? 'Turn this profile into a guided booking flow and keep the widget focused on services, pricing, and next-step CTAs.'
+            : 'Install the widget and make the first message point visitors toward services, pricing, and booking.')
+        : kind === 'store'
+          ? (hasWidget
+              ? 'Turn this profile into a guided shopping flow and keep the widget focused on products, pricing, and next-step CTAs.'
+              : 'Install the widget and make the first message point visitors toward products, pricing, and offers.')
+          : (hasWidget
+              ? 'Keep the widget focused on your offerings, pricing, and next-step CTAs.'
+              : 'Install the widget and make the first message point visitors toward your offerings, pricing, and contact options.'),
     welcomeMessage,
     suggestedQuestions,
   };

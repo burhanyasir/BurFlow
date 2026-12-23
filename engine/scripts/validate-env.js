@@ -111,6 +111,15 @@ function validateEnv(env = process.env) {
     if (!get('OPENROUTER_API_KEY') && !get('OPENAI_API_KEY')) {
       errors.push('OPENROUTER_API_KEY (or OPENAI_API_KEY fallback): required in production for embeddings');
     }
+    // Split-brain: the saas-api LLM/embedding keys above are
+    // checked, but the pipeline-orchestrator reads a DIFFERENT
+    // name (LLM_API_KEY, in render.yaml) and only reports
+    // 'degraded' on its own health when it is missing — nothing
+    // in boot logs said so. Warning, not error: degraded is a
+    // designed fallback, but it must not be silent.
+    if (!get('LLM_API_KEY')) {
+      warnings.push('LLM_API_KEY: not set — pipeline-orchestrator runs degraded (its LLM key is a different env name from the saas-api GROQ/OPENROUTER keys); set it unless degraded pipeline is intended');
+    }
     if (!get('RESEND_API_KEY') && !get('SENDGRID_API_KEY')) {
       errors.push('RESEND_API_KEY (or legacy SENDGRID_API_KEY): required in production for auth email');
     }
@@ -118,9 +127,6 @@ function validateEnv(env = process.env) {
       if (get(flag).toLowerCase() === 'true') {
         errors.push(`${flag}: must not be "true" in production (disables a private-host/SSRF guard)`);
       }
-    }
-    if (get('CORS_ORIGIN') === '*') {
-      errors.push('CORS_ORIGIN: "*" is not allowed in production (reflects any origin with credentials)');
     }
     if (get('SEED_DEMO').toLowerCase() === 'true') {
       warnings.push('SEED_DEMO: ignored in production (demo tenant seeding is disabled there)');
@@ -184,6 +190,97 @@ function validateEnv(env = process.env) {
   if (validateStrict && validateStrict !== 'true' && validateStrict !== 'false') {
     warnings.push('VALIDATE_ENV_STRICT: only the exact values "true"/"false" are honoured — this value leaves env preflight warn-only, a bad env will NOT abort startup');
   }
+  // Heap-cap overrides (scripts/start-prod.js heapCapOptions):
+  // decimal digits only, 64..4096, anything else silently falls
+  // back to the safe default. Without this warning an extra-zero
+  // typo (32000) or junk value left no trace in boot logs — the
+  // operator believes their cap is live when the default is.
+  // Mirror heapCapOptions exactly; warn, never print the value,
+  // and warning not error: boot continues on the safe default.
+  for (const key of ['BURFLOW_SAAS_HEAP_MB', 'BURFLOW_ORCHESTRATOR_HEAP_MB', 'BURFLOW_MIGRATION_HEAP_MB']) {
+    const value = get(key);
+    if (!value) continue;
+    const parsed = /^[0-9]+$/.test(value) ? Number(value) : NaN;
+    if (!(parsed >= 64 && parsed <= 4096)) {
+      warnings.push(`${key}: set but invalid — expected an integer 64-4096 (MB); this value is ignored and the safe default heap cap is used instead`);
+    }
+  }
+  // Migration timeout override (scripts/start-prod.js
+  // resolveMigrationTimeoutMs): decimal digits only, 1000..900000,
+  // anything else silently falls back to the 240s default. Same
+  // silently-ignored class as the heap overrides above: an
+  // extra-zero typo (2400000) or seconds-thinking (240) left no
+  // trace in boot logs. Mirror the resolver exactly; warn, never
+  // print the value, warning not error — boot stays bounded.
+  const migrationTimeout = get('BURFLOW_MIGRATION_TIMEOUT_MS');
+  if (migrationTimeout) {
+    const parsed = /^[0-9]+$/.test(migrationTimeout) ? Number(migrationTimeout) : NaN;
+    if (!(parsed >= 1000 && parsed <= 900000)) {
+      warnings.push('BURFLOW_MIGRATION_TIMEOUT_MS: set but invalid — expected an integer 1000-900000 (ms); this value is ignored and the default 240000ms migration timeout is used instead');
+    }
+  }
+  // Inspector flags in NODE_OPTIONS: children have them stripped
+  // (scripts/start-prod.js heapCapOptions — --inspect-brk would hang
+  // every child waiting for a debugger, --inspect makes all three
+  // fight for one port), but the supervisor itself still honours
+  // them: --inspect-brk hangs boot before anything listens, and
+  // --inspect on a non-loopback host is remote code execution for
+  // anyone who can reach the port. Warn in production; name + rule
+  // only, the value is never echoed.
+  if (production && /(?:^|\s)--(?:inspect(?:-brk|-port)?|debug(?:-brk)?)(?:=|\s|$)/.test(get('NODE_OPTIONS'))) {
+    warnings.push('NODE_OPTIONS: contains an inspector/debug flag — children have it stripped, but the supervisor honours it (boot can hang waiting for a debugger, a non-loopback inspector is remote code execution); remove it in production');
+  }
+  // Memory flags in NODE_OPTIONS (--max-heap-size /
+  // --max-semi-space-size / --stack-size): children have them
+  // stripped (scripts/start-prod.js heapCapOptions — measured:
+  // --max-heap-size=8192 beside a 64 MB old-space cap gives a
+  // 12352 MB heap limit, --max-semi-space-size=512 gives 1600 MB,
+  // so they silently defeat the bounded caps and restore kernel
+  // OOM-killer behaviour on the 512 MB container), but the
+  // supervisor itself still honours them and its CLI cap does not
+  // neutralise them. Warn in production; name + rule only.
+  if (production && /(?:^|\s)--(?:max-heap-size|max-semi-space-size|stack-size)(?:=|\s|$)/.test(get('NODE_OPTIONS'))) {
+    warnings.push('NODE_OPTIONS: contains a memory flag (--max-heap-size/--max-semi-space-size/--stack-size) — children have it stripped because it defeats the bounded heap caps, but the supervisor honours it; remove it in production and use the BURFLOW_*_HEAP_MB overrides instead');
+  }
+  // Diagnostic/profiling flags in NODE_OPTIONS: children have them
+  // stripped (scripts/start-prod.js heapCapOptions — measured: a
+  // --report-uncaught-exception report contains env values
+  // verbatim, heap snapshots/core dumps dump memory, profilers
+  // write a file on every exit, --trace-env/--trace-tls flood
+  // logs), but the supervisor itself still honours them: its own
+  // report/core dump would put every container secret on disk,
+  // and --abort-on-uncaught-exception aborts it past the graceful
+  // child shutdown, orphaning children holding port/DB. Warn in
+  // production; name + rule only, the value is never echoed.
+  if (production && /(?:^|\s)--(?:abort-on-uncaught-exception|cpu-prof(?:-dir|-interval|-name)?|heap-prof(?:-dir|-interval|-name)?|heapsnapshot-(?:near-heap-limit|signal)|report-(?:uncaught-exception|on-fatalerror|on-signal|signal|directory|dir|filename|compact|exclude-network|exclude-env)|diagnostic-dir|trace-env(?:-js-stack|-native-stack)?|trace-tls)(?:=|\s|$)/.test(get('NODE_OPTIONS'))) {
+    warnings.push('NODE_OPTIONS: contains a diagnostic/profiling flag (--report-*/--heapsnapshot-*/--cpu-prof/--heap-prof/--abort-on-uncaught-exception/--trace-env/--trace-tls) — children have it stripped because diagnostic reports and heap snapshots write env values/memory to disk and profilers write a file on every exit, but the supervisor honours it; remove it in production');
+  }
+  // Runtime/security flags in NODE_OPTIONS: children have them
+  // stripped (scripts/start-prod.js heapCapOptions — measured:
+  // --tls-keylog writes TLS session keys to disk, --tls-min-*/
+  // --openssl-config downgrade outbound TLS, --insecure-http-
+  // parser weakens HTTP parsing, --unhandled-rejections=none
+  // swallows crashes so nothing restarts, --watch recursively
+  // spawns watchers, --permission denies fs/spawn,
+  // --max-http-header-size removes the header memory bound,
+  // --trace-events-enabled/--perf-* write files), but the
+  // supervisor itself still honours them. Warn in production;
+  // name + rule only, the value is never echoed.
+  if (production && /(?:^|\s)--(?:tls-keylog|tls-cipher-list|tls-(?:min|max)-v1\.[0-3]|openssl-config|enable-fips|force-fips|insecure-http-parser|http-parser|unhandled-rejections|watch(?:-path|-preserve-output)?|permission(?:-audit)?|allow-(?:fs-read|fs-write|child-process|worker|wasi)|max-http-header-size|trace-(?:events-enabled|event-file-pattern|promises|uncaught|sigint|exit)|perf-(?:basic-prof|prof(?:-unwinding-info)?)|redirect-warnings|secure-heap(?:-min)?)(?:=|\s|$)/.test(get('NODE_OPTIONS'))) {
+    warnings.push('NODE_OPTIONS: contains a runtime/security flag (--tls-keylog/--tls-min-*/--openssl-config/--insecure-http-parser/--unhandled-rejections/--watch/--permission/--max-http-header-size/--trace-events-enabled/--perf-*) — children have it stripped because it writes TLS session keys to disk, downgrades TLS/HTTP parsing, swallows crashes, recursively spawns watchers or removes memory bounds, but the supervisor honours it; remove it in production');
+  }
+  // Breakage flags in NODE_OPTIONS: children have them stripped
+  // (scripts/start-prod.js heapCapOptions — measured:
+  // --throw-deprecation crashes on deprecated API calls in
+  // dependencies, --disable-proto throws/drops __proto__
+  // assignment, --frozen-intrinsics freezes prototypes so
+  // polyfill code throws at load, --conditions=development loads
+  // development package builds in prod), but the supervisor
+  // itself still honours them. Warn in production; name + rule
+  // only, the value is never echoed.
+  if (production && /(?:^|\s)--(?:throw-deprecation|disable-proto|frozen-intrinsics|conditions)(?:=|\s|$)/.test(get('NODE_OPTIONS'))) {
+    warnings.push('NODE_OPTIONS: contains a breakage flag (--throw-deprecation/--disable-proto/--frozen-intrinsics/--conditions) — children have it stripped because it crashes deprecated-API/polyfill code in dependencies or loads development package builds, but the supervisor honours it; remove it in production');
+  }
   for (const key of ['EMAIL_REPLY_TO', 'SALES_NOTIFY_EMAIL']) {
     if (get(key) && !EMAIL_RE.test(get(key))) {
       warnings.push(`${key}: set but not a single valid email address — it is silently ignored at runtime`);
@@ -216,6 +313,72 @@ function validateEnv(env = process.env) {
     warnings.push('TRUST_PROXY: not set — production defaults to 1 hop, but the Vercel rewrite + Render edge chain needs 2 or all visitors share one rate-limit IP');
   } else if (production && trustProxy === 'true') {
     warnings.push('TRUST_PROXY: "true" trusts the entire X-Forwarded-For chain (spoofable) — use the exact hop count 2');
+  }
+  // PIPELINE_URL is read by exactly one child (saas-api sync-config /
+  // sync-key / revoke-key) while start-prod.js pins the orchestrator
+  // to loopback:3456 in the same container — and every sync failure
+  // is swallowed at runtime, so a near-miss (wrong port, no port,
+  // https to plain HTTP, path/query suffix, surrounding whitespace
+  // the runtime never trims) silently stops config/key sync,
+  // including revocation of a deleted key's pipeline copy. The
+  // supervisor now pins the value for the child; warn so a wrong
+  // dashboard value is fixed instead of silently ignored. Raw
+  // (untrimmed) comparison: " http://localhost:3456 " is broken at
+  // runtime and must not preflight as correct. Name + rule only.
+  const pipelineUrl = env.PIPELINE_URL || '';
+  if (production && pipelineUrl) {
+    let ok = pipelineUrl === pipelineUrl.trim();
+    if (ok) {
+      try {
+        const u = new URL(pipelineUrl);
+        ok = u.protocol === 'http:'
+          && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)
+          && u.port === '3456'
+          && /^\/*$/.test(u.pathname)
+          && !u.search && !u.hash && !u.username && !u.password;
+      } catch { ok = false; }
+    }
+    if (!ok) {
+      warnings.push('PIPELINE_URL: not the in-container orchestrator origin http://localhost:3456 — start-prod pins this for the saas-api child, so the dashboard value is ignored; fix it so config/key sync (including key revocation) cannot silently miss the orchestrator if the pin is ever removed');
+    }
+  }
+
+  // Mirror parseCorsOrigin (saas-api utils/env-config.ts) exactly.
+  // CORS_ORIGIN is read by exactly one child (the credentialed global
+  // cors layer, matched against the Origin header by exact string
+  // equality). Preflight previously checked only the exact "*", so
+  // entries the runtime throws on at boot (path, missing scheme, "*"
+  // inside a list) passed preflight and crash-looped the deploy, and
+  // near-miss entries (trailing slash, uppercase host, explicit
+  // default port, userinfo) silently never matched any Origin. The
+  // runtime now canonicalises to url.origin; error here on what
+  // throws at boot, warn in production on non-canonical entries so
+  // the dashboard value gets fixed. Name + rule only, never the value.
+  const corsOrigin = get('CORS_ORIGIN');
+  if (corsOrigin && corsOrigin.toLowerCase() !== 'false') {
+    if (corsOrigin === '*') {
+      if (production) {
+        errors.push('CORS_ORIGIN: "*" is not allowed in production (reflects any origin with credentials)');
+      }
+    } else {
+      let invalid = false;
+      let nonCanonical = false;
+      for (const entry of corsOrigin.split(',').map((s) => s.trim()).filter(Boolean)) {
+        let url;
+        try { url = new URL(entry); } catch { invalid = true; break; }
+        if ((url.protocol !== 'http:' && url.protocol !== 'https:')
+          || url.pathname !== '/' || url.search || url.hash) {
+          invalid = true;
+          break;
+        }
+        if (entry !== url.origin) nonCanonical = true;
+      }
+      if (invalid) {
+        errors.push('CORS_ORIGIN: an entry is not a valid origin (expected scheme://host[:port], no path) — the API refuses to boot on this value');
+      } else if (production && nonCanonical) {
+        warnings.push('CORS_ORIGIN: an entry is not in canonical origin form (trailing slash, uppercase host, default port or userinfo) — the runtime normalises it, but fix the dashboard value to the exact scheme://host[:port] form');
+      }
+    }
   }
 
   return { errors, warnings };

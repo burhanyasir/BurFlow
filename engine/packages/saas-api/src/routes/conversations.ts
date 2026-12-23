@@ -3,6 +3,7 @@ import { ConversationRepository, MessageRepository } from '@conversation-engine/
 import { validateUUID, validationError, parsePagination } from '../middleware/validate';
 import { adminOrOwner, staffOrAbove } from '../middleware/roles';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
+import { stripSessionIds } from '../utils/strip-session-ids';
 
 const logger = createLogger('saas-api:conversations');
 
@@ -56,7 +57,11 @@ export function createConversationRoutes(conversationRepo: ConversationRepositor
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="conversations-export.json"');
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.send(JSON.stringify(exported, null, 2));
+      // Bulk visitor PII file: private/no-store like the booking .ics
+      // export. Session ids are bearer credentials (security31) and
+      // stay out of the file; conversation id remains for correlation.
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.send(JSON.stringify(stripSessionIds(exported), null, 2));
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Export conversations failed');
       res.status(500).json({ error: 'Failed to export conversations' });

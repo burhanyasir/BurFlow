@@ -69,16 +69,27 @@ async function dispatchWebhook(url: string, payload: LeadAlertPayload, opts?: Sa
   }
 }
 
+/** Visitor-supplied fields must not break out of Slack mrkdwn:
+ *  unescaped, a summary/contact/topic containing <!channel>,
+ *  <url|label> or <@user> would ping the tenant's whole channel or
+ *  render a spoofed link. Same escape lead-notifier applies on its
+ *  Slack path; kept local so this module stays dependency-light.
+ *  Only the Slack text is escaped — custom-webhook JSON and email
+ *  carry the raw values as data. */
+function escapeSlackMrkdwn(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 async function dispatchToSlack(webhookUrl: string, payload: LeadAlertPayload, opts?: SafeWebhookOptions): Promise<void> {
   const contactLine = [
-    payload.contact?.email && `Email: ${payload.contact.email}`,
-    payload.contact?.phone && `Phone: ${payload.contact.phone}`,
+    payload.contact?.email && `Email: ${escapeSlackMrkdwn(payload.contact.email)}`,
+    payload.contact?.phone && `Phone: ${escapeSlackMrkdwn(payload.contact.phone)}`,
   ].filter(Boolean).join(' · ');
   const text = [
-    `*Qualified lead alert* (${payload.funnelStage || 'unknown stage'})`,
+    `*Qualified lead alert* (${escapeSlackMrkdwn(payload.funnelStage || 'unknown stage')})`,
     contactLine,
-    payload.conversationSummary,
-    payload.topics.length > 0 ? `Topics: ${payload.topics.join(', ')}` : null,
+    escapeSlackMrkdwn(payload.conversationSummary),
+    payload.topics.length > 0 ? `Topics: ${payload.topics.map(escapeSlackMrkdwn).join(', ')}` : null,
   ].filter(Boolean).join('\n');
   const response = await postWebhookJson(webhookUrl, { text }, opts);
   if (!response.ok) {

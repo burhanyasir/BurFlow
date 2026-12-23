@@ -75,6 +75,17 @@ export function mapShopifyOrderPayload(body: unknown, topic?: string | null): Sh
   if (typeof id !== 'string' && typeof id !== 'number') {
     return { ok: false, error: 'Shopify order payload is missing id', field: 'id' };
   }
+  // Shopify test orders (Bogus gateway / test mode) carry
+  // financial_status "paid" with test:true — the owner checking
+  // their own checkout must not inflate Bought/revenue with a sale
+  // that never happened. A test order therefore never produces a
+  // COUNTED event (paid / partially_refunded below). Its refund /
+  // cancel still passes: those only remove a count, so a test order
+  // recorded before this guard (or via the plain feed) can still be
+  // superseded away instead of counting forever. Some forwarders
+  // stringify booleans, so "true" counts as a test order too.
+  const isTestOrder = p.test === true
+    || (typeof p.test === 'string' && p.test.toLowerCase().trim() === 'true');
   const orderId = `shopify:${id}`;
   const occurredAt = p.processed_at ?? p.created_at ?? undefined;
 
@@ -115,6 +126,12 @@ export function mapShopifyOrderPayload(body: unknown, topic?: string | null): Sh
         body: { orderId, status: 'refunded', source: 'shopify', occurredAt: p.updated_at ?? occurredAt },
       };
     }
+    if (isTestOrder) {
+      return {
+        ok: true, ignored: true,
+        reason: 'Shopify test order; test orders never count as bought, nothing recorded.',
+      };
+    }
     const currency = typeof p.currency === 'string' ? p.currency : undefined;
     if (!currency) {
       return { ok: false, error: 'Shopify order payload is missing currency', field: 'currency' };
@@ -131,6 +148,12 @@ export function mapShopifyOrderPayload(body: unknown, topic?: string | null): Sh
     return {
       ok: true, ignored: true,
       reason: `Shopify order financial_status "${financial || 'unknown'}" does not count as bought yet; nothing recorded.`,
+    };
+  }
+  if (isTestOrder) {
+    return {
+      ok: true, ignored: true,
+      reason: 'Shopify test order; test orders never count as bought, nothing recorded.',
     };
   }
 

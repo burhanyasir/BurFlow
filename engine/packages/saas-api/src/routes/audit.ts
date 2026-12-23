@@ -73,6 +73,10 @@ export function createAuditRoutes(auditRepo: AuditLogRepository): Router {
 
       res.setHeader('Content-Type', 'text/csv');
       res.setHeader('Content-Disposition', 'attachment; filename="audit-log.csv"');
+      // Member/IP export file: private/no-store + nosniff, same as
+      // the other PII exports (security31).
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.send(csv);
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Audit export failed');

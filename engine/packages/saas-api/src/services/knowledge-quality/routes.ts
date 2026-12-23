@@ -10,7 +10,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import {
   QualityDb,
   KbWriter,
-  rankedKnowledgeGaps,
+  rankedKnowledgeGapsPage,
   qualitySummary,
   conversationQuality,
   draftKbSuggestion,
@@ -19,7 +19,7 @@ import {
 } from './knowledge-quality-store';
 import {
   QualityAsyncDb,
-  rankedKnowledgeGapsAsync,
+  rankedKnowledgeGapsPageAsync,
   qualitySummaryAsync,
   conversationQualityAsync,
   draftKbSuggestionAsync,
@@ -79,7 +79,7 @@ export function createKnowledgeQualityRoutes(
     if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
     try {
       const limit = numericQueryParam(req, 'limit');
-      res.json({ gaps: rankedKnowledgeGaps(db, tenantId, { limit }) });
+      res.json(rankedKnowledgeGapsPage(db, tenantId, { limit }));
     } catch {
       res.status(500).json({ error: 'Failed to load knowledge gaps' });
     }
@@ -206,7 +206,7 @@ export function createKnowledgeQualityRoutesAsync(
     if (!tenantId) return res.status(401).json({ error: 'Tenant context required' });
     try {
       const limit = numericQueryParam(req, 'limit');
-      res.json({ gaps: await rankedKnowledgeGapsAsync(db, tenantId, { limit }) });
+      res.json(await rankedKnowledgeGapsPageAsync(db, tenantId, { limit }));
     } catch {
       res.status(500).json({ error: 'Failed to load knowledge gaps' });
     }

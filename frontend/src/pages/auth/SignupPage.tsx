@@ -209,9 +209,10 @@ export default function SignupPage() {
             placeholder="Jane Smith"
             autoComplete="name"
             aria-invalid={!!errors.name}
+            aria-describedby={errors.name ? 'signup-name-error' : undefined}
           />
           {errors.name && (
-            <p className="mt-1.5 text-sm text-[var(--color-error-500)] flex items-center gap-1.5 animate-fade-in" role="alert">
+            <p id="signup-name-error" className="mt-1.5 text-sm text-[var(--color-error-500)] flex items-center gap-1.5 animate-fade-in" role="alert">
               <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" />
               </svg>
@@ -233,9 +234,10 @@ export default function SignupPage() {
             placeholder="jane@company.com"
             autoComplete="email"
             aria-invalid={!!errors.email}
+            aria-describedby={errors.email ? 'signup-email-error' : undefined}
           />
           {errors.email && (
-            <p className="mt-1.5 text-sm text-[var(--color-error-500)] flex items-center gap-1.5 animate-fade-in" role="alert">
+            <p id="signup-email-error" className="mt-1.5 text-sm text-[var(--color-error-500)] flex items-center gap-1.5 animate-fade-in" role="alert">
               <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" />
               </svg>
@@ -258,6 +260,7 @@ export default function SignupPage() {
               placeholder="At least 8 characters"
               autoComplete="new-password"
               aria-invalid={!!errors.password}
+              aria-describedby={errors.password ? 'signup-password-error' : undefined}
             />
             <button
               type="button"
@@ -279,7 +282,7 @@ export default function SignupPage() {
           </div>
           <PasswordStrength password={password} />
           {errors.password && (
-            <p className="mt-1.5 text-sm text-[var(--color-error-500)] flex items-center gap-1.5 animate-fade-in" role="alert">
+            <p id="signup-password-error" className="mt-1.5 text-sm text-[var(--color-error-500)] flex items-center gap-1.5 animate-fade-in" role="alert">
               <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" />
               </svg>
@@ -301,9 +304,10 @@ export default function SignupPage() {
             placeholder="Repeat your password"
             autoComplete="new-password"
             aria-invalid={!!errors.confirmPassword}
+            aria-describedby={errors.confirmPassword ? 'signup-confirm-error' : undefined}
           />
           {errors.confirmPassword && (
-            <p className="mt-1.5 text-sm text-[var(--color-error-500)] flex items-center gap-1.5 animate-fade-in" role="alert">
+            <p id="signup-confirm-error" className="mt-1.5 text-sm text-[var(--color-error-500)] flex items-center gap-1.5 animate-fade-in" role="alert">
               <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" />
               </svg>

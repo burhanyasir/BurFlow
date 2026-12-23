@@ -1,5 +1,6 @@
 import { Badge } from '../../dashboard';
 import { cn } from '../../../utils/cn';
+import { progressAttrs } from '../../../hooks/progressCore';
 import { Globe, RefreshCw, Clock } from 'lucide-react';
 import type { WebsiteScan } from './types';
 
@@ -47,6 +48,8 @@ export function ScanProgressCard({ scan, onRefresh, onScheduleChange, className 
   // shows scanned vs discovered (links beyond the limit or failed
   // fetches keep it below 100, honestly).
   const progress = scan.pagesDiscovered > 0 ? Math.min(100, Math.round((scan.pagesScanned / scan.pagesDiscovered) * 100)) : 0;
+  // Active crawl is indeterminate (-1): core omits aria-valuenow.
+  const bar = progressAttrs(active ? -1 : progress, 100, active ? 'Crawl in progress' : 'Pages read of those discovered');
 
   return (
     <div className={cn('glass rounded-2xl p-5', className)}>
@@ -98,8 +101,8 @@ export function ScanProgressCard({ scan, onRefresh, onScheduleChange, className 
             {active ? `${scan.pagesScanned} read · ${scan.pagesDiscovered} discovered so far` : `${scan.pagesScanned} of ${scan.pagesDiscovered} (${progress}%)`}
           </span>
         </div>
-        <div className="h-2 rounded-full bg-white/[0.04] overflow-hidden" role="progressbar" aria-valuenow={active ? undefined : progress} aria-valuemin={0} aria-valuemax={100} aria-label={active ? 'Crawl in progress' : 'Pages read of those discovered'}>
-          <div className={cn('h-full rounded-full transition-all duration-500', active ? 'bg-wine animate-pulse w-1/3' : 'bg-success/70')} style={active ? undefined : { width: `${Math.min(progress, 100)}%` }} />
+        <div className="h-2 rounded-full bg-white/[0.04] overflow-hidden" {...bar.attrs}>
+          <div className={cn('h-full rounded-full motion-safe:transition-all motion-safe:duration-500', active ? 'bg-wine motion-safe:animate-pulse w-1/3' : 'bg-success/70')} style={active ? undefined : { width: `${bar.pct ?? 0}%` }} />
         </div>
       </div>
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type ComponentType } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type ComponentType } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
@@ -31,9 +31,11 @@ import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
 import { fetchWithAuth } from '../../lib/api-client';
 import { fetchActionInbox, useBackoffPolling, type ActionInbox, type ActionKind } from '../../hooks/useConversationIntelligence';
-import { useBusinessKind, showsBooking, shouldShowBookingRow, customersLabel, bookingRequestLabel, bookingRequestsLabel, type BusinessKind } from '../../lib/business-kind';
+import { useBusinessKind, showsBooking, shouldShowBookingRow, customersLabel, bookingRequestLabel, bookingRequestsLabel, peopleNoun, type BusinessKind } from '../../lib/business-kind';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
-import { nextMenuIndex, menuOpenFocusIndex } from '../../hooks/menuKeyboardCore';
+import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
+import { nextMenuIndex, menuOpenFocusIndex, menuRehomeIndex } from '../../hooks/menuKeyboardCore';
+import { progressAttrs } from '../../hooks/progressCore';
 
 const ACTION_KIND_LABELS: Record<Exclude<ActionKind, 'booking'>, string> = {
   handoff: 'Waiting for you',
@@ -84,6 +86,15 @@ function ActionInboxBell({
   // same as OwnerChoiceMenu). Items are queried at key time because
   // the inbox list refreshes while the menu is open.
   const pendingFocusRef = useRef<'first' | 'last' | null>(null);
+  // The menuitem that currently holds focus, tracked by focus capture
+  // below. The inbox refreshes while the popup is open (60s polling in
+  // DashShell + load() on open); if the focused item was resolved
+  // meanwhile it unmounts and focus drops to <body> with the popup
+  // still open. The re-home effect after visibleItems uses this to
+  // land focus on the item that slid into its slot (or the trigger
+  // when nothing is left). `retry` marks the error-state Retry item,
+  // which has no inbox id.
+  const focusedMenuItemRef = useRef<{ id: string | null; retry: boolean; index: number } | null>(null);
   const menuId = useId().replace(/:/g, '');
   const load = onRefresh;
 
@@ -140,6 +151,63 @@ function ActionInboxBell({
   // at the menu when one exists.
   const hasMenu = (error && !inbox) || visibleItems.length > 0;
 
+  // Focus re-home after a refresh unmounts the focused menuitem.
+  // Runs when the navigable set changes (ids + Retry state), not on
+  // every render. Only acts when focus really fell to <body>: if the
+  // user deliberately moved focus (trigger, or anywhere else) the
+  // tracking is dropped and focus is never stolen. Closing clears
+  // tracking — item click / Escape / Tab already placed focus.
+  const navigableKey = `${error && !inbox ? 'retry' : 'items'}:${visibleItems.map((item) => item.id).join('\n')}`;
+  useEffect(() => {
+    if (!open) { focusedMenuItemRef.current = null; return; }
+    const tracked = focusedMenuItemRef.current;
+    if (!tracked) return;
+    const stillThere = tracked.retry
+      ? error && !inbox
+      : visibleItems.some((item) => item.id === tracked.id);
+    if (stillThere) {
+      // Survived the refresh (maybe reordered): keep the slot fresh so
+      // a later removal clamps against the right index.
+      tracked.index = tracked.retry
+        ? 0
+        : visibleItems.findIndex((item) => item.id === tracked.id);
+      return;
+    }
+    const active = document.activeElement;
+    if (active && active !== document.body) {
+      focusedMenuItemRef.current = null;
+      return;
+    }
+    const items = popupRef.current
+      ? [...popupRef.current.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      : [];
+    const next = menuRehomeIndex(tracked.index, items.length);
+    if (next !== null && items[next]) {
+      // Focus capture re-tracks the newly focused item.
+      items[next].focus();
+    } else {
+      // All caught up: land on the bell, whose label now reads that
+      // nothing is waiting; the status line announces it too.
+      focusedMenuItemRef.current = null;
+      triggerRef.current?.focus();
+    }
+    // visibleItems/error/inbox are read through navigableKey, which
+    // changes exactly when the navigable set does.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, navigableKey]);
+
+  const onRootFocusCapture = (e: ReactFocusEvent) => {
+    const target = e.target as HTMLElement;
+    const item = target.closest?.('[role="menuitem"]') as HTMLElement | null;
+    if (item && popupRef.current?.contains(item)) {
+      const items = [...popupRef.current.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+      const id = item.dataset.menuFocusId ?? null;
+      focusedMenuItemRef.current = { id, retry: id === null, index: items.indexOf(item) };
+    } else if (target === triggerRef.current) {
+      focusedMenuItemRef.current = null;
+    }
+  };
+
   const onRootKeyDown = (e: ReactKeyboardEvent) => {
     if (e.key === 'Tab' && open) {
       // Menu pattern: Tab closes and moves on. Re-home focus to the
@@ -173,7 +241,7 @@ function ActionInboxBell({
   };
 
   return (
-    <div ref={rootRef} className="relative shrink-0" onKeyDown={onRootKeyDown}>
+    <div ref={rootRef} className="relative shrink-0" onKeyDown={onRootKeyDown} onFocusCapture={onRootFocusCapture}>
       <button
         ref={triggerRef}
         aria-label={total > 0 ? `Needs your attention, ${total} item${total === 1 ? '' : 's'} waiting` : 'Needs your attention'}
@@ -228,7 +296,7 @@ function ActionInboxBell({
           ) : visibleItems.length === 0 ? (
             <p className="px-4 py-6 text-center text-sm text-muted-foreground">
               {bookingVisible
-                ? `All caught up — nothing needs you right now. Customers waiting for a person, ${bookingRequestsLabel(kind).toLowerCase()}, unanswered questions and follow-ups will appear here.`
+                ? `All caught up — nothing needs you right now. ${peopleNoun(kind) === 'visitors' ? 'Visitors' : 'Customers'} waiting for a person, ${bookingRequestsLabel(kind).toLowerCase()}, unanswered questions and follow-ups will appear here.`
                 : 'All caught up — nothing needs you right now. Customers waiting for you and questions to answer will appear here.'}
             </p>
           ) : (
@@ -238,6 +306,7 @@ function ActionInboxBell({
                   <button
                     role="menuitem"
                     tabIndex={-1}
+                    data-menu-focus-id={item.id}
                     onClick={() => { setOpen(false); navigate(item.href); }}
                     className="flex w-full items-start gap-3 px-4 py-2.5 text-left transition hover:bg-surface-2 focus:bg-surface-2"
                   >
@@ -399,6 +468,7 @@ export function DashShell({
   // Mobile More sheet is modal (backdrop blocks the page): trap Tab
   // inside, move focus in on open, restore to the More button on close.
   useFocusTrap(moreSheetRef, moreOpen);
+  useBodyScrollLock(moreOpen);
   // Desktop "More" section: collapsed by default, opens on its own when
   // the current page lives inside it so the active item is never hidden.
   const [moreExpanded, setMoreExpanded] = useState(false);
@@ -449,12 +519,9 @@ export function DashShell({
     const desktop = window.matchMedia('(min-width: 768px)');
     const onDesktop = (e: MediaQueryListEvent) => { if (e.matches) setMoreOpen(false); };
     desktop.addEventListener('change', onDesktop);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     return () => {
       document.removeEventListener('keydown', onKey);
       desktop.removeEventListener('change', onDesktop);
-      document.body.style.overflow = prevOverflow;
     };
   }, [moreOpen]);
   // Landing on a More page (deep link, bell, home tile) opens the
@@ -513,9 +580,11 @@ export function DashShell({
   // Neither is a real denominator — never render "x / 999999" or "0 / 0".
   const usageUnlimited = usageLimit >= 999999;
   const usageKnown = usageLimit > 0;
-  const usagePercent = usageKnown && !usageUnlimited
-    ? Math.min(Math.round((usageThisMonth / usageLimit) * 100), 100)
-    : 0;
+  // Adjacent "x / y conversations" text carries the value; bar is
+  // decorative. Unknown/unlimited => pct null => no fake 0% fill.
+  const usageBar = progressAttrs(
+    usageKnown && !usageUnlimited ? usageThisMonth : -1,
+    usageKnown ? usageLimit : 100, undefined, true);
   const email = user?.email || '';
   const displayName = user?.name || email.split('@')[0] || 'User';
 
@@ -665,11 +734,13 @@ export function DashShell({
               <p className="text-xs font-semibold text-foreground">{planName} plan</p>
               {billing ? (
                 <>
-                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-2">
-                    <div
-                      className="h-full rounded-full bg-primary"
-                      style={{ width: `${usagePercent}%` }}
-                    />
+                  <div aria-hidden className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-2">
+                    {usageBar.pct !== null && (
+                      <div
+                        className="h-full rounded-full bg-primary motion-safe:transition-all motion-safe:duration-500"
+                        style={{ width: `${usageBar.pct}%` }}
+                      />
+                    )}
                   </div>
                   <p className="mt-1.5 text-xs text-muted-foreground">
                     {usageUnlimited

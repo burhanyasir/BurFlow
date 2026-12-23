@@ -61,8 +61,10 @@ export default function ForgotPasswordPage() {
             className="h-10 w-full rounded-lg border border-[var(--color-neutral-200)] bg-[var(--color-neutral-100)] px-3 text-sm text-[var(--color-neutral-900)] placeholder:text-[var(--color-neutral-500)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)] focus:border-[var(--color-accent-600)]"
             placeholder="you@company.com"
             autoComplete="email"
+            aria-invalid={!!errors.email}
+            aria-describedby={errors.email ? 'forgot-email-error' : undefined}
           />
-          {errors.email && <p className="mt-1 text-sm text-[var(--color-error-500)]">{errors.email}</p>}
+          {errors.email && <p id="forgot-email-error" role="alert" className="mt-1 text-sm text-[var(--color-error-500)]">{errors.email}</p>}
         </div>
         <button
           type="submit"

@@ -15,12 +15,25 @@ const logger = createLogger('saas-api:webhook-dispatcher');
  * Applied centrally at enqueue so EVERY caller (chat booking spread,
  * leads serializeLead metadata, WhatsApp) is covered class-wide.
  * Internal STOP/opt-out state stays in the DB and still gates sends.
+ *
+ * Security27: the visitor session id is stripped here too. It is a
+ * bearer credential inside the tenant (security26 — whoever holds it
+ * can read operator messages, subscribe to takeover events and
+ * continue the conversation incl. booking draft contact details), and
+ * lead payloads carried it verbatim to tenant-configured receivers
+ * (CRM/Zapier-style endpoints). A receiver — or anyone the payload is
+ * forwarded to — could mint a widget token from the public slug and
+ * impersonate the visitor. conversationId stays: it is not a bearer
+ * credential, staff routes still require auth.
  */
 const CONSENT_INTERNAL_KEYS = new Set([
   'consent', 'consentsource', 'consentat', 'consentscope', 'consentrecord',
   'marketingconsent', 'optout', 'optoutat', 'optedout', 'optedoutat',
   'unsubscribed', 'unsubscribedat', 'stopat', 'stoprequested', 'stop',
   'donotcontact', 'donotemail', 'suppressed', 'suppression', 'optoutreason',
+  // Bearer session credential (security27) — sessionId / session_id /
+  // session-id all normalise to 'sessionid' below.
+  'sessionid',
 ]);
 export function stripConsentInternals<T>(value: T): T {
   if (Array.isArray(value)) return value.map(v => stripConsentInternals(v)) as T;

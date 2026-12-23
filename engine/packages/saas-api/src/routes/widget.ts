@@ -1570,7 +1570,7 @@ export function createWidgetRoutes(
     try {
       let tenantId: string | null = tryJwtAuth(req);
       if (!tenantId) {
-        const token = req.query.token as string;
+        const token = (req.query.token as string) || req.get('x-widget-token'); // header preferred: query tokens land in access logs (security32)
         if (!token) {
           return res.status(400).json({ error: 'Widget token required' });
         }
@@ -1634,7 +1634,7 @@ export function createWidgetRoutes(
     try {
       let tenantId: string | null = tryJwtAuth(req);
       if (!tenantId) {
-        const token = req.query.token as string;
+        const token = (req.query.token as string) || req.get('x-widget-token'); // header preferred: query tokens land in access logs (security32)
         if (!token) {
           return res.status(401).json({ error: 'Authentication required' });
         }

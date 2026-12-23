@@ -33,6 +33,18 @@ const MIGRATE_SCRIPT = path.join(__dirname, 'db-migrate.js');
 const ORCHESTRATOR_PORT = '3456';
 
 /**
+ * PIPELINE_URL is read by exactly one child (saas-api sync-config /
+ * sync-key / revoke-key) and every sync failure is swallowed there,
+ * so a dashboard near-miss (wrong port, https, path suffix,
+ * whitespace) silently stopped config/key sync — including revocation
+ * of a deleted key's pipeline copy. The orchestrator port is pinned
+ * above, so pin its origin for the saas-api child the same way both
+ * PORTs are pinned; validate-env warns when the dashboard value
+ * differs so it gets fixed instead of silently ignored.
+ */
+const PIPELINE_URL = `http://localhost:${ORCHESTRATOR_PORT}`;
+
+/**
  * The SaaS API takes Render's $PORT; the orchestrator is pinned to 3456.
  * If $PORT is 3456 (or invalid) both children race for one socket and the
  * loser crash-loops while the supervisor reports a generic child death —
@@ -62,10 +74,87 @@ const SHUTDOWN_TIMEOUT_MS = 10_000;
 // pressure can save the process. Caps force GC first. Override per
 // child when the instance size changes (e.g. a larger paid tier).
 function heapCapOptions(envName, defaultMb) {
-  const raw = Number(process.env[envName]);
-  const mb = Number.isInteger(raw) && raw >= 64 ? raw : defaultMb;
-  const existing = process.env.NODE_OPTIONS ? `${process.env.NODE_OPTIONS} ` : '';
-  return `${existing}--max-old-space-size=${mb}`;
+  // Decimal digits only, bounded both ways: Number() parsing let
+  // "0x200" through as a cap nobody typed, and an unbounded override
+  // (extra-zero typo, e.g. 32000) silently defeated the cap and
+  // restored kernel-OOM-killer behaviour. Anything outside
+  // 64..4096 MB falls back to the safe default, same as junk.
+  const raw = (process.env[envName] || '').trim();
+  const parsed = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  const mb = parsed >= 64 && parsed <= 4096 ? parsed : defaultMb;
+  // Strip any --max-old-space-size already in NODE_OPTIONS: Node
+  // honours the LAST occurrence, so keeping it would silently
+  // override the operator's value with ours. Exactly one cap —
+  // the BURFLOW_*_HEAP_MB one — must reach the child.
+  const existing = (process.env.NODE_OPTIONS || '')
+    .replace(/--max-old-space-size(?:=[^\s]*|\s+[^\s]+)?/g, ' ')
+    // Strip inspector/debug flags too: verbatim inheritance meant
+    // --inspect-brk hung every child waiting for a debugger
+    // (migration times out, services never listen, no startup
+    // bound) and --inspect made all three children fight for one
+    // inspector port. The supervisor keeps its own (preflight
+    // warns in production); children must never inherit them.
+    // A following non-flag token is the flag's value; a following
+    // --flag is not.
+    .replace(/(?:^|\s)--(?:inspect(?:-brk|-port)?|debug(?:-brk)?)(?:=[^\s]*|\s+(?!--)\S+)?/g, ' ')
+    // Strip the other memory flags too: they defeat the bounded
+    // cap above. Measured (Node 24): --max-old-space-size=64 alone
+    // is a 256 MB heap limit, but --max-heap-size=8192 alongside it
+    // gives 12352 MB and --max-semi-space-size=512 gives 1600 MB —
+    // kernel OOM-killer back in charge on the 512 MB container.
+    // --stack-size lets recursion eat real memory far past the
+    // default before a catchable RangeError. The supervisor keeps
+    // its own (preflight warns in production).
+    .replace(/(?:^|\s)--(?:max-heap-size|max-semi-space-size|stack-size)(?:=[^\s]*|\s+(?!--)\S+)?/g, ' ')
+    // Strip diagnostic/profiling flags too: measured (Node 24,
+    // dummy env value) a --report-uncaught-exception report JSON
+    // contains environment variable values verbatim — every secret
+    // in the container env plaintext on disk on any uncaught
+    // exception (likewise --report-on-signal/-on-fatalerror), heap
+    // snapshots dump heap strings, and --abort-on-uncaught-
+    // exception can core-dump memory. --cpu-prof/--heap-prof write
+    // a profile file on every exit (all three children, every
+    // restart — unbounded disk growth + sampling overhead), and
+    // --trace-env/--trace-tls flood production logs. The
+    // supervisor keeps its own (preflight warns in production);
+    // --trace-warnings and other benign flags are preserved.
+    .replace(/(?:^|\s)--(?:abort-on-uncaught-exception|cpu-prof(?:-dir|-interval|-name)?|heap-prof(?:-dir|-interval|-name)?|heapsnapshot-(?:near-heap-limit|signal)|report-(?:uncaught-exception|on-fatalerror|on-signal|signal|directory|dir|filename|compact|exclude-network|exclude-env)|diagnostic-dir|trace-env(?:-js-stack|-native-stack)?|trace-tls)(?:=[^\s]*|\s+(?!--)\S+)?/g, ' ')
+    // Strip runtime/security flags too (measured, Node 24):
+    // --tls-keylog writes TLS session key material to disk on
+    // every outbound connection (file + packet capture decrypts
+    // DB/LLM/Resend traffic); --tls-min-*/--tls-max-*/
+    // --tls-cipher-list/--openssl-config silently downgrade or
+    // reconfigure outbound TLS; --insecure-http-parser and
+    // --http-parser=legacy weaken public HTTP parsing;
+    // --unhandled-rejections=none silently swallows rejections
+    // that should crash the child (requests hang, supervisor
+    // never restarts because nothing died); --watch makes the
+    // child a watcher whose own child inherits NODE_OPTIONS and
+    // watches again (recursive spawn, port never answers);
+    // --permission denies children fs writes/spawn
+    // (ERR_ACCESS_DENIED); --max-http-header-size=<huge> removes
+    // the 16 KB header bound (per-connection memory DoS);
+    // --trace-events-enabled/--perf-*/--trace-promises/
+    // --redirect-warnings write trace/perf files or flood logs.
+    // The supervisor keeps its own (preflight warns in
+    // production); --trace-warnings, --use-system-ca and preload
+    // flags (--require/--import, e.g. APM) are preserved.
+    .replace(/(?:^|\s)--(?:tls-keylog|tls-cipher-list|tls-(?:min|max)-v1\.[0-3]|openssl-config|enable-fips|force-fips|insecure-http-parser|http-parser|unhandled-rejections|watch(?:-path|-preserve-output)?|permission(?:-audit)?|allow-(?:fs-read|fs-write|child-process|worker|wasi)|max-http-header-size|trace-(?:events-enabled|event-file-pattern|promises|uncaught|sigint|exit)|perf-(?:basic-prof|prof(?:-unwinding-info)?)|redirect-warnings|secure-heap(?:-min)?)(?:=[^\s]*|\s+(?!--)\S+)?/g, ' ')
+    // Strip breakage flags too (measured, Node 24):
+    // --throw-deprecation turns a warn-and-continue deprecated API
+    // call in any dependency into a thrown crash (restart loop);
+    // --disable-proto=throw throws on plain __proto__ assignment
+    // and =delete silently drops it (merge/extend code breaks or
+    // misbehaves); --frozen-intrinsics freezes Object/Array
+    // prototypes so polyfill/prototype-extension code throws at
+    // load; --conditions=development makes package "exports"
+    // resolution load development builds instead of production.
+    // The supervisor keeps its own (preflight warns in
+    // production); benign flags are preserved.
+    .replace(/(?:^|\s)--(?:throw-deprecation|disable-proto|frozen-intrinsics|conditions)(?:=[^\s]*|\s+(?!--)\S+)?/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${existing ? `${existing} ` : ''}--max-old-space-size=${mb}`;
 }
 const SAAS_API_NODE_OPTIONS = heapCapOptions('BURFLOW_SAAS_HEAP_MB', 320);
 const ORCHESTRATOR_NODE_OPTIONS = heapCapOptions('BURFLOW_ORCHESTRATOR_HEAP_MB', 128);
@@ -151,7 +240,41 @@ function spawnChild(label, command, args, env) {
  * drained and the SIGKILL escalation guard could never fire.
  */
 function isChildRunning(child) {
-  return !!child && child.exitCode === null && child.signalCode === null;
+  // pid == null means spawn itself failed (or has not assigned a
+  // pid): there is no process to signal or wait for, even though
+  // exitCode/signalCode are still null in that window.
+  return (
+    !!child &&
+    child.pid != null &&
+    child.exitCode === null &&
+    child.signalCode === null
+  );
+}
+
+/**
+ * Call handler(code, signal) exactly once when the child is dead
+ * for good. 'exit' alone is not enough: when a child cannot be
+ * spawned at all (execPath missing, EMFILE/ENOMEM/EAGAIN under
+ * load) Node emits 'error' with child.pid === undefined and
+ * 'close' — 'exit' may never fire. Both death paths listened
+ * only to 'exit', so an orchestrator spawn failure never
+ * restarted and a saas-api spawn failure never exited the
+ * supervisor for Render to restart: supervisor alive, service
+ * dead forever. An 'error' on a running child (pid present,
+ * e.g. a failed kill) is NOT death and must not trigger a
+ * duplicate restart beside the still-living child.
+ */
+function watchChildDeath(child, handler) {
+  let fired = false;
+  const fire = (code, signal) => {
+    if (fired) return;
+    fired = true;
+    handler(code, signal);
+  };
+  child.on('exit', (code, signal) => fire(code, signal));
+  child.on('error', () => {
+    if (child.pid == null) fire(1, null);
+  });
 }
 
 function killChild(child, label) {
@@ -174,6 +297,66 @@ function escalateToKill(child, label) {
   }
 }
 
+/**
+ * Child-death path: one service died for good, terminate the
+ * sibling and exit so Render restarts the container. This used
+ * to SIGTERM only and exit on a fixed 2s timer — a sibling that
+ * ignores SIGTERM was never SIGKILL-escalated and its death was
+ * never confirmed, so supervisor exit orphaned it holding its
+ * port / DB connections into the next instance's boot (same
+ * orphan class as the migration-timeout and shutdown fixes).
+ * Now: SIGTERM, escalate to SIGKILL after a bounded grace, exit
+ * only once death is confirmed (bounded confirm window, then
+ * exit anyway so a missing exit event cannot hang the restart).
+ * A sibling that obeys SIGTERM exits promptly on its exit event
+ * instead of burning the old fixed 2s.
+ */
+function terminateSiblingAndExit(child, label, exitCode, options = {}) {
+  // Own the exit: stops the sibling's own exit handler and the
+  // orchestrator restart loop racing this path. A SIGTERM landing
+  // meanwhile no-ops in gracefulShutdown — this path is already
+  // terminating the sibling and exits bounded either way.
+  shuttingDown = true;
+  const rawExit = options.exit || ((code) => process.exit(code));
+  let exited = false;
+  const exit = (code) => {
+    if (exited) return;
+    exited = true;
+    rawExit(code);
+  };
+  const graceMs = options.graceMs ?? 5_000;
+  const confirmMs = options.confirmMs ?? 2_000;
+
+  if (!isChildRunning(child)) {
+    exit(exitCode);
+    return;
+  }
+
+  let confirmTimer = null;
+  const graceTimer = setTimeout(() => {
+    escalateToKill(child, label);
+    if (!isChildRunning(child)) {
+      exit(exitCode);
+      return;
+    }
+    confirmTimer = setTimeout(() => {
+      log('warn', `${label} death unconfirmed after SIGKILL — exiting anyway`, {
+        pid: child.pid,
+      });
+      exit(exitCode);
+    }, confirmMs);
+  }, graceMs);
+
+  // Attach before signalling so a fast exit cannot be missed.
+  child.on('exit', () => {
+    clearTimeout(graceTimer);
+    if (confirmTimer) clearTimeout(confirmTimer);
+    exit(exitCode);
+  });
+
+  killChild(child, label);
+}
+
 // ---------------------------------------------------------------------------
 // Migration
 // ---------------------------------------------------------------------------
@@ -185,13 +368,18 @@ function escalateToKill(child, label) {
 // cold wake becomes infinite. 240s leaves room for the full lock
 // wait plus the migration queries themselves. Override with
 // BURFLOW_MIGRATION_TIMEOUT_MS; garbage/disabling values fall back
-// to the bounded default, never to "no timeout".
+// to the bounded default, never to "no timeout". Decimal digits
+// only, same as heapCapOptions: Number() parsing accepted shapes
+// nobody typed ("1e5" = 100s, "0xEA60", "60000.0", "+60000").
+// validate-env.js mirrors this and warns on invalid values, so an
+// extra-zero typo no longer falls back silently.
 const MIGRATION_TIMEOUT_MS = 240_000;
 const MIGRATION_KILL_GRACE_MS = 10_000;
 
 function resolveMigrationTimeoutMs(raw) {
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed < 1000 || parsed > 900_000) {
+  const value = String(raw ?? '').trim();
+  const parsed = /^[0-9]+$/.test(value) ? Number(value) : NaN;
+  if (!(parsed >= 1000 && parsed <= 900_000)) {
     return MIGRATION_TIMEOUT_MS;
   }
   return parsed;
@@ -206,7 +394,15 @@ function runMigration(options = {}) {
 
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
-      env: process.env,
+      // Same heap treatment as both services, not raw process.env:
+      // verbatim NODE_OPTIONS meant a small cap set for experiments
+      // was ignored by the services (stripped/replaced) but could
+      // OOM-abort migration before anything listened, and a huge
+      // one defeated OOM protection while holding the advisory
+      // lock. Exactly one bounded cap reaches the child;
+      // BURFLOW_MIGRATION_HEAP_MB overrides the 320 default
+      // (migration runs alone, before the services start).
+      env: { ...process.env, NODE_OPTIONS: heapCapOptions('BURFLOW_MIGRATION_HEAP_MB', 320) },
       stdio: ['ignore', 'inherit', 'inherit'],
       shell: false,
     });
@@ -282,28 +478,30 @@ function runMigration(options = {}) {
 // ---------------------------------------------------------------------------
 
 function spawnOrchestrator() {
-  orchestrator = spawnChild(
+  const child = spawnChild(
     'pipeline-orchestrator',
     process.execPath,
     [ORCHESTRATOR_SCRIPT],
     { PORT: ORCHESTRATOR_PORT, NODE_OPTIONS: ORCHESTRATOR_NODE_OPTIONS },
   );
-  orchestrator.on('exit', (code, signal) => {
+  orchestrator = child;
+  // watchChildDeath, not 'exit': a spawn failure emits no 'exit',
+  // and must still consume restart budget / restart / give up.
+  watchChildDeath(child, (code, signal) => {
     if (shuttingDown) return;
     const delay = orchestratorRestartDelayMs();
     if (delay === null) {
       log('error', 'Orchestrator died repeatedly — terminating saas-api and exiting', {
-        code, signal, pid: orchestrator.pid,
+        code, signal, pid: child.pid,
         restartsInWindow: orchestratorRestartTimes.length,
       });
-      killChild(saasApi, 'saas-api');
-      setTimeout(() => process.exit(1), 2000);
+      terminateSiblingAndExit(saasApi, 'saas-api', 1);
       return;
     }
     // API stays up: chat keeps answering from its own knowledge path
     // while the internal worker restarts behind it.
     log('error', 'Orchestrator died — restarting it, saas-api stays up', {
-      code, signal, pid: orchestrator.pid, restartInMs: delay,
+      code, signal, pid: child.pid, restartInMs: delay,
     });
     setTimeout(() => { if (!shuttingDown) spawnOrchestrator(); }, delay);
   });
@@ -315,19 +513,21 @@ function startServices() {
   spawnOrchestrator();
 
   // SaaS API — port from Render (injected as $PORT)
-  saasApi = spawnChild(
+  const apiChild = spawnChild(
     'saas-api',
     process.execPath,
     [SAAS_API_SCRIPT],
-    { PORT: SAAS_API_PORT, NODE_OPTIONS: SAAS_API_NODE_OPTIONS },
+    { PORT: SAAS_API_PORT, PIPELINE_URL, NODE_OPTIONS: SAAS_API_NODE_OPTIONS },
   );
+  saasApi = apiChild;
 
-  // --- SaaS API exit handler (primary service) ---
-  saasApi.on('exit', (code, signal) => {
+  // --- SaaS API death handler (primary service) ---
+  // watchChildDeath, not 'exit': a spawn failure emits no 'exit',
+  // and must still terminate the sibling and exit for Render.
+  watchChildDeath(apiChild, (code, signal) => {
     if (shuttingDown) return;
-    log('error', 'SaaS API died — terminating orchestrator and exiting', { code, signal, pid: saasApi.pid });
-    killChild(orchestrator, 'pipeline-orchestrator');
-    setTimeout(() => process.exit(code || 1), 2000);
+    log('error', 'SaaS API died — terminating orchestrator and exiting', { code, signal, pid: apiChild.pid });
+    terminateSiblingAndExit(orchestrator, 'pipeline-orchestrator', code || 1);
   });
 
   log('info', 'Both services launched', {
@@ -354,6 +554,7 @@ function gracefulShutdown(signal, options = {}) {
     rawExit(code);
   };
   const timeoutMs = options.timeoutMs ?? SHUTDOWN_TIMEOUT_MS;
+  const confirmMs = options.confirmMs ?? 2_000;
 
   log('info', `Received ${signal} — shutting down`, {
     orchestratorPid: orchestrator?.pid,
@@ -378,9 +579,26 @@ function gracefulShutdown(signal, options = {}) {
   }
 
   let remaining = children.length;
+  let confirmTimer = null;
   const timer = setTimeout(() => {
     for (const [child, label] of children) escalateToKill(child, label);
-    exit(0);
+    if (remaining <= 0) {
+      exit(0);
+      return;
+    }
+    // Do NOT exit yet: SIGKILL sent is not child dead. Exiting in
+    // the same tick orphans a still-dying child, which can hold
+    // its port / DB connections into the next instance's boot.
+    // The exit handlers below exit(0) once every death is
+    // confirmed; this timer bounds that wait so a child whose
+    // exit event never arrives cannot hang shutdown past the
+    // platform's own kill window.
+    confirmTimer = setTimeout(() => {
+      log('warn', 'Shutdown child death unconfirmed after SIGKILL — exiting anyway', {
+        remaining,
+      });
+      exit(0);
+    }, confirmMs);
   }, timeoutMs);
 
   for (const [child] of children) {
@@ -388,6 +606,7 @@ function gracefulShutdown(signal, options = {}) {
       remaining--;
       if (remaining <= 0) {
         clearTimeout(timer);
+        if (confirmTimer) clearTimeout(confirmTimer);
         log('info', 'All services stopped');
         exit(0);
       }
@@ -423,7 +642,21 @@ function runEnvPreflight(env = process.env, logFn = log) {
   let result;
   try {
     result = require('./validate-env').validateEnv(env);
+    if (!result || !Array.isArray(result.errors) || !Array.isArray(result.warnings)) {
+      throw new Error('validate-env returned a malformed result');
+    }
   } catch (err) {
+    // A broken preflight must not silently disable the strict gate:
+    // VALIDATE_ENV_STRICT=true means the operator asked for
+    // abort-on-bad-env, so fail closed. Warn-only mode keeps
+    // warn-continue — a broken preflight must not crash-loop the
+    // live service either.
+    if (env.VALIDATE_ENV_STRICT === 'true') {
+      logFn('error', 'Env preflight failed to run and VALIDATE_ENV_STRICT=true — aborting startup', {
+        error: err.message,
+      });
+      return false;
+    }
     logFn('error', 'Env preflight failed to run — continuing without it', { error: err.message });
     return true;
   }
@@ -472,8 +705,10 @@ if (require.main === module) {
 
 module.exports = {
   isChildRunning,
+  watchChildDeath,
   resolveSaasApiPort,
   ORCHESTRATOR_PORT,
+  PIPELINE_URL,
   heapCapOptions,
   orchestratorRestartDelayMs,
   ORCHESTRATOR_MAX_RESTARTS,
@@ -482,4 +717,5 @@ module.exports = {
   resolveMigrationTimeoutMs,
   MIGRATION_TIMEOUT_MS,
   gracefulShutdown,
+  terminateSiblingAndExit,
 };

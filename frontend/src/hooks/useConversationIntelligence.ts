@@ -287,14 +287,17 @@ export async function updateFollowUp(leadId: string, action: 'complete' | 'snooz
 
 // ─── Export ──────────────────────────────────────────────
 export function exportSessionsJson(sessions: SessionSummary[]): void {
-  const blob = new Blob([JSON.stringify(sessions, null, 2)], { type: 'application/json' });
+  // Session id is a bearer credential (security31): the dashboard
+  // keeps it as its join key, the downloaded file must not carry it.
+  const rows = sessions.map(({ sessionId: _sessionId, ...rest }) => rest);
+  const blob = new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' });
   downloadBlob(blob, 'conversations.json');
 }
 
 export function exportSessionsCsv(sessions: SessionSummary[]): void {
-  const headers = ['Session ID', 'Created', 'Updated', 'State', 'Turns', 'Persona', 'Funnel Stage', 'Buying Intent', 'Status', 'Owner', 'Tags'];
+  // No Session ID column: bearer credential, file leaves the building.
+  const headers = ['Created', 'Updated', 'State', 'Turns', 'Persona', 'Funnel Stage', 'Buying Intent', 'Status', 'Owner', 'Tags'];
   const rows = sessions.map(s => [
-    s.sessionId,
     s.createdAt,
     s.updatedAt,
     s.stateMachine,

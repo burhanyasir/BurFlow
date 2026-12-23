@@ -16,6 +16,7 @@ import type { KbJobQueue } from '../workers/kb-job-queue';
 import { parseCrmFilter, hasCrmFilter, matchesCrmFilter } from '../services/lead-crm';
 import type { SqlDatabase } from '@conversation-engine/saas-core';
 import { deleteKnowledgeEverywhere } from '../utils/knowledge-indexing';
+import { resolveTenantBusinessKind, intentWordForKind } from '../services/order-feed';
 
 const logger = createLogger('saas-api:admin');
 
@@ -118,6 +119,11 @@ export function createAdminRoutes(
   knowledgeDeps?: { primaryDb: SqlDatabase; knowledgeDb?: SqlDatabase },
 ): Router {
   const router = Router();
+  // Per-kind owner wording (intentLabel parity): resolve from the raw
+  // db when wired; absent = unknown = recorded-data rescue wording.
+  const kindOf = (tenantId: string) => knowledgeDeps?.primaryDb
+    ? resolveTenantBusinessKind(knowledgeDeps.primaryDb as any, tenantId)
+    : 'unknown' as const;
 
   // Workspace owner OR admin (DB role wins). Previously tenant-owner
   // only, which 403'd invited admins on Home/Results/Knowledge/Leads
@@ -498,9 +504,10 @@ export function createAdminRoutes(
         result.conversations.map(c => c.id), 500);
       const leadsBySession = leadRepo.findBySessions(
         req.tenantId!, result.conversations.map(c => c.sessionId));
+      const kind = kindOf(req.tenantId!);
       const sessions = result.conversations.map(conv =>
         buildSessionSummary(
-          conv, messagesByConv.get(conv.id) || [], leadsBySession.get(conv.sessionId) || null));
+          conv, messagesByConv.get(conv.id) || [], leadsBySession.get(conv.sessionId) || null, kind));
       const payload = { sessions, total: result.total || 0, limit: limitNum, offset: (pageNum - 1) * limitNum };
       sessionsCache.set(cacheKey, payload);
       res.json(payload);
@@ -548,7 +555,8 @@ export function createAdminRoutes(
       // Derive intelligence from the stored transcript + captured lead so the
       // detail page shows real funnel stage, buying intent, objections, and score.
       const lead = leadRepo.findBySession(req.tenantId!, conversation.sessionId);
-      const intel = computeConversationIntel(conversation, messages, lead);
+      const kind = kindOf(req.tenantId!);
+      const intel = computeConversationIntel(conversation, messages, lead, kind);
       // Score on a 0-10 scale: prefer the captured lead score when present,
       // otherwise a composite of buying intent + conversation depth.
       const score = lead
@@ -556,7 +564,7 @@ export function createAdminRoutes(
         : Math.min(10, (intel.buyingIntentDetected ? 3 : 0) + Math.min(intel.turnCount * 2, 7));
       const qualificationProgress = lead ? 'completed' : intel.turnCount >= 3 ? 'in_progress' : 'not_started';
       const personaReason = lead
-        ? `Captured lead (score ${lead.leadScore}, ${lead.buyingIntent} buying intent)`
+        ? `Captured lead (score ${lead.leadScore}, ${lead.buyingIntent} ${intentWordForKind(kind)} intent)`
         : intel.buyingIntentReason || (intel.turnCount > 0 ? 'Multi-turn conversation with stored transcript' : 'No substantive conversation yet');
 
       res.json({
@@ -811,7 +819,8 @@ export function createAdminRoutes(
       const qualifiedTotal =
         leadRepo.searchLeads(req.tenantId!, { status: 'sales_qualified', page: 1, limit: 1 }).total +
         leadRepo.searchLeads(req.tenantId!, { status: 'marketing_qualified', page: 1, limit: 1 }).total;
-      res.json({ leads: enrichLeadsBatched(req.tenantId!, result.leads, buildLeadSummary), total: result.total, qualifiedTotal, limit, offset: (page - 1) * limit });
+      const kind = kindOf(req.tenantId!);
+      res.json({ leads: enrichLeadsBatched(req.tenantId!, result.leads, (conv, msgs, lead) => buildLeadSummary(conv, msgs, lead, kind)), total: result.total, qualifiedTotal, limit, offset: (page - 1) * limit });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Admin leads fetch failed');
       res.status(500).json({ error: 'Failed to fetch leads' });
@@ -831,7 +840,7 @@ export function createAdminRoutes(
         l.qualificationStatus !== 'disqualified' && !isFollowUpExcluded(l));
       const pageLeads = queue.slice((page - 1) * limit, page * limit);
       res.json({
-        followups: enrichLeadsBatched(req.tenantId!, pageLeads, buildFollowUpSummary),
+        followups: enrichLeadsBatched(req.tenantId!, pageLeads, (conv, msgs, lead) => buildFollowUpSummary(conv, msgs, lead, kindOf(req.tenantId!))),
         total: queue.length,
         limit,
         offset: (page - 1) * limit,

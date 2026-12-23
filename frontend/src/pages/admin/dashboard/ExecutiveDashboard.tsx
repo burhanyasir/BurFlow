@@ -18,6 +18,7 @@ import { useOnboarding } from '../../../hooks/useOnboarding';
 import type { MetricCardData } from '../../../components/dashboard';
 import { PageHead, DashButton, EmptyState, ErrorBanner, Chip } from '../../../components/dash/ui';
 import { useAuth } from '../../../lib/auth-context';
+import { useBusinessKind } from '../../../lib/business-kind';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { scoreToMetricVariant } from '../../../types/conversation-intelligence';
 import { rateOrNull, coverageOrNull, healthScoreOrNull, countOrNull } from './dashboardMetrics';
@@ -36,6 +37,7 @@ function getLast7Days(): Date[] {
 export default function ExecutiveDashboard() {
   const navigate = useNavigate();
   const { tenant } = useAuth();
+  const { kind } = useBusinessKind();
   const { data: sessionsData, loading: sessionsLoading, error: sessionsError, reload: reloadSessions } = useSessions(200, 0);
   const { data: analyticsData, loading: analyticsLoading, error: analyticsError, reload: reloadAnalytics } = useAnalytics();
   const { loading: onboardingLoading } = useOnboarding();
@@ -281,6 +283,7 @@ export default function ExecutiveDashboard() {
             <DashboardSection>
               <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
                 <DashboardActivityTimelineSection
+                  kind={kind}
                   sessions={sessions.slice(0, 5).map((s: any) => ({
                     sessionId: s.sessionId,
                     persona: s.persona,
