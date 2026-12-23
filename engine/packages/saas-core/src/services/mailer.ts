@@ -321,15 +321,28 @@ export function createResendTransport(config: ResendConfig): MailTransport {
   };
 }
 
+/** Mask an address for logs: first char + domain only (PII
+ *  minimisation; mirrors saas-api maskEmailForLog, kept local so
+ *  saas-core does not depend on saas-api). */
+export function maskEmailForLog(value: string): string {
+  const at = typeof value === 'string' ? value.indexOf('@') : -1;
+  if (at < 1) return '***';
+  return `${value[0]}***@${value.slice(at + 1)}`;
+}
+
 export function createConsoleMailTransport(): MailTransport {
   return {
     // Resolves without delivering: dispatch must gate on this.
     configured: false,
     async sendEmail(message: MailMessage): Promise<void> {
       // Never log email bodies (may carry lead details / links).
+      // Recipient/subject are PII too (lead subjects carry visitor
+      // name/phone) — mask/length only, like the saas-api console
+      // provider (security29).
+      const recipients = Array.isArray(message.to) ? message.to : [message.to];
       console.log('=== Mailer (console transport, body not logged) ===');
-      console.log(`To: ${Array.isArray(message.to) ? message.to.join(', ') : message.to}`);
-      console.log(`Subject: ${message.subject}`);
+      console.log(`To: ${recipients.map(maskEmailForLog).join(', ')}`);
+      console.log(`Subject: ${message.subject.length} chars (redacted)`);
       console.log(`Body: ${(message.text || message.html || '').length} chars (redacted)`);
       console.log('=== End Mailer ===');
     },

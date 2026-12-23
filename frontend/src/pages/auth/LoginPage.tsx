@@ -106,9 +106,10 @@ export default function LoginPage() {
             placeholder="you@company.com"
             autoComplete="email"
             aria-invalid={!!errors.email}
+            aria-describedby={errors.email ? 'login-email-error' : undefined}
           />
           {errors.email && (
-            <p className="mt-1.5 text-sm text-[var(--color-error-500)] flex items-center gap-1.5 animate-fade-in" role="alert">
+            <p id="login-email-error" className="mt-1.5 text-sm text-[var(--color-error-500)] flex items-center gap-1.5 animate-fade-in" role="alert">
               <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" />
               </svg>
@@ -131,6 +132,7 @@ export default function LoginPage() {
               placeholder="Enter your password"
               autoComplete="current-password"
               aria-invalid={!!errors.password}
+              aria-describedby={errors.password ? 'login-password-error' : undefined}
             />
             <button
               type="button"
@@ -151,7 +153,7 @@ export default function LoginPage() {
             </button>
           </div>
           {errors.password && (
-            <p className="mt-1.5 text-sm text-[var(--color-error-500)] flex items-center gap-1.5 animate-fade-in" role="alert">
+            <p id="login-password-error" className="mt-1.5 text-sm text-[var(--color-error-500)] flex items-center gap-1.5 animate-fade-in" role="alert">
               <svg className="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" />
               </svg>

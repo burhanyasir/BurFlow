@@ -1,4 +1,5 @@
 import { cn } from '../../../utils/cn';
+import { progressAttrs } from '../../../hooks/progressCore';
 import { Sparkles, Percent } from 'lucide-react';
 import type { WebsiteScan } from './types';
 
@@ -10,7 +11,8 @@ interface BrandIntelligenceCardProps {
 export function BrandIntelligenceCard({ scan, className }: BrandIntelligenceCardProps) {
   if (!scan || !scan.brandTone) return null;
 
-  const confidence = Math.round((scan.confidenceScore || 0) * 100);
+  const confidence = Math.min(100, Math.max(0, Math.round((scan.confidenceScore || 0) * 100)));
+  const bar = progressAttrs(confidence, 100, 'Brand confidence');
 
   return (
     <div className={cn('glass rounded-2xl p-5', className)}>
@@ -52,8 +54,8 @@ export function BrandIntelligenceCard({ scan, className }: BrandIntelligenceCard
               </span>
               <span className="text-xs font-medium text-foreground tabular-nums">{confidence}%</span>
             </div>
-            <div className="h-1.5 rounded-full bg-white/[0.04] overflow-hidden" role="progressbar" aria-valuenow={confidence} aria-valuemin={0} aria-valuemax={100}>
-              <div className="h-full rounded-full bg-success/70 transition-all duration-500" style={{ width: `${confidence}%` }} />
+            <div className="h-1.5 rounded-full bg-white/[0.04] overflow-hidden" {...bar.attrs}>
+              <div className="h-full rounded-full bg-success/70 motion-safe:transition-all motion-safe:duration-500" style={{ width: `${bar.pct ?? 0}%` }} />
             </div>
           </div>
         )}

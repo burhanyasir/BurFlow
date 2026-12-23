@@ -1,5 +1,5 @@
 import { Resend } from 'resend';
-import { EmailPayload, EmailService, resolveReplyTo, sanitizeEmailSubject } from './email';
+import { EmailPayload, EmailService, maskEmailForLog, resolveReplyTo, sanitizeEmailSubject } from './email';
 import { createLogger } from '@conversation-engine/logger';
 
 const logger = createLogger('saas-api:resend-email');
@@ -69,14 +69,14 @@ export class ResendEmailProvider implements EmailService {
         }),
       ]);
       if (error) {
-        logger.error({ err: error, to: payload.to, subject: payload.subject }, 'Resend email failed');
+        logger.error({ err: error, to: maskEmailForLog(payload.to), subjectChars: payload.subject.length }, 'Resend email failed');
         return false;
       }
-      logger.info({ to: payload.to, subject: payload.subject, id: data?.id }, 'Email sent via Resend');
+      logger.info({ to: maskEmailForLog(payload.to), subjectChars: payload.subject.length, id: data?.id }, 'Email sent via Resend');
       return true;
     } catch (err: any) {
       // Never let email delivery bring down the API — but do report it.
-      logger.error({ err, to: payload.to, subject: payload.subject }, 'Resend email delivery error');
+      logger.error({ err, to: maskEmailForLog(payload.to), subjectChars: payload.subject.length }, 'Resend email delivery error');
       return false;
     } finally {
       if (timer) clearTimeout(timer);

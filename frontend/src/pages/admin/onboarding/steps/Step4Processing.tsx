@@ -1,8 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { motion } from 'framer-motion';
+import { classifyBusinessType, onboardingNextStepPhrase, peopleNoun } from '../../../../lib/business-kind-core';
 
 
 interface Props {
+  industry?: string;
   knowledge: { files: Array<{ name: string; status: string }>; websites: string[]; faqs: string };
   processing: { sourceIds: string[]; completedIds: string[]; statuses: Record<string, string>; error: string | null };
   onCheckStatus: () => Promise<{ completed: boolean; statuses: Record<string, string> }>;
@@ -30,7 +32,8 @@ function getStageIndex(status: string): number {
   return idx >= 0 ? idx : 0;
 }
 
-export function Step4Processing({ knowledge, processing, onCheckStatus }: Props) {
+export function Step4Processing({ industry, knowledge, processing, onCheckStatus }: Props) {
+  const kind = classifyBusinessType(industry);
   const [checking, setChecking] = useState(false);
   const [started, setStarted] = useState(false);
   const [elapsed, setElapsed] = useState(0);
@@ -98,12 +101,12 @@ export function Step4Processing({ knowledge, processing, onCheckStatus }: Props)
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
       <h2 className="text-2xl font-bold text-foreground mb-2">Preparing your agent</h2>
-      <p className="text-sm text-muted-foreground mb-4">BurFlow is learning from your website and documents so your agent can recommend products, answer pricing questions, and take demo requests your team confirms.</p>
+      <p className="text-sm text-muted-foreground mb-4">BurFlow is learning from your website and documents so your agent can recommend what you offer, answer pricing questions, and {onboardingNextStepPhrase(kind)}.</p>
       <div className="mb-6 rounded-2xl border border-hairline bg-surface-2 p-4 text-sm text-muted-foreground">
         <p className="font-semibold text-foreground mb-2">What we’re doing now</p>
         <ul className="space-y-2 list-disc list-inside">
-          <li>Scanning website content and product pages</li>
-          <li>Extracting pricing, services, and customer intent</li>
+          <li>Scanning website content and {kind === 'store' || kind === 'saas' ? 'product' : 'service'} pages</li>
+          <li>Extracting pricing, services, and {peopleNoun(kind) === 'visitors' ? 'visitor' : 'customer'} intent</li>
           <li>Organising your business info so answers stay accurate</li>
         </ul>
       </div>

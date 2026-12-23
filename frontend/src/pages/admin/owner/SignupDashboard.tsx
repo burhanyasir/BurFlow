@@ -6,6 +6,7 @@ import { BigNumber, DayBars } from '../../../components/dash/charts';
 import { useAuth } from '../../../lib/auth-context';
 import { useToast } from '../../../components/ui/Toast';
 import { API_BASE } from '../../../lib/api-client';
+import { safeWebsiteHref } from '../../../lib/safe-url';
 import { Search, ChevronLeft, ChevronRight, RefreshCw, ExternalLink, X, AlertTriangle, Mail } from 'lucide-react';
 
 function ownerFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -300,8 +301,8 @@ export default function SignupDashboard() {
                   {item.website ? 'Next step: open their website to see the business, then follow up by email if needed.' : 'Next step: email them and ask for their website link so BurFlow can learn about their business.'}
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  {item.website && (
-                    <a href={item.website} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-1 break-all rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">
+                  {safeWebsiteHref(item.website) && (
+                    <a href={safeWebsiteHref(item.website)} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-1 break-all rounded-full border border-primary/30 bg-primary/10 px-4 text-sm font-semibold text-primary">
                       Open website <ExternalLink className="size-3.5 shrink-0" />
                     </a>
                   )}
@@ -368,9 +369,9 @@ export default function SignupDashboard() {
                       <td className="hidden py-3 pr-4 md:table-cell">
                         <div className="flex flex-col">
                           {item.company && <span className="text-foreground">{item.company}</span>}
-                          {item.website && (
+                          {item.website && (safeWebsiteHref(item.website) ? (
                             <a
-                              href={item.website}
+                              href={safeWebsiteHref(item.website)}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
@@ -378,7 +379,9 @@ export default function SignupDashboard() {
                               {item.website.replace(/^https?:\/\//, '').replace(/\/$/, '')}
                               <ExternalLink className="size-3" />
                             </a>
-                          )}
+                          ) : (
+                            <span className="break-all text-xs text-muted-foreground">{item.website}</span>
+                          ))}
                           {!item.company && !item.website && <span className="text-muted-foreground">—</span>}
                         </div>
                       </td>
@@ -392,9 +395,9 @@ export default function SignupDashboard() {
                       </td>
                       <td className="py-3 text-right">
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
-                          {item.website && (
+                          {safeWebsiteHref(item.website) && (
                             <a
-                              href={item.website}
+                              href={safeWebsiteHref(item.website)}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="inline-flex min-h-11 items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-3 text-xs font-semibold text-primary transition hover:bg-primary/20"

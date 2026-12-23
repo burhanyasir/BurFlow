@@ -4,6 +4,7 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { authMiddleware, isDemoSeedAllowed, allowedDomainsForWebsite, appOriginDomain, invalidateWidgetAuthCache } from '../middleware/auth';
 import { requireJsonObject, validateRequiredString, validationError } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
+import { normalizeWebsiteUrl } from '../utils/website-url';
 import { canonicalBusinessType } from '@conversation-engine/conversation-orchestrator';
 
 const logger = createLogger('saas-api:onboarding');
@@ -27,6 +28,36 @@ export function normalizeSteps(raw: unknown): string[] {
   return out;
 }
 const BUSINESS_TYPES = ['ecommerce', 'saas', 'healthcare', 'finance', 'education', 'enterprise', 'other'];
+
+// businessProfile is persisted verbatim as JSON and parsed back on
+// every progress read. The only real producer (frontend
+// completeOnboarding) sends the derived BusinessIntelligenceSnapshot:
+// ~18 flat keys of strings / string[] / numbers, ~1-2KB. Anything
+// else — scalar/array/null (breaks the Record contract readers
+// assume), oversized (up to the 1MB authed body limit parked per
+// tenant row and echoed by GET /progress forever), deeply nested,
+// or carrying __proto__/constructor/prototype keys for a future
+// merge consumer — is rejected, never stored.
+const BUSINESS_PROFILE_MAX_BYTES = 16 * 1024;
+const BUSINESS_PROFILE_MAX_DEPTH = 6;
+const DANGEROUS_PROFILE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+export function isValidBusinessProfile(raw: unknown): raw is Record<string, unknown> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
+  let serialized: string;
+  try { serialized = JSON.stringify(raw); } catch { return false; }
+  if (!serialized || serialized.length > BUSINESS_PROFILE_MAX_BYTES) return false;
+  const walk = (value: unknown, depth: number): boolean => {
+    if (depth > BUSINESS_PROFILE_MAX_DEPTH) return false;
+    if (Array.isArray(value)) return value.every((item) => walk(item, depth + 1));
+    if (typeof value === 'object' && value !== null) {
+      return Object.entries(value).every(
+        ([key, item]) => !DANGEROUS_PROFILE_KEYS.has(key) && walk(item, depth + 1),
+      );
+    }
+    return true;
+  };
+  return walk(raw, 0);
+}
 const SAMPLE_CONVERSATIONS = [
   { sessionId: 'demo-session-1', messages: [{ role: 'user', content: 'How do I reset my password?' }, { role: 'assistant', content: 'To reset your password, go to Settings > Security > Change Password. You will need your current password to set a new one.' }] },
   { sessionId: 'demo-session-2', messages: [{ role: 'user', content: 'What are your business hours?' }, { role: 'assistant', content: 'Our business hours are Monday through Friday, 9 AM to 6 PM EST. We also offer 24/7 support for enterprise customers.' }] },
@@ -70,6 +101,26 @@ export function createOnboardingRoutes(
     if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
     try {
       const { completedSteps, skippedSteps, currentStep, businessType, primaryWebsite, businessProfile } = req.body;
+      // primaryWebsite was the last website write storing the raw
+      // client string (signup/tenants normalize, security33): a
+      // data:/credential-bearing/oversized value landed verbatim in
+      // onboarding_progress and a non-string 500'd on the SQLite
+      // binder. Same shared normalization now — invalid non-empty
+      // is a 400 like signup/tenants; empty/absent leaves the
+      // stored value untouched (completeOnboarding sends '' when
+      // no website was entered, and that must not wipe or fail).
+      const websiteProvided = primaryWebsite !== undefined
+        && !(typeof primaryWebsite === 'string' && !primaryWebsite.trim());
+      const normalizedWebsite = websiteProvided ? normalizeWebsiteUrl(primaryWebsite) : undefined;
+      if (websiteProvided && !normalizedWebsite) {
+        return res.status(400).json({ error: 'primaryWebsite must be a valid website URL' });
+      }
+      // Same stored-raw-JSON class: absent leaves the stored profile
+      // untouched; a present-but-invalid profile is a 400 and nothing
+      // in this write is applied (null is not a wipe).
+      if (businessProfile !== undefined && !isValidBusinessProfile(businessProfile)) {
+        return res.status(400).json({ error: 'businessProfile must be a plain object within size limits' });
+      }
       const existing = onboardingRepo.init(req.user.tenantId!);
       const completed = completedSteps !== undefined ? normalizeSteps(completedSteps) : existing.completedSteps;
       const skipped = skippedSteps !== undefined ? normalizeSteps(skippedSteps) : existing.skippedSteps;
@@ -90,7 +141,7 @@ export function createOnboardingRoutes(
         businessType: typeof businessType === 'string' && businessType.trim()
           ? (canonicalBusinessType({ businessType: businessType.trim() }) || businessType.trim().slice(0, 120))
           : undefined,
-        primaryWebsite, businessProfile,
+        primaryWebsite: normalizedWebsite, businessProfile,
         completedAt: finished ? (existing.completedAt || new Date().toISOString()) : existing.completedAt,
         // widgetInstalled / firstSuccessfulConversation / demoDataLoaded
         // are server-derived only (verify-install, chat, seed endpoint);
@@ -102,7 +153,9 @@ export function createOnboardingRoutes(
       // app host). Uses this request's website or the stored one, so
       // reaching the embed step always re-checks. An owner-curated
       // list (anything beyond empty/app-host-only) is never rewritten.
-      const seedWebsite = primaryWebsite || existing.primaryWebsite;
+      // Seed only from a normalized URL: a pre-fix row may still
+      // hold a raw string, and it must stay inert here too.
+      const seedWebsite = normalizedWebsite || normalizeWebsiteUrl(existing.primaryWebsite);
       if (widgetConfigRepo && seedWebsite) {
         try {
           const existingConfig = widgetConfigRepo.get(req.user.tenantId!);

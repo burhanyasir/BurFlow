@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { randomUUID } from 'crypto';
 import {
   LeadRepository, LeadService, WebhookRepository, WebhookDeliveryRepository, ConversationRepository,
   TenantRepository, Lead, QualificationStatus, BuyingIntentLevel,
@@ -7,6 +8,7 @@ import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { requireJsonObject, validationError, validateUUID } from '../middleware/validate';
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { toCsv } from '../utils/csv-formatter';
+import { stripSessionIds } from '../utils/strip-session-ids';
 import { adminOrOwner, staffOrAbove } from '../middleware/roles';
 import {
   crmOf, validateCrmPatch, hasCrmPatch, applyCrmPatch,
@@ -16,7 +18,7 @@ import {
   buildIcsCalendar, buildReminders, isValidTimezone, zonedTimeToUtc, REMINDER_DELIVERY_NOTE,
 } from '../services/booking-calendar';
 import { buildRevenueAttribution, validateRevenueInput } from '../services/revenue-attribution';
-import { resolveTenantBusinessKind } from '../services/order-feed';
+import { resolveTenantBusinessKind, type BusinessKind } from '../services/order-feed';
 import { bookingCardLabel, bookingCtaLabel } from '../services/booking';
 import { validateDateRange } from '../services/date-range';
 import { explainLeadScore } from '../services/lead-scoring';
@@ -32,9 +34,12 @@ const logger = createLogger('saas-api:leads');
 const VALID_QUALIFICATION_STATUSES: QualificationStatus[] = ['unqualified', 'marketing_qualified', 'sales_qualified', 'disqualified'];
 const VALID_BUYING_INTENTS: BuyingIntentLevel[] = ['low', 'medium', 'high'];
 
-const EXPORT_HEADERS = ['Date', 'Name', 'Email', 'Phone', 'Company', 'Score', 'Status', 'Source', 'Session ID', 'Stage', 'Tags', 'Assigned To', 'Next Follow-up'];
+// No Session ID column (security31): the session id is a bearer
+// credential, and this file leaves the building. Lead id in the JSON
+// export / dashboard remains the correlation key.
+const EXPORT_HEADERS = ['Date', 'Name', 'Email', 'Phone', 'Company', 'Score', 'Status', 'Source', 'Stage', 'Tags', 'Assigned To', 'Next Follow-up'];
 
-function serializeLead(lead: Lead) {
+function serializeLead(lead: Lead, kind: BusinessKind = 'unknown') {
   return {
     id: lead.id,
     sessionId: lead.sessionId,
@@ -49,7 +54,7 @@ function serializeLead(lead: Lead) {
     source: lead.source,
     metadata: lead.metadata,
     crm: crmOf(lead),
-    scoring: explainLeadScore(lead),
+    scoring: explainLeadScore(lead, new Date(), kind),
     notes: lead.notes,
     createdAt: lead.createdAt,
     updatedAt: lead.updatedAt,
@@ -66,7 +71,6 @@ function leadToCsvRow(lead: Lead): (string | number)[] {
     lead.leadScore,
     lead.qualificationStatus,
     lead.source,
-    lead.sessionId,
     crmOf(lead).stage,
     crmOf(lead).tags.join('; '),
     crmOf(lead).assignedToEmail || crmOf(lead).assignedToUserId || '',
@@ -87,6 +91,9 @@ export function createLeadRoutes(
 ): Router {
   const router = Router();
   const leadService = new LeadService(leadRepo);
+  // Per-kind scoring wording; no db = unknown = rescue wording.
+  const serialize = (lead: Lead) => serializeLead(
+    lead, db ? resolveTenantBusinessKind(db, lead.tenantId) : 'unknown');
 
   // Bulk lead PII: staff and above (viewer is read-only, no bulk PII).
   router.get('/', staffOrAbove(), (req: Request, res: Response) => {
@@ -125,7 +132,7 @@ export function createLeadRoutes(
       }
 
       res.json({
-        leads: result.leads.map(serializeLead),
+        leads: result.leads.map(serialize),
         total: result.total,
         page,
         limit,
@@ -589,16 +596,21 @@ export function createLeadRoutes(
       res.setHeader('X-Export-Returned', String(leads.length));
       res.setHeader('X-Export-Truncated', result.total > leads.length ? 'true' : 'false');
 
+      // Bulk visitor PII file: private/no-store like the booking .ics
+      // export, so browsers/intermediaries do not cache it.
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       if (format === 'json') {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Content-Disposition', 'attachment; filename="leads-export.json"');
-        return res.send(JSON.stringify(leads.map(serializeLead), null, 2));
+        // serializeLead carries sessionId for the dashboard join; the
+        // exported file must not (security31, incl. nested metadata).
+        return res.send(JSON.stringify(stripSessionIds(leads.map(serialize)), null, 2));
       }
 
       const csv = toCsv(EXPORT_HEADERS, leads.map(leadToCsvRow));
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="leads-export.csv"');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.send(csv);
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Export leads failed');
@@ -711,7 +723,7 @@ export function createLeadRoutes(
 
       if (revenueMetadata) updates.metadata = revenueMetadata;
       const updated = leadRepo.updateLead(lead.id, req.tenantId!, updates);
-      res.json({ lead: serializeLead(updated!) });
+      res.json({ lead: serialize(updated!) });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Update lead failed');
       res.status(500).json({ error: 'Failed to update lead' });
@@ -727,7 +739,7 @@ export function createLeadRoutes(
       if (!lead || lead.tenantId !== req.tenantId) {
         return res.status(404).json({ error: 'Lead not found' });
       }
-      res.json({ lead: serializeLead(lead) });
+      res.json({ lead: serialize(lead) });
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Get lead failed');
       res.status(500).json({ error: 'Failed to get lead' });
@@ -827,7 +839,10 @@ export function createLeadRoutes(
           return res.status(400).json({ error: `buyingIntent must be one of: ${VALID_BUYING_INTENTS.join(', ')}`, field: 'buyingIntent' });
         }
         const buyingIntent = (data.buyingIntent || 'low') as BuyingIntentLevel;
-        const sessionId = data.sessionId || `webhook_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        // Bearer join key (chat joins client sessionId to this lead
+        // row): CSPRNG UUID, not timestamp + 6 Math.random chars
+        // (~31 bits, timestamp known — brute-forceable online).
+        const sessionId = data.sessionId || `webhook_${randomUUID()}`;
         if (String(sessionId).length > 200) {
           return res.status(400).json({ error: 'sessionId must be at most 200 characters', field: 'sessionId' });
         }
@@ -874,16 +889,16 @@ export function createLeadRoutes(
         // source==='api' clause re-fired it on every repost of an
         // existing api lead (duplicate downstream CRM entries).
         if (isNew) {
-          deliveries += dispatchLeadWebhook(webhookRepo, webhookDeliveryRepo, tenantId, 'lead.captured', serializeLead(lead));
+          deliveries += dispatchLeadWebhook(webhookRepo, webhookDeliveryRepo, tenantId, 'lead.captured', serialize(lead));
         }
         if (qualificationChanged && lead.qualificationStatus === 'sales_qualified') {
-          deliveries += dispatchLeadWebhook(webhookRepo, webhookDeliveryRepo, tenantId, 'lead.qualified', serializeLead(lead));
+          deliveries += dispatchLeadWebhook(webhookRepo, webhookDeliveryRepo, tenantId, 'lead.qualified', serialize(lead));
         }
       }
 
       res.json({
         success: true,
-        lead: serializeLead(lead),
+        lead: serialize(lead),
         isNew,
         qualificationChanged,
         webhookDeliveriesEnqueued: deliveries,

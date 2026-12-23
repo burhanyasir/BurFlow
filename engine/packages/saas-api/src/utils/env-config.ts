@@ -101,6 +101,12 @@ export function parseTrustProxy(raw: string | undefined, nodeEnv: string): boole
  * - otherwise a comma-separated list of exact origins; entries that are not
  *   http(s) origins (or carry a path) are a startup error, not a silently
  *   never-matching allowlist entry.
+ * - entries are returned in canonical url.origin form: the cors package
+ *   matches the Origin header by exact string equality, so a verbatim
+ *   near-miss (trailing slash, uppercase host, explicit default port,
+ *   userinfo) passed validation yet could never match — credentialed
+ *   dashboard CORS silently blocked. Canonicalising fixes the entry
+ *   instead of failing boot; validate-env.js mirrors this parse.
  */
 export function parseCorsOrigin(raw: string | undefined, nodeEnv: string): string[] | false | true {
   const value = (raw || '').trim();
@@ -114,17 +120,19 @@ export function parseCorsOrigin(raw: string | undefined, nodeEnv: string): strin
     }
     return true;
   }
-  const origins = value.split(',').map((s) => s.trim()).filter(Boolean);
-  for (const origin of origins) {
+  const entries = value.split(',').map((s) => s.trim()).filter(Boolean);
+  const origins: string[] = [];
+  for (const entry of entries) {
     let url: URL;
     try {
-      url = new URL(origin);
+      url = new URL(entry);
     } catch {
-      throw new Error(`CORS_ORIGIN entry "${origin}" is not a valid origin (expected scheme://host[:port])`);
+      throw new Error('CORS_ORIGIN entry is not a valid origin (expected scheme://host[:port])');
     }
     if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.pathname !== '/' || url.search || url.hash) {
-      throw new Error(`CORS_ORIGIN entry "${origin}" is not a valid origin (expected scheme://host[:port], no path)`);
+      throw new Error('CORS_ORIGIN entry is not a valid origin (expected scheme://host[:port], no path)');
     }
+    origins.push(url.origin);
   }
   return origins;
 }

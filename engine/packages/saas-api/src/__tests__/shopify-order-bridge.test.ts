@@ -122,3 +122,37 @@ describe('shopify bridge partial refunds (dash2032)', () => {
     expect(m.ok && !m.ignored && m.body).toMatchObject({ status: 'paid', amount: 99.9 });
   });
 });
+
+describe('shopify bridge test orders (dash0232)', () => {
+  it('a Shopify test order (test:true) never counts as bought, paid or partially refunded', () => {
+    const paid = mapShopifyOrderPayload({ ...paidOrder, test: true }, 'orders/paid');
+    expect(paid.ok && paid.ignored).toBe(true);
+    const partial = mapShopifyOrderPayload({
+      ...paidOrder, test: true, financial_status: 'partially_refunded',
+      current_total_price: '59.95', updated_at: '2026-12-21T15:00:00+11:00',
+    }, 'orders/updated');
+    expect(partial.ok && partial.ignored).toBe(true);
+    // Some forwarders stringify booleans; "true" is still a test order.
+    const stringy = mapShopifyOrderPayload({ ...paidOrder, test: 'true' }, 'orders/paid');
+    expect(stringy.ok && stringy.ignored).toBe(true);
+  });
+
+  it('refund/cancel of a test order still supersedes, so a test order recorded before this guard can be removed', () => {
+    const refunded = mapShopifyOrderPayload({
+      ...paidOrder, test: true, financial_status: 'refunded',
+      updated_at: '2026-12-21T15:00:00+11:00',
+    }, 'orders/updated');
+    expect(refunded.ok && !refunded.ignored && refunded.body)
+      .toMatchObject({ status: 'refunded' });
+    const cancelled = mapShopifyOrderPayload({
+      ...paidOrder, test: true, cancelled_at: '2026-12-21T10:00:00+11:00',
+    }, 'orders/cancelled');
+    expect(cancelled.ok && !cancelled.ignored && cancelled.body)
+      .toMatchObject({ status: 'cancelled' });
+  });
+
+  it('test:false is a real order and still counts', () => {
+    const m = mapShopifyOrderPayload({ ...paidOrder, test: false }, 'orders/paid');
+    expect(m.ok && !m.ignored && m.body).toMatchObject({ status: 'paid', amount: 119.9 });
+  });
+});

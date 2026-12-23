@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { ArrowDownRight, ArrowUpRight, Minus } from 'lucide-react';
 import { cn } from '../../utils/cn';
+import { progressAttrs } from '../../hooks/progressCore';
 
 /**
  * Lightweight visual primitives for the owner dashboard.
@@ -77,7 +78,7 @@ export function DayBars({
           <div key={i} className="flex min-w-0 flex-1 flex-col items-center justify-end gap-1.5" style={{ height: '100%' }}>
             <span className="text-xs font-bold tabular-nums">{val > 0 ? val : ''}</span>
             <div
-              className={cn('w-full max-w-12 rounded-t-xl transition-all duration-500', i === data.length - 1 ? 'bg-primary' : 'bg-primary/35')}
+              className={cn('w-full max-w-12 rounded-t-xl motion-safe:transition-all motion-safe:duration-500', i === data.length - 1 ? 'bg-primary' : 'bg-primary/35')}
               style={{ height: `${Math.max((val / max) * 78, val > 0 ? 3 : 0)}%` }}
             />
           </div>
@@ -96,12 +97,14 @@ export function DayBars({
 export function HBar({ label, value, max, display, muted = false }: {
   label: string; value: number; max: number; display?: string; muted?: boolean;
 }) {
-  const pct = max > 0 ? Math.round((value / max) * 100) : 0;
+  // Label+number are adjacent text and the track is a labelled img;
+  // core clamp keeps value>max/negative/NaN width out (team4 1832).
+  const pct = Math.round(progressAttrs(value, max, undefined, true).pct ?? 0);
   return (
     <div className="flex items-center gap-3">
       <span className="w-32 shrink-0 truncate text-sm sm:w-44" title={label}>{label}</span>
       <div className="h-3 flex-1 overflow-hidden rounded-full bg-surface-2" role="img" aria-label={`${label}: ${display ?? value}`}>
-        <div className={cn('h-full rounded-full transition-all duration-500', muted ? 'bg-primary/35' : 'bg-primary')} style={{ width: `${pct}%` }} />
+        <div aria-hidden className={cn('h-full rounded-full motion-safe:transition-all motion-safe:duration-500', muted ? 'bg-primary/35' : 'bg-primary')} style={{ width: `${pct}%` }} />
       </div>
       <span className="w-14 shrink-0 text-right text-sm font-bold tabular-nums">{display ?? value}</span>
     </div>
@@ -122,7 +125,7 @@ export function Donut({ percent, label, sub, size = 132 }: {
         <svg viewBox="0 0 120 120" className="size-full -rotate-90">
           <circle cx="60" cy="60" r={r} fill="none" strokeWidth="11" className="stroke-surface-2" />
           <circle cx="60" cy="60" r={r} fill="none" strokeWidth="11" strokeLinecap="round"
-            className="stroke-primary transition-all duration-700"
+            className="stroke-primary motion-safe:transition-all motion-safe:duration-700"
             strokeDasharray={c} strokeDashoffset={c - (p / 100) * c} />
         </svg>
         <span className="absolute inset-0 grid place-items-center font-display text-3xl font-bold tabular-nums">
@@ -139,7 +142,7 @@ export function Donut({ percent, label, sub, size = 132 }: {
 export function UsageBar({ label, used, total, display }: {
   label: string; used: number; total: number; display?: string;
 }) {
-  const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
+  const pct = Math.round(progressAttrs(used, total, undefined, true).pct ?? 0);
   return (
     <div>
       <div className="flex items-baseline justify-between gap-3">
@@ -147,7 +150,7 @@ export function UsageBar({ label, used, total, display }: {
         <p className="text-sm font-bold tabular-nums">{display ?? `${used.toLocaleString()} / ${total.toLocaleString()}`}</p>
       </div>
       <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-surface-2" role="img" aria-label={`${label}: ${pct}% used`}>
-        <div className={cn('h-full rounded-full transition-all duration-500', pct >= 90 ? 'bg-destructive' : 'bg-primary')} style={{ width: `${pct}%` }} />
+        <div aria-hidden className={cn('h-full rounded-full motion-safe:transition-all motion-safe:duration-500', pct >= 90 ? 'bg-destructive' : 'bg-primary')} style={{ width: `${pct}%` }} />
       </div>
     </div>
   );

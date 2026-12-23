@@ -4,6 +4,7 @@ import {
   kindMayRecordOrders,
   recordOrderEvent,
   resolveTenantBusinessKind,
+  testOrderIgnoredReason,
   validateOrderEvent,
 } from '../services/order-feed';
 import { invalidateVisitorFunnelCache } from './visitor-behavior';
@@ -34,6 +35,10 @@ interface OrderDb {
  * recorded for a clinic/SaaS tenant. Unknown/store kinds ingest.
  * JWT callers must be staff-or-above (the tenant guard has already
  * refreshed req.user.role from the database); viewers are read-only.
+ * A counted payload marked `test: true` is acknowledged as ignored
+ * (200, nothing recorded) so testing the connection never inflates
+ * Bought; its refund/cancel still records to clean up a test order
+ * recorded before that guard.
  */
 export function createOrderFeedRoutes(db: OrderDb): Router {
   const router = Router();
@@ -53,6 +58,13 @@ export function createOrderFeedRoutes(db: OrderDb): Router {
         code: 'ORDER_FEED_NOT_FOR_BUSINESS_TYPE',
         businessKind: kind,
       });
+    }
+    // After the per-type gate (clinic/SaaS still get 422), before
+    // validation: a counted test order is acknowledged, not
+    // recorded and not a 400 for missing amount/currency.
+    const testReason = testOrderIgnoredReason(body);
+    if (testReason) {
+      return res.status(200).json({ recorded: false, duplicate: false, ignored: true, reason: testReason });
     }
     const result = validateOrderEvent(body, tenantId);
     if (!result.ok) {

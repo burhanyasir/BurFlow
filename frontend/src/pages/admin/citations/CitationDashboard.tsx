@@ -4,6 +4,7 @@ import { AlertTriangle, FileText, Gauge, Quote, RefreshCw } from 'lucide-react';
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
+import { progressAttrs } from '../../../hooks/progressCore';
 
 interface OverviewData {
   totalCitations: number;
@@ -199,8 +200,9 @@ export default function CitationDashboard() {
                         return (
                           <div
                             key={label}
-                            className={`h-full ${CONFIDENCE_BAR[label]} transition-all duration-500`}
-                            style={{ width: `${share}%` }}
+                            aria-hidden
+                            className={`h-full ${CONFIDENCE_BAR[label]} motion-safe:transition-all motion-safe:duration-500`}
+                            style={{ width: `${progressAttrs(share, 100, undefined, true).pct ?? 0}%` }}
                           />
                         );
                       })}

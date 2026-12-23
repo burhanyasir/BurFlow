@@ -65,6 +65,8 @@ export default function ResetPasswordPage() {
               className="h-10 w-full rounded-lg border border-[var(--color-neutral-200)] bg-[var(--color-neutral-100)] px-3 pr-10 text-sm text-[var(--color-neutral-900)] placeholder:text-[var(--color-neutral-500)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)] focus:border-[var(--color-accent-600)]"
               placeholder="At least 8 characters"
               autoComplete="new-password"
+              aria-invalid={!!errors.password}
+              aria-describedby={errors.password ? 'reset-password-error' : undefined}
             />
             <button
               type="button"
@@ -79,7 +81,7 @@ export default function ResetPasswordPage() {
               )}
             </button>
           </div>
-          {errors.password && <p className="mt-1 text-sm text-[var(--color-error-500)]">{errors.password}</p>}
+          {errors.password && <p id="reset-password-error" role="alert" className="mt-1 text-sm text-[var(--color-error-500)]">{errors.password}</p>}
         </div>
         <div>
           <label htmlFor="reset-confirm" className="block text-sm font-medium text-[var(--color-neutral-900)] mb-1.5">Confirm new password</label>
@@ -91,8 +93,10 @@ export default function ResetPasswordPage() {
             className="h-10 w-full rounded-lg border border-[var(--color-neutral-200)] bg-[var(--color-neutral-100)] px-3 text-sm text-[var(--color-neutral-900)] placeholder:text-[var(--color-neutral-500)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)] focus:border-[var(--color-accent-600)]"
             placeholder="Repeat your new password"
             autoComplete="new-password"
+            aria-invalid={!!errors.confirmPassword}
+            aria-describedby={errors.confirmPassword ? 'reset-confirm-error' : undefined}
           />
-          {errors.confirmPassword && <p className="mt-1 text-sm text-[var(--color-error-500)]">{errors.confirmPassword}</p>}
+          {errors.confirmPassword && <p id="reset-confirm-error" role="alert" className="mt-1 text-sm text-[var(--color-error-500)]">{errors.confirmPassword}</p>}
         </div>
         <button
           type="submit"

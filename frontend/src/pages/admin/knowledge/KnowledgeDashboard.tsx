@@ -5,6 +5,7 @@ import { PageHead, DashButton, Panel, StatCard, EmptyState } from '../../../comp
 import { fetchWithAuth } from '../../../lib/api-client';
 import { useToast } from '../../../components/ui/Toast';
 import { cn } from '../../../utils/cn';
+import { progressAttrs } from '../../../hooks/progressCore';
 import { AlertTriangle, BookPlus, CheckCircle2, ChevronLeft, ChevronRight, Clock, FileText, Globe, HelpCircle, RefreshCw, Search, Sparkles, Trash2, Upload } from 'lucide-react';
 import { WebsiteScannerModal } from '../../../components/dashboard/knowledge/WebsiteScannerModal';
 import { KbGapConvertModal } from '../../../components/dashboard/knowledge/KbGapConvertModal';
@@ -334,6 +335,8 @@ export default function KnowledgeDashboard() {
   const scanProgress = latestScan && latestScan.pagesDiscovered > 0
     ? Math.min(100, Math.round((latestScan.pagesScanned / latestScan.pagesDiscovered) * 100))
     : 0;
+  // Active scan is indeterminate (-1): core omits aria-valuenow.
+  const scanBar = progressAttrs(scanActive ? -1 : scanProgress, 100, scanActive ? 'Reading your website' : 'Pages read');
 
   const FILTER_TABS: { key: FilterTab; label: string }[] = [
     { key: 'all', label: 'All' }, { key: 'published', label: 'Ready to use' },
@@ -617,8 +620,8 @@ export default function KnowledgeDashboard() {
                       : `${latestScan.pagesScanned} of ${latestScan.pagesDiscovered} (${scanProgress}%)`}
                   </span>
                 </div>
-                <div className="h-2 overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuenow={scanActive ? undefined : scanProgress} aria-valuemin={0} aria-valuemax={100} aria-label={scanActive ? 'Reading your website' : 'Pages read'}>
-                  <div className={cn('h-full rounded-full transition-all duration-500', scanActive ? 'bg-primary animate-pulse w-1/3' : 'bg-success')} style={scanActive ? undefined : { width: `${Math.min(scanProgress, 100)}%` }} />
+                <div className="h-2 overflow-hidden rounded-full bg-surface-2" {...scanBar.attrs}>
+                  <div className={cn('h-full rounded-full motion-safe:transition-all motion-safe:duration-500', scanActive ? 'bg-primary motion-safe:animate-pulse w-1/3' : 'bg-success')} style={scanActive ? undefined : { width: `${scanBar.pct ?? 0}%` }} />
                 </div>
               </div>
 
@@ -670,8 +673,8 @@ export default function KnowledgeDashboard() {
                         <span className="text-xs uppercase tracking-wider text-muted-foreground">How sure we are</span>
                         <span className="text-xs font-semibold tabular-nums">{Math.round(latestScan.confidenceScore * 100)}%</span>
                       </div>
-                      <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
-                        <div className="h-full rounded-full bg-success" style={{ width: `${Math.min(Math.round(latestScan.confidenceScore * 100), 100)}%` }} />
+                      <div aria-hidden className="h-1.5 overflow-hidden rounded-full bg-surface-2">
+                        <div className="h-full rounded-full bg-success motion-safe:transition-all motion-safe:duration-500" style={{ width: `${progressAttrs(latestScan.confidenceScore * 100, 100, undefined, true).pct ?? 0}%` }} />
                       </div>
                     </div>
                   )}

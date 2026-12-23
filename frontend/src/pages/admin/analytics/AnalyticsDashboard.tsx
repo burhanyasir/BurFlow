@@ -159,7 +159,7 @@ export default function AnalyticsDashboard() {
   if (error) {
     return (
       <DashboardLayout>
-        <PageHead title="Results" sub="How chats are turning into customers and sales." />
+        <PageHead title="Results" sub={kind === 'booking' ? 'How chats are turning into leads and bookings.' : kind === 'saas' ? 'How chats are turning into leads and demos.' : 'How chats are turning into customers and sales.'} />
         <Panel className="text-center">
           <AlertTriangle className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden />
           <p className="mt-3 text-sm text-muted-foreground">
@@ -184,7 +184,7 @@ export default function AnalyticsDashboard() {
         sub={store
           ? 'How chats are turning into customers, sign-ups and sales.'
           : booking
-            ? `How chats are turning into leads, ${kind === 'saas' ? 'demos' : 'bookings'} and sales.`
+            ? `How chats are turning into leads and ${kind === 'saas' ? 'demos' : 'bookings'}.`
             : 'How chats are turning into customers and sales.'}
       />
 
@@ -192,7 +192,11 @@ export default function AnalyticsDashboard() {
         <EmptyState
           icon={<BarChart3 className="size-6" />}
           title="No results yet"
-          body="Once visitors start chatting on your website, you will see the numbers here — chats, customers and sales."
+          body={store
+            ? 'Once visitors start chatting on your website, you will see the numbers here — chats, customers and sales.'
+            : booking
+              ? `Once visitors start chatting on your website, you will see the numbers here — chats, leads and ${kind === 'saas' ? 'demo requests' : 'bookings'}.`
+              : 'Once visitors start chatting on your website, you will see the numbers here — chats, customers and sales.'}
           actions={
             <>
               <DashButton onClick={() => navigate('/dashboard/widget')}>Check website chat</DashButton>

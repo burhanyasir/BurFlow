@@ -97,8 +97,8 @@ test('more sheet wiring: trap mounted, modal panel, backdrop not a button, deskt
     'backdrop stays mouse-clickable but hidden from AT');
   assert.match(src, /matchMedia\('\(min-width: 768px\)'\)/,
     'growing to desktop must close the md:hidden sheet instead of trapping invisible focus');
-  assert.match(src, /document\.body\.style\.overflow = 'hidden'/,
-    'page behind the modal sheet must not scroll');
+  assert.match(src, /useBodyScrollLock\(moreOpen\)/,
+    'page behind the modal sheet must not scroll (shared refcounted lock, team4 2026-12-23)');
 });
 
 test('bell + mobile search wiring: Escape closes and restores trigger focus', () => {
