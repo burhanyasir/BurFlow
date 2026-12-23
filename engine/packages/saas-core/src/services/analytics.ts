@@ -117,7 +117,11 @@ export class AnalyticsService {
     };
   }
 
-  getTopicBreakdown(tenantId: string, timeframe: AnalyticsTimeframe = {}): TopicBreakdown {
+  getTopicBreakdown(
+    tenantId: string,
+    timeframe: AnalyticsTimeframe = {},
+    opts: { includeBookingTopic?: boolean } = {},
+  ): TopicBreakdown {
     const start = normalizeStartDate(timeframe.startDate);
     const end = normalizeEndDate(timeframe.endDate);
     const where = ['tenant_id = ?', "role = 'user'"];
@@ -137,7 +141,15 @@ export class AnalyticsService {
     const rows = sampled ? fetched.slice(0, TOPIC_SCAN_LIMIT) : fetched;
     const counts = new Map<VisitorIntentCategory, number>();
     for (const row of rows) {
-      const intent = classifyMessageIntent(row.content);
+      let intent = classifyMessageIntent(row.content);
+      // Per-type gate: "booking" is an appointment/demo signal. A
+      // known store must not get a booking topic count in this
+      // aggregate report from generic keywords ("call", "sign up",
+      // "talk to sales") when no booking exists — same server gate
+      // as the copilot ROI booking count. The message still counts,
+      // as general, so total/percentages stay honest. Absent =
+      // unknown kind = recorded-data rescue, never a guessed gate.
+      if (intent === 'booking' && opts.includeBookingTopic === false) intent = 'general';
       counts.set(intent, (counts.get(intent) || 0) + 1);
     }
     const total = rows.length;

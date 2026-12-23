@@ -9,6 +9,7 @@ import {
   validateOptionalObject, validationError, NAME_MAX, DESCRIPTION_MAX,
 } from '../middleware/validate';
 import { isSafeImageUrl, isHexColor } from '../utils/branding-validation';
+import { normalizeWebsiteUrl as normalizeWebsite } from '../utils/website-url';
 import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '../utils/reauth';
 import { initialAllowedDomains, allowedDomainsForWebsite, appOriginDomain, invalidateWidgetAuthCache } from '../middleware/auth';
 import { invalidateTenantCache } from '../middleware/tenant';
@@ -70,20 +71,6 @@ function tenantBusiness(tenant: { settings: unknown }): { website?: string; indu
     website: typeof business.website === 'string' ? business.website : undefined,
     industry: typeof business.industry === 'string' ? business.industry : undefined,
   };
-}
-
-/** Accept a bare domain or full URL; store a normalized absolute URL. */
-function normalizeWebsite(value: unknown): string | undefined {
-  if (typeof value !== 'string' || !value.trim()) return undefined;
-  const raw = value.trim();
-  const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
-  try {
-    const url = new URL(withScheme);
-    if (!url.hostname.includes('.')) return undefined;
-    return url.toString();
-  } catch {
-    return undefined;
-  }
 }
 
 export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserRepository, jwtSecret?: string, opts?: { knowledgeDb?: SqlDatabase | null; widgetConfigRepo?: WidgetConfigRepository }): Router {

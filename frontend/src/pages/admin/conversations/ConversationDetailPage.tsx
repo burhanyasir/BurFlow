@@ -8,6 +8,7 @@ import { personaLabel, funnelLabel, sentimentLabel, statusLabel, statusVariant, 
 import type { Note, TimelineEvent } from '../../../types/conversation-intelligence';
 import { ArrowLeft, MessageSquare } from 'lucide-react';
 import { useBusinessKind, intentLabel } from '../../../lib/business-kind';
+import { progressAttrs } from '../../../hooks/progressCore';
 
 const STATUS_OPTIONS = [
   { value: 'new', label: 'New' },
@@ -162,6 +163,9 @@ export default function ConversationDetailPage() {
   const timeline = (data.timeline ?? []) as TimelineEvent[];
   const notes = (data.notes ?? []) as Note[];
   const score = intel.conversationIntelligence?.score;
+  const scoreBar = typeof score === 'number' && Number.isFinite(score)
+    ? progressAttrs(Math.round(score * 10), 100, 'Conversation quality score')
+    : null;
   const qualification = intel.conversationIntelligence?.qualificationProgress;
 
   return (
@@ -299,9 +303,11 @@ export default function ConversationDetailPage() {
                 <div>
                   <dt className="text-xs font-medium text-muted-foreground">Conversation quality</dt>
                   <dd className="mt-1 text-3xl font-bold tracking-tight text-primary">{score ?? '—'}<span className="text-base text-muted-foreground">/10</span></dd>
-                  <div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuenow={Math.round((score ?? 0) * 10)} aria-valuemin={0} aria-valuemax={100} aria-label="Conversation quality score">
-                    <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${Math.min(100, Math.max(0, (score ?? 0) * 10))}%` }} />
-                  </div>
+                  {scoreBar && (
+                    <div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-2" {...scoreBar.attrs}>
+                      <div className="h-full rounded-full bg-primary motion-safe:transition-all" style={{ width: `${scoreBar.pct ?? 0}%` }} />
+                    </div>
+                  )}
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div className="rounded-2xl bg-surface-2/60 p-3">
@@ -313,7 +319,7 @@ export default function ConversationDetailPage() {
                   </div>
                   <div className="rounded-2xl bg-surface-2/60 p-3">
                     <dt className="text-xs font-medium text-muted-foreground">Where they are</dt>
-                    <dd className="mt-1 text-lg font-bold">{humanise(funnelLabel(intel.funnelStage || 'unknown'))}</dd>
+                    <dd className="mt-1 text-lg font-bold">{humanise(funnelLabel(intel.funnelStage || 'unknown', kind))}</dd>
                   </div>
                   <div className="rounded-2xl bg-surface-2/60 p-3">
                     <dt className="text-xs font-medium text-muted-foreground">Visitor type</dt>

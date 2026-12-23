@@ -321,6 +321,26 @@ function storageSet(key: string, value: string): void {
   }
 }
 
+/**
+ * The session key joins a visitor's whole journey server-side, so mint
+ * it from the CSPRNG (same pattern as chat-ui generateSessionId):
+ * Math.random + timestamp was guessable enough to inject bought /
+ * add-to-cart signals into another visitor's journey. Falls back to a
+ * longer Math.random string only where WebCrypto is unavailable.
+ */
+export function generateBehaviorSessionKey(): string {
+  const cryptoObj: any = (globalThis as any).crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    return `s_${cryptoObj.randomUUID()}`;
+  }
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    cryptoObj.getRandomValues(bytes);
+    return `s_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  }
+  return `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}${Math.random().toString(36).slice(2, 12)}`;
+}
+
 export class BehaviorTracker {
   private opts: BehaviorTrackerOptions;
   private queue: BehaviorEvent[] = [];
@@ -348,7 +368,7 @@ export class BehaviorTracker {
     const key = `burflow_behavior_session_${opts.tenantId || 'site'}`;
     this.sessionKey = storageGet(key) || '';
     if (!this.sessionKey) {
-      this.sessionKey = `s_${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`;
+      this.sessionKey = generateBehaviorSessionKey();
       storageSet(key, this.sessionKey);
     }
     this.proactiveFired = storageGet(this.proactiveKey()) === '1';

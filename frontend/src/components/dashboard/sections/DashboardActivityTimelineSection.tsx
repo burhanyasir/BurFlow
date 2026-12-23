@@ -1,6 +1,8 @@
 import { type HTMLAttributes, useMemo } from 'react';
 import { DashboardActivityPanel, type ActivityItem } from '../DashboardActivityPanel';
 import { MessageSquare, AlertCircle, TrendingUp, UserCheck } from 'lucide-react';
+import { intentLabel, type BusinessKind } from '../../../lib/business-kind-core';
+import { funnelLabel } from '../../../types/conversation-intelligence';
 
 export interface SessionBrief {
   sessionId: string;
@@ -13,6 +15,8 @@ export interface SessionBrief {
 
 export interface DashboardActivityTimelineSectionProps extends HTMLAttributes<HTMLDivElement> {
   sessions: SessionBrief[];
+  /** Owner wording kind; defaults to unknown (legacy buying words). */
+  kind?: BusinessKind;
   loading?: boolean;
   empty?: boolean;
   maxItems?: number;
@@ -21,7 +25,7 @@ export interface DashboardActivityTimelineSectionProps extends HTMLAttributes<HT
 }
 
 export function DashboardActivityTimelineSection({
-  sessions, loading, empty, maxItems = 5, onSessionClick, onViewAll, className, ...props
+  sessions, kind = 'unknown', loading, empty, maxItems = 5, onSessionClick, onViewAll, className, ...props
 }: DashboardActivityTimelineSectionProps) {
   const items: ActivityItem[] = useMemo(() => {
     const personaIcon = (p: string) => {
@@ -37,13 +41,13 @@ export function DashboardActivityTimelineSection({
     return sessions.slice(0, maxItems).map((s) => ({
       id: s.sessionId,
       icon: personaIcon(s.persona),
-      title: `${s.persona} — ${s.funnelStage}`,
-      description: s.buyingIntentDetected ? 'Buying intent detected' : undefined,
+      title: `${s.persona} — ${funnelLabel(s.funnelStage, kind)}`,
+      description: s.buyingIntentDetected ? `${intentLabel(kind)} detected` : undefined,
       timestamp: s.createdAt,
       onClick: () => onSessionClick?.(s.sessionId),
       variant: s.buyingIntentDetected ? 'success' as const : 'default' as const,
     }));
-  }, [sessions, maxItems, onSessionClick]);
+  }, [sessions, kind, maxItems, onSessionClick]);
 
   return (
     <DashboardActivityPanel

@@ -2702,7 +2702,13 @@ export function clinicSafetyReply(message: string, language: DeclineLanguage = '
   const m = (message || '').toLowerCase();
   const petEmergency = /\b(dog|cat|puppy|kitten|pet)\b[^.]{0,60}\b(ate|eaten|swallowed|poison|chocolate|grapes?|xylitol|onion|bleeding|seizure|hit by|collapsed|choking|can'?t breathe|not breathing|bloat|retching)\b/.test(m)
     || /\b(my|the) (dog|cat) (is )?(bleeding|seizing|collapsed|choking|unconscious)\b/.test(m);
-  const humanEmergency = /\b(chest pain|chest pressure|can'?t breathe|cannot breathe|difficulty breathing|severe bleeding|bleeding heavily|unconscious|not breathing|face drooping|slurred speech|arm weakness|seizure|overdose|anaphyla|severe allergic|kill myself|suicid|end my life|heart attack|stroke)\b/.test(m);
+  // Brain106: swim-school "stroke correction/technique" medical
+  // stroke NAHI hai — woh phrase hata kar test karo; asal alamat
+  // (face drooping, slurred speech, chest pain...) phir bhi fire.
+  const mNoSwimStroke = m
+    .replace(/\bstroke (correction|technique|training|development|coaching)\b/g, 'swim technique')
+    .replace(/\b(swimming|swim|freestyle|butterfly) stroke\b/g, 'swim technique');
+  const humanEmergency = /\b(chest pain|chest pressure|can'?t breathe|cannot breathe|difficulty breathing|severe bleeding|bleeding heavily|unconscious|not breathing|face drooping|slurred speech|arm weakness|seizure|overdose|anaphyla|severe allergic|kill myself|suicid|end my life|heart attack|stroke)\b/.test(mNoSwimStroke);
   const diagnosis = /\b(diagnose|diagnosis|do i have (a |an |the )?(disease|condition|illness|infection|cancer|diabetes|fever|rash|pain|symptom)|does (he|she|my \w+) have (a |an )?(disease|condition|illness|infection|fever|rash|pain)|what (disease|condition|illness) (do|does|is)|prescribe|prescription for|what medicine should|which medicine should|dosage|how much (medicine|paracetamol|ibuprofen|antibiotic)|should i stop taking|is (this|it) (cancer|diabetes|infection|serious))\b/.test(m);
   if (!petEmergency && !humanEmergency && !diagnosis) return null;
   const pick = (en: string, ru: string, ur: string, ar: string, hi: string) =>

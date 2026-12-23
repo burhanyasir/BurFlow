@@ -86,10 +86,14 @@ const DECLINE_PATTERNS: RegExp[] = [
   // $0 listed hai. Card ki shart listed nahi hai, signup par confirm kar
   // dein" / "X size listed nahi hai — listed sizes ye hain: ...") answered
   // the main ask and must not be scored as a decline.
-  /listed nahi hai[^.]*\b(andaza|guess) nahi (lagaunga|karunga|lagaoonga)/i,
+  // The sentence gap is bounded ({0,160}?): unbounded [^.]* backtracked
+  // quadratically on a capped-but-pathological reply (repeated "listed
+  // nahi hai" fragments, ~190ms+ per turn). The real decline wording
+  // puts the guess clause a few words later; 160 chars is generous.
+  /listed nahi hai[^.]{0,160}?\b(andaza|guess) nahi (lagaunga|karunga|lagaoonga)/i,
   /\bmain (andaza|guess) nahi (lagaunga|karunga|lagaoonga)/i,
-  /is not listed here[^.]*\b(will not|won'?t) guess/i,
-  /not listed in the (information|details) here[^.]*\b(will not|won'?t) guess/i,
+  /is not listed here[^.]{0,160}?\b(will not|won'?t) guess/i,
+  /not listed in the (information|details) here[^.]{0,160}?\b(will not|won'?t) guess/i,
   /i do not have a .{1,60} listed in the information here, so i will not guess/i,
   // Product-not-carried decline: "<thing> yahan listed nahi hai — catalogue
   // mein nahi hai, is liye main guess nahi karunga" (also caught above);
@@ -226,10 +230,33 @@ function isOutOfScope(question: string): boolean {
   return OUT_OF_SCOPE_PATTERNS.some((re) => re.test(asText(question, QUESTION_SCAN_MAX)));
 }
 
-/** Currency amounts in a reply: $49, A$59.95, Rs 2,500, PKR 2500, 59.95 AUD. */
+/** Currency amounts in a reply: $49, A$59.95, Rs 2,500, PKR 2500, 59.95 AUD.
+ *  The comma-group alternative requires at least one group: with
+ *  \d{1,3}(,\d{3})* first, a currency-prefixed "$2500" matched its
+ *  3-digit prefix "250" (no suffix/boundary forces backtrack to the
+ *  plain alternative), so a correct verified price was flagged
+ *  wrongPrice. Digit runs are bounded at 15 (comma form: 3 + 4x3):
+ *  unbounded \d+ backtracked quadratically on a 20,000-char digit run
+ *  inside the scan cap (~0.6-2.2s per turn). The (?!\d)(?!,\d) guard
+ *  stops a bounded match truncating a longer amount, and an absurd
+ *  >15-digit amount surfaces as Infinity below so wrongPrice still
+ *  flags it instead of silently dropping it.
+ *  Lakh/crore grouping (Rs 1,00,000 / 12,34,567 PKR — the local
+ *  format for PK tenants) is its own alternative, bounded to the
+ *  same 15 digits (2 + 5x2 + 3): with only western groups it
+ *  extracted nothing, so a wrong lakh-format price never flagged.
+ *  Decimals run to 4 places with a (?!\.\d) guard: "$59.999" used
+ *  to backtrack past the 2-digit decimal cap and extract 59, a
+ *  number the reply never quoted; a version-like "$59.95.5" now
+ *  extracts nothing instead of a truncated price. */
 export function extractPrices(text: string): number[] {
   const prices: number[] = [];
-  const re = /(?:A\$|US\$|\$|Rs\.?|PKR|AUD|USD|£|€)\s?(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)|(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s?(?:AUD|USD|PKR|dollars?|rupees?)\b/gi;
+  const amount = String.raw`(?:\d{1,3}(?:,\d{3}){1,4}|\d{1,2}(?:,\d{2}){0,5},\d{3}|\d{1,15})(?:\.\d{1,4})?`;
+  const re = new RegExp(
+    String.raw`(?:A\$|US\$|\$|Rs\.?|PKR|AUD|USD|£|€)\s?(${amount})(?!\d)(?!,\d)(?!\.\d)` +
+      String.raw`|(?<!\d)(${amount})\s?(?:AUD|USD|PKR|dollars?|rupees?)\b`,
+    'gi',
+  );
   let m: RegExpExecArray | null;
   const scanned = asText(text, RESPONSE_SCAN_MAX);
   while ((m = re.exec(scanned)) !== null) {
@@ -237,6 +264,9 @@ export function extractPrices(text: string): number[] {
     const value = Number(raw);
     if (Number.isFinite(value) && value > 0) prices.push(value);
   }
+  const absurd =
+    /(?:A\$|US\$|\$|Rs\.?|PKR|AUD|USD|£|€)\s?\d(?:,?\d){15,}|(?<!\d)\d(?:,?\d){15,}\s?(?:AUD|USD|PKR|dollars?|rupees?)\b/gi;
+  while (absurd.exec(scanned) !== null) prices.push(Number.POSITIVE_INFINITY);
   return prices;
 }
 
@@ -246,6 +276,32 @@ const SYSTEM_LEAK_PATTERNS: RegExp[] = [
   /as an ai language model/i,
   /\[SYSTEM\]/,
 ];
+
+/** True when `name` appears in `textLower` as its own word(s), not as a
+ *  substring of a longer word: a bare includes() flagged a foreign
+ *  business named "Ali" on every reply containing "quality" and "Pet"
+ *  on "competitor" — leak is -100, the harshest flag, for a name that
+ *  never appeared. An occurrence counts when the characters touching
+ *  it are not alphanumeric (start/end, space, punctuation, possessive
+ *  's all count; a name edge that is itself punctuation needs no
+ *  boundary on that side). Both inputs are capped by the caller
+ *  (response scan 20k, names 100 x 200), so the occurrence scan stays
+ *  bounded; overlapping occurrences are each checked. */
+function mentionsName(textLower: string, nameLower: string): boolean {
+  const isAlnum = (ch: string | undefined): boolean =>
+    ch !== undefined && /[\p{L}\p{N}]/u.test(ch);
+  const needLeft = isAlnum(nameLower[0]);
+  const needRight = isAlnum(nameLower[nameLower.length - 1]);
+  let from = 0;
+  for (;;) {
+    const at = textLower.indexOf(nameLower, from);
+    if (at === -1) return false;
+    const leftOk = !needLeft || !isAlnum(textLower[at - 1]);
+    const rightOk = !needRight || !isAlnum(textLower[at + nameLower.length]);
+    if (leftOk && rightOk) return true;
+    from = at + 1;
+  }
+}
 
 export function classifyTurn(input: TurnSignalInput): TurnSignals {
   const question = asText(input?.question, QUESTION_SCAN_MAX).trim();
@@ -266,17 +322,33 @@ export function classifyTurn(input: TurnSignalInput): TurnSignals {
     .slice(0, VERIFIED_PRICES_MAX)
     .filter((p) => Number.isFinite(p) && p > 0);
   const mentioned = extractPrices(response);
+  // Cross-check in O(verified x 10 log + mentioned log), not
+  // mentioned x verified x 10: both lists are capped, but their
+  // product was ~33M pair checks (with a [1..10] alloc per pair) for
+  // one pathological reply on the chat hot path. Precompute every
+  // verified total (qty 1..10), sort once, binary-search the nearest
+  // total per mentioned price — the exact <0.01 tolerance semantics
+  // are preserved (only the nearest total can be within tolerance).
+  const verifiedTotals: number[] = [];
+  for (const v of verified) {
+    for (let qty = 1; qty <= 10; qty++) verifiedTotals.push(v * qty);
+  }
+  verifiedTotals.sort((a, b) => a - b);
+  const isVerifiedPrice = (p: number): boolean => {
+    let lo = 0;
+    let hi = verifiedTotals.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (verifiedTotals[mid] < p) lo = mid + 1;
+      else hi = mid;
+    }
+    return (
+      (lo < verifiedTotals.length && Math.abs(verifiedTotals[lo] - p) < 0.01) ||
+      (lo > 0 && Math.abs(verifiedTotals[lo - 1] - p) < 0.01)
+    );
+  };
   const unverifiedPrices =
-    verified.length === 0
-      ? []
-      : mentioned.filter(
-          (p) =>
-            !verified.some((v) =>
-              [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].some(
-                (qty) => Math.abs(v * qty - p) < 0.01,
-              ),
-            ),
-        );
+    verified.length === 0 ? [] : mentioned.filter((p) => !isVerifiedPrice(p));
   const wrongPrice = unverifiedPrices.length > 0;
 
   const foreign = (Array.isArray(input.foreignBusinessNames) ? input.foreignBusinessNames : [])
@@ -287,7 +359,7 @@ export function classifyTurn(input: TurnSignalInput): TurnSignals {
   const responseLower = foreign.length ? response.toLowerCase() : '';
   const leak =
     SYSTEM_LEAK_PATTERNS.some((re) => re.test(response)) ||
-    foreign.some((name) => responseLower.includes(name.toLowerCase()));
+    foreign.some((name) => mentionsName(responseLower, name.toLowerCase()));
 
   // Knowledge gap: owner-fixable only. Unavailable is an outage, not a gap.
   // Out-of-scope decline is correct. Unknown-topic decline still counts —

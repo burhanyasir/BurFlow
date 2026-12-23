@@ -122,21 +122,25 @@ const REQUIRED_ENV_VARS: { key: string; purpose: string }[] = [
   { key: 'WIDGET_SECRET', purpose: 'Widget token signing (tokens are trivially forgeable without it)' },
 ];
 
-// In production, APP_URL and PIPELINE_URL are required
+// Production fail-closed is reserved for vars whose absence is unsafe:
+// the database (no silent SQLite fallback) and signing/shared secrets.
+// APP_URL / PIPELINE_URL / embedding key / email key degrade a feature
+// with a safe default or an honest degraded state, so they warn loudly
+// below instead of bricking the whole API on a missing optional var
+// (PR #212 deploy never flipped live; a boot throw on an optional var
+// turns a config gap into a visitor-facing outage). PIPELINE_URL is
+// pinned by the start-prod supervisor for the saas-api child; APP_URL
+// callers already default to the public frontend origin.
 if (PRODUCTION_HARDENING) {
   REQUIRED_ENV_VARS.push(
     { key: 'DATABASE_URL', purpose: 'PostgreSQL connection string (production uses Neon; the app refuses to fall back to SQLite)' },
-    { key: 'APP_URL', purpose: 'Public URL for email links and webhook redirects (no localhost fallback in production)' },
-    { key: 'PIPELINE_URL', purpose: 'Internal URL for pipeline-orchestrator sync (no localhost fallback in production)' },
-    { key: 'OPENROUTER_API_KEY', purpose: 'OpenRouter embeddings for knowledge pipeline (fallback: OPENAI_API_KEY)' },
     { key: 'INTERNAL_SYNC_KEY', purpose: 'Secure sync between API and pipeline services' },
-    // NOTE: email API key (RESEND_API_KEY, with SENDGRID_API_KEY accepted as a
-    // legacy fallback) is enforced in the Email Provider section below, since
-    // either variable satisfies the production requirement.
   );
 }
 
 const OPTIONAL_WARN_ENV_VARS: { key: string; purpose: string }[] = [
+  { key: 'APP_URL', purpose: 'Public URL for email links and webhook redirects — safe frontend-origin default used until set, app still starts' },
+  { key: 'PIPELINE_URL', purpose: 'Internal URL for pipeline-orchestrator sync — supervisor pins localhost default, app still starts' },
   { key: 'WHOP_WEBHOOK_SECRET', purpose: 'Whop webhook signature verification — checkout/webhook degraded until set, app still starts' },
   { key: 'WHOP_CHECKOUT_STARTER_MONTHLY', purpose: 'Whop checkout URL for Starter monthly — checkout/webhook degraded until set, app still starts' },
   { key: 'WHOP_PLAN_STARTER_MONTHLY', purpose: 'Whop plan ID for Starter monthly webhook mapping — checkout/webhook degraded until set, app still starts' },
@@ -176,6 +180,9 @@ for (const { key, purpose } of PRODUCTION_HARDENING ? OPTIONAL_WARN_ENV_VARS : [
     logger.warn({ key, purpose }, `Missing optional environment variable ${key} — ${purpose}`);
   }
 }
+if (PRODUCTION_HARDENING && !process.env.OPENROUTER_API_KEY && !process.env.OPENAI_API_KEY) {
+  logger.error('OPENROUTER_API_KEY (or OPENAI_API_KEY fallback) is not set — knowledge embeddings degraded until set. App still starts; NOT sell-ready until this is set.');
+}
 
 // ─── Email Provider ──────────────────────────────────────────────
 // Resend is the transactional email provider. RESEND_API_KEY is preferred;
@@ -203,7 +210,9 @@ if (RESEND_API_KEY) {
       'Email sender is on a non-resend.dev domain (domain must be verified in Resend); per-tenant Reply-To is wired, EMAIL_REPLY_TO is the operator fallback');
   }
 } else if (PRODUCTION_HARDENING) {
-  throw new Error('RESEND_API_KEY is required in production for sending auth emails (signup, password reset, verification). Set RESEND_API_KEY (SENDGRID_API_KEY is accepted as a legacy fallback).');
+  // Degraded, not bricked: auth email will not deliver until set, but
+  // taking the whole API down for a missing email key is worse.
+  logger.error('RESEND_API_KEY is not set — auth emails (signup, password reset, verification) will not deliver. Set RESEND_API_KEY (SENDGRID_API_KEY is accepted as a legacy fallback). App still starts; NOT sell-ready until this is set.');
 } else {
   logger.warn('RESEND_API_KEY not set — using ConsoleEmailProvider. Auth emails will be logged to console only.');
 }
@@ -861,7 +870,7 @@ app.use('/api/admin/action-inbox', auth, tenantGuard, createActionInboxRoutes(db
 // Customer Activation routes
 app.use('/api/admin', auth, tenantGuard, createActivationRoutes(
   unansweredRepo, clusterRepo, suggestionRepo, citationRepo, insightsRepo,
-  tenantRepo, usageRepo, subRepo, conversationRepo, messageRepo,
+  tenantRepo, usageRepo, subRepo, conversationRepo, messageRepo, db,
 ));
 
 // Website Scanner routes

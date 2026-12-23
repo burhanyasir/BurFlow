@@ -110,6 +110,21 @@ const chatHistoryLimiter = createRateLimit({
  */
 export { isValidSessionId };
 
+/**
+ * Bearer session id for the history poll / events SSE: read it from the
+ * x-session-id header (already logger-redacted, security26; already
+ * used by stream-client) so it stays out of the URL — URLs land in
+ * infrastructure access logs and aggregators that app redaction cannot
+ * reach, and the poll repeats every ~4s. The ?sessionId= query form
+ * stays as a transition fallback for already-embedded old widget
+ * builds; the header wins when both are present.
+ */
+function sessionIdFromRequest(req: Request): string {
+  const header = req.headers['x-session-id'];
+  if (typeof header === 'string' && header) return header;
+  return typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
+}
+
 // Long-lived SSE takeover streams: each holds a socket, a heartbeat
 // interval and a hub listener. Without a cap, one widget token could
 // open unbounded streams and exhaust file descriptors / memory.
@@ -454,7 +469,11 @@ export function createChatRoutes(
       console.log(`[TRACE:${traceId}] tenantId: ${tenantId}`);
       // Never log visitor message text — length only.
       console.log(`[TRACE:${traceId}] message: ${typeof message === 'string' ? `${message.length} chars` : '[non-string payload]'}`);
-      console.log(`[TRACE:${traceId}] sessionId: ${sessionId}`);
+      // Never log the session id itself: it is a bearer credential
+      // within the tenant (see isValidSessionId note above), and this
+      // line runs BEFORE validation, so a crafted value could also
+      // inject fake log lines. Presence only, like message length.
+      console.log(`[TRACE:${traceId}] sessionId: ${typeof sessionId === 'string' && sessionId ? '[present]' : '[absent]'}`);
 
       if (message === undefined || message === null || message === '') {
         console.log(`[TRACE:${traceId}] Validation failed: message is required`);
@@ -1610,9 +1629,9 @@ export function createChatRoutes(
   // through the POST /stream SSE channel, so nothing is duplicated client-side.
   // `after` is the highest sequence number the client has already rendered.
   router.get('/history', chatHistoryLimiter, async (req: Request, res: Response) => {
-    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
+    const sessionId = sessionIdFromRequest(req);
     if (!sessionId) {
-      return res.status(400).json({ error: 'sessionId query parameter is required' });
+      return res.status(400).json({ error: 'sessionId is required' });
     }
     if (!isValidSessionId(sessionId)) {
       return res.status(400).json({ error: 'sessionId is invalid' });
@@ -1646,9 +1665,9 @@ export function createChatRoutes(
   // subscribes once and renders operator messages / banners instantly instead
   // of waiting for the next poll tick.
   router.get('/events', async (req: Request, res: Response) => {
-    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
+    const sessionId = sessionIdFromRequest(req);
     if (!sessionId) {
-      return res.status(400).json({ error: 'sessionId query parameter is required' });
+      return res.status(400).json({ error: 'sessionId is required' });
     }
     if (!isValidSessionId(sessionId)) {
       return res.status(400).json({ error: 'sessionId is invalid' });

@@ -23,7 +23,13 @@ services:
     plan: starter
     rootDir: engine
     buildCommand: npm ci && npm run build:all
-    startCommand: node scripts/start-prod.js
+    # --max-old-space-size=64 caps the SUPERVISOR only (spawn does not
+    # inherit execArgv; children get their own bounded caps via
+    # NODE_OPTIONS in start-prod.js). Uncapped, Node's default heap
+    # limit sits far above the container limit and the kernel
+    # OOM-killer could take the supervisor first, orphaning both
+    # children holding port/DB.
+    startCommand: node --max-old-space-size=64 scripts/start-prod.js
     # Render deploy health check (liveness; stays 200 while degraded).
     # External uptime/alert monitors must probe /api/health/ready
     # instead — it returns 503 when the database is unreachable.

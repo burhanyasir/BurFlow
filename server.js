@@ -14,7 +14,12 @@ const demoSeed = require("./lib/agency/demo-data");
 
 const app = express();
 const PORT = process.env.PORT || 3456;
-const IS_PRODUCTION = process.env.NODE_ENV === "production";
+// Fail closed (security24): production hardening applies unless NODE_ENV
+// is explicitly development/test — an unset/typo'd NODE_ENV on a deployed
+// copy must not reflect localhost CORS origins. Demo launchers pin
+// development (npm start, start-demo.ps1). See lib/env.js.
+const { requiresProductionHardening } = require("./lib/env");
+const IS_PRODUCTION = requiresProductionHardening();
 
 // ---------------------------------------------------------------------------
 // Security hardening (P0)
@@ -57,8 +62,9 @@ if (process.env.TRUST_PROXY) {
 }
 
 // CORS allowlist. CORS_ALLOWED_ORIGINS is a comma-separated list of exact
-// origins (scheme + host + port). Default: production reflects nothing
-// (same-origin only); non-production reflects localhost origins for the demo.
+// origins (scheme + host + port). Default: production (anything but
+// explicit development/test) reflects nothing (same-origin only); explicit
+// development/test reflects localhost origins for the demo.
 // A "*" entry is ignored on purpose - there is no wildcard mode.
 const corsAllowlist = (process.env.CORS_ALLOWED_ORIGINS || "")
   .split(",")

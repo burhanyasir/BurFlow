@@ -32,6 +32,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   createDatabase,
+  AsyncSqliteDatabase,
   UnansweredQuestionRepository,
   UnansweredQuestionClusterRepository,
   OnboardingProgressRepository,
@@ -141,5 +142,89 @@ describe('unanswered question string is read-capped', () => {
     seedQuestion('uq-huge', HUGE);
     const dash = new OnboardingProgressRepository(db).getFirstSuccessDashboard(TENANT_A);
     expect(dash.firstUnansweredQuestion).toHaveLength(QUESTION_MAX);
+  });
+});
+
+describe('question cap is applied in SQL, not after SELECT */q.*', () => {
+  // Output caps (mapRow / slice) do not bound what crosses into process
+  // memory: listByTenant returns up to 500 rows and the action inbox 50,
+  // so SELECT */q.* (or a bare question column) on pre-existing ~10MB
+  // rows loads gigabytes just to slice in JS. Suggestion/cluster repo
+  // reads already substr in SQL (236dbfe); the question reads in the
+  // same owner-facing flow must do the same. Pin the issued SQL.
+  function captureSql(): string[] {
+    const sqls: string[] = [];
+    const orig = db.prepare.bind(db);
+    db.prepare = (sql: string) => {
+      sqls.push(sql);
+      return orig(sql);
+    };
+    return sqls;
+  }
+  const questionReads = (sqls: string[]) =>
+    sqls.filter((s) => /FROM unanswered_questions/.test(s) && !/COUNT\(\*\)/.test(s));
+
+  it('findById/listByTenant: substr question, no SELECT */q.*, normal + cluster topic unchanged', () => {
+    db.prepare(
+      `INSERT INTO unanswered_question_clusters
+         (id, tenant_id, topic, question_pattern, occurrence_count, avg_confidence, last_occurrence_at, created_at)
+       VALUES ('cl-1', ?, 'shipping', 'q', 3, 0.1, ?, ?)`,
+    ).run(TENANT_A, NOW, NOW);
+    db.prepare(
+      `INSERT INTO unanswered_questions
+         (id, tenant_id, conversation_id, question, confidence, retrieval_status, escalation_status, cluster_id, created_at)
+       VALUES ('uq-huge', ?, 'conv-1', ?, 0.1, 'unanswered', 'none', 'cl-1', ?)`,
+    ).run(TENANT_A, HUGE, NOW);
+    seedQuestion('uq-normal', 'How long does shipping to Sydney take?');
+    const sqls = captureSql();
+    const repo = new UnansweredQuestionRepository(db);
+    const found = repo.findById('uq-huge')!;
+    const list = repo.listByTenant(TENANT_A, { resolved: false });
+    expect(found.question).toHaveLength(QUESTION_MAX);
+    const huge = list.find((q: any) => q.id === 'uq-huge')!;
+    expect(huge.question).toBe(found.question);
+    expect(huge.clusterTopic).toBe('shipping');
+    expect(list.find((q: any) => q.id === 'uq-normal')!.question)
+      .toBe('How long does shipping to Sydney take?');
+    const reads = questionReads(sqls);
+    expect(reads.length).toBeGreaterThanOrEqual(2);
+    for (const sql of reads) {
+      expect(sql).not.toMatch(/SELECT \*/);
+      expect(sql).not.toMatch(/q\.\*/);
+      expect(sql).toMatch(/substr\((q\.)?question, 1, 500\)/);
+    }
+  });
+
+  it('captureAsync requery: substr question, no SELECT *, storage untouched', async () => {
+    const sqls = captureSql();
+    const repo = new UnansweredQuestionRepository(db);
+    const captured = await repo.captureAsync(new AsyncSqliteDatabase(db), {
+      tenantId: TENANT_A, conversationId: 'conv-1', question: HUGE, confidence: 0.1,
+    });
+    expect(captured.question).toHaveLength(QUESTION_MAX);
+    const reads = questionReads(sqls).filter((s) => /^\s*SELECT/i.test(s));
+    expect(reads.length).toBeGreaterThanOrEqual(1);
+    for (const sql of reads) {
+      expect(sql).not.toMatch(/SELECT \*/);
+      expect(sql).toMatch(/substr\(question, 1, 500\)/);
+    }
+    const stored = db.prepare('SELECT length(question) AS n FROM unanswered_questions WHERE id = ?')
+      .get(captured.id) as any;
+    expect(stored.n).toBe(HUGE.length); // read cap only
+  });
+
+  it('action inbox + onboarding first question: substr in SQL', () => {
+    seedQuestion('uq-huge', HUGE);
+    const sqls = captureSql();
+    const inbox = getActionInbox(db, TENANT_A, {});
+    expect(inbox.items.find((i: any) => i.kind === 'unanswered')!.detail)
+      .toHaveLength(QUESTION_MAX);
+    const dash = new OnboardingProgressRepository(db).getFirstSuccessDashboard(TENANT_A);
+    expect(dash.firstUnansweredQuestion).toHaveLength(QUESTION_MAX);
+    const reads = questionReads(sqls);
+    expect(reads.length).toBeGreaterThanOrEqual(2);
+    for (const sql of reads) {
+      expect(sql).toMatch(/substr\(question, 1, 500\)/);
+    }
   });
 });

@@ -200,4 +200,52 @@ describe('kbWriter caps per-example length at the last gate', () => {
     // The owner's actual answer still lands.
     expect(chunks.map((c) => c.content).join('\n')).toContain('3-5 business days');
   });
+
+  it('count cap applies BEFORE per-example work: scan stops at 3 valid', async () => {
+    // Supervisor 2026-12-23 06:32 PKT re-audit of this class: ranked gaps
+    // (GAP_EXAMPLES_SQL substr+LIMIT 3) and approve/draft (EXAMPLES_SQL
+    // substr+LIMIT 3, capExampleQuestions) were already capped, but
+    // kbWriter applied its count cap LAST — filter/map(trim+slice) over
+    // the WHOLE array, then slice(0, 3). An unbounded exampleQuestions
+    // array (any future/direct caller, not the SQL-bounded store) paid
+    // trim+copy work for every element before the cap discarded them.
+    // Getter elements past the 3rd valid example prove the scan stops:
+    // touching them at all is the bug.
+    const writer = createKbWriter({
+      db,
+      kbRepo: new KnowledgeBaseRepository(db),
+      docRepo: new KbDocumentRepository(db),
+      chunkRepo: new KbChunkRepository(db),
+      subRepo: new SubscriptionRepository(db),
+      embedTexts: async (texts: string[]) => texts.map(() => [0.1, 0.2, 0.3]),
+    });
+    let touchedBeyondCap = 0;
+    const examples: any[] = [42, '   ', ' How long does shipping take? ', HUGE, 'Do you ship to Sydney?'];
+    for (let i = 0; i < 5; i++) {
+      Object.defineProperty(examples, examples.length, {
+        enumerable: true,
+        get() {
+          touchedBeyondCap++;
+          return HUGE;
+        },
+      });
+    }
+    await writer({
+      tenantId: TENANT_A,
+      suggestionId: 'sugg-count-cap',
+      title: 'Shipping times',
+      answer: 'Shipping takes 3-5 business days Australia-wide and is free.',
+      topic: 'shipping',
+      exampleQuestions: examples,
+    });
+    expect(touchedBeyondCap).toBe(0);
+    const content = (db
+      .prepare('SELECT content FROM kb_chunks WHERE tenant_id = ?')
+      .all(TENANT_A) as any[]).map((c) => c.content).join('\n');
+    // First 3 VALID examples kept, in order, invalid/blank skipped —
+    // same selection the old filter/map/slice produced.
+    expect(content).toContain('How long does shipping take?');
+    expect(content).toContain('Do you ship to Sydney?');
+    expect(content.length).toBeLessThan(4_000);
+  });
 });

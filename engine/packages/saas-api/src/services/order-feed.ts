@@ -55,6 +55,42 @@ function statusTieRank(status: string): number {
   return 0;
 }
 
+/**
+ * Per-order receive sequence stamped into properties at record time.
+ * Rows recorded before this existed have none and read as 0, so any
+ * newly recorded event beats them at an equal timestamp/rank.
+ */
+function recordedSeq(props: any): number {
+  const n = Number(props?.recordedSeq);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/**
+ * Is `candidate` the order's effective latest event over `current`?
+ * Newest occurred_at wins; at an equal timestamp statusTieRank
+ * decides, then a lead-linked row beats a bare one (a lead-link
+ * correction often carries the original order timestamp, and losing
+ * the link double-counts the lead's manual revenue), then the
+ * later-RECEIVED event wins by recordedSeq. That last step is what
+ * makes a same-timestamp amount correction deterministic: a Shopify
+ * order edit re-forwards paid with the post-edit total but the
+ * original processed_at, tying the first event on time and rank —
+ * without a receive-order tie-break, revenue was whichever row the
+ * DB happened to return first (neither dialect guarantees tie row
+ * order), so the pre-edit amount could keep showing as bought
+ * revenue. The same rule runs in record and summarize so duplicate
+ * detection and the funnel never disagree about the latest event.
+ */
+function eventBeats(candidate: any, candidateAt: string, current: any, currentAt: string): boolean {
+  if (candidateAt !== currentAt) return candidateAt > currentAt;
+  const rankDiff = statusTieRank(String(candidate.status)) - statusTieRank(String(current.status));
+  if (rankDiff !== 0) return rankDiff > 0;
+  const candidateLead = Boolean(candidate.leadId);
+  const currentLead = Boolean(current.leadId);
+  if (candidateLead !== currentLead) return candidateLead;
+  return recordedSeq(candidate) > recordedSeq(current);
+}
+
 export type BusinessKind = 'store' | 'booking' | 'saas' | 'unknown';
 
 /**
@@ -83,16 +119,38 @@ export function classifyBusinessKind(raw?: string | null): BusinessKind {
   if (!t) return 'unknown';
   const mapped = KIND_BY_TYPE[t] ?? KIND_BY_TYPE[t.replace(/ /g, '-')];
   if (mapped) return mapped;
-  // Legacy free text: appointment/SaaS phrases before store words so
-  // "pet grooming" / "beauty salon" never classify as stores.
+  // Legacy free text, same three stages in the same order as
+  // frontend business-kind-core (SAAS_EXPLICIT, BOOKING_PHRASE,
+  // STORE_FALLBACK, BOOKING_FALLBACK) — the two classifiers must
+  // never disagree about the same workspace. Appointment phrases
+  // beat store words ("pet grooming" / "beauty salon" are never
+  // stores), but store words beat the weaker booking fallback:
+  // "fitness equipment store" / "restaurant supplies store" /
+  // "school supplies shop" are stores, and merging the fallback
+  // ahead of the store words made the server call them booking —
+  // order feed refused, Bought hidden, booking signal leaked —
+  // while the dashboard showed store rows for the same tenant.
   if (/\bsaas\b|software|platform/.test(t)) return 'saas';
-  if (/salon|spa\b|clinic|dent|hospital|medical|healthcare|health care|grooming|veterinar|\bvet\b|home services?|beauty (salon|spa|studio|services?)|law firm|legal|attorney|hotel|hospitality|finance|financial|insurance|mortgage|restaurant|cafe|consult|services?|education|school|real[ -]?estate|fitness|\bgym\b|\blaw\b|travel|repair|booking|appointment|\bagency\b|\b(pet|dog|cat) (services?|training|walking|sitting|boarding|day ?care)\b|\b(dog|pet) (trainer|walker|sitter)\b/.test(t)) {
+  if (/salon|spa\b|clinic|dent|hospital|medical|healthcare|health care|grooming|veterinar|\bvet\b|home services?|beauty (salon|spa|studio|services?)|law firm|legal|attorney|hotel|hospitality|finance|financial|insurance|mortgage|\b(pet|dog|cat) (services?|training|walking|sitting|boarding|day ?care)\b|\b(dog|pet) (trainer|walker|sitter)\b/.test(t)) {
     return 'booking';
   }
   if (/e-?commerce|retail|\bstore\b|\bshop\b|fashion|grocery|home (&|and) living|home goods|furniture|beauty products?|cosmetics|skincare products?|\bpet\b/.test(t)) {
     return 'store';
   }
+  if (/restaurant|cafe|consult|services?|education|school|real[ -]?estate|fitness|\bgym\b|\blaw\b|travel|repair|booking|appointment|\bagency\b/.test(t)) {
+    return 'booking';
+  }
   return 'unknown';
+}
+
+/** Owner word for the detected-intent flag, per kind — mirrors the
+ *  dashboard's intentLabel: a clinic visitor shows booking intent, a
+ *  SaaS visitor demo intent, never "buying intent" outside a store.
+ *  Unknown keeps buying (recorded-data rescue, never a guessed label). */
+export function intentWordForKind(kind: BusinessKind): 'booking' | 'demo' | 'buying' {
+  if (kind === 'booking') return 'booking';
+  if (kind === 'saas') return 'demo';
+  return 'buying';
 }
 
 /** Whether this kind may ingest orders / show a bought row at all. */
@@ -121,6 +179,32 @@ export function resolveTenantBusinessKind(db: OrderDb, tenantId: string): Busine
     // guessed store/booking gate.
     return 'unknown';
   }
+}
+
+/**
+ * Test-order acknowledgement for the plain feed, mirroring the
+ * Shopify bridge guard: a sender testing its connection (or a
+ * store platform forwarding its own test checkout) marks the
+ * payload `test: true` — some forwarders stringify it to "true".
+ * A counted test payload (paid/completed/partially_refunded) must
+ * never become a bought order, so the route acknowledges it as
+ * ignored and records nothing. Refund/cancel of a test order
+ * returns null and passes through: those only remove a count, so
+ * a test order recorded before this guard can still be superseded
+ * away. `test: false`/absent is a real order. An invalid status
+ * also returns null so validation still answers 400 honestly
+ * instead of an ignored acknowledgement hiding a broken sender.
+ * Returns the ignored reason, or null when the payload proceeds.
+ */
+export function testOrderIgnoredReason(body: unknown): string | null {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const input = body as Record<string, unknown>;
+  const isTest = input.test === true
+    || (typeof input.test === 'string' && input.test.toLowerCase().trim() === 'true');
+  if (!isTest) return null;
+  const status = typeof input.status === 'string' ? input.status.toLowerCase().trim() : 'paid';
+  if (!COUNTED_STATUSES.has(status)) return null;
+  return 'Test order (test: true); test orders never count as bought, nothing recorded.';
 }
 
 export interface SanitizedOrderEvent {
@@ -285,34 +369,104 @@ export function recordOrderEvent(
     db.dialect === 'postgres'
       ? `CAST(properties AS jsonb)->>'${field}'`
       : `json_extract(properties, '$.${field}')`;
+  // Receive sequence as a number in both dialects (rows recorded
+  // before it existed read as 0, matching recordedSeq()).
+  const seqExpr = db.dialect === 'postgres'
+    ? `COALESCE(CAST(${jsonExpr('recordedSeq')} AS BIGINT), 0)`
+    : `COALESCE(CAST(${jsonExpr('recordedSeq')} AS INTEGER), 0)`;
+  // Order by receive sequence within a timestamp, not occurred_at
+  // alone: a much-edited Shopify order piles up >20 corrections at
+  // the original processed_at, and neither dialect guarantees tie
+  // row order, so an occurred_at-only LIMIT 20 can drop the true
+  // latest event from the window. Duplicate detection then misses
+  // it and the next correction is stamped with a sequence that
+  // cannot beat the stored latest — revenue sticks at an older
+  // amount despite recorded:true.
   const existing = db
     .prepare(
       `SELECT properties, occurred_at FROM analytics_events
        WHERE tenant_id = ? AND event = 'order_purchase'
          AND ${jsonExpr('orderHash')} = ?
-       ORDER BY occurred_at DESC LIMIT 20`,
+       ORDER BY occurred_at DESC, ${seqExpr} DESC LIMIT 20`,
     )
     .all(tenantId, event.orderHash) as any[];
-  // Effective latest event, same rule as summarizeOrderFeed: newest
-  // occurred_at wins; at an equal timestamp statusTieRank decides
-  // (refunded/cancelled > partially_refunded > paid/completed), and
-  // at equal rank a lead-linked row beats a bare one (a lead-link
-  // correction often carries the original order timestamp).
+  // Effective latest event, same rule as summarizeOrderFeed
+  // (eventBeats: time, then status rank, then lead link, then
+  // receive sequence).
   let latest: any = null;
   let latestAt = '';
+  let maxSeq = 0;
+  const parsed: { props: any; at: string }[] = [];
   for (const row of existing) {
     let props: any = {};
     try {
       props = typeof row.properties === 'string' ? JSON.parse(row.properties) : (row.properties || {});
     } catch { props = {}; }
     const at = String(row.occurred_at || '');
-    if (!latest || at > latestAt
-      || (at === latestAt
-        && (statusTieRank(String(props.status)) > statusTieRank(String(latest.status))
-          || (statusTieRank(String(props.status)) === statusTieRank(String(latest.status))
-            && props.leadId && !latest.leadId)))) {
+    parsed.push({ props, at });
+    if (recordedSeq(props) > maxSeq) maxSeq = recordedSeq(props);
+    if (!latest || eventBeats(props, at, latest, latestAt)) {
       latest = props;
       latestAt = at;
+    }
+  }
+  // Stale exact replay: the store's retry queue replays an ORIGINAL
+  // payload after a correction/refund superseded it. It differs from
+  // the latest event, so the latest-only duplicate check below would
+  // append a fresh row on every retry — unbounded row bloat for one
+  // order (count/revenue stay right, storage and scan cost grow).
+  // An exact match (status/amount/currency/timestamp, lead link
+  // compatible) that is strictly older than the latest event can
+  // never change the effective state, so it is a duplicate. A
+  // genuine re-payment carries its own later timestamp and is never
+  // swallowed by this; a same-timestamp correction back to an older
+  // amount is not older than the latest either, so it still records
+  // and wins by receive sequence.
+  const eventMs = Date.parse(event.occurredAt);
+  const latestMs = Date.parse(latestAt);
+  if (latest && Number.isFinite(eventMs) && Number.isFinite(latestMs) && eventMs < latestMs) {
+    const exactInWindow = parsed.some(({ props, at }) =>
+      props.status === event.status
+      && Number(props.amount || 0) === Number(event.amount || 0)
+      && String(props.currency || '') === String(event.currency || '')
+      && Date.parse(at) === eventMs
+      && (event.leadId === undefined || String(props.leadId || '') === event.leadId));
+    // The 20-row window above only holds the newest events: after
+    // >20 corrections the original payload falls out of it, and a
+    // window-only exact check appends a row on every stale retry
+    // again. Ask the full history for an exact match instead —
+    // same status/amount/currency (lead link compatible), then the
+    // timestamp compared parsed in JS so stored format variants
+    // still match. Matching rows for one order are few.
+    let exactInHistory = false;
+    if (!exactInWindow) {
+      const amountExpr = db.dialect === 'postgres'
+        ? `COALESCE(CAST(${jsonExpr('amount')} AS NUMERIC), 0)`
+        : `COALESCE(CAST(${jsonExpr('amount')} AS REAL), 0)`;
+      // Lead condition built in JS, not `? IS NULL`: Postgres cannot
+      // infer a bare null parameter's type.
+      const leadCondition = event.leadId === undefined
+        ? ''
+        : `AND COALESCE(${jsonExpr('leadId')}, '') = ?`;
+      const matches = db
+        .prepare(
+          `SELECT occurred_at FROM analytics_events
+           WHERE tenant_id = ? AND event = 'order_purchase'
+             AND ${jsonExpr('orderHash')} = ?
+             AND ${jsonExpr('status')} = ?
+             AND ${amountExpr} = ?
+             AND COALESCE(${jsonExpr('currency')}, '') = ?
+             ${leadCondition}`,
+        )
+        .all(
+          tenantId, event.orderHash, event.status,
+          Number(event.amount || 0), String(event.currency || ''),
+          ...(event.leadId === undefined ? [] : [event.leadId]),
+        ) as any[];
+      exactInHistory = matches.some((row) => Date.parse(String(row.occurred_at || '')) === eventMs);
+    }
+    if (exactInWindow || exactInHistory) {
+      return { recorded: false, duplicate: true };
     }
   }
   // Duplicate = same status/amount/currency AND no new lead link. A
@@ -331,7 +485,10 @@ export function recordOrderEvent(
   const { occurredAt, ...properties } = event;
   db.prepare(
     'INSERT INTO analytics_events (id, tenant_id, event, properties, occurred_at) VALUES (?, ?, ?, ?, ?)',
-  ).run(randomUUID(), tenantId, 'order_purchase', JSON.stringify(properties), occurredAt);
+  ).run(
+    randomUUID(), tenantId, 'order_purchase',
+    JSON.stringify({ ...properties, recordedSeq: maxSeq + 1 }), occurredAt,
+  );
   return { recorded: true, duplicate: false };
 }
 
@@ -374,12 +531,12 @@ export function summarizeOrderFeed(
   }
   // Latest event per order wins: paid then refunded in the window is
   // not a bought order; paid then partially_refunded counts once at
-  // the net amount; duplicate reposts count once. At an equal
-  // timestamp statusTieRank decides regardless of row order, and at
-  // equal rank a lead-linked row beats a bare one.
+  // the net amount; duplicate reposts count once. Ties resolve by
+  // eventBeats (status rank, lead link, receive sequence), never by
+  // DB row order.
   const latest = new Map<string, any>();
   const latestAt = new Map<string, string>();
-  const eventsByHash = new Map<string, { status: string; at: string }[]>();
+  const eventsByHash = new Map<string, { status: string; at: string; seq: number }[]>();
   for (const row of rows) {
     let props: any = {};
     try {
@@ -389,15 +546,11 @@ export function summarizeOrderFeed(
     const hash = String(props.orderHash);
     const at = String(row.occurred_at || '');
     const seq = eventsByHash.get(hash) || [];
-    seq.push({ status: String(props.status || ''), at });
+    seq.push({ status: String(props.status || ''), at, seq: recordedSeq(props) });
     eventsByHash.set(hash, seq);
     const prev = latest.get(hash);
     const prevAt = latestAt.get(hash) || '';
-    if (!prev || at > prevAt
-      || (at === prevAt
-        && (statusTieRank(String(props.status)) > statusTieRank(String(prev.status))
-          || (statusTieRank(String(props.status)) === statusTieRank(String(prev.status))
-            && props.leadId && !prev.leadId)))) {
+    if (!prev || eventBeats(props, at, prev, prevAt)) {
       latest.set(hash, props);
       latestAt.set(hash, at);
     }
@@ -414,6 +567,7 @@ export function summarizeOrderFeed(
   // is bounded like the main one; past its cap an order with no
   // pre-window row found may be misattributed, flagged truncated.
   const preLatestStatus = new Map<string, string>();
+  const preLatestProps = new Map<string, any>();
   const preLatestAt = new Map<string, string>();
   let preTruncated = false;
   if (latest.size > 0) {
@@ -435,11 +589,11 @@ export function summarizeOrderFeed(
         const hash = String(props.orderHash);
         if (!latest.has(hash)) continue;
         const at = String(row.occurred_at || '');
-        const prevStatus = preLatestStatus.get(hash);
+        const prevProps = preLatestProps.get(hash);
         const prevAt = preLatestAt.get(hash) || '';
-        if (prevStatus === undefined || at > prevAt
-          || (at === prevAt && statusTieRank(String(props.status)) > statusTieRank(prevStatus))) {
+        if (prevProps === undefined || eventBeats(props, at, prevProps, prevAt)) {
           preLatestStatus.set(hash, String(props.status || ''));
+          preLatestProps.set(hash, props);
           preLatestAt.set(hash, at);
         }
       }
@@ -447,6 +601,7 @@ export function summarizeOrderFeed(
       // Pre-window state unreadable: keep the in-window result
       // rather than dropping real orders.
       preLatestStatus.clear();
+      preLatestProps.clear();
     }
   }
   const belongsToEarlierWindow = (hash: string): boolean => {
@@ -458,7 +613,7 @@ export function summarizeOrderFeed(
     let counted = true;
     const seq = [...(eventsByHash.get(hash) || [])].sort((a, b) =>
       a.at < b.at ? -1 : a.at > b.at ? 1
-        : statusTieRank(a.status) - statusTieRank(b.status));
+        : statusTieRank(a.status) - statusTieRank(b.status) || a.seq - b.seq);
     for (const event of seq) {
       if (COUNTED_STATUSES.has(event.status)) {
         if (!counted) return false;

@@ -3,6 +3,7 @@ import { AnalyticsService } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { createTtlCache } from '../utils/ttl-cache';
 import { visitorFunnelHandler } from './visitor-behavior';
+import { resolveTenantBusinessKind } from '../services/order-feed';
 import { validateDateRange } from '../services/date-range';
 import { staffOrAbove } from '../middleware/roles';
 
@@ -62,7 +63,12 @@ export function createAnalyticsRoutes(analyticsService: AnalyticsService, db?: a
       const timeframe = timeframeFromQuery(req);
       const invalid = validateDateRange(timeframe.startDate, timeframe.endDate);
       if (invalid) return res.status(400).json(invalid);
-      const breakdown = analyticsService.getTopicBreakdown(tenantId, timeframe);
+      // Known store: no booking topic in the aggregate report
+      // (appointment signal; same gate as ROI/action-inbox counts).
+      // No db = unknown kind = recorded-data rescue.
+      const breakdown = analyticsService.getTopicBreakdown(tenantId, timeframe, {
+        includeBookingTopic: !db || resolveTenantBusinessKind(db, tenantId) !== 'store',
+      });
       res.json(breakdown);
     } catch (err: any) {
       createContextLogger(logger).error({ err }, 'Analytics topics failed');

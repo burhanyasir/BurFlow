@@ -315,7 +315,7 @@ export default function WidgetDashboard() {
         setAgentId(current.slug);
         const tokenRes = await apiClient.post<{ token: string }>('/widget/token');
         if (!tokenRes.token) throw new Error('Widget token unavailable');
-        const widgetRes = await apiClient.get<{ theme?: any; position?: string; primaryColor?: string; greeting?: string; launcherText?: string; starterOptions?: string[]; autoOpen?: boolean; autoOpenDelay?: number; businessProfile?: Record<string, unknown>; customPrimaryColor?: string; customHeaderBg?: string; detectedPrimaryColor?: string; detectedHeaderBg?: string; autoDetectTheme?: boolean }>(`/widget/config?token=${tokenRes.token}`);
+        const widgetRes = await apiClient.get<{ theme?: any; position?: string; primaryColor?: string; greeting?: string; launcherText?: string; starterOptions?: string[]; autoOpen?: boolean; autoOpenDelay?: number; businessProfile?: Record<string, unknown>; customPrimaryColor?: string; customHeaderBg?: string; detectedPrimaryColor?: string; detectedHeaderBg?: string; autoDetectTheme?: boolean }>('/widget/config', { headers: { 'x-widget-token': tokenRes.token } });
         const storedPrimary = safeHexColor(widgetRes.primaryColor);
         if (storedPrimary) setPrimaryColor(storedPrimary);
         if (widgetRes.position) {

@@ -103,7 +103,9 @@ HEALTHCHECK --interval=15s --timeout=5s --retries=3 --start-period=15s \
 # non-zero so the orchestrator restarts it. The previous `& exec` form
 # left a dead pipeline invisible behind a green saas-api healthcheck.
 ENTRYPOINT ["/sbin/tini", "--"]
-CMD ["node", "scripts/start-prod.js"]
+# --max-old-space-size=64 caps the supervisor only; children get
+# their own bounded caps via NODE_OPTIONS in start-prod.js.
+CMD ["node", "--max-old-space-size=64", "scripts/start-prod.js"]
 
 # ─── Stage 5: static assets for nginx ─────────────────────────────
 FROM nginx:1.25-alpine AS static

@@ -123,6 +123,24 @@ test('canonical traps: salon/grooming free text still books, tech/agency align w
   assert.equal(classifyBusinessType('software company'), 'saas');
 });
 
+test('dash0632 parity: store wording beats booking-fallback word, same labels as server test', () => {
+  // Server classifyBusinessKind (order-feed.ts) asserts these exact
+  // labels; the two classifiers must never disagree about a tenant.
+  for (const label of [
+    'fitness equipment store', 'restaurant supplies store',
+    'school supplies shop', 'travel accessories shop',
+    'gym equipment store', 'education store',
+  ]) {
+    assert.equal(classifyBusinessType(label), 'store', label);
+  }
+  for (const label of ['beauty salon', 'pet grooming', 'home services', 'dental clinic']) {
+    assert.equal(classifyBusinessType(label), 'booking', label);
+  }
+  for (const label of ['fitness', 'restaurant', 'marketing agency', 'travel']) {
+    assert.equal(classifyBusinessType(label), 'booking', label);
+  }
+});
+
 test('booking row: known kinds always, unknown only with recorded bookings, store never', () => {
   assert.equal(shouldShowBookingRow('booking', 0), true);
   assert.equal(shouldShowBookingRow('saas', 0), true);

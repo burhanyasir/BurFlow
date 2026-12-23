@@ -14,6 +14,9 @@ export interface ApiResponse<T = unknown> {
 
 interface RequestOptions {
   parseAs?: 'json' | 'text';
+  /** Extra per-request headers (e.g. a widget token that must not ride
+   *  in the URL query string, where access logs would keep it). */
+  headers?: Record<string, string>;
 }
 
 class ApiClient {
@@ -28,7 +31,7 @@ class ApiClient {
     const parseAs = options.parseAs ?? 'json';
     const res = await fetch(`${API_BASE}${path}`, {
       method,
-      headers: this.getHeaders(),
+      headers: { ...this.getHeaders(), ...(options.headers || {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
 

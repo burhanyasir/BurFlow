@@ -25,6 +25,13 @@ import { sanitizeOrderContext, CHAT_FALLBACK_RESPONSE, type LeadCaptureOptions }
 
 const logger = createLogger('saas-api:whatsapp');
 
+/** Mask a visitor phone for logs: last 2 digits only (PII minimisation,
+ *  security29 — the raw number was logged in the `to` field). */
+export function maskPhoneForLog(value: string): string {
+  const digits = String(value || '').replace(/\D/g, '');
+  return digits.length >= 2 ? `***${digits.slice(-2)}` : '***';
+}
+
 interface WhatsAppTextMessage {
   from: string;
   id: string;
@@ -314,7 +321,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
       conversationRepo.incrementMessageCount(conversation.id);
       const sendResult = await client.sendWhatsAppMessage(message.from, safetyReply);
       if (!sendResult.ok) {
-        logger.error({ err: sendResult.error, status: sendResult.status, to: message.from }, 'WhatsApp safety reply send failed');
+        logger.error({ err: sendResult.error, status: sendResult.status, to: maskPhoneForLog(message.from) }, 'WhatsApp safety reply send failed');
         return { status: 502, error: 'Failed to deliver WhatsApp message' };
       }
       return { status: 200 };
@@ -457,7 +464,7 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
       conversationRepo.incrementMessageCount(conversation.id);
       const sendResult = await client.sendWhatsAppMessage(message.from, limitReply);
       if (!sendResult.ok) {
-        logger.error({ err: sendResult.error, status: sendResult.status, to: message.from }, 'WhatsApp quota reply send failed');
+        logger.error({ err: sendResult.error, status: sendResult.status, to: maskPhoneForLog(message.from) }, 'WhatsApp quota reply send failed');
         return { status: 502, error: 'Failed to deliver WhatsApp message' };
       }
       return { status: 200 };
@@ -514,11 +521,11 @@ export function createWhatsAppRoutes(options: WhatsAppRouteOptions): Router {
 
     const sendResult = await client.sendWhatsAppMessage(message.from, finalResponse);
     if (!sendResult.ok) {
-      logger.error({ err: sendResult.error, status: sendResult.status, to: message.from }, 'WhatsApp outbound send failed');
+      logger.error({ err: sendResult.error, status: sendResult.status, to: maskPhoneForLog(message.from) }, 'WhatsApp outbound send failed');
       return { status: 502, error: 'Failed to deliver WhatsApp message' };
     }
 
-    logger.info({ event: 'whatsapp_message', tenantId, conversationId, to: message.from }, 'WhatsApp message processed');
+    logger.info({ event: 'whatsapp_message', tenantId, conversationId, to: maskPhoneForLog(message.from) }, 'WhatsApp message processed');
     return { status: 200 };
   };
 

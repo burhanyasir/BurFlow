@@ -6,7 +6,7 @@
   "description": "AI Lead Generation Platform - Demo Mode for Dental Clinics",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
+    "start": "cross-env NODE_ENV=development node server.js",
     "start:prod": "cross-env NODE_ENV=production node server.js",
     "qa": "node qa_suite.js",
     "fuzz": "node scripts/fuzz.js",

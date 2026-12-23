@@ -4,6 +4,7 @@ import { apiClient } from '../lib/api-client';
 import { track } from '../lib/analytics';
 import { cn } from '../utils/cn';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 interface LeadCaptureModalProps {
   open: boolean;
@@ -31,6 +32,7 @@ export default function LeadCaptureModal({ open, onClose, toolSlug, toolName, re
   // (team4 2026-12-22: aria-modal was claimed with no trap, and the
   // full-screen backdrop button was the first tab stop).
   useFocusTrap(dialogRef, open);
+  useBodyScrollLock(open);
 
   // Success swap unmounts the focused submit button; re-home focus to
   // Done instead of dropping it to <body> with the dialog still open.
@@ -52,11 +54,8 @@ export default function LeadCaptureModal({ open, onClose, toolSlug, toolName, re
       if (e.key === 'Escape') onClose();
     };
     document.addEventListener('keydown', onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     return () => {
       document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prevOverflow;
     };
   }, [open, onClose]);
 

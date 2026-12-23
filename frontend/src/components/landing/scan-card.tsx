@@ -1,4 +1,5 @@
 import { Check } from './primitives';
+import { progressAttrs } from '../../hooks/progressCore';
 
 export type ScanStatus = 'idle' | 'scanning' | 'done' | 'error';
 
@@ -88,6 +89,11 @@ function Chips({ title, items, tone = 'muted' }: { title: string; items: string[
 
 export function ScanCard({ status, stage, stages = [], progress, url, result, details, error, onRestart, readiness, signupUrl }: ScanCardProps) {
   const policiesFound = details?.policies?.filter((p) => p.found).length;
+  const scanBar = progressAttrs(Math.round(progress), 100, 'Website scan progress');
+  // Readiness label + % adjacent; bar decorative, idle/unknown => no
+  // fake 0% fill under "Scan to see".
+  const readinessBar = progressAttrs(
+    status === 'done' && readiness !== undefined ? readiness : -1, 100, undefined, true);
   const liveStats = result
     ? [
         { label: 'Pages scanned', value: `${result.pages}` },
@@ -114,7 +120,7 @@ export function ScanCard({ status, stage, stages = [], progress, url, result, de
         {status === 'scanning' && (
           <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary">
             <span className="size-1.5 animate-pulse rounded-full bg-primary" />
-            {Math.round(progress)}%
+            {Math.round(scanBar.pct ?? 0)}%
           </span>
         )}
         {status === 'done' && (
@@ -134,8 +140,8 @@ export function ScanCard({ status, stage, stages = [], progress, url, result, de
 
       {status === 'scanning' && (
         <div className="mt-6">
-          <div className="h-1.5 overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100}>
-            <div className="h-full rounded-full bg-primary transition-all duration-300" style={{ width: `${progress}%` }} />
+          <div className="h-1.5 overflow-hidden rounded-full bg-surface-2" {...scanBar.attrs}>
+            <div className="h-full rounded-full bg-primary motion-safe:transition-all motion-safe:duration-300" style={{ width: `${scanBar.pct ?? 0}%` }} />
           </div>
           <ul className="mt-4 space-y-2 text-sm">
             {stages.map((s) => (
@@ -184,11 +190,13 @@ export function ScanCard({ status, stage, stages = [], progress, url, result, de
               <span className="text-muted-foreground">Sales agent readiness</span>
               <span className="font-display font-bold">{status === 'done' && readiness !== undefined ? `${readiness}%` : 'Scan to see'}</span>
             </div>
-            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-2">
-              <div
-                className="h-full rounded-full bg-primary transition-all duration-500"
-                style={{ width: `${status === 'done' && readiness !== undefined ? readiness : 0}%` }}
-              />
+            <div aria-hidden className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-2">
+              {readinessBar.pct !== null && (
+                <div
+                  className="h-full rounded-full bg-primary motion-safe:transition-all motion-safe:duration-500"
+                  style={{ width: `${readinessBar.pct}%` }}
+                />
+              )}
             </div>
             {status === 'done' && details?.readinessFactors && details.readinessFactors.length > 0 && (
               <p className="mt-2 text-xs text-muted-foreground">Scored only from evidence found: {details.readinessFactors.join(' · ')}</p>

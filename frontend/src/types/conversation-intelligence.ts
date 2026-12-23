@@ -1,3 +1,5 @@
+import { readyToActLabel, type BusinessKind } from '../lib/business-kind-core.ts';
+
 export interface TurnBrief {
   role: string;
   content: string;
@@ -208,7 +210,14 @@ export function personaLabel(p: string): string {
   return map[p] || p;
 }
 
-export function funnelLabel(s: string): string {
+export function funnelLabel(s: string, kind?: BusinessKind): string {
+  // purchase_intent is the generic stage code; owner words are
+  // per-kind like every other dashboard surface (readyToActLabel).
+  // Store/unknown/no-kind keep the legacy "Purchase Intent"
+  // (recorded-data rescue).
+  if (s === 'purchase_intent' && (kind === 'booking' || kind === 'saas')) {
+    return readyToActLabel(kind);
+  }
   const map: Record<string, string> = {
     greeting: 'Greeting',
     discovery: 'Discovery',

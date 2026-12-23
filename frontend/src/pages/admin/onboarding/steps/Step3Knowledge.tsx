@@ -158,7 +158,7 @@ export function Step3Knowledge({
                     </span>
                     <span className="text-muted-foreground text-xs">{crawlProgress.remaining} in queue</span>
                   </div>
-                  <Progress value={-1} size="sm" />
+                  <Progress value={-1} size="sm" label="Scanning pages and building your knowledge base" />
                   <p className="text-xs text-muted-foreground">Scanning pages and building your knowledge base. This may take a minute.</p>
                 </div>
               )}
@@ -212,7 +212,7 @@ export function Step3Knowledge({
                     </div>
                     {f.status === 'uploading' && (
                       <div className="w-20">
-                        <Progress value={f.progress} size="sm" />
+                        <Progress value={f.progress} size="sm" label={`Uploading ${f.name}`} />
                       </div>
                     )}
                     {f.status === 'error' && (
@@ -229,7 +229,7 @@ export function Step3Knowledge({
 
           {uploading && (
             <div className="mt-3">
-              <Progress value={-1} size="sm" />
+              <Progress value={-1} size="sm" label="Uploading documents" />
             </div>
           )}
         </div>

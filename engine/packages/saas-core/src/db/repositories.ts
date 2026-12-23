@@ -1338,7 +1338,7 @@ export class OnboardingProgressRepository {
     const avgConf = (this.db.prepare('SELECT COALESCE(AVG(avg_confidence), 0) as c FROM conversation_insights WHERE tenant_id = ?').get(tenantId) as any)?.c || 0;
     const totalAnswers = (this.db.prepare("SELECT COUNT(*) as c FROM messages WHERE tenant_id = ? AND role = 'assistant'").get(tenantId) as any)?.c || 0;
     const groundedAnswers = (this.db.prepare("SELECT COUNT(*) as c FROM messages m WHERE m.tenant_id = ? AND m.role = 'assistant' AND m.safety_flags IS NOT NULL").get(tenantId) as any)?.c || 0;
-    const firstUnanswered = this.db.prepare('SELECT question FROM unanswered_questions WHERE tenant_id = ? ORDER BY created_at ASC LIMIT 1').get(tenantId) as any;
+    const firstUnanswered = this.db.prepare(`SELECT substr(question, 1, ${UNANSWERED_QUESTION_MAX}) AS question FROM unanswered_questions WHERE tenant_id = ? ORDER BY created_at ASC LIMIT 1`).get(tenantId) as any;
     return {
       knowledgeUploaded: docCount > 0,
       documentsIndexed: docCount,
@@ -1984,6 +1984,20 @@ export const SUGGESTION_DESCRIPTION_MAX = 2_000;
 export const UNANSWERED_QUESTION_MAX = 500;
 export const CLUSTER_QUESTION_PATTERN_MAX = 200;
 
+/** Same read-side rule for the remaining gap text columns that neither
+ *  schema nor writer bounds: conversation_id (admin POST
+ *  /unanswered/record passes req.body.conversationId uncapped into
+ *  capture/create — JSON limit 10mb, no CHECK/FK — and the 500-row
+ *  list returned it verbatim), cluster_id on unanswered/suggestion
+ *  rows (caller-supplied, no FK on unanswered_questions), and the
+ *  timestamp strings (writer-set ISO, pre-existing rows unbounded).
+ *  Id-like 128 = RECORD_ID_MAX precedent in the knowledge-quality
+ *  store; timestamps 64 (ISO is 24). Status/type columns are
+ *  CHECK-bounded and id/tenant_id are PK/FK, so those stay bare.
+ *  Storage is not rewritten; normal values pass through unchanged. */
+export const GAP_ID_MAX = 128;
+export const GAP_TIMESTAMP_MAX = 64;
+
 /** Count caps for the same owner-facing gap reads: per-row sizes above
  *  do not bound row COUNT, and the dashboard renders whole arrays, so
  *  an old tenant (or an admin-record loop) made GET /unanswered,
@@ -2012,6 +2026,43 @@ function clampGapOffset(value: number | undefined): number {
   return Math.max(n, 0);
 }
 
+/** SQL-level twin of the mapRow read caps below (knowledge-quality store
+ *  precedent): explicit columns + substr so a pre-existing ~10MB stored
+ *  title/description/topic/question_pattern never crosses into process
+ *  memory just to be sliced in JS — listByTenant can return 500 rows, so
+ *  SELECT * made one dashboard read gigabytes of transient memory even
+ *  though the response was capped. substr(col,1,N) is identical in
+ *  SQLite and Postgres. JS caps in mapRow stay as defense in depth. */
+const CLUSTER_READ_COLS =
+  `id, tenant_id, substr(topic, 1, ${CLUSTER_TOPIC_MAX}) AS topic, ` +
+  `substr(question_pattern, 1, ${CLUSTER_QUESTION_PATTERN_MAX}) AS question_pattern, ` +
+  'occurrence_count, avg_confidence, resolution_count, ' +
+  `substr(last_occurrence_at, 1, ${GAP_TIMESTAMP_MAX}) AS last_occurrence_at, ` +
+  `substr(created_at, 1, ${GAP_TIMESTAMP_MAX}) AS created_at`;
+const SUGGESTION_READ_COLS =
+  `id, tenant_id, substr(cluster_id, 1, ${GAP_ID_MAX}) AS cluster_id, suggestion_type, ` +
+  `substr(title, 1, ${SUGGESTION_TITLE_MAX}) AS title, ` +
+  `substr(description, 1, ${SUGGESTION_DESCRIPTION_MAX}) AS description, ` +
+  'impact_score, status, occurrence_count, ' +
+  `substr(created_at, 1, ${GAP_TIMESTAMP_MAX}) AS created_at`;
+/** Same SQL-level cap for the question string itself: listByTenant
+ *  returns up to 500 rows, so q.* loaded ~10MB per pre-existing row
+ *  into memory just for mapRow to slice to 500. */
+const UNANSWERED_READ_COLS =
+  `id, tenant_id, substr(conversation_id, 1, ${GAP_ID_MAX}) AS conversation_id, ` +
+  `substr(question, 1, ${UNANSWERED_QUESTION_MAX}) AS question, ` +
+  'confidence, retrieval_status, escalation_status, ' +
+  `substr(resolved_at, 1, ${GAP_TIMESTAMP_MAX}) AS resolved_at, ` +
+  `substr(cluster_id, 1, ${GAP_ID_MAX}) AS cluster_id, ` +
+  `substr(created_at, 1, ${GAP_TIMESTAMP_MAX}) AS created_at`;
+const UNANSWERED_LIST_COLS =
+  `q.id, q.tenant_id, substr(q.conversation_id, 1, ${GAP_ID_MAX}) AS conversation_id, ` +
+  `substr(q.question, 1, ${UNANSWERED_QUESTION_MAX}) AS question, ` +
+  'q.confidence, q.retrieval_status, q.escalation_status, ' +
+  `substr(q.resolved_at, 1, ${GAP_TIMESTAMP_MAX}) AS resolved_at, ` +
+  `substr(q.cluster_id, 1, ${GAP_ID_MAX}) AS cluster_id, ` +
+  `substr(q.created_at, 1, ${GAP_TIMESTAMP_MAX}) AS created_at`;
+
 const UNANSWERED_TOPIC_RULES: Array<[string, RegExp]> = [
   ['shipping', /\b(ship|shipping|deliver|delivery|dispatch|postage|tracking)\b/i],
   ['pricing', /\b(price|pricing|cost|charge|fee|quote|discount|offer|sale)\b/i],
@@ -2024,10 +2075,25 @@ const UNANSWERED_TOPIC_RULES: Array<[string, RegExp]> = [
   ['support', /\b(support|contact|human|agent|phone|email|help)\b/i],
 ];
 
+/** Scan cap for topic derivation: capture/captureAsync pass the
+ *  question uncapped (admin POST /unanswered/record, JSON limit
+ *  10mb), and derivation regex-tested, lower-cased, replaced, split
+ *  and filtered the WHOLE string — multi-megabyte copies plus a
+ *  million-entry word array to produce a <=100-char topic.
+ *  4,000 = QUESTION_SCAN_MAX precedent in the knowledge-quality
+ *  turn-signals (MESSAGE_MAX); legitimate questions are <=500 stored,
+ *  so normal topics are unchanged and repeat captures of the same
+ *  huge question still converge on the same capped topic. Storage
+ *  is not rewritten; a write cap on the live record path stays a
+ *  separate decision. */
+export const UNANSWERED_TOPIC_SCAN_MAX = 4_000;
+
 /** Deterministic topic bucket for a knowledge-gap question, so similar
  *  unanswered questions cluster together at capture time. */
 export function deriveUnansweredTopic(question: string): string {
-  const text = (question || '').trim();
+  const text = (typeof question === 'string' ? question : '')
+    .slice(0, UNANSWERED_TOPIC_SCAN_MAX)
+    .trim();
   for (const [topic, re] of UNANSWERED_TOPIC_RULES) {
     if (re.test(text)) return topic;
   }
@@ -2061,7 +2127,7 @@ export class UnansweredQuestionRepository {
   async captureAsync(asyncDb: AsyncSqlDatabase, data: { tenantId: string; conversationId: string; question: string; confidence: number; retrievalStatus?: string; escalationStatus?: string }): Promise<UnansweredQuestion> {
     const topic = deriveUnansweredTopic(data.question);
     const existingCluster = await asyncDb.get(
-      'SELECT * FROM unanswered_question_clusters WHERE tenant_id = ? AND topic = ?',
+      'SELECT id FROM unanswered_question_clusters WHERE tenant_id = ? AND topic = ?',
       [data.tenantId, topic],
     );
     let clusterId: string;
@@ -2085,7 +2151,7 @@ export class UnansweredQuestionRepository {
       'INSERT INTO unanswered_questions (id, tenant_id, conversation_id, question, confidence, retrieval_status, escalation_status, cluster_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [id, data.tenantId, data.conversationId, data.question, data.confidence, data.retrievalStatus || 'unanswered', data.escalationStatus || 'none', clusterId, now],
     );
-    const row = await asyncDb.get('SELECT * FROM unanswered_questions WHERE id = ?', [id]);
+    const row = await asyncDb.get(`SELECT ${UNANSWERED_READ_COLS} FROM unanswered_questions WHERE id = ?`, [id]);
     return this.mapRow(row);
   }
 
@@ -2099,7 +2165,7 @@ export class UnansweredQuestionRepository {
   }
 
   findById(id: string): UnansweredQuestion | null {
-    const row = this.db.prepare('SELECT * FROM unanswered_questions WHERE id = ?').get(id) as any;
+    const row = this.db.prepare(`SELECT ${UNANSWERED_READ_COLS} FROM unanswered_questions WHERE id = ?`).get(id) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -2116,7 +2182,7 @@ export class UnansweredQuestionRepository {
     else if (filter?.period === 'month') { conditions.push('created_at >= ?'); params.push(dayUtc(30)); }
     // Bounded page (KNOWLEDGE_GAP_LIST_MAX); id tiebreak keeps
     // limit/offset paging stable when created_at ties.
-    const rows = this.db.prepare(`SELECT q.*, c.topic AS cluster_topic FROM unanswered_questions q LEFT JOIN unanswered_question_clusters c ON c.id = q.cluster_id WHERE ${conditions.map(c => c.replace('tenant_id', 'q.tenant_id').replace('resolved_at', 'q.resolved_at').replace('created_at', 'q.created_at')).join(' AND ')} ORDER BY q.created_at DESC, q.id DESC LIMIT ? OFFSET ?`).all(...params, clampGapLimit(filter?.limit), clampGapOffset(filter?.offset)) as any[];
+    const rows = this.db.prepare(`SELECT ${UNANSWERED_LIST_COLS}, substr(c.topic, 1, ${CLUSTER_TOPIC_MAX}) AS cluster_topic FROM unanswered_questions q LEFT JOIN unanswered_question_clusters c ON c.id = q.cluster_id WHERE ${conditions.map(c => c.replace('tenant_id', 'q.tenant_id').replace('resolved_at', 'q.resolved_at').replace('created_at', 'q.created_at')).join(' AND ')} ORDER BY q.created_at DESC, q.id DESC LIMIT ? OFFSET ?`).all(...params, clampGapLimit(filter?.limit), clampGapOffset(filter?.offset)) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
@@ -2137,16 +2203,25 @@ export class UnansweredQuestionRepository {
     const dateFilter = startParam ? 'AND q.created_at >= ?' : '';
     const dateParams = startParam ? [startParam] : [];
 
-    const totalRow = this.db.prepare(`SELECT COUNT(*) as c FROM unanswered_questions q WHERE tenant_id = ? ${dateFilter}`).get(tenantId, ...dateParams) as any;
-    const resolvedRow = this.db.prepare(`SELECT COUNT(*) as c FROM unanswered_questions q WHERE tenant_id = ? AND resolved_at IS NOT NULL ${dateFilter}`).get(tenantId, ...dateParams) as any;
-    const avgRow = this.db.prepare(`SELECT COALESCE(AVG(confidence), 0) as c FROM unanswered_questions q WHERE tenant_id = ? ${dateFilter}`).get(tenantId, ...dateParams) as any;
+    // One aggregate scan for total/resolved/avg (was three separate
+    // tenant scans per stats load); SUM(CASE...) is identical in
+    // SQLite and Postgres, COALESCE keeps the empty-tenant zeros.
+    const aggRow = this.db.prepare(
+      `SELECT COUNT(*) as total,
+              COALESCE(SUM(CASE WHEN resolved_at IS NOT NULL THEN 1 ELSE 0 END), 0) as resolved,
+              COALESCE(AVG(confidence), 0) as avg_confidence
+         FROM unanswered_questions q WHERE tenant_id = ? ${dateFilter}`,
+    ).get(tenantId, ...dateParams) as any;
 
-    const topTopic = this.db.prepare(`SELECT c.topic, c.occurrence_count FROM unanswered_question_clusters c WHERE c.tenant_id = ? ORDER BY c.occurrence_count DESC LIMIT 1`).get(tenantId) as any;
+    const topTopic = this.db.prepare(`SELECT substr(c.topic, 1, ${CLUSTER_TOPIC_MAX}) AS topic, c.occurrence_count FROM unanswered_question_clusters c WHERE c.tenant_id = ? ORDER BY c.occurrence_count DESC LIMIT 1`).get(tenantId) as any;
 
-    const trendRows = this.db.prepare(`SELECT substr(created_at, 1, 10) as date, COUNT(*) as count FROM unanswered_questions q WHERE tenant_id = ? ${dateFilter} GROUP BY substr(created_at, 1, 10) ORDER BY date ASC LIMIT 30`).all(tenantId, ...dateParams) as any[];
+    // Newest 30 days, returned ascending: ORDER BY date ASC LIMIT 30
+    // bound the OLDEST 30 days, freezing the trend on the tenant's
+    // first month once it had >30 days of gaps.
+    const trendRows = (this.db.prepare(`SELECT substr(created_at, 1, 10) as date, COUNT(*) as count FROM unanswered_questions q WHERE tenant_id = ? ${dateFilter} GROUP BY substr(created_at, 1, 10) ORDER BY date DESC LIMIT 30`).all(tenantId, ...dateParams) as any[]).reverse();
 
-    const total = totalRow?.c || 0;
-    const resolved = resolvedRow?.c || 0;
+    const total = aggRow?.total || 0;
+    const resolved = aggRow?.resolved || 0;
     return {
       totalUnanswered: total,
       // "Total Unanswered" in the UI means still-open gaps; resolved rows
@@ -2155,8 +2230,8 @@ export class UnansweredQuestionRepository {
       resolvedCount: resolved,
       mostRequestedTopicCount: topTopic?.occurrence_count || 0,
       mostRequestedTopic: topTopic?.topic ? String(topTopic.topic).slice(0, CLUSTER_TOPIC_MAX) : null,
-      resolutionRate: total > 0 ? ((resolvedRow?.c || 0) / total) * 100 : 0,
-      avgConfidence: avgRow?.c || 0,
+      resolutionRate: total > 0 ? (resolved / total) * 100 : 0,
+      avgConfidence: aggRow?.avg_confidence || 0,
       topMissingDocuments: [],
       trend: trendRows.map(r => ({ date: r.date, count: r.count })),
     };
@@ -2164,12 +2239,14 @@ export class UnansweredQuestionRepository {
 
   private mapRow(row: any): UnansweredQuestion {
     return {
-      id: row.id, tenantId: row.tenant_id, conversationId: row.conversation_id,
+      id: row.id, tenantId: row.tenant_id,
+      conversationId: String(row.conversation_id ?? '').slice(0, GAP_ID_MAX),
       question: String(row.question ?? '').slice(0, UNANSWERED_QUESTION_MAX), confidence: row.confidence,
       retrievalStatus: row.retrieval_status, escalationStatus: row.escalation_status,
-      resolvedAt: row.resolved_at, clusterId: row.cluster_id,
+      resolvedAt: row.resolved_at ? String(row.resolved_at).slice(0, GAP_TIMESTAMP_MAX) : row.resolved_at,
+      clusterId: row.cluster_id ? String(row.cluster_id).slice(0, GAP_ID_MAX) : row.cluster_id,
       clusterTopic: row.cluster_topic ? String(row.cluster_topic).slice(0, CLUSTER_TOPIC_MAX) : undefined,
-      createdAt: row.created_at,
+      createdAt: String(row.created_at ?? '').slice(0, GAP_TIMESTAMP_MAX),
     };
   }
 }
@@ -2182,7 +2259,7 @@ export class UnansweredQuestionClusterRepository {
     // is stored capped and repeat captures still find the same cluster.
     topic = String(topic || 'general').slice(0, CLUSTER_TOPIC_MAX);
     questionPattern = String(questionPattern ?? '').slice(0, CLUSTER_QUESTION_PATTERN_MAX);
-    const existing = this.db.prepare('SELECT * FROM unanswered_question_clusters WHERE tenant_id = ? AND topic = ?').get(tenantId, topic) as any;
+    const existing = this.db.prepare(`SELECT ${CLUSTER_READ_COLS} FROM unanswered_question_clusters WHERE tenant_id = ? AND topic = ?`).get(tenantId, topic) as any;
     const now = new Date().toISOString();
     if (existing) {
       this.db.prepare('UPDATE unanswered_question_clusters SET occurrence_count = occurrence_count + 1, avg_confidence = (avg_confidence + ?) / 2, last_occurrence_at = ? WHERE id = ?').run(confidence, now, existing.id);
@@ -2196,12 +2273,12 @@ export class UnansweredQuestionClusterRepository {
   }
 
   findById(id: string): UnansweredQuestionCluster | null {
-    const row = this.db.prepare('SELECT * FROM unanswered_question_clusters WHERE id = ?').get(id) as any;
+    const row = this.db.prepare(`SELECT ${CLUSTER_READ_COLS} FROM unanswered_question_clusters WHERE id = ?`).get(id) as any;
     return row ? this.mapRow(row) : null;
   }
 
   listByTenant(tenantId: string, limit?: number, offset?: number): UnansweredQuestionCluster[] {
-    const rows = this.db.prepare('SELECT * FROM unanswered_question_clusters WHERE tenant_id = ? ORDER BY occurrence_count DESC, id DESC LIMIT ? OFFSET ?').all(tenantId, clampGapLimit(limit), clampGapOffset(offset)) as any[];
+    const rows = this.db.prepare(`SELECT ${CLUSTER_READ_COLS} FROM unanswered_question_clusters WHERE tenant_id = ? ORDER BY occurrence_count DESC, id DESC LIMIT ? OFFSET ?`).all(tenantId, clampGapLimit(limit), clampGapOffset(offset)) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
@@ -2211,7 +2288,8 @@ export class UnansweredQuestionClusterRepository {
       topic: String(row.topic ?? '').slice(0, CLUSTER_TOPIC_MAX),
       questionPattern: String(row.question_pattern ?? '').slice(0, CLUSTER_QUESTION_PATTERN_MAX), occurrenceCount: row.occurrence_count,
       avgConfidence: row.avg_confidence, resolutionCount: row.resolution_count,
-      lastOccurrenceAt: row.last_occurrence_at, createdAt: row.created_at,
+      lastOccurrenceAt: String(row.last_occurrence_at ?? '').slice(0, GAP_TIMESTAMP_MAX),
+      createdAt: String(row.created_at ?? '').slice(0, GAP_TIMESTAMP_MAX),
     };
   }
 }
@@ -2234,7 +2312,7 @@ export class KnowledgeSuggestionRepository {
   }
 
   findById(id: string): KnowledgeSuggestion | null {
-    const row = this.db.prepare('SELECT * FROM knowledge_suggestions WHERE id = ?').get(id) as any;
+    const row = this.db.prepare(`SELECT ${SUGGESTION_READ_COLS} FROM knowledge_suggestions WHERE id = ?`).get(id) as any;
     return row ? this.mapRow(row) : null;
   }
 
@@ -2245,7 +2323,7 @@ export class KnowledgeSuggestionRepository {
     // use 'active' for pending (schema default + CHECK constraint).
     const normalized = status === 'pending' ? 'active' : status;
     if (normalized) { conditions.push('status = ?'); params.push(normalized); }
-    const rows = this.db.prepare(`SELECT * FROM knowledge_suggestions WHERE ${conditions.join(' AND ')} ORDER BY impact_score DESC, id DESC LIMIT ? OFFSET ?`).all(...params, clampGapLimit(limit), clampGapOffset(offset)) as any[];
+    const rows = this.db.prepare(`SELECT ${SUGGESTION_READ_COLS} FROM knowledge_suggestions WHERE ${conditions.join(' AND ')} ORDER BY impact_score DESC, id DESC LIMIT ? OFFSET ?`).all(...params, clampGapLimit(limit), clampGapOffset(offset)) as any[];
     return rows.map(r => this.mapRow(r));
   }
 
@@ -2275,7 +2353,7 @@ export class KnowledgeSuggestionRepository {
     // call progresses to lower-occurrence clusters instead of
     // re-scanning the same suggested top rows and starving the rest.
     const clusters = this.db.prepare(
-      `SELECT c.* FROM unanswered_question_clusters c
+      `SELECT c.id, substr(c.topic, 1, ${CLUSTER_TOPIC_MAX}) AS topic, c.occurrence_count, c.avg_confidence FROM unanswered_question_clusters c
        WHERE c.tenant_id = ?
          AND NOT EXISTS (
            SELECT 1 FROM knowledge_suggestions s
@@ -2299,7 +2377,8 @@ export class KnowledgeSuggestionRepository {
 
   private mapRow(row: any): KnowledgeSuggestion {
     return {
-      id: row.id, tenantId: row.tenant_id, clusterId: row.cluster_id,
+      id: row.id, tenantId: row.tenant_id,
+      clusterId: row.cluster_id ? String(row.cluster_id).slice(0, GAP_ID_MAX) : row.cluster_id,
       suggestionType: row.suggestion_type,
       // Read-side caps: rows stored before the write caps (or by another
       // writer) must not reach the dashboard verbatim.
@@ -2307,7 +2386,7 @@ export class KnowledgeSuggestionRepository {
       description: row.description ? String(row.description).slice(0, SUGGESTION_DESCRIPTION_MAX) : row.description,
       impactScore: row.impact_score,
       status: row.status, occurrenceCount: row.occurrence_count,
-      createdAt: row.created_at,
+      createdAt: String(row.created_at ?? '').slice(0, GAP_TIMESTAMP_MAX),
     };
   }
 }

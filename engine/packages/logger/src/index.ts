@@ -26,13 +26,15 @@ export function generateRequestId(): string {
 }
 
 // ─── Secret Redaction Paths ───────────────────────────────────
-const REDACT_PATHS = [
+// Exported so tests assert against the real list — a copied list in
+// the test file drifted and let bearer fields below go uncovered.
+export const REDACT_PATHS = [
   'password', 'passwordHash', 'currentPassword', 'newPassword',
   '*.password', '*.passwordHash', '*.currentPassword', '*.newPassword',
   'authorization', '*.authorization',
   'key', 'keyHash', '*.key', '*.keyHash',
   'token', '*.token',
-  'apiKey', 'apiKeyHash',
+  'apiKey', 'apiKeyHash', '*.apiKey', '*.apiKeyHash',
   'secret', '*.secret',
   'salt', '*.salt',
   // Webhook URLs are bearer secrets (a Slack/custom hook URL alone is
@@ -52,6 +54,23 @@ const REDACT_PATHS = [
   'req.body.newPassword',
   'headers.authorization',
   'headers["x-api-key"]',
+  // Visitor session ids are bearer credentials within a tenant
+  // (chat.ts: whoever presents one can read operator messages,
+  // subscribe to takeover events and continue the conversation,
+  // incl. booking drafts echoing name/contact). They were logged in
+  // full via createContextLogger child bindings, agent-chat takeover
+  // logs and the crisis log — anyone with log access could hijack
+  // the visitor session. Same for the other bearer shapes that only
+  // had exact-name coverage ('token' did not cover refreshToken /
+  // accessToken / widgetToken) and the headers that carry them.
+  'sessionId', '*.sessionId',
+  'refreshToken', '*.refreshToken',
+  'accessToken', '*.accessToken',
+  'widgetToken', '*.widgetToken',
+  'cookie', '*.cookie',
+  'req.headers.cookie', 'headers.cookie',
+  'req.headers["x-widget-token"]', 'headers["x-widget-token"]',
+  'req.headers["x-session-id"]', 'headers["x-session-id"]',
 ];
 
 // ─── Logger Factory ───────────────────────────────────────────

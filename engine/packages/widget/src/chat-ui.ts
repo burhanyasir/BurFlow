@@ -531,6 +531,11 @@ export class ChatWidget {
   private autoOpenFired = false;
   private headerLogoEl: HTMLImageElement | null = null;
   private charCounterEl: HTMLDivElement | null = null;
+  /** Visually-hidden over-limit reason, aria-describedby target for the
+   *  input past 2000 chars. The threshold announcement is one-shot and
+   *  the visual counter is aria-hidden, so without this an SR user who
+   *  tabs away and back hears only "invalid" with no stated reason. */
+  private inputLimitErrorEl: HTMLDivElement | null = null;
   /** Char-limit band last announced: 0 ok, 1 >1500, 2 >1900, 3 >2000.
    *  Announcements fire only when the band rises, so typing past 1500
    *  does not make the screen reader speak the count every keystroke;
@@ -1235,11 +1240,14 @@ export class ChatWidget {
     const controller = this.takeoverEventsController;
 
     const headers: Record<string, string> = { Accept: 'text/event-stream' };
+    // Bearer session id as a header, never in the URL: URLs land in
+    // infrastructure access logs/aggregators (security32).
+    headers['x-session-id'] = sessionId;
     if (this.config.tenantId) headers['x-tenant-id'] = this.config.tenantId;
     if (this.config.apiKey) headers['x-api-key'] = this.config.apiKey;
     if (this.config.widgetToken) headers['x-widget-token'] = this.config.widgetToken;
 
-    const url = `${apiUrl}/api/chat/events?sessionId=${encodeURIComponent(sessionId)}`;
+    const url = `${apiUrl}/api/chat/events`;
     let pending: Promise<Response>;
     try {
       pending = Promise.resolve(fetch(url, { headers, signal: controller.signal }));
@@ -1350,11 +1358,15 @@ export class ChatWidget {
 
     try {
       const headers: Record<string, string> = { Accept: 'application/json' };
+      // Bearer session id as a header, never in the URL (security32):
+      // this poll repeats every ~4s, so a query-string id would pile
+      // up in infrastructure access logs.
+      headers['x-session-id'] = sessionId;
       if (this.config.tenantId) headers['x-tenant-id'] = this.config.tenantId;
       if (this.config.apiKey) headers['x-api-key'] = this.config.apiKey;
       if (this.config.widgetToken) headers['x-widget-token'] = this.config.widgetToken;
 
-      const url = `${apiUrl}/api/chat/history?sessionId=${encodeURIComponent(sessionId)}&after=${this.lastAgentSeq}`;
+      const url = `${apiUrl}/api/chat/history?after=${this.lastAgentSeq}`;
       const res = await fetch(url, { headers, signal: this.agentPollController?.signal });
       if (!res?.ok || typeof res.json !== 'function') return false;
       const data = await res.json();
@@ -1813,6 +1825,15 @@ export class ChatWidget {
     charCounter.style.cssText = 'font-size:11px;color:#6B7280;text-align:right;padding:2px 0 0;display:none;line-height:1.3;';
     this.charCounterEl = charCounter;
 
+    const limitError = document.createElement('div');
+    limitError.className = 'cw-input-limit-error';
+    limitError.id = `cw-input-limit-error-${++messageIdCounter}`;
+    limitError.setAttribute('dir', 'auto');
+    // Visually hidden, NOT display:none — display:none would drop it
+    // from the accessibility tree and aria-describedby would read empty.
+    limitError.style.cssText = 'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0;';
+    this.inputLimitErrorEl = limitError;
+
     const sendBtn = document.createElement('button');
     sendBtn.type = 'button';
     sendBtn.className = 'cw-send';
@@ -1827,6 +1848,7 @@ export class ChatWidget {
     inputRow.appendChild(sendBtn);
     wrapper.appendChild(inputRow);
     wrapper.appendChild(charCounter);
+    wrapper.appendChild(limitError);
 
     const footer = document.createElement('div');
     footer.className = 'cw-footer';
@@ -2193,7 +2215,19 @@ export class ChatWidget {
 
   send(): void {
     const text = this.inputEl?.value.trim();
-    if (!text || this.isStreaming || text.length > 2000) return;
+    if (text && text.length > 2000) {
+      // Attempted send past the limit (Enter, or a programmatic fill):
+      // never swallow it silently. The threshold announcement is
+      // one-shot, so a screen-reader user who missed it pressed Enter
+      // and heard nothing happen. Re-announce the localized reason on
+      // every attempt (user-initiated, not keystroke spam) and refresh
+      // invalid/describedby in case the value was set without an input
+      // event. Typed text stays for shortening; nothing is sent.
+      this.updateCharCounter();
+      this.announceStatus(t('input.too_long', this.config.locale));
+      return;
+    }
+    if (!text || this.isStreaming) return;
     // Cross-tab double-send guard (P1-5): another tab is mid-turn on
     // this session — keep the typed text instead of sending a duplicate.
     const idempotencyKey = this.isAwaitingToken() ? '' : this.claimSendLock(text);
@@ -3205,7 +3239,9 @@ export class ChatWidget {
     } else {
       this.sendBtnEl.innerHTML = this.getSendIconSvg();
       this.sendBtnEl.setAttribute('aria-label', t('input.send', this.config.locale));
-      const textLen = (this.inputEl?.value || '').length;
+      // Trimmed, like send(): trailing spaces must not disable a
+      // message Enter would happily send.
+      const textLen = (this.inputEl?.value || '').trim().length;
       this.sendBtnEl.disabled = textLen > 2000;
       this.sendBtnEl.style.opacity = textLen > 2000 ? '0.5' : '1';
       this.sendBtnEl.style.cursor = textLen > 2000 ? 'not-allowed' : 'pointer';
@@ -3215,7 +3251,11 @@ export class ChatWidget {
 
   private updateCharCounter(): void {
     if (!this.charCounterEl || !this.inputEl) return;
-    const len = this.inputEl.value.length;
+    // Measure the trimmed text send() will actually send, not the raw
+    // value: 1999 chars + trailing spaces previously showed red
+    // "2005/2000", aria-invalid and a disabled send button while Enter
+    // sent fine — contradictory feedback, worst via screen reader.
+    const len = this.inputEl.value.trim().length;
     if (len > 1500) {
       this.charCounterEl.style.display = 'block';
       this.charCounterEl.textContent = `${len}/2000`;
@@ -3237,8 +3277,17 @@ export class ChatWidget {
       }
     }
     this.charLimitBand = band;
-    if (len > 2000) this.inputEl.setAttribute('aria-invalid', 'true');
-    else this.inputEl.removeAttribute('aria-invalid');
+    if (len > 2000) {
+      this.inputEl.setAttribute('aria-invalid', 'true');
+      if (this.inputLimitErrorEl) {
+        this.inputLimitErrorEl.textContent = t('input.too_long', this.config.locale);
+        this.inputEl.setAttribute('aria-describedby', this.inputLimitErrorEl.id);
+      }
+    } else {
+      this.inputEl.removeAttribute('aria-invalid');
+      this.inputEl.removeAttribute('aria-describedby');
+      if (this.inputLimitErrorEl) this.inputLimitErrorEl.textContent = '';
+    }
     // Also update send button state
     if (this.sendBtnEl && !this.isStreaming) {
       this.sendBtnEl.disabled = len > 2000;

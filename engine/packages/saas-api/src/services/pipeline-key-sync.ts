@@ -4,6 +4,7 @@
  * Revoking only the SaaS-side row left the synced pipeline copy
  * authenticating, so every revocation path must go through here.
  */
+import { randomBytes } from 'crypto';
 const PIPELINE_URL = (process.env.PIPELINE_URL || '').replace(/\/+$/, '');
 const PIPELINE_SYNC_KEY = process.env.INTERNAL_SYNC_KEY || '';
 
@@ -28,7 +29,7 @@ function pipelineHeaders(): Record<string, string> {
   if (syncKey) {
     headers['Authorization'] = `Bearer ${syncKey}`;
     headers['X-Timestamp'] = String(Date.now());
-    headers['X-Nonce'] = `saas-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    headers['X-Nonce'] = `saas-${randomBytes(16).toString('base64url')}`;
   }
   return headers;
 }

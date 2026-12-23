@@ -3,6 +3,7 @@ import { cn } from '../../../utils/cn';
 import { DashboardChartCard } from '../DashboardChartCard';
 import { DashboardEmptyState } from '../DashboardEmptyState';
 import { Book, CheckCircle, XCircle, Clock } from 'lucide-react';
+import { progressAttrs } from '../../../hooks/progressCore';
 
 export interface KnowledgeSource {
   name: string;
@@ -32,6 +33,9 @@ const statusMeta = {
 export function DashboardKnowledgeHealthSection({
   sources, totalDocs, indexedDocs, failedDocs, coverage, loading, empty, onSourceClick, className, ...props
 }: DashboardKnowledgeHealthSectionProps) {
+  // Label + docs count + % subtitle are adjacent text; bar decorative,
+  // unknown coverage => no fake 0% fill.
+  const coverageBar = progressAttrs(coverage ?? -1, 100, undefined, true);
   return (
     <DashboardChartCard title="Knowledge Health" subtitle={coverage === null ? 'Coverage unavailable' : `${coverage}% coverage`} loading={loading} empty={empty} className={cn('h-full', className)} {...props}>
       {totalDocs === null ? (
@@ -56,14 +60,16 @@ export function DashboardKnowledgeHealthSection({
                 {indexedDocs ?? '\u2014'}/{totalDocs} docs
               </span>
             </div>
-            <div className="h-2 overflow-hidden rounded-full bg-surface-2">
-              <div
-                className={cn(
-                  'h-full rounded-full transition-all duration-500',
-                  coverage !== null && coverage >= 80 ? 'bg-success' : coverage !== null && coverage >= 50 ? 'bg-warning' : 'bg-destructive',
-                )}
-                style={{ width: `${Math.min(coverage ?? 0, 100)}%` }}
-              />
+            <div aria-hidden className="h-2 overflow-hidden rounded-full bg-surface-2">
+              {coverageBar.pct !== null && (
+                <div
+                  className={cn(
+                    'h-full rounded-full motion-safe:transition-all motion-safe:duration-500',
+                    coverage !== null && coverage >= 80 ? 'bg-success' : coverage !== null && coverage >= 50 ? 'bg-warning' : 'bg-destructive',
+                  )}
+                  style={{ width: `${coverageBar.pct}%` }}
+                />
+              )}
             </div>
           </div>
 

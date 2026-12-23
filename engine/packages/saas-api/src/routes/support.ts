@@ -533,7 +533,11 @@ export function createSupportRoutes(
                   updatedAt: now,
                 } as any,
                 tenantName: tenant?.name || 'Tenant',
-                conversationSummary: `[Session: ${sessionId}] ${note}`.slice(0, 500),
+                // Never embed the session id: it is a bearer credential
+                // inside the tenant (security26/27) and this summary
+                // lands in alert email bodies that get forwarded. The
+                // handoff/conversation ids identify the thread safely.
+                conversationSummary: note.slice(0, 500),
               });
             } catch (err: any) {
               createContextLogger(logger).error({ err, tenantId }, 'Human handoff notification dispatch failed');

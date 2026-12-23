@@ -269,6 +269,91 @@ export function intentLabel(kind: BusinessKind): string {
   return 'Buying intent';
 }
 
+/** Plain owner word for the people who chat, per kind. A clinic or
+ *  SaaS owner has visitors/leads, not customers — Home and the bell
+ *  hardcoded "customers" while the nav already said Leads. Store and
+ *  unknown (recorded-data rescue) keep the legacy customer wording. */
+export function peopleNoun(kind: BusinessKind): string {
+  return kind === 'booking' || kind === 'saas' ? 'visitors' : 'customers';
+}
+
+export function personNoun(kind: BusinessKind): string {
+  return kind === 'booking' || kind === 'saas' ? 'visitor' : 'customer';
+}
+
+/** Home attention tile for chats waiting on a human, per kind. */
+export function waitingPeopleLabel(kind: BusinessKind): string {
+  return kind === 'booking' || kind === 'saas'
+    ? 'Visitors waiting for you'
+    : 'Customers waiting for you';
+}
+
+/**
+ * Onboarding wording after Step 2, where the industry (and so the
+ * kind) is already known. Steps 4-8 hardcoded SaaS wording for
+ * every kind — a store/clinic owner was told the agent takes "demo
+ * requests" and the first-chat help said "real buying question"
+ * for a clinic. Unknown (Other/Technology) has no recorded data
+ * during onboarding to rescue from, so it gets neutral lead
+ * wording, never a guessed demo/booking promise.
+ */
+export function onboardingNextStepPhrase(kind: BusinessKind): string {
+  if (kind === 'booking') return 'take booking requests your team confirms';
+  if (kind === 'saas') return 'take demo requests your team confirms';
+  if (kind === 'store') return 'capture orders and sign-ups';
+  return 'capture leads for your team to follow up';
+}
+
+/** What Step 5 steers visitors toward, per kind. */
+export function onboardingSteerPhrase(kind: BusinessKind): string {
+  if (kind === 'booking') return 'services, pricing, and booking requests';
+  if (kind === 'saas') return 'products, pricing, and demo requests';
+  if (kind === 'store') return 'products, pricing, and offers';
+  return 'your offerings, pricing, and next steps';
+}
+
+/** First-chat help: the test question the owner should try. */
+export function firstChatQuestionPhrase(kind: BusinessKind): string {
+  if (kind === 'booking') return 'a real booking question';
+  if (kind === 'saas') return 'a real demo question';
+  if (kind === 'store') return 'a real buying question';
+  return 'a real visitor question';
+}
+
+/** Step 8 fallback suggestion chips when no profile questions exist. */
+export function firstChatFallbackSuggestions(kind: BusinessKind): string[] {
+  if (kind === 'booking') {
+    return [
+      'What services do you offer?',
+      'Can you tell me the pricing?',
+      'Can you help me book an appointment?',
+      'Where are you located?',
+    ];
+  }
+  if (kind === 'saas') {
+    return [
+      'What products do you offer?',
+      'Which plan is best for my team?',
+      'Can you tell me the pricing?',
+      'Can you help me book a demo?',
+    ];
+  }
+  if (kind === 'store') {
+    return [
+      'What products do you offer?',
+      'Can you tell me the pricing?',
+      'Do you offer shipping?',
+      'What is your returns policy?',
+    ];
+  }
+  return [
+    'What do you offer?',
+    'Can you tell me the pricing?',
+    'How do I get started?',
+    'How can I contact you?',
+  ];
+}
+
 /** Party size is a restaurant signal. The column shows only when a
  *  party size was actually recorded, so clinic/SaaS/services owners
  *  never see an always-empty "Party" column (recorded-data rule,

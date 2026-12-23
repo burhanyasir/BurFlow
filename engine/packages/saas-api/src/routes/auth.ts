@@ -12,6 +12,7 @@ import { randomBytes, createHmac, timingSafeEqual } from 'crypto';
 import type { KbJobQueue } from '../workers/kb-job-queue';
 import { purgePrehijackPersistence, type PrehijackPurgeDeps } from '../services/prehijack-purge';
 import { isExplicitDevOrTestEnv } from '../utils/env-config';
+import { normalizeWebsiteUrl } from '../utils/website-url';
 
 const baseLogger = createLogger('saas-api:auth');
 const PIPELINE_URL = (process.env.PIPELINE_URL || '').replace(/\/+$/, '');
@@ -54,7 +55,7 @@ function syncConfigToPipeline(tenantId: string): void {
   if (PIPELINE_SYNC_KEY) {
     headers['Authorization'] = `Bearer ${PIPELINE_SYNC_KEY}`;
     headers['X-Timestamp'] = String(Date.now());
-    headers['X-Nonce'] = `saas-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    headers['X-Nonce'] = `saas-${randomBytes(16).toString('base64url')}`;
   }
   fetch(`${PIPELINE_URL}/api/internal/sync-config`, {
     method: 'POST',
@@ -199,11 +200,21 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
     try {
       const { email, password, name, companyName, websiteUrl } = req.body;
 
+      // websiteUrl is stored on the tenant + signup event and later
+      // linkified in the owner panel, seeded into the widget allowlist
+      // and crawled — normalize it exactly like the tenant routes do
+      // instead of persisting the raw unauthenticated string
+      // (data:/javascript:/credential-bearing/oversized values 400).
+      const normalizedWebsiteUrl = normalizeWebsiteUrl(websiteUrl);
       const errors = [
         validateEmail(email, 'email'),
         validateRequiredString(name, 'name', { maxLength: NAME_MAX }),
         validateRequiredString(password, 'password', { minLength: PASSWORD_MIN, maxLength: PASSWORD_MAX }),
         validateOptionalString(companyName, 'companyName', { maxLength: NAME_MAX }),
+        validateOptionalString(websiteUrl, 'websiteUrl', { maxLength: 2048 }),
+        ...(websiteUrl && !normalizedWebsiteUrl
+          ? [{ field: 'websiteUrl', message: 'websiteUrl must be a valid website URL' } as any]
+          : []),
       ].filter(Boolean);
 
       if (errors.length > 0) return validationError(res, errors as any);
@@ -218,7 +229,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       const tenant = tenantRepo.create({
         name: companyName || `${name}'s Organization`,
         ownerId: user.id,
-        website: typeof websiteUrl === 'string' && websiteUrl.trim() ? websiteUrl.trim() : undefined,
+        website: normalizedWebsiteUrl,
         // Captured leads alert the owner from day one; they can change the
         // notification address later in widget settings.
         notificationEmail: user.email,
@@ -238,7 +249,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         // website only the operator app host is seeded, and
         // allowlistRequired fail-closes mint/chat until the owner adds
         // their domain in onboarding/settings.
-        allowedDomains: initialAllowedDomains(websiteUrl),
+        allowedDomains: initialAllowedDomains(normalizedWebsiteUrl),
         allowlistRequired: true,
         widgetPaused: false,
         autoOpen: false,
@@ -251,7 +262,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         email,
         name,
         companyName,
-        websiteUrl,
+        websiteUrl: normalizedWebsiteUrl,
       });
 
       syncConfigToPipeline(tenant.id);
@@ -261,17 +272,17 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
       // background crawl job immediately. The HTTP response returns
       // instantly with the job ID so the client can poll progress.
       let crawlJobId: string | null = null;
-      if (websiteUrl && typeof websiteUrl === 'string' && kbJobQueue) {
+      if (normalizedWebsiteUrl && kbJobQueue) {
         try {
           const job = kbJobQueue.enqueueCrawl({
             tenantId: tenant.id,
-            websiteUrl,
+            websiteUrl: normalizedWebsiteUrl,
             maxDepth: 2,
             maxPages: 20,
           });
           crawlJobId = job.id;
           createContextLogger(baseLogger).info(
-            { jobId: job.id, tenantId: tenant.id, url: websiteUrl },
+            { jobId: job.id, tenantId: tenant.id, url: normalizedWebsiteUrl },
             'Dispatched background crawl job on signup',
           );
         } catch (err: any) {

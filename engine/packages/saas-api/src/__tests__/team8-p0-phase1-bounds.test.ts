@@ -177,7 +177,7 @@ describe('bounds — ranked gaps examples only for returned page', () => {
     let exampleQueries = 0;
     const countingDb = {
       query: (sql: string, params?: unknown[]) => {
-        if (sql.includes('SELECT question FROM unanswered_questions')) exampleQueries++;
+        if (sql.includes('substr(question')) exampleQueries++;
         return asyncDb.query(sql, params);
       },
       get: (sql: string, params?: unknown[]) => asyncDb.get(sql, params),
@@ -186,7 +186,9 @@ describe('bounds — ranked gaps examples only for returned page', () => {
     };
     const page = await rankedKnowledgeGapsAsync(countingDb as any, TENANT_A, { limit: 5 });
     expect(page).toHaveLength(5);
-    expect(exampleQueries).toBe(5);
+    // One batched examples query for the whole page (2026-12-23 16:32
+    // slice; was one query per returned gap, i.e. 5 here).
+    expect(exampleQueries).toBe(1);
     expect(page[0].topic).toBe('topic-29');
     expect(page[0].exampleQuestions).toHaveLength(3);
     // Sync twin agrees on the page.

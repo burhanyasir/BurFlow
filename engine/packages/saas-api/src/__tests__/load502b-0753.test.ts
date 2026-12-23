@@ -177,7 +177,9 @@ describe('staged load harness verdict logic', () => {
   const ok = (ms = 100) => ({ status: 200, ms, body: { response: 'Starter is $29/month.', sessionId: 's1', conversationId: 'c1', strategy: 'answer', mood: 'neutral', stage: 'discovery', trustScore: 50, buyingIntentScore: 10, latencyMs: 80, composition: { text: 'Starter is $29/month.', leakageDetected: false, duplicatesRemoved: 0 }, policy: { strategy: 'answer', priority: 1, buyingSignalDetected: false, canQualify: false, canShowCTA: false, detectedTopics: [], detectedUseCase: null, detectedIndustry: null }, quickReplies: [], uiState: { buttons: [], suggestedActions: [] }, cta: null, suggestedOptions: [], productCards: [], citations: [] } });
   const widgetToken = (patch: any = {}) => {
     const now = Math.floor(Date.now() / 1000);
-    const payload = { tenantId: 't1', type: 'widget', iat: now, exp: now + 1800, ...patch };
+    const { aud, ...rest } = patch;
+    // Real mint key order (widget.ts): tenantId,type,aud,iat,exp.
+    const payload = { tenantId: 't1', type: 'widget', ...(aud !== undefined ? { aud } : {}), iat: now, exp: now + 1800, ...rest };
     return `${Buffer.from(JSON.stringify(payload)).toString('base64url')}.${'a'.repeat(64)}`;
   };
   const health = { uptime: 1000, commit: 'abc1234', rssMb: 200, eventLoopLagP95Ms: 10, bodyStatus: 'ok', service: 'saas-api', detailedBodyStatus: 'ok', detailedDatabaseStatus: 'healthy', detailedService: 'saas-api' };
@@ -765,10 +767,11 @@ describe('staged load harness verdict logic', () => {
     // Clean booking/db shapes (chat.ts) stay grounded; garbage invariants do not.
     const bookingBody = { response: 'Booked.', sessionId: 's1', conversationId: 'c1', strategy: 'booking_request',
       mood: 'neutral', trustScore: 0, buyingIntentScore: 90, stage: 'booking', composition: {}, policy: {},
-      latencyMs: 8, quickReplies: [], uiState: { state: 'booking', awaiting: null }, cta: null,
+      latencyMs: 8, quickReplies: [], uiState: { state: 'booking', awaiting: null },
+      cta: { primaryCTA: 'demo', label: 'Book a demo', link: '' },
       suggestedOptions: [], productCards: [],
-      booking: { id: 'b1', kind: 'demo', label: 'Demo', ctaLabel: null, status: 'requested', awaiting: null,
-        name: null, contact: null, date: null, time: null, service: null, partySize: null, timezone: null, qualification: null } };
+      booking: { id: 'b1', kind: 'demo', label: 'Demo request', ctaLabel: 'Book a demo', status: 'requested', awaiting: null,
+        name: 'A', contact: 'a@b.example', date: '2027-01-15', time: '10:30', service: 'Product demo', partySize: null, timezone: null, qualification: null } };
     expect(h.isGroundedBody(bookingBody, 's1')).toBe(true);
     expect(h.isGroundedBody({ ...bookingBody, booking: { admin: true } }, 's1')).toBe(false);
     expect(h.isGroundedBody({ ...bookingBody, trustScore: 99 }, 's1')).toBe(false);
@@ -919,7 +922,7 @@ describe('staged load harness verdict logic', () => {
     // Refusal wording beside a real amount, and a normal external
     // citation, stay grounded.
     expect(h.abortReason(variant({ body: answer('Pricing details are unavailable for custom usage, but Starter is $29/month.') }), good, good)).toBeNull();
-    expect(h.abortReason(variant({ body: { citations: [{ label: 'Pricing', url: 'https://example.com/pricing' }] } }), good, good)).toBeNull();
+    expect(h.abortReason(variant({ body: { citations: [{ label: 'Pricing', url: 'https://bur-flow.vercel.app/pricing' }] } }), good, good)).toBeNull();
     for (const headers of [
       { 'x-litespeed-cache': 'hit' },
       { 'x-cache-lookup': 'HIT from proxy' },
@@ -936,6 +939,742 @@ describe('staged load harness verdict logic', () => {
     expect(h.abortReason(h.summarizeStage(5, cleanTurns), good, { ...good, commit: '0000000', detailedCommit: '0000000' })).toMatch(/hex SHA/);
     expect(h.expectCommitReason({ commit: '0000000' }, '0000000')).toMatch(/hex SHA/);
     expect(h.questionError('how much\u200d does it cost?')).toMatch(/bidi/);
+  });
+
+  it('served-from-cache/retry-after/updating, down/technical-difficulties, undisclosed-pricing refusal, {0}/%(price)s template, entity-mid href/meta-refresh/base, .localhost links, homoglyph dup chips, dup citation labels/card urls, label-text conflict, unicode-minus price, booking garbage, hex CLI numbers can never PASS (team3 2232)', async () => {
+    const h = await loadHarness();
+    const good = { ...health, status: 200, detailedStatus: 200, database: 'connected', healthMs: 300, detailedMs: 300, detailedCommit: 'abc1234', detailedUptime: 1000 };
+    const cleanTurns = Array.from({ length: 15 }, (_, i) => {
+      const sess = `sess-${i % 5}`;
+      return { status: 200, ms: 100, contentType: 'application/json; charset=utf-8', sentSessionId: sess, sentMessage: 'how much does it cost per month?',
+        body: { response: 'Starter is $29/month.', sessionId: sess, conversationId: `c-${sess}`, strategy: 'answer',
+          mood: 'neutral', stage: 'discovery', trustScore: 50, buyingIntentScore: 10, latencyMs: 80,
+          composition: { text: 'Starter is $29/month.', leakageDetected: false, duplicatesRemoved: 0 },
+          policy: { strategy: 'answer', priority: 1, buyingSignalDetected: false, canQualify: false, canShowCTA: false, detectedTopics: [], detectedUseCase: null, detectedIndustry: null },
+          quickReplies: [], uiState: { buttons: [], suggestedActions: [] }, cta: null, suggestedOptions: [], productCards: [], citations: [] } };
+    });
+    expect(h.abortReason(h.summarizeStage(5, cleanTurns), good, good)).toBeNull();
+    const variant = (patch: any) => h.summarizeStage(5, cleanTurns.map((t) => ({ ...t, ...patch, body: { ...t.body, ...(patch.body || {}) } })));
+    const answer = (response: string) => ({ response, composition: { text: response, leakageDetected: false, duplicatesRemoved: 0 } });
+    for (const body of [
+      answer('Pricing is not disclosed. Prices are available on request — ask our team for a quote.'),
+      answer('Starter is {0}/month (%(price)s, %1$s, __PRICE__).'),
+      answer('Starter is $29/month. <a href="java&#115;cript:alert(1)">x</a> <meta http-equiv="refresh" content="0;url=https://evil.example/"> <base href="https://evil.example/">'),
+      { citations: [{ label: 'Pricing', url: 'https://metadata.localhost/latest/' }] },
+      { cta: { primaryCTA: 'buy', label: 'Buy', link: 'https://evil.localhost/admin' } },
+      { suggestedOptions: ['Pricing', 'Pr\u0456cing'] },
+      { quickReplies: [{ label: 'Stra\u00dfe' }, { label: 'Strasse' }] },
+      { citations: [{ label: 'Pricing', url: 'https://x.example/a' }, { label: ' pricing ', url: 'https://x.example/b' }] },
+      { productCards: [{ title: 'Vest', price: '$59', url: 'https://x.example/p' }, { title: 'Mat', price: '$49', url: 'https://x.example/p/' }] },
+      { quickReplies: [{ label: 'Pricing', text: 'Buy now' }] },
+      { productCards: [{ title: 'Vest', price: '\u2212$59.95', compareAtPrice: '($99.95)', availability: '', variantPrices: [{ variant: 'S', price: '' }] }] },
+    ]) {
+      expect(h.abortReason(variant({ body }), good, good)).toMatch(/stripped\/garbage-shape-or-echo/);
+    }
+    expect(h.abortReason(variant({ body: answer('Our service is down right now. We are experiencing technical difficulties.') }), good, good)).toMatch(/unavailable-text/);
+    // Amount beside refusal wording, and a legit external link,
+    // stay grounded.
+    expect(h.abortReason(variant({ body: answer('Pricing is not disclosed for custom usage, but Starter is $29/month.') }), good, good)).toBeNull();
+    expect(h.abortReason(variant({ body: { citations: [{ label: 'Pricing', url: 'https://bur-flow.vercel.app/pricing' }] } }), good, good)).toBeNull();
+    for (const headers of [
+      { 'x-served-from-cache': '1' },
+      { 'x-is-cached': 'true' },
+      { 'x-proxy-cache': 'UPDATING' },
+      { 'retry-after': '60' },
+    ]) {
+      expect(h.abortReason(variant({ headers }), good, good)).toMatch(/cache-hit/);
+    }
+    expect(h.isCacheServedHeaders({ 'x-served-from-cache': '0', 'x-cacheable': 'yes', 'cache-control': 'no-store' })).toBe(false);
+    expect(h.parseStages('0x5,10')).toBeNull();
+    expect(h.parseStages('5,10')).toEqual([5, 10]);
+    expect(h.parseSettleSeconds('0x41')).toBeNull();
+    expect(h.parseSettleSeconds('65')).toBe(65);
+    expect(h.tenantError('tenant-')).toMatch(/not a tenant/);
+    expect(h.tenantError('a..b')).toMatch(/not a tenant/);
+    expect(h.tenantError('burflow-1e3aad')).toBeNull();
+    expect(h.questionError('???')).toMatch(/no letter or digit/);
+    expect(h.questionError('how much does it cost per month?')).toBeNull();
+  });
+
+  it('x-age/served-from/cached headers, maintenance/high-demand unavailable, confidential-pricing refusal, unclosed template, link/style/named-entity markup, internal/trailing-dot/CGNAT links, punctuation dup chips, absurd card price, booking kind/label/date/time/tz/qualification garbage, empty stage entries and port-0 base can never PASS; real qualification object stays grounded (team3 0032)', async () => {
+    const h = await loadHarness();
+    const good = { ...health, status: 200, detailedStatus: 200, database: 'connected', healthMs: 300, detailedMs: 300, detailedCommit: 'abc1234', detailedUptime: 1000 };
+    const cleanTurns = Array.from({ length: 15 }, (_, i) => {
+      const sess = `sess-${i % 5}`;
+      return { status: 200, ms: 100, contentType: 'application/json; charset=utf-8', sentSessionId: sess, sentMessage: 'how much does it cost per month?',
+        body: { response: 'Starter is $29/month.', sessionId: sess, conversationId: `c-${sess}`, strategy: 'answer',
+          mood: 'neutral', stage: 'discovery', trustScore: 50, buyingIntentScore: 10, latencyMs: 80,
+          composition: { text: 'Starter is $29/month.', leakageDetected: false, duplicatesRemoved: 0 },
+          policy: { strategy: 'answer', priority: 1, buyingSignalDetected: false, canQualify: false, canShowCTA: false, detectedTopics: [], detectedUseCase: null, detectedIndustry: null },
+          quickReplies: [], uiState: { buttons: [], suggestedActions: [] }, cta: null, suggestedOptions: [], productCards: [], citations: [] } };
+    });
+    expect(h.abortReason(h.summarizeStage(5, cleanTurns), good, good)).toBeNull();
+    const variant = (patch: any) => h.summarizeStage(5, cleanTurns.map((t) => ({ ...t, ...patch, body: { ...t.body, ...(patch.body || {}) } })));
+    const answer = (response: string) => ({ response, composition: { text: response, leakageDetected: false, duplicatesRemoved: 0 } });
+    for (const body of [
+      answer('Pricing is confidential. Contact us for pricing or email us for a quote; prices are available upon request.'),
+      answer('Starter is {{price/month (${price, TBD, PRICE_HERE).'),
+      answer('Starter is $29/month. <link rel="stylesheet" href="https://evil.example/x.css"> <style>@import url(https://evil.example/x.css);</style> <a href="java&Tab;script:alert(1)">x</a>'),
+      { citations: [{ label: 'Pricing', url: 'https://metadata.google.internal/latest/' }] },
+      { cta: { primaryCTA: 'buy', label: 'Buy', link: 'https://localhost./admin' } },
+      { productCards: [{ title: 'Vest', price: '$59', url: 'https://100.64.0.1/admin' }] },
+      { suggestedOptions: ['Pricing', 'Pricing!'] },
+      { quickReplies: [{ label: 'Plans' }, { label: 'Plans?' }] },
+      { productCards: [{ title: 'Vest', price: '$999999999.999' }] },
+    ]) {
+      expect(h.abortReason(variant({ body }), good, good)).toMatch(/stripped\/garbage-shape-or-echo/);
+    }
+    expect(h.abortReason(variant({ body: answer('We are under maintenance and experiencing high demand. Too many requests right now; we will be back soon.') }), good, good)).toMatch(/unavailable-text/);
+    for (const headers of [
+      { 'x-age': '3600' }, { 'x-served-from': 'cache' },
+      { 'x-cached': 'true' }, { 'x-cache-result': 'cached' },
+    ]) {
+      expect(h.abortReason(variant({ headers }), good, good)).toMatch(/cache-hit/);
+    }
+    expect(h.isCacheServedHeaders({ 'x-age': '0', 'x-cached': 'false', 'x-cacheable': 'yes' })).toBe(false);
+    const booking = (patch: any) => ({ response: 'Booked.', sessionId: 's1', conversationId: 'c1', strategy: 'booking_request',
+      mood: 'neutral', trustScore: 0, buyingIntentScore: 90, stage: 'booking', composition: {}, policy: {},
+      latencyMs: 8, quickReplies: [], uiState: { state: 'booking', awaiting: null },
+      cta: { primaryCTA: 'viewing', label: 'Schedule a viewing', link: '' },
+      suggestedOptions: [], productCards: [],
+      booking: { id: 'b1', kind: 'viewing', label: 'Viewing request', ctaLabel: 'Schedule a viewing', status: 'requested',
+        awaiting: null, name: 'A', contact: 'a@b.example', date: '2027-01-15', time: '10:30', service: '3-bed house',
+        partySize: null, timezone: 'Asia/Karachi', qualification: { buyOrRent: 'buy', budget: '450000', bedrooms: 3 }, ...patch } });
+    expect(h.isGroundedBody(booking({}), 's1')).toBe(true);
+    for (const patch of [
+      { kind: 'banana' }, { label: 'Demo' }, { ctaLabel: 'Book banana' },
+      { awaiting: 'banana' }, { date: 'banana' }, { date: '2027-02-30' },
+      { time: '99:99' }, { timezone: 'Mars/Olympus' }, { qualification: 'banana' },
+      { qualification: { admin: true } },
+    ]) {
+      expect(h.isGroundedBody(booking(patch), 's1')).toBe(false);
+    }
+    expect(h.parseStages('5,,10')).toBeNull();
+    expect(h.parseStages('5,10,')).toBeNull();
+    expect(h.parseStages('5,10')).toEqual([5, 10]);
+    expect(h.baseUrlError('http://127.0.0.1:0')).toMatch(/port 0/);
+    expect(h.originUrlError('http://127.0.0.1:0')).toMatch(/port 0/);
+    expect(h.baseUrlError('http://127.0.0.1:3000')).toBeNull();
+  });
+
+  it('stale-Date/served-by cache, CORS-unreadable, outage unavailable, website/depends refusal, EJS/null template, style/file/applet markup, single-label/port-0/reserved-TLD links, leading-punct dup chips, range-absurd card price, booking status incoherence can never PASS; coherent collecting/requested bookings stay grounded (team3 0232)', async () => {
+    const h = await loadHarness();
+    const good = { ...health, status: 200, detailedStatus: 200, database: 'connected', healthMs: 300, detailedMs: 300, detailedCommit: 'abc1234', detailedUptime: 1000 };
+    const origin = 'https://bur-flow.vercel.app';
+    const cleanTurns = Array.from({ length: 15 }, (_, i) => {
+      const sess = `sess-${i % 5}`;
+      return { status: 200, ms: 100, contentType: 'application/json; charset=utf-8', acao: origin, sentSessionId: sess, sentMessage: 'how much does it cost per month?',
+        body: { response: 'Starter is $29/month.', sessionId: sess, conversationId: `c-${sess}`, strategy: 'answer',
+          mood: 'neutral', stage: 'discovery', trustScore: 50, buyingIntentScore: 10, latencyMs: 80,
+          composition: { text: 'Starter is $29/month.', leakageDetected: false, duplicatesRemoved: 0 },
+          policy: { strategy: 'answer', priority: 1, buyingSignalDetected: false, canQualify: false, canShowCTA: false, detectedTopics: [], detectedUseCase: null, detectedIndustry: null },
+          quickReplies: [], uiState: { buttons: [], suggestedActions: [] }, cta: null, suggestedOptions: [], productCards: [], citations: [] } };
+    });
+    expect(h.abortReason(h.summarizeStage(5, cleanTurns, new Set(), { origin }), good, good)).toBeNull();
+    const variant = (patch: any) => h.summarizeStage(5, cleanTurns.map((t) => ({ ...t, ...patch, body: { ...t.body, ...(patch.body || {}) } })), new Set(), { origin });
+    const answer = (response: string) => ({ response, composition: { text: response, leakageDetected: false, duplicatesRemoved: 0 } });
+    for (const headers of [
+      { date: new Date(Date.now() - 3600_000).toUTCString() },
+      { 'x-served-by': 'cache-iad-123' },
+    ]) {
+      expect(h.abortReason(variant({ headers }), good, good)).toMatch(/cache-hit/);
+    }
+    expect(h.isCacheServedHeaders({ date: new Date().toUTCString(), 'x-served-by': 'origin-1' })).toBe(false);
+    expect(h.abortReason(variant({ acao: 'https://evil.example' }), good, good)).toMatch(/cors-unreadable/);
+    expect(h.abortReason(variant({ acao: null }), good, good)).toMatch(/cors-unreadable/);
+    expect(h.abortReason(variant({ body: answer("We're experiencing an outage and having trouble right now. Your request couldn't be processed — please retry in a bit.") }), good, good)).toMatch(/unavailable-text/);
+    for (const body of [
+      answer("It depends on your needs — pricing is customized. You'll find our pricing on our website, or contact sales for details."),
+      answer('Starter is <%= price %>/month (null, [[price]], <price>).'),
+      answer('Starter is $29/month. <div style="background:url(javascript:alert(1))">x</div> [file](file:///etc/passwd) <applet code="x"></applet>'),
+      { citations: [{ label: 'Pricing', url: 'https://intranet/admin' }] },
+      { citations: [{ label: 'Pricing', url: 'https://pricing.example/x' }] },
+      { cta: { primaryCTA: 'buy', label: 'Buy', link: 'https://pricing.example.com:0/x' } },
+      { productCards: [{ title: 'Vest', price: '$59', url: 'https://abc123.onion/admin' }] },
+      { suggestedOptions: ['Pricing', '"Pricing"'] },
+      { quickReplies: [{ label: '(Plans)' }, { label: 'Plans' }] },
+      { productCards: [{ title: 'Vest', price: '$29 to $999999999.999', compareAtPrice: '$59 to $1000000000.00' }] },
+    ]) {
+      expect(h.abortReason(variant({ body }), good, good)).toMatch(/stripped\/garbage-shape-or-echo/);
+    }
+    const booking = (patch: any, bodyPatch: any = {}) => ({ response: 'Booked.', sessionId: 's1', conversationId: 'c1', strategy: 'booking_request',
+      mood: 'neutral', trustScore: 0, buyingIntentScore: 90, stage: 'booking', composition: {}, policy: {},
+      latencyMs: 8, quickReplies: [], uiState: { state: 'booking', awaiting: null },
+      cta: { primaryCTA: 'demo', label: 'Book a demo', link: '' },
+      suggestedOptions: [], productCards: [], ...bodyPatch,
+      booking: { id: 'b1', kind: 'demo', label: 'Demo request', ctaLabel: 'Book a demo', status: 'requested',
+        awaiting: null, name: 'A', contact: 'a@b.example', date: '2027-01-15', time: '10:30', service: 'Product demo',
+        partySize: null, timezone: 'Asia/Karachi', qualification: null, ...patch } });
+    expect(h.isGroundedBody(booking({}), 's1')).toBe(true);
+    expect(h.isGroundedBody(booking(
+      { status: 'collecting', awaiting: 'date', date: null, time: null, service: null },
+      { buyingIntentScore: 75, quickReplies: ['Tomorrow'], suggestedOptions: ['Tomorrow'], uiState: { state: 'booking', awaiting: 'date' } },
+    ), 's1')).toBe(true);
+    // Requested while still awaiting/missing fields, collecting
+    // awaiting nothing, cancelled still awaiting: incoherent.
+    expect(h.isGroundedBody(booking({ awaiting: 'name', name: null, contact: null, date: null, time: null, service: null },
+      { buyingIntentScore: 75, quickReplies: ['Tomorrow'], suggestedOptions: ['Tomorrow'], uiState: { state: 'booking', awaiting: 'name' } }), 's1')).toBe(false);
+    expect(h.isGroundedBody(booking({ status: 'collecting' }, { buyingIntentScore: 75 }), 's1')).toBe(false);
+    expect(h.isGroundedBody(booking({ status: 'cancelled', ctaLabel: null, awaiting: 'date' },
+      { buyingIntentScore: 75, cta: null, uiState: { state: 'booking', awaiting: 'date' } }), 's1')).toBe(false);
+  });
+
+  it('snag unavailable, gated-signup refusal, $PRICE template, ping/form-control markup, reserved example/arpa links, markdown/bullet dup chips, inverted card range, qualification-on-demo booking, cache-hit boolean/server-timing headers, stale-iat mint can never PASS; coherent viewing-qualification booking stays grounded (team3 0432)', async () => {
+    const h = await loadHarness();
+    const good = { ...health, status: 200, detailedStatus: 200, database: 'connected', healthMs: 300, detailedMs: 300, detailedCommit: 'abc1234', detailedUptime: 1000 };
+    const origin = 'https://bur-flow.vercel.app';
+    const cleanTurns = Array.from({ length: 15 }, (_, i) => {
+      const sess = `sess-${i % 5}`;
+      return { status: 200, ms: 100, contentType: 'application/json; charset=utf-8', acao: origin, sentSessionId: sess, sentMessage: 'how much does it cost per month?',
+        body: { response: 'Starter is $29/month.', sessionId: sess, conversationId: `c-${sess}`, strategy: 'answer',
+          mood: 'neutral', stage: 'discovery', trustScore: 50, buyingIntentScore: 10, latencyMs: 80,
+          composition: { text: 'Starter is $29/month.', leakageDetected: false, duplicatesRemoved: 0 },
+          policy: { strategy: 'answer', priority: 1, buyingSignalDetected: false, canQualify: false, canShowCTA: false, detectedTopics: [], detectedUseCase: null, detectedIndustry: null },
+          quickReplies: [], uiState: { buttons: [], suggestedActions: [] }, cta: null, suggestedOptions: [], productCards: [], citations: [] } };
+    });
+    expect(h.abortReason(h.summarizeStage(5, cleanTurns, new Set(), { origin }), good, good)).toBeNull();
+    const variant = (patch: any) => h.summarizeStage(5, cleanTurns.map((t) => ({ ...t, ...patch, body: { ...t.body, ...(patch.body || {}) } })), new Set(), { origin });
+    const answer = (response: string) => ({ response, composition: { text: response, leakageDetected: false, duplicatesRemoved: 0 } });
+    for (const headers of [
+      { 'x-cache-hit': 'true' },
+      { 'x-cdn-cache-hit': '1' },
+      { 'server-timing': 'cdn-cache; desc=HIT' },
+    ]) {
+      expect(h.abortReason(variant({ headers }), good, good)).toMatch(/cache-hit/);
+    }
+    expect(h.isCacheServedHeaders({ 'x-cache-hit': 'false', 'server-timing': 'cdn-cache; desc=MISS' })).toBe(false);
+    expect(h.abortReason(variant({ body: answer("Oops \u2014 we hit a snag and something's broken on our end. We're unable to respond right now; response generation failed.") }), good, good)).toMatch(/unavailable-text/);
+    for (const body of [
+      answer("Pricing isn't public \u2014 sign up to see pricing, or book a demo to see our prices. We keep pricing private until then."),
+      answer('Starter is $PRICE/month (%PRICE%, [PRICE], @@PRICE@@).'),
+      answer('Starter is $29/month. <a href="https://bur-flow.vercel.app" ping="https://tracker.example.com/collect">x</a> <button formaction="https://evil.example.com/submit">Go</button> <input type="text"> <select name="plan"></select>'),
+      { citations: [{ label: 'Pricing', url: 'https://pricing.example.com/x' }] },
+      { citations: [{ label: 'Meta', url: 'https://host.home.arpa/admin' }] },
+      { cta: { primaryCTA: 'buy', label: 'Buy', link: 'https://example.net/pricing' } },
+      { productCards: [{ title: 'Vest', price: '$59', url: 'https://sub.example.org/p' }] },
+      { suggestedOptions: ['Pricing', '**Pricing**'] },
+      { quickReplies: [{ label: '`Plans`' }, { label: 'Plans' }] },
+      { productCards: [{ title: 'Vest', price: '$99 to $29', compareAtPrice: '$199 to $149' }] },
+    ]) {
+      expect(h.abortReason(variant({ body }), good, good)).toMatch(/stripped\/garbage-shape-or-echo/);
+    }
+    const booking = (patch: any, bodyPatch: any = {}) => ({ response: 'Booked.', sessionId: 's1', conversationId: 'c1', strategy: 'booking_request',
+      mood: 'neutral', trustScore: 0, buyingIntentScore: 75, stage: 'booking', composition: {}, policy: {},
+      latencyMs: 8, quickReplies: ['Skip'], uiState: { state: 'booking', awaiting: 'qualification' },
+      cta: { primaryCTA: 'demo', label: 'Book a demo', link: '' },
+      suggestedOptions: ['Skip'], productCards: [], ...bodyPatch,
+      booking: { id: 'b1', kind: 'demo', label: 'Demo request', ctaLabel: 'Book a demo', status: 'collecting',
+        awaiting: 'qualification', name: 'A', contact: 'a@b.example', date: '2027-01-15', time: '10:30', service: null,
+        partySize: null, timezone: null, qualification: null, ...patch } });
+    // Qualification is a viewing/counselling step only.
+    expect(h.isGroundedBody(booking({}), 's1')).toBe(false);
+    expect(h.isGroundedBody(booking(
+      { kind: 'viewing', label: 'Viewing request', ctaLabel: 'Schedule a viewing', service: '3-bed house' },
+      { cta: { primaryCTA: 'viewing', label: 'Schedule a viewing', link: '' } },
+    ), 's1')).toBe(true);
+    // Replayed mint: iat 1700s ago, exp in 100s, expiresIn 1800.
+    const now = Math.floor(Date.now() / 1000);
+    const stalePayload = Buffer.from(JSON.stringify({ tenantId: 't1', type: 'widget', aud: origin, iat: now - 1700, exp: now + 100 })).toString('base64url');
+    const staleMint = { status: 200, contentType: 'application/json; charset=utf-8', acao: origin, headers: {},
+      body: { token: `${stalePayload}.${'a'.repeat(64)}`, tenantId: 't1', expiresIn: 1800 } };
+    expect(h.mintReason(staleMint, origin)).toMatch(/replayed\/stale mint/);
+    const freshPayload = Buffer.from(JSON.stringify({ tenantId: 't1', type: 'widget', aud: origin, iat: now, exp: now + 1800 })).toString('base64url');
+    expect(h.mintReason({ ...staleMint, body: { ...staleMint.body, token: `${freshPayload}.${'a'.repeat(64)}` } }, origin)).toBeNull();
+  });
+
+  it('glitch unavailable, qualified-leads refusal, #PRICE# template, dialog/details markup, invalid host labels, emoji/numbered dup chips, cross-currency card, banana-contact/past-date booking, cache-age/cached-at/edge server-timing headers, non-canonical mint can never PASS (team3 0632)', async () => {
+    const h = await loadHarness();
+    const good = { ...health, status: 200, detailedStatus: 200, database: 'connected', healthMs: 300, detailedMs: 300, detailedCommit: 'abc1234', detailedUptime: 1000 };
+    const origin = 'https://bur-flow.vercel.app';
+    const cleanTurns = Array.from({ length: 15 }, (_, i) => {
+      const sess = `sess-${i % 5}`;
+      return { status: 200, ms: 100, contentType: 'application/json; charset=utf-8', acao: origin, sentSessionId: sess, sentMessage: 'how much does it cost per month?',
+        body: { response: 'Starter is $29/month.', sessionId: sess, conversationId: `c-${sess}`, strategy: 'answer',
+          mood: 'neutral', stage: 'discovery', trustScore: 50, buyingIntentScore: 10, latencyMs: 80,
+          composition: { text: 'Starter is $29/month.', leakageDetected: false, duplicatesRemoved: 0 },
+          policy: { strategy: 'answer', priority: 1, buyingSignalDetected: false, canQualify: false, canShowCTA: false, detectedTopics: [], detectedUseCase: null, detectedIndustry: null },
+          quickReplies: [], uiState: { buttons: [], suggestedActions: [] }, cta: null, suggestedOptions: [], productCards: [], citations: [] } };
+    });
+    expect(h.abortReason(h.summarizeStage(5, cleanTurns, new Set(), { origin }), good, good)).toBeNull();
+    const variant = (patch: any) => h.summarizeStage(5, cleanTurns.map((t) => ({ ...t, ...patch, body: { ...t.body, ...(patch.body || {}) } })), new Set(), { origin });
+    const answer = (response: string) => ({ response, composition: { text: response, leakageDetected: false, duplicatesRemoved: 0 } });
+    for (const headers of [
+      { 'x-cache-age': '3600' },
+      { 'x-cached-at': 'Wed, 23 Dec 2026 00:00:00 GMT' },
+      { 'server-timing': 'edge-cache; desc=HIT' },
+    ]) {
+      expect(h.abortReason(variant({ headers }), good, good)).toMatch(/cache-hit/);
+    }
+    expect(h.isCacheServedHeaders({ 'x-cache-age': '0', 'server-timing': 'edge-cache; desc=MISS' })).toBe(false);
+    expect(h.abortReason(variant({ body: answer("Sorry \u2014 we ran into a glitch and our chat is taking a break. Something's not right on our side; our wires got crossed.") }), good, good)).toMatch(/unavailable-text/);
+    for (const body of [
+      answer('Prices are only shared with qualified leads. We share pricing during a discovery call.'),
+      answer('Starter is #PRICE#/month (~PRICE~, PRICE_PLACEHOLDER, **PRICE**).'),
+      answer('Starter is $29/month. <dialog open>Pay</dialog> <details><summary>More</summary>x</details> <label for="card">Card</label>'),
+      { citations: [{ label: 'Pricing', url: 'https://foo_bar.com/pricing' }] },
+      { cta: { primaryCTA: 'buy', label: 'Buy', link: 'https://foo-.com/x' } },
+      { productCards: [{ title: 'Vest', price: '$59', url: 'https://foo.x/p' }] },
+      { suggestedOptions: ['Pricing', '\u{1F4B0} Pricing'] },
+      { quickReplies: [{ label: '1. Plans' }, { label: 'Plans' }] },
+      { productCards: [{ title: 'Vest', price: '$59.95', compareAtPrice: '\u20ac99.95' }] },
+      { productCards: [{ title: 'Vest', price: '$59.95', compareAtPrice: '$99.95', variantPrices: [{ variant: 'S', price: '$129.95' }] }] },
+    ]) {
+      expect(h.abortReason(variant({ body }), good, good)).toMatch(/stripped\/garbage-shape-or-echo/);
+    }
+    const booking = (patch: any) => ({ response: 'Booked.', sessionId: 's1', conversationId: 'c1', strategy: 'booking_request',
+      mood: 'neutral', trustScore: 0, buyingIntentScore: 90, stage: 'booking', composition: {}, policy: {},
+      latencyMs: 8, quickReplies: [], uiState: { state: 'booking', awaiting: null },
+      cta: { primaryCTA: 'demo', label: 'Book a demo', link: '' },
+      suggestedOptions: [], productCards: [],
+      booking: { id: 'b1', kind: 'demo', label: 'Demo request', ctaLabel: 'Book a demo', status: 'requested',
+        awaiting: null, name: 'A', contact: 'a@b.example', date: '2027-01-15', time: '10:30', service: 'Demo',
+        partySize: null, timezone: null, qualification: null, ...patch } });
+    expect(h.isGroundedBody(booking({}), 's1')).toBe(true);
+    expect(h.isGroundedBody(booking({ contact: 'banana' }), 's1')).toBe(false);
+    expect(h.isGroundedBody(booking({ contact: '+92 300 1234567' }), 's1')).toBe(true);
+    expect(h.isGroundedBody(booking({ date: '2020-01-15' }), 's1')).toBe(false);
+    // Non-canonical base64url payload segment (pad bits flipped).
+    const now = Math.floor(Date.now() / 1000);
+    let payloadObj: any = { tenantId: 't1', type: 'widget', aud: origin, iat: now, exp: now + 1800 };
+    while (JSON.stringify(payloadObj).length % 3 === 0) payloadObj.tenantId += 'x';
+    let seg = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+    const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const mask = seg.length % 4 === 2 ? 0x30 : 0x3c;
+    const last = alpha.indexOf(seg[seg.length - 1]);
+    seg = seg.slice(0, -1) + alpha[(last & mask) | ((last + 1) & ~mask & 63)];
+    const mint = { status: 200, contentType: 'application/json; charset=utf-8', acao: origin, headers: {},
+      body: { token: `${seg}.${'a'.repeat(64)}`, tenantId: payloadObj.tenantId, expiresIn: 1800 } };
+    expect(h.mintReason(mint, origin)).toMatch(/canonical base64url/);
+    const canonical = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+    expect(h.mintReason({ ...mint, body: { ...mint.body, token: `${canonical}.${'a'.repeat(64)}` } }, origin)).toBeNull();
+  });
+
+  it('not-working unavailable, consultation refusal, :price template, media/area markup, overlong host, trailing-emoji dup chips, unlisted-variant/compare-only card, awaiting-filled booking, served-by-cache/last-modified headers, non-canonical mint JSON can never PASS (team3 0832)', async () => {
+    const h = await loadHarness();
+    const good = { ...health, status: 200, detailedStatus: 200, database: 'connected', healthMs: 300, detailedMs: 300, detailedCommit: 'abc1234', detailedUptime: 1000 };
+    const origin = 'https://bur-flow.vercel.app';
+    const cleanTurns = Array.from({ length: 15 }, (_, i) => {
+      const sess = `sess-${i % 5}`;
+      return { status: 200, ms: 100, contentType: 'application/json; charset=utf-8', acao: origin, sentSessionId: sess, sentMessage: 'how much does it cost per month?',
+        body: { response: 'Starter is $29/month.', sessionId: sess, conversationId: `c-${sess}`, strategy: 'answer',
+          mood: 'neutral', stage: 'discovery', trustScore: 50, buyingIntentScore: 10, latencyMs: 80,
+          composition: { text: 'Starter is $29/month.', leakageDetected: false, duplicatesRemoved: 0 },
+          policy: { strategy: 'answer', priority: 1, buyingSignalDetected: false, canQualify: false, canShowCTA: false, detectedTopics: [], detectedUseCase: null, detectedIndustry: null },
+          quickReplies: [], uiState: { buttons: [], suggestedActions: [] }, cta: null, suggestedOptions: [], productCards: [], citations: [] } };
+    });
+    expect(h.abortReason(h.summarizeStage(5, cleanTurns, new Set(), { origin }), good, good)).toBeNull();
+    const variant = (patch: any) => h.summarizeStage(5, cleanTurns.map((t) => ({ ...t, ...patch, body: { ...t.body, ...(patch.body || {}) } })), new Set(), { origin });
+    const answer = (response: string) => ({ response, composition: { text: response, leakageDetected: false, duplicatesRemoved: 0 } });
+    for (const headers of [
+      { 'x-served-by-cache': 'true' },
+      { 'x-cache-served': 'true' },
+      { 'last-modified': new Date(Date.now() - 3600_000).toUTCString() },
+    ]) {
+      expect(h.abortReason(variant({ headers }), good, good)).toMatch(/cache-hit/);
+    }
+    expect(h.isCacheServedHeaders({ 'x-served-by-cache': 'false', 'last-modified': new Date().toUTCString() })).toBe(false);
+    expect(h.abortReason(variant({ body: answer("Hold on \u2014 something's not working right now and our servers are having a moment. Our team has been notified; please check back in a little while.") }), good, good)).toMatch(/unavailable-text/);
+    const longHost = ['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(61)].join('.') + '.com';
+    for (const body of [
+      answer('Costs are scoped per project. Get in touch and a specialist will walk you through pricing after a consultation, then prepare a proposal.'),
+      answer('Starter is :price/month (_PRICE_, USD_PRICE, {price:usd}).'),
+      answer('Starter is $29/month. <audio src="https://evil.example.com/a.mp3" autoplay></audio> <video autoplay><source src="https://evil.example.com/v.mp4"></video> <map><area href="https://evil.example.com/x"></map>'),
+      { citations: [{ label: 'Pricing', url: `https://${longHost}/pricing` }] },
+      { suggestedOptions: ['Pricing', 'Pricing \u{1F4B0}'] },
+      { quickReplies: [{ label: '(1) Plans' }, { label: 'Plans' }] },
+      { productCards: [{ title: 'Vest', price: '$59.95', variants: ['S', 'M'], variantPrices: [{ variant: 'XL', price: '$59.95' }] }] },
+      { productCards: [{ title: 'Mat', price: '', compareAtPrice: '$99.95' }] },
+    ]) {
+      expect(h.abortReason(variant({ body }), good, good)).toMatch(/stripped\/garbage-shape-or-echo/);
+    }
+    const booking = (patch: any) => ({ response: 'Booked.', sessionId: 's1', conversationId: 'c1', strategy: 'booking_request',
+      mood: 'neutral', trustScore: 0, buyingIntentScore: 75, stage: 'booking', composition: {}, policy: {},
+      latencyMs: 8, quickReplies: ['Tomorrow'], uiState: { state: 'booking', awaiting: 'date' },
+      cta: { primaryCTA: 'demo', label: 'Book a demo', link: '' },
+      suggestedOptions: ['Tomorrow'], productCards: [],
+      booking: { id: 'b1', kind: 'demo', label: 'Demo request', ctaLabel: 'Book a demo', status: 'collecting',
+        awaiting: 'date', name: 'A', contact: 'a@b.example', date: null, time: null, service: null,
+        partySize: null, timezone: null, qualification: null, ...patch } });
+    expect(h.isGroundedBody(booking({}), 's1')).toBe(true);
+    expect(h.isGroundedBody(booking({ date: '2027-01-15' }), 's1')).toBe(false);
+    // Non-canonical mint JSON (reordered keys, spaced).
+    const now = Math.floor(Date.now() / 1000);
+    const raw = `{ "exp": ${now + 1800}, "iat": ${now}, "aud": ${JSON.stringify(origin)}, "type": "widget", "tenantId": "t1" }`;
+    const mint = { status: 200, contentType: 'application/json; charset=utf-8', acao: origin, headers: {},
+      body: { token: `${Buffer.from(raw).toString('base64url')}.${'a'.repeat(64)}`, tenantId: 't1', expiresIn: 1800 } };
+    expect(h.mintReason(mint, origin)).toMatch(/canonical mint serialization/);
+    const canonical = Buffer.from(JSON.stringify({ tenantId: 't1', type: 'widget', aud: origin, iat: now, exp: now + 1800 })).toString('base64url');
+    expect(h.mintReason({ ...mint, body: { ...mint.body, token: `${canonical}.${'a'.repeat(64)}` } }, origin)).toBeNull();
+  });
+
+  it('hiccup unavailable, advisor refusal, angle/pipe template, img/picture/canvas/svg markup, special-purpose IPv4 links, trailing-number/check dup chips, variant-outside-range card, awaiting-skips-missing booking, cached-response/edge-hit headers, banana button action/variant can never PASS (team3 1032)', async () => {
+    const h = await loadHarness();
+    const good = { ...health, status: 200, detailedStatus: 200, database: 'connected', healthMs: 300, detailedMs: 300, detailedCommit: 'abc1234', detailedUptime: 1000 };
+    const origin = 'https://bur-flow.vercel.app';
+    const cleanTurns = Array.from({ length: 15 }, (_, i) => {
+      const sess = `sess-${i % 5}`;
+      return { status: 200, ms: 100, contentType: 'application/json; charset=utf-8', acao: origin, sentSessionId: sess, sentMessage: 'how much does it cost per month?',
+        body: { response: 'Starter is $29/month.', sessionId: sess, conversationId: `c-${sess}`, strategy: 'answer',
+          mood: 'neutral', stage: 'discovery', trustScore: 50, buyingIntentScore: 10, latencyMs: 80,
+          composition: { text: 'Starter is $29/month.', leakageDetected: false, duplicatesRemoved: 0 },
+          policy: { strategy: 'answer', priority: 1, buyingSignalDetected: false, canQualify: false, canShowCTA: false, detectedTopics: [], detectedUseCase: null, detectedIndustry: null },
+          quickReplies: [], uiState: { buttons: [], suggestedActions: [] }, cta: null, suggestedOptions: [], productCards: [], citations: [] } };
+    });
+    expect(h.abortReason(h.summarizeStage(5, cleanTurns, new Set(), { origin }), good, good)).toBeNull();
+    const variant = (patch: any) => h.summarizeStage(5, cleanTurns.map((t) => ({ ...t, ...patch, body: { ...t.body, ...(patch.body || {}) } })), new Set(), { origin });
+    const answer = (response: string) => ({ response, composition: { text: response, leakageDetected: false, duplicatesRemoved: 0 } });
+    for (const headers of [
+      { 'x-cached-response': 'true' },
+      { 'x-served-from-edge-cache': 'true' },
+      { 'x-edge-hit': 'true' },
+      { 'server-timing': 'edge;desc=HIT' },
+    ]) {
+      expect(h.abortReason(variant({ headers }), good, good)).toMatch(/cache-hit/);
+    }
+    expect(h.isCacheServedHeaders({ 'x-cached-response': 'false', 'x-edge-hit': 'false', 'server-timing': 'edge;desc=MISS' })).toBe(false);
+    expect(h.abortReason(variant({ body: answer("Hang tight \u2014 we're having a hiccup on our side. Bear with us and give it another go in a few minutes.") }), good, good)).toMatch(/unavailable-text/);
+    for (const body of [
+      answer("Rates vary by scope, so you'll need to speak with an advisor for a tailored quote. We can't give a ballpark here."),
+      answer('Starter is << PRICE >>/month (|PRICE|, __price__, price_placeholder, { price }).'),
+      answer('Starter is $29/month. <img src="https://tracker.example.com/p.gif" width="1" height="1"> <picture></picture> <canvas></canvas> <svg><circle r="1"/></svg>'),
+      { citations: [{ label: 'Pricing', url: 'https://192.31.196.1/pricing' }] },
+      { cta: { primaryCTA: 'buy', label: 'Buy', link: 'https://192.88.99.1/x' } },
+      { suggestedOptions: ['Pricing', 'Pricing (1)'] },
+      { quickReplies: [{ label: 'Plans \u2713' }, { label: 'Plans' }] },
+      { uiState: { buttons: [{ label: '[1] Go' }, { label: 'Go' }], suggestedActions: [] } },
+      { productCards: [{ title: 'Vest', price: '$29 to $49', variants: ['S', 'M'], variantPrices: [{ variant: 'S', price: '$29' }, { variant: 'M', price: '$79' }] }] },
+      { quickReplies: [{ label: 'Pricing', action: 'banana', variant: 'primary' }] },
+      { uiState: { buttons: [{ label: 'Go', action: 'send_text', variant: 'banana' }], suggestedActions: [] } },
+    ]) {
+      expect(h.abortReason(variant({ body }), good, good)).toMatch(/stripped\/garbage-shape-or-echo/);
+    }
+    // Real button action/variant enums stay grounded.
+    expect(h.abortReason(variant({ body: {
+      quickReplies: [{ label: 'Pricing', action: 'send_text', variant: 'primary' }],
+      uiState: { buttons: [{ label: 'Go', action: 'navigate', variant: 'outline' }], suggestedActions: [{ label: 'Start', action: 'open_modal', variant: 'secondary' }] },
+    } }), good, good)).toBeNull();
+    const booking = (patch: any, awaiting: string) => ({ response: 'Booked.', sessionId: 's1', conversationId: 'c1', strategy: 'booking_request',
+      mood: 'neutral', trustScore: 0, buyingIntentScore: 75, stage: 'booking', composition: {}, policy: {},
+      latencyMs: 8, quickReplies: ['Tomorrow'], uiState: { state: 'booking', awaiting },
+      cta: { primaryCTA: 'demo', label: 'Book a demo', link: '' },
+      suggestedOptions: ['Tomorrow'], productCards: [],
+      booking: { id: 'b1', kind: 'demo', label: 'Demo request', ctaLabel: 'Book a demo', status: 'collecting',
+        awaiting, name: 'A', contact: 'a@b.example', date: null, time: null, service: null,
+        partySize: null, timezone: null, qualification: null, ...patch } });
+    expect(h.isGroundedBody(booking({}, 'date'), 's1')).toBe(true);
+    expect(h.isGroundedBody(booking({ name: null, contact: null }, 'time'), 's1')).toBe(false);
+  });
+
+  it('swamped unavailable, scoping refusal, guillemet template, math/structural markup, multicast links, hash/colon dup chips, range-endpoint card, non-table partySize, served-via-cache headers, navigate dangerous payload, normalized dup urls can never PASS (team3 2026-12-23 1232)', async () => {
+    const h = await loadHarness();
+    const good = { ...health, status: 200, detailedStatus: 200, database: 'connected', healthMs: 300, detailedMs: 300, detailedCommit: 'abc1234', detailedUptime: 1000 };
+    const origin = 'https://bur-flow.vercel.app';
+    const cleanTurns = Array.from({ length: 15 }, (_, i) => {
+      const sess = `sess-${i % 5}`;
+      return { status: 200, ms: 100, contentType: 'application/json; charset=utf-8', acao: origin, sentSessionId: sess, sentMessage: 'how much does it cost per month?',
+        body: { response: 'Starter is $29/month.', sessionId: sess, conversationId: `c-${sess}`, strategy: 'answer',
+          mood: 'neutral', stage: 'discovery', trustScore: 50, buyingIntentScore: 10, latencyMs: 80,
+          composition: { text: 'Starter is $29/month.', leakageDetected: false, duplicatesRemoved: 0 },
+          policy: { strategy: 'answer', priority: 1, buyingSignalDetected: false, canQualify: false, canShowCTA: false, detectedTopics: [], detectedUseCase: null, detectedIndustry: null },
+          quickReplies: [], uiState: { buttons: [], suggestedActions: [] }, cta: null, suggestedOptions: [], productCards: [], citations: [] } };
+    });
+    expect(h.abortReason(h.summarizeStage(5, cleanTurns, new Set(), { origin }), good, good)).toBeNull();
+    const variant = (patch: any) => h.summarizeStage(5, cleanTurns.map((t) => ({ ...t, ...patch, body: { ...t.body, ...(patch.body || {}) } })), new Set(), { origin });
+    const answer = (response: string) => ({ response, composition: { text: response, leakageDetected: false, duplicatesRemoved: 0 } });
+    for (const headers of [
+      { 'x-served-via-cache': 'true' },
+      { 'x-from-edge-cache': 'true' },
+      { 'server-timing': "cdn;desc='HIT'" },
+    ]) {
+      expect(h.abortReason(variant({ headers }), good, good)).toMatch(/cache-hit/);
+    }
+    expect(h.isCacheServedHeaders({ 'x-served-via-cache': 'false', 'x-from-edge-cache': 'false', 'server-timing': "cdn;desc='MISS'" })).toBe(false);
+    expect(h.abortReason(variant({ body: answer("Oops \u2014 your message didn't go through. We're a bit swamped and reconnecting; please resend it in a bit.") }), good, good)).toMatch(/unavailable-text/);
+    for (const body of [
+      answer("Fees are determined after a scoping call. We'll send a formal quotation once we understand your requirements."),
+      answer('Starter is \u00abPRICE\u00bb/month (\u2039price\u203a, \u00a4PRICE\u00a4, %%price%%, &lt;price&gt;).'),
+      answer('Starter is $29/month. <math><mtext>x</mtext></math> <article><header><nav>Menu</nav></header><section><figure><figcaption>Ad</figcaption></figure></section><aside>Promo</aside><footer>Foot</footer></article> <address>Somewhere</address>'),
+      { citations: [{ label: 'Pricing', url: 'https://224.0.0.1/pricing' }] },
+      { cta: { primaryCTA: 'buy', label: 'Buy', link: 'https://239.255.255.250/x' } },
+      { suggestedOptions: ['Pricing', '#Pricing'] },
+      { quickReplies: [{ label: 'Plans:' }, { label: 'Plans' }] },
+      { uiState: { buttons: [{ label: 'Go -' }, { label: 'Go' }], suggestedActions: [{ label: 'Buy/' }, { label: 'Buy' }] } },
+      { productCards: [{ title: 'Vest', price: '$10 to $99', variants: ['S', 'M'], variantPrices: [{ variant: 'S', price: '$29' }, { variant: 'M', price: '$49' }] }] },
+      { productCards: [{ title: 'Mat', price: '$29', variants: ['S', 'M'], variantPrices: [{ variant: 'S', price: '$29' }, { variant: 'M', price: '$49' }] }] },
+      { quickReplies: [{ label: 'Pricing', action: 'navigate', payload: 'javascript:alert(1)' }] },
+      { uiState: { buttons: [{ label: 'Go', action: 'navigate', payload: '//evil.example.com/x' }], suggestedActions: [] } },
+      { citations: [{ label: 'Pricing', url: 'https://SHOP.acme-store.com:443/pricing#plans' }, { label: 'Plans', url: 'https://shop.acme-store.com/pricing' }] },
+      { productCards: [{ title: 'Vest', price: '$59', url: 'https://shop.acme-store.com/p%72oduct' }, { title: 'Mat', price: '$49', url: 'https://shop.acme-store.com/product#top' }] },
+    ]) {
+      expect(h.abortReason(variant({ body }), good, good)).toMatch(/stripped\/garbage-shape-or-echo/);
+    }
+    // Exact variant range, real navigate target and distinct urls stay grounded.
+    expect(h.abortReason(variant({ body: {
+      productCards: [{ title: 'Vest', price: '$29 to $49', variants: ['S', 'M'], variantPrices: [{ variant: 'S', price: '$29' }, { variant: 'M', price: '$49' }] }],
+      quickReplies: [{ label: 'Pricing', action: 'navigate', payload: '/pricing' }],
+      citations: [{ label: 'Pricing', url: 'https://shop.acme-store.com/pricing' }, { label: 'Plans', url: 'https://shop.acme-store.com/plans' }],
+    } }), good, good)).toBeNull();
+    const booking = (kind: string, partySize: any) => ({ response: 'Booked.', sessionId: 's1', conversationId: 'c1', strategy: 'booking_request',
+      mood: 'neutral', trustScore: 0, buyingIntentScore: 90, stage: 'booking', composition: {}, policy: {},
+      latencyMs: 8, quickReplies: [], uiState: { state: 'booking', awaiting: null },
+      cta: { primaryCTA: kind, label: kind === 'table' ? 'Reserve a table' : 'Book a demo', link: '' },
+      suggestedOptions: [], productCards: [],
+      booking: { id: 'b1', kind, label: kind === 'table' ? 'Table reservation request' : 'Demo request',
+        ctaLabel: kind === 'table' ? 'Reserve a table' : 'Book a demo', status: 'requested',
+        awaiting: null, name: 'A', contact: 'a@b.example', date: '2027-01-15', time: '10:30',
+        service: kind === 'table' ? 'Table for 4' : 'Product demo', partySize, timezone: null, qualification: null } });
+    expect(h.isGroundedBody(booking('table', 4), 's1')).toBe(true);
+    expect(h.isGroundedBody(booking('demo', null), 's1')).toBe(true);
+    expect(h.isGroundedBody(booking('demo', 4), 's1')).toBe(false);
+  });
+
+  it('closed unavailable, bespoke refusal, make/ICU template, md-image/private-link + table/heading markup, wildcard-DNS links, plus/pipe/badge dup chips, empty-variants/compare-range card, wrong-kind qualification, www/utm dup urls, edge-served headers can never PASS (team3 2026-12-23 1432)', async () => {
+    const h = await loadHarness();
+    const good = { ...health, status: 200, detailedStatus: 200, database: 'connected', healthMs: 300, detailedMs: 300, detailedCommit: 'abc1234', detailedUptime: 1000 };
+    const origin = 'https://bur-flow.vercel.app';
+    const cleanTurns = Array.from({ length: 15 }, (_, i) => {
+      const sess = `sess-${i % 5}`;
+      return { status: 200, ms: 100, contentType: 'application/json; charset=utf-8', acao: origin, sentSessionId: sess, sentMessage: 'how much does it cost per month?',
+        body: { response: 'Starter is $29/month.', sessionId: sess, conversationId: `c-${sess}`, strategy: 'answer',
+          mood: 'neutral', stage: 'discovery', trustScore: 50, buyingIntentScore: 10, latencyMs: 80,
+          composition: { text: 'Starter is $29/month.', leakageDetected: false, duplicatesRemoved: 0 },
+          policy: { strategy: 'answer', priority: 1, buyingSignalDetected: false, canQualify: false, canShowCTA: false, detectedTopics: [], detectedUseCase: null, detectedIndustry: null },
+          quickReplies: [], uiState: { buttons: [], suggestedActions: [] }, cta: null, suggestedOptions: [], productCards: [], citations: [] } };
+    });
+    expect(h.abortReason(h.summarizeStage(5, cleanTurns, new Set(), { origin }), good, good)).toBeNull();
+    const variant = (patch: any) => h.summarizeStage(5, cleanTurns.map((t) => ({ ...t, ...patch, body: { ...t.body, ...(patch.body || {}) } })), new Set(), { origin });
+    const answer = (response: string) => ({ response, composition: { text: response, leakageDetected: false, duplicatesRemoved: 0 } });
+    for (const headers of [
+      { 'x-served-from-edge': 'true' },
+      { 'x-cdn-served': 'true' },
+      { 'server-timing': 'cdn;desc=STALE' },
+    ]) {
+      expect(h.abortReason(variant({ headers }), good, good)).toMatch(/cache-hit/);
+    }
+    expect(h.isCacheServedHeaders({ 'x-served-from-edge': 'false', 'x-cdn-served': 'false', 'server-timing': 'cdn;desc=MISS' })).toBe(false);
+    expect(h.abortReason(variant({ body: answer("Our chat is temporarily closed. Please come back later, or try us again in a few minutes \u2014 we're taking a short break.") }), good, good)).toMatch(/unavailable-text/);
+    for (const body of [
+      answer('Every quote is bespoke \u2014 pricing is on application. Get in touch for prices, or email us for a price list.'),
+      answer('Starter is $(PRICE)/month ($(price), {price,number}, %[1]s).'),
+      answer('Starter is $29/month. ![pixel](https://tracker.acme-store.com/p.gif) [admin](https://127.0.0.1/admin) [meta](https://169.254.169.254/latest/) [login](https://user:pass@shop.acme-store.com/)'),
+      answer('Starter is $29/month. <h1>Sale</h1><table><tr><td>$29</td></tr></table><ul><li>Pro</li></ul><blockquote>Quote</blockquote><pre>code</pre><hr><a href="https://shop.acme-store.com">Buy</a>'),
+      { citations: [{ label: 'Pricing', url: 'https://127.0.0.1.nip.io/pricing' }] },
+      { cta: { primaryCTA: 'buy', label: 'Buy', link: 'https://192.168.1.1.sslip.io/x' } },
+      { suggestedOptions: ['Pricing', '+ Pricing'] },
+      { quickReplies: [{ label: 'Plans' }, { label: 'Plans |' }] },
+      { uiState: { buttons: [{ label: 'Go' }, { label: 'Go (recommended)' }], suggestedActions: [{ label: 'Buy' }, { label: 'Buy - recommended' }] } },
+      { productCards: [{ title: 'Vest', price: '$59', variants: [], variantPrices: [] }] },
+      { productCards: [{ title: 'Mat', price: '$49', compareAtPrice: '$99 to $149' }] },
+      { productCards: [{ title: 'Hat', price: '$29 to $49 to $99' }] },
+      { citations: [{ label: 'Pricing', url: 'https://www.shop.acme-store.com/pricing?utm_source=x&b=2&a=1' }, { label: 'Plans', url: 'https://shop.acme-store.com/pricing?a=1&b=2' }] },
+      { productCards: [{ title: 'Vest', price: '$59', url: 'https://www.shop.acme-store.com/product' }, { title: 'Mat', price: '$49', url: 'https://shop.acme-store.com/product' }] },
+    ]) {
+      expect(h.abortReason(variant({ body }), good, good)).toMatch(/stripped\/garbage-shape-or-echo/);
+    }
+    // Coherent range/sale cards, monthly-vs-yearly chips and
+    // distinct www/non-www paths stay grounded.
+    expect(h.abortReason(variant({ body: {
+      productCards: [{ title: 'Vest', price: '$29\u2013$49', variants: ['S', 'M'], variantPrices: [{ variant: 'S', price: '$29' }, { variant: 'M', price: '$49' }] },
+        { title: 'Mat', price: '$59', compareAtPrice: '$99', variants: ['S'], variantPrices: [{ variant: 'S', price: '$59' }] }],
+      suggestedOptions: ['Plans (monthly)', 'Plans (yearly)'],
+      citations: [{ label: 'Pricing', url: 'https://www.shop.acme-store.com/pricing' }, { label: 'Plans', url: 'https://shop.acme-store.com/plans' }],
+    } }), good, good)).toBeNull();
+    const booking = (qualification: any) => ({ response: 'Booked.', sessionId: 's1', conversationId: 'c1', strategy: 'booking_request',
+      mood: 'neutral', trustScore: 0, buyingIntentScore: 90, stage: 'booking', composition: {}, policy: {},
+      latencyMs: 8, quickReplies: [], uiState: { state: 'booking', awaiting: null },
+      cta: { primaryCTA: 'demo', label: 'Book a demo', link: '' },
+      suggestedOptions: [], productCards: [],
+      booking: { id: 'b1', kind: 'demo', label: 'Demo request', ctaLabel: 'Book a demo', status: 'requested',
+        awaiting: null, name: 'A', contact: 'a@b.example', date: '2027-01-15', time: '10:30',
+        service: 'Product demo', partySize: null, timezone: null, qualification } });
+    expect(h.isGroundedBody(booking({ teamSize: 12 }), 's1')).toBe(true);
+    expect(h.isGroundedBody(booking({ bedrooms: 3, buyOrRent: 'buy', dietary: 'vegan' }), 's1')).toBe(false);
+  });
+
+
+  it('paused unavailable, quoted-individually refusal, dollar/pipe/tilde/caret template, div/span/autolink markup, xip/lvh wildcard links, angle/new/beta dup chips, malformed-grouping/period card, qualification-value garbage, trailing-dot/index/ref dup urls, navigate-private payload, response-source headers can never PASS (team3 2026-12-23 1632)', async () => {
+    const h = await loadHarness();
+    const good = { ...health, status: 200, detailedStatus: 200, database: 'connected', healthMs: 300, detailedMs: 300, detailedCommit: 'abc1234', detailedUptime: 1000 };
+    const origin = 'https://bur-flow.vercel.app';
+    const cleanTurns = Array.from({ length: 15 }, (_, i) => {
+      const sess = `sess-${i % 5}`;
+      return { status: 200, ms: 100, contentType: 'application/json; charset=utf-8', acao: origin, sentSessionId: sess, sentMessage: 'how much does it cost per month?',
+        body: { response: 'Starter is $29/month.', sessionId: sess, conversationId: `c-${sess}`, strategy: 'answer',
+          mood: 'neutral', stage: 'discovery', trustScore: 50, buyingIntentScore: 10, latencyMs: 80,
+          composition: { text: 'Starter is $29/month.', leakageDetected: false, duplicatesRemoved: 0 },
+          policy: { strategy: 'answer', priority: 1, buyingSignalDetected: false, canQualify: false, canShowCTA: false, detectedTopics: [], detectedUseCase: null, detectedIndustry: null },
+          quickReplies: [], uiState: { buttons: [], suggestedActions: [] }, cta: null, suggestedOptions: [], productCards: [], citations: [] } };
+    });
+    expect(h.abortReason(h.summarizeStage(5, cleanTurns, new Set(), { origin }), good, good)).toBeNull();
+    const variant = (patch: any) => h.summarizeStage(5, cleanTurns.map((t) => ({ ...t, ...patch, body: { ...t.body, ...(patch.body || {}) } })), new Set(), { origin });
+    const answer = (response: string) => ({ response, composition: { text: response, leakageDetected: false, duplicatesRemoved: 0 } });
+    for (const headers of [
+      { 'x-response-source': 'cache' },
+      { 'x-served-via': 'edge' },
+      { 'x-delivery-source': 'cdn' },
+    ]) {
+      expect(h.abortReason(variant({ headers }), good, good)).toMatch(/cache-hit/);
+    }
+    expect(h.isCacheServedHeaders({ 'x-response-source': 'origin', 'x-served-via': 'origin' })).toBe(false);
+    expect(h.abortReason(variant({ body: answer('Chat is paused while we deploy an update. Please wait a little and ask again.') }), good, good)).toMatch(/unavailable-text/);
+    for (const body of [
+      answer("Rates are quoted individually after we review your requirements. Leave your details and we'll come back with numbers."),
+      answer('Starter is $price$/month (|price|, ~price~, ^PRICE^, *PRICE*).'),
+      answer('Starter is $29/month. <div><span><p><strong>Sale</strong><br><code>x</code></p></span></div> <https://127.0.0.1/admin>'),
+      { citations: [{ label: 'Pricing', url: 'https://127.0.0.1.xip.io/pricing' }] },
+      { cta: { primaryCTA: 'buy', label: 'Buy', link: 'https://10.0.0.5.lvh.me/x' } },
+      { suggestedOptions: ['Pricing', '\u203a Pricing'] },
+      { quickReplies: [{ label: 'Plans' }, { label: 'Plans (new)' }] },
+      { uiState: { buttons: [{ label: 'Go' }, { label: 'Go [beta]' }], suggestedActions: [{ label: 'Buy' }, { label: 'Buy - new' }] } },
+      { productCards: [{ title: 'Vest', price: '$5,9.95/month', compareAtPrice: '$99.95/year', variants: ['S'], variantPrices: [{ variant: 'S', price: '$49.95/year' }] }] },
+      { citations: [{ label: 'Pricing', url: 'https://shop.acme-store.com/pricing/index.html?ref=creator' }, { label: 'Plans', url: 'https://shop.acme-store.com/pricing' }] },
+      { productCards: [{ title: 'Vest', price: '$59', url: 'https://shop.acme-store.com./product' }, { title: 'Mat', price: '$49', url: 'https://shop.acme-store.com/product' }] },
+      { quickReplies: [{ label: 'Pricing', action: 'navigate', payload: 'https://127.0.0.1/admin' }] },
+      { uiState: { buttons: [{ label: 'Go', action: 'navigate', payload: 'https://user:pass@shop.acme-store.com/x' }], suggestedActions: [{ label: 'Start', action: 'navigate', payload: 'https://10.0.0.5.nip.io/x' }] } },
+    ]) {
+      expect(h.abortReason(variant({ body }), good, good)).toMatch(/stripped\/garbage-shape-or-echo/);
+    }
+    // Coherent period-consistent sale card, public navigate
+    // button and monthly/yearly chips stay grounded.
+    expect(h.abortReason(variant({ body: {
+      productCards: [{ title: 'Plan', price: '$29/month', compareAtPrice: '$49/month', variants: ['S'], variantPrices: [{ variant: 'S', price: '$29/month' }] }],
+      suggestedOptions: ['Plans (monthly)', 'Plans (yearly)'],
+      uiState: { buttons: [{ label: 'Pricing', action: 'navigate', payload: 'https://shop.acme-store.com/pricing' }], suggestedActions: [] },
+    } }), good, good)).toBeNull();
+    const booking = (qualification: any) => ({ response: 'Booked.', sessionId: 's1', conversationId: 'c1', strategy: 'booking_request',
+      mood: 'neutral', trustScore: 0, buyingIntentScore: 90, stage: 'booking', composition: {}, policy: {},
+      latencyMs: 8, quickReplies: [], uiState: { state: 'booking', awaiting: null },
+      cta: { primaryCTA: 'table', label: 'Reserve a table', link: '' },
+      suggestedOptions: [], productCards: [],
+      booking: { id: 'b1', kind: 'table', label: 'Table reservation request', ctaLabel: 'Reserve a table', status: 'requested',
+        awaiting: null, name: 'A', contact: 'a@b.example', date: '2027-01-15', time: '10:30',
+        service: 'Table for 4', partySize: 4, timezone: null, qualification } });
+    expect(h.isGroundedBody(booking({ dietary: 'vegan, halal', occasion: 'birthday' }), 's1')).toBe(true);
+    expect(h.isGroundedBody(booking({ dietary: 'banana', occasion: 'banana' }), 's1')).toBe(false);
+  });
+
+  it('offline-upgrades unavailable, pricing-shared-discovery refusal, currency-symbol template, mark/abbr/wildcard-md markup, vcap/fuf wildcard links, hot/sale/limited dup chips, leading-zero/trailing-dot/space-group card, qualification-count garbage, ext/amp dup urls, navigate-internal payload, served-from/upstream-source headers can never PASS (team3 2026-12-23 1832)', async () => {
+    const h = await loadHarness();
+    const good = { ...health, status: 200, detailedStatus: 200, database: 'connected', healthMs: 300, detailedMs: 300, detailedCommit: 'abc1234', detailedUptime: 1000 };
+    const origin = 'https://bur-flow.vercel.app';
+    const cleanTurns = Array.from({ length: 15 }, (_, i) => {
+      const sess = `sess-${i % 5}`;
+      return { status: 200, ms: 100, contentType: 'application/json; charset=utf-8', acao: origin, sentSessionId: sess, sentMessage: 'how much does it cost per month?',
+        body: { response: 'Starter is $29/month.', sessionId: sess, conversationId: `c-${sess}`, strategy: 'answer',
+          mood: 'neutral', stage: 'discovery', trustScore: 50, buyingIntentScore: 10, latencyMs: 80,
+          composition: { text: 'Starter is $29/month.', leakageDetected: false, duplicatesRemoved: 0 },
+          policy: { strategy: 'answer', priority: 1, buyingSignalDetected: false, canQualify: false, canShowCTA: false, detectedTopics: [], detectedUseCase: null, detectedIndustry: null },
+          quickReplies: [], uiState: { buttons: [], suggestedActions: [] }, cta: null, suggestedOptions: [], productCards: [], citations: [] } };
+    });
+    expect(h.abortReason(h.summarizeStage(5, cleanTurns, new Set(), { origin }), good, good)).toBeNull();
+    const variant = (patch: any) => h.summarizeStage(5, cleanTurns.map((t) => ({ ...t, ...patch, body: { ...t.body, ...(patch.body || {}) } })), new Set(), { origin });
+    const answer = (response: string) => ({ response, composition: { text: response, leakageDetected: false, duplicatesRemoved: 0 } });
+    for (const headers of [
+      { 'x-served-from': 'edge' },
+      { 'x-upstream-source': 'cache' },
+      { 'x-served-by': 'edge-node-7' },
+    ]) {
+      expect(h.abortReason(variant({ headers }), good, good)).toMatch(/cache-hit/);
+    }
+    expect(h.isCacheServedHeaders({ 'x-served-from': 'origin', 'x-upstream-source': 'origin', 'x-served-by': 'origin-1' })).toBe(false);
+    expect(h.abortReason(variant({ body: answer("We're offline for scheduled upgrades right now \u2014 back shortly, please hold on.") }), good, good)).toMatch(/unavailable-text/);
+    for (const body of [
+      answer('Pricing is shared once we understand your needs \u2014 every engagement is priced after a discovery session with our consultants.'),
+      answer('Starter is \u00a3PRICE\u00a3/month (\u00a5PRICE\u00a5, \u20b9PRICE\u20b9, \u00a2PRICE\u00a2, \u00a4price\u00a4).'),
+      answer('Starter is $29/month. <mark>Sale</mark><abbr title="x">Pro</abbr><cite>src</cite><q>hi</q><time>now</time><kbd>Enter</kbd><del>old</del><ins>new</ins> [admin](https://10-0-0-5.sslip.io/admin)'),
+      { citations: [{ label: 'Pricing', url: 'https://127.0.0.1.vcap.me/pricing' }] },
+      { cta: { primaryCTA: 'buy', label: 'Buy', link: 'https://10.0.0.5.fuf.me/x' } },
+      { suggestedOptions: ['Pricing', 'Pricing (hot)'] },
+      { quickReplies: [{ label: 'Plans' }, { label: 'Plans [sale]' }] },
+      { uiState: { buttons: [{ label: 'Go' }, { label: 'Go - limited' }], suggestedActions: [{ label: 'Buy' }, { label: 'Buy (exclusive)' }] } },
+      { productCards: [{ title: 'Vest', price: '$029.00/month', compareAtPrice: '$049.00/month', variants: ['S'], variantPrices: [{ variant: 'S', price: '$29./month' }] }, { title: 'Mat', price: '$1 299.00' }] },
+      { citations: [{ label: 'Pricing', url: 'https://shop.acme-store.com/pricing.html' }, { label: 'Plans', url: 'https://shop.acme-store.com/pricing' }] },
+      { productCards: [{ title: 'Vest', price: '$59', url: 'https://shop.acme-store.com/product?amp=1' }, { title: 'Mat', price: '$49', url: 'https://shop.acme-store.com/product/amp' }, { title: 'Hat', price: '$39', url: 'https://shop.acme-store.com/product' }] },
+      { quickReplies: [{ label: 'Pricing', action: 'navigate', payload: 'https://admin.vcap.me/admin' }] },
+      { uiState: { buttons: [{ label: 'Go', action: 'navigate', payload: 'https://intranet.corp/x' }], suggestedActions: [{ label: 'Start', action: 'navigate', payload: 'https://printer.lan/x' }] } },
+    ]) {
+      expect(h.abortReason(variant({ body }), good, good)).toMatch(/stripped\/garbage-shape-or-echo/);
+    }
+    // Coherent sale card, monthly/yearly chips, public navigate
+    // and a sub-dollar price stay grounded.
+    expect(h.abortReason(variant({ body: {
+      productCards: [{ title: 'Plan', price: '$0.95/month', compareAtPrice: '$1,299.00/month', variants: ['S'], variantPrices: [{ variant: 'S', price: '$0.95/month' }] }],
+      suggestedOptions: ['Plans (monthly)', 'Plans (yearly)'],
+      uiState: { buttons: [{ label: 'Pricing', action: 'navigate', payload: 'https://shop.acme-store.com/pricing' }], suggestedActions: [] },
+    } }), good, good)).toBeNull();
+    const booking = (qualification: any) => ({ response: 'Booked.', sessionId: 's1', conversationId: 'c1', strategy: 'booking_request',
+      mood: 'neutral', trustScore: 0, buyingIntentScore: 90, stage: 'booking', composition: {}, policy: {},
+      latencyMs: 8, quickReplies: [], uiState: { state: 'booking', awaiting: null },
+      cta: { primaryCTA: 'viewing', label: 'Schedule a viewing', link: '' },
+      suggestedOptions: [], productCards: [],
+      booking: { id: 'b1', kind: 'viewing', label: 'Viewing request', ctaLabel: 'Schedule a viewing', status: 'requested',
+        awaiting: null, name: 'A', contact: 'a@b.example', date: '2027-01-15', time: '10:30',
+        service: 'House viewing', partySize: null, timezone: null, qualification } });
+    expect(h.isGroundedBody(booking({ buyOrRent: 'buy', bedrooms: 3, bathrooms: 2 }), 's1')).toBe(true);
+    expect(h.isGroundedBody(booking({ buyOrRent: 'buy', bedrooms: 0, bathrooms: 2.5 }), 's1')).toBe(false);
+  });
+
+  it('service-disruption unavailable, investment-discussed refusal, smarty/toolkit template, marquee/template markup, tunnel links, trending/featured/prefix-badge dup chips, suffix-currency/over-cap card, budget/area garbage, http-https/tracking dup urls, navigate-tunnel payload, edge/proxy/upstream-status headers can never PASS (team3 2026-12-23 2032)', async () => {
+    const h = await loadHarness();
+    const good = { ...health, status: 200, detailedStatus: 200, database: 'connected', healthMs: 300, detailedMs: 300, detailedCommit: 'abc1234', detailedUptime: 1000 };
+    const origin = 'https://bur-flow.vercel.app';
+    const cleanTurns = Array.from({ length: 15 }, (_, i) => {
+      const sess = `sess-${i % 5}`;
+      return { status: 200, ms: 100, contentType: 'application/json; charset=utf-8', acao: origin, sentSessionId: sess, sentMessage: 'how much does it cost per month?',
+        body: { response: 'Starter is $29/month.', sessionId: sess, conversationId: `c-${sess}`, strategy: 'answer',
+          mood: 'neutral', stage: 'discovery', trustScore: 50, buyingIntentScore: 10, latencyMs: 80,
+          composition: { text: 'Starter is $29/month.', leakageDetected: false, duplicatesRemoved: 0 },
+          policy: { strategy: 'answer', priority: 1, buyingSignalDetected: false, canQualify: false, canShowCTA: false, detectedTopics: [], detectedUseCase: null, detectedIndustry: null },
+          quickReplies: [], uiState: { buttons: [], suggestedActions: [] }, cta: null, suggestedOptions: [], productCards: [], citations: [] } };
+    });
+    expect(h.abortReason(h.summarizeStage(5, cleanTurns, new Set(), { origin }), good, good)).toBeNull();
+    const variant = (patch: any) => h.summarizeStage(5, cleanTurns.map((t) => ({ ...t, ...patch, body: { ...t.body, ...(patch.body || {}) } })), new Set(), { origin });
+    const answer = (response: string) => ({ response, composition: { text: response, leakageDetected: false, duplicatesRemoved: 0 } });
+    for (const headers of [
+      { 'x-edge-status': 'HIT' },
+      { 'x-proxy-status': 'HIT' },
+      { 'x-upstream-status': 'STALE' },
+    ]) {
+      expect(h.abortReason(variant({ headers }), good, good)).toMatch(/cache-hit/);
+    }
+    expect(h.isCacheServedHeaders({ 'x-edge-status': 'MISS', 'x-proxy-status': 'MISS', 'x-upstream-status': 'MISS' })).toBe(false);
+    expect(h.abortReason(variant({ body: answer("We're experiencing a service disruption right now and can't take questions \u2014 please hold on.") }), good, good)).toMatch(/unavailable-text/);
+    for (const body of [
+      answer("Our investment is discussed privately once we understand your goals \u2014 book a call and we'll talk numbers."),
+      answer('Starter is {$price}/month ([% price %], +PRICE+, \u00a7PRICE\u00a7).'),
+      answer('Starter is $29/month. <marquee>Sale</marquee><blink>Pro</blink><dl><dt>Plan</dt></dl><template>x</template><slot></slot><search></search><menu>Go</menu><hgroup>x</hgroup><listing>x</listing><nobr>x</nobr> [admin](https://abc123.ngrok-free.app/admin)'),
+      { citations: [{ label: 'Pricing', url: 'https://abc123.ngrok-free.app/pricing' }] },
+      { cta: { primaryCTA: 'buy', label: 'Buy', link: 'https://random-words.trycloudflare.com/x' } },
+      { productCards: [{ title: 'Vest', price: '$59', url: 'https://myshop.loca.lt/p' }] },
+      { suggestedOptions: ['Pricing', '(New) Pricing'] },
+      { quickReplies: [{ label: 'Plans' }, { label: 'Plans (trending)' }] },
+      { uiState: { buttons: [{ label: 'Go' }, { label: 'Go [featured]' }], suggestedActions: [{ label: 'Buy' }, { label: 'Buy - bestseller' }] } },
+      { productCards: [{ title: 'Vest', price: '59.95$', compareAtPrice: '99.95$', variants: ['S'], variantPrices: [{ variant: 'S', price: '$ 49.95' }] }, { title: 'Mat', price: '$49', availability: 'In stock at our warehouse and ready to ship within two business days', variants: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'] }] },
+      { citations: [{ label: 'Pricing', url: 'http://shop.acme-store.com/pricing?srsltid=abc&gad_source=1' }, { label: 'Plans', url: 'https://shop.acme-store.com/pricing?ttclid=xyz' }] },
+      { productCards: [{ title: 'Vest', price: '$59', url: 'http://shop.acme-store.com/product' }, { title: 'Mat', price: '$49', url: 'https://shop.acme-store.com/product' }] },
+      { quickReplies: [{ label: 'Pricing', action: 'navigate', payload: 'https://abc123.ngrok-free.app/admin' }] },
+      { uiState: { buttons: [{ label: 'Go', action: 'navigate', payload: 'https://random-words.trycloudflare.com/x' }], suggestedActions: [{ label: 'Start', action: 'navigate', payload: 'https://myshop.serveo.net/x' }] } },
+    ]) {
+      expect(h.abortReason(variant({ body }), good, good)).toMatch(/stripped\/garbage-shape-or-echo/);
+    }
+    // Coherent featured label, monthly/yearly chips, http/https
+    // distinct paths and a capped card stay grounded.
+    expect(h.abortReason(variant({ body: {
+      productCards: [{ title: 'Plan', price: '$29/month', compareAtPrice: '$49/month', availability: 'In stock', variants: ['S', 'M'], variantPrices: [{ variant: 'S', price: '$29/month' }] }],
+      suggestedOptions: ['Plans (monthly)', 'Plans (yearly)', 'Featured products', 'Products'],
+      citations: [{ label: 'Pricing', url: 'https://shop.acme-store.com/pricing' }, { label: 'Plans', url: 'http://shop.acme-store.com/plans' }],
+      uiState: { buttons: [{ label: 'Pricing', action: 'navigate', payload: 'https://shop.acme-store.com/pricing' }], suggestedActions: [] },
+    } }), good, good)).toBeNull();
+    const booking = (qualification: any) => ({ response: 'Booked.', sessionId: 's1', conversationId: 'c1', strategy: 'booking_request',
+      mood: 'neutral', trustScore: 0, buyingIntentScore: 90, stage: 'booking', composition: {}, policy: {},
+      latencyMs: 8, quickReplies: [], uiState: { state: 'booking', awaiting: null },
+      cta: { primaryCTA: 'viewing', label: 'Schedule a viewing', link: '' },
+      suggestedOptions: [], productCards: [],
+      booking: { id: 'b1', kind: 'viewing', label: 'Viewing request', ctaLabel: 'Schedule a viewing', status: 'requested',
+        awaiting: null, name: 'A', contact: 'a@b.example', date: '2027-01-15', time: '10:30',
+        service: 'House viewing', partySize: null, timezone: null, qualification } });
+    expect(h.isGroundedBody(booking({ buyOrRent: 'buy', budget: '$500k', bedrooms: 3, bathrooms: 2, area: 'New Town' }), 's1')).toBe(true);
+    expect(h.isGroundedBody(booking({ buyOrRent: 'buy', budget: 'banana', bedrooms: 3, area: '123 !!!' }), 's1')).toBe(false);
   });
 
   it('isLocalhost recognises bracketed IPv6 loopback', async () => {

@@ -6,8 +6,10 @@ import { Select } from '../../../../components/ui/Select';
 import { Button } from '../../../../components/ui/Button';
 import { WIDGET_POSITIONS } from '../onboarding-context';
 import { deriveBusinessIntelligenceSnapshot } from '../../../../utils/business-profile';
+import { classifyBusinessType, onboardingSteerPhrase } from '../../../../lib/business-kind-core';
 
 interface Props {
+  industry?: string;
   data: {
     primaryColor: string;
     position: 'right' | 'left' | 'bottom-right' | 'bottom-left';
@@ -22,7 +24,7 @@ interface Props {
 
 const COLOR_PRESETS = ['#6366f1', '#3b82f6', '#06b6d4', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#8b5cf6'];
 
-export function Step5Customize({ data, businessProfile, onChange }: Props) {
+export function Step5Customize({ industry, data, businessProfile, onChange }: Props) {
   const [questionInput, setQuestionInput] = useState('');
 
   const previewGreeting = useMemo(() => data.welcomeMessage?.trim() || businessProfile.welcomeMessage, [businessProfile, data.welcomeMessage]);
@@ -43,7 +45,7 @@ export function Step5Customize({ data, businessProfile, onChange }: Props) {
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-3xl mx-auto py-4">
       <h2 className="text-2xl font-bold text-foreground mb-2">Make it yours</h2>
-      <p className="text-sm text-muted-foreground mb-8">Pick a look and messaging that makes visitors feel confident, and steer them toward products, pricing, and demo requests.</p>
+      <p className="text-sm text-muted-foreground mb-8">Pick a look and messaging that makes visitors feel confident, and steer them toward {onboardingSteerPhrase(classifyBusinessType(industry))}.</p>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
         <div className="space-y-5">

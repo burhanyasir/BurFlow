@@ -19,4 +19,5 @@ Write-Host ""
 Write-Host "============================================" -ForegroundColor Cyan
 
 $env:PORT = $port
+$env:NODE_ENV = "development"
 node server.js

@@ -1,6 +1,7 @@
 import type { Lead } from '@conversation-engine/saas-core';
 import { crmOf } from './lead-crm';
 import { recordedRevenue } from './revenue-attribution';
+import { intentWordForKind, type BusinessKind } from './order-feed';
 
 /**
  * Lead score explanation, freshness decay and value.
@@ -48,7 +49,7 @@ function expectedValueOf(lead: Lead): LeadValue | null {
   return { amount: Math.round(amount * 100) / 100, currency, basis: 'team_estimate' };
 }
 
-export function explainLeadScore(lead: Lead, now: Date = new Date()): LeadScoring {
+export function explainLeadScore(lead: Lead, now: Date = new Date(), kind: BusinessKind = 'unknown'): LeadScoring {
   const crm = crmOf(lead);
   const reasons: string[] = [];
 
@@ -57,9 +58,10 @@ export function explainLeadScore(lead: Lead, now: Date = new Date()): LeadScorin
   else if (lead.qualificationStatus === 'disqualified') reasons.push('Disqualified');
   else reasons.push('Not yet qualified');
 
-  if (lead.buyingIntent === 'high') reasons.push('High buying intent');
-  else if (lead.buyingIntent === 'medium') reasons.push('Medium buying intent');
-  else reasons.push('Low buying intent');
+  const intentWord = intentWordForKind(kind);
+  if (lead.buyingIntent === 'high') reasons.push(`High ${intentWord} intent`);
+  else if (lead.buyingIntent === 'medium') reasons.push(`Medium ${intentWord} intent`);
+  else reasons.push(`Low ${intentWord} intent`);
 
   const contact: string[] = [];
   if (lead.email) contact.push('email');

@@ -48,6 +48,14 @@ function includeBookingsFor(deps: AutopilotDeps, tenantId: string): boolean {
   return !deps.db || resolveTenantBusinessKind(deps.db, tenantId) !== 'store';
 }
 
+/** Owner words for the ROI booking/demo count, per kind — the
+ *  report text (dry-run + scheduled email) must match the
+ *  dashboard's bookingRequestsLabel, not call SaaS demos bookings. */
+function bookingRequestsLabelFor(deps: AutopilotDeps, tenantId: string): string {
+  return deps.db && resolveTenantBusinessKind(deps.db, tenantId) === 'saas'
+    ? 'Demo requests' : 'Booking requests';
+}
+
 export function getAutopilotConfig(deps: AutopilotDeps, tenantId: string): AutopilotConfig {
   return sanitizeAutopilotConfig(settingsOf(deps.tenantRepo, tenantId).autopilot || {}, DEFAULT_AUTOPILOT_CONFIG);
 }
@@ -162,7 +170,7 @@ async function sendRoiReport(deps: AutopilotDeps, tenantId: string, now = new Da
     monthlyCost: config.roi.monthlyCost,
     currency: config.roi.currency,
     now,
-    includeBookings: includeBookingsFor(deps, tenantId),
+    includeBookings: includeBookingsFor(deps, tenantId), bookingRequestsLabel: bookingRequestsLabelFor(deps, tenantId),
   });
   const text = renderRoiReportText(report, tenant?.name || 'your workspace');
   const send = deps.sendEmail || ((payload: EmailPayload) => getEmailService().send(payload));
@@ -323,7 +331,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
           entries, leads, periodDays: config.roi.periodDays,
           avgDealValue: config.roi.avgDealValue, closeRatePct: config.roi.closeRatePct,
           monthlyCost: config.roi.monthlyCost, currency: config.roi.currency,
-          includeBookings: includeBookingsFor(deps, tenantId),
+          includeBookings: includeBookingsFor(deps, tenantId), bookingRequestsLabel: bookingRequestsLabelFor(deps, tenantId),
         }),
       });
     } catch (err) {
@@ -387,7 +395,14 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     const tone: DraftTone = req.body.tone === 'professional' || req.body.tone === 'concise' ? req.body.tone : 'friendly';
     const messages = deps.messageRepo.listByConversation(conversation.id, 1, 500).messages;
     const lead = deps.leadRepo.findBySession(req.tenantId!, conversation.sessionId);
-    res.json(buildCopilotDrafts(conversation, messages, lead, tone));
+    // Per-type topic gate (same rule as the ROI booking count):
+    // known store gets no booking draft topic, known booking/SaaS
+    // gets no store stock/shipping topic, unknown keeps both.
+    const kind = deps.db ? resolveTenantBusinessKind(deps.db, req.tenantId!) : 'unknown';
+    res.json(buildCopilotDrafts(conversation, messages, lead, tone, {
+      includeBookingTopic: kind !== 'store',
+      includeStoreAvailabilityTopic: kind === 'store' || kind === 'unknown',
+    }));
   });
 
   router.get('/channels', staff, (req: Request, res: Response) => {
@@ -577,7 +592,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
       entries, leads, periodDays,
       avgDealValue: config.roi.avgDealValue, closeRatePct: config.roi.closeRatePct,
       monthlyCost: config.roi.monthlyCost, currency: config.roi.currency,
-      includeBookings: includeBookingsFor(deps, tenantId),
+      includeBookings: includeBookingsFor(deps, tenantId), bookingRequestsLabel: bookingRequestsLabelFor(deps, tenantId),
     });
     const tenant = deps.tenantRepo.findById(tenantId);
     res.json({ report, text: renderRoiReportText(report, tenant?.name || 'your workspace'), schedule: config.roi });
@@ -592,7 +607,7 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
         entries, leads, periodDays: config.roi.periodDays,
         avgDealValue: config.roi.avgDealValue, closeRatePct: config.roi.closeRatePct,
         monthlyCost: config.roi.monthlyCost, currency: config.roi.currency,
-        includeBookings: includeBookingsFor(deps, tenantId),
+        includeBookings: includeBookingsFor(deps, tenantId), bookingRequestsLabel: bookingRequestsLabelFor(deps, tenantId),
       });
       const tenant = deps.tenantRepo.findById(tenantId);
       return res.json({ dryRun: true, report, text: renderRoiReportText(report, tenant?.name || 'your workspace') });

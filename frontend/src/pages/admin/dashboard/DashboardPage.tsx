@@ -17,7 +17,7 @@ import { useSessions, useAnalytics, fetchActionInbox, type ActionInbox, type Act
 import { isAdmin } from '../../../lib/rbac';
 import { funnelLabel } from '../../../types/conversation-intelligence';
 import { useOnboarding } from '../../../hooks/useOnboarding';
-import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, type BusinessKind } from '../../../lib/business-kind';
+import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, peopleNoun, personNoun, waitingPeopleLabel, type BusinessKind } from '../../../lib/business-kind';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { rateOrNull, coverageOrNull, countOrNull } from './dashboardMetrics';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
@@ -67,7 +67,7 @@ function plainStageLabel(stage: string, kind: BusinessKind): string {
       return readyToActLabel(kind);
     case 'customer': return 'Became a customer';
     case 'support': return 'Needed help';
-    default: return funnelLabel(stage);
+    default: return funnelLabel(stage, kind);
   }
 }
 
@@ -208,7 +208,7 @@ export default function DashboardPage() {
   // only linked for users who can open them (same rule as the nav).
   const attentionTiles: Array<{ kind: ActionKind; label: string; href: string; icon: ReactNode; count: number }> = inbox
     ? [
-        { kind: 'handoff' as ActionKind, label: 'Customers waiting for you', href: '/agent', icon: <UserRound className="size-4" />, count: inbox.counts.handoff },
+        { kind: 'handoff' as ActionKind, label: waitingPeopleLabel(kind), href: '/agent', icon: <UserRound className="size-4" />, count: inbox.counts.handoff },
         ...(bookingVisible
           ? [{
               kind: 'booking' as ActionKind,
@@ -254,12 +254,12 @@ export default function DashboardPage() {
     : inboxError
       ? `Here's how ${workspaceName} is doing this week.`
       : !dashboard?.widgetInstalled && !onboardingLoading
-        ? 'Put chat on your website so customers can start talking to your agent.'
+        ? `Put chat on your website so ${peopleNoun(kind)} can start talking to your agent.`
         : chatsThisWeek > 0
           ? `Your agent handled ${chatsThisWeek} chat${chatsThisWeek === 1 ? '' : 's'} this week${attentionTotal === 0 ? ' and nothing needs you right now' : ''}.`
           : totalSessions > 0
             ? `No chats yet this week${attentionTotal === 0 ? ' — and nothing needs you right now' : ''}.`
-            : 'Chat is live on your website and waiting for the first customer.';
+            : `Chat is live on your website and waiting for the first ${personNoun(kind)}.`;
 
   const attentionSection = inboxError && !inbox ? (
     <Panel className="mb-6">
@@ -360,7 +360,7 @@ export default function DashboardPage() {
             icon={<MessageSquare className="size-6" />}
             title="Your results will appear here"
             body={bookingVisible
-              ? `Once chat is on your website and customers start using it, you will see their chats, leads and ${kind === 'saas' ? 'demo requests' : 'bookings'} here.`
+              ? `Once chat is on your website and ${peopleNoun(kind)} start using it, you will see their chats, leads and ${kind === 'saas' ? 'demo requests' : 'bookings'} here.`
               : 'Once chat is on your website and customers start using it, you will see their chats, questions and sign-ups here.'}
             actions={
               <DashButton onClick={() => navigate(nextSetupStep.href)}>
@@ -461,7 +461,7 @@ export default function DashboardPage() {
               <PanelHead title="Where chats got to" sub="How far each chat went" className="mb-0" />
               {funnel.length === 0 ? (
                 <p className="mt-6 text-sm text-muted-foreground">
-                  {sessionsKnown ? 'No customer chats yet.' : 'Chats could not be loaded right now.'}
+                  {sessionsKnown ? `No ${personNoun(kind)} chats yet.` : 'Chats could not be loaded right now.'}
                 </p>
               ) : (
                 <div className="mt-5 space-y-3.5">

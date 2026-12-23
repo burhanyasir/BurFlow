@@ -7,6 +7,7 @@ import { TenantPolicy } from './types';
 import { TAKEOVER_ACKNOWLEDGEMENT } from '@conversation-engine/saas-core';
 import { KnowledgeBaseProvider, PayloadValidationError, UpstreamLLMError, resolveCapabilityProfile, optionAllowedForCapability, detectCrisis } from '@conversation-engine/conversation-orchestrator';
 import type { CrisisDetection } from '@conversation-engine/conversation-orchestrator';
+import { randomUUID } from 'crypto';
 
 export interface PipelineInput {
   message: string;
@@ -86,7 +87,9 @@ async function acquireSessionLock(tenantId: string, sessionId: string): Promise<
   while (sessionLocks.has(sessionId)) {
     const remaining = waitDeadline - Date.now();
     if (remaining <= 0) {
-      console.warn(`[ORCH] session lock wait exceeded ${SESSION_LOCK_WAIT_MS}ms for ${sessionId.slice(-8)} — proceeding unlocked`);
+      // No session-id suffix: client-chosen ids can be short, so the
+      // last 8 chars could be most/all of a bearer credential.
+      console.warn(`[ORCH] session lock wait exceeded ${SESSION_LOCK_WAIT_MS}ms for tenant ${tenantId} — proceeding unlocked`);
       break;
     }
     await Promise.race([
@@ -122,7 +125,10 @@ export async function executePipeline(input: PipelineInput): Promise<PipelineRes
   // Acquire per-session lock to prevent concurrent state corruption
   const releaseLock = await acquireSessionLock(tenantId, sessionId);
   try {
-  const traceId = `${sessionId.slice(-8)}-${Date.now() % 10000}`;
+  // Random trace id — deriving it from the session id put a slice of
+  // a bearer credential (all of it, for short client-chosen ids) in
+  // every ORCH log line and in the returned result.
+  const traceId = `${randomUUID().slice(0, 8)}-${Date.now() % 10000}`;
 
   // Step 1: Load conversation state
   const state = stateManager.getOrCreate(sessionId, tenantId, policy);

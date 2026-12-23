@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { track } from '../../lib/analytics';
 import { API_BASE } from '../../lib/api-client';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
+import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 
 export function ExitIntentPopup() {
   const [isVisible, setIsVisible] = useState(false);
@@ -18,6 +19,7 @@ export function ExitIntentPopup() {
   // restore focus to where the visitor was on dismiss. Previously there
   // was no dialog role, no Escape and no trap at all.
   useFocusTrap(dialogRef, isVisible);
+  useBodyScrollLock(isVisible);
 
   // Success swap unmounts the focused submit button; re-home focus to the
   // panel instead of dropping it to <body> with the dialog still open.
@@ -104,11 +106,8 @@ export function ExitIntentPopup() {
       if (e.key === 'Escape') handleDismiss();
     };
     document.addEventListener('keydown', onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     return () => {
       document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prevOverflow;
     };
     // handleDismiss only flips state + session flag; safe to rebind per show.
     // eslint-disable-next-line react-hooks/exhaustive-deps

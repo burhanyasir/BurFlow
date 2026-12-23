@@ -2,6 +2,7 @@ import { type HTMLAttributes } from 'react';
 import { cn } from '../../../utils/cn';
 import { DashboardChartCard } from '../DashboardChartCard';
 import { Zap, BarChart3, CalendarDays } from 'lucide-react';
+import { progressAttrs } from '../../../hooks/progressCore';
 
 export interface PlanInfo {
   // null = billing data unavailable; render "—", never a fake
@@ -31,6 +32,8 @@ export function DashboardUsageBillingSection({
   const usagePct = plan.usageThisMonth !== null && plan.usageLimit !== null && plan.usageLimit > 0
     ? Math.round((plan.usageThisMonth / plan.usageLimit) * 100)
     : null;
+  // Label + x/y + % text adjacent; bar decorative, unknown => no fill.
+  const usageBar = progressAttrs(usagePct ?? -1, 100, undefined, true);
 
   return (
     <DashboardChartCard title="Usage & Billing" subtitle={plan.name ?? 'Plan unavailable'} loading={loading} empty={empty} className={cn('h-full', className)} {...props}>
@@ -46,11 +49,13 @@ export function DashboardUsageBillingSection({
               {plan.usageThisMonth === null || plan.usageLimit === null ? '\u2014' : `${plan.usageThisMonth.toLocaleString()} / ${plan.usageLimit.toLocaleString()}`}
             </span>
           </div>
-          <div className="h-2 overflow-hidden rounded-full bg-surface-2">
-            <div
-              className={cn('h-full rounded-full transition-all duration-500', usagePct !== null && usagePct >= 90 ? 'bg-destructive' : usagePct !== null && usagePct >= 75 ? 'bg-warning' : 'bg-primary')}
-              style={{ width: `${Math.min(usagePct ?? 0, 100)}%` }}
-            />
+          <div aria-hidden className="h-2 overflow-hidden rounded-full bg-surface-2">
+            {usageBar.pct !== null && (
+              <div
+                className={cn('h-full rounded-full motion-safe:transition-all motion-safe:duration-500', usagePct !== null && usagePct >= 90 ? 'bg-destructive' : usagePct !== null && usagePct >= 75 ? 'bg-warning' : 'bg-primary')}
+                style={{ width: `${usageBar.pct}%` }}
+              />
+            )}
           </div>
           <p className="mt-1 text-[10px] text-muted-foreground">{usagePct === null ? 'Usage unavailable' : `${usagePct}% consumed`}</p>
         </div>

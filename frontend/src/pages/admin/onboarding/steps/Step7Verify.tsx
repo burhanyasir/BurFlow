@@ -2,8 +2,10 @@ import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { Button } from '../../../../components/ui/Button';
 import { Progress } from '../../../../components/ui/Progress';
+import { classifyBusinessType } from '../../../../lib/business-kind-core';
 
 interface Props {
+  industry?: string;
   verified: boolean;
   skipped?: boolean;
   snippet: string | null;
@@ -12,7 +14,7 @@ interface Props {
   onSkip?: () => void;
 }
 
-export function Step7Verify({ verified, skipped, snippet, website, onVerify, onSkip }: Props) {
+export function Step7Verify({ industry, verified, skipped, snippet, website, onVerify, onSkip }: Props) {
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [attempts, setAttempts] = useState(0);
@@ -34,7 +36,7 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-xl mx-auto py-4">
       <h2 className="text-2xl font-bold text-foreground mb-2">Check it's live on your site</h2>
-      <p className="text-sm text-muted-foreground mb-8">Confirm the install code is on your site so your agent can start answering visitors, capturing leads, and taking demo requests. Continue unlocks only when this check passes — or when you explicitly skip.</p>
+      <p className="text-sm text-muted-foreground mb-8">Confirm the install code is on your site so your agent can start answering visitors, capturing leads, and {classifyBusinessType(industry) === 'saas' ? 'taking demo requests' : classifyBusinessType(industry) === 'booking' ? 'taking booking requests' : classifyBusinessType(industry) === 'store' ? 'capturing orders and sign-ups' : 'helping visitors take the next step'}. Continue unlocks only when this check passes — or when you explicitly skip.</p>
 
       <div className="space-y-6">
         <div className="bg-surface-2 rounded-xl p-4 border border-hairline">
@@ -73,7 +75,7 @@ export function Step7Verify({ verified, skipped, snippet, website, onVerify, onS
             <Button onClick={handleVerify} disabled={verifying || verified} size="lg" className="flex-1">
               {verifying ? (
                 <span className="flex items-center gap-2">
-                  <Progress value={-1} size="sm" className="w-5" />
+                  <Progress value={-1} size="sm" className="w-5" decorative />
                   Checking…
                 </span>
               ) : verified ? "It's live ✓" : "Check it's live"}

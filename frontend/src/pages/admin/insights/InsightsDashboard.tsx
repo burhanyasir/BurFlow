@@ -4,6 +4,7 @@ import { AlertTriangle, Gauge, Lightbulb, MessageSquare, RefreshCw } from 'lucid
 import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, StatCard } from '../../../components/dash/ui';
 import { fetchWithAuth } from '../../../lib/api-client';
+import { progressAttrs } from '../../../hooks/progressCore';
 
 interface UsageCurrent {
   currentMonthConversations: number;
@@ -119,16 +120,10 @@ function ChangeDisplay({ value }: { value: number }) {
 
 function UsageBar({ pct }: { pct: number }) {
   const barClass = pct >= 90 ? 'bg-error-500' : pct >= 80 ? 'bg-warning-500' : 'bg-success';
+  const bar = progressAttrs(Math.round(pct), 100, 'Monthly conversation usage');
   return (
-    <div
-      className="h-2.5 overflow-hidden rounded-full bg-surface-2"
-      role="progressbar"
-      aria-valuenow={Math.round(Math.min(pct, 100))}
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-label="Monthly conversation usage"
-    >
-      <div className={`h-full rounded-full transition-all duration-500 ${barClass}`} style={{ width: `${Math.min(pct, 100)}%` }} />
+    <div className="h-2.5 overflow-hidden rounded-full bg-surface-2" {...bar.attrs}>
+      <div className={`h-full rounded-full motion-safe:transition-all motion-safe:duration-500 ${barClass}`} style={{ width: `${bar.pct ?? 0}%` }} />
     </div>
   );
 }
