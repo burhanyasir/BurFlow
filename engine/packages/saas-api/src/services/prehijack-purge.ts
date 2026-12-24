@@ -22,6 +22,7 @@ export interface PrehijackPurgeResult {
   teamMembersRemoved: number;
   invitationsCancelled: number;
   webhooksDisabled: number;
+  roiRecipientsCleared: number;
 }
 
 /**
@@ -30,7 +31,11 @@ export interface PrehijackPurgeResult {
  * signup session is a full owner session, so the squatter can plant
  * persistence that password rotation / session revoke do not touch:
  * API keys (plus their synced pipeline copies), an accomplice team
- * member, pending invites, and exfil webhooks. When the mailbox owner
+ * member, pending invites, exfil webhooks, and a scheduled autopilot
+ * ROI report emailed to the squatter's inbox (security46: the config
+ * route is not behind the verified-persistence guard, and the schedule
+ * lives in tenant settings, outside the widget notification targets).
+ * When the mailbox owner
  * claims the account — Google sign-in or password reset against a
  * still-unverified account — everything planted in the workspaces the
  * account owns is revoked/removed/disabled before the claim session
@@ -49,7 +54,7 @@ export async function purgePrehijackPersistence(
 ): Promise<PrehijackPurgeResult> {
   const result: PrehijackPurgeResult = {
     tenants: 0, apiKeysRevoked: 0, teamMembersRemoved: 0,
-    invitationsCancelled: 0, webhooksDisabled: 0,
+    invitationsCancelled: 0, webhooksDisabled: 0, roiRecipientsCleared: 0,
   };
   const tenants = deps.tenantRepo.findByOwner(userId);
   for (const tenant of tenants) {
@@ -68,6 +73,30 @@ export async function purgePrehijackPersistence(
     // notification address: clear/reset to the claiming owner.
     deps.widgetConfigRepo.clearNotificationTargets(tenant.id);
     if (userEmail) deps.tenantRepo.update(tenant.id, { notificationEmail: userEmail });
+    // Scheduled ROI report exfil (security46): recipients + enabled
+    // schedule planted in tenant settings survive every other purge
+    // step, so the claimed workspace would keep emailing its lead/
+    // revenue report to the squatter. Clear only the exfil target —
+    // the rest of the autopilot config and settings stay for the
+    // owner. CAS merge so a concurrent scheduler tick cannot
+    // resurrect the planted recipients from a stale read.
+    let clearedHere = 0;
+    const { applied } = deps.tenantRepo.mergeTenantSettings(tenant.id, (settings) => {
+      const autopilot = settings.autopilot;
+      const roi = autopilot && typeof autopilot === 'object' ? autopilot.roi : null;
+      if (!roi || typeof roi !== 'object') return null;
+      const recipients = Array.isArray(roi.recipients) ? roi.recipients : [];
+      if (!recipients.length && !roi.enabled) return null;
+      clearedHere = recipients.length;
+      return {
+        ...settings,
+        autopilot: {
+          ...autopilot,
+          roi: { ...roi, recipients: [], enabled: false, nextRunAt: null },
+        },
+      };
+    });
+    if (applied) result.roiRecipientsCleared += clearedHere;
   }
   createContextLogger(baseLogger).warn(
     { userId, ...result },

@@ -79,7 +79,9 @@ export function assertStrongProductionSecret(name: string, value: string | undef
  * development/test — see requiresProductionHardening), false elsewhere.
  */
 export function parseTrustProxy(raw: string | undefined, nodeEnv: string): boolean | number {
-  if (raw === undefined || raw === '') return isProductionLikeNodeEnv(nodeEnv) ? 1 : false;
+  // Whitespace-only is unset, not 0 hops: Number('') === 0 silently
+  // disabled proxy trust while preflight claimed the default of 1.
+  if (raw === undefined || raw.trim() === '') return isProductionLikeNodeEnv(nodeEnv) ? 1 : false;
   const v = raw.trim().toLowerCase();
   if (v === 'true') return true;
   if (v === 'false') return false;

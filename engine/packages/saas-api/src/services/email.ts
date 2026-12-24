@@ -187,7 +187,14 @@ export function isPlaceholderMailKey(value: string | null | undefined): boolean 
 export function isMalformedMailKey(value: string | null | undefined): boolean {
   const key = String(value || '').trim();
   if (!key) return false;
-  return /\s/.test(key) || /^["']/.test(key) || /^SG\./.test(key);
+  // Known other-provider prefixes (gsk_ Groq, sk- OpenAI/Anthropic/
+  // OpenRouter, xai-, AIza/AQ. Gemini, SG. SendGrid): copied from
+  // the wrong dashboard row, can never authenticate to Resend, yet
+  // read emailProviderConfigured/customerDeliverableSender=true and
+  // passed the verification-lockout gate (ops 2232). Unknown-shape
+  // values still pass — code cannot prove them wrong.
+  return /\s/.test(key) || /^["']/.test(key)
+    || /^(?:SG\.|gsk_|sk-|xai-|AIza|AQ\.)/.test(key);
 }
 
 /**

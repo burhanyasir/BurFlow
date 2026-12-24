@@ -947,9 +947,9 @@ export class ChatWidget {
   }
 
   /** Queue a visitor message until the token resolves, then send in order. */
-  private queueSend(text: string): void {
+  private queueSend(text: string, opts?: { skipUserBubble?: boolean }): void {
     this.pendingSends.push(text);
-    this.addMessage({ role: 'user', content: text });
+    if (!opts?.skipUserBubble) this.addMessage({ role: 'user', content: text });
   }
 
   private async flushPendingSends(): Promise<void> {
@@ -1844,7 +1844,21 @@ export class ChatWidget {
     const sc = this.config.primaryColor || '#006248';
     sendBtn.style.cssText = `background:linear-gradient(135deg,${sc} 0%,${this.darkenHex(sc, 0.2)} 100%);color:#fff;border:none;border-radius:12px;width:40px;height:40px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 4px 16px ${this.hexToRgba(sc, 0.3)};transition:transform 0.15s ease,box-shadow 0.15s ease;`;
     sendBtn.innerHTML = this.getSendIconSvg();
-    sendBtn.addEventListener('click', () => this.send());
+    // ONE click handler for the button's whole life. Brain158
+    // (visual 2026-12-24 20:07 PKT): updateSendButton() also
+    // assigned onclick, so after any completed turn the button
+    // carried two handlers. A typed click ran this listener's
+    // send() first, which flipped isStreaming and replaced
+    // onclick with abort() during the same click dispatch — and
+    // the replaced handler then fired for that same click,
+    // aborting the turn it had just started. Every typed
+    // question after a chip failed instantly; chips and Try
+    // again (which call send() directly) worked. The handler
+    // decides send-vs-stop from state at click time instead.
+    sendBtn.addEventListener('click', () => {
+      if (this.isStreaming) this.abort();
+      else this.send();
+    });
     this.sendBtnEl = sendBtn;
 
     inputRow.appendChild(textarea);
@@ -2334,6 +2348,7 @@ export class ChatWidget {
     assistantMsg: ChatMessage,
     userMessage: string,
     copy?: string,
+    idempotencyKey?: string,
   ): void {
     assistantMsg.streaming = false;
     if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
@@ -2362,12 +2377,23 @@ export class ChatWidget {
       tryAgainBtn.addEventListener('mouseleave', () => { tryAgainBtn.style.background = '#fff'; });
       tryAgainBtn.addEventListener('click', () => {
         if (this.isStreaming) return;
+        // Retry the SAME turn: keep the original user bubble (the
+        // old input+send() path duplicated it) and reuse the
+        // original idempotency key so a turn the server already
+        // persisted replays instead of double-persisting.
+        const key = this.isAwaitingToken()
+          ? ''
+          : this.claimSendLock(userMessage, idempotencyKey);
+        if (key === null) return;
         this.removedMessageIds.add(assistantMsg.id);
         this.messages = this.messages.filter((m) => m.id !== assistantMsg.id);
         const el = this.messagesEl?.querySelector(`[data-message-id="${assistantMsg.id}"]`);
         el?.remove();
-        if (this.inputEl) this.inputEl.value = userMessage;
-        this.send();
+        if (this.isAwaitingToken()) {
+          this.queueSend(userMessage, { skipUserBubble: true });
+          return;
+        }
+        void this.streamResponse(userMessage, key || idempotencyKey || undefined);
       });
       msgEl.appendChild(tryAgainBtn);
     }
@@ -2414,7 +2440,7 @@ export class ChatWidget {
     // retries); 90s outlasts it even when mobile timers throttle.
     const watchdog = setTimeout(() => {
       if (assistantMsg.streaming && !assistantMsg.content.replace(/[✨\s]/g, '')) {
-        this.showUnavailable(assistantMsg, userMessage);
+        this.showUnavailable(assistantMsg, userMessage, undefined, turnKey);
         this.abortController?.abort();
       }
     }, 90_000);
@@ -2466,7 +2492,7 @@ export class ChatWidget {
       onComplete: (fullContent) => {
         if (fullContent) assistantMsg.content = fullContent;
         if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
-          this.showUnavailable(assistantMsg, userMessage);
+          this.showUnavailable(assistantMsg, userMessage, undefined, turnKey);
           return;
         }
         assistantMsg.streaming = false;
@@ -2505,6 +2531,7 @@ export class ChatWidget {
           error === CHAT_BUSY_MESSAGE
             ? t('error.busy', this.config.locale)
             : undefined,
+          turnKey,
         );
       },
       });
@@ -2515,7 +2542,7 @@ export class ChatWidget {
       // aborted/silent stream must never leave an empty reply behind
       // (booking-intent turns showed exactly that blank bubble).
       if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
-        this.showUnavailable(assistantMsg, userMessage);
+        this.showUnavailable(assistantMsg, userMessage, undefined, turnKey);
       } else {
         assistantMsg.streaming = false;
         this.updateMessageContent(assistantMsg);
@@ -2527,7 +2554,7 @@ export class ChatWidget {
     // Safety net: a stream that settled without onComplete/onError
     // (silent abort) still owes the visitor a visible reply.
     if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
-      this.showUnavailable(assistantMsg, userMessage);
+      this.showUnavailable(assistantMsg, userMessage, undefined, turnKey);
     }
     // Safety net: always reset streaming state even if callbacks are missed
     if (this.isStreaming) {
@@ -3260,7 +3287,7 @@ export class ChatWidget {
       this.sendBtnEl.disabled = false;
       this.sendBtnEl.style.opacity = '1';
       this.sendBtnEl.style.cursor = 'pointer';
-      this.sendBtnEl.onclick = () => this.abort();
+      // No onclick here — see the single-handler note at creation.
     } else {
       this.sendBtnEl.innerHTML = this.getSendIconSvg();
       this.sendBtnEl.setAttribute('aria-label', t('input.send', this.config.locale));
@@ -3270,7 +3297,7 @@ export class ChatWidget {
       this.sendBtnEl.disabled = textLen > 2000;
       this.sendBtnEl.style.opacity = textLen > 2000 ? '0.5' : '1';
       this.sendBtnEl.style.cursor = textLen > 2000 ? 'not-allowed' : 'pointer';
-      this.sendBtnEl.onclick = () => this.send();
+      // No onclick here — see the single-handler note at creation.
     }
   }
 
@@ -3550,7 +3577,7 @@ export class ChatWidget {
    * idempotency key, so the server can dedupe a possibly-persisted turn.
    * Lock TTL outlasts the stream ladder + watchdog (90s).
    */
-  private claimSendLock(text: string): string | null {
+  private claimSendLock(text: string, preferredKey?: string): string | null {
     const key = this.sendLockKey();
     if (!key) return '';
     const textHash = `${text.length}:${text.slice(0, 64)}`;
@@ -3564,7 +3591,7 @@ export class ChatWidget {
         }
         const reuse = lock && lock.textHash === textHash && typeof lock.idempotencyKey === 'string'
           ? lock.idempotencyKey : null;
-        const idempotencyKey = reuse
+        const idempotencyKey = preferredKey || reuse
           || `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
         window.localStorage.setItem(key, JSON.stringify({
           owner: this.tabId, expiresAt: Date.now() + 95_000, idempotencyKey, textHash,
@@ -3574,7 +3601,8 @@ export class ChatWidget {
       }
     } catch { /* storage unavailable — fall through to unlocked send */ }
     try {
-      const idempotencyKey = `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+      const idempotencyKey = preferredKey
+        || `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
       window.localStorage.setItem(key, JSON.stringify({
         owner: this.tabId, expiresAt: Date.now() + 95_000, idempotencyKey, textHash,
       }));
