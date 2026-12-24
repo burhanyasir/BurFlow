@@ -126,13 +126,20 @@ export class BrandExtractor {
 
   detectBusinessType(text: string): string | undefined {
     const lower = text.toLowerCase();
+    // Specific verticals before generic store words (vertical1753):
+    // a barber/coffee/repair shop, a skincare clinic and a salon
+    // taking appointments were all read as ecommerce/clinic by the
+    // bare shop/product/appointment words.
     if (/\b(saa[sS]|software|platform|dashboard|api|integrat)\b/.test(lower)) return 'saas';
-    if (/\b(ecommerce|e-commerce|shop|store|product|cart|checkout)\b/.test(lower)) return 'ecommerce';
-    if (/\b(clinic|dental|medical|health|doctor|patient|appointment)\b/.test(lower)) return 'clinic';
+    if (/\b(clinic|dental|dentist|medical|doctor|patient)\b/.test(lower)
+      && !/\b(veterinar\w*|pet|dog|cat)\b/.test(lower)) return 'clinic';
+    if (/\b(restaurant|cafe|café|coffee shop|bakery|bistro|diner|menu|cuisine)\b/.test(lower)) return 'restaurant';
+    if (/\b(salon|spa|barber|haircut|massage|yoga|pilates|tattoo|hotel|accommodation|mortgage|broker|car rental|equipment rental)\b/.test(lower)) return 'local_service';
+    if (/\b(course|learn|training|education|tutorial|academy|lessons?|tutor)\b/.test(lower)) return 'education';
     if (/\b(agency|marketing|creative|branding|consulting)\b/.test(lower)) return 'agency';
-    if (/\b(course|learn|training|education|tutorial|academy)\b/.test(lower)) return 'education';
-    if (/\b(marketplace|vendor|seller|listing)\b/.test(lower)) return 'marketplace';
     if (/\b(plumber|electrician|cleaning|repair|maintenance)\b/.test(lower)) return 'local_service';
+    if (/\b(marketplace|vendor|seller)\b/.test(lower)) return 'marketplace';
+    if (/\b(ecommerce|e-commerce|shop|store|product|cart|checkout|pharmacy|supermarket|bookstore|florist|grocery)\b/.test(lower)) return 'ecommerce';
     return undefined;
   }
 

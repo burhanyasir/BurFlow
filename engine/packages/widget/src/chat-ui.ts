@@ -2322,6 +2322,58 @@ export class ChatWidget {
     }
   }
 
+  /**
+   * Brain155 visual (2026-12-24 18:14 PKT): the unavailable
+   * bubble said "tap Try again" but no button was visible —
+   * only onError appended one (without scrolling it into
+   * view); watchdog / empty-complete / catch / safety-net set
+   * the same copy with no button at all. One helper owns the
+   * unavailable bubble so every path carries the button.
+   */
+  private showUnavailable(
+    assistantMsg: ChatMessage,
+    userMessage: string,
+    copy?: string,
+  ): void {
+    assistantMsg.streaming = false;
+    if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
+      assistantMsg.content = copy
+        || localFallbackAnswer(userMessage)
+        || t('error.unavailable', this.config.locale);
+    }
+    this.updateMessageContent(assistantMsg);
+    this.hideTypingIndicator();
+    this.isStreaming = false;
+    this.updateSendButton();
+    // A local fallback answer is a real answer, not a failure —
+    // only failure copy (which names Try again) gets the button.
+    const isFailureCopy = assistantMsg.content === t('error.unavailable', this.config.locale)
+      || assistantMsg.content === t('error.busy', this.config.locale);
+    if (!isFailureCopy) { this.scrollToBottom(); return; }
+    const msgEl = this.messagesEl?.querySelector(
+      `[data-message-id="${assistantMsg.id}"]`) as HTMLDivElement | null;
+    if (msgEl && !msgEl.querySelector('.cw-try-again')) {
+      const tryAgainBtn = document.createElement('button');
+      tryAgainBtn.type = 'button';
+      tryAgainBtn.className = 'cw-try-again';
+      tryAgainBtn.textContent = t('chat.try_again', this.config.locale);
+      tryAgainBtn.style.cssText = 'margin-top:8px;padding:8px 12px;min-height:36px;border:1px solid #D1D5DB;border-radius:8px;background:#fff;color:#374151;font-size:12px;font-weight:500;cursor:pointer;font-family:inherit;transition:all 0.15s ease;align-self:flex-start;';
+      tryAgainBtn.addEventListener('mouseenter', () => { tryAgainBtn.style.background = '#F3F4F6'; });
+      tryAgainBtn.addEventListener('mouseleave', () => { tryAgainBtn.style.background = '#fff'; });
+      tryAgainBtn.addEventListener('click', () => {
+        if (this.isStreaming) return;
+        this.removedMessageIds.add(assistantMsg.id);
+        this.messages = this.messages.filter((m) => m.id !== assistantMsg.id);
+        const el = this.messagesEl?.querySelector(`[data-message-id="${assistantMsg.id}"]`);
+        el?.remove();
+        if (this.inputEl) this.inputEl.value = userMessage;
+        this.send();
+      });
+      msgEl.appendChild(tryAgainBtn);
+    }
+    this.scrollToBottom();
+  }
+
   private async streamResponse(userMessage: string, idempotencyKey?: string): Promise<void> {
     const turnKey = idempotencyKey || this.activeIdempotencyKey || undefined;
     this.isStreaming = true;
@@ -2362,12 +2414,7 @@ export class ChatWidget {
     // retries); 90s outlasts it even when mobile timers throttle.
     const watchdog = setTimeout(() => {
       if (assistantMsg.streaming && !assistantMsg.content.replace(/[✨\s]/g, '')) {
-        assistantMsg.streaming = false;
-        assistantMsg.content = (localFallbackAnswer(userMessage) || t('error.unavailable', this.config.locale));
-        this.updateMessageContent(assistantMsg);
-        this.hideTypingIndicator();
-        this.isStreaming = false;
-        this.updateSendButton();
+        this.showUnavailable(assistantMsg, userMessage);
         this.abortController?.abort();
       }
     }, 90_000);
@@ -2419,7 +2466,8 @@ export class ChatWidget {
       onComplete: (fullContent) => {
         if (fullContent) assistantMsg.content = fullContent;
         if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
-          assistantMsg.content = (localFallbackAnswer(userMessage) || t('error.unavailable', this.config.locale));
+          this.showUnavailable(assistantMsg, userMessage);
+          return;
         }
         assistantMsg.streaming = false;
         this.updateMessageContent(assistantMsg);
@@ -2449,40 +2497,15 @@ export class ChatWidget {
         }
       },
       onError: (error) => {
-        assistantMsg.streaming = false;
         // Over-cap busy (503 CHAT_BUSY after the retry ladder) gets
         // honest busy copy, not the generic unavailable bubble.
-        assistantMsg.content = assistantMsg.content
-          || (error === CHAT_BUSY_MESSAGE
+        this.showUnavailable(
+          assistantMsg,
+          userMessage,
+          error === CHAT_BUSY_MESSAGE
             ? t('error.busy', this.config.locale)
-            : (localFallbackAnswer(userMessage) || t('error.unavailable', this.config.locale)));
-        this.updateMessageContent(assistantMsg);
-        this.hideTypingIndicator();
-        this.isStreaming = false;
-        this.updateSendButton();
-        const lastUserMsg = [...this.messages].reverse().find((m) => m.role === 'user');
-        if (lastUserMsg) {
-          const msgEl = this.messagesEl?.querySelector(`[data-message-id="${assistantMsg.id}"]`) as HTMLDivElement;
-          if (msgEl) {
-            const tryAgainBtn = document.createElement('button');
-            tryAgainBtn.type = 'button';
-            tryAgainBtn.className = 'cw-try-again';
-            tryAgainBtn.textContent = t('chat.try_again', this.config.locale);
-            tryAgainBtn.style.cssText = 'margin-top:8px;padding:8px 12px;min-height:36px;border:1px solid #D1D5DB;border-radius:8px;background:#fff;color:#374151;font-size:12px;font-weight:500;cursor:pointer;font-family:inherit;transition:all 0.15s ease;';
-            tryAgainBtn.addEventListener('mouseenter', () => { tryAgainBtn.style.background = '#F3F4F6'; });
-            tryAgainBtn.addEventListener('mouseleave', () => { tryAgainBtn.style.background = '#fff'; });
-            tryAgainBtn.addEventListener('click', () => {
-              if (this.isStreaming) return;
-              this.removedMessageIds.add(assistantMsg.id);
-              this.messages = this.messages.filter((m) => m.id !== assistantMsg.id);
-              const el = this.messagesEl?.querySelector(`[data-message-id="${assistantMsg.id}"]`);
-              el?.remove();
-              if (this.inputEl) this.inputEl.value = lastUserMsg.content;
-              this.send();
-            });
-            msgEl.appendChild(tryAgainBtn);
-          }
-        }
+            : undefined,
+        );
       },
       });
     } catch {
@@ -2491,21 +2514,20 @@ export class ChatWidget {
       // an unhandled rejection from send()). Fill the bubble too — an
       // aborted/silent stream must never leave an empty reply behind
       // (booking-intent turns showed exactly that blank bubble).
-      assistantMsg.streaming = false;
       if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
-        assistantMsg.content = (localFallbackAnswer(userMessage) || t('error.unavailable', this.config.locale));
+        this.showUnavailable(assistantMsg, userMessage);
+      } else {
+        assistantMsg.streaming = false;
+        this.updateMessageContent(assistantMsg);
+        this.hideTypingIndicator();
       }
-      this.updateMessageContent(assistantMsg);
-      this.hideTypingIndicator();
     }
 
     clearTimeout(watchdog);
     // Safety net: a stream that settled without onComplete/onError
     // (silent abort) still owes the visitor a visible reply.
     if (!assistantMsg.content.replace(/[\u2728\s]/g, '')) {
-      assistantMsg.streaming = false;
-      assistantMsg.content = (localFallbackAnswer(userMessage) || t('error.unavailable', this.config.locale));
-      this.updateMessageContent(assistantMsg);
+      this.showUnavailable(assistantMsg, userMessage);
     }
     // Safety net: always reset streaming state even if callbacks are missed
     if (this.isStreaming) {

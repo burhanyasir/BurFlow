@@ -106,12 +106,12 @@ const SAAS_EXPLICIT = /\bsaas\b|software|platform/;
 // Pet-services wording mirrors the backend petServiceType signal
 // (grooming/training/walking/sitting/boarding/daycare, trainer/
 // walker/sitter, veterinary): those tenants book appointments.
-const BOOKING_PHRASE = /salon|spa\b|clinic|dent|hospital|medical|healthcare|health care|grooming|veterinar|\bvet\b|home services?|beauty (salon|spa|studio|services?)|law firm|legal|attorney|hotel|hospitality|finance|financial|insurance|mortgage|\b(pet|dog|cat) (services?|training|walking|sitting|boarding|day ?care)\b|\b(dog|pet) (trainer|walker|sitter)\b/;
-const STORE_FALLBACK = /e-?commerce|retail|\bstore\b|\bshop\b|fashion|grocery|home (&|and) living|home goods|furniture|beauty products?|cosmetics|skincare products?|\bpet\b/;
+const BOOKING_PHRASE = /salon|spa\b|clinic|dent|hospital|medical|healthcare|health care|grooming|veterinar|\bvet\b|home services?|beauty (salon|spa|studio|services?)|law firm|legal|attorney|hotel|hospitality|finance|financial|insurance|mortgage|broker|barber|hairdresser|repair shop|coffee shop|bakery|yoga|pilates|tattoo|dance studio|car rental|equipment rental|tool hire|\b(pet|dog|cat) (services?|training|walking|sitting|boarding|day ?care)\b|\b(dog|pet) (trainer|walker|sitter)\b/;
+const STORE_FALLBACK = /e-?commerce|retail|\bstore\b|\bshop\b|fashion|grocery|home (&|and) living|home goods|furniture|beauty products?|cosmetics|skincare products?|pharmacy|supermarket|bookstore|florist|clothing|apparel|meal kit|\bpet\b/;
 // Agency is 'services' in the backend classifier (booking/quote),
 // never SaaS; bare tech/technology has no backend vertical and
 // stays unknown rather than promising a demo funnel.
-const BOOKING_FALLBACK = /restaurant|cafe|consult|services?|education|school|real[ -]?estate|fitness|\bgym\b|\blaw\b|travel|repair|booking|appointment|\bagency\b/;
+const BOOKING_FALLBACK = /restaurant|cafe|consult|services?|education|school|academy|tutor|lessons?|real[ -]?estate|fitness|\bgym\b|\blaw\b|travel|repair|booking|appointment|accounting|rental|\bagency\b/;
 
 export function classifyBusinessType(raw?: string | null): BusinessKind {
   if (!raw) return 'unknown';

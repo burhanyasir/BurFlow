@@ -123,17 +123,26 @@ export function bookingKindForBusinessType(
   const type = (businessType || '').toLowerCase().replace(/[_-]+/g, ' ').trim();
   if (!type) return undefined;
   // Service exceptions inside store-flavoured verticals first.
+  // Shop-suffix trades (barber shop, repair shop) and cafe-shaped
+  // shops (coffee shop, bakery) are not stores: the bare "shop"
+  // below blocked their booking flow while the capability profile
+  // already called them services/restaurant (vertical1753).
+  // Supplies/parts wording keeps the retail reading.
+  if (!/\b(supplies|parts|equipment store)\b/.test(type)
+    && (/\b(coffee shop|tea house|bakery|cafe|café)\b/.test(type))) return 'table';
   if (/\b(pet|dog|cat)\s+(services?|grooming|training|walking|sitting|boarding|day ?care)\b/.test(type)
     || /\b(dog|pet)\s+(trainer|walker|sitter)\b/.test(type)
     || /\b(beauty|hair|nail)\s+(salon|spa|studio)\b/.test(type)
-    || /\bhome\s+(services?|care|cleaning|repair|renovation)\b/.test(type)) return 'appointment';
-  if (/\b(e ?commerce|retail|store|shop|boutique|marketplace|online store)\b/.test(type)
+    || /\bhome\s+(services?|care|cleaning|repair|renovation)\b/.test(type)
+    || (!/\b(supplies|parts)\b/.test(type)
+      && /\b(barber|barbershop|hairdresser|repair)\b/.test(type))) return 'appointment';
+  if (/\b(e ?commerce|retail|store|shop|boutique|marketplace|online store|home & living|home goods|furniture|pharmacy|supermarket|bookstore|florist|grocery|clothing|apparel|fashion|meal kit)\b/.test(type)
     || /^(pet|beauty|home|pets|pet supplies)$/.test(type)) return 'none';
   if (/real estate|property|realtor|estate agent|letting/.test(type)) return 'viewing';
-  if (/education|school|university|college|academy|institute|course|training|tutor|admission/.test(type)) return 'counselling';
+  if (/education|school|university|college|academy|institute|course|training|tutor|lessons?|admission/.test(type)) return 'counselling';
   if (/restaurant|cafe|café|dining|bistro|eatery|food/.test(type)) return 'table';
   if (/clinic|dental|health|medical|hospital|salon|spa|vet|physio|therapy|doctor/.test(type)) return 'appointment';
-  if (/\b(services?|legal|law firm|agency|consulting|consultancy|repair|plumbing|plumber|cleaning|fitness|gym|contractor|handyman|electrician|accounting)\b/.test(type)) return 'appointment';
+  if (/\b(services?|legal|law firm|agency|consulting|consultancy|repair|plumbing|plumber|cleaning|fitness|gym|yoga|pilates|dance studio|tattoo|piercing|hotel|hospitality|accommodation|mortgage|insurance|broker|rental|hire|coaching|contractor|handyman|electrician|accounting)\b/.test(type)) return 'appointment';
   if (/saas|software|platform|app\b|tech/.test(type)) return 'demo';
   return undefined;
 }

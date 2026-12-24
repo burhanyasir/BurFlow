@@ -131,13 +131,13 @@ export function classifyBusinessKind(raw?: string | null): BusinessKind {
   // order feed refused, Bought hidden, booking signal leaked —
   // while the dashboard showed store rows for the same tenant.
   if (/\bsaas\b|software|platform/.test(t)) return 'saas';
-  if (/salon|spa\b|clinic|dent|hospital|medical|healthcare|health care|grooming|veterinar|\bvet\b|home services?|beauty (salon|spa|studio|services?)|law firm|legal|attorney|hotel|hospitality|finance|financial|insurance|mortgage|\b(pet|dog|cat) (services?|training|walking|sitting|boarding|day ?care)\b|\b(dog|pet) (trainer|walker|sitter)\b/.test(t)) {
+  if (/salon|spa\b|clinic|dent|hospital|medical|healthcare|health care|grooming|veterinar|\bvet\b|home services?|beauty (salon|spa|studio|services?)|law firm|legal|attorney|hotel|hospitality|finance|financial|insurance|mortgage|broker|barber|hairdresser|repair shop|coffee shop|bakery|yoga|pilates|tattoo|dance studio|car rental|equipment rental|tool hire|\b(pet|dog|cat) (services?|training|walking|sitting|boarding|day ?care)\b|\b(dog|pet) (trainer|walker|sitter)\b/.test(t)) {
     return 'booking';
   }
-  if (/e-?commerce|retail|\bstore\b|\bshop\b|fashion|grocery|home (&|and) living|home goods|furniture|beauty products?|cosmetics|skincare products?|\bpet\b/.test(t)) {
+  if (/e-?commerce|retail|\bstore\b|\bshop\b|fashion|grocery|home (&|and) living|home goods|furniture|beauty products?|cosmetics|skincare products?|pharmacy|supermarket|bookstore|florist|clothing|apparel|meal kit|\bpet\b/.test(t)) {
     return 'store';
   }
-  if (/restaurant|cafe|consult|services?|education|school|real[ -]?estate|fitness|\bgym\b|\blaw\b|travel|repair|booking|appointment|\bagency\b/.test(t)) {
+  if (/restaurant|cafe|consult|services?|education|school|academy|tutor|lessons?|real[ -]?estate|fitness|\bgym\b|\blaw\b|travel|repair|booking|appointment|accounting|rental|\bagency\b/.test(t)) {
     return 'booking';
   }
   return 'unknown';
