@@ -598,7 +598,7 @@ export function brandingFallbackFromTenant(tenant: any): TenantBrandingFallback 
 const WIDGET_LOCALES = new Set([
   'bg', 'hr', 'cs', 'da', 'nl', 'en', 'et', 'fi', 'fr', 'de',
   'el', 'hu', 'ga', 'it', 'lv', 'lt', 'mt', 'pl', 'pt', 'ro',
-  'sk', 'sl', 'es', 'sv',
+  'sk', 'sl', 'es', 'sv', 'ar', 'ur',
 ]);
 
 /**
