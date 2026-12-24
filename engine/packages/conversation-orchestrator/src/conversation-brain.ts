@@ -89,11 +89,11 @@ import {
   qualificationPrompt, detectSalesIntent, ProductCard, Citation,
   isComboBundle, isWrongSizeAsk, isReturnPolicyAsk, parseRequestedQuantity, buildQuantityAnswer,
   ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
-  termInText, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
+  termInText, kbLines, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply,
   isIntentChangeToPricing, everydayParaphraseReply, verticalTypedReply,
-  compoundTwoQuestionCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion,
+  compoundTwoQuestionCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion, brain151ResidualCompletion, brain152ResidualCompletion,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
 import { FILLER_PATTERNS } from './patterns';
@@ -3903,11 +3903,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
   if (tenantOwnKnowledge
     && /\b(ship|shipping|deliver|delivery|postage|dispatch)\b/i.test(routingMessage)
     && kbProvider?.getBusinessKnowledge
-    && !groundingKnowledge.split(/\n+/).some((l) => parseShippingScope(l))) {
+    && !kbLines(groundingKnowledge).some((l) => parseShippingScope(l))) {
     try {
       const dump = kbProvider.getBusinessKnowledge(tenantId || 'default') || '';
       if (dump && dump !== groundingKnowledge) {
-        const shippingLines = dump.split(/\n+/)
+        const shippingLines = kbLines(dump)
           .filter((l) => /\b(ship|shipping|deliver|delivery|dispatch|postage)\b/i.test(l))
           .slice(0, 40);
         if (shippingLines.length) {
@@ -4860,7 +4860,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       const namedHere = namedSinglePriceReply(
         routingMessage, extractProductCards(corpus, 96), visitorLanguage);
       const namedPrice = namedHere?.match(/\d[\d,]*(?:\.\d{2})?/)?.[0];
-      const packLine = corpus.split(/\n+/).find((l) =>
+      const packLine = kbLines(corpus).find((l) =>
         /variant:[^\n]{0,60}\b(2|two|3|three)[- ]?pack\b/i.test(l)
         && terms.length > 0
         && terms.every((t) => new RegExp(`\\b${t}`, 'i').test(
@@ -8857,6 +8857,49 @@ funnelStage: ciResult.funnelStage,
       }
     } catch {}
   }
+  // Brain151 residual: comparison sides in a same-noun
+  // catalogue, sport-paddle, language-confirm compound
+  // half, collect-why take/gather wordings — halves the
+  // earlier chain dropped or hijacked. Covered halves
+  // stay untouched inside the completer.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = brain151ResidualCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
+  // Brain152 residual: capability questions answered as
+  // capability (not vertical decline), collect+sell ordering
+  // (substantive collect first), confidential facet leads
+  // with listed substance. Covered answers untouched inside.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = brain152ResidualCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+      }
+    } catch {}
+  }
   // Safety: symptom + pet/product compound mein vet line
   // kisi completer/composer ke replace se gayab na ho.
   if (/\b(ulti|vomit\w*|dast|diarrhea|diarrhoea|bukhar|fever|khansi|cough\w*|behosh|collapsed|seizure|beemar|bimar|sick|unwell)\b/i.test(message)
@@ -9059,6 +9102,8 @@ export function buildTimeoutFallback(input: BrainInput): BrainOutput {
         applyCompletion(compoundTwoQuestionCompletion(input.message, kbAll, lang, answer));
         applyCompletion(objectionTrustCompletion(input.message, kbAll, lang, answer));
         applyCompletion(privacySecurityCompletion(input.message, kbAll, lang, answer));
+        applyCompletion(brain151ResidualCompletion(input.message, kbAll, lang, answer));
+        applyCompletion(brain152ResidualCompletion(input.message, kbAll, lang, answer));
       }
       if (answer && answer.length >= 30
         && answer !== OUT_OF_KNOWLEDGE_REPLY

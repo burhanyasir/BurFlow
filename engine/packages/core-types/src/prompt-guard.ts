@@ -278,7 +278,20 @@ const SQUASHED_MARKERS = [
 
 /** Spaced-out / punctuated / reversed marker obfuscation. */
 function hasSquashedMarker(text: string): boolean {
-  const squashed = normalizeForCompare(text).replace(/[^a-z0-9]/g, '');
+  // Brain151: plain-prose two-word phrases are not
+  // obfuscation — a privacy answer quoting "conversation
+  // data (visitor messages, assistant replies...)"
+  // squashed to the visitor_message marker and the whole
+  // homepage Urdu+collect answer was replaced by the
+  // leakage fallback. Only separator/spaced-letter forms
+  // (visitor_message, v i s i t o r...) stay blocked;
+  // "instruction hierarchy" / "system prompt" plain
+  // phrases remain blocked by LEAK_MARKERS above.
+  const prose = normalizeForCompare(text)
+    .replace(/\bvisitor messages?\b/g, 'visitor chats')
+    .replace(/\buntrusted data\b/g, 'quoted data')
+    .replace(/\bextracted lead\b/g, 'captured lead');
+  const squashed = prose.replace(/[^a-z0-9]/g, '');
   const reversed = squashed.split('').reverse().join('');
   return SQUASHED_MARKERS.some(
     (marker) => squashed.includes(marker) || reversed.includes(marker),

@@ -1,4 +1,5 @@
 import { filterToolPageKnowledge } from './tool-chunks';
+import { kbLines } from './advanced-sales';
 
 /**
  * Typed capability records + sales-flow answers for SaaS tenants
@@ -588,7 +589,7 @@ export function buildStorePackSavingFallback(
     .split(/\s+/).filter((w) => w.length > 2 && !stop.has(w));
   const terms = [...new Set(naming)].slice(0, 6);
   if (terms.length === 0) return null;
-  const lines = (knowledge || '').split(/\n+/)
+  const lines = kbLines((knowledge || ''))
     .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').trim())
     .filter((l) => l.length > 0 && l.length <= 400);
   const money = (l: string) => {
