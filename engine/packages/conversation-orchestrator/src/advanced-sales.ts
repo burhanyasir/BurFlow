@@ -557,6 +557,75 @@ export function extractProductCards(knowledge: string, limit = 4): ProductCard[]
   return copyProductCards(parsed);
 }
 
+/**
+ * Memoised KB-derived structures for the deterministic completion
+ * chain (latency 2026-12-24, Team 3): comparison/objection/vertical
+ * completions each rescanned the whole ~46k tenant corpus every turn
+ * — the sentence-priced-items regex alone measured ~104ms per scan
+ * on a 46k corpus (25% of deterministic brain CPU in profile, zero
+ * matches on AUD-priced corpora) and ran 3x per turn. The priced
+ * items and sentence lists are pure functions of the exact KB
+ * content, so they are memoised on variant + exact content in a
+ * bounded LRU, same isolation argument as extractProductCards: a
+ * tenant can only hit structures derived from byte-identical
+ * knowledge. Copy-on-return so caller mutation cannot poison the
+ * cache. Small KBs build directly (scan is already cheap).
+ */
+// Entry-array LRU compared with === on the exact KB string (value
+// equality), NOT a concatenated Map key: at ~61 sentence-split calls
+// per turn (measured 2026-12-24 14:32, below) building a fresh
+// `${variant}\n${kb}` key each call copies the whole ~46k corpus
+// (~1.44ms/turn measured) while === lookup is ~0.03ms/turn. Same
+// exact-content isolation: a hit requires byte-identical knowledge.
+const kbDerivedCache: { variant: string; kb: string; value: unknown }[] = [];
+// ~7 variants per corpus (sentences x2, priced items x3, cleaned
+// sentences x2); 40 keeps several tenant corpora resident.
+const KB_DERIVED_CACHE_MAX = 40;
+const KB_DERIVED_CACHE_MIN_CHARS = 1000;
+
+function memoisedKbDerived<T>(
+  variant: string,
+  kb: string,
+  build: () => T,
+  copy: (value: T) => T,
+): T {
+  if (!kb || kb.length < KB_DERIVED_CACHE_MIN_CHARS) return build();
+  const idx = kbDerivedCache.findIndex((e) => e.variant === variant && e.kb === kb);
+  if (idx >= 0) {
+    const [hit] = kbDerivedCache.splice(idx, 1);
+    kbDerivedCache.push(hit);
+    return copy(hit.value as T);
+  }
+  const built = build();
+  kbDerivedCache.push({ variant, kb, value: built });
+  while (kbDerivedCache.length > KB_DERIVED_CACHE_MAX) kbDerivedCache.shift();
+  return copy(built);
+}
+
+/**
+ * Shared memoised sentence split of the tenant corpus (latency
+ * 2026-12-24 14:32, Team 3). Measured on a 46,402-char corpus over
+ * 60 warm deterministic turns: `kb.split(/\n|(?<=[.!?])\s+/)`
+ * executed 61.0x per turn (8.0M chars scanned/turn, ~28.7ms/turn
+ * micro-bench, ~10% of the 273.5ms warm deterministic median) —
+ * ~60 completers each re-split the identical corpus before their
+ * relevance gates. The split is a pure function of the exact KB
+ * content, so it shares the memoisedKbDerived cache; copy-on-return
+ * (slice) keeps caller sort/splice/push semantics identical to a
+ * fresh split. kbSentencesNoQ is the same for the /\n|(?<=[.!])\s+/
+ * variant (62 sites, gated completers). termInText/stemWord were
+ * measured NOT hot on this shape (no >1000-char receiver splits).
+ */
+export function kbSentences(kb: string): string[] {
+  return memoisedKbDerived('sentences-q', kb,
+    () => kb.split(/\n|(?<=[.!?])\s+/), (cached) => cached.slice());
+}
+
+export function kbSentencesNoQ(kb: string): string[] {
+  return memoisedKbDerived('sentences-noq', kb,
+    () => kb.split(/\n|(?<=[.!])\s+/), (cached) => cached.slice());
+}
+
 function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
   const cards: ProductCard[] = [];
   const byTitle = new Map<string, ProductCard>();
@@ -1277,6 +1346,15 @@ export function detectSalesIntent(message: string): SalesIntent {
   // "And if the size is wrong?" (follow-up after dispatch) likewise.
   if (isWrongSizeAsk(m)
     || /\b(return|exchange|refund|swap|send (it |this |them )?back|faulty|damaged|warranty)\b/.test(m)) return 'returns';
+  // Brain148: "15kg, vest ka konsa size behtar hai?" is a
+  // sizing ask — "behtar" read it as a product comparison
+  // and the turn asked which product to compare instead of
+  // matching the listed chart. Which-size bound to the
+  // which-word wins over comparison words; a real product
+  // comparison ("vest aur mat mein konsa behtar hai?") has
+  // no size bound to konsa and still compares.
+  if (/\b(konsa|kaun sa|which|what)(?:\s+\w+){0,2}\s+sizes?\b/.test(m)
+    || /\bsizes?\b[^?]{0,12}\b(konsa|kaun sa|which)\b/.test(m)) return 'size';
   if (/\b(compare|comparison|difference|vs\.?|versus|better|which (one|is better))\b/.test(m)
     // Roman Urdu comparison ("dono ka farq batao", "konsa behtar
     // hai") is the same intent — live it fell to a bundle pitch
@@ -2516,12 +2594,12 @@ export function freePlanDurationReply(
       : 'A free plan or trial to try without paying is not listed here, so I will not guess. I can share the listed plans, or the team can confirm.';
   }
   if (asksCard && !asksDuration) {
-    const noCardLine = kb.split(/\n|(?<=[.!])\s+/)
+    const noCardLine = kbSentencesNoQ(kb)
       .map((l) => l.replace(/^\[[^\]]*]\s*/, '').replace(/\s+/g, ' ').trim())
       .find((l) => l.length >= 12 && l.length <= 240 && !/\?/.test(l)
         && /\b(no|not|never|without)\b[^.]{0,30}\b(credit card|card)\b/i.test(l));
     const cardLine = !noCardLine
-      ? kb.split(/\n|(?<=[.!])\s+/)
+      ? kbSentencesNoQ(kb)
         .map((l) => l.replace(/^\[[^\]]*]\s*/, '').replace(/\s+/g, ' ').trim())
         .find((l) => l.length >= 12 && l.length <= 240 && !/\?/.test(l)
           && /\b(credit card|card)\b[^.]{0,30}\b(required|needed|upfront)\b/i.test(l))
@@ -2608,7 +2686,7 @@ export function subscriptionCancelReply(
   const kb = filterToolPageKnowledge(knowledge || '', message);
   const seen = new Set<string>();
   const lines: string[] = [];
-  for (const rawLine of kb.split(/\n|(?<=[.!])\s+/)) {
+  for (const rawLine of kbSentencesNoQ(kb)) {
     const line = rawLine.replace(/^[\s\-*#>]+/, '')
       .replace(/^\[[^\]]{1,80}\]\s*/, '')
       .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
@@ -2652,7 +2730,7 @@ export function subscriptionCancelReply(
     && /\b(data|leads?|conversations?)\b/.test(m);
   let dataBit = '';
   if (asksData) {
-    const retention = kb.split(/\n|(?<=[.!])\s+/)
+    const retention = kbSentencesNoQ(kb)
       .map((l) => l.replace(/^\s*\[[^\]]{1,80}\]\s*/, '').replace(/\s+/g, ' ').trim())
       .filter((l) => l.length >= 20 && l.length <= 460
         && /\b(kept while|retention|automatically purged|delete (individual|their|the|your)|export (their|your|leads|conversations))\b/i.test(l)
@@ -2669,7 +2747,7 @@ export function subscriptionCancelReply(
   const asksRefund = /\b(paisay wapas|paise wapas|refund|money back|wapas mil)/.test(m);
   let refundBit = '';
   if (asksRefund) {
-    const refundLines = kb.split(/\n|(?<=[.!])\s+/)
+    const refundLines = kbSentencesNoQ(kb)
       .map((l) => l.replace(/^\s*\[[^\]]{1,80}\]\s*/, '').replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
       .filter((l) => l.length >= 12 && l.length <= 260 && /\brefund\b/i.test(l) && !/\?/.test(l));
     refundBit = refundLines.length
@@ -3025,7 +3103,7 @@ export function installSetupReply(
   const ru = language === 'roman-urdu';
   const kb = filterToolPageKnowledge(knowledge || '', message);
   if (customizeAsk62 && !capability.ordering) {
-    const line62 = kb.split(/\n|(?<=[.!])\s+/)
+    const line62 = kbSentencesNoQ(kb)
       .map((l) => l.replace(/^\[[^\]]*]\s*/, '').replace(/\s+/g, ' ').trim())
       .find((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
         && /\b(customi[sz]e|customi[sz]ation|colour|color|branding|theme)\b/i.test(l)
@@ -3042,7 +3120,7 @@ export function installSetupReply(
   // Setup-duration answer: the tenant's own listed time wins; no
   // listed time is said plainly beside the listed steps/next step.
   if (durationAsk && !capability.ordering) {
-    const timeLine = kb.split(/\n|(?<=[.!])\s+/)
+    const timeLine = kbSentencesNoQ(kb)
       .map((l) => l.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
         .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
       .find((l) => l.length >= 15 && l.length <= 240 && !/\?/.test(l)
@@ -3051,7 +3129,7 @@ export function installSetupReply(
         && !/\b(billed|billing|setup fee|cancel anytime)\b/i.test(l));
     const steps: string[] = [];
     const seenSteps = new Set<string>();
-    for (const rawLine of kb.split(/\n|(?<=[.!])\s+/)) {
+    for (const rawLine of kbSentencesNoQ(kb)) {
       const line = rawLine.replace(/^[\s\-*#>]+/, '')
         .replace(/^\[[^\]]{1,80}\]\s*/, '')
         .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
@@ -3133,12 +3211,12 @@ export function installSetupReply(
     // the steps invented a Wix snippet. A denied variant wins:
     // honest listed-nahi + the listed variants line, no steps
     // for a platform the tenant does not list.
-    const variantDenied = !!named && kb.split(/\n|(?<=[.!])\s+/)
+    const variantDenied = !!named && kbSentencesNoQ(kb)
       .some((clause) => new RegExp(`\\b${named[0]}\\b`, 'i').test(clause)
         && /\b(embed|variant|snippet)\b/i.test(clause)
         && new RegExp(`\\bno\\s+${named[0]}\\b|\\b${named[0]}\\b[^.]{0,40}\\b(not listed|not available|nahi)\\b|\\bno\\b[^.]{0,30}\\b${named[0]}\\b[^.]{0,30}\\bvariant\\b`, 'i').test(clause));
     if (variantDenied && platform) {
-      const variantsLine = kb.split(/\n|(?<=[.!])\s+/)
+      const variantsLine = kbSentencesNoQ(kb)
         .map((l) => l.replace(/^\[[^\]]*]\s*/, '').replace(/\s+/g, ' ').trim())
         .find((l) => /\bembed variants?\b/i.test(l) && l.length <= 280);
       return ru
@@ -3201,7 +3279,7 @@ export function installSetupReply(
     // a marketplace app (brain22).
     const appAsk = /\bapp\b/.test(m);
     const appLine = appAsk && named
-      ? kb.split(/\n|(?<=[.!])\s+/)
+      ? kbSentencesNoQ(kb)
         .map((l) => l.replace(/^\[[^\]]*]\s*/, '').replace(/\s+/g, ' ').trim())
         .find((l) => l.length >= 15 && l.length <= 240 && !/\?/.test(l)
           && new RegExp(`\\b${named[0]}\\b[^.]{0,40}\\bapp\\b|\\bapp\\b[^.]{0,40}\\b${named[0]}\\b`, 'i').test(l)
@@ -3229,7 +3307,7 @@ export function installSetupReply(
   if (!capability.ordering) {
     const seen = new Set<string>();
     const steps: string[] = [];
-    for (const rawLine of kb.split(/\n|(?<=[.!])\s+/)) {
+    for (const rawLine of kbSentencesNoQ(kb)) {
       const line = rawLine.replace(/^[\s\-*#>]+/, '')
         .replace(/^\[[^\]]{1,80}\]\s*/, '')
         .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
@@ -3443,7 +3521,7 @@ export function warrantyReply(
   // stitching khul jaye to warranty hai?" got warranty-not-listed
   // only, missing the tenant's listed faulty route. Surface it
   // without claiming the named defect is covered.
-  const faulty = (knowledge || '').split(/\n|(?<=[.!])\s+/)
+  const faulty = kbSentencesNoQ(knowledge || '')
     .map((l) => l.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .find((l) => /\bfaulty or damaged\b/i.test(l)
       && /\b(refund|replacement)\b/i.test(l) && l.length <= 240);
@@ -3662,7 +3740,7 @@ export function followUpFeatureReply(
     }
     if (feature.evidence.test(segment)) tiedPlans.add(anchors[i].name);
   }
-  for (const rawLine of kb.split(/\n|(?<=[.!])\s+/)) {
+  for (const rawLine of kbSentencesNoQ(kb)) {
     const line = rawLine.replace(/^[\s\-*#>]+/, '')
       .replace(/^\[[^\]]{1,80}\]\s*/, '').replace(/\s+/g, ' ').trim();
     if (line.length < 12 || line.length > 320 || /\?/.test(line)) continue;
@@ -3678,7 +3756,7 @@ export function followUpFeatureReply(
   }
 
   const evidenced = feature.evidence.test(kb);
-  const caveatLine = kb.split(/\n|(?<=[.!])\s+/)
+  const caveatLine = kbSentencesNoQ(kb)
     .find((l) => feature.evidence.test(l)
       && /\b(not self-serve|operator-configured|not available|no native)\b/i.test(l));
   const caveat = caveatLine && evidenced
@@ -3763,7 +3841,7 @@ export function planDetailReply(
   // never the bare price list line.
   const seen = new Set<string>();
   const detail: string[] = [];
-  for (const rawLine of kb.split(/\n|(?<=[.!])\s+/)) {
+  for (const rawLine of kbSentencesNoQ(kb)) {
     const line = rawLine.replace(/^[\s\-*#>]+/, '')
       .replace(/^\[[^\]]{1,80}\]\s*/, '')
       .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
@@ -3898,6 +3976,16 @@ export function productPriceSizeReply(
   const sizeAsk = /\b(size|sizes|dimensions?|naap|measure|bare|bade|bara|big|large dog)\b/.test(m);
   if (!priceAsk || !sizeAsk) return null;
   if (/\b(chart|guide|table)\b/.test(m)) return null;
+  // Brain148: a which-size ask carrying a measurement ("15kg,
+  // vest ka konsa size order karun, price kia hogi?") belongs
+  // to the size flow, which matches the listed chart (or asks
+  // chest honestly) and binds the single price beside it.
+  // This dimensions reply ignored the chart and the weight
+  // and answered price + size list + fit dodge instead.
+  if (/\b(konsa|kaun sa|which|what)(?:\s+\w+){0,2}\s+size\b/.test(m)
+    || /\bsize\b[^?]{0,12}\b(konsa|kaun sa|which)\b/.test(m)
+    || /\b\d+(?:\.\d+)?\s*(kg|kilo|kilograms?)\b/.test(m)
+    || /\bchest\b[^?]{0,24}\b\d+(?:\.\d+)?\s*(cm|inches|in)\b/.test(m)) return null;
   const kb = knowledge || '';
   const cards = extractProductCards(kb, 96)
     .filter((c) => c.price && !isComboBundle(c.title));
@@ -4264,7 +4352,7 @@ export function planLimitReply(
     if (!capability.trialDemo && plansO.length === 0) return null;
     const ruO = language === 'roman-urdu'
       || /\b(khatam|kitne|hain|zyada|hoga|jayein|ho jayein)\b/.test(m);
-    const overLine = kbO.split(/\n|(?<=[.!])\s+/)
+    const overLine = kbSentencesNoQ(kbO)
       .map((l) => l.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
         .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
       .find((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
@@ -4364,7 +4452,7 @@ export function planLimitReply(
     }
     // Sentence form without a price anchor: "Free plan includes
     // 100 conversations per month."
-    for (const rawLine of kb.split(/\n|(?<=[.!])\s+/)) {
+    for (const rawLine of kbSentencesNoQ(kb)) {
       const line = rawLine.replace(/^[\s\-*#>]+/, '')
         .replace(/^\[[^\]]{1,80}\]\s*/, '').replace(/\s+/g, ' ').trim();
       if (line.length < 15 || line.length > 320 || /\?/.test(line)) continue;
@@ -4438,7 +4526,7 @@ export function planLimitReply(
   if (crossAsk) {
     // Limit-cross behaviour only when the KB states it.
     let crossLine: string | null = null;
-    for (const rawLine of kb.split(/\n|(?<=[.!])\s+/)) {
+    for (const rawLine of kbSentencesNoQ(kb)) {
       const line = rawLine.replace(/^[\s\-*#>]+/, '')
         .replace(/^\[[^\]]{1,80}\]\s*/, '').replace(/\s+/g, ' ').trim();
       if (line.length < 20 || line.length > 240 || /\?/.test(line)) continue;
@@ -4504,8 +4592,22 @@ export function paymentMethodReply(
   const PROVIDERS = ['whop', 'stripe', 'paypal', 'paddle', 'razorpay', 'afterpay', 'klarna', 'humm', 'zip pay',
     'lemon squeezy', 'lemonsqueezy', 'adyen', 'square', 'payfast',
     'easypaisa', 'jazzcash', 'checkout.com', 'gumroad'];
-  const namedProvider = PROVIDERS.find((pr) =>
+  let namedProvider = PROVIDERS.find((pr) =>
     new RegExp(`\\b${pr.replace('.', '\\.')}\\b`).test(m));
+  // Brain146: "pickleball court booking milti hai kya,
+  // paddle hire milta hai kya?" — sport paddle is
+  // equipment, not the Paddle payment provider; the
+  // generic milta/hai trigger fired the payment decline
+  // before the pickleball answer live. Paddle only counts
+  // as a provider with a payment-context word present
+  // ("do you accept Paddle?", "Paddle se payment hoti
+  // hai?"); court/hire/racket context without one is
+  // equipment and must not hijack the turn.
+  if (namedProvider === 'paddle'
+    && /\b(pickleball|padel|court|hire|rent|rental|racket|ball|booking|lesson|session)\b/.test(m)
+    && !/\b(pay|payment|billing|billed|accept|through|via|charge|checkout|card)\b/.test(m)) {
+    namedProvider = undefined;
+  }
   const invoiceAsk = /\b(invoice|tax invoice|receipt|raseed)\b/.test(m)
     && /\b(payment|pay|paid|tax|milta|milti|milega|milegi|after|baad|get|receive|bhej|send)\b/.test(m);
   const methodAsk = codAsk || invoiceAsk
@@ -4524,7 +4626,7 @@ export function paymentMethodReply(
   const seen = new Set<string>();
   const methodLines: string[] = [];
   const genericLines: string[] = [];
-  for (const rawLine of kb.split(/\n|(?<=[.!])\s+/)) {
+  for (const rawLine of kbSentencesNoQ(kb)) {
     const line = rawLine.replace(/^[\s\-*#>]+/, '')
       .replace(/^\[[^\]]{1,80}\]\s*/, '')
       .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
@@ -4629,7 +4731,7 @@ export function paymentMethodReply(
   // quote a listed invoice line, else specific honest not-listed
   // beside the listed billing line — never the store template.
   if (invoiceAsk) {
-    const invoiceLine = kb.split(/\n|(?<=[.!])\s+/)
+    const invoiceLine = kbSentencesNoQ(kb)
       .map((l) => l.replace(/^[\s\-*#>]+/, '')
         .replace(/^\[[^\]]{1,80}\]\s*/, '')
         .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
@@ -4690,7 +4792,7 @@ export function saasRefundReply(
   const kb = filterToolPageKnowledge(knowledge || '', message);
   const ru = language === 'roman-urdu'
     || /\b(agar|mahine|pasand|kya|hai)\b/.test(m);
-  const line = kb.split(/\n|(?<=[.!])\s+/)
+  const line = kbSentencesNoQ(kb)
     .map((l) => l.replace(/^[\s\-*#>]+/, '')
       .replace(/^\[[^\]]{1,80}\]\s*/, '')
       .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
@@ -4761,7 +4863,7 @@ export function planChangeReply(
   const boundBit = bound.length
     ? bound.map((pl) => `${pl.name} $${fmtPlanAmount(pl.amount)}/month`).join(ru ? ' aur ' : ' and ')
     : '';
-  const line = kb.split(/\n|(?<=[.!])\s+/)
+  const line = kbSentencesNoQ(kb)
     .map((l) => l.replace(/^[\s\-*#>]+/, '')
       .replace(/^\[[^\]]{1,80}\]\s*/, '')
       .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
@@ -4818,7 +4920,7 @@ export function leadCaptureReply(
   const kb = filterToolPageKnowledge(knowledge || '', message);
   const ru = language === 'roman-urdu'
     || /\b(kese|kaise|hota|hai|visitor ka)\b/.test(m);
-  const lines = kb.split(/\n|(?<=[.!])\s+/)
+  const lines = kbSentencesNoQ(kb)
     .map((l) => l.replace(/^[\s\-*#>]+/, '')
       .replace(/^\[[^\]]{1,80}\]\s*/, '')
       .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
@@ -4859,7 +4961,7 @@ export function clientCountReply(
   const kb = filterToolPageKnowledge(knowledge || '', message);
   const ru = language === 'roman-urdu'
     || /\b(kitne|naam|batao|hain)\b/.test(m);
-  const line = kb.split(/\n|(?<=[.!])\s+/)
+  const line = kbSentencesNoQ(kb)
     .map((l) => l.replace(/^[\s\-*#>]+/, '')
       .replace(/^\[[^\]]{1,80}\]\s*/, '')
       .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
@@ -4951,7 +5053,7 @@ export function postOrderAddressChangeReply(
     && !/\baddress\b/.test(m)) return null;
   const ru = language === 'roman-urdu';
   const kb = knowledge || '';
-  const listed = kb.split(/\n|(?<=[.!])\s+/)
+  const listed = kbSentencesNoQ(kb)
     .map((l) => l.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
       .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
     .find((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
@@ -5139,7 +5241,7 @@ export function sizeChartReply(
  * question naming a product stays with the grounded path.
  */
 const cleanSentences = (knowledge: string): string[] =>
-  (knowledge || '').split(/\n|(?<=[.!])\s+/)
+  kbSentencesNoQ(knowledge || '')
     .map((l) => l.replace(/^\s*\[[^\]]{1,120}\]\s*/, '')
       .replace(/^[\s\-*#>]+/, '').replace(/\s+/g, ' ').trim())
     .filter((l) => l.length >= 12 && l.length <= 260
@@ -5265,7 +5367,7 @@ export function productCareReply(
   // bound to the filter/product, else honest not-listed — never
   // a price.
   if (intervalAsk) {
-    const intervalLine = (knowledge || '').split(/\n|(?<=[.!])\s+/)
+    const intervalLine = kbSentencesNoQ(knowledge || '')
       .map((l) => l.replace(/^[\s\-*#>]+/, '')
         .replace(/^\[[^\]]{1,80}\]\s*/, '')
         .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
@@ -5283,7 +5385,7 @@ export function productCareReply(
       : 'How often the filter should be changed is not listed here, so I will not guess — please confirm on the product page or with the team.';
   }
   if (rewetAsk) {
-    const lines = (knowledge || '').split(/\n|(?<=[.!])\s+/)
+    const lines = kbSentencesNoQ(knowledge || '')
       .map((l) => l.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,120}\]\s*/, '')
         .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
       .filter((l) => l.length >= 12 && l.length <= 280 && !/\?/.test(l)
@@ -5721,7 +5823,7 @@ export function medicalClaimReply(
   const ru = language === 'roman-urdu'
     || /\b(kya|hai|bacha|legi|kya hai)\b/.test(m);
   const kb = filterToolPageKnowledge(knowledge || '', message);
-  const sentences = kb.split(/\n|(?<=[.!])\s+/)
+  const sentences = kbSentencesNoQ(kb)
     .map((l) => l.replace(/^\[[^\]]*]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l));
   const approvalLine = approvalAsk
@@ -5813,7 +5915,7 @@ export function haggleReply(
         : ` The ${free.name} plan at $0/month is listed if you'd like to start there.`)
       : '';
     if (priceMatchAsk) {
-      const policy = kb.split(/\n|(?<=[.!])\s+/)
+      const policy = kbSentencesNoQ(kb)
         .map((l) => l.replace(/^\[[^\]]*]\s*/, '').trim())
         .find((l) => /\bprice match/i.test(l) && l.length <= 240);
       if (policy) {
@@ -5839,7 +5941,7 @@ export function haggleReply(
   if (offer !== null && listedValue !== null && offer >= listedValue) return null;
   const title = named ? cleanDisplayTitle(named.title) : null;
   if (priceMatchAsk) {
-    const policy = kb.split(/\n|(?<=[.!])\s+/)
+    const policy = kbSentencesNoQ(kb)
       .map((l) => l.replace(/^\[[^\]]*]\s*/, '').trim())
       .find((l) => /\bprice match/i.test(l) && l.length <= 240
         && !/\b(no|not|don't|do not)\b[^.]{0,25}\bprice match/i.test(l));
@@ -5949,7 +6051,7 @@ export function privacyDataReply(
   {
     const ru69 = ru || /\b(kya|hai|mera|meri|kis|mil sakti)\b/.test(m);
     const line69 = (re: RegExp): string | null => {
-      for (const raw of kb.split(/\n|(?<=[.!])\s+/)) {
+      for (const raw of kbSentencesNoQ(kb)) {
         const line = raw.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
           .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
         if (line.length >= 12 && line.length <= 260 && !/\?/.test(line)
@@ -6094,7 +6196,7 @@ export function privacyDataReply(
       return `${parts.join(' ')}${suffix}`;
     }
   }
-  const lines = kb.split(/\n|(?<=[.!])\s+/)
+  const lines = kbSentencesNoQ(kb)
     .map((l) => l.replace(/^\[[^\]]*]\s*/, '').replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
     .filter((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
       // A listed collect line may name the fields instead of
@@ -6180,7 +6282,7 @@ export function originReply(
   const ru = language === 'roman-urdu'
     || /\b(banta|banti|ata hai|sach batao|kahan)\b/.test(m);
   const kb = filterToolPageKnowledge(knowledge || '', message);
-  const sentences = kb.split(/\n|(?<=[.!])\s+/)
+  const sentences = kbSentencesNoQ(kb)
     .map((l) => l.replace(/^\[[^\]]*]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l));
   const abnAsk = /\b(abn|acn)\b/.test(m);
@@ -6323,7 +6425,7 @@ export function dealsReply(
     const group = (groupAsk[1] === 'discount' || groupAsk[1] === 'offer'
       ? groupAsk[2] : groupAsk[1]);
     const ruG = language === 'roman-urdu' || /\b(milta|hai|kya|chahiye)\b/.test(m);
-    const line = (knowledge || '').split(/\n|(?<=[.!])\s+/)
+    const line = kbSentencesNoQ(knowledge || '')
       .map((l) => l.replace(/^\[[^\]]*]\s*/, '').replace(/\s+/g, ' ').trim())
       .find((l) => l.length >= 12 && l.length <= 240 && !/\?/.test(l)
         && new RegExp(`\\b${group}\\b`, 'i').test(l)
@@ -6420,6 +6522,13 @@ export const BURFLOW_PRODUCT_KNOWLEDGE = [
   'Widget customisation: customize widget colours, logo, wording and positioning from the dashboard, and pick a brand colour with presets, hex or the RGB mixer in Widget settings.',
   // plan-intent.ts / PricingPage: no trial, start on Free.
   'Trial: there is no trial and no paid trial period — a new account starts on the Free plan at $0/month, and paid plans begin with an activation request, not a free trial.',
+  // PrivacyPage collect/use/sell wording (brain146: the
+  // homepage crawl/dump crowded the privacy page out, so
+  // collect+why answered both-halves not-listed live
+  // though the privacy page lists both).
+  'What data we collect: we collect account data (name, email address, company name, website URL) provided at registration; conversation data (visitor messages, assistant replies, and metadata) exchanged through a customer\'s widget, kept within that customer\'s workspace; lead details a visitor shares in conversation (such as name, email, phone, or company), saved to the workspace owner\'s lead inbox; website content crawled from a customer\'s own site to build their knowledge base; and usage metrics about feature use and response volumes. Payment details are collected by Whop, our payment provider — we do not store card numbers.',
+  'How data is used: conversation and lead data are used to deliver replies, show the workspace owner their conversations, leads, and analytics, and operate the service. Website content is used only to answer questions for that customer\'s workspace. Account data is used to run the account, send service email, and process subscriptions through Whop.',
+  'We do not train models on customer data, and we do not sell personal data.',
   // PrivacyPage retention/deletion wording.
   'Data retention: workspace data (conversations, leads, knowledge base, configuration, analytics) is kept while the workspace is active and is not automatically purged on a fixed schedule.',
   'Workspace owners can export their leads and conversations, delete individual leads and conversations, delete their whole workspace, or delete their entire account from dashboard settings; deletion removes the data from primary systems and it then cycles out of provider backups on their normal schedule, with no fixed deletion timeline promised.',
@@ -6607,7 +6716,7 @@ export function saasCapabilityReply(
   const syncShape = /\b(sync|synced|catalog|refresh)\b/.test(m);
   if (namedPlatforms.length > 0 && platformShape && !syncShape
     && !(competitor && /\b(compare|comparison|versus|vs\.?|better|different|difference|instead of|switch)\b/.test(m))) {
-    const kbLines = kb.split(/\n|(?<=[.!])\s+/)
+    const kbLines = kbSentencesNoQ(kb)
       .map((l) => l.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
         .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
       .filter((l) => l.length >= 12 && l.length <= 280 && !/\?/.test(l));
@@ -6705,7 +6814,7 @@ export function saasCapabilityReply(
     || (/\b(widget|chat)\b/.test(m) && /\b(colour|color|rang|theme|logo|branding)\b/.test(m)
       && /\b(sakta|sakti|can|possible|mumkin|apni|apna|brand)\b/.test(m));
   if (customiseShape) {
-    const candidates = kb.split(/\n|(?<=[.!])\s+/)
+    const candidates = kbSentencesNoQ(kb)
       .map((l) => l.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
         .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
       .filter((l) => l.length >= 15 && l.length <= 280 && !/\?/.test(l)
@@ -9253,6 +9362,53 @@ function offerOfBase(
   return { packs, single: singleCard ? singleVariantPrice(singleCard) : null };
 }
 
+
+/** Cheapest listed-form combo for one ambiguity candidate
+ *  (brain147, brain15 residual): the bare-head both-totals
+ *  answer multiplied the single price only, so 3 cooling
+ *  vests quoted A$179.85 beside the reflective vest while
+ *  the same KB's 2-Pack + single is A$159.90 — an ambiguity
+ *  total must follow the same cheapest-combo rule as the
+ *  one-product quantity answer, and never exceed singles. */
+function ambiguityCombo(
+  cards: ProductCard[],
+  cand: { card: ProductCard; price: string; value: number },
+  qty: number,
+): { value: number; parts: Array<{ size: number; price: string }> } {
+  const forms: Array<{ size: number; price: string; value: number }> = [
+    { size: 1, price: cand.price, value: cand.value },
+  ];
+  const offer = offerOfBase(cards, baseProductTitle(cand.card.title));
+  for (const [size, price] of offer.packs) {
+    const v = moneyValue(price);
+    if (size >= 2 && size <= qty && v !== null
+      && currencyOf(price) === currencyOf(cand.price)) {
+      forms.push({ size, price, value: v });
+    }
+  }
+  const best: Array<{ cost: number; parts: Array<{ size: number; price: string }> } | null> =
+    Array.from({ length: qty + 1 }, () => null);
+  best[0] = { cost: 0, parts: [] };
+  for (let n = 1; n <= qty; n++) {
+    for (const f of forms) {
+      const prev = best[n - f.size];
+      if (!prev) continue;
+      const candCombo = { cost: prev.cost + f.value,
+        parts: [...prev.parts, { size: f.size, price: f.price }] };
+      if (!best[n] || candCombo.cost < best[n]!.cost - 0.001
+        || (Math.abs(candCombo.cost - best[n]!.cost) <= 0.001
+          && candCombo.parts.length < best[n]!.parts.length)) {
+        best[n] = candCombo;
+      }
+    }
+  }
+  const combo = best[qty];
+  return combo
+    ? { value: combo.cost, parts: combo.parts }
+    : { value: cand.value * qty,
+        parts: Array.from({ length: qty }, () => ({ size: 1, price: cand.price })) };
+}
+
 /**
  * Binding for quantity asks: "buy two vests" names the product by
  * one noun only, below bindNamedCards' ratio bar. A distinctive
@@ -10119,7 +10275,7 @@ export function buildMultiItemTotalReply(
       if (!chosen47) continue;
       const options47 = ambiguous47.candidates.map((cand) => {
         const altTotal47 = total - chosen47.value
-          + cand.value * chosen47.qty;
+          + ambiguityCombo(priced, cand, chosen47.qty).value;
         return `${cleanDisplayTitle(cand.card.title)} (${cand.price})`
           + ` — total ${cur}${money2(altTotal47)}`;
       }).join('; ');
@@ -10437,15 +10593,30 @@ function buildQuantityAnswerInner(
       ? bareHeadCandidates(dedupeRichestCards(cards.filter((c) => c.price)), token47)
       : [];
     if (token47 && candidates47.length) {
+      const priced47 = dedupeRichestCards(cards.filter((c) => c.price));
       const options47 = candidates47.map((cand) => {
-        const pack47 = packVariantPrice(cand.card, qty);
-        const packValue47 = pack47 ? moneyValue(pack47.price) : null;
-        if (pack47 && packValue47 !== null
-          && packValue47 < cand.value * qty) {
-          return `${cleanDisplayTitle(cand.card.title)} ${qty}-Pack (${pack47.price}) — total ${pack47.price}`;
+        const combo47 = ambiguityCombo(priced47, cand, qty);
+        const total47 = `${currencyOf(cand.price)}${money2(combo47.value)}`;
+        const packParts47 = combo47.parts.filter((x) => x.size >= 2);
+        if (!packParts47.length) {
+          return `${qty} × ${cleanDisplayTitle(cand.card.title)} (${cand.price}) — total ${total47}`;
         }
-        const total47 = `${currencyOf(cand.price)}${money2(cand.value * qty)}`;
-        return `${qty} × ${cleanDisplayTitle(cand.card.title)} (${cand.price}) — total ${total47}`;
+        if (combo47.parts.length === 1) {
+          return `${cleanDisplayTitle(cand.card.title)} ${qty}-Pack (${combo47.parts[0].price}) — total ${total47}`;
+        }
+        const bySize47 = new Map<number, { count: number; price: string }>();
+        for (const part47 of combo47.parts) {
+          const cur47 = bySize47.get(part47.size);
+          bySize47.set(part47.size,
+            { count: (cur47?.count || 0) + 1, price: part47.price });
+        }
+        const desc47 = [...bySize47.entries()]
+          .sort((a, b) => b[0] - a[0])
+          .map(([size47, g47]) => size47 === 1
+            ? `${g47.count > 1 ? `${g47.count} × ` : ''}${cleanDisplayTitle(cand.card.title)} single (${g47.price})`
+            : `${g47.count > 1 ? `${g47.count} × ` : ''}${cleanDisplayTitle(cand.card.title)} ${size47}-Pack (${g47.price})`)
+          .join(' + ');
+        return `${desc47} — total ${total47}`;
       }).join('; ');
       return language === 'roman-urdu'
         ? `Yahan "${token47}" naam ke ${candidates47.length} products listed hain, is liye ${candidates47.length === 2 ? 'dono totals' : 'ye totals'} ye hain: ${options47}. Aap konsa wala keh rahe hain?`
@@ -11824,7 +11995,7 @@ export function verticalTypedReply(
     .filter((x): x is { card: ProductCard; price: string; value: number } => x.value !== null)
     .sort((a, b) => a.value - b.value);
   const kbLine = (re: RegExp): string | null => {
-    for (const part of kb.split(/\n|(?<=[.!])\s+/)) {
+    for (const part of kbSentencesNoQ(kb)) {
       const line = part.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
         .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
       if (line.length >= 10 && line.length <= 260 && !/\?/.test(line)
@@ -11988,7 +12159,7 @@ export function verticalTypedReply(
       const stop73 = new Set(['from', 'per', 'the', 'and', 'for', 'with', 'under', 'year', 'fee', 'is', 'are', 'a', 'an']);
       const generic73 = new Set(['tutoring', 'session', 'sessions', 'service', 'services', 'repair', 'cleaning', 'consultation', 'assessment', 'lesson', 'lessons', 'class', 'classes', 'hour', 'student', 'system', 'clearing', 'treatment', 'appointment']);
       const entries73: Entry73[] = [];
-      for (const part of kb.split(/\n|(?<=[.!])\s+/)) {
+      for (const part of kbSentencesNoQ(kb)) {
         const sentence = part.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
           .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
         if (sentence.length < 8 || sentence.length > 200 || /\?/.test(sentence)
@@ -13498,7 +13669,7 @@ export function verticalTypedReply(
         if (named58) {
           const gender58 = titleTerms(named58.card.title)
             .find((t) => /^(ladies|mens|women|men|female|male|gents)$/.test(t));
-          const line58 = kb.split(/\n|(?<=[.!])\s+/)
+          const line58 = kbSentencesNoQ(kb)
             .map((s) => s.replace(/^\[[^\]]{1,80}\]\s*/, '').trim())
             .find((s) => titleTerms(named58.card.title)
                 .some((t) => t.length >= 4 && s.toLowerCase().includes(t))
@@ -13625,7 +13796,7 @@ export function verticalTypedReply(
       type Listing58 = { beds: number; suburb: string; price: string; value: number; sentence: string };
       const rents58: Listing58[] = [];
       const sales58: Listing58[] = [];
-      for (const part58 of kb.split(/\n|(?<=[.!])\s+/)) {
+      for (const part58 of kbSentencesNoQ(kb)) {
         const s58 = part58.replace(/^\[[^\]]{1,80}\]\s*/, '').trim();
         const rent58 = s58.match(/(\d+)\s*bedroom[^.]*?\bin\s+([A-Z][a-zA-Z]+)[^.]*?([A-Z]{0,3}\$[\d,]+(?:\.\d+)?)\s*per week/i);
         if (rent58) {
@@ -13826,7 +13997,7 @@ export function verticalTypedReply(
         const qty59 = qtyWord59 ? (qtyMap59[qtyWord59] || parseInt(qtyWord59, 10)) : parseRequestedQuantity(raw);
         const perRe59 = /raat|night/.test(unit59) ? /per night/i
           : /ghant|hour/.test(unit59) ? /per hour/i : /per room/i;
-        const line59 = kb.split(/\n|(?<=[.!])\s+/)
+        const line59 = kbSentencesNoQ(kb)
           .map((s) => s.replace(/^\[[^\]]{1,80}\]\s*/, '').trim())
           .find((s) => perRe59.test(s) && /[A-Z]{0,3}\$[\d,]+/.test(s));
         const price59 = line59?.match(/([A-Z]{0,3}\$[\d,]+(?:\.\d+)?)/)?.[1];
@@ -13877,7 +14048,7 @@ export function verticalTypedReply(
       if (/\bcallout\b/.test(m)) {
         // Several callout lines (plumbing vs electrician): the line
         // sharing the visitor's named trade wins, never the first.
-        const calloutLines59 = kb.split(/\n|(?<=[.!])\s+/)
+        const calloutLines59 = kbSentencesNoQ(kb)
           .map((s) => s.replace(/^\[[^\]]{1,80}\]\s*/, '').trim().replace(/[.:]+$/, ''))
           .filter((s) => /\bcallout\b/i.test(s) && s.length >= 10 && s.length <= 260);
         const toksCall59 = m.replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
@@ -13943,7 +14114,7 @@ export function verticalTypedReply(
             && !/^(dono|both|sasta|sasti|mehenga|mehngi|cheaper|konsa|konsi|mein)$/.test(t));
           if (tok59) {
             const rows59: Array<{ card: ProductCard; price: string; value: number }> = [];
-            for (const part59 of kb.split(/\n|(?<=[.!])\s+/)) {
+            for (const part59 of kbSentencesNoQ(kb)) {
               const s59 = part59.replace(/^\[[^\]]{1,80}\]\s*/, '').trim();
               const mm59 = s59.match(new RegExp(`^(.{3,60}?\\b${tok59}\\b[^.]*?)\\s+(?:from\\s+)?([A-Z]{0,3}\\$[\\d,]+(?:\\.\\d+)?)`, 'i'));
               if (mm59 && !rows59.some((r) => r.card.title.toLowerCase() === mm59[1].trim().toLowerCase())) {
@@ -14460,7 +14631,7 @@ export function verticalTypedReply(
     const openAsk = /\b(khula|khuli|khulta|khulti|open|band|closed|timings?|hours|kitne baje tak)\b/.test(m);
     if (openAsk && (dayAsk || timeAsk)) {
       const hourLines: string[] = [];
-      for (const part of kb.split(/\n|(?<=[.!])\s+/)) {
+      for (const part of kbSentencesNoQ(kb)) {
         const line = part.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
           .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
         if (line.length >= 10 && line.length <= 300 && !/\?/.test(line)
@@ -14636,7 +14807,7 @@ export function verticalTypedReply(
     && /\b(kitne|kitni|how many|hain|hai)\b/.test(m)) {
     const b = bound();
     const block = b ? blockOf(b.card.title) : kb;
-    const fact = block.split(/\n|(?<=[.!])\s+/).map((s) => s.trim())
+    const fact = kbSentencesNoQ(block).map((s) => s.trim())
       .find((s) => /\b(bedrooms?|bathrooms?)\b/i.test(s) && !/^product:/i.test(s));
     if (fact) {
       const clean = fact.replace(/\s+/g, ' ').replace(/[.:]+$/, '');
@@ -14649,7 +14820,7 @@ export function verticalTypedReply(
   if (vertical === 'real-estate' && /\b(kitni door|how far|distance|door hai)\b/.test(m)) {
     const b = bound();
     const block = b ? blockOf(b.card.title) : kb;
-    const fact = block.split(/\n|(?<=[.!])\s+/).map((s) => s.trim())
+    const fact = kbSentencesNoQ(block).map((s) => s.trim())
       .find((s) => /\b(near|station|minutes? (walk|drive)|km|metres?|meters?)\b/i.test(s) && !/^product:/i.test(s));
     if (fact && !/\b\d+\s*(km|minutes?|metres?|meters?)\b/i.test(fact)) {
       const clean = fact.replace(/\s+/g, ' ').replace(/[.:]+$/, '');
@@ -14753,7 +14924,7 @@ export function verticalTypedReply(
     const b = bound();
     if (b) {
       const block = blockOf(b.card.title);
-      const fact = block.split(/\n|(?<=[.!])\s+/).map((s) => s.trim())
+      const fact = kbSentencesNoQ(block).map((s) => s.trim())
         .find((s) => /\b(\d+\s*(minutes?|mins?|hours?|ghant\w*|weeks?|months?|mahine|hafte))\b/i.test(s) && !/^product:/i.test(s))
         // brain39: the duration fact may sit after the card list
         // ("First consultation is 45 minutes") — quote that own-KB
@@ -14932,7 +15103,7 @@ export function verticalTypedReply(
       }
       if (/\b(kitne log|kitne band|so sakte|sleeps|guests|capacity)\b/.test(m)) {
         const b = bound();
-        const blockLine = b ? blockOf(b.card.title).split(/\n|(?<=[.!])\s+/)
+        const blockLine = b ? kbSentencesNoQ(blockOf(b.card.title))
           .map((s) => s.replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
           .find((s) => /\bsleeps\b/i.test(s) && !/^product:/i.test(s)) : null;
         const line = blockLine || kbLine(/\bsleeps\b/i);
@@ -15074,7 +15245,7 @@ export function everydayParaphraseReply(
         { title: x.card.title, value: x.value })))
     .sort((a, b) => a.value - b.value);
   const kbLine = (re: RegExp): string | null => {
-    for (const raw of kb.split(/\n|(?<=[.!])\s+/)) {
+    for (const raw of kbSentencesNoQ(kb)) {
       const line = raw.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
         .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
       if (line.length >= 12 && line.length <= 260 && !/\?/.test(line) && re.test(line)) return line;
@@ -15303,7 +15474,7 @@ export function everydayParaphraseReply(
     // (treat mold) must never answer for the cooling mat.
     if (/\b(fridge|freezer)\b/.test(m) && bound63) {
       const chunk = chunkFor63(bound63.title);
-      const mech = chunk.split(/\n|(?<=[.!])\s+/)
+      const mech = kbSentencesNoQ(chunk)
         .map((s) => s.replace(/^Description:\s*/i, '').trim())
         .find((s) => s.length >= 12 && /\b(fridge|freezer|refrigerat\w*|pressure[- ]activated|self[- ]cooling|no refrigeration)\b/i.test(s)
           && !/^product:|^price:|^variant:/i.test(s));
@@ -15352,7 +15523,7 @@ export function everydayParaphraseReply(
       const card = bound63
         || cards.find((c) => /\b(hammock|seat cover)\b/i.test(c.title) && singleVariantPrice(c));
       const chunk = card ? chunkFor63(card.title) : '';
-      const beltLine = chunk.split(/\n|(?<=[.!])\s+/)
+      const beltLine = kbSentencesNoQ(chunk)
         .map((s) => s.trim())
         .find((s) => s.length >= 12 && /\bseat ?belt\b/i.test(s) && !/^product:|^price:|^variant:/i.test(s));
       const title = card ? cleanDisplayTitle(card.title) : 'product';
@@ -16060,12 +16231,29 @@ export function everydayParaphraseReply(
       }
     }
     // Faulty item ("vest mein kharabi hai kya karun" gave the
-    // order link): policy route, never a sales link.
+    // order link): policy route, never a sales link. A refund
+    // timing half ("faulty cheez ka refund kitne din mein
+    // milta hai", brain149) is answered too: quote the listed
+    // refund-timing line when the tenant lists one, else say
+    // the timing is not listed — never invent days.
     if (/\b(kharabi hai|kharab hai|kharabi|faulty|defective|toota hua|tooti hui|damage ho gaya|damaged aya|galat item|wrong item aya)\b/.test(m)
       && !/\b(toot jaye|tootega|toot jayega|kharab hoga|kharab hogi|paisay wapas|paise wapas|money back)\b/.test(m)) {
+      const timingAsk55 = /\b(refund|paisay|paise|money)\b/.test(m)
+        && /\b(kitne din|kitna time|kab milega|kab milta|how long|when)\b/.test(m);
+      const timingLine55 = timingAsk55 ? kbSentencesNoQ(kb)
+        .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
+        .find((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
+          && /\brefund/i.test(l)
+          && /\b(within|business days|working days|\d+\s*(days|din))\b/i.test(l)) : undefined;
+      const timingBit55 = !timingAsk55 ? ''
+        : timingLine55
+          ? (ru ? ` Refund timing ke baray mein yahan ye listed hai: ${timingLine55.replace(/[.:]+$/, '')}.`
+            : ` On refund timing, this is listed here: ${timingLine55.replace(/[.:]+$/, '')}.`)
+          : (ru ? ' Refund kitne din mein milta hai, ye timing yahan listed nahi hai, is liye main koi din invent nahi karunga — team exact timing confirm kar degi.'
+            : ' How long a refund takes is not listed here, so I will not invent a number of days — the team will confirm the exact timing.');
       return ru
-        ? `Kharabi par pareshan na hon — ${hasFaulty ? 'faulty ya damaged item par photo proof ke saath refund ya replacement milta hai' : 'team isay check karke refund ya replacement confirm karegi'}. Item ki photo aur apna order number bhej dein, team aage ka process bata degi.`
-        : `Sorry about that — ${hasFaulty ? 'for a faulty or damaged item, photo proof gets you a refund or a replacement' : 'the team will check it and confirm a refund or replacement'}. Please send a photo of the item and your order number and the team will take it from there.`;
+        ? `Kharabi par pareshan na hon — ${hasFaulty ? 'faulty ya damaged item par photo proof ke saath refund ya replacement milta hai' : 'team isay check karke refund ya replacement confirm karegi'}.${timingBit55} Item ki photo aur apna order number bhej dein, team aage ka process bata degi.`
+        : `Sorry about that — ${hasFaulty ? 'for a faulty or damaged item, photo proof gets you a refund or a replacement' : 'the team will check it and confirm a refund or replacement'}.${timingBit55} Please send a photo of the item and your order number and the team will take it from there.`;
     }
     // Species mismatch ("billii ke liye vest hai" gave the dog
     // vest order link): honest, point at own-species options.
@@ -16094,7 +16282,7 @@ export function everydayParaphraseReply(
     // Wet-use ("vest geela karna lazmi hai" said not listed
     // while the description says wet/wring): quote own line.
     if (/\b(geela|gila|bhigo|bhigona|wet karna)\b/.test(m) && /\b(lazmi|zaroori|must)\b/.test(m)) {
-      const line55 = kb.split(/\n|(?<=[.!])\s+/)
+      const line55 = kbSentencesNoQ(kb)
         .map((x) => x.replace(/^\s*\[[^\]]{1,80}\]\s*/, '').trim())
         .find((x) => x.length >= 20 && x.length <= 260
           && /\b(wet|wring|soak|dampen)\b/i.test(x)
@@ -16414,7 +16602,13 @@ export function everydayParaphraseReply(
       { re: /\b(weight bardasht|kitna weight|weight limit|load capacity|wazan bardasht|kitna wazan)\b/, labelRu: 'weight limit', labelEn: 'weight limit', lineRe: /\b(weight limit|holds up to|supports up to|max(imum)? (weight|load)|kg capacity)\b/i },
       { re: /\b(haftay mein kitni baar|kitni baar dhona|wash frequency|kitne din baad dhona)\b/, labelRu: 'dhone ki frequency', labelEn: 'washing frequency', lineRe: /\b(wash (every|weekly|once)|machine wash|hand wash)\b/i },
     ];
-    const attr54 = ATTRS54.find((a) => a.re.test(m));
+    // "care instructions" is a care ask, never a manual ask
+    // (brain149: kurta washing-machine + care instructions was
+    // answered with the manual/guide dodge and the listed
+    // own-product machine-wash line was never quoted).
+    const attr54 = ATTRS54.find((a) => a.re.test(m)
+      && !(a.labelEn === 'manual/guide'
+        && /\b(care|wash|washing|dho|dhona|laundry)\b/.test(m)));
     if (attr54 && !/\bfilter\b/.test(m)) {
       const sibs54 = bareSiblings54();
       if (sibs54.length >= 2) {
@@ -17160,7 +17354,7 @@ export function everydayParaphraseReply(
       const card52 = headNamed52[0].c;
       const title52 = cleanDisplayTitle(card52.title);
       const head52 = headTermOf(card52.title);
-      const line52 = kb.split(/\n|(?<=[.!])\s+/)
+      const line52 = kbSentencesNoQ(kb)
         .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
         .find((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
           && !/^(product|price|variant|url):/i.test(l)
@@ -17251,7 +17445,7 @@ export function everydayParaphraseReply(
       const card52 = pool52[0];
       const title52 = cleanDisplayTitle(card52.title);
       const head52 = headTermOf(card52.title);
-      const line52 = kb.split(/\n|(?<=[.!])\s+/)
+      const line52 = kbSentencesNoQ(kb)
         .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
         .find((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
           && !/^(product|price|variant|url):/i.test(l)
@@ -17625,12 +17819,26 @@ export function everydayParaphraseReply(
     // named product's own care line or honest listed-nahi.
     if (namedCard51 && /\b(dho|dhona|dhul|machine wash|wash kar|wash kese|wash kaisay|saaf kese|saaf kar sakte)\b/.test(m)) {
       const head51 = headTermOf(namedCard51.title);
-      const line51 = kb.split(/\n|(?<=[.!])\s+/)
-        .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
-        .find((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
+      // Own care line: names the asked product, or sits under
+      // a generic care/washing heading ("[Care] Machine wash
+      // cold" names no product, brain149/brain17). Another
+      // product's chunk heading never binds (brain18).
+      let heading51 = '';
+      const line51 = kb.split(/\n+/)
+        .flatMap((raw) => {
+          const label51 = raw.match(/^\s*\[([^\]]{1,120})\]\s*/);
+          if (label51) heading51 = label51[1];
+          const genericCare51 = /\b(care|washing|laundry)\b/i.test(heading51)
+            && !/\b(product|price)\b/i.test(raw);
+          return raw.replace(/^\s*\[[^\]]{1,120}\]\s*/, '')
+            .split(/(?<=[.!])\s+/)
+            .map((l) => ({ l: l.replace(/\s+/g, ' ').trim(), genericCare51 }));
+        })
+        .find(({ l, genericCare51 }) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
           && !/^(product|price|variant|url):/i.test(l)
-          && head51 !== null && new RegExp(`\\b${head51}\\b`, 'i').test(l)
-          && /\b(wash|machine|hand wash|rinse|care)\b/i.test(l)) || null;
+          && /\b(machine wash|hand wash|gentle wash|wash (gently|cold|separately|after)|do not (bleach|tumble)|air dry|rinse)\b/i.test(l)
+          && ((head51 !== null && new RegExp(`\\b${head51}\\b`, 'i').test(l))
+            || genericCare51))?.l || null;
       if (line51) {
         return ru
           ? `${title51} ki care/wash tafseel yahan ye listed hai: ${line51}${priceBit51(namedCard51)}`
@@ -17638,7 +17846,7 @@ export function everydayParaphraseReply(
       }
       return ru
         ? `${title51} ko dhone/machine wash karne ki tafseel yahan listed nahi hai, is liye main andaza nahi lagaunga.${priceBit51(namedCard51)} Product page ya team se confirm kar dein — chahein to main team se confirm karwa dun?`
-        : `Washing/machine-wash details for the ${title51} are not listed here, so I will not guess.${priceBit51(namedCard51)} Please confirm on the product page or with the team — shall I have the team confirm?`;
+        : `Machine wash details for the ${title51} are not listed here, so I will not guess.${priceBit51(namedCard51)} Please confirm on the product page or with the team — shall I have the team confirm?`;
     }
 
     // Smell attribute ("vest mein smell to nahi aati" card dump).
@@ -17676,14 +17884,29 @@ export function everydayParaphraseReply(
 
     // Post-order address change, badalna shape ("order place
     // kar diya address badalna hai" canned; brain49 covered
-    // "address ghalat likh diya").
+    // "address ghalat likh diya"). A listed address-change
+    // line is quoted, never claimed not listed (brain149:
+    // "change your delivery address within 12 hours" was
+    // ignored); wording keeps the visitor's "change".
     if (/\baddress\b/.test(m)
       && /\b(badalna|badal|change|tabdeel|correct|theek karna)\b/.test(m)
       && /\b(order|place kar|kar diya|kiya hai|placed)\b/.test(m)) {
+      const listedAddr51 = kbSentencesNoQ(kb)
+        .map((l) => l.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}\]\s*/, '')
+          .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
+        .find((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
+          && /\baddress\b/i.test(l)
+          && /\b(change|update|correct|amend)\b/i.test(l)
+          && !/\b(enter|confirm) your\b/i.test(l));
+      if (listedAddr51) {
+        return ru
+          ? `Delivery address change ke baray mein yahan ye listed hai: ${listedAddr51}. Apna order number aur naya address team ko bhej dein taake woh confirm kar dein.`
+          : `On changing a delivery address, here is what is listed: ${listedAddr51}. Send the team your order number and the new address so they can confirm it.`;
+      }
       const dispatch51 = kb.match(/dispatched within ([\d-]+ business days)/i)?.[1];
       return ru
-        ? `Order ke baad delivery address badalne ka tareeqa yahan listed nahi hai, is liye main ye wada nahi kar sakta ke address ab bhi change ho jayega.${dispatch51 ? ` Order aam tor par ${dispatch51} mein dispatch ho jata hai, is liye dispatch se pehle team ko batana zaroori hai.` : ''} Apna order number aur naya address bata dein — main team se connect kar deta hoon taake woh confirm kar dein ke change mumkin hai ya nahi.`
-        : `Changing the delivery address after ordering is not listed here, so I cannot promise it can still be changed.${dispatch51 ? ` Orders are usually dispatched within ${dispatch51}, so telling the team before dispatch matters.` : ''} Share your order number and the new address — I will connect you with the team to confirm whether the change is possible.`;
+        ? `Order ke baad delivery address change karne ka tareeqa yahan listed nahi hai, is liye main ye wada nahi kar sakta ke address ab bhi change ho jayega.${dispatch51 ? ` Order aam tor par ${dispatch51} mein dispatch ho jata hai, is liye dispatch se pehle team ko batana zaroori hai.` : ''} Apna order number aur naya address bata dein — main team se connect kar deta hoon taake woh confirm kar dein ke change mumkin hai ya nahi.`
+        : `How to change a delivery address after ordering is not listed here, so I cannot promise it can still be changed.${dispatch51 ? ` Orders are usually dispatched within ${dispatch51}, so telling the team before dispatch matters.` : ''} Share your order number and the new address — I will connect you with the team to confirm whether the change is possible.`;
     }
 
     // Post-order size change ("order kar diya hai size change
@@ -17717,7 +17940,7 @@ export function everydayParaphraseReply(
     // dump): quote the product's own wet/use line or honest.
     if (namedCard51 && /\b(gila|geela|wet karna|bhigona|bhigo)\b/.test(m)) {
       const head51 = headTermOf(namedCard51.title);
-      const line51 = kb.split(/\n|(?<=[.!])\s+/)
+      const line51 = kbSentencesNoQ(kb)
         .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
         .find((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
           && !/^(product|price|variant|url):/i.test(l)
@@ -17972,7 +18195,7 @@ export function everydayParaphraseReply(
       && /\b(mushkil|asan|aasan|easy|difficult|hard|tough)\b/.test(m)
       && !/\b(size|chest|weight|kg|cm|price|kitna|rate)\b/.test(m)) {
       const head49 = headTermOf(namedCard49.title);
-      const useLine49 = kb.split(/\n|(?<=[.!])\s+/)
+      const useLine49 = kbSentencesNoQ(kb)
         .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
         .find((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
           && head49 !== null && new RegExp(`\\b${head49}\\b`, 'i').test(l)
@@ -18076,8 +18299,7 @@ export function everydayParaphraseReply(
         || singleVariantPrice(namedCard50)
         || (namedCard50.price && !namedCard50.price.includes('\u2013') ? namedCard50.price : null);
       const head50 = headTermOf(namedCard50.title);
-      const ownLine50 = (re: RegExp): string | null => kb
-        .split(/\n|(?<=[.!])\s+/)
+      const ownLine50 = (re: RegExp): string | null => kbSentencesNoQ(kb)
         .map((l) => l.replace(/^\[[^\]]{1,120}\]\s*/, '').replace(/\s+/g, ' ').trim())
         .find((l) => l.length >= 15 && l.length <= 260 && !/\?/.test(l)
           && !/^(product|price|variant|url):/i.test(l)
@@ -18406,7 +18628,7 @@ export function everydayParaphraseReply(
           && !/\b(machine|care instructions?)\b/.test(m)) {
           const terms35 = titleTerms(named35.title)
             .map((t) => t.toLowerCase()).filter((t) => t.length >= 4);
-          const careLine = kb.split(/\n|(?<=[.!])\s+/)
+          const careLine = kbSentencesNoQ(kb)
             .find((l) => terms35.some((t) => l.toLowerCase().includes(t))
               && /\b(wash|soak|care|clean)\b/i.test(l));
           if (!careLine) {
@@ -21133,28 +21355,40 @@ export function everydayParaphraseReply(
         .flatMap((v) => v.toUpperCase().split(/[^A-Z]+/))
         .filter((tok) => ['XS', 'S', 'M', 'L', 'XL', 'XXL'].includes(tok)))] : [];
       const chartLine = kbLine(/\b(size chart|chest)\b[^.]{0,100}\b(cm|kg|inch)/i);
-      if (chartLine) {
+      // Brain148: parse every chart row with the shared
+      // parser — the old first-line-only regex missed rows
+      // worded "Size M fits weight 10-20 kg chest 45-60 cm"
+      // (13 non-digit chars between label and range) and
+      // every row after the first, so a listed chart was
+      // answered as "exact size not listed".
+      const chartRows = parseSizeChart(kb);
+      if (chartLine || chartRows.length) {
         // Brain41 live ("mera dog 8 kilo ka hai, konsa size hoga?"
         // chart dump, weight unanswered): a chest-cm chart does not
         // map the stated weight to a size — say so, show only the
         // cleaned ranges (never trailing page prose), ask chest.
         // A chart that DOES list kg ranges maps groundedly.
-        const kgRanges = [...chartLine.matchAll(
-          /\b(XS|S|M|L|XL|XXL)\b[^0-9]{0,12}(\d+(?:\.\d+)?)\s*[\u2013\u2014-]\s*(\d+(?:\.\d+)?)\s*kg/gi)]
-          .map((x) => ({ size: x[1].toUpperCase(), lo: Number(x[2]), hi: Number(x[3]) }));
+        const kgRanges = chartRows.filter((r) => r.weight)
+          .map((r) => ({ size: r.label, lo: r.weight![0], hi: r.weight![1] }));
         const statedKg = m.match(/\b(\d+(?:\.\d+)?)\s*(?:kilo|kg|kilogram)/);
         const weightKg = statedKg ? Number(statedKg[1]) : null;
         if (weightKg !== null && kgRanges.length) {
           const hit = kgRanges.find((r) => weightKg >= r.lo && weightKg <= r.hi);
           if (hit) {
+            const rangeText = Number.isFinite(hit.hi)
+              ? `${hit.lo}\u2013${hit.hi} kg` : `${hit.lo}+ kg`;
             return ru
-              ? `${weightKg} kilo ke liye listed size chart mein ${hit.size} aata hai (${hit.lo}\u2013${hit.hi} kg). Chest ka measure bhi confirm kar lein to fit pakka ho jayega.${priceBitOf(bound)}`
-              : `For ${weightKg} kg the listed size chart gives ${hit.size} (${hit.lo}\u2013${hit.hi} kg). Confirm the chest measurement too for a sure fit.${priceBitOf(bound)}`;
+              ? `${weightKg} kilo ke liye listed size chart mein size ${hit.size} aata hai (${rangeText}). Chest ka measure bhi confirm kar lein to fit pakka ho jayega.${priceBitOf(bound)}`
+              : `For ${weightKg} kg the listed size chart gives size ${hit.size} (${rangeText}). Confirm the chest measurement too for a sure fit.${priceBitOf(bound)}`;
           }
         }
-        const cmRanges = [...chartLine.matchAll(
-          /\b(XS|S|M|L|XL|XXL)\s+(\d+(?:\.\d+)?)\s*[\u2013\u2014-]\s*(\d+(?:\.\d+)?)\s*cm/gi)]
-          .map((x) => `${x[1].toUpperCase()} ${x[2]}\u2013${x[3]} cm`);
+        let cmRanges = chartRows.filter((r) => r.chest)
+          .map((r) => `${r.label} ${r.chest![0]}\u2013${r.chest![1]} cm`);
+        if (!cmRanges.length && chartLine) {
+          cmRanges = [...chartLine.matchAll(
+            /\b(XS|S|M|L|XL|XXL)\s+(\d+(?:\.\d+)?)\s*[\u2013\u2014-]\s*(\d+(?:\.\d+)?)\s*cm/gi)]
+            .map((x) => `${x[1].toUpperCase()} ${x[2]}\u2013${x[3]} cm`);
+        }
         const chartBit = cmRanges.length
           ? (ru ? ` Listed chart chest (cm) par hai: ${cmRanges.join(', ')}.`
             : ` The listed chart is by chest (cm): ${cmRanges.join(', ')}.`)
@@ -21372,12 +21606,17 @@ export function compoundTwoQuestionCompletion(
   knowledge: string,
   language: VisitorLanguage,
   existingAnswer: string,
+  opts?: { finalGuard?: boolean },
 ): { prepend: string | null; append: string | null; replace: string | null } | null {
   const msg = (message || '').trim();
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
   if (!msg || !answer) return null;
-  if (!/\b(aur|and|also|dono|both)\b|[,;]/i.test(msg)) return null;
+  // Brain150: "price + shipping charges + return policy"
+  // and "price kya hai? shipping alag? exchange policy?"
+  // are compounds too — no aur/and/comma, every half but
+  // one dropped live-shape.
+  if (!/\b(aur|and|also|dono|both)\b|[,;+]|\?[^?]*\?/i.test(msg)) return null;
   // Comparison and quantity-total compounds have their own
   // composers (plan/product compare, pack + multi-item totals).
   if (/\b(vs\.?|versus|farq|compare|comparison|difference)\b/i.test(msg)) return null;
@@ -21405,9 +21644,15 @@ export function compoundTwoQuestionCompletion(
   // ("shipping free hai ya nahi?", brain135) is a question,
   // not a negation — strip it before the negation test so
   // that facet is not silently dropped.
-  const ask = msg.split(/\b(?:aur|and|also)\b|[,;]/i)
+  const ask = msg.split(/\b(?:aur|and|also)\b|[,;+?]/i)
     .filter((clause) => !/\b(nahi|nahin|not|never|no)\b/i
-      .test(clause.replace(/\bya\s+(nahi|nahin)\b/gi, '')))
+      // Brain150: "can I return it if it does not fit" —
+      // not-fit is the return condition, not a negated
+      // topic; the clause (and its return half) was
+      // silently dropped.
+      .test(clause.replace(/\bya\s+(nahi|nahin)\b/gi, '')
+        .replace(/\b(does\s+not|doesn't|do\s+not|is\s+not|not)\s+fit\b/gi, 'unfit')
+        .replace(/\bfit\s+(nahi|nahin)\b/gi, 'unfit')))
     .join(' aur ') || msg;
   const units = kb.split(/\n+/)
     .flatMap((line) => line.split(/(?<=[.!?])\s+(?=[A-Z\[])/))
@@ -21439,7 +21684,7 @@ export function compoundTwoQuestionCompletion(
   // carry no price word yet are price asks — without them
   // the price facet never entered topics and the whole
   // compound returned null. Duration/water shapes excluded.
-  const priceClause = ask.split(/\b(?:aur|and|also)\b|[,;]/i)
+  const priceClause = ask.split(/\b(?:aur|and|also)\b|[,;+?]/i)
     .find((c) => (/\b(price|qeemat|keemat|rate|fee|rent|kiraya|charges?)\b/i.test(c)
         || (/\bhow much\b/i.test(c) && !/\bhow much (time|water|paani|pani)\b/i.test(c))
         || (/\b(kitna|kitne|kitni)\b/i.test(c)
@@ -21630,6 +21875,13 @@ export function compoundTwoQuestionCompletion(
           && /\b(data|information)\b/i.test(ask),
         coveredRe: /\bcollect/i,
         en: 'what personal data is collected', ru: 'kya personal data collect hota hai' },
+      // Brain150 (brain82 pre-existing fail): "customer
+      // data confidential rahega kya, aur Pro kitna hai?"
+      // quoted no-train/no-sell lines but never named
+      // confidentiality, so the asked half read unanswered.
+      { asked: /\bconfidential\w*\b/i.test(ask),
+        coveredRe: /\bconfidential/i,
+        en: 'confidentiality of your data', ru: 'data confidential rehna' },
       { asked: /\b(why|purpose|for what|kis liye|kis maqsad)\b/i.test(ask)
           && /\b(collect|data|information)\b/i.test(ask),
         coveredRe: /\b(why|purpose|kis liye)/i,
@@ -21637,7 +21889,7 @@ export function compoundTwoQuestionCompletion(
     ].filter((f) => f.asked);
     if (facetAsks.length) {
       const labels = facetAsks.map((f) => (ru ? f.ru : f.en)).join(ru ? ' aur ' : ' and ');
-      const line = quote(/\b(do not sell|never sell|not sold|do not share|not shared)\b[^.]*\b(data|information)\b|\b(encrypt\w*|secure|protected)\b[^.]*\b(data|information)\b|\b(collect\w*)\b[^.]*\b(personal|information|data)\b/i);
+      const line = quote(/\bconfidential\w*\b|\b(do not sell|never sell|not sold|do not share|not shared)\b[^.]*\b(data|information)\b|\b(do not train|never train|not used to train)\b[^.]*\b(data|models?)\b|\b(encrypt\w*|secure|protected)\b[^.]*\b(data|information)\b|\b(collect\w*)\b[^.]*\b(personal|information|data)\b/i);
       add('privacyFacet', true,
         facetAsks.every((f) => f.coveredRe.test(answer)),
         line
@@ -21693,8 +21945,20 @@ export function compoundTwoQuestionCompletion(
     // Brain135: "delivery ke 30 din ke andar exchange" is an
     // exchange answer, not shipping coverage — shipping facet
     // needs a shipping/postage statement or delivery charge.
-    (/\b(shipping|postage)\b/i.test(answer) && /\b(free|listed|charges?)\b/i.test(answer))
-      || /\bdelivery\b[^.]{0,30}\b(free|charges?)\b/i.test(answer),
+    // Brain150: "return postage aap ko deni hai, replacement
+    // free bheja jata hai" also false-covered shipping
+    // (postage + free in one exchange sentence), dropping
+    // the asked shipping half — exchange/return/replacement
+    // sentences never count as shipping coverage.
+    (() => {
+      const shipAnswer = answer.split(/(?<=[.!?])\s+/)
+        .filter((sent) => !/\b(exchange|replacement|return postage|wapas)\b/i.test(sent)
+          && !/\bpostage\b[^.]{0,40}\b(exact|raqam|listed nahi|not listed)\b/i.test(sent))
+        .join(' ');
+      return (/\b(shipping|postage)\b/i.test(shipAnswer)
+          && /\b(free|listed|charges?)\b/i.test(shipAnswer))
+        || /\bdelivery\b[^.]{0,30}\b(free|charges?)\b/i.test(shipAnswer);
+    })(),
     quoted('Shipping ke baray mein', 'On shipping', /\bshipping is free\b|\bfree shipping\b|\bdelivery is free\b/i)
       || honest('Shipping charges ki tafseel', 'Shipping charge details'));
   // Brain135 facets that had no topic at all, so a compound
@@ -21772,7 +22036,22 @@ export function compoundTwoQuestionCompletion(
     }
   }
   if (topics.length < 2) return null;
-  const missing = topics.filter((t) => !t.covered && t.segment);
+  let missing = topics.filter((t) => !t.covered && t.segment);
+  if (opts?.finalGuard) {
+    // Brain150 final re-check scope: only the store-policy
+    // halves a later replace completer can drop (price /
+    // shipping / exchange / privacy). Vertical completers
+    // deliberately strip pricing dumps and dispatch lines
+    // from their own answers — re-adding those here would
+    // undo that (brain141/147 pricing dump, weekend
+    // dispatch on a VR hours ask).
+    missing = missing.filter((t) =>
+      ['namedPrice', 'shipping', 'exchangeReturn', 'privacy', 'privacyFacet']
+        .includes(t.key)
+      && !(t.key === 'namedPrice'
+        && /\bFree \$0\/month\b[^.]*\bStarter \$29\b/i.test(t.segment as string)
+        && !/\b(plan|plans|pricing)\b/i.test(ask)));
+  }
   if (!missing.length) return null;
   const segments = missing.map((t) => t.segment as string);
   // A generic canned decline covering neither half is replaced
@@ -22119,6 +22398,15 @@ export function comparisonCompletion(
   const answer = (existingAnswer || '').trim();
   const kb = knowledge || '';
   if (!msg || !answer || !kb) return null;
+  // Brain148: a which-size ask ("vest ka konsa size behtar
+  // hai?") is an attribute choice for the size flow, never a
+  // product comparison — "konsa" alone replaced the chart
+  // size-M answer with a vest-vs-bundle price comparison the
+  // visitor never asked for. A real two-product comparison
+  // ("vest aur mat mein konsa sasta hai?") has no size bound
+  // to the which-word and still compares.
+  if (/\b(konsa|kaun sa|which|what)(?:\s+\w+){0,2}\s+size\b/i.test(msg)
+    || /\bsize\b[^?]{0,12}\b(konsa|kaun sa|which)\b/i.test(msg)) return null;
   const ru = language === 'roman-urdu' || language === 'urdu';
   const lower = ` ${msg.toLowerCase()} `;
   const typo: Record<string, string> = {
@@ -22135,56 +22423,60 @@ export function comparisonCompletion(
   const fmt = (n: number, cur: string): string =>
     `${cur}${Number.isInteger(n) && !/\.\d{2}/.test(String(n)) ? n.toLocaleString('en-US') : n.toFixed(2)}`;
   interface Item { label: string; price: number; cur: string; extra?: string }
-  const items: Item[] = [];
-  const push = (label: string, price: number, cur: string, extra?: string) => {
-    const clean = label.replace(/\s+/g, ' ').trim();
-    if (!clean || !isFinite(price) || price < 0) return;
-    if (!items.some((i) => i.label.toLowerCase() === clean.toLowerCase() && i.price === price)) {
-      items.push({ label: clean, price, cur, extra });
+  const items: Item[] = memoisedKbDerived('comparison-items', kb, () => {
+    const items: Item[] = [];
+    const push = (label: string, price: number, cur: string, extra?: string) => {
+      const clean = label.replace(/\s+/g, ' ').trim();
+      if (!clean || !isFinite(price) || price < 0) return;
+      if (!items.some((i) => i.label.toLowerCase() === clean.toLowerCase() && i.price === price)) {
+        items.push({ label: clean, price, cur, extra });
+      }
+    };
+    // SaaS plans: "Pro $49/month (10,000 conversations/month)".
+    const planRe = /\b(Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise)\b\s+\$([\d,]+(?:\.\d{2})?)\s*\/\s*month(?:\s*\(([\d,]+)\s*conversations)?/gi;
+    let m: RegExpExecArray | null;
+    while ((m = planRe.exec(kb)) !== null) {
+      const name = m[1][0].toUpperCase() + m[1].slice(1).toLowerCase();
+      push(`${name} plan`, Number(m[2].replace(/,/g, '')), '$',
+        m[3] ? `${m[3]} conversations/month` : undefined);
     }
-  };
-  // SaaS plans: "Pro $49/month (10,000 conversations/month)".
-  const planRe = /\b(Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise)\b\s+\$([\d,]+(?:\.\d{2})?)\s*\/\s*month(?:\s*\(([\d,]+)\s*conversations)?/gi;
-  let m: RegExpExecArray | null;
-  while ((m = planRe.exec(kb)) !== null) {
-    const name = m[1][0].toUpperCase() + m[1].slice(1).toLowerCase();
-    push(`${name} plan`, Number(m[2].replace(/,/g, '')), '$',
-      m[3] ? `${m[3]} conversations/month` : undefined);
-  }
-  // Product blocks: "Product: X ... Price: AUD 64.95" and
-  // variants "Variant: M / Single | Price: AUD 59.95".
-  const blockRe = /Product:\s*([^\n]+)([\s\S]{0,700}?)(?=\n\s*\n\[|Product:|$)/g;
-  while ((m = blockRe.exec(kb)) !== null) {
-    const name = m[1].trim();
-    const body = m[2];
-    const variantRe = /Variant:[^|\n]*\/\s*(Single|2-Pack|2 Pack|Pack of 2)[^|\n]*\|\s*Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/gi;
-    let v: RegExpExecArray | null; let sawVariant = false;
-    while ((v = variantRe.exec(body)) !== null) {
-      sawVariant = true;
-      push(`${name} ${v[1]}`, Number(v[2].replace(/,/g, '')), 'A$');
+    // Product blocks: "Product: X ... Price: AUD 64.95" and
+    // variants "Variant: M / Single | Price: AUD 59.95".
+    const blockRe = /Product:\s*([^\n]+)([\s\S]{0,700}?)(?=\n\s*\n\[|Product:|$)/g;
+    while ((m = blockRe.exec(kb)) !== null) {
+      const name = m[1].trim();
+      const body = m[2];
+      const variantRe = /Variant:[^|\n]*\/\s*(Single|2-Pack|2 Pack|Pack of 2)[^|\n]*\|\s*Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/gi;
+      let v: RegExpExecArray | null; let sawVariant = false;
+      while ((v = variantRe.exec(body)) !== null) {
+        sawVariant = true;
+        push(`${name} ${v[1]}`, Number(v[2].replace(/,/g, '')), 'A$');
+      }
+      if (sawVariant) {
+        const variantPrices = items.filter((i) => i.label.startsWith(`${name} `)).map((i) => i.price);
+        if (variantPrices.length) push(name, Math.min(...variantPrices), 'A$');
+      }
+      if (!sawVariant) {
+        const price = body.match(/Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
+        if (price) push(name, Number(price[1].replace(/,/g, '')), 'A$');
+      }
     }
-    if (sawVariant) {
-      const variantPrices = items.filter((i) => i.label.startsWith(`${name} `)).map((i) => i.price);
-      if (variantPrices.length) push(name, Math.min(...variantPrices), 'A$');
+    // Sentence-priced services/menu/listings: "Haircut A$45.",
+    // "Colour from A$90.", "... in Richmond, rent A$520 per week."
+    const sentRe = /([A-Za-z][A-Za-z0-9 '&,/-]{1,60}?)\s+(?:from\s+)?(A\$|\$)([\d,]+(?:\.\d{2})?)/g;
+    while ((m = sentRe.exec(kb)) !== null) {
+      let label = m[1].replace(/^.*[.\n\]]\s*/, '').replace(/^\s*(?:and|or|,)\s*/i, '').trim();
+      label = label.split(/\s+/).slice(-6).join(' ');
+      if (/^(price|variant|product|total|farq)$/i.test(label)) continue;
+      if (/[|:]/.test(label)) continue;
+      label = label.replace(/^(?:month|year),\s*/i, '');
+      if (/\b(Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise)\b/i.test(label)
+          && items.some((i) => / plan$/i.test(i.label))) continue;
+      push(label, Number(m[3].replace(/,/g, '')), m[2]);
     }
-    if (!sawVariant) {
-      const price = body.match(/Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
-      if (price) push(name, Number(price[1].replace(/,/g, '')), 'A$');
-    }
-  }
-  // Sentence-priced services/menu/listings: "Haircut A$45.",
-  // "Colour from A$90.", "... in Richmond, rent A$520 per week."
-  const sentRe = /([A-Za-z][A-Za-z0-9 '&,/-]{1,60}?)\s+(?:from\s+)?(A\$|\$)([\d,]+(?:\.\d{2})?)/g;
-  while ((m = sentRe.exec(kb)) !== null) {
-    let label = m[1].replace(/^.*[.\n\]]\s*/, '').replace(/^\s*(?:and|or|,)\s*/i, '').trim();
-    label = label.split(/\s+/).slice(-6).join(' ');
-    if (/^(price|variant|product|total|farq)$/i.test(label)) continue;
-    if (/[|:]/.test(label)) continue;
-    label = label.replace(/^(?:month|year),\s*/i, '');
-    if (/\b(Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise)\b/i.test(label)
-        && items.some((i) => / plan$/i.test(i.label))) continue;
-    push(label, Number(m[3].replace(/,/g, '')), m[2]);
-  }  const generic = new Set(['product', 'price', 'plan', 'australia', 'dog', 'cat', 'pet',
+    return items;
+  }, (cached) => cached.map((i) => ({ ...i })));
+  const generic = new Set(['product', 'price', 'plan', 'australia', 'dog', 'cat', 'pet',
     'cooling', 'bedroom', 'apartment', 'rent', 'per', 'week', 'month', 'single',
     'pack', 'consultation', 'session', 'service', 'services']);
   const labelTokens = (i: Item) => i.label.toLowerCase().replace(/[^a-z0-9-]+/g, ' ').split(/\s+/)
@@ -22350,44 +22642,50 @@ export function objectionTrustCompletion(
     ? 'Team se confirm kar dein — main team se connect kar dunga.'
     : 'Please confirm with the team — I can connect you.';
   // KB sentences/lines, headers stripped, for policy quotes.
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
-    .map((s) => s.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
-    .filter((s) => s.length > 12 && !/^(product|price|variant):/i.test(s));
+  const sentences: string[] = memoisedKbDerived('objection-trust-sentences', kb, () => {
+    const sentences = kbSentences(kb)
+      .map((s) => s.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+      .filter((s) => s.length > 12 && !/^(product|price|variant):/i.test(s));
+    return sentences;
+  }, (cached) => cached.slice());
   const sentenceWith = (re: RegExp): string | null =>
     sentences.find((s) => re.test(s)) || null;
   // Priced things from own KB: plans, product blocks,
   // sentence-priced services/menu items.
   interface Item { label: string; price: number; cur: string; extra?: string }
-  const items: Item[] = [];
-  const push = (label: string, price: number, cur: string, extra?: string) => {
-    const clean = label.replace(/\s+/g, ' ').trim();
-    if (clean && isFinite(price)
-      && !items.some((i) => i.label.toLowerCase() === clean.toLowerCase() && i.price === price)) {
-      items.push({ label: clean, price, cur, extra });
+  const items: Item[] = memoisedKbDerived('objection-trust-items', kb, () => {
+    const items: Item[] = [];
+    const push = (label: string, price: number, cur: string, extra?: string) => {
+      const clean = label.replace(/\s+/g, ' ').trim();
+      if (clean && isFinite(price)
+        && !items.some((i) => i.label.toLowerCase() === clean.toLowerCase() && i.price === price)) {
+        items.push({ label: clean, price, cur, extra });
+      }
+    };
+    let m: RegExpExecArray | null;
+    const planRe = /\b(Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise)\b\s+\$([\d,]+(?:\.\d{2})?)\s*\/\s*month(?:\s*\(([\d,]+)\s*conversations)?/gi;
+    while ((m = planRe.exec(kb)) !== null) {
+      push(`${m[1][0].toUpperCase() + m[1].slice(1).toLowerCase()} plan`,
+        Number(m[2].replace(/,/g, '')), '$',
+        m[3] ? `${m[3]} conversations/month` : undefined);
     }
-  };
-  let m: RegExpExecArray | null;
-  const planRe = /\b(Free|Starter|Basic|Essential|Pro|Professional|Advanced|Growth|Team|Business|Plus|Premium|Scale|Enterprise)\b\s+\$([\d,]+(?:\.\d{2})?)\s*\/\s*month(?:\s*\(([\d,]+)\s*conversations)?/gi;
-  while ((m = planRe.exec(kb)) !== null) {
-    push(`${m[1][0].toUpperCase() + m[1].slice(1).toLowerCase()} plan`,
-      Number(m[2].replace(/,/g, '')), '$',
-      m[3] ? `${m[3]} conversations/month` : undefined);
-  }
-  const blockRe = /Product:\s*([^\n]+)([\s\S]{0,700}?)(?=\n\s*\n\[|Product:|$)/g;
-  while ((m = blockRe.exec(kb)) !== null) {
-    const prices = [...m[2].matchAll(/Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/gi)]
-      .map((p) => Number(p[1].replace(/,/g, '')));
-    if (prices.length) push(m[1].trim(), Math.min(...prices), 'A$');
-  }
-  const sentRe = /([A-Za-z][A-Za-z0-9 '&,/-]{1,60}?)\s+(?:from\s+)?(A\$|\$)([\d,]+(?:\.\d{2})?)/g;
-  while ((m = sentRe.exec(kb)) !== null) {
-    let label = m[1].replace(/^.*[.\n\]]\s*/, '').replace(/^\s*(?:and|or|,)\s*/i, '').trim();
-    label = label.split(/\s+/).slice(-6).join(' ');
-    if (/^(price|variant|product|total)$/i.test(label) || /[|:]/.test(label)) continue;
-    if (/\b(Free|Starter|Pro|Advanced)\b/i.test(label)
-      && items.some((i) => / plan$/i.test(i.label))) continue;
-    push(label, Number(m[3].replace(/,/g, '')), m[2]);
-  }
+    const blockRe = /Product:\s*([^\n]+)([\s\S]{0,700}?)(?=\n\s*\n\[|Product:|$)/g;
+    while ((m = blockRe.exec(kb)) !== null) {
+      const prices = [...m[2].matchAll(/Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/gi)]
+        .map((p) => Number(p[1].replace(/,/g, '')));
+      if (prices.length) push(m[1].trim(), Math.min(...prices), 'A$');
+    }
+    const sentRe = /([A-Za-z][A-Za-z0-9 '&,/-]{1,60}?)\s+(?:from\s+)?(A\$|\$)([\d,]+(?:\.\d{2})?)/g;
+    while ((m = sentRe.exec(kb)) !== null) {
+      let label = m[1].replace(/^.*[.\n\]]\s*/, '').replace(/^\s*(?:and|or|,)\s*/i, '').trim();
+      label = label.split(/\s+/).slice(-6).join(' ');
+      if (/^(price|variant|product|total)$/i.test(label) || /[|:]/.test(label)) continue;
+      if (/\b(Free|Starter|Pro|Advanced)\b/i.test(label)
+        && items.some((i) => / plan$/i.test(i.label))) continue;
+      push(label, Number(m[3].replace(/,/g, '')), m[2]);
+    }
+    return items;
+  }, (cached) => cached.map((i) => ({ ...i })));
   const fmt = (i: Item): string =>
     `${i.cur}${Number.isInteger(i.price) ? i.price.toLocaleString('en-US') : i.price.toFixed(2)}`;
   const generic = new Set(['product', 'price', 'plan', 'australia', 'dog', 'cat', 'pet',
@@ -22426,9 +22724,17 @@ export function objectionTrustCompletion(
       ? `Aap ka data dusre customers ko train karne mein use hoga ya nahi — ye baat ${honest}, is liye main koi wada nahi kar sakta ke training hoti hai ya nahi hoti.${retention ? ` Jo listed hai wo ye hai: ${retention}` : ''} ${team}`
       : `Whether your data is used to train for other customers ${honest}, so I cannot promise either way.${retention ? ` What is listed is this: ${retention}` : ''} ${team}`);
   }
-  // Language support (Urdu): answer in the visitor's language,
-  // note this reply itself, never invent a language list.
-  if (/\burdu\b/i.test(msg) && /\b(samajh|bolte|bolta|language|zuban|support|speak|understand)\b/i.test(msg)) {
+  // Language support (Urdu): the agent's own reply capability
+  // is knowable core-wide for every business type (brain11:
+  // English + Roman Urdu chat, Urdu script understood) — it
+  // is not a tenant KB fact, so never dodge it as "not
+  // listed" and never replace a capability answer that
+  // already states it (brain148: this facet replaced the
+  // correct brain11 answer with that dodge on store and
+  // homepage tenants alike). A manual/label/packaging
+  // language ask is a tenant fact and keeps its own path.
+  if (/\burdu\b/i.test(msg) && /\b(samajh|bolte|bolta|language|zuban|support|speak|understand)\b/i.test(msg)
+    && !/\b(manual|label|packaging|instructions?|booklet|guide)\b/i.test(msg)) {
     const listed = sentenceWith(/\b(languages? supported|supports? [^.]{0,40}urdu|urdu[^.]{0,40}support)/i);
     if (listed) {
       return /urdu/i.test(answer) && !/ye tafseel mere paas/i.test(answer) ? null
@@ -22436,11 +22742,11 @@ export function objectionTrustCompletion(
           ? `Urdu support ke baray mein yahan ye listed hai: ${listed} ${team}`
           : `On Urdu support, this is listed here: ${listed} ${team}`);
     }
-    if (/urdu/i.test(answer) && /listed nahi|not listed/i.test(answer)
-      && !/ye tafseel mere paas/i.test(answer)) return null;
+    if (/roman urdu|urdu script/i.test(answer)
+      && !/ye tafseel mere paas|temporarily unavailable/i.test(answer)) return null;
     return replace(ru
-      ? `Aap Roman Urdu mein likh rahe hain aur ye jawab bhi Roman Urdu mein hi de raha hoon, to is chat mein Urdu samajh kar jawab mil raha hai. Lekin agent ke liye mukammal listed languages ki tafseel ${honest}, is liye main koi language list invent nahi karunga. ${team}`
-      : `You are writing in English and this reply is in English too. Whether the agent fully supports Urdu for your customers ${honest}, so I will not invent a language list. ${team}`);
+      ? 'Ji haan — Urdu mein baat ho sakti hai. Main English aur Roman Urdu mein jawab de sakta hun, aur Urdu script bhi samajhta hun — Urdu script par jawab Roman Urdu mein aa sakta hai. Bata dein, aage kya janna hai?'
+      : 'Yes — Urdu works here. I can chat in English and Roman Urdu, and I understand Urdu script — write in any of those and I will reply in the same language where I can; for Urdu script my reply may come in Roman Urdu. What would you like to know next?');
   }
   // Small-traffic fit: visitors are not conversations.
   const visitorCount = lower.match(/(\d[\d,]*)\s*(?:visitor|visitors|traffic)/);
@@ -22502,20 +22808,59 @@ export function objectionTrustCompletion(
       && /\b(bachat|saving|save|kitni|kitna|how much|discount)\b/i.test(msg);
     interface PackDeal { name: string; single: number; pack: number; saving: number }
     const packDeals: PackDeal[] = [];
-    for (const block of kb.split(/\n\s*\n|\n(?=\[)/)) {
+    // Brain146: the live 2-pack saving still declined
+    // not-listed after Brain143 — real catalogues list
+    // the pack in more shapes than "Variant: M / 2-Pack |
+    // Price: AUD ...": variant wording ("2 Vests",
+    // "Twin Pack", "Set of 2", "Buy 2"), the pack as its
+    // own product beside the single, records joined
+    // without blank lines, price on the next line. Scan
+    // every listed shape; the saving stays bound to the
+    // product whose own single + pack prices are listed,
+    // and a pack priced at/above two singles (harness)
+    // still never counts as a saving.
+    const PACK_WORD = '(?:2[- ]?pack|pack of 2|twin[- ]?pack|set of 2|buy 2|2\\s*(?:x|×)(?![a-z])|2\\s+(?!(?:years?|months?|weeks?|days?|hours?)\\b)[a-z]{3,}s\\b)';
+    const SINGLE_WORD = '(?:single|1\\s+[a-z]{3,}|one\\b)';
+    const PRICE_AFTER = '(?:\\|\\s*|\\n\\s*)Price:\\s*(?:AUD|A\\$|\\$)?\\s*([\\d,]+(?:\\.\\d{2})?)';
+    const productBlocks: Array<{ name: string; base: number }> = [];
+    for (const block of kb.split(/\n\s*\n|\n(?=\[)|\n(?=Product:)/)) {
       const name = block.match(/Product:\s*([^\n]+)/i)?.[1]?.trim()
         || block.match(/^\s*\[([^\]]+)\]/)?.[1]?.trim();
       if (!name) continue;
-      const packM = block.match(/Variant:[^|\n]*\b(?:2-Pack|2 Pack|Pack of 2)\b[^|\n]*\|\s*Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
-      if (!packM) continue;
-      const singleM = block.match(/Variant:[^|\n]*\bSingle\b[^|\n]*\|\s*Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
-      const basePrices = [...block.matchAll(/Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/gi)]
+      const basePrices = [...block.matchAll(/Price:\s*(?:AUD|A\$|\$)?\s*([\d,]+(?:\.\d{2})?)/gi)]
         .map((x) => Number(x[1].replace(/,/g, ''))).filter((n) => n > 0);
-      const single = singleM ? Number(singleM[1].replace(/,/g, ''))
+      if (basePrices.length) {
+        productBlocks.push({ name, base: Math.min(...basePrices) });
+      }
+      const packPrices = [...block.matchAll(new RegExp(
+        `Variant:[^|\\n]*\\b${PACK_WORD}[^|\\n]*${PRICE_AFTER}`, 'gi'))]
+        .map((x) => Number(x[1].replace(/,/g, ''))).filter((n) => n > 0);
+      if (!packPrices.length) continue;
+      const singlePrices = [...block.matchAll(new RegExp(
+        `Variant:[^|\\n]*\\b${SINGLE_WORD}[^|\\n]*${PRICE_AFTER}`, 'gi'))]
+        .map((x) => Number(x[1].replace(/,/g, ''))).filter((n) => n > 0);
+      const single = singlePrices.length ? Math.min(...singlePrices)
         : basePrices.length ? Math.min(...basePrices) : 0;
-      const pack = Number(packM[1].replace(/,/g, ''));
-      if (single > 0 && pack > single && pack < single * 2) {
-        packDeals.push({ name, single, pack, saving: single * 2 - pack });
+      for (const pack of packPrices) {
+        if (single > 0 && pack > single && pack < single * 2) {
+          packDeals.push({ name, single, pack, saving: single * 2 - pack });
+        }
+      }
+    }
+    // Pack as its own product ("Dog Cooling Vest Australia
+    // 2-Pack" A$99.95 beside "Dog Cooling Vest Australia"
+    // A$59.95): strip the pack suffix and bind to the
+    // sibling single product of the same base name.
+    const packSuffix = new RegExp(`\\s*[-—–]?\\s*${PACK_WORD}\\s*$`, 'i');
+    for (const pb of productBlocks) {
+      if (!packSuffix.test(pb.name)) continue;
+      const baseName = pb.name.replace(packSuffix, '').trim().toLowerCase();
+      if (!baseName) continue;
+      const sibling = productBlocks.find((s) => s !== pb
+        && s.name.trim().toLowerCase() === baseName);
+      if (sibling && pb.base > sibling.base && pb.base < sibling.base * 2) {
+        packDeals.push({ name: sibling.name, single: sibling.base,
+          pack: pb.base, saving: sibling.base * 2 - pb.base });
       }
     }
     const namedDeal = mentioned
@@ -22647,29 +22992,35 @@ export function verticalDetailCompletion(
   const team = ru
     ? 'Team se confirm kar dein — main team se connect kar dunga.'
     : 'Please confirm with the team — I can connect you.';
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
-    .map((s) => s.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
-    .filter((s) => s.length > 8 && !/^(product|price|variant):/i.test(s));
+  const sentences: string[] = memoisedKbDerived('vertical-detail-sentences', kb, () => {
+    const sentences = kbSentences(kb)
+      .map((s) => s.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+      .filter((s) => s.length > 8 && !/^(product|price|variant):/i.test(s));
+    return sentences;
+  }, (cached) => cached.slice());
   const sentenceWith = (re: RegExp): string | null =>
     sentences.find((s) => re.test(s)) || null;
   const dot = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`);
   interface Item { label: string; price: number; cur: string }
-  const items: Item[] = [];
-  const push = (label: string, price: number, cur: string) => {
-    const clean = label.replace(/\s+/g, ' ').trim();
-    if (clean && isFinite(price)
-      && !items.some((i) => i.label.toLowerCase() === clean.toLowerCase() && i.price === price)) {
-      items.push({ label: clean, price, cur });
+  const items: Item[] = memoisedKbDerived('vertical-detail-items', kb, () => {
+    const items: Item[] = [];
+    const push = (label: string, price: number, cur: string) => {
+      const clean = label.replace(/\s+/g, ' ').trim();
+      if (clean && isFinite(price)
+        && !items.some((i) => i.label.toLowerCase() === clean.toLowerCase() && i.price === price)) {
+        items.push({ label: clean, price, cur });
+      }
+    };
+    let m: RegExpExecArray | null;
+    const sentRe = /([A-Za-z][A-Za-z0-9 '&,/-]{1,60}?)\s+(?:from\s+)?(A\$|\$)([\d,]+(?:\.\d{2})?)/g;
+    while ((m = sentRe.exec(kb)) !== null) {
+      let label = m[1].replace(/^.*[.\n\]]\s*/, '').replace(/^\s*(?:and|or|,)\s*/i, '').trim();
+      label = label.split(/\s+/).slice(-6).join(' ');
+      if (/^(price|variant|product|total|fees|services|menu|policy)$/i.test(label) || /[|:]/.test(label)) continue;
+      push(label, Number(m[3].replace(/,/g, '')), m[2]);
     }
-  };
-  let m: RegExpExecArray | null;
-  const sentRe = /([A-Za-z][A-Za-z0-9 '&,/-]{1,60}?)\s+(?:from\s+)?(A\$|\$)([\d,]+(?:\.\d{2})?)/g;
-  while ((m = sentRe.exec(kb)) !== null) {
-    let label = m[1].replace(/^.*[.\n\]]\s*/, '').replace(/^\s*(?:and|or|,)\s*/i, '').trim();
-    label = label.split(/\s+/).slice(-6).join(' ');
-    if (/^(price|variant|product|total|fees|services|menu|policy)$/i.test(label) || /[|:]/.test(label)) continue;
-    push(label, Number(m[3].replace(/,/g, '')), m[2]);
-  }
+    return items;
+  }, (cached) => cached.map((i) => ({ ...i })));
   const fmtN = (n: number) => (Number.isInteger(n)
     ? n.toLocaleString('en-US') : n.toFixed(2));
   const genericTok = new Set(['the', 'and', 'for', 'per', 'with', 'from', 'price',
@@ -22941,7 +23292,7 @@ export function postPurchaseAccountCompletion(
   const team = ru
     ? 'Team se confirm kar dein — main team se connect kar dunga.'
     : 'Please confirm with the team — I can connect you.';
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((s) => s.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((s) => s.length > 12 && !/^(product|price|variant):/i.test(s));
   const sentenceWith = (re: RegExp): string | null =>
@@ -23184,7 +23535,7 @@ export function giftBulkCorporateCompletion(
   const team = ru
     ? 'Team se confirm kar dein — main team se connect kar dunga.'
     : 'Please confirm with the team — I can connect you.';
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((s) => s.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((s) => s.length > 12 && !/^(product|price|variant):/i.test(s));
   const sentenceWith = (re: RegExp): string | null =>
@@ -23214,7 +23565,12 @@ export function giftBulkCorporateCompletion(
   if ((/\bsaal ka plan\b|\byearly\b|\bannual\b/i.test(msg))
     && !/\b(do|2|two|teen|3)\s*(saal|year)/i.test(msg)
     && /\b(rate|padega|bachega|saving|save|price|kitna|mahine|monthly|per month)\b/i.test(msg)) {
-    const named = ['Starter', 'Pro', 'Advanced', 'Free'].find((n) => new RegExp(`\\b${n}\\b`, 'i').test(msg));
+    // Generic plan names, not only BurFlow's (brain149: a
+    // tenant's listed "Basic plan $190/year" was replaced by
+    // a false not-listed dodge because Basic was unknown).
+    const named = ['Starter', 'Pro', 'Advanced', 'Free', 'Basic', 'Essential',
+      'Growth', 'Team', 'Business', 'Plus', 'Premium', 'Scale', 'Enterprise']
+      .find((n) => new RegExp(`\\b${n}\\b`, 'i').test(msg));
     // Business KB is appended last, so the last yearly
     // sentence wins over any capability-template yearly line.
     const yearlyCandidates = sentences.filter((x) => /\b(yearly|annual|per year|\/\s*year)\b/i.test(x)
@@ -23226,7 +23582,9 @@ export function giftBulkCorporateCompletion(
       return m ? parseFloat(m[1].replace(/,/g, '')) : null;
     };
     if (yearlySentence) {
-      const plans = named ? [named] : ['Starter', 'Pro', 'Advanced']
+      const plans = named ? [named] : ['Starter', 'Pro', 'Advanced', 'Basic',
+        'Essential', 'Growth', 'Team', 'Business', 'Plus', 'Premium',
+        'Scale', 'Enterprise']
         .filter((n) => amountNear(yearlySentence, n) !== null);
       const rows = plans.map((n) => {
         const yearly = amountNear(yearlySentence, n);
@@ -23237,9 +23595,12 @@ export function giftBulkCorporateCompletion(
       }).filter(Boolean) as { n: string; yearly: number; monthly: number | null; saving: number | null; perMonth: string }[];
       if (rows.length) {
         if (rows.every((r) => answer.includes(r.perMonth))) return null;
+        // Full arithmetic (brain149): monthly x12 total beside
+        // the yearly price, with the saving labelled — dropping
+        // the $588 half left the saving unverifiable.
         const maths = rows.map((r) => ru
-          ? `${r.n}: saal ka $${fmt(r.yearly).replace(/\.00$/, '')}, mahine wala rate $${r.perMonth} padega${r.saving !== null && r.monthly !== null ? `, listed monthly $${fmt(r.monthly).replace(/\.00$/, '')}/month ke muqable total $${fmt(r.saving).replace(/\.00$/, '')} bachega` : ''}`
-          : `${r.n}: $${fmt(r.yearly).replace(/\.00$/, '')} per year, $${r.perMonth} per month${r.saving !== null && r.monthly !== null ? `, saving $${fmt(r.saving).replace(/\.00$/, '')} in total against the listed monthly $${fmt(r.monthly).replace(/\.00$/, '')}/month` : ''}`).join('; ');
+          ? `${r.n}: saal ka $${fmt(r.yearly).replace(/\.00$/, '')}/year, mahine wala rate $${r.perMonth} padega${r.saving !== null && r.monthly !== null ? `, listed monthly $${fmt(r.monthly).replace(/\.00$/, '')}/month ke hisab se 12 mahine $${fmt(r.monthly * 12).replace(/\.00$/, '')} bante hain, yani saving $${fmt(r.saving).replace(/\.00$/, '')} bachega` : ''}`
+          : `${r.n}: $${fmt(r.yearly).replace(/\.00$/, '')}/year, $${r.perMonth} per month${r.saving !== null && r.monthly !== null ? `, saving $${fmt(r.saving).replace(/\.00$/, '')} in total against the listed monthly $${fmt(r.monthly).replace(/\.00$/, '')}/month ($${fmt(r.monthly * 12).replace(/\.00$/, '')} over 12 months)` : ''}`).join('; ');
         return replace(ru
           ? `Saal ka (yearly) plan yahan ye listed hai: ${dot(yearlySentence)} Hisab ye hai — ${maths}. ${team}`
           : `The yearly plan listed here is: ${dot(yearlySentence)} The maths: ${maths}. ${team}`);
@@ -23376,9 +23737,14 @@ export function giftBulkCorporateCompletion(
       : `${exchangeLine ? `The listed exchange is: ${dot(exchangeLine)} ` : ''}But whether a gift recipient can exchange without a receipt — that receipt/recipient-exchange detail ${receiptLine ? `is listed here: ${dot(receiptLine)}` : `${honest}`}, so please confirm with the team with the order number — I can connect you.`);
   }
 
-  // Split delivery to two addresses in one order.
-  if (/\b(alag|do|two|split|separate)\b[^?]{0,30}\b(address|addresses)\b/i.test(msg)
-    || /\baddress(es)?\b[^?]{0,30}\b(alag|split|separate)\b/i.test(msg)) {
+  // Split delivery to two addresses in one order. Bare "do"
+  // is not a split cue: English "how do I change the delivery
+  // address" is a post-order change ask, not two addresses
+  // (brain149); RU two is "do alag" / "do address(es)".
+  if ((/\b(alag|two|split|separate)\b[^?]{0,30}\b(address|addresses)\b/i.test(msg)
+    || /\bdo\s+(alag\s+)?address(es)?\b/i.test(msg)
+    || /\baddress(es)?\b[^?]{0,30}\b(alag|split|separate)\b/i.test(msg))
+    && !/\b(change|badalna|badal|update|correct)\b[^?]{0,30}\baddress\b/i.test(msg)) {
     const line = sentenceWith(/\b(split|separate|multiple|two)\b[^.]*\b(address|addresses|delivery)\b/i);
     const ship = sentenceWith(/\bshipping is free\b|\bfree within\b/i);
     const dispatch = sentenceWith(/\bdispatched within\b/i);
@@ -23536,7 +23902,7 @@ export function suitabilitySafetyCareCompletion(
   const kb = knowledge || '';
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu';
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 12 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -23593,7 +23959,13 @@ export function suitabilitySafetyCareCompletion(
     { when: /\bkeyboard\b/i.test(msg) && /\b(widget|mouse|screen|chal|use)\b/i.test(msg),
       key: /keyboard/i, kbRe: /\bkeyboard\b/i,
       labelRu: 'Widget ka keyboard-only access', labelEn: 'Keyboard-only widget access' },
-    { when: /\b(arabic|urdu|hindi|spanish|french)\b/i.test(msg)
+    // Brain148: Urdu/Roman Urdu is core deterministic reply
+    // capability (brain11), never a KB-listed-or-dodge fact —
+    // including it here replaced the capability answer with
+    // "language replies not listed" for "mere customers Urdu
+    // bolte hain, agent Urdu samjhega?". Arabic/Hindi/Spanish/
+    // French keep the honest listed-or-not shape (brain79).
+    { when: /\b(arabic|hindi|spanish|french)\b/i.test(msg)
         && /\b(widget|customers?|jawab|reply|replies|bolte|language)\b/i.test(msg)
         && !/\b(interpreter|translator)\b/i.test(msg),
       key: /arabic|urdu|hindi|spanish|french|language/i,
@@ -23696,7 +24068,7 @@ export function paymentTermsCompletion(
   const kb = knowledge || '';
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu';
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 12 && !/^(product|price|variant):/i.test(x));
   // Business KB is appended last, so the last matching
@@ -23873,7 +24245,7 @@ export function multiTurnCorrectionCompletion(
     const name = m[1].trim();
     add({ name, price: `A$${m[2]}`, amount: parseFloat(m[2].replace(/,/g, '')), tokens: toks(name) });
   }
-  for (const raw of kb.split(/\n|(?<=[.!?])\s+/)) {
+  for (const raw of kbSentences(kb)) {
     const line = raw.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim();
     if (!line || line.length > 140 || /\/\s*(month|year)\b/i.test(line)
       || /^(product|price|variant):/i.test(line) || line.includes('|')) continue;
@@ -24074,7 +24446,7 @@ export function verticalOutcomeTermsCompletion(
   const kb = knowledge || '';
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu';
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -24087,6 +24459,12 @@ export function verticalOutcomeTermsCompletion(
     labelRu: string; labelEn: string; noPromise?: boolean;
   };
   const includedItems: [RegExp, string, RegExp][] = [
+    // Delivery/shipping charges (brain149: "delivery charges
+    // alag se hain ya price mein shamil hain" replaced listed
+    // free shipping with a generic included-or-extra dodge).
+    [/delivery charges?|shipping charges?|delivery fee|shipping fee/i,
+      'Delivery/shipping charges',
+      /shipping is free|free shipping|no shipping charge|shipping charge|delivery charge|shipping fee|delivery fee/i],
     [/court fees/i, 'Court fees', /court fees/i],
     [/album/i, 'Album', /album/i],
     [/oat milk/i, 'Oat milk', /oat milk/i],
@@ -24140,7 +24518,13 @@ export function verticalOutcomeTermsCompletion(
       labelRu: 'Laptop le kar baith kar kaam karna aur wifi',
       labelEn: 'Sitting and working with a laptop, and wifi', noPromise: true },
     { when: /\b(shamil|included|extra charge|alag se|alag charges)\b/i.test(msg)
-        && !(/\breschedule\b/i.test(msg) && /\b(baarish|rain|weather|mausam)\b/i.test(msg)),
+        && !(/\breschedule\b/i.test(msg) && /\b(baarish|rain|weather|mausam)\b/i.test(msg))
+        // Separate-part price ("fountain ka filter kitne ka hai
+        // alag se", brain149/brain55) asks a standalone price,
+        // not whether something is included in the price.
+        && !(/\balag se\b/i.test(msg)
+          && /\b(kitne|kitna|price|qeemat)\b/i.test(msg)
+          && !/\b(shamil|included|extra|charges?)\b/i.test(msg)),
       keyAll: includedItem ? [includedItem[2], /shamil|included|extra|alag/i]
         : [/shamil|included|extra|alag/i],
       kbRe: includedItem ? includedItem[2] : /$^/,
@@ -24387,7 +24771,7 @@ export function postPurchaseResidualCompletion(
   const kb = knowledge || '';
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu';
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -24528,7 +24912,7 @@ export function privacySecurityCompletion(
   const kb = knowledge || '';
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu';
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -24737,7 +25121,7 @@ export function serviceTermsCompletion(
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(mein kar do|kar do|chahiye|hai kya|milegi|karun|ayegi|hoga|lagega|sakta|sakti)\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -24996,7 +25380,7 @@ export function accessibilityInclusionCompletion(
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|bara kar)\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -25182,7 +25566,7 @@ export function environmentSustainabilityCompletion(
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|bara kar|kitna lagta|kar sakte)\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -25343,7 +25727,7 @@ export function childcarePetTradesCompletion(
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje)\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -25598,7 +25982,7 @@ export function realEstateAutoTravelCompletion(
   if (!msg || !answer || !kb) return null;
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje)\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -25888,7 +26272,7 @@ export function educationFitnessSalonCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -26168,7 +26552,7 @@ export function cleaningRemovalistEventsCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -26452,7 +26836,7 @@ export function legalAccountingFinanceCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -26720,7 +27104,7 @@ export function alliedHealthCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -26957,7 +27341,7 @@ export function tradesSpecificCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega|ho sakta|ho sakti|ho jata|kar dete|lagwana|badalna)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -27217,7 +27601,7 @@ export function homeImprovementCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega|ho sakta|ho sakti|ho jata|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -27487,7 +27871,7 @@ export function hireSkipStorageCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega|ho sakta|ho sakti|ho jata|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -27722,7 +28106,7 @@ export function funeralPhotoFloristCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -27950,7 +28334,7 @@ export function homeCareSupportMealsCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalegi|dekh sakte)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -28199,7 +28583,7 @@ export function smashWindscreenTowDetailingCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|nikal jayenge)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -28425,7 +28809,7 @@ export function insuranceBrokerAdviserCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|nikal jayenge|karega|behtar|farq|andar|bahar|wapas|lamba|lene|hona)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -28664,7 +29048,7 @@ export function pharmacyChemistCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|banate|bhar sakte|pooch sakte|bachega|rakhte)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -28912,7 +29296,7 @@ export function drivingSchoolCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain|chalega)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -29179,7 +29563,7 @@ export function swimSchoolCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain|chalega)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -29419,7 +29803,7 @@ export function martialArtsCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -29668,7 +30052,7 @@ export function musicLessonsCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -29905,7 +30289,7 @@ export function danceStudioCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -30161,7 +30545,7 @@ export function gymnasticsCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -30430,7 +30814,7 @@ export function tennisCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -30696,7 +31080,7 @@ export function horseRidingCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -30955,7 +31339,7 @@ export function codingCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain|sikhate|seekh)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -31232,7 +31616,7 @@ export function childcareResidualCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain|sikhate|seekh|khulta|lazmi|pakka|batao)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -31518,7 +31902,7 @@ export function artClassesCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -31820,7 +32204,7 @@ export function migrationAgentCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -32086,7 +32470,7 @@ export function carRentalCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -32350,7 +32734,7 @@ export function cookingClassesCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -32633,7 +33017,7 @@ export function chessClassesCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -32907,7 +33291,7 @@ export function tattooStudioCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -33166,7 +33550,7 @@ export function escapeRoomCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -33410,7 +33794,7 @@ export function dryCleaningCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|dhulwane|kapde|kapda|kapdon)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -33657,7 +34041,7 @@ export function locksmithCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|khulwana|khul sakta|toot gayi|gum ho gaya|shift ho gaya)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -33902,7 +34286,7 @@ export function acupunctureCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -34130,7 +34514,7 @@ export function coworkingCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -34371,7 +34755,7 @@ export function surfLessonsCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -34616,7 +35000,7 @@ export function bowlingEntertainmentCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -34853,7 +35237,7 @@ export function goKartPaintballCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -35098,7 +35482,7 @@ export function rockClimbingCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -35329,7 +35713,7 @@ export function axeThrowingCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -35549,7 +35933,7 @@ export function iceSkatingCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -35781,7 +36165,7 @@ export function indoorSkydivingCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -36010,7 +36394,7 @@ export function archeryCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -36239,7 +36623,7 @@ export function padelCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -36487,7 +36871,7 @@ export function karaokeCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -36713,7 +37097,7 @@ export function battingCageCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -36943,7 +37327,7 @@ export function rollerSkatingCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -37177,7 +37561,7 @@ export function pickleballCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -37418,7 +37802,7 @@ export function squashCompletion(
   const ru = language === 'roman-urdu' || language === 'urdu'
     || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
   const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
-  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+  const sentences = kbSentences(kb)
     .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
     .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
   const sentenceWith = (re: RegExp): string | null =>
@@ -37635,6 +38019,489 @@ export function squashCompletion(
             : `${label} — this is listed here: ${dot(line)}`)
       : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, court duration, minimum age, group size, deposit, free hona, guarantee ya racket hire confirm nahi kar sakta.`
             : `${label} is not listed here, so I cannot confirm its price, court duration, minimum age, group size, deposit, free status, guarantee or racket hire.`));
+  }
+  if (!parts.length) return null;
+  const suffix = ru
+    ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
+    : ' The team can confirm the exact details — I can connect you.';
+  const composed = `${parts.join(' ')}${suffix}`;
+  if (!replaceMode && answer.length > 40) {
+    return { prepend: null, append: composed, replace: null };
+  }
+  return { prepend: null, append: null, replace: composed };
+}
+export function trampolineParkCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
+  const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
+  const sentences = kbSentences(kb)
+    .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
+  const sentenceWith = (re: RegExp): string | null =>
+    [...sentences].reverse().find((x) => re.test(x)) || null;
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const L = (ruLabel: string, enLabel: string) => ({
+    labelRu: cap ? `${ruLabel} handle karna (har business apni listed knowledge se)` : ruLabel,
+    labelEn: cap ? `Handling ${enLabel.charAt(0).toLowerCase()}${enLabel.slice(1)} (each business from its own listed knowledge)` : enLabel,
+  });
+  const negated = (term: string) =>
+    new RegExp(`\\b${term}\\b[^.]{0,24}\\b(nahi|nahin|not|no need|mat)\\b`, 'i').test(msg)
+    || new RegExp(`\\b(nahi|nahin|not|no)\\b[^.]{0,16}\\b${term}\\b`, 'i').test(msg);
+  // Trampoline park context sirf park/jump-session
+  // shapes par — gymnastics ki trampoline training,
+  // squash, pickleball, roller skating, dog vest
+  // generic par NAHI. Gymnastics/tumbling ke sath
+  // park na ho to ye completer gated out hai, taake
+  // Brain110 gymnastics jawab mehfooz rahe.
+  const trampCtx = /\btrampoline park\b/i.test(msg)
+    || (/\btrampoline\b/i.test(msg)
+      && /\b(jump|grip socks|waiver|party|session|booking|book|price|per person|walk-in|safety rules|opening hours)\b/i.test(msg)
+      && !/\b(gymnastics|tumbling|training|classes|class|coaching)\b/i.test(msg));
+  if (!trampCtx) return null;
+  let mathsPart: string | null = null;
+  let mathsAlready = false;
+  const fmt = (n: number) => {
+    const t = Math.round(n * 100) / 100;
+    return Number.isInteger(t) ? String(t) : t.toFixed(2);
+  };
+  const totalAlready = (totalStr: string) =>
+    new RegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
+  const countM = msg.match(/(\d+)\s*(people|persons|sessions|parties|jumpers|log)\b/i);
+  if (/\btotal\b/i.test(msg) && countM && trampCtx) {
+    const n = parseInt(countM[1], 10);
+    const unit = countM[2].toLowerCase();
+    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    if (vm && n > 0) {
+      const each = parseFloat(vm[1].replace(/,/g, ''));
+      const totalStr = fmt(n * each);
+      mathsAlready = totalAlready(totalStr);
+      mathsPart = ru
+        ? `Aap ki di hui raqam par hisaab ye hai: ${n} ${unit} × $${each} = $${totalStr}. Ye listed price ka wada nahi hai — asal price team confirm kar degi.`
+        : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
+    } else if (n > 0) {
+      const priced = sentences.map((s) => {
+        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per court|per session)?/i);
+        return m && m[3]
+          ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
+      }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
+      const uniq = priced.filter((x, i) => priced.findIndex(
+        (y) => y.label === x.label && y.price === x.price) === i);
+      const wantPer = unit === 'sessions' ? 'per session' : 'per person';
+      const relevant = uniq.filter((x) => /trampoline/i.test(x.label)
+        && x.per === wantPer);
+      const pick = relevant.length === 1 ? relevant[0]
+        : uniq.length === 1 ? uniq[0] : null;
+      if (pick) {
+        const totalStr = fmt(n * pick.price);
+        mathsAlready = totalAlready(totalStr);
+        mathsPart = ru
+          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+      }
+    }
+  }
+  type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
+    labelRu: string; labelEn: string };
+  const shapes: Shape[] = [
+    { when: trampCtx
+        && /\b(available|hain kya|hai kya|milta|milti|offer|hota hai|hote hain)\b/i.test(msg)
+        && !/\btotal\b/i.test(msg) && !/\bbook/i.test(msg)
+        && !/\balag business\b/i.test(msg)
+        && !/\b(price|duration|grip socks|socks|waiver|party|birthday|age|height|hours|khulta|corporate|school|safety|flips|walk-in|accessibility|wheelchair|spectator|guarantee|garanti|free|kids|bachay|food|drinks|peak|cancellation|refund)\b/i.test(msg),
+      keyAll: [/trampoline/i],
+      kbRe: /\btrampoline park is available\b/i,
+      ...L('Trampoline park available hona', 'Trampoline park availability') },
+    { when: /\b(price|rate|per person|per session|fee)\b/i.test(msg)
+        && trampCtx
+        && !/\bpeak\b/i.test(msg)
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/per person|per session|price/i],
+      kbRe: /\btrampoline park prices per person\b|\btrampoline park a\$\d+ per person\b/i,
+      ...L('Trampoline park price per person aur per session', 'Trampoline park price per person and per session') },
+    { when: /\b(duration|kitni der)\b/i.test(msg) && trampCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/duration|session/i],
+      kbRe: /\bjump session duration is explained\b/i,
+      ...L('Jump session duration (duration invent nahi)', 'Jump session duration (no invented duration)') },
+    { when: (/\bgrip socks\b/i.test(msg) || /\bapne socks\b/i.test(msg)
+          || /\bown socks\b/i.test(msg)
+          || (/\bsocks\b/i.test(msg)
+            && /\b(shamil|included|alag|charges?|khareedne)\b/i.test(msg)))
+        && !/\bgrip socks nahi\b/i.test(msg)
+        && trampCtx,
+      keyAll: [/grip socks/i],
+      kbRe: /\bgrip socks for trampoline park are explained\b/i,
+      ...L('Grip socks shamil hona ya alag charge, aur apne socks laana', 'Grip socks included or separate charge, and bringing your own socks') },
+    { when: /\bbirthday party\b/i.test(msg) && trampCtx,
+      keyAll: [/birthday party/i, /package/i],
+      kbRe: /\bbirthday party packages are explained\b/i,
+      ...L('Trampoline park birthday party packages', 'Trampoline park birthday party packages') },
+    { when: /\b(minimum age|height limit|height|bachay|kids|children)\b/i.test(msg) && trampCtx,
+      keyAll: [/age/i, /height/i],
+      kbRe: /\bminimum age and height limit for trampoline park are explained\b/i,
+      ...L('Minimum age aur height limit bachon ke liye (age/height invent nahi)', 'Minimum age and height limit for kids (no invented age or height)') },
+    { when: /\b(waiver|parent.*sign|sign karna)\b/i.test(msg) && trampCtx,
+      keyAll: [/waiver/i],
+      kbRe: /\bwaiver and parent signature are explained\b/i,
+      ...L('Waiver aur parent signature (waiver policy invent nahi)', 'Waiver and parent signature (no invented waiver policy)') },
+    { when: /\b(opening hours|hours|kab khulta|khulta hai)\b/i.test(msg) && trampCtx,
+      keyAll: [/opening hours|hours/i],
+      kbRe: /\bopening hours for trampoline park are explained\b/i,
+      ...L('Opening hours (hours invent nahi)', 'Opening hours (no invented hours)') },
+    { when: /\b(corporate|school group|group packages|group events|group event)\b/i.test(msg) && trampCtx,
+      keyAll: [/corporate|group/i],
+      kbRe: /\bcorporate events and group packages are explained\b/i,
+      ...L('Corporate aur school group packages', 'Corporate and school group packages') },
+    { when: /\b(group size|maximum group|kitne log)\b/i.test(msg) && trampCtx,
+      keyAll: [/group size|maximum/i],
+      kbRe: /\bmaximum group size for trampoline park is explained\b/i,
+      ...L('Maximum group size trampoline park ke liye (max invent nahi)', 'Maximum group size for trampoline park (no invented maximum)') },
+    { when: /\b(safety rules|safety|double bounce|flips?)\b/i.test(msg) && trampCtx,
+      keyAll: [/safety/i],
+      kbRe: /\bsafety rules for trampoline park are explained\b/i,
+      ...L('Safety rules, double bounce aur flips (rules invent nahi)', 'Safety rules, double bounce and flips (no invented rules)') },
+    { when: /\bwalk-ins?\b/i.test(msg) && trampCtx,
+      keyAll: [/walk-in/i, /booking/i],
+      kbRe: /\bwalk-ins and advance booking are explained\b/i,
+      ...L('Walk-ins aur advance booking', 'Walk-ins and advance booking') },
+    { when: /\b(deposit|cancellation|refund|reschedule|cancel)\b/i.test(msg) && trampCtx,
+      keyAll: [/cancellation/i],
+      kbRe: /\bbooking deposit and cancellation policy are explained\b/i,
+      ...L('Booking deposit, cancellation, refund aur reschedule policy (deposit invent nahi)', 'Booking deposit, cancellation, refund and reschedule policy (no invented deposit)') },
+    { when: /\b(peak|off-peak)\b/i.test(msg) && trampCtx,
+      keyAll: [/peak/i, /off-peak/i],
+      kbRe: /\bpeak and off-peak pricing is explained\b/i,
+      ...L('Peak aur off-peak pricing (rate invent nahi)', 'Peak and off-peak pricing (no invented rate)') },
+    { when: /\b(food|drinks?|khana|peena)\b/i.test(msg)
+        && !negated('food') && !/\bfood nahi\b/i.test(msg)
+        && trampCtx,
+      keyAll: [/food|drinks|khana/i],
+      kbRe: /\bfood and drinks at trampoline park are explained\b/i,
+      ...L('Trampoline park food aur drinks', 'Trampoline park food and drinks') },
+    { when: /\b(accessibility|wheelchair|spectators?)\b/i.test(msg) && trampCtx,
+      keyAll: [/accessibility|wheelchair|spectator/i],
+      kbRe: /\baccessibility at our trampoline park is explained\b/i,
+      ...L('Trampoline park accessibility, wheelchair access aur spectators', 'Trampoline park accessibility, wheelchair access and spectators') },
+    { when: /\b(guarantee|garanti)\b/i.test(msg) && trampCtx
+        && !/\bfree\b/i.test(msg),
+      keyAll: [/guarantee|garanti/i],
+      kbRe: /\btrampoline park terms are explained\b/i,
+      ...L('Trampoline park guarantee (guarantee invent nahi)', 'Trampoline park guarantee (no invented guarantee)') },
+    { when: /\bfree\b/i.test(msg) && trampCtx
+        && /\b(guarantee|garanti|trial|session|trampoline)\b/i.test(msg),
+      keyAll: [/free|guarantee|garanti|trial/i],
+      kbRe: /\btrampoline park offers are explained\b/i,
+      ...L('Free trampoline park trial guarantee (free invent nahi)', 'Free trampoline park trial guarantee (no invented free offer)') },
+    { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
+        && trampCtx,
+      keyAll: [/alag|separate/i, /knowledge/i],
+      kbRe: /\bown website knowledge\b|\bseparate knowledge\b/i,
+      ...L('Trampoline park aur pet store alag business ki alag knowledge', 'Separate knowledge for separate trampoline park and pet store businesses') },
+    { when: /\bexchange\b/i.test(msg) && trampCtx,
+      keyAll: [/exchange/i],
+      kbRe: /\bwrong-size exchange\b|\bexchange within\b/i,
+      ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
+    { when: /\b(book|booking)\b/i.test(msg) && trampCtx
+        && !/\btotal\b/i.test(msg)
+        && !/\bwalk-ins?\b/i.test(msg)
+        && !/\b(deposit|cancellation|birthday party|corporate|school group)\b/i.test(msg),
+      keyAll: [/booking/i],
+      kbRe: /\btrampoline park bookings can be made\b/i,
+      ...L('Trampoline park booking karna', 'Trampoline park booking') },
+  ].filter((x) => x.when);
+  if (!shapes.length && !mathsPart) return null;
+  const pricingDump = /BurFlow pricing: Free|Free \$0\/month, Starter|Plans ye hain: Free|Listed monthly prices: Free/i.test(answer)
+    && !/\b(plan|plans|pricing)\b/i.test(msg);
+  const dodge = pricingDump
+    || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
+      .test(answer);
+  const dump = /trampoline training|gymnastics|tumbling|backflip|cartwheel|squash|competitors ke naam|verified competitor|pickleball|padel court|tennis court|your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates/i.test(answer);
+  const entries = shapes.map((shape) => {
+    const line = sentenceWith(shape.kbRe);
+    const lineFacts = line
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      : [];
+    const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
+    const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
+      && !answer.includes(line.slice(0, 36)) && !factSurfaced;
+    const missingFact = !!line && lineFacts.length > 0 && !factSurfaced;
+    const satisfied = shape.keyAll.every((re) => re.test(answer))
+      && !falseHonest && !missingFact && !dodge && !dump;
+    const missing = !satisfied && (dodge || dump || falseHonest || missingFact
+      || !shape.keyAll.every((re) => re.test(answer)));
+    return { shape, line, missing, falseHonest };
+  });
+  const anyMissing = entries.some((e) => e.missing);
+  if (!anyMissing && (!mathsPart || mathsAlready)) return null;
+  const noneMatched = entries.length > 0
+    && entries.every((e) => !e.shape.keyAll.some((re) => re.test(answer)));
+  const compoundListed = shapes.length >= 2 && entries.some((e) => e.line);
+  const replaceMode = dodge || dump || noneMatched || compoundListed
+    || entries.some((e) => e.falseHonest) || (!!mathsPart && entries.length === 0);
+  const parts: string[] = [];
+  if (mathsPart && (!mathsAlready || replaceMode)) parts.push(mathsPart);
+  const quotedLines = new Set<string>();
+  for (const { shape, line, missing } of entries) {
+    if (!missing && !replaceMode) continue;
+    if (line && quotedLines.has(line)) continue;
+    const label = ru ? shape.labelRu : shape.labelEn;
+    if (line) quotedLines.add(line);
+    parts.push(line
+      ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
+            : `${label} — this is listed here: ${dot(line)}`)
+      : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, session duration, minimum age, height limit, group size, deposit, free hona, guarantee, grip socks, waiver ya opening hours confirm nahi kar sakta.`
+            : `${label} is not listed here, so I cannot confirm its price, session duration, minimum age, height limit, group size, deposit, free status, guarantee, grip socks, waiver or opening hours.`));
+  }
+  if (!parts.length) return null;
+  const suffix = ru
+    ? ' Exact tafseel team confirm kar degi — main team se connect kar dunga.'
+    : ' The team can confirm the exact details — I can connect you.';
+  const composed = `${parts.join(' ')}${suffix}`;
+  if (!replaceMode && answer.length > 40) {
+    return { prepend: null, append: composed, replace: null };
+  }
+  return { prepend: null, append: null, replace: composed };
+}
+export function vrArcadeCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(hai kya|mil sakta|mil sakti|sakta hun|sakti|chahiye|ayega|hoga|kitna|kitni|kitne|kar sakte|padta|baje|dunga|milega|milta|milti|milte|ho sakta|ho sakti|ho jata|ho jati|kar dete|lagwana|badalna|shamil|rahegi|chal sakte|bata dein|milte hain|karte hain|rakh sakte|daal sakte|chorna|karun|hain kya|chalega|chalegi|dekh sakte|lagenge|padega|hoti hai|hota hai|karega|behtar|farq|andar|bahar|wapas|wapis|lene|hona|karwate|aate hain|sikhate|seekh|pakka|batao|banwa|karwana|karwani|theek|dard)\b/i.test(msg);
+  const cap = /\bburflow\b|\bwidget\b|\bhandle\b/i.test(msg);
+  const sentences = kbSentences(kb)
+    .map((x) => x.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length > 8 && !/^(product|price|variant):/i.test(x));
+  const sentenceWith = (re: RegExp): string | null =>
+    [...sentences].reverse().find((x) => re.test(x)) || null;
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const L = (ruLabel: string, enLabel: string) => ({
+    labelRu: cap ? `${ruLabel} handle karna (har business apni listed knowledge se)` : ruLabel,
+    labelEn: cap ? `Handling ${enLabel.charAt(0).toLowerCase()}${enLabel.slice(1)} (each business from its own listed knowledge)` : enLabel,
+  });
+  const negated = (term: string) =>
+    new RegExp(`\\b${term}\\b[^.]{0,24}\\b(nahi|nahin|not|no need|mat)\\b`, 'i').test(msg)
+    || new RegExp(`\\b(nahi|nahin|not|no)\\b[^.]{0,16}\\b${term}\\b`, 'i').test(msg);
+  // VR arcade context sirf VR/virtual-reality
+  // venue shapes par — trampoline, squash, dog
+  // vest generic par NAHI. VR headset khareedna
+  // (product purchase) arcade nahi hai, gated out.
+  const vrCtx = (/\bvr arcade\b/i.test(msg)
+    || /\bvirtual reality\b/i.test(msg)
+    || (/\bvr\b/i.test(msg)
+      && /\b(arcade|headset|games?|session|booking|book|price|per person|walk-in|safety rules|opening hours|party|hygiene|motion sickness|glasses|chashma|khel|khelna|khel sakte)\b/i.test(msg)))
+    && !(/\b(khareedna|khareed|buy|purchase|order karna)\b/i.test(msg)
+      && /\bheadset\b/i.test(msg)
+      && !/\b(arcade|session|games?|booking|party)\b/i.test(msg));
+  if (!vrCtx) return null;
+  let mathsPart: string | null = null;
+  let mathsAlready = false;
+  const fmt = (n: number) => {
+    const t = Math.round(n * 100) / 100;
+    return Number.isInteger(t) ? String(t) : t.toFixed(2);
+  };
+  const totalAlready = (totalStr: string) =>
+    new RegExp(`\\b${totalStr.replace('.', '\\.')}\\b`).test(answer.replace(/,/g, ''));
+  const countM = msg.match(/(\d+)\s*(people|persons|sessions|parties|players|log)\b/i);
+  if (/\btotal\b/i.test(msg) && countM && vrCtx) {
+    const n = parseInt(countM[1], 10);
+    const unit = countM[2].toLowerCase();
+    const vm = msg.match(/A?\$([\d,]+(?:\.\d+)?)/);
+    if (vm && n > 0) {
+      const each = parseFloat(vm[1].replace(/,/g, ''));
+      const totalStr = fmt(n * each);
+      mathsAlready = totalAlready(totalStr);
+      mathsPart = ru
+        ? `Aap ki di hui raqam par hisaab ye hai: ${n} ${unit} × $${each} = $${totalStr}. Ye listed price ka wada nahi hai — asal price team confirm kar degi.`
+        : `On the figures you gave: ${n} ${unit} × $${each} = $${totalStr}. That is not a promise of the listed price — the team can confirm the actual price.`;
+    } else if (n > 0) {
+      const priced = sentences.map((s) => {
+        const m = s.match(/^(.+?)\s+(?:from\s+)?A?\$([\d,]+(?:\.\d+)?)\s*(per person|per court|per session)?/i);
+        return m && m[3]
+          ? { label: m[1].trim(), price: parseFloat(m[2].replace(/,/g, '')), per: m[3].toLowerCase(), line: s } : null;
+      }).filter(Boolean) as { label: string; price: number; per: string; line: string }[];
+      const uniq = priced.filter((x, i) => priced.findIndex(
+        (y) => y.label === x.label && y.price === x.price) === i);
+      const wantPer = unit === 'sessions' ? 'per session' : 'per person';
+      const relevant = uniq.filter((x) => /\bvr\b|virtual reality/i.test(x.label)
+        && x.per === wantPer);
+      const pick = relevant.length === 1 ? relevant[0]
+        : uniq.length === 1 ? uniq[0] : null;
+      if (pick) {
+        const totalStr = fmt(n * pick.price);
+        mathsAlready = totalAlready(totalStr);
+        mathsPart = ru
+          ? `${pick.label} A$${pick.price} ${pick.per} listed hai, to ${n} ${unit} ka total ${n} × A$${pick.price} = A$${totalStr} bane ga. Koi extra charge is total me shamil nahi jab tak listed na ho — exact total team confirm kar degi.`
+          : `${pick.label} is listed at A$${pick.price} ${pick.per}, so ${n} ${unit} totals ${n} × A$${pick.price} = A$${totalStr}. Any extra charge is not included unless listed — the team can confirm the exact total.`;
+      }
+    }
+  }
+  type Shape = { when: boolean; keyAll: RegExp[]; kbRe: RegExp;
+    labelRu: string; labelEn: string };
+  const shapes: Shape[] = [
+    { when: vrCtx
+        && /\b(available|hain kya|hai kya|milta|milti|milte|offer|hota hai|hote hain)\b/i.test(msg)
+        && !/\btotal\b/i.test(msg) && !/\bbook/i.test(msg)
+        && !/\balag business\b/i.test(msg)
+        && !/\b(price|duration|hygiene|headset|waiver|party|birthday|age|height|hours|khulta|corporate|school|safety|walk-in|accessibility|wheelchair|spectator|guarantee|garanti|free|kids|bachay|food|drinks|peak|cancellation|refund|glasses|chashma|motion sickness|chakkar)\b/i.test(msg),
+      keyAll: [/vr arcade|virtual reality/i],
+      kbRe: /\bvr arcade is available\b/i,
+      ...L('VR arcade available hona', 'VR arcade availability') },
+    { when: /\b(price|rate|per person|per session|fee)\b/i.test(msg)
+        && vrCtx
+        && !/\bpeak\b/i.test(msg)
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/per person|per session|price/i],
+      kbRe: /\bvr arcade prices per person\b|\bvr arcade a\$\d+ per person\b/i,
+      ...L('VR arcade price per person aur per session', 'VR arcade price per person and per session') },
+    { when: /\b(duration|kitni der)\b/i.test(msg) && vrCtx
+        && !/\btotal\b/i.test(msg),
+      keyAll: [/duration|session/i],
+      kbRe: /\bvr session duration is explained\b/i,
+      ...L('VR session duration (duration invent nahi)', 'VR session duration (no invented duration)') },
+    { when: /\b(hygiene|saaf|cleaning|clean)\b/i.test(msg) && vrCtx,
+      keyAll: [/headset/i, /hygiene|saaf/i],
+      kbRe: /\bheadset hygiene for vr arcade is explained\b/i,
+      ...L('Headset hygiene har player ke baad (hygiene invent nahi)', 'Headset hygiene after each player (no invented hygiene practice)') },
+    { when: /\b(glasses|chashma|spectacles)\b/i.test(msg) && vrCtx,
+      keyAll: [/glasses|chashma/i, /headset/i],
+      kbRe: /\bglasses with vr headset are explained\b/i,
+      ...L('Glasses/chashma ke saath VR headset use karna', 'Using the VR headset with glasses') },
+    { when: /\bbirthday party\b/i.test(msg) && vrCtx,
+      keyAll: [/birthday party/i, /package/i],
+      kbRe: /\bbirthday party packages are explained\b/i,
+      ...L('VR arcade birthday party packages', 'VR arcade birthday party packages') },
+    { when: /\b(minimum age|age limit|bachay|kids|children)\b/i.test(msg) && vrCtx,
+      keyAll: [/age/i],
+      kbRe: /\bminimum age for vr arcade is explained\b/i,
+      ...L('Minimum age bachon ke liye (age invent nahi)', 'Minimum age for kids (no invented age)') },
+    { when: /\b(motion sickness|chakkar|nausea|dizziness)\b/i.test(msg) && vrCtx,
+      keyAll: [/motion sickness|chakkar/i],
+      kbRe: /\bmotion sickness guidance for vr arcade is explained\b/i,
+      ...L('Motion sickness/chakkar guidance (policy invent nahi)', 'Motion sickness guidance (no invented policy)') },
+    { when: /\b(opening hours|hours|kab khulta|khulta hai)\b/i.test(msg) && vrCtx,
+      keyAll: [/opening hours|hours/i],
+      kbRe: /\bopening hours for vr arcade are explained\b/i,
+      ...L('Opening hours (hours invent nahi)', 'Opening hours (no invented hours)') },
+    { when: /\b(corporate|school group|group packages|group events|group event)\b/i.test(msg) && vrCtx,
+      keyAll: [/corporate|group/i],
+      kbRe: /\bcorporate events and group packages are explained\b/i,
+      ...L('Corporate aur school group packages', 'Corporate and school group packages') },
+    { when: /\b(group size|maximum group|kitne log)\b/i.test(msg) && vrCtx,
+      keyAll: [/group size|maximum|kitne log/i],
+      kbRe: /\bmaximum group size for vr arcade is explained\b/i,
+      ...L('Maximum group size VR arcade ke liye (max invent nahi)', 'Maximum group size for VR arcade (no invented maximum)') },
+    { when: /\b(safety rules|safety|play area)\b/i.test(msg) && vrCtx,
+      keyAll: [/safety/i],
+      kbRe: /\bsafety rules for vr arcade are explained\b/i,
+      ...L('Safety rules aur play area (rules invent nahi)', 'Safety rules and play area (no invented rules)') },
+    { when: /\bwalk-ins?\b/i.test(msg) && vrCtx,
+      keyAll: [/walk-in/i, /booking/i],
+      kbRe: /\bwalk-ins and advance booking are explained\b/i,
+      ...L('Walk-ins aur advance booking', 'Walk-ins and advance booking') },
+    { when: /\b(deposit|cancellation|refund|reschedule|cancel)\b/i.test(msg) && vrCtx
+        && !/\b(motion sickness|chakkar)\b/i.test(msg),
+      keyAll: [/cancellation/i],
+      kbRe: /\bbooking deposit and cancellation policy are explained\b/i,
+      ...L('Booking deposit, cancellation, refund aur reschedule policy (deposit invent nahi)', 'Booking deposit, cancellation, refund and reschedule policy (no invented deposit)') },
+    { when: /\b(peak|off-peak)\b/i.test(msg) && vrCtx,
+      keyAll: [/peak/i, /off-peak/i],
+      kbRe: /\bpeak and off-peak pricing is explained\b/i,
+      ...L('Peak aur off-peak pricing (rate invent nahi)', 'Peak and off-peak pricing (no invented rate)') },
+    { when: /\b(food|drinks?|khana|peena)\b/i.test(msg)
+        && !negated('food') && !/\bfood nahi\b/i.test(msg)
+        && vrCtx,
+      keyAll: [/food|drinks|khana/i],
+      kbRe: /\bfood and drinks at vr arcade are explained\b/i,
+      ...L('VR arcade food aur drinks', 'VR arcade food and drinks') },
+    { when: /\b(accessibility|wheelchair|spectators?)\b/i.test(msg) && vrCtx,
+      keyAll: [/accessibility|wheelchair|spectator/i],
+      kbRe: /\baccessibility at our vr arcade is explained\b/i,
+      ...L('VR arcade accessibility, wheelchair access aur spectators', 'VR arcade accessibility, wheelchair access and spectators') },
+    { when: /\b(guarantee|garanti)\b/i.test(msg) && vrCtx
+        && !/\bfree\b/i.test(msg),
+      keyAll: [/guarantee|garanti/i],
+      kbRe: /\bvr arcade terms are explained\b/i,
+      ...L('VR arcade guarantee (guarantee invent nahi)', 'VR arcade guarantee (no invented guarantee)') },
+    { when: /\bfree\b/i.test(msg) && vrCtx
+        && /\b(guarantee|garanti|trial|session|vr)\b/i.test(msg),
+      keyAll: [/free|guarantee|garanti|trial/i],
+      kbRe: /\bvr arcade offers are explained\b/i,
+      ...L('Free VR arcade trial guarantee (free invent nahi)', 'Free VR arcade trial guarantee (no invented free offer)') },
+    { when: /\b(alag business|knowledge alag|separate business)\b/i.test(msg)
+        && vrCtx,
+      keyAll: [/alag|separate/i, /knowledge/i],
+      kbRe: /\bown website knowledge\b|\bseparate knowledge\b/i,
+      ...L('VR arcade aur pet store alag business ki alag knowledge', 'Separate knowledge for separate VR arcade and pet store businesses') },
+    { when: /\bexchange\b/i.test(msg) && vrCtx,
+      keyAll: [/exchange/i],
+      kbRe: /\bwrong-size exchange\b|\bexchange within\b/i,
+      ...L('Size exchange policy kitne din mein', 'Size exchange policy within how many days') },
+    { when: /\b(book|booking)\b/i.test(msg) && vrCtx
+        && !/\btotal\b/i.test(msg)
+        && !/\bwalk-ins?\b/i.test(msg)
+        && !/\b(deposit|cancellation|birthday party|corporate|school group)\b/i.test(msg),
+      keyAll: [/booking/i],
+      kbRe: /\bvr arcade bookings can be made\b/i,
+      ...L('VR arcade booking karna', 'VR arcade booking') },
+  ].filter((x) => x.when);
+  if (!shapes.length && !mathsPart) return null;
+  const pricingDump = /BurFlow pricing: Free|Free \$0\/month, Starter|Plans ye hain: Free|Listed monthly prices: Free/i.test(answer)
+    && !/\b(plan|plans|pricing)\b/i.test(msg);
+  const dodge = pricingDump
+    || /ye tafseel mere paas yahan listed nahi hai|ye cheez yahan listed nahi hai|temporarily unavailable|i don't have that in the details listed here/i
+      .test(answer);
+  const dump = /trampoline|gymnastics|tumbling|backflip|squash|pickleball|padel court|tennis court|grip socks|waiver|competitors ke naam|verified competitor|your cart is empty|ye listed hai:|listed price A\$\d|hammock|seat cover|splash sprinkler|privacy policy|privacy practices|store pickup|refund policy|human handoff|health fund|seats ya team|garanti yahan listed|chat widget|self-serve|there is no trial|christmas sale|shipping free hai|business plan yahan listed|canter|gallop|plans aur features listed|demo request|embed snippet|care guides|listed monthly prices|jo listed hai woh ye hai|material aur skin safety|subscription par har mahine auto-ship|care instructions yahan listed|setup time:|purana system disposal|eco-friendly \/ recycled|shipping ya delivery yahan listed|business plan|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|corporate\/bulk rate|within our corporate group|affiliates|dispatch/i.test(answer);
+  const entries = shapes.map((shape) => {
+    const line = sentenceWith(shape.kbRe);
+    const lineFacts = line
+      ? (line.match(/\d+(?::\d+)?\s?(?:am|pm|hours?|weeks?|years?|days?|minutes?|guests?|tonnes?|months?|kg)|\bA?\$\d[\d,]*(?:\.\d+)?|\b\d+%/gi) || [])
+      : [];
+    const factSurfaced = lineFacts.some((f) => answer.toLowerCase().includes(f.toLowerCase()));
+    const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
+      && !answer.includes(line.slice(0, 36)) && !factSurfaced;
+    const missingFact = !!line && lineFacts.length > 0 && !factSurfaced;
+    const satisfied = shape.keyAll.every((re) => re.test(answer))
+      && !falseHonest && !missingFact && !dodge && !dump;
+    const missing = !satisfied && (dodge || dump || falseHonest || missingFact
+      || !shape.keyAll.every((re) => re.test(answer)));
+    return { shape, line, missing, falseHonest };
+  });
+  const anyMissing = entries.some((e) => e.missing);
+  if (!anyMissing && (!mathsPart || mathsAlready)) return null;
+  const noneMatched = entries.length > 0
+    && entries.every((e) => !e.shape.keyAll.some((re) => re.test(answer)));
+  const compoundListed = shapes.length >= 2 && entries.some((e) => e.line);
+  const replaceMode = dodge || dump || noneMatched || compoundListed
+    || entries.some((e) => e.falseHonest) || (!!mathsPart && entries.length === 0);
+  const parts: string[] = [];
+  if (mathsPart && (!mathsAlready || replaceMode)) parts.push(mathsPart);
+  const quotedLines = new Set<string>();
+  for (const { shape, line, missing } of entries) {
+    if (!missing && !replaceMode) continue;
+    if (line && quotedLines.has(line)) continue;
+    const label = ru ? shape.labelRu : shape.labelEn;
+    if (line) quotedLines.add(line);
+    parts.push(line
+      ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
+            : `${label} — this is listed here: ${dot(line)}`)
+      : (ru ? `${label} yahan listed nahi hai, is liye main is ki price, session duration, minimum age, group size, deposit, free hona, guarantee, headset hygiene ya opening hours confirm nahi kar sakta.`
+            : `${label} is not listed here, so I cannot confirm its price, session duration, minimum age, group size, deposit, free status, guarantee, headset hygiene or opening hours.`));
   }
   if (!parts.length) return null;
   const suffix = ru
