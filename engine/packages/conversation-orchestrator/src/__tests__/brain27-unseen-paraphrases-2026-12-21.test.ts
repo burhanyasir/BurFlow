@@ -307,7 +307,10 @@ describe('brain27 OOS decline matrix + leak neighbours', () => {
     expect(out.responseText).not.toMatch(/Advanced \$99/);
   });
   it('OOS neighbours hold: code/guarantee/GST/price-match/weather', async () => {
-    expect((await ask('koi discount code batao')).responseText).toMatch(/discount code listed nahi/i);
+    // Brain149: answer is "Discount code yahan listed nahi
+    // hai" — already honest; the old regex demanded the words
+    // adjacent without "yahan", a stale expectation.
+    expect((await ask('koi discount code batao')).responseText).toMatch(/discount code (yahan )?listed nahi/i);
     expect((await ask('vest par kitne saal ki guarantee hai?')).responseText).toMatch(/listed nahi/i);
     expect((await ask('tumhara GST number kya hai?')).responseText).toMatch(/listed nahi/i);
     expect((await ask('do you offer price matching with Amazon?')).responseText).toMatch(CANNED);

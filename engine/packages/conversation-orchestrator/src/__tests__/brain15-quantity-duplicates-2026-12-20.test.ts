@@ -123,14 +123,23 @@ describe('brain15-1: quantity totals over duplicate records (probes 25/40/61)', 
     expect(out.responseText).toMatch(/8,?498/);
     expect(out.responseText).toMatch(/no bulk discount is listed/i);
   });
-  it('distinct vest products at different prices stay ambiguous (null)', () => {
+  it('distinct vest products: dono totals + clarify, pack-combo price (brain147)', () => {
+    // Brain147 verified asal behaviour: bare-head ambiguity
+    // dono totals + clarifying question deta hai (null nahi),
+    // lekin cooling total 3 x single A$179.85 tha — listed
+    // 2-Pack + single A$159.90 sahi total hai, galat/mehnga
+    // total kabhi nahi.
     const kb = [
       vestRec('Dog Cooling Vest — Wet, Wring & Wear'),
       '[Reflective Dog Vest] Product: Reflective Dog Vest\nPrice: AUD 39.95',
     ].join('\n\n');
     const cards = extractProductCards(kb, 96);
-    expect(buildQuantityAnswer('how much for 3 vests in total?', cards, 'en', [],
-      { knowledge: kb })).toBeNull();
+    const out = buildQuantityAnswer('how much for 3 vests in total?', cards, 'en', [],
+      { knowledge: kb });
+    expect(out).toMatch(/159\.90/);
+    expect(out).toMatch(/119\.85/);
+    expect(out).not.toMatch(/179\.85/);
+    expect(out).toMatch(/Which one did you mean/i);
   });
   it('duplicate bases with disagreeing pack prices stay ambiguous (null)', () => {
     const kb = [

@@ -98,7 +98,12 @@ describe('brain75 objection SaaS (live fails)',()=>{
     const o=await B('mere customers Urdu bolte hain, agent Urdu samjhega?');
     expect(o.responseText).toMatch(/Urdu/i);
     expect(o.responseText).toMatch(/Roman Urdu|isi (zuban|language)|yeh jawab/i);
-    expect(o.responseText).toMatch(/listed nahi|team se confirm/i);
+    // Brain148: expectation updated — Urdu/Roman Urdu reply
+    // capability is core-wide knowable (brain11), not a
+    // tenant KB fact, so the correct answer states it
+    // plainly instead of the old "listed nahi / team se
+    // confirm" dodge this test previously pinned.
+    expect(o.responseText).not.toMatch(/listed nahi|team se confirm/i);
     expect(o.responseText).not.toMatch(CANNED);
   });
   it('100 visitors fit -> Free 100 conversations vs visitors distinction, no ROI claim',async()=>{
