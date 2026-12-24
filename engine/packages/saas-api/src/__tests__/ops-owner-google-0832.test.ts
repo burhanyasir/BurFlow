@@ -37,7 +37,7 @@ const cleanProd = {
   DATABASE_URL: 'postgres://u:p@host.example.com:5432/db',
   APP_URL: 'https://bur-flow.vercel.app',
   PIPELINE_URL: 'http://localhost:3456',
-  OPENROUTER_API_KEY: 'sk-test',
+  OPENROUTER_API_KEY: 'sk-or-test',
   RESEND_API_KEY: 're_test',
   EMAIL_FROM: 'BurFlow <hello@mail.burflow.co>',
   DATA_SOURCE_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),

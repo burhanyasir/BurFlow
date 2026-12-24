@@ -19,7 +19,7 @@ export function DashboardConversationChartSection({
   data, label = 'Last 7 Days', loading, empty, height = 160, barColor, className, ...props
 }: DashboardConversationChartSectionProps) {
   const max = useMemo(() => Math.max(...data.map((d) => d.value), 1), [data]);
-  const days = useMemo(() => data.map((d) => new Date(d.date).toLocaleDateString('en-US', { weekday: 'short' })), [data]);
+  const days = useMemo(() => data.map((d) => new Date(d.date).toLocaleDateString(undefined, { weekday: 'short' })), [data]);
   // aria-label on a plain div is ignored by AT; the chart is one img
   // whose name carries every day/value, columns decorative-hidden.
   const summary = data.length === 0

@@ -190,8 +190,8 @@ const embeddingKeyValue = configuredEmbeddingApiKey();
 if (PRODUCTION_HARDENING && !embeddingKeyEnvName) {
   logger.error('OPENROUTER_API_KEY (or OPENAI_API_KEY fallback) is not set — knowledge embeddings degraded until set. App still starts; NOT sell-ready until this is set.');
 } else if (PRODUCTION_HARDENING && embeddingKeyValue
-  && (isPlaceholderEmbeddingKey(embeddingKeyValue) || isMalformedEmbeddingKey(embeddingKeyValue))) {
-  logger.error(`${embeddingKeyEnvName} is set to a placeholder or unusable value (internal whitespace or quoted paste) — knowledge embeddings will fail provider auth on every embed and retrieval is keyword-only until the real key is set. App still starts; NOT sell-ready until this is fixed.`);
+  && (isPlaceholderEmbeddingKey(embeddingKeyValue) || isMalformedEmbeddingKey(embeddingKeyValue, embeddingKeyEnvName === 'OPENROUTER_API_KEY' ? 'openrouter' : 'openai'))) {
+  logger.error(`${embeddingKeyEnvName} is set to a placeholder or unusable value (wrong-provider key shape, internal whitespace or quoted paste) — knowledge embeddings will fail provider auth on every embed and retrieval is keyword-only until the real key is set. App still starts; NOT sell-ready until this is fixed.`);
 }
 
 // ─── Email Provider ──────────────────────────────────────────────
@@ -209,7 +209,7 @@ if (RESEND_API_KEY) {
   if (PRODUCTION_HARDENING && (isPlaceholderMailKey(RESEND_API_KEY) || isMalformedMailKey(RESEND_API_KEY))) {
     // Placeholder copied from .env.example (re_xxxx…): provider is
     // installed but every send fails auth — never log "configured".
-    logger.error('RESEND_API_KEY is set to a placeholder or unusable value (SendGrid-shaped SG.… key, internal whitespace, or quoted paste) — auth emails will fail provider auth on every send. Set the real Resend API key. App still starts; NOT sell-ready until this is set.');
+    logger.error('RESEND_API_KEY is set to a placeholder or unusable value (wrong-provider key shape, internal whitespace, or quoted paste) — auth emails will fail provider auth on every send. Set the real Resend API key. App still starts; NOT sell-ready until this is set.');
   } else {
     logger.info('Resend email provider configured');
   }
@@ -661,7 +661,7 @@ app.use('/api/auth/refresh', createRateLimit({ windowMs: 900000, max: 60 }));
 const prehijackDeps: PrehijackPurgeDeps = { tenantRepo, apiKeyRepo, teamMemberRepo, invitationRepo, webhookRepo, widgetConfigRepo };
 app.use('/api/auth', createAuthRoutes(userRepo, tenantRepo, refreshTokenRepo, JWT_SECRET, widgetConfigRepo, kbJobQueue, signupEventRepo, undefined, prehijackDeps));
 app.use('/api/auth', createPasswordResetRoutes(userRepo, refreshTokenRepo, prehijackDeps));
-app.use('/api/auth', createVerifyRoutes(userRepo, JWT_SECRET));
+app.use('/api/auth', createVerifyRoutes(userRepo, JWT_SECRET, refreshTokenRepo, prehijackDeps));
 
 // Widget public routes. Token minting is rate-limited per IP+tenant, and the
 // guard fail-closes mint/config for nonexistent, inactive, or (in

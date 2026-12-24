@@ -58,7 +58,7 @@ function formatDate(dateStr: string): string {
   const d = new Date(dateStr); const now = new Date(); const diff = now.getTime() - d.getTime();
   const days = Math.floor(diff / 86400000);
   if (days === 0) return 'Today'; if (days === 1) return 'Yesterday'; if (days < 7) return `${days}d ago`;
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
 function formatWhen(dateStr?: string): string {
@@ -67,7 +67,7 @@ function formatWhen(dateStr?: string): string {
   const diff = Date.now() - d.getTime();
   if (diff < 60_000) return 'just now';
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
-  return d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
 function StatusChip({ label, chipClass, dotClass }: { label: string; chipClass: string; dotClass: string }) {
@@ -461,15 +461,14 @@ export default function KnowledgeDashboard() {
                     className="h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-3 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary sm:w-56"
                   />
                 </div>
-                <div className="flex items-center gap-1" role="tablist">
+                <div className="flex items-center gap-1" role="group" aria-label="Filter documents">
                   {FILTER_TABS.map(tab => (
                     <button
                       key={tab.key}
-                      role="tab"
-                      aria-selected={activeFilter === tab.key}
+                      aria-pressed={activeFilter === tab.key}
                       onClick={() => { setActiveFilter(tab.key); setPage(0); }}
                       className={cn(
-                        'min-h-11 rounded-full px-3 py-1.5 text-xs font-semibold transition',
+                        'min-h-11 rounded-full px-3 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
                         activeFilter === tab.key ? 'bg-ember-soft text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground',
                       )}
                     >

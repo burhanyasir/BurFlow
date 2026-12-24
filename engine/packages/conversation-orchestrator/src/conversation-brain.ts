@@ -93,7 +93,7 @@ import {
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply, sellForMeReply,
   isIntentChangeToPricing, everydayParaphraseReply, verticalTypedReply,
-  compoundTwoQuestionCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion, brain151ResidualCompletion, brain152ResidualCompletion, brain156ResidualCompletion,
+  compoundTwoQuestionCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion, brain151ResidualCompletion, brain152ResidualCompletion, brain156ResidualCompletion, brain159ResidualCompletion,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
 import { FILLER_PATTERNS } from './patterns';
@@ -2142,29 +2142,96 @@ const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
 // compound-mini is a tool-using compound model: multi-second per turn and
 // the main reason LLM turns blew the first-provider budget live. A fast
 // instruct model answers grounded JSON in ~1s; GROQ_MODEL overrides.
-const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.1-8b-instant';
+const GROQ_MODEL = (process.env.GROQ_MODEL || '').trim() || 'llama-3.1-8b-instant';
 const GROK_BASE_URL = 'https://api.x.ai/v1';
-const GROK_MODEL = process.env.GROK_MODEL || 'grok-2-latest';
+const GROK_MODEL = (process.env.GROK_MODEL || '').trim() || 'grok-2-latest';
 const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
-const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || 'openai/gpt-4o-mini';
+const OPENROUTER_MODEL = (process.env.OPENROUTER_MODEL || '').trim() || 'openai/gpt-4o-mini';
 const ANTHROPIC_MODEL = 'claude-3-haiku-20240307';
+
+/**
+ * A brain provider key is usable only when it can actually
+ * authenticate: surrounding whitespace is trimmed (a pasted trailing
+ * newline used to go verbatim into the Authorization header and 401
+ * every turn), while a blank, placeholder (.env.example shape) or
+ * malformed (quoted / internal-whitespace paste) value is NOT a
+ * configured provider. Raw truthiness let such a value resolve as
+ * the active provider, occupy one of the ladder's two configured
+ * slots, and evict a real provider behind it — answers fell to
+ * heuristics while a real key was set and preflight stayed green
+ * (ops 2032; same class as the mail/embedding key fixes). Mirror of
+ * isPlaceholderBrainKey/isMalformedBrainKey in
+ * engine/scripts/validate-env.js — keep in sync. Never log the value.
+ */
+export type BrainKeyProvider = 'groq' | 'anthropic' | 'openrouter' | 'grok' | 'gemini';
+
+// Known provider key prefixes (.env.example): a key carrying ANOTHER
+// provider's prefix was copied from the wrong dashboard row and can
+// never authenticate here, yet passed every shape check — resolved
+// as the active provider, occupied a ladder slot, 401 per turn,
+// preflight green (ops 2232; the SG.… mail special case generalised).
+// Unknown-shape values still pass: code cannot prove them wrong.
+const BRAIN_KEY_PREFIXES: Record<BrainKeyProvider, string[]> = {
+  groq: ['gsk_'],
+  anthropic: ['sk-ant-'],
+  openrouter: ['sk-or-'],
+  grok: ['xai-'],
+  gemini: ['AIza', 'AQ.'],
+};
+const KNOWN_KEY_PREFIXES = [
+  'gsk_', 'sk-ant-', 'sk-or-', 'xai-', 'AIza', 'AQ.', 're_', 'SG.',
+];
+
+export function usableBrainApiKey(
+  raw: string | undefined,
+  provider?: BrainKeyProvider,
+): string | null {
+  const key = (raw || '').trim();
+  if (!key) return null;
+  if (provider) {
+    const own = BRAIN_KEY_PREFIXES[provider];
+    const wrongProvider = KNOWN_KEY_PREFIXES.some(
+      (p) => key.startsWith(p) && !own.includes(p),
+    ) || (key.startsWith('sk-') && !own.some((p) => key.startsWith(p)));
+    if (wrongProvider) return null;
+  }
+  const lower = key.toLowerCase();
+  const placeholder = ['changeme', 'change-me', 'change_me', 'placeholder',
+    'your-', 'your_', 'replace-me', 'replace_me', 'example-secret',
+    'do-not-use-in-production'].some((m) => lower.includes(m))
+    || /x{4,}/.test(lower)
+    || /^(.)\1+$/.test(key);
+  if (placeholder || /\s/.test(key) || /^["']/.test(key)) return null;
+  return key;
+}
+
+/** First non-blank alias wins (XAI_API_KEY over GROK_API_KEY): a
+ *  whitespace-only alias must not shadow the real one, and a
+ *  placeholder chosen alias does not silently switch (preflight
+ *  errors by name) — same rule as the embedding keys. */
+function usableGrokApiKey(): string | null {
+  const chosen = (process.env.XAI_API_KEY || '').trim()
+    ? process.env.XAI_API_KEY
+    : process.env.GROK_API_KEY;
+  return usableBrainApiKey(chosen, 'grok');
+}
 
 /**
  * Resolves the active brain provider. `LLM_PROVIDER` explicitly pins one of
  * 'anthropic' | 'openrouter' | 'grok' (only honored when its API key is
- * configured). When unset — or when the pinned provider has no key — the
- * provider is auto-detected from whichever API keys are available:
+ * usable). When unset — or when the pinned provider has no usable key — the
+ * provider is auto-detected from whichever usable API keys are available:
  * Groq → Grok/xAI → OpenRouter → Anthropic.
  */
 export function resolveBrainProvider(): BrainProvider {
   const explicit = (process.env.LLM_PROVIDER || '').trim().toLowerCase();
-  if (explicit === 'anthropic' && process.env.ANTHROPIC_API_KEY) return 'ANTHROPIC';
-  if (explicit === 'openrouter' && process.env.OPENROUTER_API_KEY) return 'OPENROUTER';
-  if (explicit === 'grok' && (process.env.XAI_API_KEY || process.env.GROK_API_KEY)) return 'GROK';
-  if (process.env.GROQ_API_KEY) return 'GROQ';
-  if (process.env.XAI_API_KEY || process.env.GROK_API_KEY) return 'GROK';
-  if (process.env.OPENROUTER_API_KEY) return 'OPENROUTER';
-  if (process.env.ANTHROPIC_API_KEY) return 'ANTHROPIC';
+  if (explicit === 'anthropic' && usableBrainApiKey(process.env.ANTHROPIC_API_KEY, 'anthropic')) return 'ANTHROPIC';
+  if (explicit === 'openrouter' && usableBrainApiKey(process.env.OPENROUTER_API_KEY, 'openrouter')) return 'OPENROUTER';
+  if (explicit === 'grok' && usableGrokApiKey()) return 'GROK';
+  if (usableBrainApiKey(process.env.GROQ_API_KEY, 'groq')) return 'GROQ';
+  if (usableGrokApiKey()) return 'GROK';
+  if (usableBrainApiKey(process.env.OPENROUTER_API_KEY, 'openrouter')) return 'OPENROUTER';
+  if (usableBrainApiKey(process.env.ANTHROPIC_API_KEY, 'anthropic')) return 'ANTHROPIC';
   return 'HEURISTIC_FALLBACK';
 }
 
@@ -2180,51 +2247,59 @@ logActiveProvider();
 // sampling near-deterministic instead of provider defaults (~1.0).
 const ANSWER_TEMPERATURE = 0.2;
 
-const anthropicClient = process.env.ANTHROPIC_API_KEY
-  ? new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 8000 })
+const anthropicApiKey = usableBrainApiKey(process.env.ANTHROPIC_API_KEY, 'anthropic');
+const anthropicClient = anthropicApiKey
+  ? new Anthropic({ apiKey: anthropicApiKey, timeout: 8000 })
   : null;
 
 // Provider 2: Gemini Account 1
-const geminiClient1 = process.env.GEMINI_API_KEY_1
-  ? new GoogleGenerativeAI(process.env.GEMINI_API_KEY_1)
+const geminiApiKey1 = usableBrainApiKey(process.env.GEMINI_API_KEY_1, 'gemini');
+const geminiClient1 = geminiApiKey1
+  ? new GoogleGenerativeAI(geminiApiKey1)
   : null;
 
 // Provider 3: Gemini Account 2  
-const geminiClient2 = process.env.GEMINI_API_KEY_2
-  ? new GoogleGenerativeAI(process.env.GEMINI_API_KEY_2)
+const geminiApiKey2 = usableBrainApiKey(process.env.GEMINI_API_KEY_2, 'gemini');
+const geminiClient2 = geminiApiKey2
+  ? new GoogleGenerativeAI(geminiApiKey2)
   : null;
 
 // Provider 4: Groq (Llama) — OpenAI-compatible
-const groqClient = process.env.GROQ_API_KEY
-  ? new Groq({ apiKey: process.env.GROQ_API_KEY, timeout: 8000 }) // SDK default base URL is https://api.groq.com/openai/v1
+const groqApiKey = usableBrainApiKey(process.env.GROQ_API_KEY, 'groq');
+const groqClient = groqApiKey
+  ? new Groq({ apiKey: groqApiKey, timeout: 8000 }) // SDK default base URL is https://api.groq.com/openai/v1
   : null;
 
 // Provider 5: xAI Grok — OpenAI-compatible (fetch, no SDK dependency)
-const grokApiKey = process.env.XAI_API_KEY || process.env.GROK_API_KEY || null;
+const grokApiKey = usableGrokApiKey();
 
 // Provider: OpenRouter — OpenAI-compatible (fetch, no SDK dependency).
 // Endpoint https://openrouter.ai/api/v1/chat/completions; model configurable
 // via OPENROUTER_MODEL (defaults to openai/gpt-4o-mini).
-const openrouterApiKey = process.env.OPENROUTER_API_KEY || null;
+const openrouterApiKey = usableBrainApiKey(process.env.OPENROUTER_API_KEY, 'openrouter');
 
 // Provider 6: Groq Account 2
-const groqClient2 = process.env.GROQ_API_KEY_2
-  ? new Groq({ apiKey: process.env.GROQ_API_KEY_2, timeout: 8000 }) // SDK default base URL is https://api.groq.com/openai/v1
+const groqApiKey2 = usableBrainApiKey(process.env.GROQ_API_KEY_2, 'groq');
+const groqClient2 = groqApiKey2
+  ? new Groq({ apiKey: groqApiKey2, timeout: 8000 }) // SDK default base URL is https://api.groq.com/openai/v1
   : null;
 
 // Provider 7: Groq Account 3
-const groqClient3 = process.env.GROQ_API_KEY_3
-  ? new Groq({ apiKey: process.env.GROQ_API_KEY_3, timeout: 8000 }) // SDK default base URL is https://api.groq.com/openai/v1
+const groqApiKey3 = usableBrainApiKey(process.env.GROQ_API_KEY_3, 'groq');
+const groqClient3 = groqApiKey3
+  ? new Groq({ apiKey: groqApiKey3, timeout: 8000 }) // SDK default base URL is https://api.groq.com/openai/v1
   : null;
 
 // Provider 8: Groq Account 4
-const groqClient4 = process.env.GROQ_API_KEY_4
-  ? new Groq({ apiKey: process.env.GROQ_API_KEY_4, timeout: 8000 }) // SDK default base URL is https://api.groq.com/openai/v1
+const groqApiKey4 = usableBrainApiKey(process.env.GROQ_API_KEY_4, 'groq');
+const groqClient4 = groqApiKey4
+  ? new Groq({ apiKey: groqApiKey4, timeout: 8000 }) // SDK default base URL is https://api.groq.com/openai/v1
   : null;
 
 // Provider 9: Groq Account 5
-const groqClient5 = process.env.GROQ_API_KEY_5
-  ? new Groq({ apiKey: process.env.GROQ_API_KEY_5, timeout: 8000 }) // SDK default base URL is https://api.groq.com/openai/v1
+const groqApiKey5 = usableBrainApiKey(process.env.GROQ_API_KEY_5, 'groq');
+const groqClient5 = groqApiKey5
+  ? new Groq({ apiKey: groqApiKey5, timeout: 8000 }) // SDK default base URL is https://api.groq.com/openai/v1
   : null;
 
 async function callAnthropic(systemPrompt: string, messages: Anthropic.MessageParam[], signal: AbortSignal): Promise<string> {
@@ -8953,6 +9028,33 @@ funnelStage: ciResult.funnelStage,
       }
     } catch {}
   }
+  // Brain159 residual: dispatch/delivery-time, faulty,
+  // shipping-charge, return-postage, ship-scope, plan-price
+  // (prise typo / nearest-plan binding) and widget-embed
+  // halves dropped beside a compound companion half.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = brain159ResidualCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else {
+        if (completion?.prepend
+          && !enrichedResponse.includes(completion.prepend.slice(0, 40))) {
+          enrichedResponse = `${completion.prepend} ${enrichedResponse}`;
+        }
+        if (completion?.append
+          && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+          enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        }
+      }
+    } catch {}
+  }
   // Safety: symptom + pet/product compound mein vet line
   // kisi completer/composer ke replace se gayab na ho.
   if (/\b(ulti|vomit\w*|dast|diarrhea|diarrhoea|bukhar|fever|khansi|cough\w*|behosh|collapsed|seizure|beemar|bimar|sick|unwell)\b/i.test(message)
@@ -9158,6 +9260,7 @@ export function buildTimeoutFallback(input: BrainInput): BrainOutput {
         applyCompletion(brain151ResidualCompletion(input.message, kbAll, lang, answer));
         applyCompletion(brain152ResidualCompletion(input.message, kbAll, lang, answer));
         applyCompletion(brain156ResidualCompletion(input.message, kbAll, lang, answer));
+        applyCompletion(brain159ResidualCompletion(input.message, kbAll, lang, answer));
       }
       if (answer && answer.length >= 30
         && answer !== OUT_OF_KNOWLEDGE_REPLY
