@@ -113,21 +113,81 @@ export function resolveReplyTo(
  * (SPF/DKIM, an ops step); this only rules out the known-undeliverable
  * shapes so boot/health can say so instead of failing per-email.
  */
+// Domains that can NEVER be a verified Resend sending domain:
+// RFC 2606/6761 reserved names (example.com/org/net, example.co.uk,
+// *.example / *.invalid / *.test / *.localhost / *.local /
+// *.internal) and platform subdomains where the operator has no DNS
+// control to add SPF/DKIM records (*.onrender.com, *.vercel.app,
+// *.netlify.app, *.herokuapp.com, *.github.io, *.pages.dev).
+// A sender on one of these — e.g. the hello@mail.example.com copied
+// from docs/tests, or the app's own onrender/vercel host — read
+// customerDeliverableSender=true and passed the verification-
+// lockout gate, while Resend rejects every send (domain not
+// verified, and it never can be). Suffix match on label boundaries
+// only: notexample.com and example.com.burflow.co stay verifiable.
+const NEVER_VERIFIABLE_SUFFIXES = [
+  'resend.dev', 'example.com', 'example.org', 'example.net',
+  'example.co.uk', 'example', 'invalid', 'test', 'localhost',
+  'local', 'internal', 'onrender.com', 'vercel.app', 'netlify.app',
+  'herokuapp.com', 'github.io', 'pages.dev',
+];
+
 export function isCustomerDeliverableSender(
   from: string | null | undefined = process.env.EMAIL_FROM,
 ): boolean {
   // Exactly one well-formed mailbox: the old any-<addr>-anywhere
   // match called "Name <a@b> extra" / two-address / CRLF values
   // deliverable, so the verification-lockout gate trusted a sender
-  // the provider rejects on every send. The resend.dev test is on
-  // the address domain (exact or subdomain — neither can be a
-  // verified customer domain), not a substring: notresend.dev and
-  // resend.dev.example.com are verifiable, and a display name
-  // mentioning resend.dev must not condemn a real sender.
+  // the provider rejects on every send. The domain test is on the
+  // address domain (exact or subdomain), not a substring, and a
+  // display name mentioning a blocked domain must not condemn a
+  // real sender.
   const address = parseMailbox(from);
   if (!address) return false;
   const domain = address.slice(address.lastIndexOf('@') + 1).toLowerCase();
-  return domain !== 'resend.dev' && !domain.endsWith('.resend.dev');
+  return !NEVER_VERIFIABLE_SUFFIXES.some(
+    (suffix) => domain === suffix || domain.endsWith(`.${suffix}`),
+  );
+}
+
+const PLACEHOLDER_MAIL_KEY_MARKERS = [
+  'changeme', 'change-me', 'change_me', 'placeholder',
+  'your-', 'your_', 'replace-me', 'replace_me', 'example-secret',
+  'do-not-use-in-production',
+];
+
+/**
+ * A mail key that is only a placeholder (the re_xxxx… shape from
+ * .env.example, changeme, your-…) installs a provider and read
+ * emailProviderConfigured=true in health + green in preflight,
+ * while every send fails provider auth. Shape-only: a real key
+ * that was revoked/rotated still cannot be proven from code —
+ * that proof is a delivered test mail.
+ */
+export function isPlaceholderMailKey(value: string | null | undefined): boolean {
+  const key = String(value || '').trim();
+  if (!key) return false;
+  const lower = key.toLowerCase();
+  return PLACEHOLDER_MAIL_KEY_MARKERS.some((m) => lower.includes(m))
+    || /x{4,}/.test(lower)
+    || /^(.)\1+$/.test(key);
+}
+
+/**
+ * A mail key that cannot be a usable Resend key whatever its value:
+ * a SendGrid-shaped key (SG.…) — the legacy SENDGRID_API_KEY alias
+ * invites pasting a real SendGrid key, but boot uses its value AS
+ * the Resend key — a wrapped paste with internal whitespace, or a
+ * value copied with its .env quotes. All three installed a provider
+ * and read emailProviderConfigured=true with green preflight while
+ * every send fails provider auth, and passed the verification-
+ * lockout gate. Shape-only, like the placeholder check: a real
+ * Resend key contains no whitespace or quotes and is not SG.-shaped.
+ */
+export function isMalformedMailKey(value: string | null | undefined): boolean {
+  const key = String(value || '').trim();
+  if (!key) return false;
+  return /\s/.test(key) || /^["']/.test(key) || /^SG\./.test(key);
 }
 
 /**

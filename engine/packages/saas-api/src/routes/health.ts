@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { installedEmailFrom, isCustomerDeliverableSender, isEmailConfigured } from '../services/email';
+import { installedEmailFrom, isCustomerDeliverableSender, isEmailConfigured, isMalformedMailKey, isPlaceholderMailKey } from '../services/email';
 import { encryptionKeyStatus } from '../services/db-connector';
 import { parseTrustProxy } from '../utils/env-config';
 
@@ -227,9 +227,17 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
     if (!dbResult.connected) {
       logger.error({ error: dbResult.error }, 'Detailed health check: database unreachable');
     }
+    // Mirror boot key selection (index.ts): first NON-BLANK trimmed
+    // key is the one the provider was built with — a placeholder
+    // there (re_xxxx… from .env.example) fails provider auth on
+    // every send, so it is not "configured" even with a real
+    // legacy-alias key sitting behind it. A malformed key (SendGrid-
+    // shaped SG.… in the legacy alias, internal whitespace, quoted
+    // paste) is the same false-PASS: provider auth fails per send.
+    const mailKey = [process.env.RESEND_API_KEY, process.env.SENDGRID_API_KEY]
+      .map((v) => (v || '').trim()).find(Boolean);
     const emailProviderConfigured = isEmailConfigured()
-      && [process.env.RESEND_API_KEY, process.env.SENDGRID_API_KEY]
-        .some((v) => !!(v || '').trim());
+      && !!mailKey && !isPlaceholderMailKey(mailKey) && !isMalformedMailKey(mailKey);
     const checks = {
       database: {
         status: dbResult.connected ? 'healthy' : 'unavailable',

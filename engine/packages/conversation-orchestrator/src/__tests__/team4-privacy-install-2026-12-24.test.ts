@@ -74,7 +74,12 @@ describe('team4 privacy collect + compound halves',()=>{
     const o=await B('Is my customer data safe with you? Do you sell it to anyone?');
     expect(o.responseText).toMatch(/safe|security/i);
     expect(o.responseText).toMatch(/sell/i);
-    expect(o.responseText).not.toMatch(/never sell|do not sell|100% safe|fully secure/i);
+    // Brain146: BurFlow's own privacy page lists "we do
+    // not sell personal data" — quoting that listed line
+    // is substance, not an invented claim. Safety
+    // superlatives remain banned.
+    expect(o.responseText).toMatch(/do not sell personal data/i);
+    expect(o.responseText).not.toMatch(/100% safe|fully secure/i);
     expect(o.responseText).not.toMatch(CANNED);
   });
   it('WAG safe+sell: listed sell line kept',async()=>{

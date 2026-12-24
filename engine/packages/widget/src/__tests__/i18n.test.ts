@@ -31,8 +31,10 @@ describe('i18n', () => {
     expect(detectLocale(undefined)).toBe('en');
   });
 
-  it('all 24 EU locales are in LOCALES', () => {
-    expect(LOCALES).toHaveLength(24);
+  it('all 24 EU locales plus Arabic/Urdu are in LOCALES', () => {
+    expect(LOCALES).toHaveLength(26);
+    expect(LOCALES).toContain('ar');
+    expect(LOCALES).toContain('ur');
   });
 
   it('every key has an English translation', () => {

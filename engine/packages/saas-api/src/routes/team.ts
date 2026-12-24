@@ -10,6 +10,7 @@ import { getEmailService } from '../services/email';
 import { frontendBaseUrl } from '../services/frontend-url';
 import { refuseIfOverPlanLimit } from '../utils/plan-enforcement';
 import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '../utils/reauth';
+import { reauthRateLimit } from '../middleware/rate-limit';
 
 // Ownership is never granted by invite or role edit — it only moves via
 // POST /transfer, which also updates tenants.owner_id. Allowing an
@@ -352,7 +353,7 @@ export function createTeamRoutes(
 
   // ── Transfer Ownership ──
 
-  router.post('/transfer', requireJsonObject, ownerOnly, (req: Request, res: Response) => {
+  router.post('/transfer', requireJsonObject, ownerOnly, reauthRateLimit, (req: Request, res: Response) => {
     try {
       const tenantId = req.tenantId!;
       const { userId } = req.body;

@@ -232,7 +232,7 @@ describe('data-source routes', () => {
     expect(serialized).not.toContain('encryptedConnectionString');
     const stored = store.sources.get('src-1');
     expect(stored.encryptedConnectionString).not.toContain('secretpass');
-    expect(stored.encryptedConnectionString.startsWith('v1:')).toBe(true);
+    expect(stored.encryptedConnectionString.startsWith('v2:')).toBe(true); // security41 tenant-bound
   });
 
   it('rejects a private host with a sanitized 400', async () => {

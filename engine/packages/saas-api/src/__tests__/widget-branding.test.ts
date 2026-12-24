@@ -343,6 +343,8 @@ describe('widget branding & customization API', () => {
 
   it('chat language: en/unset/unsupported means auto, supported forces locale', () => {
     expect(resolvePublicLocale({}, { language: 'es' })).toBe('es');
+    expect(resolvePublicLocale({}, { language: 'ar' })).toBe('ar');
+    expect(resolvePublicLocale({}, { language: 'ur' })).toBe('ur');
     expect(resolvePublicLocale({}, { language: 'en' })).toBeUndefined();
     expect(resolvePublicLocale({}, { language: 'ja' })).toBeUndefined();
     expect(resolvePublicLocale({}, {})).toBeUndefined();

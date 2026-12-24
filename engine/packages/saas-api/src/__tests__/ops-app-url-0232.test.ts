@@ -35,7 +35,7 @@ const cleanProd = {
   PIPELINE_URL: 'http://localhost:3456',
   OPENROUTER_API_KEY: strong,
   RESEND_API_KEY: strong,
-  EMAIL_FROM: 'BurFlow <hello@mail.example.com>',
+  EMAIL_FROM: 'BurFlow <hello@mail.burflow.co>',
   DATA_SOURCE_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
   TRUST_PROXY: '2',
   LLM_API_KEY: strong,
@@ -101,16 +101,19 @@ describe('validate-env APP_URL preflight mirror', () => {
   });
 
   it('warns on non-canonical values the runtime normalises, without echoing', () => {
+    // Public host: app.example.com is now an APP_URL error outright
+    // (ops 1432 non-public host), so near-miss warnings pin on a
+    // verifiable fixture domain.
     for (const near of [
-      'https://app.example.com/dashboard',
-      'https://app.example.com?x=1',
-      ' https://app.example.com ',
-      'https://user:secret@app.example.com',
+      'https://app.burflow.co/dashboard',
+      'https://app.burflow.co?x=1',
+      ' https://app.burflow.co ',
+      'https://user:secret@app.burflow.co',
     ]) {
       const warnings = appUrlWarnings({ ...cleanProd, APP_URL: near });
       expect(warnings.length, near).toBeGreaterThan(0);
       expect(warnings.join(' ')).not.toContain('secret');
-      expect(warnings.join(' ')).not.toContain('app.example.com');
+      expect(warnings.join(' ')).not.toContain('app.burflow.co');
       expect(appUrlErrors({ ...cleanProd, APP_URL: near })).toEqual([]);
     }
   });

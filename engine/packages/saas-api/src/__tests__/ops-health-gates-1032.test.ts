@@ -34,7 +34,7 @@ const cleanProd: Record<string, string> = {
   PIPELINE_URL: 'http://localhost:3456',
   OPENROUTER_API_KEY: 'test-openrouter-key',
   RESEND_API_KEY: 'test-resend-key',
-  EMAIL_FROM: 'BurFlow <hello@mail.example.com>',
+  EMAIL_FROM: 'BurFlow <hello@mail.burflow.co>',
   DATA_SOURCE_ENCRYPTION_KEY: Buffer.from(Array.from({ length: 32 }, (_, i) => i + 1)).toString('base64'),
   TRUST_PROXY: '2',
 };
@@ -97,7 +97,7 @@ describe('/health/detailed email proof is provider+key+actual sender', () => {
     process.env.TRUST_PROXY = '2';
     process.env.RESEND_API_KEY = 'test-key-1032';
     delete process.env.SENDGRID_API_KEY;
-    process.env.EMAIL_FROM = 'BurFlow <hello@mail.example.com>';
+    process.env.EMAIL_FROM = 'BurFlow <hello@mail.burflow.co>';
 
     // Key+sender in env but console provider (no restart): not proof.
     setEmailProvider(new ConsoleEmailProvider());
@@ -110,7 +110,7 @@ describe('/health/detailed email proof is provider+key+actual sender', () => {
     // health must judge the actual sender, not the edited env.
     process.env.EMAIL_FROM = 'BurFlow <onboarding@resend.dev>';
     setEmailProvider(new ResendEmailProvider('test-key-1032'));
-    process.env.EMAIL_FROM = 'BurFlow <hello@mail.example.com>';
+    process.env.EMAIL_FROM = 'BurFlow <hello@mail.burflow.co>';
     body = await detailed(app);
     expect(body.checks.ops.emailProviderConfigured).toBe(true);
     expect(body.checks.email.customerDeliverableSender).toBe(false);
@@ -121,7 +121,7 @@ describe('/health/detailed email proof is provider+key+actual sender', () => {
     expect(body.checks.ops.emailProviderConfigured).toBe(true);
     expect(body.checks.email.customerDeliverableSender).toBe(true);
     expect(JSON.stringify(body)).not.toContain('test-key-1032');
-    expect(JSON.stringify(body)).not.toContain('mail.example.com');
+    expect(JSON.stringify(body)).not.toContain('mail.burflow.co');
     db.close();
   });
 });

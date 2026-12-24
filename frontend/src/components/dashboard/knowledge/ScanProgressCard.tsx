@@ -75,7 +75,7 @@ export function ScanProgressCard({ scan, onRefresh, onScheduleChange, className 
           <select
             value={scan.schedule}
             onChange={(e) => onScheduleChange?.(e.target.value as WebsiteScan['schedule'])}
-            className="rounded-lg border border-hairline bg-white/[0.02] px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-wine/30"
+            className="rounded-lg border border-hairline bg-white/[0.02] px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-wine"
             aria-label="Scan schedule"
           >
             <option value="manual">Manual</option>

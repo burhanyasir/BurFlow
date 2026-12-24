@@ -24,9 +24,9 @@ const OWNER_OPTIONS = [
 ];
 
 const selectClass =
-  'min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40';
+  'min-h-11 w-full rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary';
 const inputClass =
-  'min-h-11 min-w-0 flex-1 rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40';
+  'min-h-11 min-w-0 flex-1 rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary';
 
 /** "sales_qualified" -> "Sales qualified"; already-human labels pass through. */
 function humanise(value: string): string {
@@ -124,7 +124,7 @@ export default function ConversationDetailPage() {
   const backLink = (
     <Link
       to="/dashboard/conversations"
-      className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground transition hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+      className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground transition hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
     >
       <ArrowLeft className="size-4" /> All conversations
     </Link>
@@ -374,7 +374,7 @@ export default function ConversationDetailPage() {
                       type="button"
                       onClick={() => handleAddTag(tag)}
                       aria-label={`Remove tag ${humanise(tag)}`}
-                      className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-ember-soft px-3.5 text-sm font-semibold text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-ember-soft px-3.5 text-sm font-semibold text-foreground transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                     >
                       {humanise(tag)} <span aria-hidden="true">×</span>
                     </button>

@@ -29,7 +29,7 @@ function FilterChip({ label, current, options, onSelect }: { label: string; curr
         value={current || ''}
         onChange={(e) => onSelect(e.target.value || undefined)}
         className={cn(
-          'min-h-9 appearance-none rounded-full border px-3.5 py-1.5 pr-8 text-xs font-medium transition focus:outline-none focus:ring-2 focus:ring-ring/40',
+          'min-h-9 appearance-none rounded-full border px-3.5 py-1.5 pr-8 text-xs font-medium transition focus:outline-none focus:ring-2 focus:ring-ring',
           current
             ? 'border-primary/40 bg-ember-soft text-foreground'
             : 'border-hairline bg-surface text-muted-foreground hover:border-border-strong hover:text-foreground',
@@ -47,7 +47,7 @@ function FilterChip({ label, current, options, onSelect }: { label: string; curr
       {current && (
         <button
           onClick={() => onSelect(undefined)}
-          className="absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-surface border border-hairline text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="absolute -top-2 -right-2 flex size-6 items-center justify-center rounded-full bg-surface border border-hairline text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label={`Clear ${label} filter`}
         >
           <X className="h-2.5 w-2.5" />

@@ -8,7 +8,8 @@ import { API_BASE } from '../../lib/api-client';
 import { orderFeedConnectMode, orderFeedEndpoint, orderFeedCurlExample } from '../../lib/order-feed-connect-core';
 import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
-import { visitorSourceLabel, visitorPageLabel, visitorJourneyLabel, visitorDwellLabel } from '../../lib/visitor-labels-core';
+import { visitorSourceLabel, visitorPageLabel, visitorDwellLabel } from '../../lib/visitor-labels-core';
+import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary } from '../../lib/visitor-insights-core';
 
 /**
  * Visitor behaviour — the core product, first-class on Home + Results.
@@ -141,6 +142,27 @@ function OrderFeedConnect({ navigate, canManageApiKeys }: {
   );
 }
 
+/** Help prompts BurFlow popped up for visitors: shown, opened,
+ *  dismissed. Kind-neutral — the same honest section for a store,
+ *  clinic or SaaS owner. Full report adds the A/B version split. */
+function ProactiveHelp({ summary }: {
+  summary: NonNullable<ReturnType<typeof proactiveHelpSummary>>;
+}) {
+  return (
+    <div>
+      <h3 className="mb-1 text-sm font-bold">Help prompts BurFlow showed visitors</h3>
+      <p className="mb-3 text-xs text-muted-foreground">
+        BurFlow sometimes offers help before a visitor asks. This is how
+        visitors reacted in the last 30 days.
+      </p>
+      <Bars rows={summary.rows} empty="No help prompts recorded yet." />
+      {summary.variantNote && (
+        <p className="mt-3 text-xs text-muted-foreground">{summary.variantNote}</p>
+      )}
+    </div>
+  );
+}
+
 export default function VisitorInsights({ kind, compact = false }: {
   kind: BusinessKind;
   compact?: boolean;
@@ -186,17 +208,18 @@ export default function VisitorInsights({ kind, compact = false }: {
     .map((p) => ({ label: visitorPageLabel(p.path), value: p.sessions }));
   const top = (v.topPaths || []).slice(0, 5)
     .map((p) => ({ label: visitorPageLabel(p.path), value: p.views, display: `${p.views} views` }));
-  const exit = (v.exitPages || []).slice(0, 5)
-    .map((p) => ({ label: visitorPageLabel(p.path), value: p.sessions }));
+  // Exit pages + journeys show on compact Home too (top 3 there):
+  // page from/to is a core signal, not a full-report extra. The
+  // summary already gates commerce paths per business kind.
+  const { exit, journeys } = visitorExitJourneyRows(v, compact);
+  const revenueLabel = orderFeedRevenueLabel(v.orderFeed, kind, recorded('purchase'));
+  const proactive = proactiveHelpSummary(v.proactive, compact);
   const dwell = (v.dwellBuckets || []).filter((d) => d.exits > 0)
     .map((d) => ({
       label: visitorDwellLabel(d.bucket),
       value: d.exits,
       display: d.sharePct != null ? `${d.exits} · ${d.sharePct}%` : String(d.exits),
     }));
-  const journeys = (v.topJourneys || []).slice(0, 4)
-    .map((j) => ({ label: visitorJourneyLabel(j.journey), value: j.sessions }));
-
   return (
     <Panel>
       <PanelHead
@@ -218,6 +241,12 @@ export default function VisitorInsights({ kind, compact = false }: {
           No visits recorded yet. Once chat is live on your website, every visit,
           its source, pages and time on page will show here automatically.
         </p>
+        {revenueLabel && (
+          <p className="mt-3 text-xs font-semibold text-foreground">{revenueLabel}</p>
+        )}
+        {proactive && (
+          <div className="mt-6"><ProactiveHelp summary={proactive} /></div>
+        )}
         {orderFeedConnectMode(kind, 0, canManageApiKeys) !== 'hidden' && (
           <div className="mt-4"><OrderFeedConnect navigate={navigate} canManageApiKeys={canManageApiKeys} /></div>
         )}
@@ -247,6 +276,9 @@ export default function VisitorInsights({ kind, compact = false }: {
                   ? `“Recorded” steps are counted from your leads in the same 30 days. “Bought” counts orders your store reports to BurFlow${(v.orderFeed?.orders ?? 0) > 0 ? ` (${v.orderFeed!.orders} reported in the last 30 days)` : ''} plus sales recorded on leads — until your store reports its orders, real orders may be higher.`
                   : '“Recorded” steps are counted from your leads in the same 30 days.'}
             </p>
+            {revenueLabel && (
+              <p className="mb-3 text-xs font-semibold text-foreground">{revenueLabel}</p>
+            )}
             <div className="space-y-3">
               {funnel.map((row, i) => (
                 <HBar key={row.label} label={row.label} value={row.value} max={funnelMax}
@@ -266,6 +298,10 @@ export default function VisitorInsights({ kind, compact = false }: {
             {orderFeedConnectMode(kind, recorded('purchase'), canManageApiKeys) !== 'hidden' && <OrderFeedConnect navigate={navigate} canManageApiKeys={canManageApiKeys} />}
           </div>
 
+          {proactive && (
+            <ProactiveHelp summary={proactive} />
+          )}
+
           <div className="grid gap-8 md:grid-cols-2">
             <div>
               <h3 className="mb-3 text-sm font-bold">Where visitors came from</h3>
@@ -283,18 +319,14 @@ export default function VisitorInsights({ kind, compact = false }: {
               <h3 className="mb-3 text-sm font-bold">Most viewed pages</h3>
               <Bars rows={top} empty="No page views recorded yet." />
             </div>
-            {!compact && (
-              <>
-                <div>
-                  <h3 className="mb-3 text-sm font-bold">Last page before leaving</h3>
-                  <Bars rows={exit} empty="No exits recorded yet." />
-                </div>
-                <div>
-                  <h3 className="mb-3 text-sm font-bold">Common journeys</h3>
-                  <Bars rows={journeys} empty="No journeys recorded yet." />
-                </div>
-              </>
-            )}
+            <div>
+              <h3 className="mb-3 text-sm font-bold">Last page before leaving</h3>
+              <Bars rows={exit} empty="No exits recorded yet." />
+            </div>
+            <div>
+              <h3 className="mb-3 text-sm font-bold">Common journeys</h3>
+              <Bars rows={journeys} empty="No journeys recorded yet." />
+            </div>
           </div>
         </div>
       )}

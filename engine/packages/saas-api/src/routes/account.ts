@@ -9,6 +9,7 @@ import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
 import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '../utils/reauth';
 import { invalidateWidgetAuthCache } from '../middleware/auth';
 import { invalidateTenantCache } from '../middleware/tenant';
+import { reauthRateLimit } from '../middleware/rate-limit';
 
 const logger = createLogger('saas-api:account');
 
@@ -41,7 +42,7 @@ export function createAccountRoutes(
 ): Router {
   const router = Router();
 
-  router.delete('/', requireJsonObject, (req: Request, res: Response) => {
+  router.delete('/', requireJsonObject, reauthRateLimit, (req: Request, res: Response) => {
     try {
       if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
       const user = userRepo.findById(req.user.sub);

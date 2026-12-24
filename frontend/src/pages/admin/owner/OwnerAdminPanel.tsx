@@ -285,7 +285,7 @@ function ToastContainer({ toasts, onRemove }: { toasts: { id: number; message: s
         >
           {t.type === 'success' ? <CheckCircle className="size-4 shrink-0" /> : <AlertTriangle className="size-4 shrink-0" />}
           <span className="flex-1">{t.message}</span>
-          <button onClick={() => onRemove(t.id)} className="shrink-0 text-muted-foreground hover:text-foreground">
+          <button onClick={() => onRemove(t.id)} className="grid size-6 shrink-0 place-items-center text-muted-foreground hover:text-foreground" aria-label="Dismiss">
             <X className="size-3.5" />
           </button>
         </div>
@@ -362,7 +362,7 @@ function LoginView({ onLogin }: { onLogin: (user: OwnerUser) => void }) {
               onChange={(e) => setEmail(e.target.value)}
               placeholder="owner@example.com"
               autoFocus
-              className="h-12 w-full rounded-xl border border-hairline bg-surface-2 px-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-warning-300/50 focus:outline-none focus:ring-1 focus:ring-warning-300/50"
+              className="h-12 w-full rounded-xl border border-hairline bg-surface-2 px-4 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-warning-300/50 focus:outline-none focus:ring-1 focus:ring-warning-600"
             />
           </div>
 
@@ -375,7 +375,7 @@ function LoginView({ onLogin }: { onLogin: (user: OwnerUser) => void }) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter password"
-                className="h-12 w-full rounded-xl border border-hairline bg-surface-2 px-4 pr-12 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-warning-300/50 focus:outline-none focus:ring-1 focus:ring-warning-300/50"
+                className="h-12 w-full rounded-xl border border-hairline bg-surface-2 px-4 pr-12 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-warning-300/50 focus:outline-none focus:ring-1 focus:ring-warning-600"
               />
               <button
                 type="button"

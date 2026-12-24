@@ -158,3 +158,23 @@ export function createRateLimit(options: RateLimitOptions) {
     next();
   };
 }
+
+/**
+ * Shared re-authentication bucket (security42): password change,
+ * account deletion, workspace deletion and ownership transfer all
+ * verify the account password behind a bearer JWT. Login was capped
+ * per account, but these reauth endpoints accepted unlimited
+ * current-password guesses (only the global per-IP budget, which IP
+ * rotation bypasses), each burning a bcrypt compare — a stolen
+ * 7-day token could brute-force the very barrier meant to stop it.
+ * One bucket keyed by the authenticated user (IP fallback when the
+ * route runs without auth) shared across all four endpoints, so
+ * switching endpoints or IPs does not reset the budget. Must be
+ * mounted after authentication so req.user.sub is present.
+ */
+export const reauthRateLimit = createRateLimit({
+  windowMs: 900000,
+  max: 10,
+  keyFn: (req: Request) => `reauth:${(req as any).user?.sub || req.ip || 'unknown'}`,
+  message: 'Too many confirmation attempts. Please try again later.',
+});

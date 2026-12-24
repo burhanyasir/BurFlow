@@ -42,7 +42,7 @@ const cleanProd = {
   PIPELINE_URL: 'http://localhost:3456',
   OPENROUTER_API_KEY: 'sk-test',
   RESEND_API_KEY: 're_test',
-  EMAIL_FROM: 'BurFlow <hello@mail.example.com>',
+  EMAIL_FROM: 'BurFlow <hello@mail.burflow.co>',
   DATA_SOURCE_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
   TRUST_PROXY: '2',
   LLM_API_KEY: 'llm-test',
@@ -53,40 +53,40 @@ afterEach(() => { delete process.env.EMAIL_REPLY_TO; });
 describe('isCustomerDeliverableSender near-miss shapes', () => {
   it('keeps canonical senders deliverable', () => {
     for (const v of [
-      'BurFlow <hello@mail.example.com>',
-      'hello@mail.example.com',
-      '  BurFlow <hello@mail.example.com>\n',
-      '"BurFlow, Inc" <hello@mail.example.com>',
-      'BurFlow <hello+alerts@mail.example.co.uk>',
+      'BurFlow <hello@mail.burflow.co>',
+      'hello@mail.burflow.co',
+      '  BurFlow <hello@mail.burflow.co>\n',
+      '"BurFlow, Inc" <hello@mail.burflow.co>',
+      'BurFlow <hello+alerts@mail.burflow.co.uk>',
     ]) expect(isCustomerDeliverableSender(v), v).toBe(true);
   });
 
   it('rejects junk around / beside the angle address', () => {
     for (const v of [
-      'BurFlow <hello@mail.example.com> extra',
-      'extra, BurFlow <hello@mail.example.com>',
-      'BurFlow <hello@mail.example.com>, other@mail.example.com',
-      'A <a@mail.example.com> B <b@mail.example.com>',
-      'BurFlow <hello@mail.example.com>\r\nBcc: x@y.example.com',
-      'BurFlow, Inc <hello@mail.example.com>',
-      'BurFlow; Inc <hello@mail.example.com>',
-      '<<hello@mail.example.com>>',
-      'BurFlow <hello@mail.example.com',
+      'BurFlow <hello@mail.burflow.co> extra',
+      'extra, BurFlow <hello@mail.burflow.co>',
+      'BurFlow <hello@mail.burflow.co>, other@mail.burflow.co',
+      'A <a@mail.burflow.co> B <b@mail.burflow.co>',
+      'BurFlow <hello@mail.burflow.co>\r\nBcc: x@y.burflow.co',
+      'BurFlow, Inc <hello@mail.burflow.co>',
+      'BurFlow; Inc <hello@mail.burflow.co>',
+      '<<hello@mail.burflow.co>>',
+      'BurFlow <hello@mail.burflow.co',
     ]) expect(isCustomerDeliverableSender(v), v).toBe(false);
   });
 
   it('rejects provider-invalid address shapes', () => {
     for (const v of [
-      'BurFlow <hello..x@mail.example.com>',
-      'BurFlow <.hello@mail.example.com>',
-      'BurFlow <hello.@mail.example.com>',
+      'BurFlow <hello..x@mail.burflow.co>',
+      'BurFlow <.hello@mail.burflow.co>',
+      'BurFlow <hello.@mail.burflow.co>',
       'BurFlow <hello@mail_domain.example.com>',
-      'BurFlow <hello@-mail.example.com>',
+      'BurFlow <hello@-mail.burflow.co>',
       'BurFlow <hello@mail-.example.com>',
       'BurFlow <hello@mail..example.com>',
       'BurFlow <hello@mail.example.c>',
       'BurFlow <hello@mail.example.123>',
-      'hello..x@mail.example.com',
+      'hello..x@mail.burflow.co',
     ]) expect(isCustomerDeliverableSender(v), v).toBe(false);
   });
 
@@ -94,24 +94,26 @@ describe('isCustomerDeliverableSender near-miss shapes', () => {
     expect(isCustomerDeliverableSender('BurFlow <onboarding@resend.dev>')).toBe(false);
     expect(isCustomerDeliverableSender('BurFlow <hello@sub.resend.dev>')).toBe(false);
     expect(isCustomerDeliverableSender('BurFlow <hello@notresend.dev>')).toBe(true);
-    expect(isCustomerDeliverableSender('BurFlow <hello@resend.dev.example.com>')).toBe(true);
-    expect(isCustomerDeliverableSender('resend.dev news <hello@mail.example.com>')).toBe(true);
+    expect(isCustomerDeliverableSender('BurFlow <hello@resend.dev.burflow.co>')).toBe(true);
+    // example.com itself is reserved/never-verifiable (ops 1232).
+    expect(isCustomerDeliverableSender('BurFlow <hello@resend.dev.example.com>')).toBe(false);
+    expect(isCustomerDeliverableSender('resend.dev news <hello@mail.burflow.co>')).toBe(true);
   });
 });
 
 describe('EMAIL_REPLY_TO runtime forms', () => {
   it('accepts the display-name form, extracting the address', () => {
-    process.env.EMAIL_REPLY_TO = 'BurFlow Support <support@mail.example.com>';
-    expect(resolveReplyTo(undefined)).toBe('support@mail.example.com');
-    expect(firstValidEmail('"Support, BurFlow" <support@mail.example.com>'))
-      .toBe('support@mail.example.com');
+    process.env.EMAIL_REPLY_TO = 'BurFlow Support <support@mail.burflow.co>';
+    expect(resolveReplyTo(undefined)).toBe('support@mail.burflow.co');
+    expect(firstValidEmail('"Support, BurFlow" <support@mail.burflow.co>'))
+      .toBe('support@mail.burflow.co');
   });
 
   it('still drops injection / junk, first valid in a list wins', () => {
-    expect(firstValidEmail('Support <support@mail.example.com>\r\nBcc: x@y.example.com'))
+    expect(firstValidEmail('Support <support@mail.burflow.co>\r\nBcc: x@y.burflow.co'))
       .toBeUndefined();
-    expect(firstValidEmail('bad, support@mail.example.com, other@mail.example.com'))
-      .toBe('support@mail.example.com');
+    expect(firstValidEmail('bad, support@mail.burflow.co, other@mail.burflow.co'))
+      .toBe('support@mail.burflow.co');
     expect(firstValidEmail('Support <not-an-address>')).toBeUndefined();
   });
 });
@@ -122,13 +124,13 @@ describe('preflight mirrors reply-to / sales runtime', () => {
 
   it('display-name EMAIL_REPLY_TO is honoured, no warning', () => {
     expect(warningsFor(
-      { ...cleanProd, EMAIL_REPLY_TO: 'Support <support@mail.example.com>' },
+      { ...cleanProd, EMAIL_REPLY_TO: 'Support <support@mail.burflow.co>' },
       'EMAIL_REPLY_TO')).toEqual([]);
   });
 
   it('two-address value warns only the first is used, not "ignored"', () => {
     const w = warningsFor(
-      { ...cleanProd, EMAIL_REPLY_TO: 'a@mail.example.com, b@mail.example.com' },
+      { ...cleanProd, EMAIL_REPLY_TO: 'a@mail.burflow.co, b@mail.burflow.co' },
       'EMAIL_REPLY_TO');
     expect(w).toHaveLength(1);
     expect(w[0]).toMatch(/only the first/);
@@ -143,7 +145,7 @@ describe('preflight mirrors reply-to / sales runtime', () => {
 
   it('near-miss EMAIL_FROM warns in preflight (mirror), canonical silent', () => {
     expect(warningsFor(
-      { ...cleanProd, EMAIL_FROM: 'BurFlow <hello@mail.example.com> extra' },
+      { ...cleanProd, EMAIL_FROM: 'BurFlow <hello@mail.burflow.co> extra' },
       'EMAIL_FROM')).toHaveLength(1);
     expect(warningsFor(cleanProd, 'EMAIL_FROM')).toEqual([]);
   });
@@ -153,8 +155,8 @@ describe('MailerService blank EMAIL_FROM does not shadow alias', () => {
   it('falls through blank values to MAILER_FROM_EMAIL', () => {
     expect(MailerService.fromEnv({
       EMAIL_FROM: '   ',
-      MAILER_FROM_EMAIL: 'BurFlow <hello@mail.example.com>',
+      MAILER_FROM_EMAIL: 'BurFlow <hello@mail.burflow.co>',
       RESEND_API_KEY: 're_test',
-    }).fromEmail).toBe('BurFlow <hello@mail.example.com>');
+    }).fromEmail).toBe('BurFlow <hello@mail.burflow.co>');
   });
 });

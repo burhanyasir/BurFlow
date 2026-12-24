@@ -111,8 +111,8 @@ function ContactLinks({ booking }: { booking: BookingRequest }) {
   if (!email && !phone) return <div className="text-xs text-muted-foreground">No contact</div>;
   return (
     <div className="text-xs">
-      {email && <a href={`mailto:${email}`} className="block break-all rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50">{email}</a>}
-      {phone && <a href={`tel:${phone.replace(/[^+\d]/g, '')}`} className="block rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50">{phone}</a>}
+      {email && <a href={`mailto:${email}`} className="block break-all rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{email}</a>}
+      {phone && <a href={`tel:${phone.replace(/[^+\d]/g, '')}`} className="block rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{phone}</a>}
     </div>
   );
 }
@@ -150,7 +150,7 @@ function BookingActions({ booking, busy, rescheduleOpen, onStatus, onToggleResch
       {canReschedule(booking) && (
         <button
           type="button"
-          className="inline-flex min-h-11 items-center rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground transition hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:opacity-50"
+          className="inline-flex min-h-11 items-center rounded-full border border-hairline bg-surface px-4 text-sm font-semibold text-foreground transition hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
           disabled={busy}
           aria-expanded={rescheduleOpen}
           onClick={onToggleReschedule}
@@ -175,7 +175,7 @@ function RescheduleForm({ booking, busy, date, time, error, onDate, onTime, onSa
   onSave: () => void;
   onCancel: () => void;
 }) {
-  const fieldClass = 'mt-1 block min-h-11 rounded-xl border border-hairline bg-surface px-3 py-2 text-base text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 sm:text-sm';
+  const fieldClass = 'mt-1 block min-h-11 rounded-xl border border-hairline bg-surface px-3 py-2 text-base text-foreground focus:outline-none focus:ring-2 focus:ring-primary sm:text-sm';
   return (
     <div className="mt-3 rounded-2xl border border-hairline bg-surface p-3">
       <div className="flex flex-wrap items-end gap-3">
@@ -635,7 +635,7 @@ export default function LeadInboxPage() {
               <label className="text-xs text-foreground/80">
                 Lead
                 <select
-                  className="mt-1 block min-h-11 min-w-52 rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                  className="mt-1 block min-h-11 min-w-52 rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                   value={revenueLeadId}
                   onChange={e => setRevenueLeadId(e.target.value)}
                 >
@@ -648,7 +648,7 @@ export default function LeadInboxPage() {
               <label className="text-xs text-foreground/80">
                 Amount
                 <input
-                  className="mt-1 block min-h-11 w-32 rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                  className="mt-1 block min-h-11 w-32 rounded-xl border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                   inputMode="decimal" placeholder="2500" value={revenueAmount}
                   onChange={e => setRevenueAmount(e.target.value)}
                 />
@@ -656,7 +656,7 @@ export default function LeadInboxPage() {
               <label className="text-xs text-foreground/80">
                 Currency
                 <input
-                  className="mt-1 block min-h-11 w-20 rounded-xl border border-hairline bg-surface px-3 text-sm uppercase text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                  className="mt-1 block min-h-11 w-20 rounded-xl border border-hairline bg-surface px-3 text-sm uppercase text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                   maxLength={3} value={revenueCurrency}
                   onChange={e => setRevenueCurrency(e.target.value)}
                 />
@@ -681,7 +681,7 @@ export default function LeadInboxPage() {
             <label className="flex items-center gap-2 text-sm text-muted-foreground">
               Stage
               <select
-                className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                 value={stageFilter}
                 onChange={e => { setStageFilter(e.target.value); setPage(0); }}
               >
@@ -739,7 +739,7 @@ export default function LeadInboxPage() {
                       <div className="min-w-0">
                         <Link
                           to={`/dashboard/conversations/${lead.sessionId}`}
-                          className="rounded text-sm font-semibold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                          className="rounded text-sm font-semibold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                         >
                           {lead.name || lead.company || 'Unnamed lead'}
                         </Link>
@@ -749,12 +749,12 @@ export default function LeadInboxPage() {
                     </div>
                     <div className="mt-2 text-xs">
                       {lead.email ? (
-                        <a href={`mailto:${lead.email}`} className="block break-all rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50">{lead.email}</a>
+                        <a href={`mailto:${lead.email}`} className="block break-all rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{lead.email}</a>
                       ) : (
                         <span className="block text-muted-foreground">No email</span>
                       )}
                       {lead.phone ? (
-                        <a href={`tel:${lead.phone}`} className="block rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50">{lead.phone}</a>
+                        <a href={`tel:${lead.phone}`} className="block rounded py-0.5 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{lead.phone}</a>
                       ) : (
                         <span className="block text-muted-foreground">No phone</span>
                       )}
@@ -794,7 +794,7 @@ export default function LeadInboxPage() {
                       <label className="sr-only" htmlFor={`stage-mobile-${lead.sessionId}`}>Stage for {lead.name || lead.company || 'lead'}</label>
                       <select
                         id={`stage-mobile-${lead.sessionId}`}
-                        className="min-h-11 w-full rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                        className="min-h-11 w-full rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                         value={lead.crm?.stage || 'new'}
                         onChange={e => handleStage(lead.leadId, e.target.value)}
                       >
@@ -832,7 +832,7 @@ export default function LeadInboxPage() {
                           <Link
                             to={`/dashboard/conversations/${lead.sessionId}`}
                             onClick={e => e.stopPropagation()}
-                            className="rounded font-medium hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                            className="rounded font-medium hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                           >
                             {lead.name || lead.company || 'Unnamed lead'}
                           </Link>
@@ -900,7 +900,7 @@ export default function LeadInboxPage() {
                           <div className="flex gap-1 justify-end" onClick={e => e.stopPropagation()}>
                             <select
                               aria-label={`Stage for ${lead.name || lead.company || 'lead'}`}
-                              className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                              className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                               value={lead.crm?.stage || 'new'}
                               onChange={e => handleStage(lead.leadId, e.target.value)}
                             >

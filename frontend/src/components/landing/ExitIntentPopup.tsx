@@ -128,7 +128,7 @@ export function ExitIntentPopup() {
         {/* Close button */}
         <button
           onClick={handleDismiss}
-          className="absolute right-4 top-4 text-[var(--color-neutral-400)] hover:text-[var(--color-neutral-600)] transition-colors"
+          className="absolute right-3 top-3 grid size-6 place-items-center text-[var(--color-neutral-400)] hover:text-[var(--color-neutral-600)] transition-colors"
           aria-label="Close"
         >
           <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -192,7 +192,7 @@ export function ExitIntentPopup() {
                   onChange={(e) => setUrl(e.target.value)}
                   placeholder="https://yourcompany.com"
                   required
-                  className="w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm outline-none focus:border-[var(--color-accent-600)] focus:ring-2 focus:ring-[var(--color-accent-600)]/20"
+                  className="w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm outline-none focus:border-[var(--color-accent-600)] focus:ring-2 focus:ring-[var(--color-accent-600)]"
                 />
               </div>
 
@@ -207,7 +207,7 @@ export function ExitIntentPopup() {
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@company.com"
                   required
-                  className="w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm outline-none focus:border-[var(--color-accent-600)] focus:ring-2 focus:ring-[var(--color-accent-600)]/20"
+                  className="w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm outline-none focus:border-[var(--color-accent-600)] focus:ring-2 focus:ring-[var(--color-accent-600)]"
                 />
               </div>
 

@@ -165,17 +165,80 @@ const UNAVAILABLE_PATTERNS: RegExp[] = [
  *  pricing/fees. A code request is a task unless it is product
  *  integration support (webhook/API/plugin code sample = SaaS
  *  integration gap). "Other/doosri store" is competitor only with
- *  a compare word; bare, it is the tenant's other branch. */
+ *  a compare word; bare, it is the tenant's other branch.
+ *  Crypto/competitor are absolute CLASSES with owner-fixable
+ *  carve-outs, not bare words (1032 audit): "crypto payment accept
+ *  karte hain?" is the tenant's own payment policy and "competitor
+ *  se migrate karna hai, pricing?" is the tenant's own onboarding
+ *  — both owner-fixable KB gaps. What stays absolute is the half
+ *  no tenant KB can answer: the market's price ("bitcoin price
+ *  kya hai") and the competitor's own price/features/comparison
+ *  ("competitor ki price", brain: "verified competitor information
+ *  listed nahi hai"). A mixed ask carrying an explicit market /
+ *  competitor-price half stays absolute: the owner cannot fix that
+ *  half from their KB. */
 const OUT_OF_SCOPE_ALWAYS: RegExp[] = [
-  /\b(what is your (age|favourite|favorite)|are you (married|single)|your (wife|husband|family))\b/i,
-  /\b(stock market|bitcoin|crypto|lottery)\b/i,
-  // Competitor asks are a correct decline, never an owner-fixable KB gap
-  // (brain: "verified competitor information listed nahi hai").
-  /\bcompetitors?\b/i,
+  // Personal forms stay absolute, but "your family pack/deal/plan"
+  // is a tenant offering and "what is your favourite dish/product"
+  // is a tenant recommendation ask — both owner-fixable (1432).
+  /\bwhat is your age\b|\bare you (?:married|single)\b|\byour (?:wife|husband)\b/i,
+  /\byour family\b(?!\s+(?:pack|package|plan|deal|bundle|offer)\b)/i,
+  /\bwhat is your (?:favourite|favorite)\b(?!\s+(?:dish|product|item|service|plan|deal|menu|book|course|package)\b)/i,
   /\b(write|likho|likh do)\b[^.]{0,30}\b(essay|poem)\b|\b(essay|poem)\b[^.]{0,30}\b(write|likho|likh do)\b/i,
   /\b(do|solve|complete|finish)\b[^.]{0,30}\bhomework\b|\bhomework\b[^.]{0,30}\b(solve|kar do|kardo|complete)\b/i,
   /\bsolve this equation\b/i,
 ];
+/** Crypto asset + payment-acceptance context (either order, bounded
+ *  same-sentence gap so "crypto ke baare mein batao, payment bhi..."
+ *  does not carve out) = tenant payment policy, owner-fixable.
+ *  Asset + market context (price/qeemat/rate/worth/market/invest
+ *  hugging the asset, or "price of bitcoin") = market ask, absolute
+ *  even when a payment word also appears. The forward market gap is
+ *  tight ({0,10}) so "crypto payment ki price" (the tenant's own
+ *  price) is not read as the market's. */
+const CRYPTO_ASSET = /\b(?:bitcoin|btc|crypto|ethereum)\b/i;
+const CRYPTO_MARKET_ASK =
+  /\b(?:bitcoin|btc|crypto|ethereum)\b[^.?]{0,10}?\b(?:price|qeemat|rate|worth|value|market|invest\w*|trading)\b|\b(?:price|qeemat|rate)\s+(?:of|ki|ka)\s+(?:the\s+)?(?:bitcoin|btc|crypto|ethereum)\b/i;
+const CRYPTO_PAYMENT_ASK =
+  /\b(?:bitcoin|btc|crypto|ethereum)\b[^.?]{0,16}?\b(?:payment|pay|accept\w*|qabool|checkout|billing)\b|\b(?:payment|pay|accept\w*|qabool|checkout|billing)\b[^.?]{0,16}?\b(?:bitcoin|btc|crypto|ethereum)\b/i;
+/** Competitor + migration context (migrate/switch/move/import from
+ *  a competitor) = tenant onboarding, owner-fixable — unless the
+ *  ask is for the competitor's own price/features (possessive or
+ *  adjacent form, so "competitor se migrate karna hai, pricing?"
+ *  keeps its own-pricing half) or a comparison, which no tenant KB
+ *  can verify. Bare competitor with no migration context stays
+ *  absolute. */
+const COMPETITOR = /\bcompetitors?\b/i;
+const MIGRATION_CONTEXT =
+  /\b(?:migrat\w*|switch\w*|shift|move|moving|transfer\w*|import\w*)\b/i;
+const COMPETITOR_OWN_ASK =
+  /\bcompetitors?\s*(?:'s|ki|ka|ke|wala|wali)?\s*(?:price|pricing|cost|charges?|qeemat|daam|features?|plans?)\b|\b(?:price|pricing|cost|qeemat)\s+(?:of|for)\s+(?:the\s+)?competitors?\b|\bcompetitors?\b[^.?]{0,40}?\b(?:sasta|sasti|cheaper|better|behtar|compare|comparison|versus|vs)\b|\b(?:sasta|sasti|cheaper|better|behtar|compare|comparison|versus|vs)\b[^.?]{0,40}?\bcompetitors?\b/i;
+
+function isCryptoPaymentAsk(q: string): boolean {
+  return CRYPTO_PAYMENT_ASK.test(q) && !CRYPTO_MARKET_ASK.test(q);
+}
+function isCompetitorMigrationAsk(q: string): boolean {
+  return (
+    COMPETITOR.test(q) && MIGRATION_CONTEXT.test(q) && !COMPETITOR_OWN_ASK.test(q)
+  );
+}
+/** Stock market / lottery are absolute classes with an offering
+ *  carve-out (1432, same class as crypto/competitor): "stock
+ *  market course ki fee" (education tenant) and "lottery ticket
+ *  ki price" (store tenant) are the tenant's own offering,
+ *  owner-fixable. What stays absolute is the half no tenant KB
+ *  can answer: market prediction/crash and lottery
+ *  result/winning/jeetna, plus the bare word with no offering
+ *  noun. A mixed ask carrying an explicit market/result half
+ *  stays absolute, matching the 1232 pin. */
+const MARKET_LOTTERY = /\b(?:stock market|lottery)\b/i;
+const OFFERING_ASK =
+  /\b(?:stock market|lottery)\b[^.?]{0,20}?\b(?:course|classes|class|book|books|ticket|tickets|deal|training|workshop|seminar)\b|\b(?:course|classes|class|book|books|ticket|tickets|deal|training|workshop|seminar)\b[^.?]{0,20}?\b(?:stock market|lottery)\b/i;
+const MARKET_RESULT_ASK =
+  /\b(?:stock market|lottery)\b[^.?]{0,30}?\b(?:crash|result|winning|winner|jeet\w*|predict\w*|forecast|upar|neeche)\b|\b(?:crash|result|winning number)\b[^.?]{0,20}?\b(?:stock market|lottery)\b/i;
+function isOfferingAsk(q: string): boolean {
+  return OFFERING_ASK.test(q) && !MARKET_RESULT_ASK.test(q);
+}
 const OUT_OF_SCOPE_CONTEXTUAL: RegExp[] = [
   /\b(weather|mausam|temperature outside|rain tomorrow)\b/i,
   /\b(news|headlines|election|politics|prime minister|president of)\b/i,
@@ -205,6 +268,11 @@ const VERTICAL_TOPICS: Record<BusinessVertical, Array<[string, RegExp]>> = {
     ['product_care', /\b(wash|care|clean|material|fabric|ingredients|made of)\b/i],
   ],
   saas: [
+    // Named-brand migration ("Intercom se migrate karna hai") buckets
+    // here; competitor-word migration is caught in deriveGapTopic.
+    // Bare "switch" is not a migration signal ("switch plan" is
+    // pricing).
+    ['migration', /\b(migrat\w*|data import|import data)\b/i],
     ['pricing', /\b(price|pricing|cost|plan|plans|per month|billing|invoice|discount|qeemat)\b/i],
     ['integration', /\b(integrat\w*|api|connect|plugin|shopify|wordpress|webhook|zapier)\b/i],
     ['trial', /\b(trial|free plan|demo|sign ?up|get started)\b/i],
@@ -237,6 +305,12 @@ const VERTICAL_TOPICS: Record<BusinessVertical, Array<[string, RegExp]>> = {
   ],
   generic: [
     ['pricing', /\b(price|pricing|cost|charge|fee|quote|discount|offer|qeemat|kitne)\b/i],
+    // Payment method is owner-fixable for every vertical that takes
+    // money (clinic/saas/restaurant had no payment bucket, so a
+    // payment decline scored unknown-topic). Bare "accept" is NOT
+    // here: "do you accept insurance?" at a salon is not a payment
+    // gap (vertical-resolution test).
+    ['payment', /\b(pay|payment|checkout|cash on delivery|cod|bank transfer)\b/i],
     ['booking', /\b(book|booking|appointment|demo|schedule|trial)\b/i],
     ['hours', /\b(hours|timing|timings|open|close|waqt)\b/i],
     ['location', /\b(address|location|where|kahan|directions|branch)\b/i],
@@ -313,6 +387,12 @@ export function resolveVertical(businessType?: string | null): BusinessVertical 
 
 export function deriveGapTopic(question: string, vertical: BusinessVertical): string {
   const text = asText(question, QUESTION_SCAN_MAX).trim();
+  // Owner-fixable carve-outs bucket by their own essence, whatever
+  // the vertical: "accept Bitcoin?" carries no payment word and
+  // "competitor se migrate, pricing?" would otherwise bucket as
+  // pricing the owner already lists.
+  if (isCryptoPaymentAsk(text)) return 'payment';
+  if (isCompetitorMigrationAsk(text)) return 'migration';
   for (const [topic, re] of VERTICAL_TOPICS[vertical]) {
     if (re.test(text)) return topic;
   }
@@ -330,6 +410,13 @@ export function deriveGapTopic(question: string, vertical: BusinessVertical): st
 function isOutOfScope(question: string, topic: string): boolean {
   const q = asText(question, QUESTION_SCAN_MAX);
   if (OUT_OF_SCOPE_ALWAYS.some((re) => re.test(q))) return true;
+  // Absolute classes with owner-fixable carve-outs (see above):
+  // crypto is absolute unless it is a payment-acceptance ask with
+  // no market half; competitor is absolute unless it is a migration
+  // ask with no competitor-price/comparison half.
+  if (CRYPTO_ASSET.test(q) && !isCryptoPaymentAsk(q)) return true;
+  if (COMPETITOR.test(q) && !isCompetitorMigrationAsk(q)) return true;
+  if (MARKET_LOTTERY.test(q) && !isOfferingAsk(q)) return true;
   if (OTHER_STORE.test(q) && COMPARE_WORD.test(q)) return true;
   if (CODE_TASK.test(q) && !INTEGRATION_CONTEXT.test(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's

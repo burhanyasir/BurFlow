@@ -248,7 +248,7 @@ export function LiveDemoWidget() {
               value={inputValue}
               onChange={e => setInputValue(e.target.value)}
               placeholder="Type a question..."
-              className="flex-1 h-10 px-3.5 text-sm rounded-lg border border-[var(--color-neutral-200)] bg-white text-[var(--color-neutral-900)] placeholder:text-[var(--color-neutral-300)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition-all duration-200"
+              className="flex-1 h-10 px-3.5 text-sm rounded-lg border border-[var(--color-neutral-200)] bg-white text-[var(--color-neutral-900)] placeholder:text-[var(--color-neutral-300)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)] focus:border-[var(--color-accent-600)] transition-all duration-200"
             />
             <button
               type="submit"

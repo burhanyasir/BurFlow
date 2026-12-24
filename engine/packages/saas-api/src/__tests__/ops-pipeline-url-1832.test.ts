@@ -32,7 +32,7 @@ const cleanProd = {
   PIPELINE_URL: 'http://localhost:3456',
   OPENROUTER_API_KEY: 'x',
   RESEND_API_KEY: 'x',
-  EMAIL_FROM: 'BurFlow <hello@mail.example.com>',
+  EMAIL_FROM: 'BurFlow <hello@mail.burflow.co>',
   DATA_SOURCE_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
   TRUST_PROXY: '2',
   LLM_API_KEY: 'x',

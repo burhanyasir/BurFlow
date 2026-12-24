@@ -57,7 +57,7 @@ export default function NameGeneratorTool({ tool, kind, seedLabel, seedPlacehold
               value={seed}
               onChange={(e) => setSeed(e.target.value)}
               placeholder={seedPlaceholder}
-              className="mt-2 w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-500)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)] transition"
+              className="mt-2 w-full rounded-xl border border-[var(--color-neutral-200)] bg-[var(--color-neutral-0)] px-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-500)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)] focus:border-[var(--color-accent-600)] transition"
             />
             <p className="mt-1.5 text-xs text-[var(--color-neutral-400)]">Optional — a seed word makes the suggestions more relevant.</p>
           </div>
