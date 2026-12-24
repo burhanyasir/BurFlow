@@ -227,16 +227,17 @@ const BUSINESS_TYPE_SIGNALS: Array<{ type: string; signals: RegExp[] }> = [
   { type: 'beauty', signals: [/\b(eyeliner|mascara|lipstick|foundation)\b/, /\b(serum|skincare|skin care|moisturiser|moisturizer)\b/, /\b(makeup|make-up|cosmetics?)\b/, /\b(hyaluronic|retinol|shades?)\b/] },
   { type: 'home', signals: [/\b(sofa|couch|armchair)\b/, /\b(furniture|dining table|bookshelf|wardrobe)\b/, /\b(rug|cushion|mattress|bedding|curtains?)\b/, /\b(homeware|home decor|lamp|lighting)\b/] },
   { type: 'dental', signals: [/\bdentist\b/, /\bdental\b/, /\borthodont/, /\bteeth whitening\b/, /\bdental implant/] },
-  { type: 'restaurant', signals: [/\brestaurant\b/, /\bour menu\b/, /\bcuisine\b/, /\bdining\b/, /\bbistro\b/, /\bchef\b/, /\b(sausage sandwich|biryani|burger|pizza)\b/] },
-  { type: 'real_estate', signals: [/\breal estate\b/, /\bproperty listing/, /\bmortgage\b/, /\brealtor\b/, /\bhomes? for sale\b/, /\b(rent|rental|landlord|lease)\b/, /\b(bedrooms?|viewing)\b/] },
-  { type: 'education', signals: [/\buniversity\b/, /\btuition\b/, /\benrol/, /\bcampus\b/, /\bdegree program/, /\b(courses?|admission|curriculum)\b/, /\b(counselling|counseling|trial lesson)\b/] },
-  { type: 'healthcare', signals: [/\bhospital\b/, /\bclinic\b/, /\bpatients?\b/, /\bhealthcare\b/, /\bmedical centre\b/, /\bmedical center\b/] },
-  { type: 'fitness', signals: [/\bgym\b/, /\bfitness\b/, /\bworkout/, /\bpersonal trainer\b/, /\bclass schedule\b/] },
-  { type: 'salon', signals: [/\bsalon\b/, /\bspa\b/, /\bhaircut/, /\bnail salon\b/, /\bmassage\b/, /\bfacial\b/] },
+  { type: 'hospitality', signals: [/\b(hotel|accommodation|resort|motel)\b/, /\b(rooms?|suites?)\b/, /\bcheck-?in\b/, /\b(breakfast included|stay with us|book a room)\b/] },
+  { type: 'restaurant', signals: [/\brestaurant\b/, /\bour menu\b/, /\bcuisine\b/, /\bdining\b/, /\b(bistro|cafe|café|coffee shop|bakery|diner)\b/, /\bchef\b/, /\b(sausage sandwich|biryani|burger|pizza)\b/, /\b(brunch|pastries|espresso|latte)\b/] },
+  { type: 'real_estate', signals: [/\breal estate\b/, /\bproperty listing/, /\bmortgage\b/, /\brealtor\b/, /\bhomes? for sale\b/, /\b(landlord|lease)\b/, /\b(apartment|house|home|flat|property)\b[^.]{0,30}\b(rent|rental)\b/, /\b(bedrooms?|viewing)\b/] },
+  { type: 'education', signals: [/\buniversity\b/, /\btuition\b/, /\benrol/, /\bcampus\b/, /\bdegree program/, /\b(courses?|admission|curriculum|academy|lessons?|tutor\w*)\b/, /\b(counselling|counseling|trial lesson)\b/] },
+  { type: 'healthcare', signals: [/\bhospital\b/, /\bclinic\b/, /\bpatients?\b/, /\bhealthcare\b/, /\bmedical (centre|center)\b/, /\b(doctor|treatment|diagnosis)\b/] },
+  { type: 'fitness', signals: [/\bgym\b/, /\bfitness\b/, /\bworkout/, /\bpersonal trainer\b/, /\bclass schedule\b/, /\b(yoga|pilates)\b/] },
+  { type: 'salon', signals: [/\bsalon\b/, /\bspa\b/, /\bhaircut/, /\bnail salon\b/, /\bmassage\b/, /\bfacial\b/, /\b(barber|beard trim|skin fade)\b/] },
   { type: 'legal', signals: [/\battorney\b/, /\blaw firm\b/, /\blitigation\b/, /\blegal counsel\b/, /\blawsuit\b/] },
-  { type: 'services', signals: [/\b(repair|plumber|electrician|handyman)\b/, /\b(cleaning service|consultation|get a quote)\b/, /\b(agency|consulting)\b/, /\bour services\b/] },
+  { type: 'services', signals: [/\b(repair|plumber|electrician|handyman)\b/, /\b(cleaning service|consultation|get a quote)\b/, /\b(agency|consulting)\b/, /\bour services\b/, /\b(tattoo|mortgage broker|insurance broker|car rental|equipment rental|tool hire)\b/] },
   { type: 'saas', signals: [/\bsaas\b/, /\bfree trial\b/, /\bapi\b/, /\bdashboard\b/, /\bintegrations?\b/, /\bsoftware platform\b/, /\b(pricing plans|per user|per seat|book a demo)\b/] },
-  { type: 'ecommerce', signals: [/\badd to cart\b/, /\bbuy now\b/, /\bfree shipping\b/, /\bshop now\b/, /\/products\//, /\be-?commerce\b/] },
+  { type: 'ecommerce', signals: [/\badd to cart\b/, /\bbuy now\b/, /\bfree shipping\b/, /\bshop now\b/, /\/products\//, /\be-?commerce\b/, /\b(pharmacy|supermarket|bookstore|florist|grocery|meal kit)\b/] },
 ];
 
 /** False friends scrubbed before scoring, matching the capability
@@ -335,6 +336,12 @@ export function buildStarterOptions(businessType: string, docs: ParsedDocument[]
       options.push('Do you accept my insurance?');
       if (hasContact) options.push('Where are you located?');
       break;
+    case 'hospitality':
+      options.push('Book a room');
+      options.push('Check availability');
+      options.push('Rooms & rates');
+      if (hasContact) options.push('Where are you located?');
+      break;
     case 'restaurant':
       options.push('View the menu');
       options.push('Make a reservation');
@@ -367,11 +374,6 @@ export function buildStarterOptions(businessType: string, docs: ParsedDocument[]
       if (hasPricing) options.push('Compare pricing plans');
       options.push('Schedule a demo');
       options.push('What integrations do you support?');
-      break;
-    case 'education':
-      options.push('Book counselling');
-      options.push('Book a demo class');
-      options.push('What are the course fees?');
       break;
     case 'healthcare':
       options.push('Book an appointment');

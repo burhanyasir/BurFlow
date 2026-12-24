@@ -342,6 +342,10 @@ export function createChatRoutes(
   };
   const createMessage = async (data: Parameters<MessageRepository['create']>[0]) =>
     asyncDb ? messageRepo.createAsync(asyncDb, data) : messageRepo.create(data);
+  const findTurnByIdempotencyKey = async (conversationId: string, tenantId: string, key: string) =>
+    asyncDb
+      ? messageRepo.findTurnByIdempotencyKeyAsync(asyncDb, conversationId, tenantId, key)
+      : messageRepo.findTurnByIdempotencyKey(conversationId, tenantId, key);
   const getOrCreateUsage = async (tenantId: string, period: string) =>
     asyncDb ? usageRepo.getOrCreateAsync(asyncDb, tenantId, period)
             : usageRepo.getOrCreate(tenantId, period);
@@ -548,6 +552,73 @@ export function createChatRoutes(
       fallbackConversationId = conversationId;
       console.log(`[TRACE:${traceId}] conversationId: ${conversationId}`);
 
+      // ─── Idempotency replay (security44) ──────────────────────
+      // The widget retries a timed-out turn with the same
+      // idempotencyKey. Previously the retry's user-message insert
+      // hit the unique index, was misread as a DB outage, and the
+      // whole turn re-ran degraded: second LLM spend, usage/cost
+      // double-counted, lead/booking side effects re-fired, and
+      // neither message stored — an answer the owner never sees.
+      // Now: a completed turn replays its stored assistant reply
+      // with no side effects; a turn still in flight gets a
+      // retryable 429 (the widget ladder retries 429, then replays);
+      // an abandoned turn (old user row, assistant never stored —
+      // crash between insert and reply) resumes processing without
+      // re-inserting the user message.
+      let userMessageAlreadyStored = false;
+      if (!persistenceDegraded && typeof idempotencyKey === 'string' && idempotencyKey) {
+        let priorTurn: { user: any; assistant: any } | null = null;
+        try {
+          priorTurn = await findTurnByIdempotencyKey(conversationId, tenantId!, idempotencyKey);
+        } catch { /* lookup failure: fall through, insert path still guards */ }
+        if (priorTurn?.assistant) {
+          const replayPayload = {
+            response: priorTurn.assistant.content,
+            sessionId: convSessionId,
+            conversationId,
+            strategy: 'idempotent_replay',
+            duplicate: true,
+            mood: 'neutral',
+            trustScore: 0,
+            buyingIntentScore: 0,
+            stage: 'discovery',
+            composition: {},
+            policy: {},
+            latencyMs: Date.now() - startTime,
+            quickReplies: [],
+            uiState: { state: 'idle' },
+            cta: null,
+            suggestedOptions: [],
+            productCards: [],
+          };
+          if (stream && !String(req.headers.accept || '').includes('application/json')) {
+            res.setHeader('Content-Type', 'text/event-stream');
+            res.setHeader('Cache-Control', 'no-cache');
+            res.setHeader('Connection', 'keep-alive');
+            res.setHeader('X-Accel-Buffering', 'no');
+            res.flushHeaders?.();
+            writeSseEvent(res, { type: 'token', content: priorTurn.assistant.content });
+            writeSseEvent(res, { type: 'ui_state', ...replayPayload });
+            writeSseEvent(res, { type: 'complete', fullContent: priorTurn.assistant.content, turnId: convSessionId, suggestedOptions: [], duplicate: true });
+            writeSseEvent(res, { type: 'done', finishReason: 'stop' });
+            return res.end();
+          }
+          return res.json(replayPayload);
+        }
+        if (priorTurn) {
+          const userAgeMs = Date.now() - Date.parse(priorTurn.user.createdAt || '');
+          if (Number.isFinite(userAgeMs) && userAgeMs < 120_000) {
+            return res.status(429).json({
+              error: 'This message is already being answered — please wait a few seconds and try again.',
+              code: 'CHAT_TURN_IN_PROGRESS',
+              sessionId: convSessionId,
+              conversationId,
+            });
+          }
+          userMessageAlreadyStored = true;
+        }
+      }
+
       // ─── Crisis / self-harm intercept ─────────────────────────
       // Before spend cap, human takeover, booking, DB-record answers,
       // retrieval and any LLM call — on both the JSON and SSE stream
@@ -582,7 +653,7 @@ export function createChatRoutes(
         };
         if (!persistenceDegraded) {
           try {
-            await createMessage({
+            if (!userMessageAlreadyStored) await createMessage({
               conversationId: conversation.id, tenantId: tenantId!, role: 'user',
               content: normalizedText, sequenceNumber: conversation.messageCount + 1,
               idempotencyKey: idempotencyKey || undefined,
@@ -640,7 +711,7 @@ export function createChatRoutes(
         };
         if (!persistenceDegraded) {
           try {
-            await createMessage({ conversationId: conversation.id, tenantId: tenantId!, role: 'user', content: normalizedText, sequenceNumber: conversation.messageCount + 1, idempotencyKey: idempotencyKey || undefined });
+            if (!userMessageAlreadyStored) await createMessage({ conversationId: conversation.id, tenantId: tenantId!, role: 'user', content: normalizedText, sequenceNumber: conversation.messageCount + 1, idempotencyKey: idempotencyKey || undefined });
             await createMessage({ conversationId: conversation.id, tenantId: tenantId!, role: 'assistant', content: STOP_REPLY, sequenceNumber: conversation.messageCount + 2 });
             await incrementMessageCount(conversation.id, 2);
           } catch { /* answer still returned */ }
@@ -691,7 +762,7 @@ export function createChatRoutes(
         });
       }
 
-      if (!persistenceDegraded) {
+      if (!persistenceDegraded && !userMessageAlreadyStored) {
         try {
           await createMessage({
             conversationId: conversation.id,
@@ -702,6 +773,25 @@ export function createChatRoutes(
             idempotencyKey: idempotencyKey || undefined,
           });
         } catch (err: any) {
+          // Concurrent duplicate: both requests passed the replay
+          // pre-check, the twin stored the user message first and
+          // this insert hit the unique index. That is not a DB
+          // outage — do not re-run the turn degraded; the widget
+          // ladder retries 429 and then replays the stored reply.
+          if (typeof idempotencyKey === 'string' && idempotencyKey) {
+            let racedTurn: { user: any; assistant: any } | null = null;
+            try {
+              racedTurn = await findTurnByIdempotencyKey(conversationId, tenantId!, idempotencyKey);
+            } catch { /* fall through to degraded */ }
+            if (racedTurn) {
+              return res.status(429).json({
+                error: 'This message is already being answered — please wait a few seconds and try again.',
+                code: 'CHAT_TURN_IN_PROGRESS',
+                sessionId: convSessionId,
+                conversationId,
+              });
+            }
+          }
           persistenceDegraded = true;
           createContextLogger(logger).error({ err }, 'Message persistence unavailable — answering degraded');
         }

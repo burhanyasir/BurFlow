@@ -2327,17 +2327,23 @@ function verticalFromTypeText(raw: string): Vertical | null {
   if (/\bhome\s+(services?|care|cleaning|repair|renovation)\b/.test(text)) return 'services';
   // A cat/dog cafe is a cafe, not a pet store.
   if (/\b(cat|dog)\s+(cafe|café|bistro)\b/.test(text)) return 'restaurant';
+  // Clinic noun beats a beauty adjective: a skincare/beauty clinic
+  // takes appointments, it is not a beauty store with shipping
+  // starters (vertical1753). Pet/vet clinics stay pet below and
+  // book through the pet-service signal.
+  if (/\b(clinic|dental|dentist|hospital|medical centre|medical center)\b/.test(text)
+    && !/\b(veterinar\w*|animal|pet|dog|cat)\b/.test(text)) return 'clinic';
   if (/\b(pet|pets|veterinar\w*|dog|cat|puppy|kitten)\b/.test(text)) return 'pet';
   if (/\b(beauty|cosmetics?|skincare|skin care|makeup|make-up|fragrance|perfume)\b/.test(text)) return 'beauty';
   if (/\b(home goods|homeware|home decor|home & living|home and living|furniture|interiors?|bedding|mattress|kitchenware)\b/.test(text)
     || text.trim() === 'home') return 'home';
-  if (/\b(restaurant|cafe|café|bistro|diner|bakery|takeaway|pizzeria|food truck|catering|cloud kitchen)\b/.test(text)) return 'restaurant';
+  if (/\b(restaurant|cafe|café|coffee shop|tea house|bistro|diner|bakery|takeaway|pizzeria|food truck|catering|cloud kitchen)\b/.test(text)) return 'restaurant';
   if (/\b(clinic|dental|dentist|healthcare|health care|medical|hospital|physiotherapy|physio|optometr\w*|dermatolog\w*|doctor)\b/.test(text)) return 'clinic';
-  if (/\b(real estate|property|properties|realtor|estate agent|letting|rentals?)\b/.test(text)) return 'real-estate';
-  if (/\b(education|school|university|college|academy|institute|tutoring|e-learning|online courses?|language school)\b/.test(text)) return 'education';
+  if (/\b(real estate|property|properties|realtor|estate agent|letting|home rentals?|property rentals?)\b/.test(text)) return 'real-estate';
+  if (/\b(education|school|university|college|academy|institute|tutoring|tutor|lessons?|e-learning|online courses?|language school)\b/.test(text)) return 'education';
   if (/\b(saas|software|b2b|cloud platform|web app|mobile app|platform)\b/.test(text)) return 'saas';
-  if (/\b(repair|agency|consulting|consultancy|legal|law firm|plumbing|plumber|cleaning|fitness|gym|contractor|handyman|electrician|accounting|hospitality|hotel|accommodation|travel|finance|insurance|automotive|mechanic|workshop|services?)\b/.test(text)) return 'services';
-  if (/\b(ecommerce|e-commerce|retail|store|shop|boutique|marketplace|online store)\b/.test(text)) return 'ecommerce';
+  if (/\b(repair|agency|consulting|consultancy|legal|law firm|plumbing|plumber|cleaning|fitness|gym|yoga|pilates|dance studio|tattoo|piercing|mortgage|broker|coaching|rental|hire|contractor|handyman|electrician|accounting|hospitality|hotel|accommodation|travel|finance|insurance|automotive|mechanic|workshop|services?)\b/.test(text)) return 'services';
+  if (/\b(ecommerce|e-commerce|retail|store|shop|boutique|marketplace|online store|pharmacy|supermarket|bookstore|florist|grocery|clothing|apparel|meal kit|product box)\b/.test(text)) return 'ecommerce';
   return null;
 }
 
@@ -2350,11 +2356,11 @@ const VERTICAL_KB_SIGNALS: Array<{ vertical: Vertical; signals: RegExp[] }> = [
   { vertical: 'home', signals: [/\b(sofa|couch|armchair)\b/, /\b(furniture|dining table|bookshelf|wardrobe|bed frame)\b/, /\b(rug|carpet|cushion|curtains?|bedding|mattress)\b/, /\b(lamp|lighting|homeware|home decor)\b/, /\b(assembly|dimensions|solid wood|linen|ceramic)\b/] },
   { vertical: 'restaurant', signals: [/\b(restaurant|bistro|cafe|diner)\b/, /\b(our menu|menu|cuisine|dishes)\b/, /\b(biryani|burger|pizza|sausage sandwich|platter)\b/, /\b(reservation|book a table|dining)\b/, /\b(takeaway|chef|serves (two|four|\d+))\b/] },
   { vertical: 'clinic', signals: [/\b(clinic|medical centre|medical center|hospital)\b/, /\b(dental|dentist|orthodont\w*|teeth whitening|implant)\b/, /\b(doctor|patients?|diagnosis)\b/, /\b(treatment|therapy|physiotherapy)\b/, /\b(healthcare|health care|insurance accepted)\b/] },
-  { vertical: 'real-estate', signals: [/\b(real estate|realtor|estate agent)\b/, /\b(listings?|property|properties)\b/, /\b(bedrooms?|bathrooms?|ensuite)\b/, /\b(rent|rental|landlord|lease|per month)\b/, /\b(mortgage|viewing|for sale|apartment|townhouse)\b/] },
+  { vertical: 'real-estate', signals: [/\b(real estate|realtor|estate agent)\b/, /\b(listings?|property|properties)\b/, /\b(bedrooms?|bathrooms?|ensuite)\b/, /\b(landlord|lease|per month)\b/, /\b(viewing|for sale|apartment|townhouse)\b/] },
   { vertical: 'education', signals: [/\b(courses?|curriculum|degree program)\b/, /\b(tuition|fees|enrol\w*|admission)\b/, /\b(school|university|college|academy|institute|campus)\b/, /\b(students?|classes|lessons?)\b/, /\b(counselling|counseling|trial lesson)\b/] },
   { vertical: 'saas', signals: [/\b(saas|software platform|cloud platform)\b/, /\b(free trial|book a demo|watch demo)\b/, /\b(pricing plans|per user|per seat)\b/, /\b(dashboard|integrations?|api)\b/, /\b(plan|user|seat|software)\b[^.]{0,40}\bper month\b|\bper month\b[^.]{0,40}\b(plan|user|seat)\b/] },
-  { vertical: 'services', signals: [/\b(salon|spa|haircut|massage|facial|barber|beard trim|skin fade)\b/, /\b(repair|plumber|electrician|handyman|cleaning service)\b/, /\b(our services|book an appointment|consultation)\b/, /\b(quote|agency|consulting|law firm|attorney)\b/, /\b(gym|fitness|personal trainer|membership)\b/] },
-  { vertical: 'ecommerce', signals: [/\badd to cart\b/, /\b(shop now|buy now)\b/, /\b(free shipping|shipping policy)\b/, /\/products\//, /\b(e-?commerce|online store)\b/] },
+  { vertical: 'services', signals: [/\b(salon|spa|haircut|massage|facial|barber|beard trim|skin fade)\b/, /\b(repair|plumber|electrician|handyman|cleaning service)\b/, /\b(our services|book an appointment|consultation)\b/, /\b(quote|agency|consulting|law firm|attorney)\b/, /\b(gym|fitness|personal trainer|membership|yoga|pilates|tattoo|mortgage broker|car rental|equipment rental)\b/] },
+  { vertical: 'ecommerce', signals: [/\badd to cart\b/, /\b(shop now|buy now)\b/, /\b(free shipping|shipping policy)\b/, /\/products\//, /\b(e-?commerce|online store|pharmacy|supermarket|bookstore|florist|grocery|meal kit)\b/] },
 ];
 
 function verticalFromKnowledge(kb: string): Vertical | null {
@@ -2471,9 +2477,9 @@ export function resolveCapabilityProfile(
   // — a pet store whose catalogue mentions grooming products or the
   // word "booking" is still a store and takes no appointments.
   const typeText = `${scrubFalseFriends(primaryType)} ${scrubFalseFriends(secondaryType)}`;
-  const petServiceType = /\b(pet|dog|cat)\s+(services?|grooming|training|walking|sitting|boarding|day ?care)\b/.test(typeText)
+  const petServiceType = /\b(pet|dog|cat)\s+(services?|grooming|training|walking|sitting|boarding|day ?care|clinic|hospital)\b/.test(typeText)
     || /\b(dog|pet)\s+(trainer|walker|sitter)\b/.test(typeText)
-    || /\bveterinar\w*\b/.test(typeText);
+    || /\b(veterinar\w*|vet)\b/.test(typeText);
   const petServiceKnowledge = !storeSignals
     && /\b(book an appointment|grooming services?|dog training|pet sitting|dog walking|boarding services?)\b/.test(kb);
   const booking = vertical === 'clinic' || vertical === 'real-estate'
@@ -2600,6 +2606,22 @@ export function optionAllowedForCapability(
     return capability.booking || v === 'clinic' || v === 'services';
   }
   if (/\bquote\b/.test(text)) return v === 'services' || v === 'home';
+  // Vertical starter labels that passed for every type while the
+  // long forms were gated (vertical1753): a stale home/beauty/
+  // education/real-estate chip must not surface on a clinic or
+  // SaaS tenant. Delivery needs an ordering tenant or a restaurant
+  // (its delivery-options starter); class/membership wording is
+  // education or a class-based service (gym/yoga resolve services).
+  if (/\bassembly\b/.test(text)) return v === 'home';
+  if (/\bdelivery\b/.test(text)) return capability.ordering || v === 'restaurant';
+  if (/\b(shade|skin help)\b/.test(text)) return v === 'beauty';
+  if (/\b(dimensions|materials)\b/.test(text)) return v === 'home';
+  if (/\bclass timings\b/.test(text)) return v === 'education';
+  if (/\b(class schedule|membership)\b/.test(text)) {
+    return v === 'education' || v === 'services';
+  }
+  if (/\bareas covered\b/.test(text)) return v === 'real-estate' || v === 'services';
+  if (/\b(features|integrations)\b/.test(text)) return v === 'saas';
   return true;
 }
 

@@ -225,6 +225,11 @@ const URDU_SCRIPT_WORDS: Record<string, string> = {
   'أريد': 'chahiye', 'شراء': 'order', 'طلب': 'order',
   'إرجاع': 'return', 'استبدال': 'exchange', 'متوفر': 'available',
   'لون': 'colour', 'أيام': 'din', 'مجاني': 'free',
+  // Brain155 visual: Arabic plan asks ("ما سعر خطة برو؟",
+  // "ما هي خطط الأسعار؟") reached no pricing layer.
+  'خطة': 'plan', 'خطط': 'plans', 'الأسعار': 'pricing',
+  'برو': 'pro', 'اشتراك': 'subscription', 'شهري': 'monthly',
+  'شهريًا': 'monthly', 'باقة': 'plan', 'باقات': 'plans',
 };
 export function normalizeUrduScript(message: string): string {
   const text = message || '';
@@ -774,7 +779,6 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
         applyVariantRange(existing);
         existing.url = existing.url || current.url;
         existing.imageUrl = existing.imageUrl || current.imageUrl;
-        existing.availability = existing.availability || current.availability;
         const variants = [...new Set([...(existing.variants || []), ...(current.variants || [])])];
         existing.variants = variants.length ? variants.slice(0, 8) : undefined;
       } else {
@@ -961,8 +965,12 @@ function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
       continue;
     }
     const avail = line.match(/^Availability:\s*(.+)$/i);
-    if (avail && !current.availability) {
-      current.availability = avail[1].trim().slice(0, 40);
+    if (avail) {
+      // Brain155 visual: a variant record's crawl-snapshot
+      // "Availability: Out of stock" merged onto the product
+      // card beside a selling answer. Scanned availability is
+      // not live stock (same rule as comparison lines) — it
+      // never rides the card.
       continue;
     }
     const img = line.match(IMAGE_RE);
@@ -1006,7 +1014,7 @@ export function mergeProductCard(existing: ProductCard, incoming: ProductCard): 
   existing.compareAtPrice = existing.compareAtPrice || incoming.compareAtPrice;
   existing.url = existing.url || incoming.url;
   existing.imageUrl = existing.imageUrl || incoming.imageUrl;
-  existing.availability = existing.availability || incoming.availability;
+  existing.availability = undefined;
   return existing;
 }
 
@@ -1828,6 +1836,19 @@ export function composePlanPricingReply(
       ? `Plans ye hain: ${list}. Bata dein konsa plan aap ke liye sahi rahega, main madad kar deta hoon.`
       : `Plans ye hain: ${list}. Konsa plan sahi rahega, main bata dun — ya demo book kar dun?`;
   }
+  // Brain155 visual: Arabic "ما سعر خطة برو؟" got the English
+  // plans list — the visitor's language wins for the framing,
+  // plan names/prices stay exactly as listed.
+  if (opts.language === 'arabic') {
+    return opts.offerDemo === false
+      ? `الخطط هي: ${list}. أخبرني أي خطة تناسبك وسأساعدك في الاختيار.`
+      : `الخطط هي: ${list}. هل أساعدك في اختيار الخطة المناسبة، أم أحجز لك عرضًا تجريبيًا؟`;
+  }
+  if (opts.language === 'urdu') {
+    return opts.offerDemo === false
+      ? `پلان یہ ہیں: ${list}۔ بتائیں کون سا پلان آپ کے لیے صحیح رہے گا، میں مدد کر دیتا ہوں۔`
+      : `پلان یہ ہیں: ${list}۔ کون سا پلان صحیح رہے گا، میں بتا دوں — یا ڈیمو بک کر دوں؟`;
+  }
   return opts.offerDemo === false
     ? `Here are the plans: ${list}. Want help choosing the right one?`
     : `Here are the plans: ${list}. Want help choosing, or shall I book a demo?`;
@@ -1982,7 +2003,7 @@ export function barePriceAskReply(
       : 'Are you asking about rates? Tell me which one you mean and I will give you its listed price.';
   }
   if (capability.trialDemo || capability.vertical === 'saas') {
-    const plans = composePlanPricingReply(knowledge);
+    const plans = composePlanPricingReply(knowledge, { language });
     if (plans) return plans;
     return ru
       ? 'Bata dein konsa plan dekh rahe hain, main us ki listed price bata deta hoon.'
@@ -5083,11 +5104,23 @@ export function singlePlanPriceReply(
   const ru = language === 'roman-urdu'
     || /\b(ki price|sirf|bata do|kitna|kitni)\b/.test(m);
   const plan = plans.find((pl) => pl.name.toLowerCase() === named[0].toLowerCase());
+  // Brain155 visual: Arabic named-plan ask ("ما سعر خطة برو؟")
+  // routes here after normalization — framing follows the
+  // visitor's language, name/price exactly as listed.
   if (!plan) {
     if (!plans.length) return null;
+    if (language === 'arabic') {
+      return `خطة ${named[0]} غير مدرجة هنا — الخطط المدرجة هي ${plans.map((pl) => pl.name).join('، ')}. أخبرني بخطة مدرجة وسأعطيك سعرها.`;
+    }
     return ru
       ? `${named[0]} plan yahan listed nahi hai — listed plans ${plans.map((pl) => pl.name).join(', ')} hain. Kisi listed plan ki price chahiye to bata dein.`
       : `The ${named[0]} plan is not listed here — the listed plans are ${plans.map((pl) => pl.name).join(', ')}. Tell me a listed plan and I will give its price.`;
+  }
+  if (language === 'arabic') {
+    return `سعر خطة ${plan.name} هو $${fmtPlanAmount(plan.amount)}/month. هل تريد معرفة شيء آخر — أم أحجز لك عرضًا تجريبيًا؟`;
+  }
+  if (language === 'urdu') {
+    return `${plan.name} پلان $${fmtPlanAmount(plan.amount)}/month ہے۔ اور کچھ جاننا ہے تو بتائیں — یا ڈیمو بک کر دوں؟`;
   }
   return ru
     ? `${plan.name} $${fmtPlanAmount(plan.amount)}/month hai. Aur kuch janna hai to bata dein — ya demo book kar dun?`
@@ -6084,6 +6117,123 @@ export function haggleReply(
  * for every business type. Cancel/data-retention keeps its own
  * flow.
  */
+/**
+ * Brain153 collect/privacy vocabulary (live 2026-12-24
+ * 16:53 probe, reproduce-first on ab3465ec: 10/14 fresh
+ * same-class paraphrases failed). The class is wider than
+ * the word "collect" + "data": visitors ask with jama /
+ * lete / mangte / take / record, name the fields instead
+ * of saying data (address, phone, naam, email, pata,
+ * maloomat, details), ask why as kis kaam / faida / use
+ * them for, and ask sell/share as bechi jati / kisi ko
+ * dete / pass them to advertisers. Those shapes fell to
+ * phone-number / payment / competitor misreads and junk
+ * retrieval quotes. One shared vocabulary for the primary
+ * handler and every residual below; product asks stay out
+ * (a field/noun or party context is always required, so
+ * "dog food bechte hain", "phone number kya hai" and
+ * "59.95 jama 59.95" never enter the privacy class).
+ */
+const PRIV_NOUN_SRC = '(?:personal\\s+)?(?:data|information|info|maloomat|details)';
+const PRIV_FIELD_SRC = '(?:address|pata|phone|mobile|email|naam|name|number)';
+const PRIV_COLLECT_SRC = '(?:collect\\w*|gather\\w*|jama|lete|leta|leti|mangte|mangta|mangti|take|takes|taken)';
+function privCollectAsk(m: string): boolean {
+  return new RegExp(`\\b${PRIV_COLLECT_SRC}\\b[^?]{0,50}\\b(?:${PRIV_NOUN_SRC}|${PRIV_FIELD_SRC})\\b`).test(m)
+    || new RegExp(`\\b(?:${PRIV_NOUN_SRC}|${PRIV_FIELD_SRC})\\b[^?]{0,50}\\b${PRIV_COLLECT_SRC}\\b`).test(m)
+    || /\brecord\w*\b[^?]{0,40}\b(people|visitors?|customers?|data|information|details|maloomat)\b/.test(m)
+    || /\b(collect\w*|gather\w*|jama)\b[^?]{0,25}\b(why|kyun|kyon)\b/.test(m)
+    || /\b(why|kyun|kyon)\b[^?]{0,40}\b(collect\w*|gather\w*|jama)\b/.test(m)
+    || (/\b(why|kyun|kyon)\b/.test(m)
+      && new RegExp(`\\b(need|chahiye)\\b[^?]{0,40}\\b(?:${PRIV_FIELD_SRC}|${PRIV_NOUN_SRC})\\b`).test(m));
+}
+function privWhyAsk(m: string): boolean {
+  return new RegExp(`\\b(why|kyun|kyon)\\b[^?]{0,40}\\b(?:${PRIV_COLLECT_SRC}|need|chahiye)\\b`).test(m)
+    || new RegExp(`\\b(?:${PRIV_COLLECT_SRC}|chahiye|need)\\b[^?]{0,25}\\b(why|kyun|kyon)\\b`).test(m)
+    || (/\b(kis liye|kis maqsad|kis kaam)\b/.test(m)
+      && new RegExp(`\\b(?:${PRIV_NOUN_SRC}|${PRIV_FIELD_SRC}|${PRIV_COLLECT_SRC})\\b`).test(m))
+    || new RegExp(`\\b${PRIV_NOUN_SRC}\\b[^?]{0,60}\\b(faida|kis kaam|purpose)\\b`).test(m)
+    || new RegExp(`\\b(faida|purpose)\\b[^?]{0,40}\\b${PRIV_NOUN_SRC}\\b`).test(m)
+    || (/\buse[sd]?\b[^?]{0,25}\b(them|it|data|information|details|maloomat)\b[^?]{0,15}\bfor\b/.test(m)
+      // "use them for advertising" is the sell/share half,
+      // not a purpose ask.
+      && !/\bfor\s+(advertising|marketing|ads)\b/.test(m))
+    || /\b(used for|what is it used for|kis kaam aata|kis kaam aati)\b/.test(m)
+    || new RegExp(`\\b${PRIV_FIELD_SRC}\\b[^?]{0,30}\\b(kyun|kis liye)\\b[^?]{0,25}\\b(?:${PRIV_COLLECT_SRC}|chahiye|need)\\b`).test(m);
+}
+function privSellAsk(m: string): boolean {
+  const nounField = `(?:${PRIV_NOUN_SRC}|${PRIV_FIELD_SRC})`;
+  return new RegExp(`\\b(bech\\w*|share\\w*)\\b[^?]{0,50}\\b(?:${nounField}|party|advertis\\w*|companies|kisi|saath)\\b`).test(m)
+    || new RegExp(`\\b(sell|sold)\\b[^?]{0,50}\\b(?:${nounField}|party|advertis\\w*|companies)\\b`).test(m)
+    // "sell/share it" only with a data context in the same
+    // message — a bare "do you sell it?" is a product ask.
+    || (/\b(sell|sold|share\w*|bech\w*)\b[^?]{0,25}\b(it|them)\b/.test(m)
+      && new RegExp(`\\b(?:${nounField}|customers?|visitors?|mera|meri)\\b`).test(m))
+    || new RegExp(`\\b${nounField}\\b[^?]{0,60}\\b(bech\\w*|sell|sold|share\\w*|dete|deta|deti)\\b`).test(m)
+    || /\b(kisi ko|kis ke saath|teesri party|third party)\b[^?]{0,30}\b(bech\w*|dete|deta|share\w*|pass\w*)\b/.test(m)
+    || /\bkisi\b[^?]{0,25}\bko\b[^?]{0,20}\b(dete|deta|deti|bech\w*|share\w*)\b/.test(m)
+    || /\b(teesri party|third party)\b[^?]{0,30}\b(dete|deta|deti)\b/.test(m)
+    || new RegExp(`\\bpass\\w*\\b[^?]{0,30}\\b(?:them|it|${nounField})\\b[^?]{0,30}\\b(advertis\\w*|companies|company|party|anyone|kisi|third|others)\\b`).test(m)
+    || (/\buse[sd]?\b[^?]{0,30}\b(them|it)\b[^?]{0,20}\bfor\b[^?]{0,20}\b(advertising|marketing|ads)\b/.test(m)
+      && new RegExp(`\\b(?:${nounField}|customers?|visitors?)\\b`).test(m));
+}
+/**
+ * Brain155 visual: "how do you sell for me" is the agent selling
+ * ON the visitor's behalf, not selling their data. Compounded
+ * with a collect ask it was misread as the data-sale facet;
+ * standalone it canned-declined. Substance is quoted only from
+ * this tenant's own listed how-it-sells lines; absent a line,
+ * facet-named honest, never an invented sales mechanism.
+ */
+export function isSellForMeAsk(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  // Explicit data object keeps the privacy class ("sell my data",
+  // "do you sell it" beside a data noun).
+  if (/\b(sell|sold|share|bechte|becha)\b[^?]{0,25}\b(my data|personal data|personal information|customer data|mera data|data|information)\b/.test(m)) return false;
+  return /\b(sell|sells|selling)\b[^?]{0,20}\b(for me|for us|on my behalf|on our behalf|for my business|for my shop|for my store)\b/.test(m)
+    || /\bhow\b[^?]{0,30}\b(sell|selling)\b/.test(m) && /\b(for me|for us|my products?|my services?)\b/.test(m)
+    || /\b(help me sell|help us sell|sell more for)\b/.test(m)
+    || /\b(mere liye|hamare liye)\b[^?]{0,30}\b(bechta|bechti|bechte|bechna|bech)\b/.test(m)
+    || /\b(bechta|bechti|bechte|bechna)\b[^?]{0,30}\b(mere liye|hamare liye|kaise|kese)\b/.test(m)
+    || /\b(meri|hamari)\b[^?]{0,25}\b(sales?|bikri)\b[^?]{0,25}\b(badhaye|barhaye|badhata|kaise|kese|madad)\b/.test(m);
+}
+
+export function sellForMeSegment(
+  knowledge: string,
+  language?: string,
+): string {
+  const ru = language === 'roman-urdu';
+  const kb = filterToolPageKnowledge(knowledge || '', 'how the agent sells');
+  const line = kbUnitsSemi(kb)
+    .map((raw) => raw.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}]\s*/, '')
+      .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, ''))
+    .find((l) => l.length >= 25 && l.length <= 320 && !/\?/.test(l)
+      && /\b(agent|assistant|widget)\b/i.test(l)
+      && /\b(answers?|recommends?|handles?|captures?|books?|qualif\w*|follow[- ]?up)\b/i.test(l)
+      && /\b(visitor|lead|demo|appointment|product|plan|objection|question)\b/i.test(l)
+      && !/\b(do not sell|never sell|personal data)\b/i.test(l));
+  if (line) {
+    return ru
+      ? `Aap ke liye bechne mein madad is tarah listed hai: ${line}.`
+      : `How it helps sell for you is listed here: ${line}.`;
+  }
+  return ru
+    ? 'Aap ke liye bechne ka exact tareeqa yahan listed nahi hai, is liye main koi mechanism invent nahi karunga — team se confirm kar dein.'
+    : 'Exactly how it would sell for you is not listed here, so I will not invent a mechanism — please let the team confirm.';
+}
+
+export function sellForMeReply(
+  message: string,
+  capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
+  knowledge: string,
+  language?: string,
+): string | null {
+  if (!isSellForMeAsk(message)) return null;
+  // A store visitor asking how WE sell is not this class; the
+  // sell-for-me mechanism belongs to agent/SaaS-shaped tenants.
+  if (capability.ordering && !capability.trialDemo) return null;
+  return sellForMeSegment(knowledge, language);
+}
+
 export function privacyDataReply(
   message: string,
   capability: { vertical?: string; trialDemo?: boolean; ordering?: boolean },
@@ -6115,7 +6265,14 @@ export function privacyDataReply(
     || /\b(opt[- ]?out|do not track)\b/.test(m)
     || /\b(delete|erase|export)\b[^?]{0,30}\b(my data|personal data|personal information|mera data|data)\b/.test(m)
     || /\b(data|information)\b[^?]{0,30}\b(delete|erase|export|mitana)\b/.test(m)
-    || /\b(kya|konsa|konsi|kaunsa|kaunsi)\b[^?]{0,25}\b(data|information)\b[^?]{0,25}\b(collect|lete|leta|leti|rakhte)\b/.test(m);
+    || /\b(kya|konsa|konsi|kaunsa|kaunsi)\b[^?]{0,25}\b(data|information)\b[^?]{0,25}\b(collect|lete|leta|leti|rakhte)\b/.test(m)
+    // Brain153: jama/lete/mangte/take/record collect
+    // wordings, field-named asks with no word "data",
+    // kis kaam/faida why wordings, bechi/dete/pass
+    // sell-share wordings — same privacy class.
+    || privCollectAsk(m) || privWhyAsk(m) || privSellAsk(m)
+    || /\b(data|information|maloomat|details)\b[^?]{0,40}\b(mehfooz|mahfooz|safe|secure)\b/.test(m)
+    || (/\bkitni der\b/.test(m) && /\b(data|maloomat|rakhte|rakhta|store)\b/.test(m));
   if (!privacyAsk) return null;
   const ru = language === 'roman-urdu'
     || /\b(kahan|rehta|rehti|hai kya|sach batao)\b/.test(m);
@@ -6165,11 +6322,18 @@ export function privacyDataReply(
   // deletion promise or opt-out mechanism. Plain
   // safe/store asks keep the generic quoted path below.
   {
-    const ruF = ru || /\b(kya|hai|mera|meri|karte|bechte|kitni|kar sakta|sakti)\b/.test(m);
-    const facetLine = (re: RegExp): string | null => {
+    const ruF = ru || /\b(kya|hai|mera|meri|karte|bechte|bechi|kitni|kar sakta|sakti|jama|maloomat|lete|mangte|kis kaam|faida|pata)\b/.test(m);
+    const childrenAsk153 = /\b(children|child|bachon|bachay|kids?)\b/.test(m);
+    const facetLine = (re: RegExp, skipChildren = false): string | null => {
       for (const raw of kbUnitsSemi(kb)) {
         const line = raw.replace(/^[\s\-*#>]+/, '').replace(/^\[[^\]]{1,80}]\s*/, '')
           .replace(/\s+/g, ' ').trim().replace(/[.:]+$/, '');
+        // Brain153: the children's-data sentence carries
+        // "collect" and sits before the substantive sources
+        // line in store policies — it must never be quoted
+        // as the collect substance unless children were asked.
+        if (skipChildren && !childrenAsk153
+          && /\b(children|child|under (?:the )?age|under \d+|do not knowingly collect|not directed at children|not intended to be used by children)\b/i.test(line)) continue;
         if (line.length >= 15 && line.length <= 300 && !/\?/.test(line)
           && !/\b(billed|billing|per month|setup fee)\b/i.test(line)
           && !/\b(follow links|sites not affiliated|not affiliated or controlled|third[- ]party (sites|links|websites)|review their privacy|not responsible for the privacy|privacy or security of such sites)\b/i.test(line)
@@ -6177,26 +6341,31 @@ export function privacyDataReply(
       }
       return null;
     };
-    type Facet = { when: boolean; re: RegExp; en: string; ru: string };
+    type Facet = { when: boolean; re: RegExp; en: string; ru: string; skipChildren?: boolean };
     const facets: Facet[] = [
-      { when: /\b(collect|collects|collected|collection|gather)\b/.test(m),
-        re: /\b(collect|collects|collected)\b[^.]*\b(personal|information|data|name|email|address|details)\b/i,
-        en: 'What personal data is collected', ru: 'Kya personal data collect hota hai' },
+      { when: /\b(collect|collects|collected|collection|gather)\b/.test(m) || privCollectAsk(m),
+        re: /\b(collect|collects|collected)\b[^.]*\b(personal|information|data|name|email|address|details|account)\b/i,
+        en: 'What personal data is collected', ru: 'Kya personal data collect hota hai', skipChildren: true },
       // Brain144: "What personal information do you collect
       // and why?" (live homepage + WagBreeze shape) — the
       // why/purpose half had no facet, so it vanished into
       // the collect decline. Purpose quoted only from a
       // listed collect/use-for line; never invented.
-      { when: /\b(why|purpose|for what|kis liye|kis maqsad|kyun collect|kyon collect)\b/.test(m)
-          && /\b(collect|collects|collected|data|information)\b/.test(m),
-        re: /\b(collect\w*|use|used|using)\b[^.]*\b(to|for)\b[^.]*\b(process|arrange|deliver\w*|fulfil\w*|provide|improve|manage|complete|send|respond|support|operate|run|personalise|personalize)\b|\b(purpose|used for|use it to|we use)\b[^.]*\b(data|information|order|deliver\w*|service)\b/i,
+      { when: (/\b(why|purpose|for what|kis liye|kis maqsad|kyun collect|kyon collect)\b/.test(m)
+          && /\b(collect|collects|collected|data|information)\b/.test(m)) || privWhyAsk(m),
+        re: /\b(collect\w*|use|used|using)\b[^.]*\b(to|for)\b[^.]*\b(process|arrange|deliver\w*|fulfil\w*|provide|improve|manage|complete|send|respond|support|operate|run|personalise|personalize|communicate|respond)\b|\b(purpose|used for|use it to|we use)\b[^.]*\b(data|information|order|deliver\w*|service)\b/i,
         en: 'Why it is collected (the purpose)', ru: 'Kis liye collect hota hai (purpose)' },
-      { when: /\b(sell|sold|sale|share|shared|bechte|becha)\b/.test(m)
-          && /\b(data|information|it|mera)\b/.test(m),
-        re: /\b(do not sell|never sell|not sold|do not share|never share|not share|no sale)\b[^.]*\b(data|information)\b|\b(data|information)\b[^.]*\b(do not sell|never sold|not sold|do not share|not shared)\b/i,
+      { when: ((/\b(sell|sold|sale|share|shared|bechte|becha)\b/.test(m)
+          && /\b(data|information|it|mera)\b/.test(m)) || privSellAsk(m))
+          // Brain155: "sell for me" beside a collect ask is the
+          // agent selling on the visitor's behalf, never the
+          // data-sale facet.
+          && !isSellForMeAsk(m),
+        re: /\b(do not sell|never sell|not sold|do not share|never share|not share|no sale|never pass|do not pass)\b[^.]*\b(data|information|details|personal)\b|\b(data|information|details)\b[^.]*\b(do not sell|never sold|not sold|do not share|not shared)\b/i,
         en: 'Selling or sharing personal data', ru: 'Personal data bechna ya share karna' },
       { when: /\b(data retention|retention|retain|retained)\b/.test(m)
-          || /\bhow long\b[^?]{0,40}\b(keep|kept|retain|store|stored|data)\b/.test(m),
+          || /\bhow long\b[^?]{0,40}\b(keep|kept|retain|store|stored|data)\b/.test(m)
+          || (/\bkitni der\b/.test(m) && /\b(data|maloomat|rakhte|rakhta|store)\b/.test(m)),
         re: /\b(retention|retained|retain|kept while|kept for|stored for|not automatically purged)\b/i,
         en: 'How long data is retained', ru: 'Data kitni der retain/keep hota hai' },
       { when: /\b(delete|erase|export|mitana)\b/.test(m)
@@ -6213,7 +6382,7 @@ export function privacyDataReply(
       const parts: string[] = [];
       const used = new Set<string>();
       for (const f of facets) {
-        const line = facetLine(f.re);
+        const line = facetLine(f.re, !!f.skipChildren);
         // Brain144: one listed line can cover two facets
         // (collect + why in a single sentence) — name the
         // second facet as covered by it, never re-quote it.
@@ -6241,7 +6410,7 @@ export function privacyDataReply(
         ];
         for (const re of probes) {
           if (parts.length >= 3) break;
-          const line = facetLine(re);
+          const line = facetLine(re, /collect/.test(re.source));
           if (line && !used.has(line.toLowerCase())) {
             used.add(line.toLowerCase());
             parts.push(ruF ? `Yahan ye listed hai: ${line}.`
@@ -6258,8 +6427,8 @@ export function privacyDataReply(
       // Brain132 facet return dropped the safe half that
       // team4's compound-half fix names below. Quote a
       // listed security line, else honest not-listed.
-      if (/\b(safe|secure|security)\b/.test(m)
-        && !/\b(safe|secure|security|encrypt\w*|protected)\b/i.test(parts.join(' '))) {
+      if (/\b(safe|secure|security|mehfooz|mahfooz)\b/.test(m)
+        && !/\b(safe|secure|security|encrypt\w*|protected|mehfooz)\b/i.test(parts.join(' '))) {
         const secLine = facetLine(/\b(encrypt\w*|secure|security|protected|protection)\b[^.]*\b(data|information|servers?)\b|\b(data|information)\b[^.]*\b(encrypt\w*|secure|protected)\b/i);
         parts.push(secLine
           ? (ruF ? `Data safety/security — yahan ye listed hai: ${secLine}.`
@@ -6267,6 +6436,9 @@ export function privacyDataReply(
           : (ruF ? 'Data safe/security ki exact tafseel yahan listed nahi hai, is liye main koi security dawa invent nahi karunga.'
                  : 'The exact data safety/security detail is not listed here, so I will not invent a security claim.'));
       }
+      // Brain155: the sell-for-me half of a collect compound
+      // gets its own listed substance, not the data-sale facet.
+      if (isSellForMeAsk(m)) parts.push(sellForMeSegment(knowledge, language));
       const suffix = ruF
         ? ' Exact privacy tafseel team confirm kar degi — chahein to main aap ko team se connect kar dun?'
         : ' The team can confirm the exact privacy details — want me to connect you with them?';
@@ -15506,11 +15678,27 @@ export function everydayParaphraseReply(
     if (/\b(invoice|raseed|receipt)\b/.test(m)
       && !/\btax return\b/.test(m)) {
       const line = kbLine(/\b(invoice|receipt)\b/i);
-      if (line) return ru ? `Invoice ke baray mein yahan ye listed hai: ${line}.`
-        : `On invoices, here is what is listed: ${line}.`;
+      // Brain154: "aapka ABN number kya hai, invoice par
+      // likhna hai" — ABN identity half beside the invoice
+      // purpose was dropped (then misframed as registration
+      // service downstream). Answer the ABN half first:
+      // listed number quoted, else honest not-listed.
+      const abnIdentity = /\babn\b/.test(m)
+        && !/\b(registration|register|karwana|karwa)\b/.test(m);
+      const abnBit = abnIdentity
+        ? (() => {
+            const abn = kb.match(/\bABN[:\s]*([0-9][0-9 ]{9,14}[0-9])\b/i)?.[1];
+            if (abn) return ru ? `ABN yahan ye listed hai: ${abn}. ` : `The listed ABN is ${abn}. `;
+            return ru
+              ? 'ABN number yahan listed nahi hai, is liye main koi number invent nahi karunga. '
+              : 'An ABN number is not listed here, so I will not invent one. ';
+          })()
+        : '';
+      if (line) return ru ? `${abnBit}Invoice ke baray mein yahan ye listed hai: ${line}.`
+        : `${abnBit}On invoices, here is what is listed: ${line}.`;
       return ru
-        ? 'Order ke baad tax invoice (GST invoice/receipt) milta hai ya nahi, ye yahan listed nahi hai, is liye main invoice ka wada nahi kar sakta. Apna order number bhej dein, team confirm kar degi ke invoice bheja ja sakta hai ya nahi.'
-        : 'Whether a tax invoice/receipt is provided after ordering is not listed here, so I cannot promise one. Send your order number and the team will confirm whether an invoice can be issued.';
+        ? `${abnBit}Order ke baad tax invoice (GST invoice/receipt) milta hai ya nahi, ye yahan listed nahi hai, is liye main invoice ka wada nahi kar sakta. Apna order number bhej dein, team confirm kar degi ke invoice bheja ja sakta hai ya nahi.`
+        : `${abnBit}Whether a tax invoice/receipt is provided after ordering is not listed here, so I cannot promise one. Send your order number and the team will confirm whether an invoice can be issued.`;
     }
     if (/\b(subscription|auto[- ]?ship|recurring order|har mahine (bhej|deliver|ship))\b/.test(m)) {
       const line = kbLine(/\b(subscription|auto[- ]?ship|recurring)\b/i);
@@ -21697,10 +21885,20 @@ export function compoundTwoQuestionCompletion(
   // and "price kya hai? shipping alag? exchange policy?"
   // are compounds too — no aur/and/comma, every half but
   // one dropped live-shape.
-  if (!/\b(aur|and|also|dono|both)\b|[,;+]|\?[^?]*\?/i.test(msg)) return null;
+  // Brain154: alternative compounds ("paisay wapas milenge
+  // ya sirf size change hoga?" / "refund or exchange
+  // only?") are compounds too — the or/ya half was dropped.
+  if (!/\b(aur|and|also|dono|both|ya|or)\b|[,;+]|\?[^?]*\?/i.test(msg)) return null;
   // Comparison and quantity-total compounds have their own
   // composers (plan/product compare, pack + multi-item totals).
-  if (/\b(vs\.?|versus|farq|compare|comparison|difference)\b/i.test(msg)) return null;
+  // Brain154: a comparison beside a non-comparison facet
+  // ("Starter aur Pro mein farq, demo bina card diye?") —
+  // the comparison composer answered its half and the
+  // demo/card half dropped. Proceed then; the comparison
+  // itself enters topics below so one extra facet suffices.
+  const comparisonAsk = /\b(vs\.?|versus|farq|compare|comparison|difference)\b/i.test(msg);
+  if (comparisonAsk
+    && !/\b(demo|card|cancel|install|embed|privacy|shipping|exchange|refund|trial|setup)\b/i.test(msg)) return null;
   // "dono batao" alone is not a total ("hammock ki price aur
   // weight limit dono batao" is price + spec, brain71) — only
   // total/combined semantics keep the quantity path exclusive.
@@ -21738,7 +21936,11 @@ export function compoundTwoQuestionCompletion(
   const units = kbLines(kb)
     .flatMap((line) => line.split(/(?<=[.!?])\s+(?=[A-Z\[])/))
     .map((u) => u.replace(/^\s*\[[^\]]*\]\s*/, '').trim())
-    .filter((u) => u.length >= 8 && u.length <= 280 && !/https?:\/\//i.test(u));
+    // Brain154: scraped nav junk ("Shop products View cart
+    // Prices in AUD Returns policy applies.") is never a
+    // substantive quote for any facet.
+    .filter((u) => u.length >= 8 && u.length <= 280 && !/https?:\/\//i.test(u)
+      && !/\b(view cart|add to cart|prices in (aud|usd|gbp|eur))\b/i.test(u));
   const quote = (re: RegExp): string | null => {
     const unit = units.find((u) => re.test(u));
     if (!unit) return null;
@@ -21756,6 +21958,16 @@ export function compoundTwoQuestionCompletion(
   const add = (key: string, asked: boolean, covered: boolean, segment: string | null) => {
     if (asked) topics.push({ key, asked, covered, segment });
   };
+  // Brain154: comparison half of a comparison+facet compound
+  // counts as a topic (its own composer answers it; segment
+  // null so it is never appended here), letting the extra
+  // facet (demo/card/cancel...) complete beside it.
+  if (comparisonAsk) {
+    add('comparison', true,
+      /\b(farq|difference|muqabla|compare|cheaper|sasta)\b/i.test(answer)
+        || (answer.match(/\$\s?\d/g) || []).length >= 2,
+      null);
+  }
   // Named-thing price half (salon haircut, restaurant pizza,
   // real-estate rent, store mat): only when the composed answer
   // carries no money amount at all, so a priced first half is
@@ -21913,12 +22125,15 @@ export function compoundTwoQuestionCompletion(
       || honest('Refund kitne din mein account mein aata hai, ye timing',
         'How many days a refund takes to arrive'));
   add('cardRequirement',
-    /\b(credit card|card lazmi|card required|card chahiye)\b/i.test(ask),
-    /\bcard\b/i.test(answer),
+    // Brain154: "demo bina card diye?" / "without giving a
+    // card" / "card dena lazmi hai kya" are the same facet.
+    /\b(credit card|card lazmi|card required|card chahiye|bina card|without[^?]{0,20}card|card diye|card dena|card lagana|no card)\b/i.test(ask),
+    /\bcard\b/i.test(answer)
+      && /\b(no credit card|no card|bina card|not required|required|listed nahi|not listed|lazmi nahi)\b/i.test(answer),
     quoted('Card requirement ke baray mein', 'On the card requirement',
-      /\b(credit card|card required|no card|without a card)\b/i)
-      || honest('Signup par card lagana pare ga ya nahi, ye card requirement',
-        'Whether a card is required at signup'));
+      /\b(no credit card|no card required|without a card|card is not required|credit card required|credit card|card required)\b/i)
+      || honest('Signup/demo par card lagana pare ga ya nahi, ye card requirement',
+        'Whether a card is required for signup/demo'));
   add('coding',
     /\bcoding\b/i.test(ask),
     /\bcoding\b/i.test(answer),
@@ -21944,17 +22159,17 @@ export function compoundTwoQuestionCompletion(
   // facet so the later privacy residual dedupes against it.
   {
     const facetAsks: Array<{ asked: boolean; coveredRe: RegExp; en: string; ru: string }> = [
-      { asked: /\b(sell|sold|share|shared|bechte|becha)\b/i.test(ask)
-          && /\b(data|information|it|mera)\b/i.test(ask),
-        coveredRe: /\b(sell|sold|bech)/i,
+      { asked: (/\b(sell|sold|share|shared|bechte|becha)\b/i.test(ask)
+          && /\b(data|information|it|mera)\b/i.test(ask)) || privSellAsk(ask.toLowerCase()),
+        coveredRe: /\b(sell|sold|bech|share|pass)/i,
         en: 'selling or sharing personal data', ru: 'personal data bechna ya share karna' },
       { asked: /\b(safe|secure|security)\b/i.test(ask)
           && /\b(data|information|privacy)\b/i.test(ask),
         coveredRe: /\b(safe|security|secure|encrypt)/i,
         en: 'data safety/security', ru: 'data safe/security' },
-      { asked: /\b(collect|collects|collected|gather)\b/i.test(ask)
-          && /\b(data|information)\b/i.test(ask),
-        coveredRe: /\bcollect/i,
+      { asked: (/\b(collect|collects|collected|gather)\b/i.test(ask)
+          && /\b(data|information)\b/i.test(ask)) || privCollectAsk(ask.toLowerCase()),
+        coveredRe: /\b(collect|jama)/i,
         en: 'what personal data is collected', ru: 'kya personal data collect hota hai' },
       // Brain150 (brain82 pre-existing fail): "customer
       // data confidential rahega kya, aur Pro kitna hai?"
@@ -21963,9 +22178,9 @@ export function compoundTwoQuestionCompletion(
       { asked: /\bconfidential\w*\b/i.test(ask),
         coveredRe: /\bconfidential/i,
         en: 'confidentiality of your data', ru: 'data confidential rehna' },
-      { asked: /\b(why|purpose|for what|kis liye|kis maqsad)\b/i.test(ask)
-          && /\b(collect|data|information)\b/i.test(ask),
-        coveredRe: /\b(why|purpose|kis liye)/i,
+      { asked: (/\b(why|purpose|for what|kis liye|kis maqsad)\b/i.test(ask)
+          && /\b(collect|data|information)\b/i.test(ask)) || privWhyAsk(ask.toLowerCase()),
+        coveredRe: /\b(why|purpose|kis liye|used to|used for)/i,
         en: 'why it is collected (the purpose)', ru: 'kis liye collect hota hai (purpose)' },
     ].filter((f) => f.asked);
     if (facetAsks.length) {
@@ -22018,8 +22233,13 @@ export function compoundTwoQuestionCompletion(
   add('demo',
     /\bdemo\b/i.test(ask),
     /\bdemo\b/i.test(answer),
-    ru ? 'Demo ki request main yahin note kar deta hoon — naam bata dein, team confirm karegi.'
-      : 'I can note the demo request here — tell me your name and the team will confirm.');
+    // Brain154: beside a comparison the demo half needs its
+    // listed substance (book/request route), not only a
+    // capture prompt; capture prompt stays the fallback.
+    quoted('Demo ke baray mein', 'On the demo',
+      /\bdemo\b[^.]{0,90}\b(book|request|see|watch|available)\b|\b(book|watch)\b[^.]{0,40}\bdemo\b/i)
+      || (ru ? 'Demo ki request main yahin note kar deta hoon — naam bata dein, team confirm karegi.'
+        : 'I can note the demo request here — tell me your name and the team will confirm.'));
   add('shipping',
     /\b(shipping|postage)\b/i.test(ask)
       || /\bdelivery\b[^?]{0,30}\b(free|charges?|kitne)\b/i.test(ask),
@@ -22048,13 +22268,39 @@ export function compoundTwoQuestionCompletion(
   // Own-KB quote when a line covers it, facet-named honest
   // otherwise — never an invented policy/step/claim.
   add('exchangeReturn',
-    /\b(exchange|return|wapas|badal|tabdeel)\b/i.test(ask)
+    // Brain154: "swap it for another size" / "sirf size
+    // change hoga" are exchange asks; "paisay wapas" is the
+    // refund half, not exchange.
+    (/\b(exchange|return|badal|tabdeel|swap)\b/i.test(ask)
+      || /\bsize change\b/i.test(ask)
+      || /\bwapas\b/i.test(ask.replace(/\b(paisay|paisa|money)\s+wapas\b/gi, '')))
       && !/\b(return postage|replacement ships)\b/i.test(ask),
+    // Brain154: bare "Returns policy applies" nav junk is
+    // not coverage — substance (days/postage/replacement)
+    // or a facet-named honest is.
     /\b(exchange|return|wapas)\b/i.test(answer)
-      && /\b(\d+\s*(days|din)|postage|listed|policy)\b/i.test(answer),
+      && /\b(\d+\s*(days|din)|postage|replacement|listed nahi|not listed)\b/i.test(answer),
+    // Brain154: prefer the substantive wrong-size exchange
+    // line over any policy-applies junk sentence.
     quoted('Exchange/return ke baray mein', 'On exchange/returns',
-      /\b(exchange|return|returns)\b[^.]{0,90}\b(within|days|postage|policy)\b/i)
+      /\b(wrong[- ]size|size)\b[^.]{0,60}\bexchange\b[^.]{0,60}\b(within|\d+\s*days)\b|\bexchange\b[^.]{0,60}\bwithin\s+\d+\s*days\b/i)
+      || quoted('Exchange/return ke baray mein', 'On exchange/returns',
+        /\b(exchange|returns?)\b[^.]{0,90}\b(within|\d+\s*days|postage)\b/i)
       || honest('Exchange/return policy ki tafseel', 'Exchange/return policy details'));
+  // Brain154 refund-vs-exchange: change-of-mind half beside
+  // a size-exchange half (either order). One primary handler
+  // answered one side and dropped the other.
+  add('changeOfMindRefund',
+    /\b(change of mind|pasand na aye|pasand nahi aya|pasand na aya|dil bhar|mann badal)\b/i.test(ask)
+      || (/\b(refund|paisay wapas|paisa wapas|money back)\b/i.test(ask)
+        && /\b(exchange|size change|badal|swap)\b/i.test(ask)),
+    /\bchange.of.mind\b/i.test(answer)
+      || (/\brefund\b/i.test(answer)
+        && /\b(do not offer|nahi mil|no .*refund|listed nahi|not listed)\b/i.test(answer)),
+    quoted('Change of mind/refund ke baray mein', 'On change-of-mind refunds',
+      /\bchange of mind\b[^.]{0,120}\b(refund|return|do not|not offer|no)\b|\b(do not offer|no)\b[^.]{0,60}\bchange.of.mind\b/i)
+      || honest('Change of mind par refund/return ki tafseel',
+        'Change-of-mind refund/return details'));
   add('install',
     /\b(install|embed|setup|set up|lagana|lagayen|widget lagana)\b/i.test(ask),
     /\bembed snippet\b/i.test(answer) && /\b(paste|copy|steps)\b/i.test(answer),
@@ -22127,7 +22373,11 @@ export function compoundTwoQuestionCompletion(
     // undo that (brain141/147 pricing dump, weekend
     // dispatch on a VR hours ask).
     missing = missing.filter((t) =>
-      ['namedPrice', 'shipping', 'exchangeReturn', 'privacy', 'privacyFacet']
+      // Brain154: demo/card beside a comparison and the
+      // change-of-mind half of refund-vs-exchange are the
+      // same dropped-half class a replace completer strips.
+      ['namedPrice', 'shipping', 'exchangeReturn', 'privacy', 'privacyFacet',
+        'demo', 'cardRequirement', 'changeOfMindRefund']
         .includes(t.key)
       && !(t.key === 'namedPrice'
         && /\bFree \$0\/month\b[^.]*\bStarter \$29\b/i.test(t.segment as string)
@@ -25013,10 +25263,10 @@ export function privacySecurityCompletion(
       kbRe: /\b(training|train)\b[^.]*\b(data|conversations?|not used|never used|do not use)\b|\b(not|never) used for training\b/i,
       labelRu: 'Data/chats AI training mein use hona',
       labelEn: 'Whether data/chats are used for AI training' },
-    { when: /\b(data|information)\b/i.test(msg)
-        && /\b(bechte|becha|sell|sold|sale)\b/i.test(msg),
-      keyAll: [/bech|sell|sold|third/i],
-      kbRe: /\b(do not sell|never sell|not sold|no sale)\b[^.]*\b(data|information)\b|\b(data|information)\b[^.]*\b(do not sell|never sold|not sold)\b/i,
+    { when: (/\b(data|information)\b/i.test(msg)
+        && /\b(bechte|becha|sell|sold|sale)\b/i.test(msg)) || privSellAsk(msg.toLowerCase()),
+      keyAll: [/bech|sell|sold|share|pass|advertis|third|party/i],
+      kbRe: /\b(do not sell|never sell|not sold|no sale|do not share|never share|not shared)\b[^.]*\b(data|information|details|personal)\b|\b(data|information|details)\b[^.]*\b(do not sell|never sold|not sold|do not share|not shared)\b/i,
       labelRu: 'Data third party ko bechna',
       labelEn: 'Selling data to third parties' },
     { when: /\bcard\b/i.test(msg)
@@ -25080,12 +25330,12 @@ export function privacySecurityCompletion(
     // own-KB line, or the facet-named honest when no line
     // covers it. Never an invented collection list,
     // retention period or opt-out mechanism.
-    { when: /\b(collect|collects|collected|collection)\b/i.test(msg)
-        && /\b(data|information)\b/i.test(msg),
+    { when: (/\b(collect|collects|collected|collection)\b/i.test(msg)
+        && /\b(data|information)\b/i.test(msg)) || privCollectAsk(msg.toLowerCase()),
       // Brain144: bare "collected" in a why/purpose sentence
       // must not mask a missing collect substance half.
       keyAll: [/collect/i, /listed|name|email|address|information|data|account|device|cookies/i],
-      kbRe: /\b(collect|collects|collected)\b[^.]*\b(personal|information|data|name|email|address|details)\b/i,
+      kbRe: /\b(collect|collects|collected)\b[^.]*\b(personal|information|data|name|email|address|details|account)\b/i,
       labelRu: 'Kya personal data collect hota hai',
       labelEn: 'What personal data is collected' },
     { when: /\b(data retention|retention|retain|retained)\b/i.test(msg)
@@ -25118,10 +25368,10 @@ export function privacySecurityCompletion(
       kbRe: /\b(encrypt\w*|secure|security|protected|protection)\b[^.]*\b(data|information|servers?)\b|\b(data|information)\b[^.]*\b(encrypt\w*|secure|protected)\b/i,
       labelRu: 'Data safe/security ki tafseel',
       labelEn: 'Data safety/security' },
-    { when: /\b(why|purpose|for what|kis liye|kis maqsad)\b/i.test(msg)
-        && /\b(collect|collects|collected|data|information)\b/i.test(msg),
+    { when: (/\b(why|purpose|for what|kis liye|kis maqsad)\b/i.test(msg)
+        && /\b(collect|collects|collected|data|information)\b/i.test(msg)) || privWhyAsk(msg.toLowerCase()),
       keyAll: [/why|purpose|kis liye/i],
-      kbRe: /\b(collect\w*|use|used|using)\b[^.]*\b(to|for)\b[^.]*\b(process|arrange|deliver\w*|fulfil\w*|provide|improve|manage|complete|send|respond|support|operate|run|personalise|personalize)\b|\b(purpose|used for|use it to|we use)\b[^.]*\b(data|information|order|deliver\w*|service)\b/i,
+      kbRe: /\b(collect\w*|use|used|using)\b[^.]*\b(to|for)\b[^.]*\b(process|arrange|deliver\w*|fulfil\w*|provide|improve|manage|complete|send|respond|support|operate|run|personalise|personalize|communicate)\b|\b(purpose|used for|use it to|we use)\b[^.]*\b(data|information|order|deliver\w*|service)\b/i,
       labelRu: 'Kis liye collect hota hai (purpose)',
       labelEn: 'Why it is collected (the purpose)' },
   ].filter((x) => x.when);
@@ -27052,7 +27302,16 @@ export function legalAccountingFinanceCompletion(
       keyAll: [/audit/i],
       kbRe: /\baudit services are\b|\baudits are\b/i,
       ...L('Audit services accountant se', 'Audit services from an accountant') },
-    { when: /\bABN\b/i.test(msg) || /\bGST registration\b/i.test(msg),
+    // Brain154: an ABN identity ask ("aapka ABN number kya
+    // hai, invoice par likhna hai") is not a registration
+    // service ask — it was misframed "ABN aur GST
+    // registration karwana listed nahi" and a listed ABN
+    // was never quoted. Service shape only on explicit
+    // registration/service intent; identity asks keep the
+    // identity handler (listed quote or honest not-listed).
+    { when: /\bGST registration\b/i.test(msg)
+        || (/\bABN\b/i.test(msg)
+          && /\b(registration|register|karwana|karwa|apply|help|service|setup|set up)\b/i.test(msg)),
       keyAll: [/ABN/i, /GST registration/i],
       kbRe: /\bABN and GST registration\b/i,
       ...L('ABN aur GST registration karwana', 'ABN and GST registration help') },
@@ -38728,21 +38987,30 @@ export function brain151ResidualCompletion(
     }
   }
 
-  // 4. Collect-why substance (take/gather wordings too).
-  const collectAsk = /\b(collect|collects|collected|take|takes|gather|store|lete|leta|collect karte)\b/i.test(msg)
-    && /\b(data|information|info|personal)\b/i.test(msg);
-  const whyAsk = /\b(why|purpose|for what|kyun|kis liye|kis maqsad)\b/i.test(msg)
-    && /\b(collect|data|information|info|lete)\b/i.test(msg);
+  // 4. Collect-why substance (take/gather wordings too;
+  // Brain153: jama/maloomat/field-named/kis kaam/faida
+  // wordings are the same class).
+  const collectAsk = (/\b(collect|collects|collected|take|takes|gather|store|lete|leta|collect karte)\b/i.test(msg)
+    && /\b(data|information|info|personal)\b/i.test(msg)) || privCollectAsk(lower);
+  const whyAsk = (/\b(why|purpose|for what|kyun|kis liye|kis maqsad)\b/i.test(msg)
+    && /\b(collect|data|information|info|lete)\b/i.test(msg)) || privWhyAsk(lower);
   if (collectAsk || whyAsk) {
     const sentences = kb.split(/\n|(?<=[.!?])\s+/)
       .map((s) => s.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
       .filter((s) => s.length > 12 && !/^(product|price|variant):/i.test(s));
-    const hasSubstance = /account data|conversation data|lead details|name, email/i.test(answer);
-    const hasPurpose = /used to|purpose|operate the service|deliver replies|run the account/i.test(answer)
+    // Brain153: a facet-named honest collect sentence is
+    // already covered — appending a second honest collect
+    // sentence duplicated the facet and tripped the
+    // Brain152 ordering recompose, which dropped the why.
+    const hasSubstance = (/account data|conversation data|lead details|name, email|personal information|following sources|directly from you|we collect/i.test(answer)
+      || /kya personal data collect hota hai|what personal data is collected/i.test(answer))
+      && !cannedRe.test(answer);
+    const hasPurpose = /used to|used for|purpose|operate the service|deliver replies|run the account|process your order|arrange delivery|fulfil your order|kis liye collect|why it is collected/i.test(answer)
       && !cannedRe.test(answer);
     if (collectAsk && !hasSubstance) {
       const line = [...sentences].reverse().find((s) =>
-        /\bcollect\w*\b[^.]*\b(account|name|email|personal|information|data|details)\b/i.test(s));
+        /\bcollect\w*\b[^.]*\b(account|name|email|personal|information|data|details)\b/i.test(s)
+        && !/\b(children|child|do not knowingly collect|not directed at children|not intended to be used by children)\b/i.test(s));
       parts.push(line
         ? (ru ? `Kya personal data collect hota hai — yahan ye listed hai: ${/[.!?]$/.test(cleanQuote(line)) ? cleanQuote(line) : `${cleanQuote(line)}.`}`
               : `What personal data is collected — this is listed here: ${/[.!?]$/.test(cleanQuote(line)) ? cleanQuote(line) : `${cleanQuote(line)}.`}`)
@@ -38752,11 +39020,19 @@ export function brain151ResidualCompletion(
     }
     if (whyAsk && !hasPurpose) {
       const line = [...sentences].reverse().find((s) =>
-        /\b(used to|used for|purpose)\b[^.]*\b(deliver|operate|run|provide|process|send|respond|service|account)\b/i.test(s));
+        /\b(use|used|using|purpose)\b[^.]*\b(to|for)\b[^.]*\b(deliver|operate|run|provide|process|arrange|fulfil|send|respond|communicate|service|account|order)\b/i.test(s));
       if (line) {
         parts.push(ru
           ? `Kis liye collect hota hai (purpose) — yahan ye listed hai: ${/[.!?]$/.test(cleanQuote(line)) ? cleanQuote(line) : `${cleanQuote(line)}.`}`
           : `Why it is collected (the purpose) — this is listed here: ${/[.!?]$/.test(cleanQuote(line)) ? cleanQuote(line) : `${cleanQuote(line)}.`}`);
+        if (cannedRe.test(answer)) stripBase = true;
+      } else if (!/kis liye|why it is collected|purpose/i.test(answer)) {
+        // Brain153: no listed purpose line — name the why
+        // half honestly instead of dropping it (language+
+        // collect compounds never reach the primary facet).
+        parts.push(ru
+          ? 'Kis liye collect hota hai (purpose) — ye yahan listed nahi hai, is liye main andaza nahi lagaunga.'
+          : 'Why it is collected (the purpose) — that is not listed here, so I will not guess.');
         if (cannedRe.test(answer)) stripBase = true;
       }
     }
@@ -39052,10 +39328,12 @@ export function brain152ResidualCompletion(
   }
 
   // 2. Collect (+sell) ordering: substantive collect first.
-  const collectAsk = /\b(collect|collects|collected|gather)\b/i.test(msg)
-    && /\b(data|information|info|personal)\b/i.test(msg);
-  const sellAsk = /\b(sell|sold|share|shared|bechte|becha|bech)\b/i.test(msg)
-    && /\b(data|information|it|mera)\b/i.test(msg);
+  // Brain153: jama/lete/mangte/field-named collect asks and
+  // bechi/dete/pass sell asks order the same way.
+  const collectAsk = (/\b(collect|collects|collected|gather)\b/i.test(msg)
+    && /\b(data|information|info|personal)\b/i.test(msg)) || privCollectAsk(msg.toLowerCase());
+  const sellAsk = (/\b(sell|sold|share|shared|bechte|becha|bech)\b/i.test(msg)
+    && /\b(data|information|it|mera)\b/i.test(msg)) || privSellAsk(msg.toLowerCase());
   const childrenAsk = /\b(children|child|bachon|bachay|kids?)\b/i.test(msg);
   if (collectAsk && !childrenAsk) {
     const childRe = /\b(children|child|under (?:the )?age|under \d+|do not knowingly collect|not directed at children|not intended to be used by children)\b/i;
@@ -39066,7 +39344,7 @@ export function brain152ResidualCompletion(
       /\b(following sources|directly from you|automatically through|we collect|what data we collect)\b/i.test(s))
       || collectLines[0] || null;
     const sellLine = sentences.find((s) =>
-      /\b(do not sell|never sell|not sold|do not share|not shared)\b[^.]*\b(data|information)\b/i.test(s)) || null;
+      /\b(do not sell|never sell|not sold|do not share|never share|not shared)\b[^.]*\b(data|information|details|personal)\b/i.test(s)) || null;
     const firstSent = answer.split(/(?<=[.!?])\s+/)[0] || '';
     const collectDup = (answer.match(/what personal data is collected|kya personal data collect/gi) || []).length > 1;
     const substantiveLate = substantive
@@ -39083,6 +39361,18 @@ export function brain152ResidualCompletion(
               : `What personal data is collected — this is listed here: ${dot(cleanQuote(substantive))}`)
         : (ru ? 'Kya personal data collect hota hai, ye yahan listed nahi hai, is liye main andaza nahi lagaunga.'
               : 'What personal data is collected is not listed here, so I will not guess.'));
+      // Brain153: the ordering recompose must not drop an
+      // asked why/purpose half (collect+why+sell honest
+      // facets lost the why here).
+      if (privWhyAsk(msg.toLowerCase())) {
+        const purposeLine = [...sentences].reverse().find((s) =>
+          /\b(use|used|using|purpose)\b[^.]*\b(to|for)\b[^.]*\b(deliver|operate|run|provide|process|arrange|fulfil|send|respond|communicate|service|account|order)\b/i.test(s)) || null;
+        parts.push(purposeLine
+          ? (ru ? `Kis liye collect hota hai (purpose) — yahan ye listed hai: ${dot(cleanQuote(purposeLine))}`
+                : `Why it is collected (the purpose) — this is listed here: ${dot(cleanQuote(purposeLine))}`)
+          : (ru ? 'Kis liye collect hota hai (purpose) — ye yahan listed nahi hai, is liye main andaza nahi lagaunga.'
+                : 'Why it is collected (the purpose) — that is not listed here, so I will not guess.'));
+      }
       if (sellAsk) {
         parts.push(sellLine
           ? (ru ? `Personal data bechna ya share karna — yahan ye listed hai: ${dot(cleanQuote(sellLine))}`

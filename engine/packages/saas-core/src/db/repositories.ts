@@ -949,6 +949,40 @@ export class MessageRepository {
     return rows.map(r => this.mapRow(r));
   }
 
+  /**
+   * The turn previously recorded under an idempotency key in this
+   * conversation (security44): the keyed user message plus the first
+   * assistant reply after it, or null when the key was never stored.
+   * Tenant-scoped like every other message read, so a key from
+   * another tenant's conversation can never replay here.
+   */
+  findTurnByIdempotencyKey(conversationId: string, tenantId: string, idempotencyKey: string): { user: Message; assistant: Message | null } | null {
+    const userRow = this.db.prepare(
+      'SELECT * FROM messages WHERE conversation_id = ? AND tenant_id = ? AND idempotency_key = ?'
+    ).get(conversationId, tenantId, idempotencyKey) as any;
+    if (!userRow) return null;
+    const assistantRow = this.db.prepare(
+      `SELECT * FROM messages WHERE conversation_id = ? AND tenant_id = ?
+       AND role = 'assistant' AND sequence_number > ? ORDER BY sequence_number ASC LIMIT 1`
+    ).get(conversationId, tenantId, userRow.sequence_number) as any;
+    return { user: this.mapRow(userRow), assistant: assistantRow ? this.mapRow(assistantRow) : null };
+  }
+
+  /** Async-pool mirror of `findTurnByIdempotencyKey`: same SQL. */
+  async findTurnByIdempotencyKeyAsync(asyncDb: AsyncSqlDatabase, conversationId: string, tenantId: string, idempotencyKey: string): Promise<{ user: Message; assistant: Message | null } | null> {
+    const userRow = await asyncDb.get(
+      'SELECT * FROM messages WHERE conversation_id = ? AND tenant_id = ? AND idempotency_key = ?',
+      [conversationId, tenantId, idempotencyKey],
+    ) as any;
+    if (!userRow) return null;
+    const assistantRow = await asyncDb.get(
+      `SELECT * FROM messages WHERE conversation_id = ? AND tenant_id = ?
+       AND role = 'assistant' AND sequence_number > ? ORDER BY sequence_number ASC LIMIT 1`,
+      [conversationId, tenantId, userRow.sequence_number],
+    ) as any;
+    return { user: this.mapRow(userRow), assistant: assistantRow ? this.mapRow(assistantRow) : null };
+  }
+
   listByTenant(tenantId: string, page = 1, limit = 50): { messages: Message[]; total: number } {
     const total = (this.db.prepare('SELECT COUNT(*) as c FROM messages WHERE tenant_id = ?').get(tenantId) as any).c;
     const rows = this.db.prepare(

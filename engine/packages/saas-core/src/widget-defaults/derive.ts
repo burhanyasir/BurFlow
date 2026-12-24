@@ -53,19 +53,19 @@ const TYPE_KEYWORDS: Array<{ type: Exclude<DerivedBusinessType, 'general'>; word
   },
   {
     type: 'healthcare',
-    words: ['dental', 'dentist', 'clinic', 'medical', 'doctor', 'patient', 'appointment', 'insurance', 'checkup', 'teeth', 'orthodont', 'physician', 'surgery', 'pediatric', 'treatment', 'x-ray', 'hygiene', 'vision', 'eyecare'],
+    words: ['dental', 'dentist', 'clinic', 'medical', 'doctor', 'patient', 'insurance', 'checkup', 'teeth', 'orthodont', 'physician', 'surgery', 'pediatric', 'treatment', 'x-ray', 'hygiene', 'vision', 'eyecare'],
   },
   {
     type: 'restaurant',
-    words: ['menu', 'reservation', 'dish', 'chef', 'cuisine', 'dining', 'restaurant', 'cafe', 'bakery', 'brunch', 'catering', 'takeout', 'sausage sandwich', 'biryani', 'pizza', 'burger'],
+    words: ['menu', 'reservation', 'dish', 'chef', 'cuisine', 'dining', 'restaurant', 'cafe', 'coffee shop', 'espresso', 'pastries', 'bakery', 'brunch', 'catering', 'takeout', 'sausage sandwich', 'biryani', 'pizza', 'burger'],
   },
   {
     type: 'real_estate',
-    words: ['listing', 'mortgage', 'property', 'real estate', 'apartment', 'condo', 'rent', 'lease', 'landlord', 'bedroom', 'viewing', 'realtor', 'broker'],
+    words: ['listing', 'property', 'real estate', 'apartment', 'condo', 'lease', 'landlord', 'bedroom', 'viewing', 'realtor'],
   },
   {
     type: 'education',
-    words: ['course', 'tuition', 'enrol', 'admission', 'campus', 'degree', 'students', 'curriculum', 'counselling', 'counseling', 'academy', 'institute', 'classes'],
+    words: ['course', 'tuition', 'enrol', 'admission', 'campus', 'degree', 'students', 'curriculum', 'counselling', 'counseling', 'academy', 'institute', 'classes', 'lessons', 'tutor'],
   },
   {
     type: 'saas',
@@ -73,11 +73,11 @@ const TYPE_KEYWORDS: Array<{ type: Exclude<DerivedBusinessType, 'general'>; word
   },
   {
     type: 'services',
-    words: ['salon', 'spa', 'haircut', 'massage', 'repair', 'plumber', 'electrician', 'cleaning service', 'consultation', 'get a quote', 'law firm', 'attorney', 'gym', 'fitness', 'our services'],
+    words: ['salon', 'spa', 'haircut', 'barber', 'massage', 'repair', 'plumber', 'electrician', 'cleaning service', 'consultation', 'get a quote', 'law firm', 'attorney', 'gym', 'fitness', 'yoga', 'pilates', 'tattoo', 'mortgage', 'broker', 'car rental', 'equipment rental', 'hotel', 'accommodation', 'our services'],
   },
   {
     type: 'ecommerce',
-    words: ['shipping', 'cart', 'checkout', 'store', 'shop', 'product', 'returns', 'refund', 'discount', 'stock', 'bestseller', 'add to cart', 'free shipping'],
+    words: ['shipping', 'cart', 'checkout', 'store', 'shop', 'product', 'returns', 'refund', 'discount', 'stock', 'bestseller', 'add to cart', 'free shipping', 'pharmacy', 'supermarket', 'bookstore', 'florist', 'grocery', 'meal kit', 'clothing'],
   },
 ];
 

@@ -32,6 +32,7 @@ export {
   resolveTenantIdentity,
   sanitizeSuggestedOptions,
   deterministicDecline,
+  declineVertical,
   clinicSafetyReply,
   resolveCapabilityProfile,
   canonicalBusinessType,

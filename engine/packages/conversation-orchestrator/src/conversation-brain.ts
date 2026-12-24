@@ -91,7 +91,7 @@ import {
   ensureQuantityTotal, correctNamedPriceHeadline, buildWrongSizeExchangeAnswer, buildReturnPolicyAnswer, returnPolicyNotListedReply, vagueBestProductReply, barePriceAskReply, featuresReply, absentOfferingExistenceReply, installSetupReply, bookingHowToReply, planDetailReply, planLimitReply, planComparisonReply, productPriceSizeReply, deliveryEstimateReply, sizedProductPriceReply, shippingHalfReply, verticalCapabilityReply, followUpFeatureReply, namedSinglePriceReply, warrantyReply, paymentMethodReply, saasRefundReply, planChangeReply, leadCaptureReply, clientCountReply, singlePlanPriceReply, postOrderAddressChangeReply, mechanismSuitabilityReply, sizeChartReply, orderTrackingReply, productCareReply, giftShippingReply, storeScopeReply, saasStoreScopeReply, dealsReply, composePlanPricingReply, planRatesRecommendReply, saasCapabilityReply, burflowProductKnowledge, aiIdentityReply, competitorComparisonReply, freePlanDurationReply, subscriptionCancelReply, languageSupportReply, unlistedSizeReply, normalizeUrduScript, isMultiItemTotalAsk,
   termInText, kbLines, cleanDisplayTitle, decodeHtmlEntities, buildProductOrderFlow, isProductOrderIntent, ProductOrderFlow, OrderContext,
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
-  singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply,
+  singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply, sellForMeReply,
   isIntentChangeToPricing, everydayParaphraseReply, verticalTypedReply,
   compoundTwoQuestionCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion, brain151ResidualCompletion, brain152ResidualCompletion,
 } from './advanced-sales';
@@ -3790,7 +3790,19 @@ buyingIntentDetected: memory.buyingIntentDetected,
   let privacyReplyText132: string | null = null;
   const privacyShape132 = /\b(opt[- ]?out|do not track|personal data|personal information|visitor privacy|visitor data|data retention|privacy policy)\b/i.test(routingMessage)
     || /\b(collect|sell|sold|share|bechte)\b[^?]{0,40}\b(data|information|it)\b/i.test(routingMessage)
-    || /\b(data|information)\b[^?]{0,40}\b(collect|sell|sold|share|bechte)\b/i.test(routingMessage);
+    || /\b(data|information)\b[^?]{0,40}\b(collect|sell|sold|share|bechte)\b/i.test(routingMessage)
+    // Brain153: jama/lete/mangte/take/record collect
+    // wordings, field-named asks (address/phone/naam/
+    // email/pata/maloomat/details with no word "data"),
+    // kis kaam/faida why wordings and bechi/dete/pass
+    // sell-share wordings are the same privacy class and
+    // must win over capability/payment/contact misreads.
+    || /\b(collect\w*|gather\w*|jama|lete|leta|mangte|take|takes)\b[^?]{0,50}\b(data|information|maloomat|details|address|pata|phone|mobile|email|naam|name)\b/i.test(routingMessage)
+    || /\b(data|information|maloomat|details|address|pata|phone|mobile|email|naam|name)\b[^?]{0,50}\b(collect\w*|gather\w*|jama|lete|leta|mangte|take|takes)\b/i.test(routingMessage)
+    || /\b(data|information|maloomat|details)\b[^?]{0,60}\b(bech\w*|sell|sold|share\w*|kis kaam|faida)\b/i.test(routingMessage)
+    || /\b(bech\w*|share\w*|pass\w*)\b[^?]{0,50}\b(data|information|maloomat|details|advertis\w*|party|kisi)\b/i.test(routingMessage)
+    || /\b(teesri party|third party|kisi ko)\b[^?]{0,30}\b(bech\w*|dete|share\w*|pass\w*)\b/i.test(routingMessage)
+    || /\brecord\w*\b[^?]{0,40}\b(people|visitors?|customers?|data|information|details)\b/i.test(routingMessage);
   if (!fillerReply && (!capabilityReply || privacyShape132)
     && !clinicSafetyReply(message, visitorLanguage)) {
     const dump = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
@@ -3866,7 +3878,11 @@ buyingIntentDetected: memory.buyingIntentDetected,
         `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)
       : '';
     const kbAll = `${groundingKnowledge}\n${dump}${supplement ? `\n${supplement}` : ''}`;
-    declineReply = featuresReply(routingMessage, capability, kbAll, visitorLanguage);
+    // Brain155 visual: "how do you sell for me" canned-declined
+    // standalone — direct listed sell-for-me substance first,
+    // feature list only when that class does not apply.
+    declineReply = sellForMeReply(routingMessage, capability, kbAll, visitorLanguage)
+      || featuresReply(routingMessage, capability, kbAll, visitorLanguage);
     if (declineReply) groundingKnowledge = kbAll;
   }
 
