@@ -374,7 +374,7 @@ export default function SignupDashboard() {
                               href={safeWebsiteHref(item.website)}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                              className="inline-flex min-h-6 items-center gap-1 text-xs text-primary hover:underline"
                             >
                               {item.website.replace(/^https?:\/\//, '').replace(/\/$/, '')}
                               <ExternalLink className="size-3" />

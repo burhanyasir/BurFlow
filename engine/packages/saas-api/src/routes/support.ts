@@ -135,9 +135,21 @@ export function createSupportRoutes(
       const version = checkTokenVersion(payload, userRepo);
       if (version === 'unavailable') return res.status(503).json({ error: 'Session check unavailable' });
       if (version === 'revoked') return res.status(401).json({ error: 'Session revoked', code: 'SESSION_REVOKED' });
+      req.user = payload;
       next();
     } catch { return res.status(401).json({ error: 'Invalid token' }); }
   };
+
+  // security43: ticket creation had no per-account cap (only the
+  // global per-IP budget), so one free account could flood the
+  // platform-owner inbox and grow the DB with 10k-char tickets.
+  // 10/hour per user is generous for real support use.
+  const ticketCreateLimit = createRateLimit({
+    windowMs: 3600000,
+    max: 10,
+    keyFn: (req: Request) => `support-ticket:${req.user?.sub || req.ip || 'unknown'}`,
+    message: 'Too many support tickets. Please try again later.',
+  });
 
   // ─── OWNER: Inbox — aggregated view ─────────────────────────────────
   router.get('/inbox', ownerOnly, (_req: Request, res: Response) => {
@@ -190,7 +202,7 @@ export function createSupportRoutes(
   });
 
   // ─── USER: Create support ticket ────────────────────────────────────
-  router.post('/tickets', userAuth, (req: Request, res: Response) => {
+  router.post('/tickets', userAuth, ticketCreateLimit, (req: Request, res: Response) => {
     try {
       const authHeader = req.headers.authorization!;
       const payload = jwt.verify(authHeader.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;

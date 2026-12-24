@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
-import { UserRepository, TenantRepository, comparePassword } from '@conversation-engine/saas-core';
+import { UserRepository, TenantRepository, comparePassword, isValidBcryptHash } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import { configuredOwnerEmail } from '../utils/owner-email';
 
@@ -14,7 +14,10 @@ export function createOwnerAuthRoutes(
 ): Router {
   const router = Router();
 
-  const OWNER_PASSWORD = process.env.OWNER_PASSWORD;
+  // Trimmed like OWNER_EMAIL and both mail stacks: a whitespace-
+  // wrapped paste passed preflight (which trims) and then crash-
+  // looped boot on the anchored regex below.
+  const OWNER_PASSWORD = (process.env.OWNER_PASSWORD || '').trim();
   if (!OWNER_PASSWORD) {
     throw new Error('OWNER_PASSWORD environment variable is required for owner authentication');
   }
@@ -29,8 +32,12 @@ export function createOwnerAuthRoutes(
   if (!(process.env.OWNER_EMAIL || '').trim()) {
     throw new Error('OWNER_EMAIL environment variable is required for owner authentication');
   }
-  if (!/^\$2[aby]\$\d{2}\$/.test(OWNER_PASSWORD)) {
-    throw new Error('OWNER_PASSWORD must be a bcrypt hash of the owner password, not plaintext (see engine/.env.example)');
+  // Full hash shape, not prefix only: a truncated paste, a cost
+  // outside 04-31, or junk in the body passed the old prefix check
+  // and preflight green while owner login could never succeed
+  // (401 forever / bcrypt throw 500) — silent owner lockout.
+  if (!isValidBcryptHash(OWNER_PASSWORD)) {
+    throw new Error('OWNER_PASSWORD must be a complete bcrypt hash of the owner password (60 chars, $2b$<cost 04-31>$...), not plaintext or a truncated paste (see engine/.env.example)');
   }
 
   router.post('/login', (req: Request, res: Response) => {

@@ -845,7 +845,7 @@ export default function LeadInboxPage() {
                             <span className="block text-muted-foreground">No email</span>
                           )}
                           {lead.phone ? (
-                            <a href={`tel:${lead.phone}`} className="block text-xs text-muted-foreground hover:underline" onClick={e => e.stopPropagation()}>{lead.phone}</a>
+                            <a href={`tel:${lead.phone}`} className="flex min-h-6 items-center text-xs text-muted-foreground hover:underline" onClick={e => e.stopPropagation()}>{lead.phone}</a>
                           ) : (
                             <span className="block text-xs text-muted-foreground">No phone</span>
                           )}

@@ -48,7 +48,7 @@ export {
   SignupEventRepository,
 } from './db/repositories';
 export {
-  hashPassword, comparePassword, hasUsablePassword, unusablePasswordHash,
+  hashPassword, comparePassword, hasUsablePassword, isValidBcryptHash, unusablePasswordHash,
   NO_PASSWORD_HASH_PREFIX, generateToken, verifyToken,
   generateApiKey, verifyApiKey, generateId, slugify,
   generateVerificationToken, generateResetToken, isExpired,

@@ -308,7 +308,7 @@ function RoutesWithAnimation() {
           <div className="mx-auto max-w-xl px-4 py-32 text-center">
             <h1 className="text-4xl font-bold text-[var(--color-neutral-900)]">404</h1>
             <p className="mt-4 text-[var(--color-neutral-500)]">This page doesn't exist yet.</p>
-            <a href="/" className="mt-6 inline-flex items-center gap-2 text-sm font-semibold text-[var(--color-accent-600)] hover:text-[var(--color-accent-700)]">
+            <a href="/" className="mt-6 inline-flex min-h-6 items-center gap-2 text-sm font-semibold text-[var(--color-accent-600)] hover:text-[var(--color-accent-700)]">
               ← Back to home
             </a>
           </div>

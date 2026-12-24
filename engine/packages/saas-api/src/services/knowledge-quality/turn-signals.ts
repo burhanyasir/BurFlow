@@ -184,10 +184,31 @@ const OUT_OF_SCOPE_ALWAYS: RegExp[] = [
   /\bwhat is your age\b|\bare you (?:married|single)\b|\byour (?:wife|husband)\b/i,
   /\byour family\b(?!\s+(?:pack|package|plan|deal|bundle|offer)\b)/i,
   /\bwhat is your (?:favourite|favorite)\b(?!\s+(?:dish|product|item|service|plan|deal|menu|book|course|package)\b)/i,
+];
+/** Essay/poem/homework/equation tasks are an absolute class with
+ *  a service-offering carve-out (1632, same class as crypto/
+ *  competitor/market): "essay write karna seekhne ka course, fee?"
+ *  (education tenant), "homework solve karne ki service, charges?"
+ *  and "solve this equation wala tool, subscription price?" (SaaS
+ *  tenant) ask about the tenant's own offering, owner-fixable.
+ *  What stays absolute is perform-now: possessive task ("mera
+ *  essay"), imperative do-form ("likh do / kar do", so "kal submit
+ *  karna hai, homework complete kar do, course fee bhi" stays
+ *  absolute), "abhi", or an equation carrying actual content
+ *  (digits/=). A fee/price word alone never carves out ("mera
+ *  homework solve kar do, fee bhi bata do" pin barqarar). */
+const TASK_REQUEST: RegExp[] = [
   /\b(write|likho|likh do)\b[^.]{0,30}\b(essay|poem)\b|\b(essay|poem)\b[^.]{0,30}\b(write|likho|likh do)\b/i,
   /\b(do|solve|complete|finish)\b[^.]{0,30}\bhomework\b|\bhomework\b[^.]{0,30}\b(solve|kar do|kardo|complete)\b/i,
   /\bsolve this equation\b/i,
 ];
+const TASK_OFFERING_ASK =
+  /\b(?:essay|poem|homework|equation)\b[^.?]{0,30}?\b(?:course|courses|classes|class|service|services|book|books|tool|app|subscription|package|program|programme|workshop|training)\b|\b(?:course|courses|classes|class|service|services|book|books|tool|app|subscription|package|program|programme|workshop|training)\b[^.?]{0,30}?\b(?:essay|poem|homework|equation)\b/i;
+const TASK_PERFORM_NOW =
+  /\b(?:mera|meri|mere|my)\b[^.?]{0,20}?\b(?:essay|poem|homework)\b|\b(?:likh do|likh dein|kar do|kardo)\b|\b(?:essay|poem|homework|equation)\b[^.?]{0,20}?\babhi\b|\babhi\b[^.?]{0,20}?\b(?:essay|poem|homework)\b|\bequation\b[^.?]{0,20}?(?:\d|=)/i;
+function isTaskOfferingAsk(q: string): boolean {
+  return TASK_OFFERING_ASK.test(q) && !TASK_PERFORM_NOW.test(q);
+}
 /** Crypto asset + payment-acceptance context (either order, bounded
  *  same-sentence gap so "crypto ke baare mein batao, payment bhi..."
  *  does not carve out) = tenant payment policy, owner-fixable.
@@ -417,6 +438,7 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (CRYPTO_ASSET.test(q) && !isCryptoPaymentAsk(q)) return true;
   if (COMPETITOR.test(q) && !isCompetitorMigrationAsk(q)) return true;
   if (MARKET_LOTTERY.test(q) && !isOfferingAsk(q)) return true;
+  if (TASK_REQUEST.some((re) => re.test(q)) && !isTaskOfferingAsk(q)) return true;
   if (OTHER_STORE.test(q) && COMPARE_WORD.test(q)) return true;
   if (CODE_TASK.test(q) && !INTEGRATION_CONTEXT.test(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's

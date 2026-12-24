@@ -1,4 +1,4 @@
-import { analyzeFreeShipping, freeShippingSentence, parseShippingScope, stemWord, termInText } from './advanced-sales';
+import { analyzeFreeShipping, freeShippingSentence, kbLines, kbLinesCrLf, kbSentencesCrLf, kbSentencesLinesNoQ, parseShippingScope, stemWord, termInText } from './advanced-sales';
 
 export { stemWord, termInText } from './advanced-sales';
 import { INSTRUCTION_HIERARCHY, quarantineUntrusted, sanitizeProfileField, hasInstructionInjection } from './prompt-guard';
@@ -1161,7 +1161,7 @@ function hasUngroundedNonPriceClaim(reply: string, kbRaw: string): boolean {
   // statement after it ("[Sale]\nNo 20% off discount is running"
   // became one line whose heading keyword reached across the
   // negation and grounded the positive claim).
-  const kb = (kbRaw || '').split(/\r?\n/)
+  const kb = kbLinesCrLf((kbRaw || ''))
     .map((l) => normalizeForVerification(l)).join('\n');
   const kbLower = kb.toLowerCase();
   // A negated KB statement must not ground the positive claim:
@@ -1172,10 +1172,10 @@ function hasUngroundedNonPriceClaim(reply: string, kbRaw: string): boolean {
   // the body then negates, so headings are stripped before the
   // line is searched (a fact stated after the heading still
   // grounds, on the same line or a later one).
-  const kbLines = kb.split(/\n+/)
+  const kbLineList = kbLines(kb)
     .map((l) => l.replace(/^\s*\[[^\]]{1,80}\]\s*/, ''))
     .flatMap((l) => l.split(/(?<=[.!])\s+/));
-  const kbHasNonNegated = (re: RegExp): boolean => kbLines.some((line) => {
+  const kbHasNonNegated = (re: RegExp): boolean => kbLineList.some((line) => {
     const global = new RegExp(re.source,
       re.flags.includes('g') ? re.flags : `${re.flags}g`);
     for (const m of line.matchAll(global)) {
@@ -1249,7 +1249,7 @@ function hasUngroundedNonPriceClaim(reply: string, kbRaw: string): boolean {
         const subjectWords = subject.split(/[^a-z]+/)
           .filter((w) => w.length > 3 && !/^(all|the|and|for|with|today|now|orders?|items?|products?|everything|storewide|sitewide)$/.test(w));
         if (subjectWords.length > 0) {
-          const kbOutsideDiscounts = kbLower.split(/\n+/)
+          const kbOutsideDiscounts = kbLines(kbLower)
             .flatMap((l) => l.split(/(?<=[.!])\s+/))
             .filter((l) => !/\d+(?:\.\d+)?\s*%\s*(off|discount|cheaper|less)/.test(l))
             .join(' ');
@@ -1364,7 +1364,7 @@ function hasUngroundedNonPriceClaim(reply: string, kbRaw: string): boolean {
     // the knowledge, outside any fictional-phone demo line.
     if (/\b24\s*\/\s*7\b|\b24 hours\b|\bemergency (?:line|number|support|service)\b/i.test(sentence)) {
       const idx = sentence.search(/\b24\s*\/\s*7\b|\b24 hours\b|\bemergency\b/i);
-      const kbClaim = kb.split(/\n+/).flatMap((l) => l.split(/(?<=[.!])\s+/))
+      const kbClaim = kbLines(kb).flatMap((l) => l.split(/(?<=[.!])\s+/))
         .some((l) => /\b24\s*\/\s*7\b|\b24 hours\b|\bemergency (?:line|number|support|service)\b/i.test(l)
           && !/55501\d{2}/.test(l.replace(/\D/g, '')));
       if (!isNegatedClaim(sentence, idx) && !kbClaim) return true;
@@ -1420,7 +1420,7 @@ function hasUngroundedNonPriceClaim(reply: string, kbRaw: string): boolean {
       const idx = sentence.search(FREE_SHIP_RE);
       const negated = /\b(no|not|never|does ?n[o']t|do ?n[o']t|is ?n[o']t)\b[^.]{0,30}\bfree (shipping|delivery|postage)\b/i.test(sentence);
       if (!negated && !isNegatedClaim(sentence.replace(/\bno shipping charge\b/i, 'free shipping'), idx)) {
-        const kbFree = kb.split(/\n+/)
+        const kbFree = kbLines(kb)
           .map((l) => l.replace(/^\s*\[[^\]]{1,80}\]\s*/, ''))
           .flatMap((l) => l.split(/(?<=[.!])\s+/))
           .filter((l) => {
@@ -1636,7 +1636,7 @@ function hasUngroundedNonPriceClaim(reply: string, kbRaw: string): boolean {
       }
       if (claimWeekdays.size > 0) {
         const kbWeekdays = new Set<number>();
-        for (const line of kb.split(/\r?\n|(?<=[.!?])\s+/)) {
+        for (const line of kbSentencesCrLf(kb)) {
           if (!/\b(sale|offer|ends?|expires?|expiry|arriv\w*|deliver\w*|deadline|valid until|until|last day)\b/i.test(line)) continue;
           for (const m of line.matchAll(new RegExp(`\\b(${WEEKDAY_RE})\\b`, 'gi'))) {
             kbWeekdays.add(WEEKDAYS[m[1].toLowerCase()]);
@@ -1751,8 +1751,8 @@ function hasUngroundedNonPriceClaim(reply: string, kbRaw: string): boolean {
         : parseInt(isSecondShape ? m[1] : m[3], 10);
       const unit = (isSecondShape ? m[3] : m[5]).toLowerCase().replace(/s$/, '');
       if (!Number.isFinite(amount)) continue;
-      const kbLines = kb.split(/\n+/).flatMap((l) => l.split(/(?<=[.!])\s+/));
-      const grounded = kbLines.some((line) => {
+      const kbLineList = kbLines(kb).flatMap((l) => l.split(/(?<=[.!])\s+/));
+      const grounded = kbLineList.some((line) => {
         if (!new RegExp(`\\b(?:${verbClass})\\w*\\b`, 'i').test(line)) return false;
         const exact = new RegExp(`(?<![\\d])${amount}\\s*(?:business\\s*)?${unit}s?\\b`, 'i');
         if (exact.test(line)) return true;
@@ -2113,7 +2113,7 @@ export function replaceUngroundedPlatformSpeech(reply: string, knowledge: string
     // Variant-bound: amounts pooled per product let the Large claim
     // the Small price. A named variant must carry its own amount.
     const variantAmounts = new Map<string, Set<string>>();
-    for (const line of kb.split(/\n+/)) {
+    for (const line of kbLines(kb)) {
       const vm = line.match(/\b(xs|small|medium|large|xl|xxl|extra[- ]large)\b[^.\n]{0,48}?(?:A\$|US\$|\$|€|£)\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
       if (!vm) continue;
       const name = vm[1].toLowerCase().replace(/[- ]/g, '');
@@ -3310,7 +3310,7 @@ function knowledgeUnits(knowledge: string): KnowledgeUnit[] {
   // without this the Large price and the Small price were
   // indistinguishable units under one product context.
   let pendingVariant = '';
-  for (const rawLine of (knowledge || '').split(/\n+/)) {
+  for (const rawLine of kbLines((knowledge || ''))) {
     // Chunk label is context (product/guide title), not answer text.
     const labelMatch = rawLine.match(/^\[([^\]]{1,160})\]\s*/);
     if (labelMatch) {
@@ -3714,7 +3714,7 @@ export function buildGroundedExtractiveAnswer(
         ? baseLine.replace(/^Shipping is free/, 'Free shipping')
         : baseLine;
     if (freeLine) {
-      const sentences = knowledge.split(/(?<=[.!])\s+|\n+/)
+      const sentences = kbSentencesLinesNoQ(knowledge)
         .map((t) => t.replace(/^\[[^\]]{1,80}\]\s*/, '').replace(/\s+/g, ' ').trim())
         .filter((t) => t.length >= 12 && t.length <= 220
           && /\b(dispatched|dispatch|estimated delivery|delivery is|delivery within)\b/i.test(t)
@@ -4244,7 +4244,7 @@ export function buildGroundedExtractiveAnswer(
       && !/^(kitne|kitna|kitni|kab|din|days?|time|long)\b/i.test(rawDestination)
       ? rawDestination : null;
     const scopeLabel = freeFact.scope
-      || knowledge.split(/\n+/).map((l) => parseShippingScope(l)).find(Boolean)
+      || kbLines(knowledge).map((l) => parseShippingScope(l)).find(Boolean)
       || null;
     const worldwideListed = /\b(worldwide|international(ly)?)\b[^.]{0,40}\b(ship|shipping|deliver|delivery)\b|\b(ship|shipping|deliver\w*)\b[^.]{0,40}\b(worldwide|internationally|overseas)\b/i.test(knowledge);
     const destinationInScope = !!destination && (
@@ -4268,7 +4268,7 @@ export function buildGroundedExtractiveAnswer(
       && (worldwideListed
         || (!!scopeLabel && destination.toLowerCase() === scopeLabel.toLowerCase())
         || (!!scopeLabel && !!regionOf(destination) && regionOf(destination) === regionOf(scopeLabel))
-        || knowledge.split(/\n+/).some((l) => /\b(ship|shipping|deliver|delivery|postage)\b/i.test(l)
+        || kbLines(knowledge).some((l) => /\b(ship|shipping|deliver|delivery|postage)\b/i.test(l)
           && new RegExp(`\\b${destination.replace(/[^A-Za-z' -]/g, '')}\\b`, 'i').test(l)));
     const destinationLabel = destination
       ? destination.charAt(0).toUpperCase() + destination.slice(1) : '';

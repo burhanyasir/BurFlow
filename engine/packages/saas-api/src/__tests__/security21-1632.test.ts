@@ -87,7 +87,7 @@ describe('security21: production hardening fails closed on unset/typo NODE_ENV',
       JWT_SECRET: strong,
       WIDGET_SECRET: strong,
       OWNER_EMAIL: 'owner@example.com',
-      OWNER_PASSWORD: '$2b$12$abcdefghijklmnopqrstuvwxzyABCDEFGHIJKLMNOPQRSTUV',
+      OWNER_PASSWORD: '$2b$12$abcdefghijklmnopqrstuvwxzyABCDEFGHIJKLMNOPQRSTUVzzzzz',
       // DATABASE_URL / APP_URL / PIPELINE_URL / INTERNAL_SYNC_KEY /
       // embedding key / RESEND key all missing: production errors.
     };

@@ -1,4 +1,4 @@
-import { shouldShowBoughtRow, type BusinessKind } from './business-kind-core.ts';
+import { shouldShowBoughtRow, shouldShowStoreRows, type BusinessKind } from './business-kind-core.ts';
 import { visitorPageLabel, visitorJourneyLabel } from './visitor-labels-core.ts';
 
 /**
@@ -138,4 +138,82 @@ export function orderFeedRevenueLabel(
     .map((r) => `${r.currency} ${r.amount.toFixed(2)} (${r.orders} order${r.orders === 1 ? '' : 's'})`);
   if (parts.length === 0) return null;
   return `Reported order revenue in the last 30 days: ${parts.join(' · ')}.`;
+}
+
+export interface VisitorTrendComparison {
+  days: number;
+  current: { totalSessions: number; stages: { type: string; sessions: number }[] };
+  previous: { totalSessions: number; stages: { type: string; sessions: number }[] };
+  stageDeltas: { type: string; sessionsDelta: number; sessionsDeltaPct: number | null }[];
+  totalSessionsDelta: number;
+  totalSessionsDeltaPct: number | null;
+}
+
+const TREND_STAGE_LABELS: Record<string, string> = {
+  page_view: 'Visited your website',
+  product_view: 'Looked at a product',
+  add_to_cart: 'Added to cart',
+  checkout_view: 'Reached checkout',
+  widget_open: 'Opened the chat',
+  message_sent: 'Sent a message',
+};
+const TREND_COMMERCE_STAGES = new Set(['product_view', 'add_to_cart', 'checkout_view']);
+
+function signed(n: number): string {
+  return n > 0 ? `+${n}` : n < 0 ? `−${Math.abs(n)}` : '0';
+}
+function signedPct(pct: number): string {
+  const abs = Math.abs(pct);
+  const text = Number.isInteger(abs) ? String(abs) : abs.toFixed(1);
+  return pct > 0 ? `+${text}%` : pct < 0 ? `−${text}%` : '0%';
+}
+
+/**
+ * Change vs the previous equal-length window, from the comparison
+ * the API already returns (it previously rendered only the old
+ * total, so up/down was invisible). Compact Home gets the visits
+ * headline; the full report adds per-stage change. Commerce
+ * stages follow the exact store-rows gate — a known booking/SaaS
+ * owner never sees product/cart/checkout trend rows even if a
+ * stray API payload carried them, unknown kind only with recorded
+ * store events. No baseline (previous window empty) states that
+ * plainly instead of inventing a percentage; nothing in either
+ * window renders nothing. Bought/revenue are not visitor stages
+ * and never appear here.
+ */
+export function visitorTrendSummary(
+  comparison: VisitorTrendComparison | null | undefined,
+  kind: BusinessKind,
+  recordedStoreEvents: number,
+  compact: boolean,
+): { headline: string; rows: { label: string; display: string }[] } | null {
+  if (!comparison) return null;
+  const { current, previous, totalSessionsDelta: delta, totalSessionsDeltaPct: deltaPct } = comparison;
+  if (current.totalSessions <= 0 && previous.totalSessions <= 0) return null;
+  const window = `the ${comparison.days} days before`;
+  const headline = previous.totalSessions <= 0
+    ? `No visits in ${window}, so there is nothing to compare yet.`
+    : delta === 0
+      ? `Visits are the same as ${window}.`
+      : `Visits are ${delta > 0 ? 'up' : 'down'} ${Math.abs(delta)}`
+        + `${deltaPct != null ? ` (${signedPct(deltaPct)})` : ''} on ${window}.`;
+  if (compact) return { headline, rows: [] };
+  const store = shouldShowStoreRows(kind, recordedStoreEvents);
+  const sessionsOf = (w: { stages: { type: string; sessions: number }[] }, type: string) =>
+    w.stages.find((s) => s.type === type)?.sessions ?? 0;
+  const rows = Object.keys(TREND_STAGE_LABELS)
+    .filter((type) => store || !TREND_COMMERCE_STAGES.has(type))
+    .map((type) => {
+      const now = sessionsOf(current, type);
+      const was = sessionsOf(previous, type);
+      const d = comparison.stageDeltas.find((s) => s.type === type);
+      const change = now === was
+        ? 'no change'
+        : `${signed(d?.sessionsDelta ?? now - was)}`
+          + `${d?.sessionsDeltaPct != null ? ` · ${signedPct(d.sessionsDeltaPct)}` : ''}`;
+      return { label: TREND_STAGE_LABELS[type], display: `${now} (was ${was}, ${change})`, now, was };
+    })
+    .filter((r) => r.now > 0 || r.was > 0)
+    .map(({ label, display }) => ({ label, display }));
+  return { headline, rows };
 }

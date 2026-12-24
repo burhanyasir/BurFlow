@@ -282,7 +282,7 @@ function ActionInboxBell({
             <div className="px-4 py-6 text-center">
               <p className="text-sm text-muted-foreground">Could not load what needs your attention.</p>
               <div id={menuId} role="menu" aria-label="Needs your attention">
-                <button role="menuitem" tabIndex={-1} onClick={load} className="mt-2 text-xs font-semibold text-primary hover:underline focus:underline">
+                <button role="menuitem" tabIndex={-1} onClick={load} className="mt-2 inline-flex min-h-6 items-center text-xs font-semibold text-primary hover:underline focus:underline">
                   Retry
                 </button>
               </div>

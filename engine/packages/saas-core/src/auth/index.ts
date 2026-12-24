@@ -36,10 +36,28 @@ export function hasUsablePassword(passwordHash: string | null | undefined): bool
     && /^\$2[aby]\$\d{2}\$/.test(passwordHash);
 }
 
+/**
+ * Full bcrypt hash shape: $2a/$2b/$2y, cost 04-31 (bcryptjs throws
+ * "Illegal number of rounds" outside it), then the 53-char
+ * salt+hash body in bcrypt's base64 alphabet — 60 chars total, the
+ * only shape hashPassword can produce. The prefix-only check above
+ * let a truncated OWNER_PASSWORD paste, an out-of-range cost, or
+ * junk in the body pass boot and env preflight green while owner
+ * login could never succeed (401 forever, or a thrown 500 on the
+ * cost) — an owner lockout every gate called healthy. Env/boot
+ * gates must use THIS; mirror in engine/scripts/validate-env.js.
+ */
+export function isValidBcryptHash(value: string | null | undefined): boolean {
+  return typeof value === 'string'
+    && /^\$2[aby]\$(?:0[4-9]|[12][0-9]|3[01])\$[./A-Za-z0-9]{53}$/.test(value);
+}
+
 export function comparePassword(password: string, hash: string): boolean {
   // Sentinel / malformed hashes can never match (and must not reach
-  // bcrypt, which may throw on non-bcrypt input).
-  if (!hasUsablePassword(hash)) return false;
+  // bcrypt, which throws on an out-of-range cost instead of
+  // returning false — a malformed stored/env hash turned every
+  // login attempt into a 500).
+  if (!isValidBcryptHash(hash)) return false;
   return bcrypt.compareSync(password, hash);
 }
 

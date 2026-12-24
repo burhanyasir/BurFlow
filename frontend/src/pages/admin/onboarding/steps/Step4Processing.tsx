@@ -134,7 +134,7 @@ export function Step4Processing({ industry, knowledge, processing, onCheckStatus
               {allReady ? 'All business info ready' : `Preparing… ${Math.floor(elapsed / 60)}:${(elapsed % 60).toString().padStart(2, '0')} elapsed`}
             </span>
             {!allReady && (
-              <button onClick={poll} disabled={checking} className="text-xs text-primary hover:text-primary">
+              <button onClick={poll} disabled={checking} className="inline-flex min-h-6 items-center text-xs text-primary hover:text-primary">
                 {checking ? 'Checking…' : 'Refresh'}
               </button>
             )}
