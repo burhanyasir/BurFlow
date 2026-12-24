@@ -75,7 +75,7 @@ describe('start-prod env preflight wiring', () => {
     const result = runEnvPreflight(
       {
         ...prodEnv,
-        EMAIL_FROM: 'BurFlow <hello@mail.example.com>',
+        EMAIL_FROM: 'BurFlow <hello@mail.burflow.co>',
         REQUIRE_EMAIL_VERIFICATION: 'true',
         DATA_SOURCE_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
         HOMEPAGE_WIDGET_TENANT_ID: 'tenant-1',

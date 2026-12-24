@@ -158,21 +158,44 @@ export function encryptionKeyStatus(
   }
 }
 
-/** Encrypt a connection string. Format: v1:<iv b64>:<tag b64>:<ciphertext b64> */
-export function encryptConnectionString(plain: string, keyEnv?: string): string {
+/**
+ * AAD binding a v2 ciphertext to its owning tenant (security41): a
+ * ciphertext copied into another tenant's row (DB-write access or a
+ * cross-tenant write bug) fails GCM authentication instead of
+ * decrypting that tenant's database credentials under the wrong owner.
+ */
+function tenantAad(tenantId: string): Buffer {
+  return Buffer.from(`burflow:data-source:v2:${tenantId}`, 'utf8');
+}
+
+/**
+ * Encrypt a connection string.
+ * With `tenantId`: format v2:<iv b64>:<tag b64>:<ciphertext b64>, the
+ * tenant bound as AES-GCM AAD. Every production caller passes the
+ * owning tenant. Without it: legacy v1 (no AAD), kept only so old
+ * values remain readable by context-free tooling/tests — tenant-scoped
+ * decrypt rejects v1, and no legitimate v1 rows can exist in prod
+ * (encryption failed closed while the key was unset).
+ */
+export function encryptConnectionString(plain: string, keyEnv?: string, tenantId?: string): string {
   if (!plain) throw new Error('Connection string must not be empty');
   const key = resolveKey(keyEnv);
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
+  if (tenantId) cipher.setAAD(tenantAad(tenantId));
   const ciphertext = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return ['v1', iv.toString('base64'), tag.toString('base64'), ciphertext.toString('base64')].join(':');
+  return [tenantId ? 'v2' : 'v1', iv.toString('base64'), tag.toString('base64'), ciphertext.toString('base64')].join(':');
 }
 
-export function decryptConnectionString(encrypted: string, keyEnv?: string): string {
+export function decryptConnectionString(encrypted: string, keyEnv?: string, tenantId?: string): string {
   const key = resolveKey(keyEnv);
   const parts = (encrypted || '').split(':');
-  if (parts.length !== 4 || parts[0] !== 'v1') {
+  // Tenant-scoped reads accept ONLY v2 bound to that tenant: a v1 value
+  // here is either a downgrade or a swapped legacy ciphertext.
+  // Context-free reads accept only v1: v2 without its tenant must fail.
+  const expected = tenantId ? 'v2' : 'v1';
+  if (parts.length !== 4 || parts[0] !== expected) {
     throw new Error('Stored connection string is not in a recognised encrypted format');
   }
   try {
@@ -180,6 +203,7 @@ export function decryptConnectionString(encrypted: string, keyEnv?: string): str
     const tag = Buffer.from(parts[2], 'base64');
     const ciphertext = Buffer.from(parts[3], 'base64');
     const decipher = createDecipheriv('aes-256-gcm', key, iv);
+    if (tenantId) decipher.setAAD(tenantAad(tenantId));
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
   } catch {
@@ -955,7 +979,7 @@ export interface CreateDataSourceInput {
   dialect: DbDialect;
   /** Plain connection string — encrypted before storage. */
   connectionString?: string;
-  /** Pre-encrypted connection string (v1:...) — stored as-is. */
+  /** Pre-encrypted, tenant-bound connection string (v2:...); binding re-verified before storage. */
   encryptedConnectionString?: string;
   allowlist: DataSourceAllowlistEntry[];
   syncIntervalMinutes?: number;
@@ -1177,7 +1201,12 @@ export class DataSourceStore {
     let encrypted = input.encryptedConnectionString;
     if (!encrypted) {
       if (!input.connectionString) throw new Error('connectionString is required');
-      encrypted = encryptConnectionString(input.connectionString, input.keyEnv);
+      encrypted = encryptConnectionString(input.connectionString, input.keyEnv, input.tenantId);
+    } else {
+      // Pre-encrypted values (route path) must already be bound to this
+      // tenant; refuse legacy v1 / another tenant's ciphertext at write
+      // time instead of storing a row that can never legitimately sync.
+      decryptConnectionString(encrypted, input.keyEnv, input.tenantId);
     }
     const syncIntervalMinutes = input.syncIntervalMinutes ?? 60;
     if (!Number.isFinite(syncIntervalMinutes) || syncIntervalMinutes < 1) {
@@ -1387,7 +1416,7 @@ export function publicDataSourceView(
   let host: string | null = null;
   let database: string | null = null;
   try {
-    const url = new URL(decryptConnectionString(encryptedConnectionString, opts.keyEnv));
+    const url = new URL(decryptConnectionString(encryptedConnectionString, opts.keyEnv, source.tenantId));
     host = url.hostname ? maskHost(url.hostname) : null;
     const dbName = decodeURIComponent(url.pathname.replace(/^\//, ''));
     database = dbName ? maskName(dbName) : null;
@@ -1622,7 +1651,7 @@ export async function syncDataSource(
       source.tenantId, source.id, opts.minSyncIntervalMs ?? DEFAULT_MIN_SYNC_INTERVAL_MS, dryRun,
     );
     const allowlist = validateAllowlist(source.allowlist);
-    plainConnectionString = decryptConnectionString(source.encryptedConnectionString, opts.keyEnv);
+    plainConnectionString = decryptConnectionString(source.encryptedConnectionString, opts.keyEnv, source.tenantId);
     const { url, addresses } = await resolvePublicDbHost(plainConnectionString, {
       allowPrivateHosts: opts.allowPrivateHosts,
       lookupImpl: opts.lookupImpl,

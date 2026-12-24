@@ -442,7 +442,7 @@ export default function KnowledgeDashboard() {
                     type="checkbox"
                     checked={selectedDocs.size === docs.length && docs.length > 0}
                     onChange={toggleSelectAll}
-                    className="size-4 rounded border-hairline bg-transparent text-primary focus:ring-primary/30"
+                    className="size-4 rounded border-hairline bg-transparent text-primary focus:ring-primary"
                     aria-label="Select all"
                   />
                   Select all
@@ -458,7 +458,7 @@ export default function KnowledgeDashboard() {
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
                     placeholder="Search your documents…"
-                    className="h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-3 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary/30 sm:w-56"
+                    className="h-11 w-full rounded-full border border-hairline bg-surface pl-9 pr-3 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary sm:w-56"
                   />
                 </div>
                 <div className="flex items-center gap-1" role="tablist">
@@ -498,7 +498,7 @@ export default function KnowledgeDashboard() {
                         type="checkbox"
                         checked={selectedDocs.has(doc.id)}
                         onChange={() => toggleSelectDoc(doc.id)}
-                        className="size-4 shrink-0 rounded border-hairline bg-transparent text-primary focus:ring-primary/30"
+                        className="size-4 shrink-0 rounded border-hairline bg-transparent text-primary focus:ring-primary"
                         aria-label={`Select ${docTitle(doc)}`}
                       />
                       <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-ember-soft text-primary">
@@ -596,7 +596,7 @@ export default function KnowledgeDashboard() {
                   <select
                     value={latestScan.schedule}
                     onChange={(e) => handleScheduleChange(e.target.value as WebsiteScan['schedule'])}
-                    className="min-h-11 rounded-full border border-hairline bg-surface px-3 py-1.5 text-xs text-foreground outline-none transition focus:border-primary/40 focus:ring-2 focus:ring-primary/30"
+                    className="min-h-11 rounded-full border border-hairline bg-surface px-3 py-1.5 text-xs text-foreground outline-none transition focus:border-primary/40 focus:ring-2 focus:ring-primary"
                     aria-label="Website reading schedule"
                   >
                     <option value="manual">Manual</option>

@@ -54,7 +54,7 @@ interface TestResult {
 }
 
 const inputClass =
-  'min-h-11 w-full rounded-2xl border border-hairline bg-surface px-4 py-2.5 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary/30 disabled:opacity-50';
+  'min-h-11 w-full rounded-2xl border border-hairline bg-surface px-4 py-2.5 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary disabled:opacity-50';
 const labelClass = 'mb-1.5 block text-sm font-medium text-foreground';
 const hintClass = 'mt-1.5 text-xs text-muted-foreground';
 

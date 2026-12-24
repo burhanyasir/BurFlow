@@ -65,11 +65,101 @@ function parseMailbox(value) {
  * unset/malformed EMAIL_FROM falls back to onboarding@resend.dev, which
  * Resend only delivers to the account owner. Keep the two in sync.
  */
+// Mirror of NEVER_VERIFIABLE_SUFFIXES in email.ts: reserved/example
+// domains and platform subdomains with no operator DNS control can
+// never be verified in Resend. Keep the two lists in sync.
+const NEVER_VERIFIABLE_SUFFIXES = [
+  'resend.dev', 'example.com', 'example.org', 'example.net',
+  'example.co.uk', 'example', 'invalid', 'test', 'localhost',
+  'local', 'internal', 'onrender.com', 'vercel.app', 'netlify.app',
+  'herokuapp.com', 'github.io', 'pages.dev',
+];
+
 function isCustomerDeliverableSender(from) {
   const address = parseMailbox(from);
   if (!address) return false;
   const domain = address.slice(address.lastIndexOf('@') + 1).toLowerCase();
-  return domain !== 'resend.dev' && !domain.endsWith('.resend.dev');
+  return !NEVER_VERIFIABLE_SUFFIXES.some(
+    (suffix) => domain === suffix || domain.endsWith(`.${suffix}`),
+  );
+}
+
+/** Mirror of isPlaceholderMailKey in email.ts. Keep in sync. */
+function isPlaceholderMailKey(value) {
+  const key = String(value || '').trim();
+  if (!key) return false;
+  const lower = key.toLowerCase();
+  return ['changeme', 'change-me', 'change_me', 'placeholder',
+    'your-', 'your_', 'replace-me', 'replace_me', 'example-secret',
+    'do-not-use-in-production'].some((m) => lower.includes(m))
+    || /x{4,}/.test(lower)
+    || /^(.)\1+$/.test(key);
+}
+
+/** Mirror of isMalformedMailKey in email.ts: a SendGrid-shaped
+ *  (SG.…) key in the legacy alias (boot uses it AS the Resend key),
+ *  internal whitespace, or a quoted paste can never authenticate to
+ *  Resend. Keep in sync. */
+function isMalformedMailKey(value) {
+  const key = String(value || '').trim();
+  if (!key) return false;
+  return /\s/.test(key) || /^["']/.test(key) || /^SG\./.test(key);
+}
+
+/** Mirror of isPublicFrontendHost in saas-api services/frontend-url.ts:
+ *  reserved/example names, intranet suffixes, single-label names and
+ *  private/loopback/link-local IPs cannot carry customer email
+ *  links. Keep in sync. */
+const NON_PUBLIC_SUFFIXES = [
+  'localhost', 'local', 'internal', 'home.arpa', 'arpa', 'onion',
+  'alt', 'example', 'invalid', 'test',
+  'example.com', 'example.org', 'example.net', 'example.co.uk',
+];
+function isPublicFrontendHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return false;
+  if (NON_PUBLIC_SUFFIXES.some((sfx) => host === sfx || host.endsWith(`.${sfx}`))) {
+    return false;
+  }
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const parts = v4.slice(1).map(Number);
+    if (parts.some((n) => n > 255)) return false;
+    const [a, b] = parts;
+    return !(a === 0 || a === 10 || a === 127
+      || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || (a === 198 && (b === 18 || b === 19))
+      || a >= 240);
+  }
+  if (host.includes(':')) {
+    return !(host === '::1' || host === '::'
+      || /^fe[89ab]/.test(host) || /^f[cd]/.test(host));
+  }
+  return host.includes('.');
+}
+
+/** Valid-shaped but guessable encryption key: all-same-byte or a
+ *  monotonic byte sequence. Warning only — the key still decrypts
+ *  what it encrypted, so runtime must not reject it and orphan
+ *  stored strings; the operator should rotate before first use. */
+function isLowEntropyEncryptionKey(value) {
+  const v = String(value || '').trim();
+  let buf = null;
+  if (/^[0-9a-fA-F]{64}$/.test(v)) buf = Buffer.from(v, 'hex');
+  else if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(v)) {
+    buf = Buffer.from(v.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  }
+  if (!buf || buf.length !== 32) return false;
+  if (buf.every((b) => b === buf[0])) return true;
+  let ascending = true;
+  let descending = true;
+  for (let i = 1; i < buf.length; i++) {
+    if (buf[i] !== (buf[i - 1] + 1) % 256) ascending = false;
+    if (buf[i] !== (buf[i - 1] + 255) % 256) descending = false;
+  }
+  return ascending || descending;
 }
 
 /**
@@ -148,11 +238,14 @@ function validateEnv(env = process.env) {
     required.push(
       ['DATABASE_URL', 'PostgreSQL connection (no SQLite fallback in production)',
         (v) => /^postgres(ql)?:\/\//.test(v)],
-      ['APP_URL', 'public frontend URL for email links/redirects',
-        // Parseable https URL with a host: the old prefix check let
-        // "https://" (no host) pass while the runtime silently fell
-        // back to the default frontend for every email link.
-        (v) => { try { const u = new URL(v); return u.protocol === 'https:' && !!u.hostname; } catch { return false; } }],
+      ['APP_URL', 'public frontend URL for email links/redirects (https, publicly reachable host — not localhost/example/private/intranet)',
+        // Parseable https URL with a PUBLIC host: the old prefix
+        // check let "https://" (no host) pass, and https+host let
+        // localhost / app.example.com / private IPs pass while every
+        // verify/reset link pointed somewhere no customer can open
+        // (runtime now falls back, ops 1432; dashboard value must
+        // still be fixed).
+        (v) => { try { const u = new URL(v); return u.protocol === 'https:' && isPublicFrontendHost(u.hostname); } catch { return false; } }],
       ['PIPELINE_URL', 'internal pipeline-orchestrator URL', (v) => /^https?:\/\//.test(v)],
       ['INTERNAL_SYNC_KEY', 'saas-api to pipeline sync auth', strongSecret(32)],
     );
@@ -170,6 +263,20 @@ function validateEnv(env = process.env) {
     }
     if (!get('RESEND_API_KEY') && !get('SENDGRID_API_KEY')) {
       errors.push('RESEND_API_KEY (or legacy SENDGRID_API_KEY): required in production for auth email');
+    } else {
+      // First non-blank key is the one boot builds the provider
+      // with; a placeholder there (re_xxxx… copied from
+      // .env.example) fails provider auth on every send while
+      // health/preflight read configured. Error, name + rule only.
+      const mailKeyName = get('RESEND_API_KEY') ? 'RESEND_API_KEY' : 'SENDGRID_API_KEY';
+      if (isPlaceholderMailKey(get(mailKeyName))) {
+        errors.push(`${mailKeyName}: set to a placeholder value — auth email will fail provider auth on every send; set the real Resend API key`);
+      } else if (isMalformedMailKey(get(mailKeyName))) {
+        // SG.… in the legacy alias, internal whitespace, quoted
+        // paste: boot builds the Resend provider with it and every
+        // send fails auth while health/preflight read configured.
+        errors.push(`${mailKeyName}: set to an unusable value (SendGrid-shaped SG.… key, internal whitespace, or quoted paste) — it is used as the Resend API key and auth email will fail provider auth on every send; set the real Resend API key`);
+      }
     }
     for (const flag of DANGEROUS_PRODUCTION_FLAGS) {
       if (get(flag).toLowerCase() === 'true') {
@@ -237,7 +344,7 @@ function validateEnv(env = process.env) {
   // values are rejected by the provider per-email. Warn on all three.
   const deliverableSender = isCustomerDeliverableSender(get('EMAIL_FROM'));
   if (production && !deliverableSender) {
-    warnings.push('EMAIL_FROM: unset, malformed or on resend.dev — Resend only delivers to the account owner; verify a sending domain and set EMAIL_FROM to an address on it');
+    warnings.push('EMAIL_FROM: unset, malformed, on resend.dev, or on a reserved/example/platform domain that can never be verified — Resend only delivers to the account owner; verify a sending domain and set EMAIL_FROM to an address on it');
   }
   // REQUIRE_EMAIL_VERIFICATION is honoured only as the exact string
   // "true" (routes/auth.ts). "True"/"1"/"yes" silently leave it OFF;
@@ -249,7 +356,8 @@ function validateEnv(env = process.env) {
   if (requireVerification && requireVerification !== 'true' && requireVerification !== 'false') {
     warnings.push('REQUIRE_EMAIL_VERIFICATION: only the exact values "true"/"false" are honoured — this value leaves enforcement OFF');
   }
-  if (production && requireVerification === 'true' && (!deliverableSender || (!get('RESEND_API_KEY') && !get('SENDGRID_API_KEY')))) {
+  const chosenMailKey = get('RESEND_API_KEY') || get('SENDGRID_API_KEY');
+  if (production && requireVerification === 'true' && (!deliverableSender || !chosenMailKey || isPlaceholderMailKey(chosenMailKey) || isMalformedMailKey(chosenMailKey))) {
     // Lockout trap: unverified users cannot log in and the fresh
     // verification link cannot reach them. Preflight error, so the
     // flip is blocked until mail delivery on a verified domain works.
@@ -378,6 +486,11 @@ function validateEnv(env = process.env) {
   }
   if (get('DATA_SOURCE_ENCRYPTION_KEY') && !isValidEncryptionKey(get('DATA_SOURCE_ENCRYPTION_KEY'))) {
     errors.push('DATA_SOURCE_ENCRYPTION_KEY: set but invalid — expected base64-encoded 32 bytes or a 64-character hex string');
+  } else if (production && isLowEntropyEncryptionKey(get('DATA_SOURCE_ENCRYPTION_KEY'))) {
+    // Shape-valid but guessable (all-same-byte / sequential): health
+    // reads "configured" and anyone can derive the key. Warning,
+    // not error — rejecting at runtime would orphan stored strings.
+    warnings.push('DATA_SOURCE_ENCRYPTION_KEY: set but low-entropy (all-same-byte or sequential pattern) — generate a fresh random 32-byte key before storing connector strings; changing it later orphans stored strings');
   }
   // Mirror parseTrustProxy (saas-api utils/env-config.ts): an invalid
   // value throws at API boot, so catch it in preflight. Unset in

@@ -477,7 +477,9 @@ export function createDataSourceRoutes(db: SqlDatabase | any, options: DataSourc
 
     try {
       await ensureTables();
-      const encryptedConnectionString = await encryptFn(value.connectionString);
+      // Bind the ciphertext to this tenant (AES-GCM AAD, security41);
+      // the store re-verifies the binding before persisting.
+      const encryptedConnectionString = await encryptFn(value.connectionString, undefined, tenantId);
       const created = await store.createSource({
         tenantId,
         name: value.name,
@@ -579,7 +581,7 @@ export function createDataSourceRoutes(db: SqlDatabase | any, options: DataSourc
       // registration) whenever we can decrypt locally.
       const encrypted = source.encryptedConnectionString ?? source.encrypted_connection_string;
       if (typeof decryptFn === 'function' && encrypted) {
-        const connectionString = await decryptFn(encrypted);
+        const connectionString = await decryptFn(encrypted, undefined, tenantId);
         await assertHostFn(connectionString);
       }
 

@@ -81,7 +81,7 @@ import { errorHandler, requestContextMiddleware, createNotFoundHandler } from '.
 import { createQuotaGuard } from './middleware/quota-guard';
 import { createChatMountIpLimiter, createChatConcurrencyCap } from './middleware/chat-load';
 import { configureHttpServer, closeHttpServerGracefully } from './http-server';
-import { setEmailProvider, getEmailService, isEmailConfigured, isCustomerDeliverableSender, resolveReplyTo } from './services/email';
+import { setEmailProvider, getEmailService, isEmailConfigured, isCustomerDeliverableSender, isMalformedMailKey, isPlaceholderMailKey, resolveReplyTo } from './services/email';
 import { startReminderScheduler } from './services/reminder-dispatch';
 import { ResendEmailProvider } from './services/resend-email';
 import { createAnalyticsRoutes } from './routes/analytics';
@@ -196,7 +196,13 @@ const RESEND_API_KEY = [process.env.RESEND_API_KEY, process.env.SENDGRID_API_KEY
   .map((v) => (v || '').trim()).find(Boolean);
 if (RESEND_API_KEY) {
   setEmailProvider(new ResendEmailProvider(RESEND_API_KEY));
-  logger.info('Resend email provider configured');
+  if (PRODUCTION_HARDENING && (isPlaceholderMailKey(RESEND_API_KEY) || isMalformedMailKey(RESEND_API_KEY))) {
+    // Placeholder copied from .env.example (re_xxxx…): provider is
+    // installed but every send fails auth — never log "configured".
+    logger.error('RESEND_API_KEY is set to a placeholder or unusable value (SendGrid-shaped SG.… key, internal whitespace, or quoted paste) — auth emails will fail provider auth on every send. Set the real Resend API key. App still starts; NOT sell-ready until this is set.');
+  } else {
+    logger.info('Resend email provider configured');
+  }
   // A key alone does not make mail deliverable: Resend's onboarding
   // sender (onboarding@resend.dev) only delivers to the Resend account
   // owner's own address. Until EMAIL_FROM is on a verified sending
@@ -248,7 +254,7 @@ if (PRODUCTION_HARDENING) {
       'REQUIRE_EMAIL_VERIFICATION is set to a value other than exact "true"/"false" — enforcement is OFF.',
     );
   }
-  if (requireVerification === 'true' && !(isEmailConfigured() && isCustomerDeliverableSender(process.env.EMAIL_FROM))) {
+  if (requireVerification === 'true' && !(isEmailConfigured() && !isPlaceholderMailKey(RESEND_API_KEY) && !isMalformedMailKey(RESEND_API_KEY) && isCustomerDeliverableSender(process.env.EMAIL_FROM))) {
     logger.error(
       { emailVerificationEnforced: true, emailDeliverableToCustomers: false },
       'REQUIRE_EMAIL_VERIFICATION=true while EMAIL_FROM cannot deliver to customers — unverified users are locked out and cannot receive a verification link. Verify the sending domain or set REQUIRE_EMAIL_VERIFICATION=false.',

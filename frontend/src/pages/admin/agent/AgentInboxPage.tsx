@@ -239,7 +239,7 @@ export default function AgentInboxPage() {
                     aria-pressed={active}
                     aria-label={`${f.label}, ${count}`}
                     onClick={() => setFilter(f.id)}
-                    className={`inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-full px-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
+                    className={`inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-full px-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                       active
                         ? 'bg-primary text-primary-foreground shadow-soft'
                         : 'text-muted-foreground hover:bg-surface hover:text-foreground'
@@ -277,7 +277,7 @@ export default function AgentInboxPage() {
                       type="button"
                       onClick={() => selectSession(session)}
                       aria-current={selectedId === session.id || undefined}
-                      className={`min-h-11 w-full px-4 py-3 text-left transition-colors hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/50 ${
+                      className={`min-h-11 w-full px-4 py-3 text-left transition-colors hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
                         selectedId === session.id ? 'bg-ember-soft' : ''
                       }`}
                     >
@@ -332,7 +332,7 @@ export default function AgentInboxPage() {
                 <div className="flex items-center gap-3 min-w-0">
                   <button
                     onClick={() => setSelectedId(null)}
-                    className="inline-flex min-h-11 shrink-0 items-center rounded-full border border-hairline bg-surface px-3 text-xs font-semibold text-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 md:hidden"
+                    className="inline-flex min-h-11 shrink-0 items-center rounded-full border border-hairline bg-surface px-3 text-xs font-semibold text-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary md:hidden"
                     aria-label="Back to chat list"
                   >
                     ← Chats
@@ -416,7 +416,7 @@ export default function AgentInboxPage() {
                   <textarea
                     id="agent-reply"
                     aria-describedby={!isTakenOver && selected.sessionState !== 'closed' ? 'agent-reply-hint' : undefined}
-                    className="min-w-0 flex-1 resize-none rounded-xl border border-hairline bg-surface px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-transparent"
+                    className="min-w-0 flex-1 resize-none rounded-xl border border-hairline bg-surface px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent"
                     rows={2}
                     placeholder={isTakenOver ? 'Type your reply…' : 'Reply yourself to answer…'}
                     value={draft}

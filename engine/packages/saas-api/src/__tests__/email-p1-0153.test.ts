@@ -56,8 +56,8 @@ describe('email P1 — reply-to resolution + sender deliverability', () => {
     expect(isCustomerDeliverableSender('')).toBe(false);
     expect(isCustomerDeliverableSender(undefined)).toBe(false);
     expect(isCustomerDeliverableSender('not-an-address')).toBe(false);
-    expect(isCustomerDeliverableSender('BurFlow <hello@burflow.example>')).toBe(true);
-    expect(isCustomerDeliverableSender('hello@burflow.example')).toBe(true);
+    expect(isCustomerDeliverableSender('BurFlow <hello@burflow.co>')).toBe(true);
+    expect(isCustomerDeliverableSender('hello@burflow.co')).toBe(true);
   });
 });
 
@@ -154,7 +154,7 @@ describe('email P1 — one stack: no silent console success', () => {
     const messages: any[] = [];
     const mailer = new MailerService({
       transport: { async sendEmail(m: any) { messages.push(m); } },
-      fromEmail: 'BurFlow <hello@burflow.example>',
+      fromEmail: 'BurFlow <hello@burflow.co>',
     });
     await mailer.sendLeadAlert(['ops@acme.com'], {
       tenantName: 'Acme', lead: { name: 'Jane', email: 'jane@acme.com' },
@@ -168,7 +168,7 @@ describe('email P1 — handoff alerts reach the owner', () => {
     const messages: any[] = [];
     const mailer = new MailerService({
       transport: { async sendEmail(m: any) { messages.push(m); } },
-      fromEmail: 'BurFlow <hello@burflow.example>',
+      fromEmail: 'BurFlow <hello@burflow.co>',
     });
     const handoffLead = makeLead({
       email: undefined, name: 'Website Visitor (human requested)',

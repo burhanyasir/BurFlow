@@ -36,7 +36,7 @@ export function DashboardTopbar({
               onChange={(e) => { setSearchValue(e.target.value); onSearch?.(e.target.value); }}
               placeholder={searchPlaceholder}
               aria-label={searchPlaceholder}
-              className="h-10 w-56 rounded-full border border-hairline bg-surface pl-9 pr-9 text-sm text-foreground placeholder:text-muted-foreground transition focus:w-72 focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-ring/40"
+              className="h-10 w-56 rounded-full border border-hairline bg-surface pl-9 pr-9 text-sm text-foreground placeholder:text-muted-foreground transition focus:w-72 focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-ring"
             />
             <kbd className="absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded-md border border-hairline bg-surface-2/80 px-1.5 text-[10px] text-muted-foreground/60 lg:inline">/</kbd>
           </div>

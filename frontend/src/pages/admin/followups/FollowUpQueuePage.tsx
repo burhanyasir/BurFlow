@@ -205,7 +205,7 @@ export default function FollowUpQueuePage() {
                         <div className="min-w-0">
                           <Link
                             to={`/dashboard/conversations/${fu.sessionId}`}
-                            className="rounded text-sm font-semibold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                            className="rounded text-sm font-semibold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                           >
                             {name}
                           </Link>
@@ -230,7 +230,7 @@ export default function FollowUpQueuePage() {
                           <label className="sr-only" htmlFor={`assign-${fu.sessionId}`}>Who should follow up with {name}?</label>
                           <select
                             id={`assign-${fu.sessionId}`}
-                            className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                            className="min-h-11 rounded-full border border-hairline bg-surface px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                             value={fu.owner || ''}
                             onChange={e => handleAssign(fu.sessionId, e.target.value)}
                           >

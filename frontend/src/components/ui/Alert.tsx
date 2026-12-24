@@ -35,7 +35,7 @@ export function Alert({ children, variant = 'info', title, dismissible, onDismis
         <div className="text-sm">{children}</div>
       </div>
       {dismissible && onDismiss && (
-        <button onClick={onDismiss} className="shrink-0 opacity-60 hover:opacity-100 transition-opacity" aria-label="Dismiss">
+        <button onClick={onDismiss} className="grid size-6 shrink-0 place-items-center opacity-60 hover:opacity-100 transition-opacity" aria-label="Dismiss">
           <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
         </button>
       )}

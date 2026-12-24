@@ -223,7 +223,7 @@ export default function ConversationDashboard() {
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="Search messages…"
             aria-label="Search conversations"
-            className="min-h-11 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary/30 sm:max-w-sm"
+            className="min-h-11 min-w-0 flex-1 rounded-full border border-hairline bg-surface px-4 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary/40 focus:ring-2 focus:ring-primary sm:max-w-sm"
           />
           <DashButton type="submit" variant="ghost">Search</DashButton>
           {query && <DashButton type="button" variant="ghost" onClick={clearSearch}>Clear “{query}”</DashButton>}
@@ -236,7 +236,7 @@ export default function ConversationDashboard() {
               type="button"
               aria-pressed={activeFilter === f.key}
               onClick={() => handleFilterChange(f.key)}
-              className={`inline-flex min-h-11 items-center rounded-full px-4 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
+              className={`inline-flex min-h-11 items-center rounded-full px-4 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                 activeFilter === f.key
                   ? 'bg-primary text-primary-foreground shadow-soft'
                   : 'border border-hairline bg-surface text-muted-foreground hover:text-foreground'
@@ -295,7 +295,7 @@ export default function ConversationDashboard() {
                   key={conv.id}
                   to={`/dashboard/conversations/${conv.id}`}
                   aria-label={`Open conversation ${conv.sessionId.slice(0, 12)}, ${statusLabel(conv.status)}, ${conv.messageCount} messages`}
-                  className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-hairline bg-surface-2/60 p-4 transition hover:-translate-y-px hover:shadow-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                  className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-hairline bg-surface-2/60 p-4 transition hover:-translate-y-px hover:shadow-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
                   <div className="min-w-0 flex-1 basis-44">
                     <p className="truncate text-sm font-medium text-foreground">{conv.lastMessage || '—'}</p>
@@ -321,7 +321,7 @@ export default function ConversationDashboard() {
                     onClick={() => setPage((p) => p - 1)}
                     disabled={page <= 1}
                     aria-label="Previous page"
-                    className="grid size-11 place-items-center rounded-full border border-hairline bg-surface text-sm transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="grid size-11 place-items-center rounded-full border border-hairline bg-surface text-sm transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <ChevronLeft className="size-4" />
                   </button>
@@ -329,7 +329,7 @@ export default function ConversationDashboard() {
                     onClick={() => setPage((p) => p + 1)}
                     disabled={page * pageSize >= total}
                     aria-label="Next page"
-                    className="grid size-11 place-items-center rounded-full border border-hairline bg-surface text-sm transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="grid size-11 place-items-center rounded-full border border-hairline bg-surface text-sm transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <ChevronRight className="size-4" />
                   </button>

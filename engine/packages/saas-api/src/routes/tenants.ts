@@ -14,6 +14,7 @@ import { normalizeWebsiteUrl as normalizeWebsite } from '../utils/website-url';
 import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '../utils/reauth';
 import { initialAllowedDomains, allowedDomainsForWebsite, appOriginDomain, invalidateWidgetAuthCache } from '../middleware/auth';
 import { invalidateTenantCache } from '../middleware/tenant';
+import { reauthRateLimit } from '../middleware/rate-limit';
 
 /**
  * settings is stored as a wholesale JSON object, but settings.branding
@@ -292,7 +293,7 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
     }
   });
 
-  router.delete('/:id', (req: Request, res: Response) => {
+  router.delete('/:id', reauthRateLimit, (req: Request, res: Response) => {
     try {
       if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
 

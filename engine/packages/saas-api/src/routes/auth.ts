@@ -14,6 +14,7 @@ import type { KbJobQueue } from '../workers/kb-job-queue';
 import { purgePrehijackPersistence, type PrehijackPurgeDeps } from '../services/prehijack-purge';
 import { isExplicitDevOrTestEnv } from '../utils/env-config';
 import { normalizeWebsiteUrl } from '../utils/website-url';
+import { reauthRateLimit } from '../middleware/rate-limit';
 
 const baseLogger = createLogger('saas-api:auth');
 const PIPELINE_URL = (process.env.PIPELINE_URL || '').replace(/\/+$/, '');
@@ -505,7 +506,7 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
     }
   });
 
-  router.put('/password', auth, requireJsonObject, (req: Request, res: Response) => {
+  router.put('/password', auth, reauthRateLimit, requireJsonObject, (req: Request, res: Response) => {
     if (!req.user) {
       return res.status(401).json({ error: 'Not authenticated' });
     }

@@ -93,7 +93,7 @@ import {
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply,
   isIntentChangeToPricing, everydayParaphraseReply, verticalTypedReply,
-  compoundTwoQuestionCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion,
+  compoundTwoQuestionCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
 import { FILLER_PATTERNS } from './patterns';
@@ -8703,7 +8703,161 @@ funnelStage: ciResult.funnelStage,
         crossVerticalActive = true;
       }
     } catch {}
-  }  // Safety: symptom + pet/product compound mein vet line
+  }  // Brain145 trampoline park venue:
+  // availability, price per person/per session,
+  // jump session duration honest, grip socks
+  // included/separate + own socks honest,
+  // birthday party packages, minimum age/height
+  // limit honest, waiver/parent signature honest,
+  // opening hours honest, corporate/school group
+  // packages, group size max honest, safety
+  // rules honest, walk-ins, deposit/cancellation/
+  // refund/reschedule honest, peak/off-peak,
+  // food/drinks honest, accessibility/spectators,
+  // free trial/guarantee honest, booking, maths
+  // per-person + per-party. Gymnastics trampoline
+  // training, squash, pickleball, roller skating,
+  // dog vest gated out; context sirf trampoline
+  // park/jump session. Runs after Brain142
+  // (dual-maths + merge + sick-dog vet line
+  // mehfooz); never invents price/duration/age/
+  // height/group max/deposit/free/guarantee/grip
+  // socks/waiver/hours.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = trampolineParkCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        // Brain145 hijack strip: Brain142 jaisa —
+        // gymnastics trampoline-training/tumbling/
+        // backflip (live probe ka asal hijack),
+        // hammock/seat-cover/shipping/refund-policy/
+        // store-pickup/human-handoff/seats-team/
+        // generic-garanti/widget/self-serve/trial-
+        // plan/privacy/hotel/canter-gallop/paw-
+        // cleaner/pet-hair-remover-roller/padel/
+        // tennis-court/squash/pickleball/
+        // competitor-dump/comparison/
+        // language/corporate-bulk/corporate-group
+        // dump jumla trampoline park sawal par merge
+        // mein na rahe; pricing-plan dump (plan na
+        // poocha ho), exchange-only dump (exchange
+        // na poocha ho) aur negated grip-socks/
+        // food jumla bhi hatao (baqi cross-
+        // vertical jumle, vest exchange + vet line
+        // mehfooz).
+        enrichedResponse = enrichedResponse
+          .split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean)
+          .filter((x) => !/trampoline training|gymnastics|tumbling|backflip|cartwheel|hammock|seat cover|splash sprinkler|padel court|tennis court|squash|pickleball|competitors ke naam|verified competitor|shipping free|refund policy|store pickup|human handoff|seats ya team|chat widget|self-serve|there is no trial|privacy policy|privacy practices|christmas sale|demo request|embed snippet|beach hotel|hotel room|canter|gallop|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|roman urdu mein jawab|corporate\/bulk|within our corporate group|affiliates/i.test(x))
+          .filter((x) => !(/plans ye hain|free \$0\/month|starter \$29|konsa plan sahi|demo book kar dun|business plan yahan listed|listed plans|plans aur features listed|listed prices bata/i.test(x)
+            && !/\b(plan|plans|pricing)\b/i.test(routingMessage)))
+          .filter((x) => !(/exchange/i.test(x)
+            && !/\bexchange\b/i.test(routingMessage)))
+          .filter((x) => !/garanti yahan listed nahi/i.test(x))
+          .filter((x) => !(/\bgrip socks nahi\b/i.test(routingMessage) && /\bgrip socks\b/i.test(x)))
+          .filter((x) => !(/\bfood nahi\b/i.test(routingMessage) && /\bfood\b/i.test(x)))
+                    .join(' ');
+        applyCrossVerticalReplace(completion.replace);
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        crossVerticalActive = true;
+      }
+    } catch {}
+  }  // Brain147 VR arcade venue:
+  // availability, price per person/per session,
+  // session duration honest, headset hygiene +
+  // glasses honest, birthday party packages,
+  // minimum age honest, motion sickness honest,
+  // opening hours honest, corporate/school group
+  // packages, group size max honest, safety
+  // rules honest, walk-ins, deposit/cancellation/
+  // refund/reschedule honest, peak/off-peak,
+  // food/drinks honest, accessibility/spectators,
+  // free trial/guarantee honest, booking, maths
+  // per-person. Trampoline, squash, dog vest aur
+  // VR headset khareedna gated out; context sirf
+  // VR arcade/virtual reality. Runs after
+  // Brain145 (dual-maths + merge + sick-dog vet
+  // line mehfooz); never invents price/duration/
+  // age/group max/deposit/free/guarantee/
+  // hygiene/hours.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = vrArcadeCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        // Brain147 hijack strip: trampoline/gymnastics/
+        // grip-socks/waiver/hammock/seat-cover/
+        // shipping/dispatch/refund-policy/store-
+        // pickup/human-handoff/seats-team/generic-
+        // garanti/widget/self-serve/trial-plan/
+        // privacy/hotel/canter-gallop/paw-cleaner/
+        // padel/tennis-court/squash/pickleball/
+        // competitor-dump/comparison/language/
+        // corporate-bulk/corporate-group/setup-time
+        // dump jumla VR sawal par merge mein na
+        // rahe; pricing-plan dump (plan na poocha
+        // ho), exchange-only dump (exchange na
+        // poocha ho) aur negated food jumla bhi
+        // hatao (vest exchange + vet line mehfooz).
+        enrichedResponse = enrichedResponse
+          .split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean)
+          .filter((x) => !/trampoline|gymnastics|tumbling|backflip|cartwheel|grip socks|waiver|hammock|seat cover|splash sprinkler|padel court|tennis court|squash|pickleball|competitors ke naam|verified competitor|shipping free|dispatch|refund policy|store pickup|human handoff|seats ya team|chat widget|self-serve|there is no trial|privacy policy|privacy practices|christmas sale|demo request|embed snippet|beach hotel|hotel room|canter|gallop|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|roman urdu mein jawab|corporate\/bulk|within our corporate group|affiliates|setup time/i.test(x))
+          .filter((x) => !(/plans ye hain|free \$0\/month|starter \$29|konsa plan sahi|demo book kar dun|business plan yahan listed|listed plans|plans aur features listed|listed prices bata/i.test(x)
+            && !/\b(plan|plans|pricing)\b/i.test(routingMessage)))
+          .filter((x) => !(/exchange/i.test(x)
+            && !/\bexchange\b/i.test(routingMessage)))
+          .filter((x) => !/garanti yahan listed nahi/i.test(x))
+          .filter((x) => !(/\bfood nahi\b/i.test(routingMessage) && /\bfood\b/i.test(x)))
+                    .join(' ');
+        applyCrossVerticalReplace(completion.replace);
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        crossVerticalActive = true;
+      }
+    } catch {}
+  }
+  // Brain150 final compound re-check: completers after the
+  // Brain71 compound pass can replace the whole answer with
+  // one facet ("price kya hai? shipping alag? exchange
+  // policy?" shipped exchange-only), dropping halves the
+  // compound pass had already appended. Re-run it once at
+  // the end of the chain; covered halves stay untouched.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = compoundTwoQuestionCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse,
+        { finalGuard: true });
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else if (completion) {
+        if (completion.prepend
+          && !enrichedResponse.includes(completion.prepend.slice(0, 40))) {
+          enrichedResponse = `${completion.prepend} ${enrichedResponse}`;
+        }
+        if (completion.append
+          && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+          enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        }
+      }
+    } catch {}
+  }
+  // Safety: symptom + pet/product compound mein vet line
   // kisi completer/composer ke replace se gayab na ho.
   if (/\b(ulti|vomit\w*|dast|diarrhea|diarrhoea|bukhar|fever|khansi|cough\w*|behosh|collapsed|seizure|beemar|bimar|sick|unwell)\b/i.test(message)
     && /\b(dog|cat|pet|kutta|kutte|billi|puppy|kitten|vest|mat|bandana|hammock)\b/i.test(message)
@@ -8834,7 +8988,7 @@ funnelStage: ciResult.funnelStage,
 // budget and only a genuinely hung pipeline falls back.
 const BRAIN_HARD_CEILING_MS = 10000;
 
-function buildTimeoutFallback(input: BrainInput): BrainOutput {
+export function buildTimeoutFallback(input: BrainInput): BrainOutput {
   const memory = fromLegacyMemory(input.legacyMemory);
   const ciResult = buildMinimalCIResult(memory, input.message);
   ciResult.isFallback = true;
@@ -8856,7 +9010,63 @@ function buildTimeoutFallback(input: BrainInput): BrainOutput {
     "I want to get this right for you. Would you like me to have someone from our team reach out with the details?",
     "I am not fully confident I have the right answer for that. Let me get you connected with someone who can help.",
   ];
-  const responseText = degradedResponses[memory.turnCount % degradedResponses.length];
+  let responseText = degradedResponses[memory.turnCount % degradedResponses.length];
+
+  // Brain146: the ceiling fallback shipped ONLY the
+  // handoff deflection live for a compound ask whose
+  // every half was answerable from the tenant's own KB
+  // ("cooling vest ki price... shipping free hai ya
+  // nahi, exchange ho jayega kya?" -> "Would you like me
+  // to have someone from our team reach out..."). A slow
+  // pipeline must never replace answerable halves with a
+  // deflection: compose the same deterministic grounded
+  // answer synchronously from the cached dump (own KB
+  // only, no retrieval/LLM wait) and ship that; the
+  // deflection remains only when nothing in the dump
+  // answers the turn.
+  try {
+    const provider: any = (input as any).knowledgeBaseProvider;
+    const dump = provider?.getBusinessKnowledge?.(input.tenantId || 'default') || '';
+    const historyTexts = (input.legacyMemory?.turns || [])
+      .map((t: any) => t?.message || '').filter(Boolean);
+    const lang = detectVisitorLanguage(input.message, historyTexts);
+    const safety = clinicSafetyReply(input.message, lang);
+    if (safety) {
+      responseText = safety;
+    } else if (dump) {
+      const capability = resolveCapabilityProfile(input.businessProfile, dump);
+      const supplement = capability.trialDemo
+        ? burflowProductKnowledge(dump,
+          `${(input.businessProfile as any)?.companyName || ''} ${(input.businessProfile as any)?.domain || ''} ${(input.businessProfile as any)?.websiteUrl || ''}`)
+        : '';
+      const kbAll = supplement ? `${dump}\n${supplement}` : dump;
+      let answer = privacyDataReply(input.message, capability, kbAll, lang)
+        || paymentMethodReply(input.message, kbAll, lang)
+        || deterministicDecline(input.message, kbAll, lang, declineVertical(capability))
+        || buildGroundedExtractiveAnswer(input.message, kbAll, lang)
+        || '';
+      const applyCompletion = (completion: any) => {
+        if (!completion) return;
+        if (completion.replace) { answer = completion.replace; return; }
+        if (completion.prepend && !answer.includes(completion.prepend.slice(0, 40))) {
+          answer = answer ? `${completion.prepend} ${answer}` : completion.prepend;
+        }
+        if (completion.append && !answer.includes(completion.append.slice(0, 40))) {
+          answer = answer ? `${answer} ${completion.append}` : completion.append;
+        }
+      };
+      if (answer) {
+        applyCompletion(compoundTwoQuestionCompletion(input.message, kbAll, lang, answer));
+        applyCompletion(objectionTrustCompletion(input.message, kbAll, lang, answer));
+        applyCompletion(privacySecurityCompletion(input.message, kbAll, lang, answer));
+      }
+      if (answer && answer.length >= 30
+        && answer !== OUT_OF_KNOWLEDGE_REPLY
+        && !/temporarily unavailable|ye tafseel mere paas yahan listed nahi hai|I don't have that in the details listed here/i.test(answer)) {
+        responseText = answer;
+      }
+    }
+  } catch {}
 
   console.warn(`[brain] DEGRADED TURN — tenant=${input.tenantId || 'unknown'} — message=${input.message.length} chars`);
 

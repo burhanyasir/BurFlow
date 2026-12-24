@@ -39,7 +39,7 @@ const cleanProd = {
   PIPELINE_URL: 'http://localhost:3456',
   OPENROUTER_API_KEY: 'sk-test',
   RESEND_API_KEY: 're_test',
-  EMAIL_FROM: 'BurFlow <hello@mail.example.com>',
+  EMAIL_FROM: 'BurFlow <hello@mail.burflow.co>',
   DATA_SOURCE_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
   TRUST_PROXY: '2',
   LLM_API_KEY: 'sk-test',
@@ -119,7 +119,7 @@ describe('OWNER_EMAIL runtime near-misses', () => {
   });
 
   it('malformed OWNER_EMAIL never matches a login (fail closed, no partial parse)', async () => {
-    for (const v of ['owner@example.com, other@example.com', 'owner@example.com\r\nBcc: x@y.example.com']) {
+    for (const v of ['owner@example.com, other@example.com', 'owner@example.com\r\nBcc: x@y.burflow.co']) {
       const r = await request(ownerApp(v), 'POST', '/api/owner/auth/login',
         { email: 'owner@example.com', password: 'owner-pass-123' });
       expect(r.status, v).toBe(403);
@@ -222,7 +222,7 @@ describe('boot fail-closed whitespace near-misses (DATABASE_URL / Resend key)', 
   it('blank RESEND_API_KEY does not shadow the SENDGRID alias in the mailer', async () => {
     const mailer = MailerService.fromEnv({
       RESEND_API_KEY: '   ', SENDGRID_API_KEY: ' re_fallback ',
-      EMAIL_FROM: 'BurFlow <hello@mail.example.com>',
+      EMAIL_FROM: 'BurFlow <hello@mail.burflow.co>',
     } as any);
     let auth = '';
     const realFetch = globalThis.fetch;
@@ -231,7 +231,7 @@ describe('boot fail-closed whitespace near-misses (DATABASE_URL / Resend key)', 
       return { ok: true, json: async () => ({}) };
     }) as any;
     try {
-      await mailer.send({ to: 'a@mail.example.com', subject: 's', text: 't' } as any);
+      await mailer.send({ to: 'a@mail.burflow.co', subject: 's', text: 't' } as any);
     } finally { globalThis.fetch = realFetch; }
     expect(auth).toBe('Bearer re_fallback');
   });

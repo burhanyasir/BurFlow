@@ -40,13 +40,13 @@ const prodEnv = {
 describe('validate-env ops gates', () => {
   it('warns when EMAIL_FROM is unset (falls back to owner-only resend.dev)', () => {
     const { warnings } = validateEnv(prodEnv);
-    expect(warnings.join('\n')).toMatch(/EMAIL_FROM: unset, malformed or on resend\.dev/);
+    expect(warnings.join('\n')).toMatch(/EMAIL_FROM: unset, malformed, on resend\.dev/);
   });
 
   it('warns when EMAIL_FROM is malformed, silent when on a real domain', () => {
     expect(validateEnv({ ...prodEnv, EMAIL_FROM: 'not an email' }).warnings.join('\n'))
       .toMatch(/EMAIL_FROM/);
-    expect(validateEnv({ ...prodEnv, EMAIL_FROM: 'BurFlow <hello@mail.example.com>' }).warnings.join('\n'))
+    expect(validateEnv({ ...prodEnv, EMAIL_FROM: 'BurFlow <hello@mail.burflow.co>' }).warnings.join('\n'))
       .not.toMatch(/EMAIL_FROM/);
   });
 
@@ -61,7 +61,7 @@ describe('validate-env ops gates', () => {
     expect(validateEnv({
       ...prodEnv,
       REQUIRE_EMAIL_VERIFICATION: 'true',
-      EMAIL_FROM: 'BurFlow <hello@mail.example.com>',
+      EMAIL_FROM: 'BurFlow <hello@mail.burflow.co>',
     }).errors).toEqual([]);
   });
 
@@ -127,16 +127,16 @@ describe('EMAIL_FROM trim in both mail stacks', () => {
   });
 
   it('ResendEmailProvider trims a pasted sender', () => {
-    process.env.EMAIL_FROM = '  BurFlow <hello@mail.example.com>\n';
+    process.env.EMAIL_FROM = '  BurFlow <hello@mail.burflow.co>\n';
     const provider = new ResendEmailProvider('test-key');
-    expect((provider as any).from).toBe('BurFlow <hello@mail.example.com>');
+    expect((provider as any).from).toBe('BurFlow <hello@mail.burflow.co>');
   });
 
   it('MailerService.fromEnv trims and falls back when blank', () => {
     expect(MailerService.fromEnv({
-      EMAIL_FROM: '  hello@mail.example.com ',
+      EMAIL_FROM: '  hello@mail.burflow.co ',
       RESEND_API_KEY: 'test-key',
-    } as NodeJS.ProcessEnv).fromEmail).toBe('hello@mail.example.com');
+    } as NodeJS.ProcessEnv).fromEmail).toBe('hello@mail.burflow.co');
     expect(MailerService.fromEnv({
       EMAIL_FROM: '   ',
       RESEND_API_KEY: 'test-key',
@@ -194,7 +194,7 @@ describe('/health/detailed ops-gate booleans', () => {
   });
 
   it('flips to deliverable/configured once env values are set (post-restart check)', async () => {
-    process.env.EMAIL_FROM = 'BurFlow <hello@mail.example.com>';
+    process.env.EMAIL_FROM = 'BurFlow <hello@mail.burflow.co>';
     process.env.RESEND_API_KEY = 'test-key-0832';
     // Post-restart state: provider installed capturing that sender.
     setEmailProvider(new ResendEmailProvider('test-key-0832'));
@@ -202,6 +202,6 @@ describe('/health/detailed ops-gate booleans', () => {
     const res = await detailed();
     expect(res.body.checks.email.customerDeliverableSender).toBe(true);
     expect(res.body.checks.dataSourceEncryption).toEqual({ status: 'configured' });
-    expect(JSON.stringify(res.body)).not.toContain('mail.example.com');
+    expect(JSON.stringify(res.body)).not.toContain('mail.burflow.co');
   });
 });

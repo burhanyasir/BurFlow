@@ -62,7 +62,7 @@ export function WebsiteScannerModal({ open, onClose, onStarted, defaultUrl }: We
               onChange={(e) => setUrl(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleStart()}
               placeholder="https://your-site.com"
-              className="w-full rounded-lg border border-[var(--color-neutral-200)] bg-white pl-9 pr-3 py-2 text-sm text-[var(--color-neutral-900)] placeholder:text-[var(--color-neutral-400)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30 focus:border-[var(--color-accent-600)]"
+              className="w-full rounded-lg border border-[var(--color-neutral-200)] bg-white pl-9 pr-3 py-2 text-sm text-[var(--color-neutral-900)] placeholder:text-[var(--color-neutral-400)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)] focus:border-[var(--color-accent-600)]"
             />
           </div>
           <p className="mt-1.5 text-xs text-[var(--color-neutral-500)]">Local/private network addresses are not allowed.</p>
@@ -75,7 +75,7 @@ export function WebsiteScannerModal({ open, onClose, onStarted, defaultUrl }: We
               id="scan-crawl-depth"
               value={depth}
               onChange={(e) => setDepth(Number(e.target.value))}
-              className="w-full rounded-lg border border-[var(--color-neutral-200)] bg-white px-3 py-2 text-sm text-[var(--color-neutral-900)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30"
+              className="w-full rounded-lg border border-[var(--color-neutral-200)] bg-white px-3 py-2 text-sm text-[var(--color-neutral-900)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]"
             >
               {[1, 2, 3, 4, 5].map(d => <option key={d} value={d}>{d} {d === 1 ? 'level' : 'levels'} deep</option>)}
             </select>
@@ -86,7 +86,7 @@ export function WebsiteScannerModal({ open, onClose, onStarted, defaultUrl }: We
               id="scan-mode"
               value={mode}
               onChange={(e) => setMode(e.target.value as 'discover' | 'update')}
-              className="w-full rounded-lg border border-[var(--color-neutral-200)] bg-white px-3 py-2 text-sm text-[var(--color-neutral-900)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]/30"
+              className="w-full rounded-lg border border-[var(--color-neutral-200)] bg-white px-3 py-2 text-sm text-[var(--color-neutral-900)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)]"
             >
               <option value="discover">Discover new pages</option>
               <option value="update">Update existing pages only</option>

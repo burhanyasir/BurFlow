@@ -25,7 +25,7 @@ export function createApiKeyRoutes(
     let role = req.user?.role || '';
     const tenantId = req.tenantId || req.user?.tenantId;
     if (req.user?.sub && tenantId) {
-      try { role = tenantRepo.roleForUser(tenantId, req.user.sub) || 'viewer'; } catch { /* keep claim */ }
+      try { role = tenantRepo.roleForUser(tenantId, req.user.sub) || 'viewer'; } catch { role = 'viewer'; /* fail closed like middleware/roles: an unverifiable role is not the JWT-claimed admin role (security42) */ }
     }
     if (!['admin', 'owner'].includes(role)) {
       return res.status(403).json({ error: 'Admin access required' });

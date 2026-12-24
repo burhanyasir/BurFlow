@@ -222,7 +222,7 @@ describe('DataSourceStore tenant isolation', () => {
     const { db, store } = makeStore();
     const source = makeSource(store);
     const row = db.prepare('SELECT * FROM tenant_data_sources WHERE id = ?').get(source.id) as Record<string, unknown>;
-    expect(String(row.encrypted_connection_string)).toMatch(/^v1:/);
+    expect(String(row.encrypted_connection_string)).toMatch(/^v2:/); // security41 tenant-bound
     expect(JSON.stringify(row)).not.toContain('s3cret-pass');
 
     store.upsertSyncedRecords('tenant-a', source.id, 'products',
