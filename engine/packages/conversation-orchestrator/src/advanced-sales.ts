@@ -512,7 +512,52 @@ export function hostBinding(knowledge: string): {
  *   Image: https://cdn/.../vest.jpg
  * Only fields present in the chunk are carried — never invented.
  */
+/**
+ * Memoised wrapper: one chat turn re-parses the same tenant corpus
+ * (ranked chunks + 36k dump, ~46k chars) several times through the
+ * deterministic reply chain — measured 2026-12-24 at ~4.8 calls/turn
+ * over only 8 distinct (knowledge, limit) pairs, 22% of brain CPU.
+ * The cache key is the exact knowledge content, so a tenant can only
+ * ever hit cards parsed from byte-identical knowledge; different
+ * tenants with different corpora never share an entry. Bounded LRU
+ * (16 corpora) caps retained key text. Callers mutate cards
+ * (mergeProductCard), so every return is a fresh copy.
+ */
+const productCardCache = new Map<string, ProductCard[]>();
+const PRODUCT_CARD_CACHE_MAX = 16;
+const PRODUCT_CARD_CACHE_MIN_CHARS = 1000;
+
+function copyProductCards(cards: ProductCard[]): ProductCard[] {
+  return cards.map((c) => ({
+    ...c,
+    variants: c.variants ? [...c.variants] : undefined,
+    variantPrices: c.variantPrices ? c.variantPrices.map((v) => ({ ...v })) : undefined,
+  }));
+}
+
 export function extractProductCards(knowledge: string, limit = 4): ProductCard[] {
+  if (!knowledge || knowledge.length < PRODUCT_CARD_CACHE_MIN_CHARS) {
+    return parseProductCards(knowledge, limit);
+  }
+  const key = `${limit}\n${knowledge}`;
+  const hit = productCardCache.get(key);
+  if (hit) {
+    // Refresh eviction order.
+    productCardCache.delete(key);
+    productCardCache.set(key, hit);
+    return copyProductCards(hit);
+  }
+  const parsed = parseProductCards(knowledge, limit);
+  productCardCache.set(key, parsed);
+  while (productCardCache.size > PRODUCT_CARD_CACHE_MAX) {
+    const oldest = productCardCache.keys().next().value;
+    if (oldest === undefined) break;
+    productCardCache.delete(oldest);
+  }
+  return copyProductCards(parsed);
+}
+
+function parseProductCards(knowledge: string, limit = 4): ProductCard[] {
   const cards: ProductCard[] = [];
   const byTitle = new Map<string, ProductCard>();
   let current: ProductCard | null = null;
@@ -5958,6 +6003,15 @@ export function privacyDataReply(
       { when: /\b(collect|collects|collected|collection|gather)\b/.test(m),
         re: /\b(collect|collects|collected)\b[^.]*\b(personal|information|data|name|email|address|details)\b/i,
         en: 'What personal data is collected', ru: 'Kya personal data collect hota hai' },
+      // Brain144: "What personal information do you collect
+      // and why?" (live homepage + WagBreeze shape) — the
+      // why/purpose half had no facet, so it vanished into
+      // the collect decline. Purpose quoted only from a
+      // listed collect/use-for line; never invented.
+      { when: /\b(why|purpose|for what|kis liye|kis maqsad|kyun collect|kyon collect)\b/.test(m)
+          && /\b(collect|collects|collected|data|information)\b/.test(m),
+        re: /\b(collect\w*|use|used|using)\b[^.]*\b(to|for)\b[^.]*\b(process|arrange|deliver\w*|fulfil\w*|provide|improve|manage|complete|send|respond|support|operate|run|personalise|personalize)\b|\b(purpose|used for|use it to|we use)\b[^.]*\b(data|information|order|deliver\w*|service)\b/i,
+        en: 'Why it is collected (the purpose)', ru: 'Kis liye collect hota hai (purpose)' },
       { when: /\b(sell|sold|sale|share|shared|bechte|becha)\b/.test(m)
           && /\b(data|information|it|mera)\b/.test(m),
         re: /\b(do not sell|never sell|not sold|do not share|never share|not share|no sale)\b[^.]*\b(data|information)\b|\b(data|information)\b[^.]*\b(do not sell|never sold|not sold|do not share|not shared)\b/i,
@@ -5981,8 +6035,15 @@ export function privacyDataReply(
       const used = new Set<string>();
       for (const f of facets) {
         const line = facetLine(f.re);
+        // Brain144: one listed line can cover two facets
+        // (collect + why in a single sentence) — name the
+        // second facet as covered by it, never re-quote it.
+        const alreadyQuoted = !!line && used.has(line.toLowerCase());
         if (line) used.add(line.toLowerCase());
-        parts.push(line
+        parts.push(alreadyQuoted
+          ? (ruF ? `${f.ru} — upar wali listed line mein ye bhi diya hai.`
+                 : `${f.en} — the listed line above covers this too.`)
+          : line
           ? (ruF ? `${f.ru} — yahan ye listed hai: ${line}.`
                  : `${f.en} — here is what is listed: ${line}.`)
           : (ruF ? `${f.ru} — ye yahan listed nahi hai, is liye main is par koi dawa invent nahi karunga.`
@@ -16482,7 +16543,15 @@ export function everydayParaphraseReply(
     // "kis se compare karoon"): the two siblings sharing the
     // named head compare directly, price gap stated honestly.
     if (/\b(dono|both)\b/.test(m) && /\b(farq|difference|compare|behtar|better)\b/.test(m)) {
-      const head53 = [...toks53].find((t) =>
+      // Brain143: "vest aur cooling mat ... dono ki price"
+      // is a two-head comparison (vest vs mat), not the
+      // same-head sibling pair (vest vs vest-harness).
+      // Two distinct named product heads keep this path
+      // out; the comparison composer binds each head.
+      const namedHeads53 = new Set(pricedSingles
+        .map((x) => headTermOf(x.card.title))
+        .filter((h): h is string => !!h && toks53.has(h)));
+      const head53 = namedHeads53.size >= 2 ? undefined : [...toks53].find((t) =>
         pricedSingles.filter((x) =>
           titleTerms(x.card.title).map(stemTerm).includes(t)).length >= 2);
       if (head53) {
@@ -20510,8 +20579,19 @@ export function everydayParaphraseReply(
     // head noun tying distinct products lists every tied listed
     // price — never a silent pick. A total ask keeps its own
     // composer; a colour ask keeps the colour path.
+    // Brain143: "vest aur cooling mat konsa behtar, dono
+    // ki price" named two product heads — listing every
+    // 'cooling' sibling (vest-harness included) is not
+    // the comparison; the comparison composer binds the
+    // two named heads only.
+    const namedHeads46 = new Set(cards
+      .map((c) => headTermOf(c.title))
+      .filter((h): h is string => !!h
+        && new RegExp(`\\b${h}\\b`).test(m)));
     if ((/\b(dono|donon|both)\b/.test(m) || /\b(rates|prices|types)\b/.test(m))
       && /\b(price|prices|rates?|types|kitna|kitne|qeemat|keemat)\b/.test(m)
+      && !(namedHeads46.size >= 2
+        && /\b(behtar|better|konsa|konsi|which|farq|difference|compare|versus|vs)\b/.test(m))
       && !/\b(total|colour|color|rang|couler|black|orange|red|blue|green|yellow|pink|purple|white|grey|gray|brown|beige|navy|teal|cream|kala|narangi|laal|neela|hara|safed)\b/.test(m)) {
       const FILLER46 = new Set(['dono', 'donon', 'both', 'types', 'type',
         'price', 'prices', 'rate', 'rates', 'kitna', 'kitne', 'qeemat',
@@ -21366,7 +21446,12 @@ export function compoundTwoQuestionCompletion(
           && !/\b(kitna|kitne|kitni)\s+(din|days?|time|der|dair|paani|pani|wazan|weight)\b/i.test(c)))
       && !/\b(pricing|plans?)\b/i.test(c));
   if (priceClause) {
-    const stop = new Set(['price', 'qeemat', 'keemat', 'rate', 'charge', 'charges', 'kya', 'hai', 'hain', 'kitna', 'kitne', 'kitni', 'batao', 'bata', 'ka', 'ki', 'ke', 'is', 'the', 'what', 'how', 'much', 'for', 'aur', 'and', 'mein', 'mera', 'meri', 'yeh', 'ye', 'woh', 'us', 'with', 'shipping', 'delivery', 'postage', 'stock']);
+    // Brain143: generic per/person/unit/milti words are
+    // not a named thing — "bowling per person price"
+    // matched a paw-cleaner "price per unit" line on
+    // 'per' alone. The quoted unit must name a
+    // distinctive word of the price clause.
+    const stop = new Set(['price', 'qeemat', 'keemat', 'rate', 'charge', 'charges', 'kya', 'hai', 'hain', 'kitna', 'kitne', 'kitni', 'batao', 'bata', 'ka', 'ki', 'ke', 'is', 'the', 'what', 'how', 'much', 'for', 'aur', 'and', 'mein', 'mera', 'meri', 'yeh', 'ye', 'woh', 'us', 'with', 'shipping', 'delivery', 'postage', 'stock', 'per', 'person', 'persons', 'people', 'unit', 'each', 'milti', 'milta', 'milte', 'milegi', 'milega', 'hoti', 'hota', 'hote', 'booking']);
     const words = priceClause.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/)
       .filter((w) => w.length > 2 && !stop.has(w));
     const moneyRe = /(?:A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|PKR|Rs\.?)\s?\d/;
@@ -21524,6 +21609,44 @@ export function compoundTwoQuestionCompletion(
     /\bprivacy\b/i.test(answer),
     quoted('Visitor privacy ke baray mein', 'On visitor privacy', /\bprivacy\b/i)
       || honest('Visitor ki privacy ke baray mein tafseel', 'Details on visitor privacy'));
+  // Brain144: privacy facets beside a non-privacy half
+  // (install+privacy, pricing+privacy) had no topic, so
+  // topics stayed at one and the compound returned null —
+  // the primary privacy answer swallowed the install /
+  // pricing half. Covered only when every asked facet is
+  // named in the answer; the segment names each asked
+  // facet so the later privacy residual dedupes against it.
+  {
+    const facetAsks: Array<{ asked: boolean; coveredRe: RegExp; en: string; ru: string }> = [
+      { asked: /\b(sell|sold|share|shared|bechte|becha)\b/i.test(ask)
+          && /\b(data|information|it|mera)\b/i.test(ask),
+        coveredRe: /\b(sell|sold|bech)/i,
+        en: 'selling or sharing personal data', ru: 'personal data bechna ya share karna' },
+      { asked: /\b(safe|secure|security)\b/i.test(ask)
+          && /\b(data|information|privacy)\b/i.test(ask),
+        coveredRe: /\b(safe|security|secure|encrypt)/i,
+        en: 'data safety/security', ru: 'data safe/security' },
+      { asked: /\b(collect|collects|collected|gather)\b/i.test(ask)
+          && /\b(data|information)\b/i.test(ask),
+        coveredRe: /\bcollect/i,
+        en: 'what personal data is collected', ru: 'kya personal data collect hota hai' },
+      { asked: /\b(why|purpose|for what|kis liye|kis maqsad)\b/i.test(ask)
+          && /\b(collect|data|information)\b/i.test(ask),
+        coveredRe: /\b(why|purpose|kis liye)/i,
+        en: 'why it is collected (the purpose)', ru: 'kis liye collect hota hai (purpose)' },
+    ].filter((f) => f.asked);
+    if (facetAsks.length) {
+      const labels = facetAsks.map((f) => (ru ? f.ru : f.en)).join(ru ? ' aur ' : ' and ');
+      const line = quote(/\b(do not sell|never sell|not sold|do not share|not shared)\b[^.]*\b(data|information)\b|\b(encrypt\w*|secure|protected)\b[^.]*\b(data|information)\b|\b(collect\w*)\b[^.]*\b(personal|information|data)\b/i);
+      add('privacyFacet', true,
+        facetAsks.every((f) => f.coveredRe.test(answer)),
+        line
+          ? (ru ? `${labels} — yahan ye listed hai: ${line}`
+                : `On ${labels} — this is listed here: ${line}`)
+          : (ru ? `${labels} — ye yahan listed nahi hai, is liye main is par koi dawa invent nahi karunga. Team confirm kar degi.`
+                : `On ${labels} — that is not listed here, so I will not invent a claim about it. The team can confirm.`));
+    }
+  }
   add('analytics',
     /\b(visitor tracking|analytics|dashboard mein kya)\b/i.test(ask),
     /\b(analytics|time on page|visitor)\b/i.test(answer),
@@ -21590,9 +21713,28 @@ export function compoundTwoQuestionCompletion(
   add('install',
     /\b(install|embed|setup|set up|lagana|lagayen|widget lagana)\b/i.test(ask),
     /\bembed snippet\b/i.test(answer) && /\b(paste|copy|steps)\b/i.test(answer),
-    quoted('Install ke baray mein', 'On installing',
-      /\b(embed snippet|embed code|install|snippet)\b/i)
-      || honest('Install ke exact steps', 'The exact install steps'));
+    // Brain144: a compound install half appended beside
+    // another answer must carry both the paste step and
+    // the embed snippet naming when both are listed (the
+    // paste line alone says "embed script", the variants
+    // line alone has no step).
+    (() => {
+      const pasteLine = quote(/\bpaste\b[^.]*\b(embed|snippet|script)\b|\b(embed|snippet|script)\b[^.]*\bpaste\b/i);
+      const snippetLine = quote(/\bembed snippet\b/i);
+      if (pasteLine && snippetLine && pasteLine !== snippetLine
+        && !/\bsnippet\b/i.test(pasteLine)) {
+        return ru
+          ? `Install ke baray mein listed ye hai: ${pasteLine} ${snippetLine}`
+          : `On installing listed here: ${pasteLine} ${snippetLine}`;
+      }
+      return quoted('Install ke baray mein', 'On installing',
+        /\b(embed snippet|embed code|install|snippet)\b/i)
+        || (pasteLine
+          ? (ru ? `Install ke baray mein listed ye hai: ${pasteLine}`
+                : `On installing listed here: ${pasteLine}`)
+          : null)
+        || honest('Install ke exact steps', 'The exact install steps');
+    })());
   add('cancelAnytime',
     /\bcancel\b/i.test(ask)
       && !/\b(cancel ka tareeqa|cancel kaise|how to cancel|cancel karne ka tareeqa)\b/i.test(ask),
@@ -22347,27 +22489,68 @@ export function objectionTrustCompletion(
     // than two singles in own KB is quoted beside the
     // honest not-listed code — never an invented code.
     const saleLine = sentenceWith(/\bsale\b/i);
-    const singleM = kb.match(/Variant:[^|\n]*\/\s*Single[^|\n]*\|\s*Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
-    const packM = kb.match(/Variant:[^|\n]*\/\s*(?:2-Pack|2 Pack|Pack of 2)[^|\n]*\|\s*Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
+    // Brain143: first Single/2-Pack variant in the whole
+    // KB may belong to a sibling with zero pack saving
+    // (vest-harness 2-pack = 2 singles), so the saving
+    // fell through to an unrelated product's sale line
+    // (Christmas plush) live. Scan each product block's
+    // own single vs 2-pack; a named product's pack wins,
+    // else the largest listed pack saving. A 2-pack ask
+    // never quotes another product's sale/price instead.
     const cur = /\bAUD\b|A\$/i.test(kb) ? 'A$' : '$';
-    const packSaving = singleM && packM
-      ? Number(singleM[1].replace(/,/g, '')) * 2 - Number(packM[1].replace(/,/g, ''))
-      : 0;
-    const savingBit = packSaving > 0 && packM
+    const packAsk = /\b(2[- ]?pack|two[- ]?pack|pack of 2)\b/i.test(msg)
+      && /\b(bachat|saving|save|kitni|kitna|how much|discount)\b/i.test(msg);
+    interface PackDeal { name: string; single: number; pack: number; saving: number }
+    const packDeals: PackDeal[] = [];
+    for (const block of kb.split(/\n\s*\n|\n(?=\[)/)) {
+      const name = block.match(/Product:\s*([^\n]+)/i)?.[1]?.trim()
+        || block.match(/^\s*\[([^\]]+)\]/)?.[1]?.trim();
+      if (!name) continue;
+      const packM = block.match(/Variant:[^|\n]*\b(?:2-Pack|2 Pack|Pack of 2)\b[^|\n]*\|\s*Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
+      if (!packM) continue;
+      const singleM = block.match(/Variant:[^|\n]*\bSingle\b[^|\n]*\|\s*Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
+      const basePrices = [...block.matchAll(/Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/gi)]
+        .map((x) => Number(x[1].replace(/,/g, ''))).filter((n) => n > 0);
+      const single = singleM ? Number(singleM[1].replace(/,/g, ''))
+        : basePrices.length ? Math.min(...basePrices) : 0;
+      const pack = Number(packM[1].replace(/,/g, ''));
+      if (single > 0 && pack > single && pack < single * 2) {
+        packDeals.push({ name, single, pack, saving: single * 2 - pack });
+      }
+    }
+    const namedDeal = mentioned
+      ? packDeals.find((d) => d.name.toLowerCase().includes(mentioned.label.toLowerCase())
+        || mentioned.label.toLowerCase().includes(d.name.toLowerCase()))
+      : undefined;
+    const bestPack = namedDeal
+      || packDeals.sort((a, b) => b.saving - a.saving)[0] || null;
+    const savingBit = bestPack
       ? (ru
-        ? ` Jo bachat listed hai woh 2-pack mein hai: 2-pack ${cur}${Number(packM[1].replace(/,/g, '')).toFixed(2)} hai${saleLine ? ', aur sale bhi listed hai' : ''} — 2 single ke muqable ${cur}${packSaving.toFixed(2)} ki bachat.`
-        : ` The listed saving is in the 2-pack: the 2-pack is ${cur}${Number(packM[1].replace(/,/g, '')).toFixed(2)}${saleLine ? ', and a sale is listed too' : ''} — a saving of ${cur}${packSaving.toFixed(2)} versus 2 singles.`)
-      : saleLine
+        ? ` Jo bachat listed hai woh ${bestPack.name} 2-pack mein hai: 2-pack ${cur}${bestPack.pack.toFixed(2)} hai — 2 single ${cur}${bestPack.single.toFixed(2)} x 2 = ${cur}${(bestPack.single * 2).toFixed(2)} ke muqable ${cur}${bestPack.saving.toFixed(2)} ki bachat hoti hai.`
+        : ` The listed saving is in the ${bestPack.name} 2-pack: the 2-pack is ${cur}${bestPack.pack.toFixed(2)} — a saving of ${cur}${bestPack.saving.toFixed(2)} versus 2 singles at ${cur}${bestPack.single.toFixed(2)} x 2 = ${cur}${(bestPack.single * 2).toFixed(2)}.`)
+      : packAsk
         ? (ru
-          ? ` Jo bachat listed hai woh sale mein hai: ${saleLine.replace(/[.!?]+$/, '')}.`
-          : ` The listed saving is in the sale: ${saleLine.replace(/[.!?]+$/, '')}.`)
-        : '';
-    if (/listed nahi|not listed/i.test(answer) && /team/i.test(answer)
+          ? ' 2-pack ki bachat yahan listed nahi hai, is liye main kisi aur product ki sale ko is ki bachat nahi bataunga.'
+          : ' A 2-pack saving is not listed here, so I will not present another product\'s sale as this saving.')
+        : saleLine
+          ? (ru
+            ? ` Jo bachat listed hai woh sale mein hai: ${saleLine.replace(/[.!?]+$/, '')}.`
+            : ` The listed saving is in the sale: ${saleLine.replace(/[.!?]+$/, '')}.`)
+          : '';
+    // On a 2-pack ask the pack product's own prices are
+    // the context; an unnamed first catalogue item (the
+    // plush live) is not quoted beside it.
+    const contextBit = packAsk && !mentioned ? '' : priceContext;
+    if (packAsk && bestPack
+      && answer.includes(bestPack.pack.toFixed(2))
+      && answer.includes(bestPack.saving.toFixed(2))
+      && /listed nahi|not listed/i.test(answer)) return null;
+    if (!packAsk && /listed nahi|not listed/i.test(answer) && /team/i.test(answer)
       && (!main || answer.includes(String(main.price)))
       && (!savingBit || /\b(sale|2-pack|bachat|saving)\b/i.test(answer))) return null;
     return replace(ru
-      ? `Discount code ${honest}, is liye main koi code ya percent off invent nahi karunga. ${priceContext}${savingBit} Agar koi offer chal raha ho to woh ${team.charAt(0).toLowerCase() + team.slice(1)}`
-      : `A discount code ${honest}, so I will not invent a code or percent off. ${priceContext}${savingBit} If any offer is running, ${team.charAt(0).toLowerCase() + team.slice(1)}`);
+      ? `Discount code ${honest}, is liye main koi code ya percent off invent nahi karunga.${contextBit ? ` ${contextBit}` : ''}${savingBit} Agar koi offer chal raha ho to woh ${team.charAt(0).toLowerCase() + team.slice(1)}`
+      : `A discount code ${honest}, so I will not invent a code or percent off.${contextBit ? ` ${contextBit}` : ''}${savingBit} If any offer is running, ${team.charAt(0).toLowerCase() + team.slice(1)}`);
   }
   // Price match / cheaper elsewhere: never match visitor price.
   if (/\b(price match|match kar|match karo)\b/i.test(msg)
@@ -24434,7 +24617,9 @@ export function privacySecurityCompletion(
     // retention period or opt-out mechanism.
     { when: /\b(collect|collects|collected|collection)\b/i.test(msg)
         && /\b(data|information)\b/i.test(msg),
-      keyAll: [/collect/i],
+      // Brain144: bare "collected" in a why/purpose sentence
+      // must not mask a missing collect substance half.
+      keyAll: [/collect/i, /listed|name|email|address|information|data|account|device|cookies/i],
       kbRe: /\b(collect|collects|collected)\b[^.]*\b(personal|information|data|name|email|address|details)\b/i,
       labelRu: 'Kya personal data collect hota hai',
       labelEn: 'What personal data is collected' },
@@ -24455,23 +24640,51 @@ export function privacySecurityCompletion(
       kbRe: /\b(retention|retained|kept while|aggregate only|no per-visitor)\b/i,
       labelRu: 'Visitor privacy aur personal data handle karna',
       labelEn: 'How visitor privacy and personal data are handled' },
+    // Brain144 backstops: safe/security half ("Is my
+    // customer data safe with you? Do you sell it?" live —
+    // safe half dropped, sell decline only) and why/purpose
+    // half ("collect and why?" — why never named). An
+    // earlier strip/replace can lose either half from the
+    // primary privacy answer; re-add own-KB line or
+    // facet-named honest. Never an invented safety claim.
+    { when: /\b(safe|secure|security)\b/i.test(msg)
+        && /\b(data|information|privacy)\b/i.test(msg),
+      keyAll: [/safe|security|secure|encrypt/i],
+      kbRe: /\b(encrypt\w*|secure|security|protected|protection)\b[^.]*\b(data|information|servers?)\b|\b(data|information)\b[^.]*\b(encrypt\w*|secure|protected)\b/i,
+      labelRu: 'Data safe/security ki tafseel',
+      labelEn: 'Data safety/security' },
+    { when: /\b(why|purpose|for what|kis liye|kis maqsad)\b/i.test(msg)
+        && /\b(collect|collects|collected|data|information)\b/i.test(msg),
+      keyAll: [/why|purpose|kis liye/i],
+      kbRe: /\b(collect\w*|use|used|using)\b[^.]*\b(to|for)\b[^.]*\b(process|arrange|deliver\w*|fulfil\w*|provide|improve|manage|complete|send|respond|support|operate|run|personalise|personalize)\b|\b(purpose|used for|use it to|we use)\b[^.]*\b(data|information|order|deliver\w*|service)\b/i,
+      labelRu: 'Kis liye collect hota hai (purpose)',
+      labelEn: 'Why it is collected (the purpose)' },
   ].filter((x) => x.when);
   if (!shapes.length) return null;
-  const dodge = /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|dispatch ke baad milti hai|7-17 din|mere paas phone number listed nahi|product page ke checkout|konsa plan sahi rahega|demo book kar dun|free \$0\/month/i
-    .test(answer);
+  // Brain144: a listed pricing half beside a privacy half
+  // (pricing+privacy compound) is not a pricing-dump dodge
+  // — treating "Free $0/month" as a dodge replaced the
+  // whole compound answer with the safe facet alone.
+  const pricingAsked144 = /\b(pricing|plans?|kitne|how much|price)\b/i.test(msg);
+  const dodge = /ye tafseel mere paas yahan listed nahi hai|temporarily unavailable|dispatch ke baad milti hai|7-17 din|mere paas phone number listed nahi|product page ke checkout|konsa plan sahi rahega|demo book kar dun/i
+    .test(answer)
+    || (!pricingAsked144 && /free \$0\/month/i.test(answer));
   const parts: string[] = [];
   let anyMissing = false;
-  const replaceMode = dodge || /listed nahi|not listed/i.test(answer);
   for (const shape of shapes) {
     const line = sentenceWith(shape.kbRe);
     const falseHonest = !!line && /listed nahi|not listed/i.test(answer)
       && !answer.includes(line.slice(0, 36));
     const missing = dodge || falseHonest
       || !shape.keyAll.every((re) => re.test(answer));
-    if (!missing && !replaceMode) continue;
-    if (missing) anyMissing = true;
-    if (!anyMissing && !shapes.some((s) => dodge
-      || !s.keyAll.every((re) => re.test(answer)))) continue;
+    // Brain144 dedupe: a facet the answer already covers
+    // (quoted or facet-named honest) is never re-emitted
+    // just because a sibling facet is missing — live
+    // collect+sell repeated the sell decline verbatim
+    // beside the appended collect substance. Only missing
+    // facets compose; a dodge answer misses every facet.
+    if (!missing) continue;
+    anyMissing = true;
     const label = ru ? shape.labelRu : shape.labelEn;
     parts.push(line
       ? (ru ? `${label} — yahan ye listed hai: ${dot(line)}`
@@ -36044,9 +36257,13 @@ export function padelCompletion(
   // skydiving, escape room, dog vest generic par
   // NAHI. 'paddle' spelling sirf court/racket
   // context ke saath; paddleboard hijack NAHI.
+  // Brain143: a named pickleball ask ("pickleball court
+  // booking, paddle hire") is pickleball's own turn —
+  // paddle+court must not emit a padel decline first.
   const padelCtx = /\bpadel\b/i.test(msg)
     || (/\bpaddle\b/i.test(msg)
       && /\b(court|racket)\b/i.test(msg)
+      && !/\bpickleball\b/i.test(msg)
       && !/paddleboard/i.test(msg));
   if (!padelCtx) return null;
   let mathsPart: string | null = null;

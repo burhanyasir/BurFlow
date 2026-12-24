@@ -1035,7 +1035,15 @@ export function sanitizeComposedAnswer(reply: string, knowledge: string): string
   const deliberatePrivacyQuote =
     /^(Data\/privacy ke baray mein yahan ye listed hai|On data and privacy, here is what is listed):/i.test(out);
   const sentenceIsBad = (sentence: string): boolean => {
-    if (!deliberatePrivacyQuote && LEGAL_BOILERPLATE_RE.test(sentence)) return true;
+    // Brain144: a facet-labelled deliberate quote ("What
+    // personal data is collected — here is what is listed:
+    // We collect personal information … to process orders.")
+    // is the same deliberate privacy answer in facet form;
+    // boilerplate-stripping it left only the why/team tail.
+    const deliberateFacetQuote =
+      /\b(here is what is listed|this is listed here|yahan ye listed hai):/i.test(sentence);
+    if (!deliberatePrivacyQuote && !deliberateFacetQuote
+      && LEGAL_BOILERPLATE_RE.test(sentence)) return true;
     if (isStockAssertion(sentence)) return true;
     for (const m of sentence.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) {
       if (!exactTokenInKb(m[0], kb) || isForeignContact(m[0], kb)) return true;
