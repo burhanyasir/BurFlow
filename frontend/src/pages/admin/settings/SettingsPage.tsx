@@ -70,7 +70,7 @@ type Tab = SettingsTab;
 // (engine/packages/widget i18n). 'en' is stored as the default and means
 // auto: the widget follows each visitor's language with English fallback
 // (see resolvePublicLocale server-side). Languages the widget cannot
-// render (ja/zh/ko/ar were offered here before) are not listed — a
+// render (ja/zh/ko were offered here before) are not listed — a
 // control that cannot take effect must not be offered.
 // There is deliberately no timezone control: nothing read the stored
 // value (bookings use the visitor's timezone, dashboard dates the
@@ -80,6 +80,7 @@ const LANGUAGES = [
   { value: 'es', label: 'Spanish' },
   { value: 'fr', label: 'French' }, { value: 'de', label: 'German' },
   { value: 'it', label: 'Italian' }, { value: 'pt', label: 'Portuguese' },
+  { value: 'ar', label: 'Arabic' }, { value: 'ur', label: 'Urdu' },
 ];
 
 // Category values map to the backend's resourceType filter.

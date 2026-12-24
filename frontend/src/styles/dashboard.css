@@ -234,7 +234,11 @@ h1, h2, h3, h4 {
    replacement. The strong-focus preference in accessibility.css
    still overrides with a heavier outline. */
 :focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--ring) 75%, transparent);
+  /* Full-strength ring: measured 6.57-7.40:1 light, 6.09-8.28:1 dark
+     on background/surface/surface-2/ember-soft (WCAG 1.4.11 needs 3:1).
+     Translucent variants (/50, /40, /30) measured 1.35-2.42:1 in light
+     theme and are banned by a11y-focus-target-1432.test.ts. */
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
