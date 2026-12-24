@@ -106,6 +106,31 @@ function isMalformedMailKey(value) {
   return /\s/.test(key) || /^["']/.test(key) || /^SG\./.test(key);
 }
 
+/** Mirror of isPlaceholderEmbeddingKey in knowledge-pipeline
+ *  embeddings/provider-from-env.ts (and saas-api
+ *  utils/knowledge-indexing.ts): a placeholder embedding key
+ *  (sk-or-xxxx… from .env.example) shadows a real fallback,
+ *  installs a provider that fails auth per embed, and read
+ *  'hybrid' + green preflight. Keep in sync. */
+function isPlaceholderEmbeddingKey(value) {
+  const key = String(value || '').trim();
+  if (!key) return false;
+  const lower = key.toLowerCase();
+  return ['changeme', 'change-me', 'change_me', 'placeholder',
+    'your-', 'your_', 'replace-me', 'replace_me', 'example-secret',
+    'do-not-use-in-production'].some((m) => lower.includes(m))
+    || /x{4,}/.test(lower)
+    || /^(.)\1+$/.test(key);
+}
+
+/** Mirror of isMalformedEmbeddingKey: internal whitespace or a
+ *  quoted paste can never authenticate. Keep in sync. */
+function isMalformedEmbeddingKey(value) {
+  const key = String(value || '').trim();
+  if (!key) return false;
+  return /\s/.test(key) || /^["']/.test(key);
+}
+
 /** Mirror of isPublicFrontendHost in saas-api services/frontend-url.ts:
  *  reserved/example names, intranet suffixes, single-label names and
  *  private/loopback/link-local IPs cannot carry customer email
@@ -256,6 +281,17 @@ function validateEnv(env = process.env) {
     );
     if (!get('OPENROUTER_API_KEY') && !get('OPENAI_API_KEY')) {
       errors.push('OPENROUTER_API_KEY (or OPENAI_API_KEY fallback): required in production for embeddings');
+    } else {
+      // First non-blank key is the one embedding selection uses;
+      // a placeholder/malformed value there shadows a real
+      // fallback and fails provider auth on every embed while
+      // retrieval claimed hybrid. Error, name + rule only.
+      const embeddingKeyName = get('OPENROUTER_API_KEY') ? 'OPENROUTER_API_KEY' : 'OPENAI_API_KEY';
+      if (isPlaceholderEmbeddingKey(get(embeddingKeyName))) {
+        errors.push(`${embeddingKeyName}: set to a placeholder value — knowledge embeddings will fail provider auth on every embed; set the real API key`);
+      } else if (isMalformedEmbeddingKey(get(embeddingKeyName))) {
+        errors.push(`${embeddingKeyName}: set to an unusable value (internal whitespace or quoted paste) — knowledge embeddings will fail provider auth on every embed; set the real API key`);
+      }
     }
     // Split-brain: the saas-api LLM/embedding keys above are
     // checked, but the pipeline-orchestrator reads a DIFFERENT
@@ -326,8 +362,10 @@ function validateEnv(env = process.env) {
   // dashboard value; name + rule only, never the value.
   // OWNER_PASSWORD joins the same list: owner-auth boot and the
   // /login parity path trim it, so a wrapped paste works — but the
-  // dashboard value should still be the exact hash.
-  for (const key of ['DATABASE_URL', 'RESEND_API_KEY', 'SENDGRID_API_KEY', 'OWNER_PASSWORD']) {
+  // dashboard value should still be the exact hash. The embedding
+  // keys join too: selection trims before the Authorization
+  // header, so a wrapped paste works — fix the dashboard value.
+  for (const key of ['DATABASE_URL', 'RESEND_API_KEY', 'SENDGRID_API_KEY', 'OWNER_PASSWORD', 'OPENROUTER_API_KEY', 'OPENAI_API_KEY']) {
     const raw = env[key] || '';
     if (raw.trim() && raw !== raw.trim()) {
       warnings.push(`${key}: has surrounding whitespace — the runtime trims it, but fix the dashboard value to the exact value with no leading/trailing whitespace`);

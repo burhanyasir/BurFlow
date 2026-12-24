@@ -18,7 +18,7 @@ export function Switch({ checked, onChange, label, ariaLabel, ariaDescribedBy, d
   const id = useId();
   const labelId = `${id}-label`;
   return (
-    <span className={cn('inline-flex items-center gap-2.5 group', disabled && 'opacity-50 cursor-not-allowed', className)}>
+    <span className={cn('inline-flex min-h-6 items-center gap-2.5 group', disabled && 'opacity-50 cursor-not-allowed', className)}>
       <button
         id={id}
         role="switch"
@@ -37,13 +37,13 @@ export function Switch({ checked, onChange, label, ariaLabel, ariaDescribedBy, d
       >
         <span aria-hidden="true" className={cn(
           'pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow transform ring-0 transition duration-200',
-          checked ? 'translate-x-5' : 'translate-x-0'
+          checked ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0'
         )} />
       </button>
       {label && (
         <span
           id={labelId}
-          className={cn('text-sm text-[var(--color-neutral-900)] select-none', !disabled && 'cursor-pointer')}
+          className={cn('inline-flex min-h-6 items-center text-sm text-[var(--color-neutral-900)] select-none', !disabled && 'cursor-pointer')}
           onClick={() => { if (!disabled) onChange(!checked); }}
         >
           {label}

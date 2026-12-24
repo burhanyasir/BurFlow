@@ -10,6 +10,7 @@ import { rateOrNull } from '../dashboard/dashboardMetrics';
 import { apiClient } from '../../../lib/api-client';
 import { BarChart3, AlertTriangle, RefreshCw } from 'lucide-react';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
+import { analyticsNothingYet } from '../../../lib/visitor-insights-core';
 
 /**
  * Results — one calm page, visual first.
@@ -175,7 +176,18 @@ export default function AnalyticsDashboard() {
     );
   }
 
-  const nothingYet = totalChats === 0 && !visitor.loading && !visitor.error && (visitor.data?.totalSessions ?? 0) === 0;
+  // "Nothing yet" only when chats, visitor/bought activity AND
+  // revenue attribution all loaded and recorded nothing — a store
+  // with reported orders/revenue but no chats/visits yet must see
+  // its bought numbers, not a fresh-start screen.
+  const nothingYet = analyticsNothingYet({
+    totalChats,
+    visitorLoading: visitor.loading,
+    visitorError: !!visitor.error,
+    visitor: visitor.data,
+    revenue,
+    revenueError,
+  });
 
   return (
     <DashboardLayout>

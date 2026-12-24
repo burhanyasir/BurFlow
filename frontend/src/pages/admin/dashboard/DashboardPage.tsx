@@ -13,7 +13,7 @@ import { DashboardLayout } from '../../../components/dashboard';
 import { PageHead, DashButton, Panel, PanelHead, EmptyState, ErrorBanner, Skeleton } from '../../../components/dash/ui';
 import { BigNumber, DayBars, HBar, Donut, UsageBar, TrendChip } from '../../../components/dash/charts';
 import { useAuth } from '../../../lib/auth-context';
-import { useSessions, useAnalytics, fetchActionInbox, type ActionInbox, type ActionKind } from '../../../hooks/useConversationIntelligence';
+import { useSessions, useAnalytics, useVisitorFunnel, fetchActionInbox, type ActionInbox, type ActionKind } from '../../../hooks/useConversationIntelligence';
 import { isAdmin } from '../../../lib/rbac';
 import { funnelLabel } from '../../../types/conversation-intelligence';
 import { useOnboarding } from '../../../hooks/useOnboarding';
@@ -21,6 +21,7 @@ import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel,
 import { fetchWithAuth } from '../../../lib/api-client';
 import { rateOrNull, coverageOrNull, countOrNull } from './dashboardMetrics';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
+import { visitorHasRecordedActivity } from '../../../lib/visitor-insights-core';
 
 /**
  * Owner home, kept to what can be read in five seconds:
@@ -78,6 +79,10 @@ export default function DashboardPage() {
   const { data: analyticsData, loading: analyticsLoading, error: analyticsError, reload: reloadAnalytics } = useAnalytics();
   const { data: sessionsData, loading: sessionsLoading, error: sessionsError, reload: reloadSessions } = useSessions(200, 0);
   const { dashboard, loading: onboardingLoading, error: onboardingError, refresh: refreshOnboarding } = useOnboarding();
+  // Visitor/bought activity for the empty-state gate below. The
+  // VisitorInsights panel fetches the same summary; the short
+  // server cache absorbs the double fetch (same as Results).
+  const visitor = useVisitorFunnel(30, true);
 
   const [inbox, setInbox] = useState<ActionInbox | null>(null);
   const [inboxError, setInboxError] = useState(false);
@@ -241,11 +246,17 @@ export default function DashboardPage() {
       ? { label: 'Put chat on your website', href: '/dashboard/widget' }
       : { label: 'Open setup guide', href: '/dashboard/onboarding' };
 
-  const hasData = totalSessions > 0 || (totalDocs !== null && totalDocs > 0);
+  // Recorded visitor/bought activity is data too: a store with
+  // reported orders/revenue (or visits/leads/bookings) but no
+  // chats or business docs yet must see the visitor panel, not a
+  // fresh-start screen that hides bought entirely.
+  const hasData = totalSessions > 0 || (totalDocs !== null && totalDocs > 0)
+    || visitorHasRecordedActivity(visitor.data);
   // Only call it "empty" when the loads that would prove otherwise
   // actually succeeded — a failed load shows "—" figures, not a
   // fresh-start screen.
-  const showEmpty = !isBusy && !hasData && !sessionsError && !analyticsError && totalDocs !== null;
+  const showEmpty = !isBusy && !hasData && !sessionsError && !analyticsError
+    && totalDocs !== null && !visitor.loading && !visitor.error;
 
   // One plain status sentence. It never claims "nothing needs you"
   // unless the inbox actually loaded and is clear for this kind.
@@ -337,11 +348,11 @@ export default function DashboardPage() {
 
       {attentionSection}
 
-      {(analyticsError || sessionsError || onboardingError || externalError) && !isBusy && (
+      {(analyticsError || sessionsError || onboardingError || externalError || visitor.error) && !isBusy && (
         <ErrorBanner
           className="mb-6"
           message="Some dashboard data could not be loaded, so figures below may be incomplete. Unavailable values show as — rather than zero."
-          onRetry={() => { reloadAnalytics(); reloadSessions(); refreshOnboarding(); loadExternal(); loadInbox(); }}
+          onRetry={() => { reloadAnalytics(); reloadSessions(); refreshOnboarding(); loadExternal(); loadInbox(); visitor.reload(); }}
         />
       )}
 

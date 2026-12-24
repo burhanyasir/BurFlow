@@ -140,6 +140,89 @@ export function orderFeedRevenueLabel(
   return `Reported order revenue in the last 30 days: ${parts.join(' · ')}.`;
 }
 
+export interface VisitorActivitySummary {
+  totalSessions?: number | null;
+  dailySessions?: { sessions: number; pageViews: number }[] | null;
+  stages?: { type: string; sessions: number }[] | null;
+  engagementFunnel?: { stages: { type: string; count: number }[] } | null;
+  orderFeed?: {
+    orders: number;
+    revenueByCurrency?: { amount: number; orders: number }[] | null;
+  } | null;
+  proactive?: { shown: number; clicked: number; dismissed: number } | null;
+  comparison?: { previous: { totalSessions: number } } | null;
+}
+
+/**
+ * Any real recorded visitor/bought activity in the summary, for
+ * empty-state gates. Home/Results used to decide "nothing yet"
+ * from chats (+ docs/visits) only, so a store whose order feed
+ * already reported bought/revenue — or a site with recorded
+ * leads/bookings/help prompts but no chats yet — was shown a
+ * fresh-start screen and the visitor panel (the only place
+ * bought, revenue and the order-feed connect panel live) never
+ * rendered. Previous-window visits count too: an all-quiet
+ * current window after a busy one is a decline the trend panel
+ * must show, not "no results". This only decides whether the
+ * panel renders; per-type row gates inside it are unchanged, so
+ * a stray commerce count can never surface a bought/cart row to
+ * a booking/SaaS owner.
+ */
+export function visitorHasRecordedActivity(
+  v: VisitorActivitySummary | null | undefined,
+): boolean {
+  if (!v) return false;
+  if ((v.totalSessions ?? 0) > 0) return true;
+  if ((v.dailySessions || []).some((d) => d.sessions > 0 || d.pageViews > 0)) return true;
+  if ((v.stages || []).some((s) => s.sessions > 0)) return true;
+  if ((v.engagementFunnel?.stages || []).some((s) => s.count > 0)) return true;
+  if ((v.orderFeed?.orders ?? 0) > 0) return true;
+  if ((v.orderFeed?.revenueByCurrency || []).some((r) => r.amount > 0 && r.orders > 0)) return true;
+  const p = v.proactive;
+  if (p && (p.shown > 0 || p.clicked > 0 || p.dismissed > 0)) return true;
+  if ((v.comparison?.previous.totalSessions ?? 0) > 0) return true;
+  return false;
+}
+
+export interface RevenueActivitySummary {
+  funnel: {
+    leads: number;
+    recordedDeals: number;
+    bookings: { requested: number; confirmed: number; declined: number };
+  };
+  currencies?: { assistedRevenue: number; recordedDeals: number }[] | null;
+  bySource?: { leads: number; recordedDeals: number }[] | null;
+}
+
+/**
+ * Results-page "No results yet" gate: true only when every source
+ * the page shows has loaded successfully and recorded nothing —
+ * chats, visitor/bought activity and revenue attribution. A
+ * loading or failed source never claims nothing-yet (the claim
+ * would flip, or hide real bought/leads, once it lands).
+ */
+export function analyticsNothingYet(input: {
+  totalChats: number;
+  visitorLoading: boolean;
+  visitorError: boolean;
+  visitor: VisitorActivitySummary | null | undefined;
+  revenue: RevenueActivitySummary | null | undefined;
+  revenueError: boolean;
+}): boolean {
+  if (input.totalChats > 0) return false;
+  if (input.visitorLoading || input.visitorError) return false;
+  if (visitorHasRecordedActivity(input.visitor)) return false;
+  // Revenue still loading or failed: never claim nothing-yet —
+  // the full page shows its loading/error + retry instead.
+  if (!input.revenue) return false;
+  const f = input.revenue.funnel;
+  if (f.leads > 0 || f.recordedDeals > 0) return false;
+  if (f.bookings.requested > 0 || f.bookings.confirmed > 0 || f.bookings.declined > 0) return false;
+  if ((input.revenue.currencies || []).some((c) => c.assistedRevenue > 0 || c.recordedDeals > 0)) return false;
+  if ((input.revenue.bySource || []).some((s) => s.leads > 0 || s.recordedDeals > 0)) return false;
+  return true;
+}
+
 export interface VisitorTrendComparison {
   days: number;
   current: { totalSessions: number; stages: { type: string; sessions: number }[] };

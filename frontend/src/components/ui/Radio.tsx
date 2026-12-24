@@ -10,7 +10,7 @@ export const Radio = forwardRef<HTMLInputElement, RadioProps>(
     const generatedId = useId();
     const id = externalId || generatedId;
     return (
-      <label htmlFor={id} className="inline-flex items-center gap-2.5 cursor-pointer group">
+      <label htmlFor={id} className="inline-flex min-h-6 min-w-6 items-center gap-2.5 cursor-pointer group">
         <input
           ref={ref}
           type="radio"

@@ -11,6 +11,23 @@ export const CHAT_BUSY_CODE = 'CHAT_BUSY';
 export const CHAT_BUSY_MESSAGE =
   "We're handling a lot of chats right now — please wait a few seconds and try again.";
 
+// Same idempotency key already running server-side (security44): the
+// turn is not lost, it is still being produced. Polling the JSON
+// endpoint with the same key replays the stored answer once it lands,
+// so the visitor never has to tap Try again to collect it.
+export const CHAT_TURN_IN_PROGRESS_CODE = 'CHAT_TURN_IN_PROGRESS';
+
+// Typed free-text turns run the slow LLM path (live median ~9s, tail
+// past 25s under cold-wake/load) while chips answer deterministically
+// fast. A fixed total timer killed slow-but-alive typed turns at 25s
+// even though heartbeat pings proved the server was working — every
+// typed question failed first attempt and only answered on Try again
+// (visual retest 2026-12-24 19:12 PKT). The stream ceiling is now an
+// IDLE timeout reset by any chunk (ping or token), with a hard cap so
+// a truly hung stream still falls back inside the 90s UI watchdog.
+export const STREAM_IDLE_TIMEOUT_MS = 25_000;
+export const STREAM_HARD_CAP_MS = 75_000;
+
 export async function streamChat(options: StreamClientOptions): Promise<void> {
   const { apiUrl, tenantId, apiKey, widgetToken, sessionId, message, onToken, onDone, onComplete, onError, signal } = options;
 
@@ -78,7 +95,7 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
   type JsonAttempt = { ok: true } | { ok: false; status?: number; code?: string };
   const jsonAttempt = async (): Promise<JsonAttempt> => {
     const fbController = new AbortController();
-    const fbTimer = setTimeout(() => fbController.abort(), 20_000);
+    const fbTimer = setTimeout(() => fbController.abort(), 30_000);
     const onOuter = () => fbController.abort();
     if (signal) signal.addEventListener('abort', onOuter, { once: true });
     try {
@@ -120,11 +137,30 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
   // so no attempt can double-persist the visitor message. Worst-case
   // settle ~25s stream + 1.5 + 20 + 4 + 20 = ~71s; the chat-ui
   // watchdog (90s) outlasts it even under mobile timer throttling.
+  // Poll while the same turn is still in flight server-side. Each
+  // poll is a cheap replay check, not a new brain run. Bounded so the
+  // 90s UI watchdog still outlasts the whole ladder.
+  const pollInProgress = async (): Promise<boolean> => {
+    while (!signal?.aborted && Date.now() - ladderStartedAt < 80_000) {
+      await sleep(4_000);
+      if (signal?.aborted) return true;
+      const attempt = await jsonAttempt();
+      if (attempt.ok || signal?.aborted) return true;
+      if (attempt.code !== CHAT_TURN_IN_PROGRESS_CODE) return false;
+    }
+    return false;
+  };
+
   const fail = async (errorMsg: string, status?: number, code?: string): Promise<void> => {
     if (code) lastErrorCode = code;
     if (completeCalled) return;
     if (fallbackTried || signal?.aborted) { onError(errorMsg); return; }
     fallbackTried = true;
+    if (code === CHAT_TURN_IN_PROGRESS_CODE) {
+      if (await pollInProgress()) return;
+      if (!signal?.aborted) onError(errorMsg);
+      return;
+    }
     let lastStatus = status;
     if (lastStatus === 401 || lastStatus === 403) {
       if (await refreshToken()) {
@@ -171,23 +207,36 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
         if (attempt.ok || signal?.aborted) return;
       }
     }
+    if (lastErrorCode === CHAT_TURN_IN_PROGRESS_CODE && !signal?.aborted) {
+      if (await pollInProgress()) return;
+    }
     if (!signal?.aborted) {
       onError(lastErrorCode === CHAT_BUSY_CODE ? CHAT_BUSY_MESSAGE : errorMsg);
     }
   };
 
-  // Hard 25s ceiling for the stream attempt: a hung server must fall
-  // back (see fail()) instead of leaving an empty bubble spinning.
+  // Idle ceiling for the stream attempt (see STREAM_IDLE_TIMEOUT_MS):
+  // any chunk — heartbeat ping or token — proves the server is alive
+  // and re-arms the timer; silence for the full window, or the hard
+  // cap, aborts into the fallback ladder instead of leaving an empty
+  // bubble spinning.
   const timeoutController = new AbortController();
   let timedOut = false;
-  const timeoutTimer = setTimeout(() => { timedOut = true; timeoutController.abort(); }, 25_000);
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const armIdleTimer = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { timedOut = true; timeoutController.abort(); }, STREAM_IDLE_TIMEOUT_MS);
+  };
+  armIdleTimer();
+  const hardCapTimer = setTimeout(() => { timedOut = true; timeoutController.abort(); }, STREAM_HARD_CAP_MS);
   const onOuterAbort = () => timeoutController.abort();
   if (signal) {
     if (signal.aborted) timeoutController.abort();
     else signal.addEventListener('abort', onOuterAbort, { once: true });
   }
   const cleanupTimeout = () => {
-    clearTimeout(timeoutTimer);
+    if (idleTimer) clearTimeout(idleTimer);
+    clearTimeout(hardCapTimer);
     if (signal) signal.removeEventListener('abort', onOuterAbort);
   };
 
@@ -287,6 +336,7 @@ export async function streamChat(options: StreamClientOptions): Promise<void> {
 
       const chunk = decoder.decode(value, { stream: true });
       if (!chunk) continue;
+      armIdleTimer();
       buffer += chunk;
       const lines = buffer.split('\n');
       buffer = lines.pop() || '';
