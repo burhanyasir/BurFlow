@@ -107,15 +107,14 @@ export default function EmailSignatureGeneratorPage() {
         {/* Output */}
         <div>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex gap-1 rounded-xl border border-[var(--color-neutral-200)] p-1" role="tablist" aria-label="Signature format">
+            <div className="flex gap-1 rounded-xl border border-[var(--color-neutral-200)] p-1" role="group" aria-label="Signature format">
               {(['html', 'plain'] as const).map((t) => (
                 <button
                   key={t}
                   type="button"
-                  role="tab"
-                  aria-selected={tab === t}
+                  aria-pressed={tab === t}
                   onClick={() => setTab(t)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${tab === t ? 'bg-[var(--color-accent-600)] text-white' : 'text-[var(--color-neutral-600)] hover:text-[var(--color-accent-700)]'}`}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent-600)] ${tab === t ? 'bg-[var(--color-accent-600)] text-white' : 'text-[var(--color-neutral-600)] hover:text-[var(--color-accent-700)]'}`}
                 >
                   {t === 'html' ? 'HTML preview' : 'Plain text'}
                 </button>

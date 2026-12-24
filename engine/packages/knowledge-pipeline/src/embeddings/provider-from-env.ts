@@ -29,10 +29,19 @@ export function isPlaceholderEmbeddingKey(value: string | null | undefined): boo
  * its .env quotes. A real OpenRouter/OpenAI key contains neither.
  * Keep in sync with the mirrors named above.
  */
-export function isMalformedEmbeddingKey(value: string | null | undefined): boolean {
+export function isMalformedEmbeddingKey(
+  value: string | null | undefined,
+  provider?: 'openrouter' | 'openai',
+): boolean {
   const key = String(value || '').trim();
   if (!key) return false;
-  return /\s/.test(key) || /^["']/.test(key);
+  if (/\s/.test(key) || /^["']/.test(key)) return true;
+  if (!provider) return false;
+  // Wrong-provider paste (ops 2232): a known other-provider prefix
+  // can never authenticate to this endpoint yet read 'hybrid'.
+  if (/^(?:gsk_|xai-|AIza|AQ\.|re_|SG\.)/.test(key)) return true;
+  if (provider === 'openrouter') return key.startsWith('sk-') && !key.startsWith('sk-or-');
+  return key.startsWith('sk-ant-') || key.startsWith('sk-or-');
 }
 
 interface ResolvedEmbeddingKey {
@@ -61,7 +70,8 @@ function resolveEmbeddingKey(explicitKey?: string): ResolvedEmbeddingKey | null 
   return {
     key,
     openRouter: !!openRouterKey,
-    usable: !isPlaceholderEmbeddingKey(key) && !isMalformedEmbeddingKey(key),
+    usable: !isPlaceholderEmbeddingKey(key)
+      && !isMalformedEmbeddingKey(key, openRouterKey ? 'openrouter' : 'openai'),
   };
 }
 

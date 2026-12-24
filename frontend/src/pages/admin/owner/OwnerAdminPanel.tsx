@@ -242,7 +242,7 @@ function statusBadgeClasses(status: string): string {
 
 function formatDate(dateStr: string | null): string {
   if (!dateStr) return '\u2014';
-  return new Date(dateStr).toLocaleDateString('en-US', {
+  return new Date(dateStr).toLocaleDateString(undefined, {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
@@ -250,7 +250,7 @@ function formatDate(dateStr: string | null): string {
 }
 
 function formatCurrency(amount: number): string {
-  return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `$${amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function useToast() {
@@ -902,7 +902,7 @@ function AdminPanelView({ user, onLogout }: { user: OwnerUser; onLogout: () => v
   const signupDays = Array.from({ length: 14 }, (_, i) => {
     const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (13 - i));
     return {
-      label: d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }),
+      label: d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }),
       count: tenants.filter((t) => {
         const c = new Date(t.createdAt);
         return !Number.isNaN(c.getTime()) && dayKey(c) === dayKey(d);

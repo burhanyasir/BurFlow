@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
-import { UserRepository, generateVerificationToken, isExpired } from '@conversation-engine/saas-core';
+import { UserRepository, RefreshTokenRepository, generateVerificationToken, isExpired } from '@conversation-engine/saas-core';
+import { purgePrehijackPersistence, type PrehijackPurgeDeps } from '../services/prehijack-purge';
 import { createLogger, createContextLogger, logAuditEvent } from '@conversation-engine/logger';
 import { requireJsonObject, validateEmail, validationError } from '../middleware/validate';
 import { authMiddleware } from '../middleware/auth';
@@ -12,11 +13,11 @@ const baseLogger = createLogger('saas-api:auth-verify');
 // issued-at time for the per-recipient resend cooldown.
 const VERIFICATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
-export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string): Router {
+export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string, refreshTokenRepo?: RefreshTokenRepository, prehijackDeps?: PrehijackPurgeDeps): Router {
   const router = Router();
   const auth = authMiddleware(jwtSecret, userRepo);
 
-  router.post('/verify-email', requireJsonObject, (req: Request, res: Response) => {
+  router.post('/verify-email', requireJsonObject, async (req: Request, res: Response) => {
     try {
       const { token } = req.body;
 
@@ -33,11 +34,51 @@ export function createVerifyRoutes(userRepo: UserRepository, jwtSecret: string):
         return res.status(400).json({ error: 'Verification token has expired. Request a new one.' });
       }
 
+      const wasUnverified = !user.emailVerified;
+      // Raw presented token, not user.verificationToken: that field
+      // is the at-rest hash, and update() hashes again on write.
+      const claimedToken = token;
+      const claimedTokenExpiry = user.verificationTokenExpiry;
       userRepo.update(user.id, {
         emailVerified: true,
         verificationToken: null as string | null,
         verificationTokenExpiry: null as string | null,
       });
+
+      if (wasUnverified) {
+        // The verification link is a mailbox-owner claim, like Google
+        // sign-in and password reset: the unverified account may be a
+        // squatter pre-registering this email, and flipping the flag
+        // alone laundered the squat into a verified account — planted
+        // persistence and live squatter sessions survived, and every
+        // later claim saw a "verified" account and skipped the purge.
+        // Revoke sessions and purge planted persistence (production
+        // wiring passes prehijackDeps). The password is kept: the
+        // legit signup -> verify -> login flow must not break, and a
+        // squatter-chosen password is rotated by the reset/Google
+        // claim paths. Fail closed on purge error and restore the
+        // unverified flag AND the claimed token/expiry so the same
+        // link can retry and re-run the purge (hunt2153: restoring
+        // only the flag left the token consumed, so the retry the
+        // comment promised got "Invalid or expired token").
+        refreshTokenRepo?.revokeAllForUser(user.id);
+        userRepo.incrementTokenVersion(user.id);
+        if (prehijackDeps) {
+          try {
+            await purgePrehijackPersistence(prehijackDeps, user.id, user.email);
+          } catch (err: any) {
+            createContextLogger(baseLogger).error({ err, userId: user.id }, 'Pre-hijack persistence purge failed on email verification');
+            try {
+              userRepo.update(user.id, {
+                emailVerified: false,
+                verificationToken: claimedToken,
+                verificationTokenExpiry: claimedTokenExpiry,
+              });
+            } catch { /* logged above */ }
+            return res.status(500).json({ error: 'Failed to verify email' });
+          }
+        }
+      }
 
       logAuditEvent(createContextLogger(baseLogger), { event: 'verify_email', success: true, userId: user.id });
       res.json({ message: 'Email verified successfully' });

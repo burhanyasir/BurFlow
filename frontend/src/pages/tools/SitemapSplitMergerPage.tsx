@@ -48,15 +48,14 @@ export default function SitemapSplitMergerPage() {
       <div className="grid grid-cols-1 gap-10 lg:grid-cols-2">
         <div>
           <form onSubmit={handleRun} className="space-y-4">
-            <div className="flex gap-1 rounded-xl border border-[var(--color-neutral-200)] p-1" role="tablist" aria-label="Split or merge">
+            <div className="flex gap-1 rounded-xl border border-[var(--color-neutral-200)] p-1" role="group" aria-label="Split or merge">
               {(['split', 'merge'] as const).map((m) => (
                 <button
                   key={m}
                   type="button"
-                  role="tab"
-                  aria-selected={mode === m}
+                  aria-pressed={mode === m}
                   onClick={() => setMode(m)}
-                  className={`flex-1 rounded-lg px-3 py-2 text-sm font-semibold transition-colors ${mode === m ? 'bg-[var(--color-accent-600)] text-white' : 'text-[var(--color-neutral-600)] hover:text-[var(--color-accent-700)]'}`}
+                  className={`flex-1 rounded-lg px-3 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent-600)] ${mode === m ? 'bg-[var(--color-accent-600)] text-white' : 'text-[var(--color-neutral-600)] hover:text-[var(--color-accent-700)]'}`}
                 >
                   {m === 'split' ? <Scissors className="mr-1.5 inline h-4 w-4" aria-hidden="true" /> : <Combine className="mr-1.5 inline h-4 w-4" aria-hidden="true" />}
                   {m === 'split' ? 'Split' : 'Merge'}

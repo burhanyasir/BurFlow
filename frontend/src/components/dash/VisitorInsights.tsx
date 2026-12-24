@@ -9,7 +9,7 @@ import { orderFeedConnectMode, orderFeedEndpoint, orderFeedCurlExample } from '.
 import { useAuth } from '../../lib/auth-context';
 import { isAdmin } from '../../lib/rbac';
 import { visitorSourceLabel, visitorPageLabel, visitorDwellLabel } from '../../lib/visitor-labels-core';
-import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, visitorTrendSummary } from '../../lib/visitor-insights-core';
+import { visitorExitJourneyRows, orderFeedRevenueLabel, proactiveHelpSummary, recordedOutcomeRows, visitorTrendSummary } from '../../lib/visitor-insights-core';
 
 /**
  * Visitor behaviour — the core product, first-class on Home + Results.
@@ -213,6 +213,7 @@ export default function VisitorInsights({ kind, compact = false }: {
   // summary already gates commerce paths per business kind.
   const { exit, journeys } = visitorExitJourneyRows(v, compact);
   const revenueLabel = orderFeedRevenueLabel(v.orderFeed, kind, recorded('purchase'));
+  const recordedOutcomes = recordedOutcomeRows(v, kind);
   const proactive = proactiveHelpSummary(v.proactive, compact);
   const trend = visitorTrendSummary(v.comparison, kind, storeEventTotal(v), compact);
   const dwell = (v.dwellBuckets || []).filter((d) => d.exits > 0)
@@ -255,13 +256,23 @@ export default function VisitorInsights({ kind, compact = false }: {
           No visits recorded yet. Once chat is live on your website, every visit,
           its source, pages and time on page will show here automatically.
         </p>
+        {recordedOutcomes.length > 0 && (
+          <div className="mt-6">
+            <h3 className="mb-1 text-sm font-bold">Recorded in the last 30 days</h3>
+            <p className="mb-3 text-xs text-muted-foreground">
+              These results were recorded even though no website visits were
+              tracked in this window.
+            </p>
+            <Bars rows={recordedOutcomes} empty="Nothing recorded yet." />
+          </div>
+        )}
         {revenueLabel && (
           <p className="mt-3 text-xs font-semibold text-foreground">{revenueLabel}</p>
         )}
         {proactive && (
           <div className="mt-6"><ProactiveHelp summary={proactive} /></div>
         )}
-        {orderFeedConnectMode(kind, 0, canManageApiKeys) !== 'hidden' && (
+        {orderFeedConnectMode(kind, recorded('purchase'), canManageApiKeys) !== 'hidden' && (
           <div className="mt-4"><OrderFeedConnect navigate={navigate} canManageApiKeys={canManageApiKeys} /></div>
         )}
         </>

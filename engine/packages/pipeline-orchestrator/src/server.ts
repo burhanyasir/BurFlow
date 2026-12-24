@@ -32,6 +32,7 @@ import { KnowledgeWorker } from './knowledge-worker';
 import { KnowledgeRetriever } from '@conversation-engine/knowledge-pipeline';
 import { createPrimaryDatabase, assertSaaSMigrationsApplied, UserRepository, TenantRepository, generateToken, generateVerificationToken, comparePassword, WebsiteScanRepository, ScannedPageRepository, KnowledgeBaseRepository, KbDocumentRepository, KbChunkRepository } from '@conversation-engine/saas-core';
 import { createWebsiteScanScheduler } from './scheduler';
+import { usableBrainApiKey } from '@conversation-engine/conversation-orchestrator';
 
 const logger = createLogger('pipeline-orchestrator');
 const PORT = parseInt(process.env.PORT || '3456', 10);
@@ -168,7 +169,11 @@ if (process.env.SEED_DEMO === 'true' && seedDemoEnv !== 'development' && seedDem
   seedDefaults().catch((err) => logger.error({ err }, 'Seed failed'));
 }
 
-const deps: PipelineDeps = { tenantRegistry, sessionStore, configStore, dedupStore, vault, llmApiKey: process.env.LLM_API_KEY, tripWire, inputGuardrail, piiDetector, outputGuardrail, groundingVerifier, responseGenerator, knowledgeRetriever };
+// Usable-key rule (ops 2032): a blank/placeholder/quoted LLM_API_KEY
+// is not configured — raw truthiness reported vault health
+// 'healthy' while every pipeline LLM call failed auth; a wrapped
+// real key is trimmed before use.
+const deps: PipelineDeps = { tenantRegistry, sessionStore, configStore, dedupStore, vault, llmApiKey: usableBrainApiKey(process.env.LLM_API_KEY) ?? undefined, tripWire, inputGuardrail, piiDetector, outputGuardrail, groundingVerifier, responseGenerator, knowledgeRetriever };
 
 const app: express.Express = express();
 app.use(express.json({ limit: '1mb' }));
@@ -321,9 +326,9 @@ app.get('/api/health', async (_req, res) => {
 
   // Vault health: check if env var is present (EnvVault always returns healthy)
   const vaultHealth = {
-    status: (process.env.LLM_API_KEY ? 'healthy' : 'degraded') as 'healthy' | 'degraded' | 'unavailable',
+    status: (usableBrainApiKey(process.env.LLM_API_KEY) ? 'healthy' : 'degraded') as 'healthy' | 'degraded' | 'unavailable',
     latencyMs: 0,
-    detail: process.env.LLM_API_KEY ? 'LLM_API_KEY configured' : 'LLM_API_KEY not set',
+    detail: usableBrainApiKey(process.env.LLM_API_KEY) ? 'LLM_API_KEY configured' : 'LLM_API_KEY not set or unusable (blank/placeholder/quoted)',
   };
 
   const checks = {

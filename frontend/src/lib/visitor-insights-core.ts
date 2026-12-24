@@ -1,4 +1,4 @@
-import { shouldShowBoughtRow, shouldShowStoreRows, type BusinessKind } from './business-kind-core.ts';
+import { shouldShowBookingRow, shouldShowBoughtRow, shouldShowStoreRows, type BusinessKind } from './business-kind-core.ts';
 import { visitorPageLabel, visitorJourneyLabel } from './visitor-labels-core.ts';
 
 /**
@@ -221,6 +221,55 @@ export function analyticsNothingYet(input: {
   if ((input.revenue.currencies || []).some((c) => c.assistedRevenue > 0 || c.recordedDeals > 0)) return false;
   if ((input.revenue.bySource || []).some((s) => s.leads > 0 || s.recordedDeals > 0)) return false;
   return true;
+}
+
+export interface RecordedOutcomeSummary {
+  engagementFunnel?: { stages: { type: string; count: number }[] } | null;
+  orderFeed?: { orders: number } | null;
+}
+
+/**
+ * Recorded outcomes (leads / bookings / bought) for the panel's
+ * zero-visit branch. These counts come from leads + the order feed,
+ * independent of visitor sessions, so a store with lead-recorded
+ * sales, a clinic with bookings, or any site with leads can have
+ * real outcomes while totalSessions is still 0 — the branch used
+ * to show only "No visits recorded yet" and hide every one of them
+ * (the revenue line covers feed orders with positive amounts only).
+ * Labels and per-kind gates match funnelRows exactly: booking/SaaS
+ * never get a bought row, a store never gets a booking row, and
+ * unknown kind is rescued only by an actually recorded outcome.
+ * Zero counts render no row — nothing here invents activity.
+ */
+export function recordedOutcomeRows(
+  v: RecordedOutcomeSummary | null | undefined,
+  kind: BusinessKind,
+): { label: string; value: number }[] {
+  if (!v) return [];
+  const recorded = (type: string) =>
+    v.engagementFunnel?.stages.find((s) => s.type === type)?.count ?? 0;
+  const rows: { label: string; value: number }[] = [];
+  if (recorded('lead') > 0) {
+    rows.push({
+      label: kind === 'store' ? 'Left their details / signed up' : 'Shared their details',
+      value: recorded('lead'),
+    });
+  }
+  if (recorded('booking') > 0 && shouldShowBookingRow(kind, recorded('booking'))) {
+    rows.push({
+      label: kind === 'saas' ? 'Asked for a demo' : 'Asked to book',
+      value: recorded('booking'),
+    });
+  }
+  if (recorded('purchase') > 0 && shouldShowBoughtRow(kind, recorded('purchase'))) {
+    rows.push({
+      label: (v.orderFeed?.orders ?? 0) > 0
+        ? 'Bought (orders reported)'
+        : 'Bought (sale recorded)',
+      value: recorded('purchase'),
+    });
+  }
+  return rows;
 }
 
 export interface VisitorTrendComparison {

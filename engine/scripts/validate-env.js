@@ -103,7 +103,10 @@ function isPlaceholderMailKey(value) {
 function isMalformedMailKey(value) {
   const key = String(value || '').trim();
   if (!key) return false;
-  return /\s/.test(key) || /^["']/.test(key) || /^SG\./.test(key);
+  // Mirror email.ts: known other-provider prefixes (wrong dashboard
+  // row) can never authenticate to Resend (ops 2232).
+  return /\s/.test(key) || /^["']/.test(key)
+    || /^(?:SG\.|gsk_|sk-|xai-|AIza|AQ\.)/.test(key);
 }
 
 /** Mirror of isPlaceholderEmbeddingKey in knowledge-pipeline
@@ -125,11 +128,49 @@ function isPlaceholderEmbeddingKey(value) {
 
 /** Mirror of isMalformedEmbeddingKey: internal whitespace or a
  *  quoted paste can never authenticate. Keep in sync. */
-function isMalformedEmbeddingKey(value) {
+function isMalformedEmbeddingKey(value, provider) {
   const key = String(value || '').trim();
   if (!key) return false;
-  return /\s/.test(key) || /^["']/.test(key);
+  if (/\s/.test(key) || /^["']/.test(key)) return true;
+  if (!provider) return false;
+  // Mirror provider-from-env.ts: wrong-provider paste (ops 2232).
+  if (/^(?:gsk_|xai-|AIza|AQ\.|re_|SG\.)/.test(key)) return true;
+  if (provider === 'openrouter') return key.startsWith('sk-') && !key.startsWith('sk-or-');
+  return key.startsWith('sk-ant-') || key.startsWith('sk-or-');
 }
+
+/** Mirror of usableBrainApiKey in conversation-orchestrator
+ *  conversation-brain.ts: a placeholder/malformed brain (chat)
+ *  provider key resolved as the active provider, occupied one of
+ *  the fallback ladder's two configured slots, and evicted a real
+ *  provider behind it while preflight never looked at these names
+ *  at all. Keep in sync. */
+function isPlaceholderBrainKey(value) {
+  return isPlaceholderEmbeddingKey(value);
+}
+const BRAIN_KEY_PROVIDERS = {
+  GROQ_API_KEY: 'groq', GROQ_API_KEY_2: 'groq', GROQ_API_KEY_3: 'groq',
+  GROQ_API_KEY_4: 'groq', GROQ_API_KEY_5: 'groq',
+  GEMINI_API_KEY_1: 'gemini', GEMINI_API_KEY_2: 'gemini',
+  ANTHROPIC_API_KEY: 'anthropic', XAI_API_KEY: 'grok', GROK_API_KEY: 'grok',
+  // LLM_API_KEY: provider unknown (pipeline), shape-only check.
+};
+const BRAIN_KEY_PREFIXES = {
+  groq: ['gsk_'], anthropic: ['sk-ant-'], openrouter: ['sk-or-'],
+  grok: ['xai-'], gemini: ['AIza', 'AQ.'],
+};
+function isMalformedBrainKey(value, provider) {
+  if (isMalformedEmbeddingKey(value)) return true;
+  if (!provider) return false;
+  // Mirror usableBrainApiKey: known other-provider prefix = copied
+  // from the wrong dashboard row, 401 per turn (ops 2232).
+  const key = String(value || '').trim();
+  const own = BRAIN_KEY_PREFIXES[provider] || [];
+  return ['gsk_', 'sk-ant-', 'sk-or-', 'xai-', 'AIza', 'AQ.', 're_', 'SG.']
+    .some((prefix) => key.startsWith(prefix) && !own.includes(prefix))
+    || (key.startsWith('sk-') && !own.some((prefix) => key.startsWith(prefix)));
+}
+const BRAIN_KEY_NAMES = [...Object.keys(BRAIN_KEY_PROVIDERS), 'LLM_API_KEY'];
 
 /** Mirror of isPublicFrontendHost in saas-api services/frontend-url.ts:
  *  reserved/example names, intranet suffixes, single-label names and
@@ -289,8 +330,8 @@ function validateEnv(env = process.env) {
       const embeddingKeyName = get('OPENROUTER_API_KEY') ? 'OPENROUTER_API_KEY' : 'OPENAI_API_KEY';
       if (isPlaceholderEmbeddingKey(get(embeddingKeyName))) {
         errors.push(`${embeddingKeyName}: set to a placeholder value — knowledge embeddings will fail provider auth on every embed; set the real API key`);
-      } else if (isMalformedEmbeddingKey(get(embeddingKeyName))) {
-        errors.push(`${embeddingKeyName}: set to an unusable value (internal whitespace or quoted paste) — knowledge embeddings will fail provider auth on every embed; set the real API key`);
+      } else if (isMalformedEmbeddingKey(get(embeddingKeyName), embeddingKeyName === 'OPENROUTER_API_KEY' ? 'openrouter' : 'openai')) {
+        errors.push(`${embeddingKeyName}: set to an unusable value (wrong-provider key shape, internal whitespace or quoted paste) — knowledge embeddings will fail provider auth on every embed; set the real API key`);
       }
     }
     // Split-brain: the saas-api LLM/embedding keys above are
@@ -301,6 +342,28 @@ function validateEnv(env = process.env) {
     // designed fallback, but it must not be silent.
     if (!get('LLM_API_KEY')) {
       warnings.push('LLM_API_KEY: not set — pipeline-orchestrator runs degraded (its LLM key is a different env name from the saas-api GROQ/OPENROUTER keys); set it unless degraded pipeline is intended');
+    }
+    // Brain (chat) provider keys: any SET but placeholder/malformed
+    // value is an operator-believes-configured key that fails auth
+    // on every turn and (pre-fix) evicted a real provider from the
+    // 2-slot fallback ladder. Error by name, like mail/embedding.
+    // OPENROUTER_API_KEY is already error-checked above as the
+    // chosen embedding key whenever it is set.
+    for (const name of BRAIN_KEY_NAMES) {
+      if (!get(name)) continue;
+      if (isPlaceholderBrainKey(get(name))) {
+        errors.push(`${name}: set to a placeholder value — the brain provider will fail auth on every turn; set the real API key or unset it`);
+      } else if (isMalformedBrainKey(get(name), BRAIN_KEY_PROVIDERS[name])) {
+        errors.push(`${name}: set to an unusable value (wrong-provider key shape, internal whitespace or quoted paste) — the brain provider will fail auth on every turn; set the real API key or unset it`);
+      }
+    }
+    // No usable brain key at all = heuristic answers. Designed
+    // fallback, but never silently green (warning, like LLM_API_KEY).
+    const usableBrainKey = [...BRAIN_KEY_NAMES, 'OPENROUTER_API_KEY']
+      .filter((name) => name !== 'LLM_API_KEY')
+      .some((name) => get(name) && !isPlaceholderBrainKey(get(name)) && !isMalformedBrainKey(get(name), name === 'OPENROUTER_API_KEY' ? 'openrouter' : BRAIN_KEY_PROVIDERS[name]));
+    if (!usableBrainKey) {
+      warnings.push('brain provider keys: no usable GROQ/XAI/GROK/OPENROUTER/ANTHROPIC/GEMINI key — chat answers fall back to heuristics, not the LLM brain; set a real provider key');
     }
     if (!get('RESEND_API_KEY') && !get('SENDGRID_API_KEY')) {
       errors.push('RESEND_API_KEY (or legacy SENDGRID_API_KEY): required in production for auth email');
@@ -316,7 +379,7 @@ function validateEnv(env = process.env) {
         // SG.… in the legacy alias, internal whitespace, quoted
         // paste: boot builds the Resend provider with it and every
         // send fails auth while health/preflight read configured.
-        errors.push(`${mailKeyName}: set to an unusable value (SendGrid-shaped SG.… key, internal whitespace, or quoted paste) — it is used as the Resend API key and auth email will fail provider auth on every send; set the real Resend API key`);
+        errors.push(`${mailKeyName}: set to an unusable value (wrong-provider key shape, internal whitespace, or quoted paste) — it is used as the Resend API key and auth email will fail provider auth on every send; set the real Resend API key`);
       }
     }
     for (const flag of DANGEROUS_PRODUCTION_FLAGS) {
@@ -365,7 +428,7 @@ function validateEnv(env = process.env) {
   // dashboard value should still be the exact hash. The embedding
   // keys join too: selection trims before the Authorization
   // header, so a wrapped paste works — fix the dashboard value.
-  for (const key of ['DATABASE_URL', 'RESEND_API_KEY', 'SENDGRID_API_KEY', 'OWNER_PASSWORD', 'OPENROUTER_API_KEY', 'OPENAI_API_KEY']) {
+  for (const key of ['DATABASE_URL', 'RESEND_API_KEY', 'SENDGRID_API_KEY', 'OWNER_PASSWORD', 'OPENROUTER_API_KEY', 'OPENAI_API_KEY', ...BRAIN_KEY_NAMES]) {
     const raw = env[key] || '';
     if (raw.trim() && raw !== raw.trim()) {
       warnings.push(`${key}: has surrounding whitespace — the runtime trims it, but fix the dashboard value to the exact value with no leading/trailing whitespace`);

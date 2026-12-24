@@ -36,7 +36,7 @@ const prodEnv = {
   DATABASE_URL: 'postgres://user:pass@host/db',
   APP_URL: 'https://bur-flow.vercel.app',
   PIPELINE_URL: 'http://localhost:3456',
-  OPENROUTER_API_KEY: 'sk-test',
+  OPENROUTER_API_KEY: 'sk-or-test',
   RESEND_API_KEY: 're_test',
 };
 

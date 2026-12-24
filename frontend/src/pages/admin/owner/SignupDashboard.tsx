@@ -73,7 +73,7 @@ function formatRelativeTime(dateStr: string): string {
   const days = Math.floor(hours / 24);
   if (days === 1) return 'yesterday';
   if (days < 7) return `${days}d ago`;
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: d.getFullYear() !== now.getFullYear() ? 'numeric' : undefined });
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() !== now.getFullYear() ? 'numeric' : undefined });
 }
 
 export default function SignupDashboard() {
@@ -151,7 +151,7 @@ export default function SignupDashboard() {
     const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (13 - i));
     const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
     return {
-      label: d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }),
+      label: d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }),
       count: items.filter((item) => {
         const c = new Date(item.createdAt);
         return !Number.isNaN(c.getTime()) && `${c.getFullYear()}-${c.getMonth()}-${c.getDate()}` === key;

@@ -47,13 +47,12 @@ export default function PromptOptimizerPage() {
         <div className="space-y-6">
           <div>
             <span className="text-sm font-semibold text-[var(--color-neutral-900)]">Target framework</span>
-            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4" role="tablist" aria-label="Choose a prompt framework">
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-label="Choose a prompt framework">
               {FRAMEWORKS.map((f) => (
                 <button
                   key={f.id}
                   type="button"
-                  role="tab"
-                  aria-selected={framework === f.id}
+                  aria-pressed={framework === f.id}
                   onClick={() => setFramework(f.id)}
                   className={cn(
                     'rounded-xl border px-3 py-2.5 text-sm font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent-600)]',

@@ -291,6 +291,87 @@ const CODE_PERFORM_NOW =
 function isCodeOfferingAsk(q: string): boolean {
   return CODE_OFFERING_ASK.test(q) && !CODE_PERFORM_NOW.test(q);
 }
+/** Document/translation tasks are the same absolute class with a
+ *  service-offering carve-out (2032, essay 1632 / code 1832):
+ *  "mera email likh do", "resume likh do mere liye", "ye paragraph
+ *  translate kar do" and "is document ki summary bana do" are
+ *  perform-now tasks no tenant KB can fix, but they polluted the
+ *  gap list (email = support topic, fee/price word = pricing/
+ *  courses topic). The tenant's own offering stays owner-fixable:
+ *  email-writing course, CV writing service, summarize tool,
+ *  email feature. A bare noun is not a task ("admission
+ *  application form, deadline?", "translation service, price?"
+ *  stay gaps). What stays absolute is perform-now: possessive
+ *  document, imperative do-form (likh/kar/bana do/dein), "abhi",
+ *  for-me/mere-liye, comma-imperative, or content-bearing
+ *  this/ye ("translate this", "summarize this article") — a
+ *  fee/price word alone never carves out. */
+const DOC_TASK =
+  /\b(?:write|likho|likh do|likh dein|bana do|bana dein|draft|compose)\b[^.]{0,30}\b(?:email|letter|application|cv|resume)\b|\b(?:email|letter|application|cv|resume)\b[^.]{0,30}\b(?:write|writing|likho|likhna|likhne|likh do|likh dein|bana do|bana dein)\b|\btranslate\b|\btarjuma\s+(?:kar|karo|kar do|kar dein)\b|\b(?:summarize|summarise)\b|\bsummary\b[^.]{0,20}\b(?:bana|likh)\w*\b|\b(?:bana|likh)\w*\b[^.]{0,20}\bsummary\b/i;
+const DOC_OFFERING_ASK =
+  /\b(?:email|letter|application|cv|resume|translation|translate|summarize|summarise|summary)\b[^.?]{0,30}?\b(?:course|courses|classes|class|service|services|book|books|tool|app|subscription|package|program|programme|workshop|training|feature|features)\b|\b(?:course|courses|classes|class|service|services|book|books|tool|app|subscription|package|program|programme|workshop|training|feature|features)\b[^.?]{0,30}?\b(?:email|letter|application|cv|resume|translation|translate|summarize|summarise|summary)\b/i;
+const DOC_PERFORM_NOW =
+  /\b(?:mera|meri|mere|my)\b[^.?]{0,20}?\b(?:email|letter|application|cv|resume|summary)\b|\b(?:likh do|likh dein|kar do|kardo|bana do|bana dein)\b|\b(?:email|letter|application|cv|resume|translate|summarize|summarise|summary)\b[^.?]{0,20}?\babhi\b|\babhi\b[^.?]{0,20}?\b(?:email|letter|application|cv|resume|translate|summarize|summarise|summary)\b|\bfor me\b|\bmere liye\b|\b(?:email|letter|application|cv|resume)\s+(?:likho|write)\s*[,;]|\b(?:likho|write)\s+(?:an?\s+)?(?:email|letter|application|cv|resume)\s*[,;]|\b(?:translate|summarize|summarise)\s+this\b|\b(?:this|ye|yeh)\b[^.?]{0,20}?\b(?:translate|summarize|summarise)\b/i;
+function isDocOfferingAsk(q: string): boolean {
+  return DOC_OFFERING_ASK.test(q) && !DOC_PERFORM_NOW.test(q);
+}
+/** Math/calculation tasks are the same absolute class with
+ *  service-offering AND tenant-numbers carve-outs (2232, essay
+ *  1632 / code 1832 / document 2032; only "solve this equation"
+ *  existed): "mera math solve kar do", "calculate 245 x 38",
+ *  "245 guna 38 kitna hota hai" and "solve 3x + 5 = 20" are
+ *  perform-now calculations no tenant KB can fix, but they
+ *  polluted the gap list (fee = courses topic, price = pricing,
+ *  delivery = shipping). The tenant's own offering stays
+ *  owner-fixable (math course, calculator tool, calculation
+ *  feature), and so does a calculation over the tenant's own
+ *  numbers — total/discount/shipping/bill/tax hugging the
+ *  calculate verb ("2 vests ka total calculate kar do shipping
+ *  ke saath", "discount ke baad price calculate kar do") is the
+ *  tenant's own arithmetic, imperative or not. A bare noun is
+ *  not a task ("math course fee?", "calculator ki price?"), and
+ *  a bare expression is not a task either: dimensions
+ *  ("10 x 20 cm mat price?") and dates ("24/12 ko delivery?")
+ *  are tenant questions, so an expression needs a calculate/
+ *  solve/kitna/what-is context or an unambiguous word operator
+ *  (guna/jama/taqseem/multiplied by). What stays absolute is
+ *  perform-now: possessive math, imperative do-form, "abhi",
+ *  for-me/mere-liye, comma-imperative, or arithmetic/algebra
+ *  content — a fee/price word alone never carves out. Booking/
+ *  order perform-now is NOT in this class: it is the tenant's
+ *  own workflow, so a decline there is correctly a gap. */
+const MATH_EXPRESSION =
+  String.raw`(?:\d\s*(?:x|×|\*|\+|/|÷)\s*\d|\d\s+-\s+\d)`;
+const MATH_TASK = new RegExp(
+  String.raw`\b(?:solve|calculate)\b[^.]{0,30}\b(?:math|maths|calculation|equation|sum)\b` +
+    String.raw`|\b(?:math|maths|calculation)\b[^.]{0,30}\b(?:solve|calculate|hal)\b` +
+    String.raw`|\b(?:math|maths|calculation)\b[^.]{0,20}\b(?:kar do|kardo|kar dein|karo)\b` +
+    String.raw`|\bcalculate\s+(?:this|ye|yeh)\b|\b(?:this|ye|yeh)\b[^.]{0,20}\bcalculate\b` +
+    String.raw`|\bcalculate\b[^.]{0,20}\b(?:kar do|kardo|kar dein)\b` +
+    String.raw`|\b(?:calculate|solve|what is)\b[^.?]{0,30}?${MATH_EXPRESSION}` +
+    String.raw`|${MATH_EXPRESSION}[^.?]{0,20}?\bkitna\b` +
+    String.raw`|\b\d+\s*(?:guna|jama|taqseem|multiplied by|divided by|plus|minus)\s*\d+\b` +
+    String.raw`|\bsolve\b[^.?]{0,30}?\d\s*x\s*[+-]\s*\d+\s*=`,
+  'i',
+);
+const MATH_OFFERING_ASK =
+  /\b(?:math|maths|calculation|calculator|equation)\b[^.?]{0,30}?\b(?:course|courses|classes|class|service|services|book|books|tool|app|subscription|package|program|programme|workshop|training|feature|features|tutor|tuition)\b|\b(?:course|courses|classes|class|service|services|book|books|tool|app|subscription|package|program|programme|workshop|training|feature|features|tutor|tuition)\b[^.?]{0,30}?\b(?:math|maths|calculation|calculator|equation)\b/i;
+const MATH_PERFORM_NOW = new RegExp(
+  String.raw`\b(?:mera|meri|mere|my)\b[^.?]{0,20}?\b(?:math|maths|calculation)\b` +
+    String.raw`|\b(?:kar do|kardo|kar dein)\b` +
+    String.raw`|\b(?:math|maths|calculation|calculate|solve)\b[^.?]{0,20}?\babhi\b|\babhi\b[^.?]{0,20}?\b(?:math|maths|calculation|calculate|solve)\b` +
+    String.raw`|\bfor me\b|\bmere liye\b` +
+    String.raw`|\b(?:math|maths|calculation)\s+(?:solve\s+)?(?:karo|kar)\s*[,;]` +
+    String.raw`|\bcalculate\s+(?:this|ye|yeh)\b` +
+    String.raw`|${MATH_EXPRESSION}|\b\d+\s*(?:guna|jama|taqseem|multiplied by|divided by|plus|minus)\s*\d+\b` +
+    String.raw`|\d\s*x\s*[+-]\s*\d+\s*=`,
+  'i',
+);
+const TENANT_CALC_ASK =
+  /\b(?:total|subtotal|discount|shipping|bill|invoice|tax|vat|gst)\b[^.?]{0,30}?\b(?:calculate|calculation)\b|\b(?:calculate|calculation)\b[^.?]{0,30}?\b(?:total|subtotal|discount|shipping|bill|invoice|tax|vat|gst)\b|\b(?:total|subtotal|bill|invoice)\b[^.?]{0,20}?\bkitna\b|\bkitna\b[^.?]{0,20}?\b(?:total|subtotal|bill|invoice)\b/i;
+function isMathOfferingAsk(q: string): boolean {
+  return MATH_OFFERING_ASK.test(q) && !MATH_PERFORM_NOW.test(q);
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -463,6 +544,8 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (TASK_REQUEST.some((re) => re.test(q)) && !isTaskOfferingAsk(q)) return true;
   if (OTHER_STORE.test(q) && COMPARE_WORD.test(q)) return true;
   if (CODE_TASK.test(q) && !INTEGRATION_CONTEXT.test(q) && !isCodeOfferingAsk(q)) return true;
+  if (DOC_TASK.test(q) && !isDocOfferingAsk(q)) return true;
+  if (MATH_TASK.test(q) && !isMathOfferingAsk(q) && !TENANT_CALC_ASK.test(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;

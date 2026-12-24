@@ -1,4 +1,4 @@
-import { useState, useId, type ReactNode } from 'react';
+import { useState, useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { cn } from '../../utils/cn';
 
 export interface Tab {
@@ -18,22 +18,42 @@ export interface TabsProps {
 export function Tabs({ tabs, defaultTab, onChange, className }: TabsProps) {
   const [activeTab, setActiveTab] = useState(defaultTab || tabs[0]?.id);
   const id = useId();
-  
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
   const handleTabClick = (tabId: string) => {
     setActiveTab(tabId);
     onChange?.(tabId);
   };
 
+  // APG tabs pattern: one tab stop (roving tabindex), Left/Right move
+  // between enabled tabs with automatic activation, Home/End jump.
+  const handleTabKeyDown = (e: KeyboardEvent, index: number) => {
+    const enabled = tabs.map((t, i) => (t.disabled ? -1 : i)).filter(i => i >= 0);
+    if (!enabled.length) return;
+    let next: number | undefined;
+    if (e.key === 'ArrowRight') next = enabled[(enabled.indexOf(index) + 1) % enabled.length];
+    else if (e.key === 'ArrowLeft') next = enabled[(enabled.indexOf(index) - 1 + enabled.length) % enabled.length];
+    else if (e.key === 'Home') next = enabled[0];
+    else if (e.key === 'End') next = enabled[enabled.length - 1];
+    if (next === undefined) return;
+    e.preventDefault();
+    handleTabClick(tabs[next].id);
+    tabRefs.current[next]?.focus();
+  };
+
   return (
     <div className={className}>
       <div role="tablist" aria-orientation="horizontal" className="flex border-b border-[var(--color-neutral-200)] gap-0">
-        {tabs.map(tab => (
+        {tabs.map((tab, index) => (
           <button
             key={tab.id}
             role="tab"
             id={`${id}-tab-${tab.id}`}
             aria-selected={activeTab === tab.id}
             aria-controls={`${id}-panel-${tab.id}`}
+            ref={el => { tabRefs.current[index] = el; }}
+            tabIndex={activeTab === tab.id ? 0 : -1}
+            onKeyDown={e => handleTabKeyDown(e, index)}
             disabled={tab.disabled}
             onClick={() => handleTabClick(tab.id)}
             className={cn(

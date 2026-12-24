@@ -43,7 +43,7 @@ interface RevenueAttribution {
 
 function money(amount: number, currency: string): string {
   try {
-    return new Intl.NumberFormat('en', { style: 'currency', currency, maximumFractionDigits: 0 }).format(amount);
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: 0 }).format(amount);
   } catch {
     return `${currency} ${Math.round(amount).toLocaleString()}`;
   }
@@ -274,7 +274,7 @@ export default function AnalyticsDashboard() {
           {/* Main chart */}
           <Section
             title={busiest.count > 0
-              ? `Most chats came on ${busiest.date.toLocaleDateString('en', { weekday: 'long' })}`
+              ? `Most chats came on ${busiest.date.toLocaleDateString(undefined, { weekday: 'long' })}`
               : 'Chats each day'}
             sub={`Last 14 days${capped ? ` · counted from the most recent ${sessions.length} chats` : ''}`}
           >

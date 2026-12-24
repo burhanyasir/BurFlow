@@ -13,13 +13,15 @@ import {
   DashboardUsageBillingSection,
   DashboardErrorState,
 } from '../../../components/dashboard';
-import { useSessions, useAnalytics } from '../../../hooks/useConversationIntelligence';
+import { useSessions, useAnalytics, useVisitorFunnel } from '../../../hooks/useConversationIntelligence';
 import { useOnboarding } from '../../../hooks/useOnboarding';
 import type { MetricCardData } from '../../../components/dashboard';
 import { PageHead, DashButton, EmptyState, ErrorBanner, Chip } from '../../../components/dash/ui';
 import { useAuth } from '../../../lib/auth-context';
 import { useBusinessKind } from '../../../lib/business-kind';
 import { fetchWithAuth } from '../../../lib/api-client';
+import VisitorInsights from '../../../components/dash/VisitorInsights';
+import { visitorHasRecordedActivity } from '../../../lib/visitor-insights-core';
 import { scoreToMetricVariant } from '../../../types/conversation-intelligence';
 import { rateOrNull, coverageOrNull, healthScoreOrNull, countOrNull } from './dashboardMetrics';
 import { MessageSquare, Target, BookOpen, RefreshCw, Activity, Zap, Shield } from 'lucide-react';
@@ -41,6 +43,13 @@ export default function ExecutiveDashboard() {
   const { data: sessionsData, loading: sessionsLoading, error: sessionsError, reload: reloadSessions } = useSessions(200, 0);
   const { data: analyticsData, loading: analyticsLoading, error: analyticsError, reload: reloadAnalytics } = useAnalytics();
   const { loading: onboardingLoading } = useOnboarding();
+  // Visitor/bought activity for the empty-state gate below. The
+  // VisitorInsights panel fetches the same summary; the short
+  // server cache absorbs the double fetch (same as Home/Results).
+  const visitor = useVisitorFunnel(30, true);
+  // Bumped on Refresh so the self-fetching panel remounts and its
+  // visitor/bought figures reload with the rest of the page.
+  const [visitorRefresh, setVisitorRefresh] = useState(0);
 
   const [monitoring, setMonitoring] = useState<any>(null);
   const [subscription, setSubscription] = useState<any>(null);
@@ -158,7 +167,15 @@ export default function ExecutiveDashboard() {
     return items;
   }, [totalDocs, knowledgeCoverage, avgConfidence, totalSessions, externalError, navigate]);
 
-  const hasData = totalSessions > 0 || (totalDocs !== null && totalDocs > 0);
+  // Recorded visitor/bought activity is data too: a store with
+  // reported orders/revenue (or visits/leads/bookings) but no chats
+  // or business docs yet must see the visitor panel, not a
+  // fresh-start screen that hides bought entirely. Only call it
+  // "empty" once the visitor load actually succeeded — a loading or
+  // failed load shows the panel's own loading/error + retry instead.
+  const hasData = totalSessions > 0 || (totalDocs !== null && totalDocs > 0)
+    || visitorHasRecordedActivity(visitor.data);
+  const showEmpty = !hasData && !visitor.loading && !visitor.error;
 
   const kpiMetrics = useMemo((): MetricCardData[] => [
     { id: 'conversations', icon: <MessageSquare className="h-4 w-4" />, label: 'Conversations', value: totalSessions.toLocaleString(), onClick: () => navigate('/dashboard/conversations'), variant: 'default' },
@@ -185,7 +202,7 @@ export default function ExecutiveDashboard() {
           <Chip tone="primary">{planName ? `${planTrial ? 'Trial' : planName} plan` : 'Plan unavailable'}</Chip>
           <DashButton
             variant="ghost"
-            onClick={() => { reloadSessions(); reloadAnalytics(); loadExternal(); }}
+            onClick={() => { reloadSessions(); reloadAnalytics(); loadExternal(); visitor.reload(); setVisitorRefresh((n) => n + 1); }}
           >
             <RefreshCw className="size-4" /> Refresh
           </DashButton>
@@ -208,7 +225,7 @@ export default function ExecutiveDashboard() {
       <DashboardLayout>
         {pageHead}
         <DashboardContent>
-          <DashboardErrorState message={error} onRetry={() => { reloadSessions(); reloadAnalytics(); loadExternal(); }} />
+          <DashboardErrorState message={error} onRetry={() => { reloadSessions(); reloadAnalytics(); loadExternal(); visitor.reload(); setVisitorRefresh((n) => n + 1); }} />
         </DashboardContent>
       </DashboardLayout>
     );
@@ -226,7 +243,7 @@ export default function ExecutiveDashboard() {
             />
           </DashboardSection>
         )}
-        {!hasData ? (
+        {showEmpty ? (
           <DashboardSection>
             <EmptyState
               icon={<Shield className="size-6" />}
@@ -242,11 +259,26 @@ export default function ExecutiveDashboard() {
               }
             />
           </DashboardSection>
+        ) : !hasData ? (
+          // No chats/docs and the visitor load is still running or
+          // failed: the panel shows its loading/error + retry, never
+          // a welcome screen claiming nothing has happened yet.
+          <DashboardSection>
+            <VisitorInsights key={visitorRefresh} kind={kind} compact />
+          </DashboardSection>
         ) : (
           <>
             {/* Section 1: KPI / Metric Cards */}
             <DashboardSection>
               <DashboardKpiSection metrics={kpiMetrics} columns={6} />
+            </DashboardSection>
+
+            {/* Visitors: the core product, at a glance. Per-type
+                rows (cart/bought for a store, booking/demo for a
+                service, never cross-type) are gated inside the
+                panel, same as Home/Results. */}
+            <DashboardSection>
+              <VisitorInsights key={visitorRefresh} kind={kind} compact />
             </DashboardSection>
 
             {/* Section 2: Charts row */}
