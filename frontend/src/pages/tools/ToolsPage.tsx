@@ -81,13 +81,12 @@ export default function ToolsPage() {
                 className="w-full bg-[var(--color-neutral-0)] border border-[var(--color-neutral-200)] rounded-xl pl-10 pr-4 py-3 text-sm text-[var(--color-neutral-900)] placeholder-[var(--color-neutral-500)] shadow-sm focus:outline-none focus:ring-2 focus:ring-[var(--color-accent-600)] focus:border-[var(--color-accent-600)] transition"
               />
             </div>
-            <div className="flex flex-wrap justify-center gap-1.5" role="tablist" aria-label="Filter tools by category">
+            <div className="flex flex-wrap justify-center gap-1.5" role="group" aria-label="Filter tools by category">
               {FILTERS.map((f) => (
                 <button
                   key={f.value}
                   type="button"
-                  role="tab"
-                  aria-selected={filter === f.value}
+                  aria-pressed={filter === f.value}
                   onClick={() => setFilter(f.value)}
                   className={cn(
                     'rounded-full px-3.5 py-2 text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent-600)]',

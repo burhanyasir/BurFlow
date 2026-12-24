@@ -35,7 +35,7 @@ const pct = (v: number) => Math.round((v ?? 0) * ((v ?? 1) <= 1 ? 100 : 1));
 
 function formatDate(iso: string): string {
   if (!iso) return '—';
-  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function confidenceTextClass(value: number): string {

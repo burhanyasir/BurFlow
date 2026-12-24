@@ -129,10 +129,17 @@ export function resolveDisplayBusinessName(
   const companyName = pickString(rec, ['companyName', 'company_name']);
   if (!companyName) return identity.name;
   const description = pickString(rec, ['description']);
-  const evidence = `${knowledge || ''}\n${description}\n${identity.domain}`.toLowerCase();
-  const evidenced = new RegExp(
+  // Latency 2026-12-24 20:32 (Team 3): the evidence regex is
+  // already case-insensitive, so lowercasing a concatenated copy
+  // of the whole corpus (0.83x/turn at ~71k chars measured) bought
+  // nothing. Test each part directly; a company name carries no
+  // newline, so no match could span the old join boundaries.
+  const evidenceRe = new RegExp(
     `\\b${companyName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i',
-  ).test(evidence);
+  );
+  const evidenced = evidenceRe.test(knowledge || '')
+    || evidenceRe.test(description)
+    || evidenceRe.test(identity.domain);
   const placeholderLike = companyName.length <= 3
     || /^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(companyName)
     || /^[a-z]{1,4}\d*$/.test(companyName);
@@ -1155,26 +1162,56 @@ function normalizeForVerification(text: string): string {
  * knowledge — an invented claim declines the whole reply, exactly
  * like an invented price.
  */
+// Latency 2026-12-24 20:32 (Team 3): the verifier rebuilt its
+// normalised/lowercased corpus copy and heading-stripped line list
+// from scratch every turn (corpus toLowerCase 1.00x/turn at corpus
+// size measured, plus per-line NFKC normalise + join). Both are
+// pure functions of the exact KB content, so they are memoised on
+// exact content in a bounded entry-array LRU (=== compare, no
+// concatenated key copy): a hit requires byte-identical knowledge,
+// so an edited/rescanned KB rebuilds and tenants never share.
+// kbLineList/kbLower are only read below, never mutated.
+const verifierKbCache: { kbRaw: string; kb: string; kbLower: string; kbLineList: string[] }[] = [];
+const VERIFIER_KB_CACHE_MAX = 16;
+
+function verifierKbDerived(kbRaw: string): { kb: string; kbLower: string; kbLineList: string[] } {
+  const build = () => {
+    // Normalise per line, keeping line boundaries: collapsing the
+    // whole knowledge into one line merged a chunk heading into
+    // the statement after it ("[Sale]\nNo 20% off discount is
+    // running" became one line whose heading keyword reached
+    // across the negation and grounded the positive claim).
+    const kb = kbLinesCrLf(kbRaw)
+      .map((l) => normalizeForVerification(l)).join('\n');
+    const kbLower = kb.toLowerCase();
+    // Bracketed chunk headings are scaffolding, not statements: a
+    // "[Warranty]" heading alone must not ground a warranty claim
+    // the body then negates, so headings are stripped before the
+    // line is searched (a fact stated after the heading still
+    // grounds, on the same line or a later one).
+    const kbLineList = kbLines(kb)
+      .map((l) => l.replace(/^\s*\[[^\]]{1,80}\]\s*/, ''))
+      .flatMap((l) => l.split(/(?<=[.!])\s+/));
+    return { kb, kbLower, kbLineList };
+  };
+  if (!kbRaw || kbRaw.length < 1000) return build();
+  const idx = verifierKbCache.findIndex((e) => e.kbRaw === kbRaw);
+  if (idx >= 0) {
+    const [hit] = verifierKbCache.splice(idx, 1);
+    verifierKbCache.push(hit);
+    return hit;
+  }
+  const built = build();
+  verifierKbCache.push({ kbRaw, ...built });
+  while (verifierKbCache.length > VERIFIER_KB_CACHE_MAX) verifierKbCache.shift();
+  return built;
+}
+
 function hasUngroundedNonPriceClaim(reply: string, kbRaw: string): boolean {
-  // Normalise per line, keeping line boundaries: collapsing the
-  // whole knowledge into one line merged a chunk heading into the
-  // statement after it ("[Sale]\nNo 20% off discount is running"
-  // became one line whose heading keyword reached across the
-  // negation and grounded the positive claim).
-  const kb = kbLinesCrLf((kbRaw || ''))
-    .map((l) => normalizeForVerification(l)).join('\n');
-  const kbLower = kb.toLowerCase();
+  const { kb, kbLower, kbLineList } = verifierKbDerived(kbRaw || '');
   // A negated KB statement must not ground the positive claim:
   // "No free returns" / "We do not offer a warranty" / "Not made
   // in Australia" in the knowledge grounded exactly those claims.
-  // Bracketed chunk headings are scaffolding, not statements: a
-  // "[Warranty]" heading alone must not ground a warranty claim
-  // the body then negates, so headings are stripped before the
-  // line is searched (a fact stated after the heading still
-  // grounds, on the same line or a later one).
-  const kbLineList = kbLines(kb)
-    .map((l) => l.replace(/^\s*\[[^\]]{1,80}\]\s*/, ''))
-    .flatMap((l) => l.split(/(?<=[.!])\s+/));
   const kbHasNonNegated = (re: RegExp): boolean => kbLineList.some((line) => {
     const global = new RegExp(re.source,
       re.flags.includes('g') ? re.flags : `${re.flags}g`);
@@ -2376,13 +2413,35 @@ function verticalFromKnowledge(kb: string): Vertical | null {
   return scored[0]?.vertical || null;
 }
 
+// Latency 2026-12-24 20:32 (Team 3): scrubFalseFriends over the
+// 30k corpus prefix (toLowerCase + 9 regex replaces) ran 1.00x/turn
+// warm. It is a pure function of the exact prefix, memoised on
+// exact content in a bounded entry-array LRU (=== compare).
+const scrubbedPrefixCache: { prefix: string; scrubbed: string }[] = [];
+const SCRUBBED_PREFIX_CACHE_MAX = 16;
+
+function scrubbedCorpusPrefix(knowledge: string): string {
+  const prefix = knowledge.slice(0, 30000);
+  if (prefix.length < 1000) return scrubFalseFriends(prefix);
+  const idx = scrubbedPrefixCache.findIndex((e) => e.prefix === prefix);
+  if (idx >= 0) {
+    const [hit] = scrubbedPrefixCache.splice(idx, 1);
+    scrubbedPrefixCache.push(hit);
+    return hit.scrubbed;
+  }
+  const scrubbed = scrubFalseFriends(prefix);
+  scrubbedPrefixCache.push({ prefix, scrubbed });
+  while (scrubbedPrefixCache.length > SCRUBBED_PREFIX_CACHE_MAX) scrubbedPrefixCache.shift();
+  return scrubbed;
+}
+
 export function resolveCapabilityProfile(
   profile?: TenantGroundingProfile | Record<string, unknown> | null,
   knowledge = '',
 ): CapabilityProfile {
   const rec = (profile || {}) as Record<string, unknown>;
   const domain = pickString(rec, ['domain', 'website', 'websiteUrl', 'website_url']).toLowerCase();
-  const kb = scrubFalseFriends((knowledge || '').slice(0, 30000));
+  const kb = scrubbedCorpusPrefix(knowledge || '');
   // ONE precedence for every surface (chips, starters, CTAs, booking,
   // widget config): fields are judged separately, never concatenated
   // — joining them let regex order decide, so a stale
@@ -2510,21 +2569,34 @@ export function resolveCapabilityProfile(
     returns: ordering && vertical !== 'restaurant'
       && /\b(return|exchange|refund)\b/.test(kb),
     trialDemo: vertical === 'saas',
+    // Latency 2026-12-24 20:32 (Team 3): kb is already lowercased
+    // by scrubFalseFriends and domain above; re-lowercasing the
+    // concatenated 30k hay twice per turn (1.83x/turn measured)
+    // bought nothing. Only the small type fields are lowered, and
+    // each pattern is tested against fields, kb, and a short
+    // boundary window so a phrase spanning the old join
+    // ("united" | "kingdom") still matches exactly as before.
     region: (() => {
-      const hay = `${primaryType} ${secondaryType} ${domain} ${kb}`.toLowerCase();
-      if (/australia|australian|\baud\b|a\$/.test(hay)) return 'australia';
-      if (/pakistan|\bpkr\b|karachi|lahore/.test(hay)) return 'pakistan';
-      if (/\buae\b|\baed\b|dubai|abu dhabi/.test(hay)) return 'uae';
-      if (/saudi|\bsar\b|riyadh|jeddah/.test(hay)) return 'saudi arabia';
-      if (/united kingdom|\bgbp\b|£|london/.test(hay)) return 'united kingdom';
-      if (/united states|\busd\b|us\$/.test(hay)) return 'united states';
-      if (/new zealand|\bnzd\b|nz\$/.test(hay)) return 'new zealand';
-      if (/india|\binr\b|mumbai|delhi/.test(hay)) return 'india';
-      if (/canada|\bcad\b|ca\$/.test(hay)) return 'canada';
+      const head = `${primaryType} ${secondaryType} ${domain}`.toLowerCase();
+      const boundary = `${head.slice(-24)} ${kb.slice(0, 24)}`;
+      const inHay = (re: RegExp) => re.test(head) || re.test(kb) || re.test(boundary);
+      if (inHay(/australia|australian|\baud\b|a\$/)) return 'australia';
+      if (inHay(/pakistan|\bpkr\b|karachi|lahore/)) return 'pakistan';
+      if (inHay(/\buae\b|\baed\b|dubai|abu dhabi/)) return 'uae';
+      if (inHay(/saudi|\bsar\b|riyadh|jeddah/)) return 'saudi arabia';
+      if (inHay(/united kingdom|\bgbp\b|£|london/)) return 'united kingdom';
+      if (inHay(/united states|\busd\b|us\$/)) return 'united states';
+      if (inHay(/new zealand|\bnzd\b|nz\$/)) return 'new zealand';
+      if (inHay(/india|\binr\b|mumbai|delhi/)) return 'india';
+      if (inHay(/canada|\bcad\b|ca\$/)) return 'canada';
       return null;
     })(),
-    australia: /australia|australian|\baud\b|a\$/.test(
-      `${primaryType} ${secondaryType} ${domain} ${kb}`.toLowerCase()),
+    australia: (() => {
+      const head = `${primaryType} ${secondaryType} ${domain}`.toLowerCase();
+      const re = /australia|australian|\baud\b|a\$/;
+      return re.test(head) || re.test(kb)
+        || re.test(`${head.slice(-24)} ${kb.slice(0, 24)}`);
+    })(),
     starters,
     // Booking pet services take appointments, not orders: the pet
     // store CTA set (order/shipping/returns) leaked onto them.
