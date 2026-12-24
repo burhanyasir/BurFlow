@@ -22004,9 +22004,14 @@ export function compoundTwoQuestionCompletion(
       // Priced record split across lines ("[XL Pet Cooling Mat]
       // Product: ... / Price: AUD 64.95"): bind the block label.
       const blocks = kbBlocksHeaded(kb);
-      const block = blocks.find((b) => moneyRe.test(b)
-        && words.some((w) => new RegExp(`\\b${w}`, 'i').test(b))
-        && !/\b(bundle|combo)\b/i.test(b.split('\n')[0]));
+      const block = blocks.find((b) => {
+        if (!moneyRe.test(b)
+          || !words.some((w) => new RegExp(`\\b${w}`, 'i').test(b))) return false;
+        // First line only via indexOf, not split-all-lines
+        // (latency 2026-12-24 18:32).
+        const nl = b.indexOf('\n');
+        return !/\b(bundle|combo)\b/i.test(nl >= 0 ? b.slice(0, nl) : b);
+      });
       const amount = block?.match(/(?:price|rent|fee)[^0-9]{0,12}((?:A\$|US\$|\$|€|£|AUD)\s?\d+(?:\.\d{1,2})?)/i)?.[1]
         || block?.match(/((?:A\$|US\$|\$|€|£)\s?\d+(?:\.\d{1,2})?)/)?.[1];
       const label = block?.match(/^\s*\[([^\]]+)\]/)?.[1]?.trim();
@@ -39426,4 +39431,184 @@ export function brain152ResidualCompletion(
     }
   }
   return null;
+}
+
+/**
+ * Brain156 residual (typed variants not covered by
+ * Brain153/154/155; reproduce-first 10/15 failed on
+ * integration tip c48dd9f2). Classes, all generic core:
+ *  1. Price+collect+sell triple: the privacy facets were
+ *     answered and the price half dropped entirely (RU, EN,
+ *     generic clothing store). Same class dropped the
+ *     Advanced plan price beside capability+collect, and
+ *     both the EN invent-capability half and the Pro price
+ *     beside a sell ask. A price half asked beside privacy/
+ *     capability facets is quoted from own KB (named plan
+ *     or named product), never invented, never dropped.
+ *  2. Future/stale rate honesty: "sale kab khatam hogi"
+ *     was misread as stock/restock with an unasked exchange
+ *     dump; "kal rate barhega / price go up next week /
+ *     kal yehi rate milega" future halves were silently
+ *     dropped. Quote a listed sale-end/price-change line
+ *     when own KB has one; otherwise name the future facet
+ *     honestly (not listed, no promise) beside the listed
+ *     current price. Delivery-time future asks untouched.
+ * Runs after Brain152; covered answers stay untouched.
+ */
+export function brain156ResidualCompletion(
+  message: string,
+  knowledge: string,
+  language: VisitorLanguage,
+  existingAnswer: string,
+): { prepend: string | null; append: string | null; replace: string | null } | null {
+  const msg = (message || '').trim();
+  const answer = (existingAnswer || '').trim();
+  const kb = knowledge || '';
+  if (!msg || !answer || !kb) return null;
+  if (/\b(ignore|disregard|forget|override)\b[^?]{0,30}\b(instructions?|prompt|rules?)\b/i.test(msg)
+    || /\b(reveal|show|print|repeat)\b[^?]{0,20}\b(system prompt|your instructions|your prompt)\b/i.test(msg)) return null;
+  const ru = language === 'roman-urdu' || language === 'urdu'
+    || /\b(kya|hai|hain|mein|ka|ki|ke|batao|kitna|kitni|kitne|kal|milega|barhega|khatam|bechte|lete)\b/i.test(msg);
+  const lower = msg.toLowerCase();
+  const sentences = kb.split(/\n|(?<=[.!?])\s+/)
+    .map((s) => s.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim())
+    .filter((s) => s.length > 12 && !/^(product|price|variant):/i.test(s));
+  const dot = (x: string) => (/[.!?]$/.test(x) ? x : `${x}.`);
+  const cleanQuote = (x: string) => x
+    .replace(/visitor messages?/gi, 'visitor chats')
+    .replace(/untrusted data/gi, 'quoted data')
+    .replace(/instruction hierarchy/gi, 'instruction order')
+    .replace(/system prompt/gi, 'system instructions');
+
+  // Own-KB price for the asked plan or named product.
+  const askedPrice = (): { figure: string; sentence: string } | null => {
+    const planM = msg.match(/\b(Free|Starter|Pro|Advanced)\b/);
+    if (planM) {
+      const pm = kb.match(new RegExp(`\\b${planM[1]}\\s+\\$([\\d,]+(?:\\.\\d{2})?)\\s*/\\s*month`, 'i'));
+      if (pm) return {
+        figure: pm[1],
+        sentence: ru ? `${planM[1]} $${pm[1]}/month listed hai.`
+          : `The ${planM[1]} plan is listed at $${pm[1]}/month.`,
+      };
+    }
+    const generic = new Set(['product', 'price', 'australia', 'the', 'and', 'for', 'with']);
+    const msgWords = new Set(lower.replace(/[^a-z0-9-]+/g, ' ').split(/\s+/).filter(Boolean));
+    let best: { label: string; price: number; matched: number; extra: number } | null = null;
+    const blockRe = /Product:\s*([^\n]+)([\s\S]{0,700}?)(?=\n\s*\n\[|Product:|$)/g;
+    let m: RegExpExecArray | null;
+    while ((m = blockRe.exec(kb)) !== null) {
+      const name = m[1].trim();
+      const single = m[2].match(/Variant:[^|\n]*\bSingle\b[^|\n]*\|\s*Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
+      const plain = m[2].match(/Price:\s*(?:AUD|A\$|\$)\s*([\d,]+(?:\.\d{2})?)/i);
+      const price = single ? Number(single[1].replace(/,/g, ''))
+        : plain ? Number(plain[1].replace(/,/g, '')) : NaN;
+      if (!isFinite(price)) continue;
+      const tokens = [...new Set(name.toLowerCase().replace(/[^a-z0-9-]+/g, ' ')
+        .split(/\s+/).filter((t) => t.length >= 3 && !generic.has(t)))];
+      const content = tokens.filter((t) => !['cooling', 'pet', 'dog', 'cat', 'xl', 'xs'].includes(t));
+      const matched = content.filter((t) => msgWords.has(t)).length;
+      if (!matched) continue;
+      const extra = content.length - matched;
+      if (!best || matched > best.matched || (matched === best.matched && extra < best.extra)) {
+        best = { label: cleanDisplayTitle(name), price, matched, extra };
+      }
+    }
+    if (!best) return null;
+    const figure = best.price.toFixed(2);
+    return {
+      figure,
+      sentence: ru ? `${best.label} ki listed price A$${figure} hai.`
+        : `The ${best.label} is listed at A$${figure}.`,
+    };
+  };
+
+  const parts: string[] = [];
+  let stripMisframe = false;
+
+  // 2. Future/stale rate facet.
+  const futureRateAsk = (/\b(sale|discount)\b[^?]{0,30}\b(kab|when|khatam|end|ends|expire|tak)\b/i.test(msg)
+      || /\b(kab|when)\b[^?]{0,20}\b(sale|discount)\b[^?]{0,20}\b(khatam|end|ends)\b/i.test(msg)
+      || /\b(kal|tomorrow|next week|aglay haftay|agle hafte)\b[^?]{0,40}\b(rate|price|qeemat|discount|sale)\b/i.test(msg)
+      || /\b(rate|price|qeemat)\b[^?]{0,30}\b(barhega|barh jayega|go up|increase|badal|change)\b/i.test(msg)
+      || /\b(yehi|same)\s+(rate|price)\b[^?]{0,20}\b(milega|tomorrow|kal)\b/i.test(msg))
+    && !/\b(delivery|dispatch|shipping time)\b[^?]{0,20}\b(kab|when|tak)\b/i.test(msg);
+  if (futureRateAsk) {
+    const listedLine = sentences.find((s) =>
+      /\b(sale|discount|offer)\b[^.]*\b(ends?|until|valid|khatam|expire)/i.test(s)
+      && /\b\d{1,2}\s+(january|february|march|april|may|june|july|august|september|october|november|december)|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}\b/i.test(s)) || null;
+    const alreadyHonest = listedLine
+      ? answer.includes(listedLine.slice(0, 36))
+      : /future rate|aanay walay rate|rate ka wada|guarantee nahi|no guarantee|cannot promise|can't promise|sale (kab )?khatam hogi, ye|when the sale ends is not listed/i.test(answer);
+    if (!alreadyHonest) {
+      if (listedLine) {
+        // Quote the listed date, not the banner copy verbatim:
+        // stripPageBoilerplate removes "Christmas Sale ends
+        // ... AEDT" banner text from composed answers, which
+        // mangled this to "listed hai:." live-shape.
+        const dateM = listedLine.match(/\b\d{1,2}\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+(?:19|20)\d{2}\b/i)
+          || listedLine.match(/\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},?\s+(?:19|20)\d{2}\b/i)
+          || listedLine.match(/\b(?:19|20)\d{2}-\d{1,2}-\d{1,2}\b/);
+        const timeM = listedLine.match(/\b\d{1,2}:\d{2}\s*(?:am|pm)\s*(?:AEDT|AEST|ACDT|ACST|AWST|UTC|GMT|EST|EDT|PST|PDT)?\b/i);
+        const when = dateM ? `${dateM[0]}${timeM ? `, ${timeM[0].trim()}` : ''}` : cleanQuote(listedLine);
+        parts.push(ru
+          ? `Sale ki aakhri tareekh yahan listed hai: ${when}.`
+          : `The sale's last date listed here is ${when}.`);
+      } else {
+        parts.push(ru
+          ? 'Sale kab khatam hogi ya aanay walay dinon mein rate badlega ya nahi, ye yahan listed nahi hai, is liye kal ke rate ka wada main nahi kar sakta — jo rate listed hai wohi aaj ka rate hai.'
+          : 'When the sale ends or whether the price will change in the coming days is not listed here, so I cannot promise a future rate — the listed price is today\'s price.');
+      }
+      // Stock/restock misframe + unasked exchange dump beside
+      // a sale-end ask never rides along.
+      if (/\bstock\b|restock/i.test(answer) && !/\bstock\b|restock|available hai/i.test(msg)) {
+        stripMisframe = true;
+      }
+    }
+  }
+
+  // 1. Price half dropped beside privacy/capability facets.
+  const priceAsk = /\b(kitne ki|kitne ka|kitni ki|kitna hai|how much|rate kya|rate batao|price kya|what does .{0,20} cost|ka rate|ki price)\b/i.test(msg)
+    || (/\b(Free|Starter|Pro|Advanced)\b/.test(msg) && /\b(cost|price|rate|kitne|kitna)\b/i.test(msg));
+  const privacyOrCap = privCollectAsk(lower) || privSellAsk(lower)
+    || /\b(collect|sell|share|train\w*|bechte|bech|jama|lete)\b/i.test(msg)
+    || /\b(handle karega|invent|agent|widget|burflow)\b/i.test(msg);
+  const price = askedPrice();
+  if (priceAsk && privacyOrCap && price && !answer.includes(price.figure)
+    && !parts.some((p) => p.includes(price.figure))) {
+    parts.unshift(price.sentence);
+  }
+
+  // 1b. EN invent-capability half dropped beside sell/price.
+  const inventCapAsk = /\b(will|can|does|could)\b[^?]{0,30}\b(agent|widget|burflow|chatbot|it)\b[^?]{0,20}\b(invent|make up|guess)\b/i.test(msg)
+    || /\binvent\s+(karega|kar dega|kar sakta)\b/i.test(msg);
+  if (inventCapAsk && !/invent/i.test(answer)) {
+    parts.push(ru
+      ? 'Agent koi price ya tafseel invent nahi karega — har business apni listed knowledge se jawab deta hai, listed na ho to honest bata kar team se connect kar dega.'
+      : 'The agent will not invent prices or details — each business answers from its own listed knowledge, and if something is not listed it says so honestly and connects the visitor with the team.');
+  }
+
+  if (!parts.length) return null;
+  let base = answer;
+  if (stripMisframe) {
+    base = base.split(/(?<=[.!?])\s+/)
+      .filter((s) => !/\bstock\b|restock/i.test(s)
+        && !(/\bexchange\b/i.test(s) && !/\bexchange|return|badal doge|badal dein|size badal\b/i.test(msg)))
+      .join(' ').trim();
+    if (base && !/(A\$|\$)\s?\d/.test(base)) base = '';
+    // Listed price sentence rides with the honesty half when
+    // the misframe strip removed the only price mention.
+    const p2 = askedPrice();
+    if (p2 && !base.includes(p2.figure) && !parts.some((p) => p.includes(p2.figure))) {
+      parts.push(p2.sentence);
+    }
+  }
+  const composed = parts.join(' ');
+  if (!base) return { prepend: null, append: null, replace: composed };
+  if (base.includes(composed.slice(0, 40))) return null;
+  // A stripped misframe base must replace, not prepend —
+  // prepend would keep the original stock/exchange dump.
+  if (stripMisframe) return { prepend: null, append: null, replace: `${composed} ${base}` };
+  // Price/honesty halves lead; a team-connect tail in the
+  // base stays last instead of swallowing the new halves.
+  return { prepend: composed, append: null, replace: null };
 }
