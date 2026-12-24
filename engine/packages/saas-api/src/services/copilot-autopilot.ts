@@ -102,6 +102,20 @@ function nullableMoney(value: unknown, max: number): number | null {
   return Math.min(max, Math.round(n * 100) / 100);
 }
 
+/**
+ * Server-owned ROI schedule timestamps: only a short, parseable date
+ * string survives. Anything else (non-date, oversized pre-fix stored
+ * blob) becomes null so it is never echoed by GET /config forever and
+ * NaN date math cannot wave a send through. Explicit null clears.
+ */
+function scheduleTimestamp(value: unknown, fallback: string | null): string | null {
+  if (value === null) return null;
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 64 || !Number.isFinite(Date.parse(trimmed))) return null;
+  return trimmed;
+}
+
 /** Merge untrusted input over defaults, clamping every field to a sane range. */
 export function sanitizeAutopilotConfig(input: unknown, base: AutopilotConfig = DEFAULT_AUTOPILOT_CONFIG): AutopilotConfig {
   const raw = (input && typeof input === 'object' ? input : {}) as Record<string, any>;
@@ -143,8 +157,8 @@ export function sanitizeAutopilotConfig(input: unknown, base: AutopilotConfig = 
       monthlyCost: 'monthlyCost' in roi ? nullableMoney(roi.monthlyCost, 10_000_000) : base.roi.monthlyCost,
       currency: typeof roi.currency === 'string' && /^[A-Za-z]{3}$/.test(roi.currency.trim())
         ? roi.currency.trim().toUpperCase() : base.roi.currency,
-      lastRunAt: typeof roi.lastRunAt === 'string' ? roi.lastRunAt : base.roi.lastRunAt,
-      nextRunAt: typeof roi.nextRunAt === 'string' ? roi.nextRunAt : base.roi.nextRunAt,
+      lastRunAt: scheduleTimestamp(roi.lastRunAt, base.roi.lastRunAt),
+      nextRunAt: scheduleTimestamp(roi.nextRunAt, base.roi.nextRunAt),
       lastStatus: typeof roi.lastStatus === 'string' ? roi.lastStatus.slice(0, 200) : base.roi.lastStatus,
     },
   };

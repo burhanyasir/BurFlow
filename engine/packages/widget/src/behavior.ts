@@ -304,6 +304,21 @@ export interface BehaviorTrackerOptions {
 }
 
 const MAX_EVENTS = 30;
+/**
+ * Server ingest contract (saas-api visitor-behavior
+ * MAX_EVENTS_PER_BATCH): a batch over 20 is rejected whole with
+ * 400. The queue cap above is 30, so a queue that built up while
+ * the widget token was still in flight must be sent in chunks of
+ * at most this many — one oversized POST lost every queued
+ * page_view / add_to_cart in it.
+ */
+const MAX_EVENTS_PER_BATCH = 20;
+/** Transient ingest failures (network, 429, 5xx, stale token) are
+ *  retried on a later flush — the server dedupes replays by
+ *  session+type+seq, so a retry can never double-count. Bounded
+ *  so a permanently failing endpoint cannot poison the queue and
+ *  block fresh events behind the MAX_EVENTS cap. */
+const MAX_FLUSH_FAILURES = 3;
 const DEFAULT_HESITATION_MS = 25_000;
 
 function storageGet(key: string): string | null {
@@ -357,6 +372,9 @@ export class BehaviorTracker {
   private pageExitSent = false;
   private sessionKey: string;
   private flushScheduled = false;
+  private flushing = false;
+  private flushAgain = false;
+  private flushFailures = 0;
   private seq = 0;
   private source: BehaviorSource | null = null;
   /** Playbook variant for this tab session, fixed at construction. */
@@ -569,8 +587,22 @@ export class BehaviorTracker {
     if (!el) return;
     // Never read form values; only the control's own label / hooks, and
     // only to recognize an add-to-cart action. The label is not sent.
-    const label = `${el.textContent || ''} ${el.getAttribute('aria-label') || ''} ${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`.toLowerCase();
-    if (/add[\s_-]*to[\s_-]*(cart|bag|basket)|buy[\s_-]*now/.test(label)) {
+    // textContent alone misses real store controls: an
+    // <input type="submit" value="Add to cart"> carries its label in
+    // `value`, Shopify product forms POST to /cart/add (button
+    // name="add", label often an icon or another language), and many
+    // themes hook data-add-to-cart. All three are the control's own
+    // markup, read locally and never sent.
+    const label = `${el.textContent || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('value') || ''} ${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`.toLowerCase();
+    const formAction = el.closest?.('form')?.getAttribute('action') || '';
+    const href = el.getAttribute('href') || '';
+    const isCartAddTarget = /(^|\/)cart\/add(\/|\?|#|$)/.test(formAction)
+      || /(^|\/)cart\/add(\/|\?|#|$)/.test(href);
+    if (
+      /add[\s_-]*to[\s_-]*(cart|bag|basket)|buy[\s_-]*now/.test(label)
+      || el.hasAttribute('data-add-to-cart')
+      || isCartAddTarget
+    ) {
       const pageType = classifyBehaviorPath(this.currentPath);
       this.emit({ type: 'add_to_cart', path: this.currentPath, pageType });
     }
@@ -657,30 +689,70 @@ export class BehaviorTracker {
     });
   }
 
-  /** Send queued events once a widget token is available. */
+  /**
+   * Send queued events once a widget token is available, in
+   * server-legal chunks (see MAX_EVENTS_PER_BATCH). A transient
+   * failure (network throw, 429, 5xx — backend cold wake — or a
+   * stale token's 401/403, which the chat token refresh replaces)
+   * requeues the unsent events for the next flush trigger (next
+   * event, token arrival, pagehide): the server dedupes replays
+   * by session+type+seq, so retrying can never double-count a
+   * visit or an add-to-cart. Retries are bounded
+   * (MAX_FLUSH_FAILURES) and never loop on a timer, so a dead
+   * endpoint cannot burden the page or poison the queue. A
+   * permanent 4xx drops that chunk only.
+   */
   async flush(): Promise<void> {
     if (this.queue.length === 0 || !this.allowed()) return;
-    const token = this.opts.getToken();
-    if (!token) return; // token exchange still in flight; flush() retries
-    const events = this.queue.splice(0, this.queue.length);
+    if (!this.opts.getToken()) return; // token exchange in flight; flush() retries
+    if (this.flushing) {
+      this.flushAgain = true;
+      return;
+    }
+    this.flushing = true;
     try {
-      const res = await fetch(`${this.opts.apiUrl}/api/widget/behavior`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-widget-token': token },
-        body: JSON.stringify({
-          consent: this.consentState(),
-          sessionKey: this.sessionKey,
-          events,
-        }),
-        keepalive: true,
-      });
-      if (res?.ok) {
-        this.sentCount += events.length;
+      while (this.queue.length > 0) {
+        const token = this.opts.getToken();
+        if (!token) return;
+        const events = this.queue.splice(0, MAX_EVENTS_PER_BATCH);
+        let status = 0;
+        try {
+          const res = await fetch(`${this.opts.apiUrl}/api/widget/behavior`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-widget-token': token },
+            body: JSON.stringify({
+              consent: this.consentState(),
+              sessionKey: this.sessionKey,
+              events,
+            }),
+            keepalive: true,
+          });
+          status = res?.status || 0;
+          if (res?.ok) {
+            this.sentCount += events.length;
+            this.flushFailures = 0;
+            continue;
+          }
+        } catch {
+          status = 0; // network throw: transient, same handling below
+        }
+        const transient = status === 0 || status === 401 || status === 403
+          || status === 429 || status >= 500;
+        if (transient && this.flushFailures < MAX_FLUSH_FAILURES) {
+          this.flushFailures += 1;
+          this.queue.unshift(...events);
+          return; // wait for the next flush trigger; never spin
+        }
+        // Permanent rejection (or retries exhausted): drop this
+        // chunk, keep sending any later chunks.
+        this.flushFailures = 0;
       }
-      // On failure the events are dropped, never retried in a loop:
-      // behavior signals are best-effort and must not burden the page.
-    } catch {
-      /* best-effort */
+    } finally {
+      this.flushing = false;
+      if (this.flushAgain) {
+        this.flushAgain = false;
+        if (this.queue.length > 0) void this.flush();
+      }
     }
   }
 }

@@ -348,6 +348,16 @@ export function createCopilotAutopilotRoutes(deps: AutopilotDeps): Router {
     const tenantId = req.tenantId!;
     const current = getAutopilotConfig(deps, tenantId);
     const next = sanitizeAutopilotConfig(req.body, current);
+    // lastRunAt/nextRunAt/lastStatus are server-owned schedule state:
+    // the dashboard only round-trips the config it read and never
+    // edits them, so a client value is either that round-trip or
+    // tampering (nextRunAt in the past firing a report outside the
+    // cadence, forged 'sending' blocking sends). Always keep the
+    // server's own values; the schedule logic below may still move
+    // nextRunAt when the schedule itself changes.
+    next.roi.lastRunAt = current.roi.lastRunAt;
+    next.roi.nextRunAt = current.roi.nextRunAt;
+    next.roi.lastStatus = current.roi.lastStatus;
     if (next.roi.enabled && !next.roi.recipients.length) {
       return res.status(400).json({ error: 'Add at least one report recipient before enabling the schedule' });
     }

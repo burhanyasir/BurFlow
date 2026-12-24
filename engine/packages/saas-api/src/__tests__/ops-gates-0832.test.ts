@@ -17,6 +17,7 @@ import { createDatabase, MailerService } from '@conversation-engine/saas-core';
 import { createHealthRoutes } from '../routes/health';
 import { encryptionKeyStatus, encryptConnectionString, decryptConnectionString } from '../services/db-connector';
 import { ResendEmailProvider } from '../services/resend-email';
+import { ConsoleEmailProvider, setEmailProvider } from '../services/email';
 
 // engine/scripts (CommonJS, outside the TS project)
 const { validateEnv, isValidEncryptionKey } = require('../../../../scripts/validate-env.js');
@@ -157,6 +158,7 @@ describe('/health/detailed ops-gate booleans', () => {
   });
 
   afterAll(() => {
+    setEmailProvider(new ConsoleEmailProvider());
     process.env = savedEnv;
     try { db.close(); } catch {}
     if (existsSync(TEST_DB)) rmSync(TEST_DB);
@@ -193,6 +195,9 @@ describe('/health/detailed ops-gate booleans', () => {
 
   it('flips to deliverable/configured once env values are set (post-restart check)', async () => {
     process.env.EMAIL_FROM = 'BurFlow <hello@mail.example.com>';
+    process.env.RESEND_API_KEY = 'test-key-0832';
+    // Post-restart state: provider installed capturing that sender.
+    setEmailProvider(new ResendEmailProvider('test-key-0832'));
     process.env.DATA_SOURCE_ENCRYPTION_KEY = Buffer.alloc(32, 5).toString('base64');
     const res = await detailed();
     expect(res.body.checks.email.customerDeliverableSender).toBe(true);

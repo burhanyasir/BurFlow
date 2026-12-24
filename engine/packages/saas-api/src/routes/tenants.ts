@@ -6,9 +6,10 @@ import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
 import {
   requireJsonObject, validateRequiredString, validateOptionalString,
-  validateOptionalObject, validationError, NAME_MAX, DESCRIPTION_MAX,
+  validationError, NAME_MAX, DESCRIPTION_MAX,
 } from '../middleware/validate';
 import { isSafeImageUrl, isHexColor } from '../utils/branding-validation';
+import { isBoundedJsonObject } from '../utils/bounded-json';
 import { normalizeWebsiteUrl as normalizeWebsite } from '../utils/website-url';
 import { verifyDestructiveConfirmation, DESTRUCTIVE_CONFIRMATION_ERROR } from '../utils/reauth';
 import { initialAllowedDomains, allowedDomainsForWebsite, appOriginDomain, invalidateWidgetAuthCache } from '../middleware/auth';
@@ -221,7 +222,18 @@ export function createTenantRoutes(tenantRepo: TenantRepository, userRepo: UserR
       const { name, settings, website, industry } = req.body;
       const errors = [
         validateOptionalString(name, 'name', { maxLength: NAME_MAX }),
-        validateOptionalObject(settings, 'settings'),
+        // settings is persisted verbatim and parsed/echoed/spread-merged
+        // on later reads (settings page round-trip, autopilot save):
+        // bound it like onboarding businessProfile (security35) and
+        // lead metadata (security36). Real producers send the whole
+        // current settings (branding + business + autopilot, a few KB),
+        // so 64KB/depth-6 cannot break them. Present-but-invalid
+        // (incl. null, which stored the literal "null" and broke the
+        // Record contract) is 400 with stored settings untouched;
+        // absent leaves settings untouched.
+        settings !== undefined && !isBoundedJsonObject(settings, 64 * 1024, 6)
+          ? { field: 'settings', message: 'settings must be a plain object (max 64KB, no __proto__/constructor/prototype keys)' }
+          : null,
         validateOptionalString(website, 'website', { maxLength: 2048 }),
         validateOptionalString(industry, 'industry', { maxLength: 120 }),
       ].filter(Boolean);

@@ -13,6 +13,7 @@ import { join } from 'path';
 import { existsSync, rmSync } from 'fs';
 import { createDatabase } from '@conversation-engine/saas-core';
 import { createHealthRoutes } from '../routes/health';
+import { ConsoleEmailProvider, setEmailProvider } from '../services/email';
 
 // engine/scripts (CommonJS, outside the TS project)
 const { validateEnv } = require('../../../../scripts/validate-env.js');
@@ -67,6 +68,7 @@ describe('/health/detailed ops booleans mirror runtime parsing', () => {
   });
 
   afterAll(() => {
+    setEmailProvider(new ConsoleEmailProvider());
     process.env = savedEnv;
     try { db.close(); } catch {}
     if (existsSync(TEST_DB)) rmSync(TEST_DB);
@@ -95,6 +97,13 @@ describe('/health/detailed ops booleans mirror runtime parsing', () => {
       expect(body.checks.ops.trustProxyTwoHops).toBe(true);
       expect(body.checks.ops.emailProviderConfigured).toBe(false);
     }
+    // Provider installed (post-restart) + real key = configured;
+    // whitespace key above stayed false even though env was "set".
+    setEmailProvider({ send: async () => true });
+    process.env.RESEND_API_KEY = 'test-key-1832';
+    expect((await detailed()).checks.ops.emailProviderConfigured).toBe(true);
+    process.env.RESEND_API_KEY = '   ';
+    expect((await detailed()).checks.ops.emailProviderConfigured).toBe(false);
     process.env.TRUST_PROXY = 'true';
     const body = await detailed();
     expect(body.checks.ops.trustProxyTwoHops).toBe(false);
