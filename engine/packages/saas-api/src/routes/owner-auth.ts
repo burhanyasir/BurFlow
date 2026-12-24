@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { UserRepository, TenantRepository, comparePassword } from '@conversation-engine/saas-core';
 import { createLogger, createContextLogger } from '@conversation-engine/logger';
+import { configuredOwnerEmail } from '../utils/owner-email';
 
 const logger = createLogger('saas-api:owner-auth');
 // ts-fix: User type has no 'role' field — owner role comes from JWT payload only
@@ -21,8 +22,11 @@ export function createOwnerAuthRoutes(
   // operator configures. OWNER_PASSWORD must be a bcrypt hash (see
   // engine/.env.example) — a plaintext value would silently never match
   // comparePassword, so fail loudly at startup instead.
-  const OWNER_EMAIL = process.env.OWNER_EMAIL;
-  if (!OWNER_EMAIL) {
+  // Normalised single mailbox (whitespace/display-name paste forms
+  // included); whitespace-only is unset and fails closed at boot
+  // like a missing value, malformed shapes never match a login.
+  const OWNER_EMAIL = configuredOwnerEmail();
+  if (!(process.env.OWNER_EMAIL || '').trim()) {
     throw new Error('OWNER_EMAIL environment variable is required for owner authentication');
   }
   if (!/^\$2[aby]\$\d{2}\$/.test(OWNER_PASSWORD)) {
@@ -37,11 +41,11 @@ export function createOwnerAuthRoutes(
         return res.status(400).json({ error: 'Email and password required' });
       }
 
-      if (typeof email !== 'string' || email.toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
+      if (!OWNER_EMAIL || typeof email !== 'string' || email.trim().toLowerCase() !== OWNER_EMAIL) {
         return res.status(403).json({ error: 'Forbidden' });
       }
 
-      const user = userRepo.findByEmail(email);
+      const user = userRepo.findByEmail(OWNER_EMAIL);
       if (!user) {
         createContextLogger(logger).info({ email }, 'Owner login failed - unknown email');
         return res.status(401).json({ error: 'Invalid credentials' });
@@ -100,7 +104,7 @@ export function createOwnerAuthRoutes(
       if (payload.role !== 'owner' || payload.panel !== 'owner') {
         return res.status(403).json({ error: 'Owner access required' });
       }
-      if (typeof payload.email !== 'string' || payload.email.toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
+      if (!OWNER_EMAIL || typeof payload.email !== 'string' || payload.email.trim().toLowerCase() !== OWNER_EMAIL) {
         return res.status(403).json({ error: 'Forbidden' });
       }
       const user = userRepo.findById(payload.sub);

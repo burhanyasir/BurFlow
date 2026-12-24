@@ -726,13 +726,18 @@ export class ConversationRepository {
     return rows.map(r => ({ ...this.mapRow(r), lastMessage: r.last_message || undefined, lastActivityAt: r.last_activity_at || undefined }));
   }
 
-  incrementMessageCount(id: string): void {
-    this.db.prepare('UPDATE conversations SET message_count = message_count + 1 WHERE id = ?').run(id);
+  incrementMessageCount(id: string, amount = 1): void {
+    // One UPDATE for a user+assistant pair (amount=2): the chat route
+    // previously awaited two sequential increments per turn, doubling
+    // DB round-trips (or sync-bridge blocks) for the same row.
+    const n = Number.isInteger(amount) && amount > 0 ? amount : 1;
+    this.db.prepare('UPDATE conversations SET message_count = message_count + ? WHERE id = ?').run(n, id);
   }
 
   /** Async-pool mirror of `incrementMessageCount`: same UPDATE. */
-  async incrementMessageCountAsync(asyncDb: AsyncSqlDatabase, id: string): Promise<void> {
-    await asyncDb.run('UPDATE conversations SET message_count = message_count + 1 WHERE id = ?', [id]);
+  async incrementMessageCountAsync(asyncDb: AsyncSqlDatabase, id: string, amount = 1): Promise<void> {
+    const n = Number.isInteger(amount) && amount > 0 ? amount : 1;
+    await asyncDb.run('UPDATE conversations SET message_count = message_count + ? WHERE id = ?', [n, id]);
   }
 
   updateStatus(id: string, status: string): Conversation | null {

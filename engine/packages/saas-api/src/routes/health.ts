@@ -2,8 +2,9 @@ import { Router, Request, Response } from 'express';
 import type { AsyncSqlDatabase, SqlDatabase } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { isCustomerDeliverableSender } from '../services/email';
+import { isCustomerDeliverableSender, isEmailConfigured } from '../services/email';
 import { encryptionKeyStatus } from '../services/db-connector';
+import { parseTrustProxy } from '../utils/env-config';
 
 const logger = createLogger('saas-api:health');
 
@@ -22,10 +23,19 @@ const APP_VERSION = process.env.APP_VERSION || '1.0.0';
 // a probe distinguish that from a restart or a platform blip.
 const eventLoopDelay = monitorEventLoopDelay({ resolution: 20 });
 eventLoopDelay.enable();
+// Recent-window twin: the cumulative histogram never resets, so a boot
+// freeze (13.5s max observed live 2026-12-23, uptime 18m) reads forever
+// as if the loop froze just now and cannot separate cold-wake from a
+// live stall. Reset this one every 60s; cumulative fields stay as-is.
+const eventLoopDelayRecent = monitorEventLoopDelay({ resolution: 20 });
+eventLoopDelayRecent.enable();
+const recentLagReset = setInterval(() => eventLoopDelayRecent.reset(), 60_000);
+recentLagReset.unref?.();
 
 function buildAndMemory(): {
   commit: string | null; rssMb: number; heapUsedMb: number; heapTotalMb: number;
   eventLoopLagP95Ms: number; eventLoopLagMaxMs: number;
+  eventLoopLagRecentP95Ms: number; eventLoopLagRecentMaxMs: number;
 } {
   const mem = process.memoryUsage();
   const mb = (bytes: number): number => Math.round(bytes / 1024 / 1024);
@@ -37,6 +47,8 @@ function buildAndMemory(): {
     heapTotalMb: mb(mem.heapTotal),
     eventLoopLagP95Ms: Math.round(eventLoopDelay.percentile(95) / 1e6),
     eventLoopLagMaxMs: Math.round(eventLoopDelay.max / 1e6),
+    eventLoopLagRecentP95Ms: Math.round(eventLoopDelayRecent.percentile(95) / 1e6),
+    eventLoopLagRecentMaxMs: Math.round(eventLoopDelayRecent.max / 1e6),
   };
 }
 
@@ -119,6 +131,35 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
   };
 
   const uptimeSeconds = (): number => Math.round(process.uptime());
+
+  // Migration landing check (version strings only — no schema/data):
+  // boot runs db-migrate fail-fast, but until now nothing read-only
+  // proved a given migration (e.g. 025) actually applied in prod
+  // short of DB credentials or log access. null = unknown (no
+  // schema_migrations table yet / query failed), never a guess.
+  // Not part of allHealthy: a pending migration must not flip
+  // readiness into a restart loop.
+  const migrationStatus = async (): Promise<{
+    latestApplied: string | null;
+    qualityTurns025Applied: boolean | null;
+  }> => {
+    try {
+      const rows = asyncDb
+        ? await asyncDb.query<{ version: string }>(
+            'SELECT version FROM schema_migrations ORDER BY version',
+            [],
+            { timeoutMs: probeTimeoutMs },
+          )
+        : (db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as Array<{ version: string }>);
+      const versions = rows.map((r: { version: string }) => String(r.version));
+      return {
+        latestApplied: versions.length ? versions[versions.length - 1] : null,
+        qualityTurns025Applied: versions.includes('025'),
+      };
+    } catch {
+      return { latestApplied: null, qualityTurns025Applied: null };
+    }
+  };
 
   // GET /health — Liveness probe. Stays 200 while the process is up,
   // but reports database state honestly (non-blocking flag read — a
@@ -209,20 +250,22 @@ export function createHealthRoutes(db: SqlDatabase, opts: HealthRouteOptions = {
       dataSourceEncryption: {
         status: encryptionKeyStatus(),
       },
-      // Operator env-landing check for the remaining ops gates
-      // (booleans only): TRUST_PROXY=2 and VALIDATE_ENV_STRICT live
-      // only in the Render dashboard, and the blueprint file does
-      // not change a live service — without this there was no way
-      // to confirm either actually landed short of log access.
+      migrations: await migrationStatus(),
+      // Ops-gate proof for the staged load harness: it refuses any
+      // non-localhost stage PASS unless trustProxyTwoHops is true, so
+      // the value must be emitted here — it never was, and the prod
+      // load gate could not pass even with TRUST_PROXY=2 set. Derived
+      // through the same parser index.ts feeds Express, so the proof
+      // can never drift from the live setting; an invalid value
+      // (boot would refuse it) reports false instead of throwing.
       ops: {
-        // Mirror parseTrustProxy (utils/env-config.ts): it accepts
-        // any numeric spelling of 2 ("02", "2.0", "+2"), so an exact
-        // string compare would report a correctly-landed TRUST_PROXY
-        // as not-landed. Whitespace-only key = not configured (the
-        // runtime would hand Resend an unusable key).
-        trustProxyTwoHops: Number((process.env.TRUST_PROXY || '').trim()) === 2,
+        trustProxyTwoHops: (() => {
+          try {
+            return parseTrustProxy(process.env.TRUST_PROXY, process.env.NODE_ENV || '') === 2;
+          } catch { return false; }
+        })(),
         validateEnvStrict: process.env.VALIDATE_ENV_STRICT === 'true',
-        emailProviderConfigured: !!((process.env.RESEND_API_KEY || '').trim() || (process.env.SENDGRID_API_KEY || '').trim()),
+        emailProviderConfigured: isEmailConfigured(),
       },
     };
     const allHealthy = dbResult.connected;

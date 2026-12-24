@@ -34,19 +34,32 @@ export function DashboardRecommendationsSection({ recommendations, loading, empt
         <div className="space-y-2">
           {recommendations.map((r) => {
             const meta = severityMeta[r.severity];
+            // Actionable rows are real controls (keyboard + AT name/role);
+            // a plain div only when the row does nothing.
+            const RowTag = r.onClick ? 'button' : r.href ? 'a' : 'div';
             return (
-              <div
+              <RowTag
                 key={r.id}
-                onClick={r.onClick}
+                {...(r.onClick
+                  ? { type: 'button' as const, onClick: r.onClick }
+                  : r.href
+                    ? { href: r.href }
+                    : {})}
                 className={cn(
-                  'group flex items-center gap-3 rounded-xl border p-3 transition cursor-pointer',
-                  meta.border, meta.bg, 'hover:bg-surface-2',
+                  'group flex w-full items-center gap-3 rounded-xl border p-3 text-left transition',
+                  meta.border, meta.bg,
+                  (r.onClick || r.href) && 'cursor-pointer hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                 )}
               >
-                <span className={cn('h-2 w-2 shrink-0 rounded-full', meta.dot)} />
-                <p className="flex-1 text-sm text-foreground/80">{r.message}</p>
-                <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground opacity-0 transition group-hover:opacity-100" />
-              </div>
+                <span aria-hidden="true" className={cn('h-2 w-2 shrink-0 rounded-full', meta.dot)} />
+                <span className="flex-1 text-sm text-foreground/80">
+                  <span className="sr-only">{r.severity}: </span>
+                  {r.message}
+                </span>
+                {(r.onClick || r.href) && (
+                  <ArrowRight aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100" />
+                )}
+              </RowTag>
             );
           })}
         </div>

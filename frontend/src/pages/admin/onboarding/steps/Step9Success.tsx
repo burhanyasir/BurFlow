@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { Button } from '../../../../components/ui/Button';
 import type { OnboardingData } from '../onboarding-context';
 import { deriveBusinessIntelligenceSnapshot } from '../../../../utils/business-profile';
+import { classifyBusinessType, idealAudienceLabel } from '../../../../lib/business-kind-core';
 
 interface Props {
   data: OnboardingData;
@@ -117,7 +118,7 @@ export function Step9Success({ data, onComplete, onReset }: Props) {
         </div>
         <div className="grid gap-3 md:grid-cols-2">
           <div className="rounded-lg bg-surface p-3 border border-hairline">
-            <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">Ideal customer</p>
+            <p className="text-xs uppercase tracking-[0.2em] text-muted-foreground">{idealAudienceLabel(classifyBusinessType(data.workspace.industry))}</p>
             <p className="text-sm font-medium text-foreground mt-1">{businessProfile.idealCustomer}</p>
           </div>
           <div className="rounded-lg bg-surface p-3 border border-hairline">

@@ -239,6 +239,32 @@ export function readyToActLabel(kind: BusinessKind): string {
   return 'Ready to buy';
 }
 
+/** Plain owner words for a chat that reached the converted
+ *  ("customer") stage, per kind. A clinic owner reads "Booked with
+ *  you" and a SaaS owner "Signed up" — never store wording.
+ *  Store/unknown keep the legacy customer wording. */
+export function customerStageLabel(kind: BusinessKind): string {
+  if (kind === 'booking') return 'Booked with you';
+  if (kind === 'saas') return 'Signed up';
+  return 'Became a customer';
+}
+
+/** Short form of customerStageLabel for stage chips/timelines. */
+export function customerStageShortLabel(kind: BusinessKind): string {
+  if (kind === 'booking') return 'Booked';
+  if (kind === 'saas') return 'Signed up';
+  return 'Customer';
+}
+
+/** Onboarding Step 9 "at a glance" audience label, per kind. The
+ *  snapshot value already reads "Visitors evaluating ..." for every
+ *  kind, so a clinic/SaaS/unknown owner saw that under an "Ideal
+ *  customer" heading. Unknown during onboarding has no recorded
+ *  signal to rescue from, so it gets neutral visitor wording. */
+export function idealAudienceLabel(kind: BusinessKind): string {
+  return kind === 'store' ? 'Ideal customer' : 'Ideal visitor';
+}
+
 /** Plain owner words for the customers page, per kind. Unknown kind
  *  with recorded bookings (bookingVisible) names them, so the nav
  *  label/badge match the booking panel the owner will find there. */
@@ -352,6 +378,50 @@ export function firstChatFallbackSuggestions(kind: BusinessKind): string[] {
     'How do I get started?',
     'How can I contact you?',
   ];
+}
+
+/**
+ * Knowledge (Business info) + DataSources (Connect your records)
+ * wording. Both pages hardcoded store words for every kind —
+ * "answer customer questions", "customer-facing records (not
+ * orders, customers...)", a products/stock allowlist example and
+ * "live records like stock, orders or bookings" (which also
+ * offered bookings to a store). These pages carry no recorded
+ * signal to rescue an unknown kind from, so unknown gets neutral
+ * visitor/records wording, like onboarding.
+ */
+export function knowledgeQuestionsPhrase(kind: BusinessKind): string {
+  return kind === 'store' ? 'customer questions' : 'visitor questions';
+}
+
+/** Live records a data source would answer from, per kind. */
+export function dataSourceRecordsPhrase(kind: BusinessKind): string {
+  if (kind === 'booking') return 'availability or bookings';
+  if (kind === 'saas') return 'plans, features or pricing';
+  if (kind === 'store') return 'stock or orders';
+  return 'prices or availability';
+}
+
+/** Allowlist example table for the data-source form, per kind. */
+export function dataSourceAllowlistPlaceholder(kind: BusinessKind): string {
+  if (kind === 'booking') return 'services: id, name, price, duration';
+  if (kind === 'saas') return 'plans: id, name, price, features';
+  if (kind === 'store') return 'products: id, name, price, stock';
+  return 'records: id, name, price, details';
+}
+
+/** What connected details may be quoted to visitors, per kind. */
+export function dataSourceQuotedHint(kind: BusinessKind): string {
+  if (kind === 'booking') {
+    return 'Names, prices and availability you connect here may be quoted to visitors on your website, so only connect visitor-facing records (not appointments, visitor details or internal costs).';
+  }
+  if (kind === 'saas') {
+    return 'Names, prices and plan details you connect here may be quoted to visitors on your website, so only connect visitor-facing records (not accounts, user details or internal costs).';
+  }
+  if (kind === 'store') {
+    return 'Names, prices and stock you connect here may be quoted to visitors on your website, so only connect customer-facing records (not orders, customers or internal costs).';
+  }
+  return 'Names and prices you connect here may be quoted to visitors on your website, so only connect visitor-facing records (not private records, people\u2019s details or internal costs).';
 }
 
 /** Party size is a restaurant signal. The column shows only when a

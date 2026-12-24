@@ -9,6 +9,7 @@ import { createRateLimit } from '../middleware/rate-limit';
 import { normalizeBillingPeriod, billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
 import { dispatchLeadAlerts, LeadNotificationConfig } from '../services/lead-notifier';
 import { requestHandoff } from '../services/handoff-request';
+import { configuredOwnerEmail, isConfiguredOwnerEmail } from '../utils/owner-email';
 
 const logger = createLogger('saas-api:support');
 function generateId(): string { return randomBytes(16).toString('hex'); }
@@ -113,8 +114,7 @@ export function createSupportRoutes(
       if (payload.role !== 'owner' || payload.panel !== 'owner') return res.status(403).json({ error: 'Owner access required' });
       // Approving a payment activates a paid plan: require the configured
       // platform-owner identity too (mirrors owner-admin); fail closed.
-      const ownerEmail = process.env.OWNER_EMAIL;
-      if (!ownerEmail || typeof payload.email !== 'string' || payload.email.toLowerCase() !== ownerEmail.toLowerCase()) {
+      if (!isConfiguredOwnerEmail(payload.email)) {
         return res.status(403).json({ error: 'Forbidden' });
       }
       // Revocation applies here too (mirrors owner-admin): a password
@@ -231,10 +231,8 @@ export function createSupportRoutes(
       const payload = jwt.verify(req.headers.authorization!.slice(7), jwtSecret, { algorithms: ['HS256'] }) as any;
       // Same identity bar as ownerOnly: panel claims alone are not the
       // platform owner (OWNER_EMAIL may have rotated since minting).
-      const ownerEmail = process.env.OWNER_EMAIL;
       const isPlatformOwner = payload.role === 'owner' && payload.panel === 'owner'
-        && !!ownerEmail && typeof payload.email === 'string'
-        && payload.email.toLowerCase() === ownerEmail.toLowerCase();
+        && isConfiguredOwnerEmail(payload.email);
       const status = (req.query.status as string) || 'all';
       const clauses: string[] = [];
       const args: any[] = [];
@@ -271,7 +269,7 @@ export function createSupportRoutes(
       const now = new Date().toISOString();
       db.prepare(
         'INSERT INTO support_messages (id, ticket_id, sender_type, sender_email, content, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-      ).run(generateId(), req.params.ticketId, 'owner', process.env.OWNER_EMAIL || 'support@burflow.com', content, now);
+      ).run(generateId(), req.params.ticketId, 'owner', configuredOwnerEmail() || 'support@burflow.com', content, now);
       db.prepare('UPDATE support_tickets SET status = ?, updated_at = ? WHERE id = ?').run('replied', now, req.params.ticketId);
       res.json({ ok: true });
     } catch (err: any) { res.status(500).json({ error: 'Failed' }); }

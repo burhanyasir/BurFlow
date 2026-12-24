@@ -24,6 +24,9 @@ const variantColors = {
   default: { text: 'text-muted-foreground', bar: 'bg-muted', glow: 'shadow-muted/30' },
 };
 
+// Metric state is colour-coded; sr-only text carries it to AT (1.4.1).
+const variantSrText = { success: ' (good)', warning: ' (warning)', error: ' (critical)', default: '' };
+
 const scoreMeta = (s: number) =>
   s >= 70 ? { label: 'Healthy', variant: 'success' as const }
     : s >= 40 ? { label: 'Needs attention', variant: 'warning' as const }
@@ -52,7 +55,12 @@ export function DashboardAiHealthSection({ score, metrics, loading, empty, class
               className="motion-safe:transition-all motion-safe:duration-1000 motion-safe:ease-out"
             />
           </svg>
-          <span className={cn('text-3xl font-bold tabular-nums', c.text)}>{score ?? '\u2014'}</span>
+          <span className={cn('text-3xl font-bold tabular-nums', c.text)}>
+            <span className="sr-only">AI health score: </span>
+            <span aria-hidden="true">{score ?? '\u2014'}</span>
+            <span className="sr-only">{score === null ? 'not measured yet' : score}</span>
+            {score !== null && <span className="sr-only"> out of 100</span>}
+          </span>
         </div>
 
         {/* Sub-metrics */}
@@ -72,7 +80,7 @@ export function DashboardAiHealthSection({ score, metrics, loading, empty, class
                       />
                     )}
                   </div>
-                  <span className={cn('w-8 text-right text-xs tabular-nums font-medium', mc.text)}>{m.value === null ? '\u2014' : `${m.value}${m.max ? `/${m.max}` : '%'}`}</span>
+                  <span className={cn('w-8 text-right text-xs tabular-nums font-medium', mc.text)}>{m.value === null ? '\u2014' : `${m.value}${m.max ? `/${m.max}` : '%'}`}<span className="sr-only">{variantSrText[m.variant]}</span></span>
                 </div>
               );
             })}

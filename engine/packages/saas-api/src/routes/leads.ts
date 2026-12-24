@@ -9,6 +9,7 @@ import { requireJsonObject, validationError, validateUUID } from '../middleware/
 import { dispatchLeadWebhook } from '../services/webhook-dispatcher';
 import { toCsv } from '../utils/csv-formatter';
 import { stripSessionIds } from '../utils/strip-session-ids';
+import { isBoundedJsonObject } from '../utils/bounded-json';
 import { adminOrOwner, staffOrAbove } from '../middleware/roles';
 import {
   crmOf, validateCrmPatch, hasCrmPatch, applyCrmPatch,
@@ -807,7 +808,22 @@ export function createLeadRoutes(
         // and the follow-up/autopilot services. (Stripping here, at
         // the staff-API boundary — not in upsertBySession, where the
         // visitor consent/STOP flows legitimately write them.)
-        let webhookMetadata = data.metadata && typeof data.metadata === 'object' ? { ...data.metadata } : undefined;
+        // Caller metadata is persisted verbatim and echoed by the
+        // lead list/export and outbound webhook payloads, and
+        // merged/spread by booking/CRM/revenue consumers — the same
+        // raw-JSON class as onboarding businessProfile (security35).
+        // A scalar was silently dropped, an array became
+        // numeric-string keys, and up to the 1MB authed body limit
+        // of nested JSON (incl. __proto__ keys) could be parked per
+        // lead row. Plain object within size/depth bounds only;
+        // absent/null stays legal. Checked after the server-owned
+        // strip below so forged-key payloads keep their strip
+        // behaviour instead of becoming a 400.
+        if (data.metadata !== undefined && data.metadata !== null
+          && (typeof data.metadata !== 'object' || Array.isArray(data.metadata))) {
+          return res.status(400).json({ error: 'metadata must be a plain object within size limits', field: 'metadata' });
+        }
+        let webhookMetadata = data.metadata ? { ...data.metadata } : undefined;
         if (webhookMetadata) {
           for (const key of [
             'booking', 'bookingRequests', 'crm',
@@ -817,6 +833,9 @@ export function createLeadRoutes(
             'unverifiedEmailMatch', 'possibleDuplicateOfLeadId',
           ]) {
             delete webhookMetadata[key];
+          }
+          if (!isBoundedJsonObject(webhookMetadata)) {
+            return res.status(400).json({ error: 'metadata must be a plain object within size limits', field: 'metadata' });
           }
         }
         const revenueInput = data.revenue !== undefined ? data.revenue : webhookMetadata?.revenue;

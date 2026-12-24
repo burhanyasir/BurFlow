@@ -17,6 +17,7 @@ import { parseCrmFilter, hasCrmFilter, matchesCrmFilter } from '../services/lead
 import type { SqlDatabase } from '@conversation-engine/saas-core';
 import { deleteKnowledgeEverywhere } from '../utils/knowledge-indexing';
 import { resolveTenantBusinessKind, intentWordForKind } from '../services/order-feed';
+import { isConfiguredOwnerEmail } from '../utils/owner-email';
 
 const logger = createLogger('saas-api:admin');
 
@@ -140,11 +141,9 @@ export function createAdminRoutes(
   // these legacy paths stay gated rather than silently open.
   const platformOwnerOnly = (req: Request, res: Response, next: Function) => {
     const user: any = req.user;
-    const ownerEmail = process.env.OWNER_EMAIL;
     if (
       !user || user.role !== 'owner' || user.panel !== 'owner' ||
-      !ownerEmail || typeof user.email !== 'string' ||
-      user.email.toLowerCase() !== ownerEmail.toLowerCase()
+      !isConfiguredOwnerEmail(user.email)
     ) {
       return res.status(403).json({ error: 'Owner panel access required' });
     }

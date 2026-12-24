@@ -1,4 +1,4 @@
-import { readyToActLabel, type BusinessKind } from '../lib/business-kind-core.ts';
+import { readyToActLabel, customerStageShortLabel, type BusinessKind } from '../lib/business-kind-core.ts';
 
 export interface TurnBrief {
   role: string;
@@ -217,6 +217,9 @@ export function funnelLabel(s: string, kind?: BusinessKind): string {
   // (recorded-data rescue).
   if (s === 'purchase_intent' && (kind === 'booking' || kind === 'saas')) {
     return readyToActLabel(kind);
+  }
+  if (s === 'customer' && kind) {
+    return customerStageShortLabel(kind);
   }
   const map: Record<string, string> = {
     greeting: 'Greeting',

@@ -8,6 +8,7 @@ import {
 } from '../middleware/validate';
 import { getEmailService } from '../services/email';
 import { frontendBaseUrl } from '../services/frontend-url';
+import { isConfiguredOwnerEmail } from '../utils/owner-email';
 import { randomBytes, createHmac, timingSafeEqual } from 'crypto';
 import type { KbJobQueue } from '../workers/kb-job-queue';
 import { purgePrehijackPersistence, type PrehijackPurgeDeps } from '../services/prehijack-purge';
@@ -80,19 +81,60 @@ export interface GoogleOAuthOptions {
 }
 
 function googleConfig(options?: GoogleOAuthOptions) {
-  const configuredAppUrl = (options?.appUrl || process.env.APP_URL || 'https://bur-flow.vercel.app').replace(/\/+$/, '');
-  const redirectUri = options?.redirectUri ?? process.env.GOOGLE_REDIRECT_URI ?? `${configuredAppUrl}/api/auth/google/callback`;
+  const rawAppUrl = (options?.appUrl || process.env.APP_URL || 'https://bur-flow.vercel.app').replace(/\/+$/, '');
+  // Canonical origin only (same near-miss class as frontendBaseUrl):
+  // a path/query/hash/whitespace suffix broke the derived redirect URI
+  // and the token-handoff redirect, and userinfo would leak into the
+  // handoff Location. Normal config is unchanged.
+  let configuredAppUrl = rawAppUrl;
+  try {
+    const parsed = new URL(rawAppUrl);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      configuredAppUrl = parsed.origin;
+    }
+  } catch { /* keep configured value; validation happens elsewhere */ }
+  // GOOGLE_REDIRECT_URI near-misses: an empty value (docker-compose
+  // sets GOOGLE_REDIRECT_URI=${...:-}) defeated the ?? fallback and
+  // sent redirect_uri="" to Google, and surrounding whitespace went
+  // untrimmed into Google's exact-match check. Trim, and treat empty
+  // as unset so the URI derives from the APP_URL origin. A non-empty
+  // value is otherwise verbatim — Google compares it exactly against
+  // the registered URI, so never rewrite its path/host here.
+  const configuredRedirect = (options?.redirectUri ?? process.env.GOOGLE_REDIRECT_URI ?? '').trim();
+  const redirectUri = configuredRedirect || `${configuredAppUrl}/api/auth/google/callback`;
   // APP_URL is sometimes set to the API host in production. The token
   // handoff must land on the frontend callback page, whose origin is
-  // the authorized redirect URI origin, never the API host.
+  // the authorized redirect URI origin, never the API host. When the
+  // redirect origin is ALSO the API host (derived from an API-host
+  // APP_URL, or set that way) or unusable, fall back to the production
+  // frontend — same rule as frontendBaseUrl — instead of landing the
+  // handoff on a host with no frontend routes.
   let appUrl = configuredAppUrl;
   try {
     const appHost = new URL(configuredAppUrl).hostname;
-    if (appHost.endsWith('.onrender.com')) appUrl = new URL(redirectUri).origin;
+    if (appHost.endsWith('.onrender.com')) {
+      const redirect = new URL(redirectUri);
+      appUrl = (redirect.protocol === 'http:' || redirect.protocol === 'https:')
+        && !redirect.hostname.endsWith('.onrender.com')
+        ? redirect.origin
+        : 'https://bur-flow.vercel.app';
+    }
   } catch { /* keep configured value; validation happens elsewhere */ }
+  // GOOGLE_CLIENT_ID/SECRET near-misses: values were sent to Google
+  // raw, so surrounding whitespace (pasted trailing newline) broke
+  // the exact client_id/secret match, and a whitespace-only pair
+  // read enabled on /google/status and redirected with a blank
+  // client_id. Trim; a value with INTERNAL whitespace is a wrapped
+  // paste Google would reject anyway — treat it as not configured
+  // so the button disables honestly instead of failing at Google.
+  // Values never logged.
+  const googleCredential = (v: string | undefined): string => {
+    const trimmed = (v ?? '').trim();
+    return /\s/.test(trimmed) ? '' : trimmed;
+  };
   return {
-    clientId: options?.clientId ?? process.env.GOOGLE_CLIENT_ID ?? '',
-    clientSecret: options?.clientSecret ?? process.env.GOOGLE_CLIENT_SECRET ?? '',
+    clientId: googleCredential(options?.clientId ?? process.env.GOOGLE_CLIENT_ID),
+    clientSecret: googleCredential(options?.clientSecret ?? process.env.GOOGLE_CLIENT_SECRET),
     redirectUri,
     appUrl,
     fetchFn: options?.fetchFn ?? fetch,
@@ -358,11 +400,10 @@ export function createAuthRoutes(userRepo: UserRepository, tenantRepo: TenantRep
         // Owner parity: /owner accepts OWNER_PASSWORD (env bcrypt hash)
         // for OWNER_EMAIL, so the same saved login must work here too
         // instead of "Invalid credentials" on one surface only.
-        const ownerEmail = process.env.OWNER_EMAIL;
         const ownerHash = process.env.OWNER_PASSWORD;
-        if (ownerEmail && ownerHash && /^\$2[aby]\$\d{2}\$/.test(ownerHash)
-          && typeof email === 'string' && email.toLowerCase() === ownerEmail.toLowerCase()
-          && user.email.toLowerCase() === ownerEmail.toLowerCase()) {
+        if (ownerHash && /^\$2[aby]\$\d{2}\$/.test(ownerHash)
+          && isConfiguredOwnerEmail(email)
+          && isConfiguredOwnerEmail(user.email)) {
           valid = comparePassword(password, ownerHash);
         }
       }

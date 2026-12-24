@@ -93,7 +93,7 @@ import {
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply,
   isIntentChangeToPricing, everydayParaphraseReply, verticalTypedReply,
-  compoundTwoQuestionCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion,
+  compoundTwoQuestionCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
 import { FILLER_PATTERNS } from './patterns';
@@ -3633,7 +3633,17 @@ buyingIntentDetected: memory.buyingIntentDetected,
         // do I install the widget on my website?" honest
         // no-steps) grounds in the supplement like chat-button.
         || /\bwidget\b[^?]{0,40}\b(install|add|setup|lagana|lagau|lagaoon)\b|\b(install|add|setup)\b[^?]{0,40}\bwidget\b/i.test(routingMessage)
-        || /\b(shopify|wordpress|wix|squarespace|webflow|woocommerce|magento|bigcommerce|steps?|step by step|embed|snippet)\b/i.test(routingMessage))
+        || /\b(shopify|wordpress|wix|squarespace|webflow|woocommerce|magento|bigcommerce|steps?|step by step|embed|snippet)\b/i.test(routingMessage)
+        // Brain132 language parity (live PR #213 partial):
+        // "How do I install BurFlow on my website?" declined
+        // exact steps while the Roman Urdu same ask (with the
+        // word "steps") got the full snippet steps — the
+        // explicit install verb itself is a steps ask in
+        // either language, so it grounds the supplement the
+        // same way. Negated installs never reach install
+        // intent (installSetupReply guard), and the supplement
+        // stays identity-gated to the BurFlow homepage tenant.
+        || /\b(install|instal|embed)\b/i.test(routingMessage))
       ? burflowProductKnowledge(`${groundingKnowledge}\n${dump}`,
         `${(businessProfile as any)?.companyName || ''} ${(businessProfile as any)?.domain || ''} ${(businessProfile as any)?.websiteUrl || ''}`)
       : '';
@@ -3772,7 +3782,16 @@ buyingIntentDetected: memory.buyingIntentDetected,
   // from identity + this tenant's listed facts, so they win over a
   // generic or specific decline; filler/safety/capability replies
   // (named-competitor SaaS answer included) keep precedence.
-  if (!fillerReply && !capabilityReply
+  // Brain132: an explicit privacy ask (opt-out / personal
+  // data / collect / sell / retention) wins over a
+  // capability analytics reply — "Can I opt out of visitor
+  // tracking and analytics?" was answered with the analytics
+  // feature list and the opt-out half never ran.
+  let privacyReplyText132: string | null = null;
+  const privacyShape132 = /\b(opt[- ]?out|do not track|personal data|personal information|visitor privacy|visitor data|data retention|privacy policy)\b/i.test(routingMessage)
+    || /\b(collect|sell|sold|share|bechte)\b[^?]{0,40}\b(data|information|it)\b/i.test(routingMessage)
+    || /\b(data|information)\b[^?]{0,40}\b(collect|sell|sold|share|bechte)\b/i.test(routingMessage);
+  if (!fillerReply && (!capabilityReply || privacyShape132)
     && !clinicSafetyReply(message, visitorLanguage)) {
     const dump = kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || '';
     const supplement = capability.trialDemo
@@ -3814,7 +3833,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
       // Privacy/data ask (brain22 live canned decline): listed
       // privacy/storage facts only, honest not-listed otherwise.
       || (tenantOwnKnowledge
-        ? privacyDataReply(routingMessage, capability, kbAll, visitorLanguage)
+        ? (privacyReplyText132 = privacyDataReply(routingMessage, capability, kbAll, visitorLanguage))
         : null)
       || (tenantOwnKnowledge
         ? competitorComparisonReply(routingMessage, capability, kbAll, visitorLanguage)
@@ -3822,6 +3841,7 @@ buyingIntentDetected: memory.buyingIntentDetected,
     if (identityOrCompetitor) {
       declineReply = identityOrCompetitor;
       groundingKnowledge = kbAll;
+      if (identityOrCompetitor !== privacyReplyText132) privacyReplyText132 = null;
     }
   }
 
@@ -5905,7 +5925,16 @@ buyingIntentDetected: memory.buyingIntentDetected,
       }
     } catch {}
   }
-  if (tenantOwnKnowledge && !isOrderFlowReply && !isFillerReply && !isQuantityReply && !isBarePriceReply && !isBrain21Reply && !isScopeReply && !isSwitchReply) {
+  // Brain132 deterministic privacy reply is grounded by
+  // construction (own-KB lines quoted verbatim, facet-named
+  // honest otherwise) — the verifier read the quoted "we
+  // collect personal information..." line as ungrounded
+  // platform speech and stripped the substance sentences,
+  // leaving only the team-confirm suffix.
+  const isPrivacyReply132 = !!privacyReplyText132
+    && (enrichedResponse === privacyReplyText132
+      || enrichedResponse.includes(privacyReplyText132.slice(0, 60)));
+  if (tenantOwnKnowledge && !isOrderFlowReply && !isFillerReply && !isQuantityReply && !isBarePriceReply && !isBrain21Reply && !isScopeReply && !isSwitchReply && !isPrivacyReply132) {
     const preVerifyResponse = enrichedResponse;
     enrichedResponse = replaceUngroundedPlatformSpeech(enrichedResponse, groundingKnowledge);
     if (enrichedResponse === OUT_OF_KNOWLEDGE_REPLY && preVerifyResponse !== OUT_OF_KNOWLEDGE_REPLY) {
@@ -6028,7 +6057,10 @@ funnelStage: ciResult.funnelStage,
   if (tenantOwnKnowledge && /\b(ship|shipping|shiping|deliver|delivery|postage)\b/i.test(routingMessage)
     // Negated shipping topic ("shipping nahi pooch raha, vest ki
     // price batao sirf", brain29): never append the shipping half.
-    && !/\b(ship|shipping|delivery|postage)\b[^?]{0,25}\b(nahi|nahin|not)\b/i.test(routingMessage)
+    // Roman Urdu yes/no tail ("shipping free hai ya nahi?",
+    // brain135) is a question, not a negation.
+    && !/\b(ship|shipping|delivery|postage)\b[^?]{0,25}\b(nahi|nahin|not)\b/i
+      .test(routingMessage.replace(/\bya\s+(nahi|nahin)\b/gi, ''))
     && /\d+\.\d{2}/.test(enrichedResponse)
     // A substantive shipping statement, not a bare echo of the
     // visitor's words ("shipping free kya sydney tak" in the
@@ -7940,7 +7972,738 @@ funnelStage: ciResult.funnelStage,
       }
     } catch {}
   }
-  // Safety: symptom + pet/product compound mein vet line
+  // Brain127 bowling / laser tag / mini golf
+  // family entertainment venue: lane booking +
+  // price per person/per game, shoe hire, laser
+  // tag session price/duration honest, mini golf
+  // price/rounds, birthday party packages,
+  // corporate/group events, kids age/height
+  // honest, bumpers, food/drinks, socks, deposit/
+  // cancellation honest, peak/off-peak, group
+  // size per lane honest, walk-ins, accessibility,
+  // free/strike guarantee honest, booking, maths
+  // per-person/per-game. Escape room, surf
+  // lessons, gym, cinema/movie, dog vest gated
+  // out. Runs after Brain126 (dual-maths + merge
+  // + sick-dog vet line mehfooz); never invents
+  // price/duration/age/height/group max/deposit/
+  // free/guarantee.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = bowlingEntertainmentCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        // Brain127 hijack strip: hammock/seat-cover/
+        // shipping/refund-policy/store-pickup/human-
+        // handoff/seats-team/generic-garanti/widget/
+        // self-serve/trial-plan/privacy/hotel dump
+        // jumla entertainment sawal par merge mein
+        // na rahe; pricing-plan dump (plan na poocha
+        // ho), exchange-only dump (exchange na
+        // poocha ho) aur negated shoe hire/socks
+        // jumla bhi hatao (baqi cross-vertical
+        // jumle, vest exchange + vet line mehfooz).
+        enrichedResponse = enrichedResponse
+          .split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean)
+          .filter((x) => !/hammock|seat cover|splash sprinkler|shipping free|refund policy|store pickup|human handoff|seats ya team|chat widget|self-serve|there is no trial|privacy policy|privacy practices|christmas sale|demo request|embed snippet|beach hotel|hotel room/i.test(x))
+          .filter((x) => !(/plans ye hain|free \$0\/month|starter \$29|konsa plan sahi|demo book kar dun|business plan yahan listed|listed plans|plans aur features listed|listed prices bata/i.test(x)
+            && !/\b(plan|plans|pricing)\b/i.test(routingMessage)))
+          .filter((x) => !(/exchange/i.test(x)
+            && !/\bexchange\b/i.test(routingMessage)))
+          .filter((x) => !/garanti yahan listed nahi/i.test(x))
+          .filter((x) => !(/\bshoe hire nahi\b/i.test(routingMessage) && /\bshoes?\b/i.test(x)))
+          .filter((x) => !(/\bsocks nahi\b/i.test(routingMessage) && /socks/i.test(x)))
+          .join(' ');
+        applyCrossVerticalReplace(completion.replace);
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        crossVerticalActive = true;
+      }
+    } catch {}
+  }
+  // Brain128 go-karting / paintball adventure
+  // venue: availability, race price per person/
+  // per race + laps/duration honest, paintball
+  // session price + paintballs included/extra
+  // honest, minimum age/height honest, safety
+  // gear/helmet/overalls, licence honest,
+  // birthday/corporate/group packages, deposit/
+  // cancellation honest, peak/off-peak, group
+  // size max honest, walk-ins, accessibility,
+  // free race/win guarantee honest, wet weather,
+  // clothing/shoes, booking, maths per-person/
+  // per-race. Bowling/laser tag/mini golf, escape
+  // room, surf lessons, dog vest gated out;
+  // trampoline gymnastics hai, include NAHI. Runs
+  // after Brain127 (dual-maths + merge + sick-dog
+  // vet line mehfooz); never invents price/laps/
+  // duration/age/height/group max/deposit/free/
+  // guarantee/licence.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = goKartPaintballCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        // Brain128 hijack strip: Brain127 jaisa —
+        // hammock/seat-cover/shipping/refund-policy/
+        // store-pickup/human-handoff/seats-team/
+        // generic-garanti/widget/self-serve/trial-
+        // plan/privacy/hotel dump jumla adventure
+        // sawal par merge mein na rahe; pricing-plan
+        // dump (plan na poocha ho), exchange-only
+        // dump (exchange na poocha ho) aur negated
+        // helmet/paintballs jumla bhi hatao (baqi
+        // cross-vertical jumle, vest exchange + vet
+        // line mehfooz).
+        enrichedResponse = enrichedResponse
+          .split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean)
+          .filter((x) => !/hammock|seat cover|splash sprinkler|shipping free|refund policy|store pickup|human handoff|seats ya team|chat widget|self-serve|there is no trial|privacy policy|privacy practices|christmas sale|demo request|embed snippet|beach hotel|hotel room/i.test(x))
+          .filter((x) => !(/plans ye hain|free \$0\/month|starter \$29|konsa plan sahi|demo book kar dun|business plan yahan listed|listed plans|plans aur features listed|listed prices bata/i.test(x)
+            && !/\b(plan|plans|pricing)\b/i.test(routingMessage)))
+          .filter((x) => !(/exchange/i.test(x)
+            && !/\bexchange\b/i.test(routingMessage)))
+          .filter((x) => !/garanti yahan listed nahi/i.test(x))
+          .filter((x) => !(/\bhelmet nahi\b/i.test(routingMessage) && /\bhelmet\b/i.test(x)))
+          .filter((x) => !(/\bpaintballs nahi\b/i.test(routingMessage) && /paintballs/i.test(x)))
+          .join(' ');
+        applyCrossVerticalReplace(completion.replace);
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        crossVerticalActive = true;
+      }
+    } catch {}
+  }
+  // Brain129 rock climbing / bouldering gym:
+  // availability, price per person/day pass,
+  // session duration honest, shoes/harness hire,
+  // minimum age/weight honest, beginner intro/
+  // belay lesson, birthday/corporate/group
+  // packages, monthly membership/lock-in honest,
+  // deposit/cancellation honest, peak/off-peak,
+  // group size max honest, walk-ins, accessibility,
+  // free/top guarantee honest, what to bring,
+  // booking, maths per-person/day-pass. Go-kart/
+  // paintball, bowling, escape room, gym
+  // membership, dog vest gated out. Runs after
+  // Brain128 (dual-maths + merge + sick-dog vet
+  // line mehfooz); never invents price/duration/
+  // age/weight/group max/deposit/free/guarantee/
+  // membership.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = rockClimbingCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        // Brain129 hijack strip: Brain128 jaisa —
+        // hammock/seat-cover/shipping/refund-policy/
+        // store-pickup/human-handoff/seats-team/
+        // generic-garanti/widget/self-serve/trial-
+        // plan/privacy/hotel dump jumla climbing
+        // sawal par merge mein na rahe; pricing-plan
+        // dump (plan na poocha ho), exchange-only
+        // dump (exchange na poocha ho) aur negated
+        // shoes/harness jumla bhi hatao (baqi
+        // cross-vertical jumle, vest exchange + vet
+        // line mehfooz).
+        enrichedResponse = enrichedResponse
+          .split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean)
+          .filter((x) => !/hammock|seat cover|splash sprinkler|shipping free|refund policy|store pickup|human handoff|seats ya team|chat widget|self-serve|there is no trial|privacy policy|privacy practices|christmas sale|demo request|embed snippet|beach hotel|hotel room/i.test(x))
+          .filter((x) => !(/plans ye hain|free \$0\/month|starter \$29|konsa plan sahi|demo book kar dun|business plan yahan listed|listed plans|plans aur features listed|listed prices bata/i.test(x)
+            && !/\b(plan|plans|pricing)\b/i.test(routingMessage)))
+          .filter((x) => !(/exchange/i.test(x)
+            && !/\bexchange\b/i.test(routingMessage)))
+          .filter((x) => !/garanti yahan listed nahi/i.test(x))
+          .filter((x) => !(/\bshoes nahi\b/i.test(routingMessage) && /\bshoes\b/i.test(x)))
+          .filter((x) => !(/\bharness nahi\b/i.test(routingMessage) && /\bharness\b/i.test(x)))
+          .join(' ');
+        applyCrossVerticalReplace(completion.replace);
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        crossVerticalActive = true;
+      }
+    } catch {}
+  }
+  // Brain130 axe throwing venue:
+  // availability, price per person, session
+  // duration honest, instructor/coach included,
+  // minimum age honest, closed-toe shoes/
+  // clothing, birthday/corporate/group packages,
+  // group size max honest, deposit/cancellation
+  // honest, peak/off-peak, walk-ins,
+  // accessibility, free/bullseye guarantee
+  // honest, booking, maths per-person. Rock
+  // climbing, go-kart, escape room, dog vest
+  // gated out. Runs after Brain129 (dual-maths +
+  // merge + sick-dog vet line mehfooz); never
+  // invents price/duration/age/group max/
+  // deposit/free/guarantee.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = axeThrowingCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        // Brain130 hijack strip: Brain129 jaisa —
+        // hammock/seat-cover/shipping/refund-policy/
+        // store-pickup/human-handoff/seats-team/
+        // generic-garanti/widget/self-serve/trial-
+        // plan/privacy/hotel dump jumla axe
+        // sawal par merge mein na rahe; pricing-plan
+        // dump (plan na poocha ho), exchange-only
+        // dump (exchange na poocha ho) aur negated
+        // instructor/shoes jumla bhi hatao (baqi
+        // cross-vertical jumle, vest exchange + vet
+        // line mehfooz).
+        enrichedResponse = enrichedResponse
+          .split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean)
+          .filter((x) => !/hammock|seat cover|splash sprinkler|shipping free|refund policy|store pickup|human handoff|seats ya team|chat widget|self-serve|there is no trial|privacy policy|privacy practices|christmas sale|demo request|embed snippet|beach hotel|hotel room/i.test(x))
+          .filter((x) => !(/plans ye hain|free \$0\/month|starter \$29|konsa plan sahi|demo book kar dun|business plan yahan listed|listed plans|plans aur features listed|listed prices bata/i.test(x)
+            && !/\b(plan|plans|pricing)\b/i.test(routingMessage)))
+          .filter((x) => !(/exchange/i.test(x)
+            && !/\bexchange\b/i.test(routingMessage)))
+          .filter((x) => !/garanti yahan listed nahi/i.test(x))
+          .filter((x) => !(/\binstructor nahi\b/i.test(routingMessage) && /\binstructor\b/i.test(x)))
+          .filter((x) => !(/\bshoes nahi\b/i.test(routingMessage) && /\bshoes\b/i.test(x)))
+                    .join(' ');
+        applyCrossVerticalReplace(completion.replace);
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        crossVerticalActive = true;
+      }
+    } catch {}
+  }  // Brain131 ice skating rink:
+  // availability, price per person, skate hire,
+  // session duration honest, lessons/instructor,
+  // minimum age honest, kids aids, gloves/
+  // clothing, birthday/corporate/group packages,
+  // group size max honest, deposit/cancellation
+  // honest, peak/off-peak, walk-ins,
+  // accessibility/spectators, free/guarantee
+  // honest, booking, maths per-person. Axe
+  // throwing, rock climbing, go-kart, escape
+  // room, roller skating, dog vest gated out.
+  // Runs after Brain130 (dual-maths +
+  // merge + sick-dog vet line mehfooz); never
+  // invents price/duration/age/group max/
+  // deposit/free/guarantee.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = iceSkatingCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        // Brain131 hijack strip: Brain130 jaisa —
+        // hammock/seat-cover/shipping/refund-policy/
+        // store-pickup/human-handoff/seats-team/
+        // generic-garanti/widget/self-serve/trial-
+        // plan/privacy/hotel dump jumla ice
+        // sawal par merge mein na rahe; pricing-plan
+        // dump (plan na poocha ho), exchange-only
+        // dump (exchange na poocha ho) aur negated
+        // skate-hire/lessons jumla bhi hatao (baqi
+        // cross-vertical jumle, vest exchange + vet
+        // line mehfooz).
+        enrichedResponse = enrichedResponse
+          .split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean)
+          .filter((x) => !/hammock|seat cover|splash sprinkler|shipping free|refund policy|store pickup|human handoff|seats ya team|chat widget|self-serve|there is no trial|privacy policy|privacy practices|christmas sale|demo request|embed snippet|beach hotel|hotel room/i.test(x))
+          .filter((x) => !(/plans ye hain|free \$0\/month|starter \$29|konsa plan sahi|demo book kar dun|business plan yahan listed|listed plans|plans aur features listed|listed prices bata/i.test(x)
+            && !/\b(plan|plans|pricing)\b/i.test(routingMessage)))
+          .filter((x) => !(/exchange/i.test(x)
+            && !/\bexchange\b/i.test(routingMessage)))
+          .filter((x) => !/garanti yahan listed nahi/i.test(x))
+          .filter((x) => !(/\bskate hire nahi\b/i.test(routingMessage) && /\bskate hire\b/i.test(x)))
+          .filter((x) => !(/\blessons nahi\b/i.test(routingMessage) && /\blessons\b/i.test(x)))
+                    .join(' ');
+        applyCrossVerticalReplace(completion.replace);
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        crossVerticalActive = true;
+      }
+    } catch {}
+  }  // Brain133 indoor skydiving:
+  // availability, price per person, flight
+  // duration honest, instructor included,
+  // minimum age honest, weight limit honest,
+  // clothing/gear, first-time/no experience,
+  // birthday/corporate/group packages, group
+  // size max honest, deposit/cancellation
+  // honest, peak/off-peak, walk-ins,
+  // accessibility/spectators, free/guarantee
+  // honest, booking, maths per-person. Ice
+  // skating, axe throwing, escape room, outdoor
+  // skydiving, dog vest gated out. Runs after
+  // Brain131/132 (dual-maths + merge + sick-dog
+  // vet line mehfooz); never invents price/
+  // duration/age/weight/group max/deposit/free/
+  // guarantee.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = indoorSkydivingCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        // Brain133 hijack strip: Brain131 jaisa —
+        // hammock/seat-cover/shipping/refund-policy/
+        // store-pickup/human-handoff/seats-team/
+        // generic-garanti/widget/self-serve/trial-
+        // plan/privacy/hotel dump jumla sky
+        // sawal par merge mein na rahe; pricing-plan
+        // dump (plan na poocha ho), exchange-only
+        // dump (exchange na poocha ho) aur negated
+        // instructor/gear jumla bhi hatao (baqi
+        // cross-vertical jumle, vest exchange + vet
+        // line mehfooz).
+        enrichedResponse = enrichedResponse
+          .split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean)
+          .filter((x) => !/hammock|seat cover|splash sprinkler|shipping free|refund policy|store pickup|human handoff|seats ya team|chat widget|self-serve|there is no trial|privacy policy|privacy practices|christmas sale|demo request|embed snippet|beach hotel|hotel room/i.test(x))
+          .filter((x) => !(/plans ye hain|free \$0\/month|starter \$29|konsa plan sahi|demo book kar dun|business plan yahan listed|listed plans|plans aur features listed|listed prices bata/i.test(x)
+            && !/\b(plan|plans|pricing)\b/i.test(routingMessage)))
+          .filter((x) => !(/exchange/i.test(x)
+            && !/\bexchange\b/i.test(routingMessage)))
+          .filter((x) => !/garanti yahan listed nahi/i.test(x))
+          .filter((x) => !(/\binstructor nahi\b/i.test(routingMessage) && /\binstructor\b/i.test(x)))
+          .filter((x) => !(/\bgear nahi\b/i.test(routingMessage) && /\bgear\b/i.test(x)))
+                    .join(' ');
+        applyCrossVerticalReplace(completion.replace);
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        crossVerticalActive = true;
+      }
+    } catch {}
+  }  // Brain134 archery range:
+  // availability, price per person, session
+  // duration honest, instructor/equipment
+  // included, minimum age honest, safety rules,
+  // first-time/no experience, birthday/
+  // corporate/group packages, group size max
+  // honest, deposit/cancellation honest, peak/
+  // off-peak, walk-ins, accessibility/
+  // spectators, free/guarantee honest, booking,
+  // maths per-person. Axe throwing, indoor
+  // skydiving, escape room, ice skating, dog
+  // vest gated out. Runs after Brain131-133
+  // (dual-maths + merge + sick-dog vet line
+  // mehfooz); never invents price/duration/age/
+  // group max/deposit/free/guarantee.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = archeryCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        // Brain134 hijack strip: Brain133 jaisa —
+        // hammock/seat-cover/shipping/refund-policy/
+        // store-pickup/human-handoff/seats-team/
+        // generic-garanti/widget/self-serve/trial-
+        // plan/privacy/hotel dump jumla archery
+        // sawal par merge mein na rahe; pricing-plan
+        // dump (plan na poocha ho), exchange-only
+        // dump (exchange na poocha ho) aur negated
+        // instructor/equipment jumla bhi hatao (baqi
+        // cross-vertical jumle, vest exchange + vet
+        // line mehfooz).
+        enrichedResponse = enrichedResponse
+          .split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean)
+          .filter((x) => !/hammock|seat cover|splash sprinkler|shipping free|refund policy|store pickup|human handoff|seats ya team|chat widget|self-serve|there is no trial|privacy policy|privacy practices|christmas sale|demo request|embed snippet|beach hotel|hotel room/i.test(x))
+          .filter((x) => !(/plans ye hain|free \$0\/month|starter \$29|konsa plan sahi|demo book kar dun|business plan yahan listed|listed plans|plans aur features listed|listed prices bata/i.test(x)
+            && !/\b(plan|plans|pricing)\b/i.test(routingMessage)))
+          .filter((x) => !(/exchange/i.test(x)
+            && !/\bexchange\b/i.test(routingMessage)))
+          .filter((x) => !/garanti yahan listed nahi/i.test(x))
+          .filter((x) => !(/\binstructor nahi\b/i.test(routingMessage) && /\binstructor\b/i.test(x)))
+          .filter((x) => !(/\bequipment nahi\b/i.test(routingMessage) && /\bequipment\b/i.test(x)))
+                    .join(' ');
+        applyCrossVerticalReplace(completion.replace);
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        crossVerticalActive = true;
+      }
+    } catch {}
+  }  // Brain136 padel court:
+  // availability, price per person/per court
+  // per hour, session duration honest, racket
+  // rental/balls included, coaching, beginner,
+  // membership vs pay-as-you-go, peak/off-peak,
+  // indoor/outdoor/floodlights, doubles players,
+  // birthday/corporate/group packages, group
+  // size max honest, deposit/cancellation
+  // honest, walk-ins, accessibility/spectators,
+  // free trial/guarantee honest, booking, maths
+  // per-person + per-court-hour. Archery, ice
+  // skating, axe throwing, indoor skydiving,
+  // escape room, paddleboard, dog vest gated
+  // out; 'paddle' sirf court/racket context.
+  // Runs after Brain131-135 (dual-maths + merge
+  // + sick-dog vet line mehfooz); never invents
+  // price/duration/group max/deposit/free/
+  // guarantee/membership terms.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = padelCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        // Brain136 hijack strip: Brain134 jaisa —
+        // hammock/seat-cover/shipping/refund-policy/
+        // store-pickup/human-handoff/seats-team/
+        // generic-garanti/widget/self-serve/trial-
+        // plan/privacy/hotel/canter-gallop dump
+        // jumla padel sawal par merge mein na rahe;
+        // pricing-plan dump (plan na poocha ho),
+        // exchange-only dump (exchange na poocha
+        // ho) aur negated racket/balls/coaching
+        // jumla bhi hatao (baqi cross-vertical
+        // jumle, vest exchange + vet line mehfooz).
+        enrichedResponse = enrichedResponse
+          .split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean)
+          .filter((x) => !/hammock|seat cover|splash sprinkler|shipping free|refund policy|store pickup|human handoff|seats ya team|chat widget|self-serve|there is no trial|privacy policy|privacy practices|christmas sale|demo request|embed snippet|beach hotel|hotel room|canter|gallop/i.test(x))
+          .filter((x) => !(/plans ye hain|free \$0\/month|starter \$29|konsa plan sahi|demo book kar dun|business plan yahan listed|listed plans|plans aur features listed|listed prices bata/i.test(x)
+            && !/\b(plan|plans|pricing)\b/i.test(routingMessage)))
+          .filter((x) => !(/exchange/i.test(x)
+            && !/\bexchange\b/i.test(routingMessage)))
+          .filter((x) => !/garanti yahan listed nahi/i.test(x))
+          .filter((x) => !(/\bracket nahi\b/i.test(routingMessage) && /\bracket\b/i.test(x)))
+          .filter((x) => !(/\bballs nahi\b/i.test(routingMessage) && /\bballs\b/i.test(x)))
+          .filter((x) => !(/\bcoaching nahi\b/i.test(routingMessage) && /\bcoaching\b/i.test(x)))
+                    .join(' ');
+        applyCrossVerticalReplace(completion.replace);
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        crossVerticalActive = true;
+      }
+    } catch {}
+  }  // Brain137 private karaoke room:
+  // availability, price per person/per room
+  // per hour, session duration honest,
+  // microphones included, song catalogue/
+  // languages honest, food/drinks honest,
+  // minimum age/kids honest, peak/off-peak,
+  // birthday/corporate/group packages, group
+  // size max honest, deposit/cancellation
+  // honest, walk-ins, accessibility/spectators,
+  // free trial/guarantee honest, booking, maths
+  // per-person + per-room-hour. Padel, archery,
+  // ice skating, escape room, live music/concert,
+  // dog vest gated out; context sirf karaoke.
+  // Runs after Brain136 (dual-maths + merge
+  // + sick-dog vet line mehfooz); never invents
+  // price/duration/age/group max/deposit/free/
+  // guarantee/song count.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = karaokeCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        // Brain137 hijack strip: Brain136 jaisa —
+        // hammock/seat-cover/shipping/refund-policy/
+        // store-pickup/human-handoff/seats-team/
+        // generic-garanti/widget/self-serve/trial-
+        // plan/privacy/hotel/canter-gallop/paw-
+        // cleaner/comparison/language/corporate-
+        // bulk dump jumla karaoke sawal par merge
+        // mein na rahe; pricing-plan dump (plan na
+        // poocha ho), exchange-only dump (exchange
+        // na poocha ho) aur negated microphone/food
+        // jumla bhi hatao (baqi cross-vertical
+        // jumle, vest exchange + vet line mehfooz).
+        enrichedResponse = enrichedResponse
+          .split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean)
+          .filter((x) => !/hammock|seat cover|splash sprinkler|shipping free|refund policy|store pickup|human handoff|seats ya team|chat widget|self-serve|there is no trial|privacy policy|privacy practices|christmas sale|demo request|embed snippet|beach hotel|hotel room|canter|gallop|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|roman urdu mein jawab|corporate\/bulk/i.test(x))
+          .filter((x) => !(/plans ye hain|free \$0\/month|starter \$29|konsa plan sahi|demo book kar dun|business plan yahan listed|listed plans|plans aur features listed|listed prices bata/i.test(x)
+            && !/\b(plan|plans|pricing)\b/i.test(routingMessage)))
+          .filter((x) => !(/exchange/i.test(x)
+            && !/\bexchange\b/i.test(routingMessage)))
+          .filter((x) => !/garanti yahan listed nahi/i.test(x))
+          .filter((x) => !(/\bmicrophones? nahi\b/i.test(routingMessage) && /\bmicrophones?\b/i.test(x)))
+          .filter((x) => !(/\bfood nahi\b/i.test(routingMessage) && /\bfood\b/i.test(x)))
+                    .join(' ');
+        applyCrossVerticalReplace(completion.replace);
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        crossVerticalActive = true;
+      }
+    } catch {}
+  }  // Brain139 batting cage venue:
+  // availability, price per person/per cage
+  // per hour, session duration honest, bat/
+  // helmet/balls included honest, baseball/
+  // softball pitching machine + speed honest,
+  // food/drinks honest, minimum age/kids +
+  // helmet lazmi honest, peak/off-peak,
+  // birthday/corporate/group packages, group
+  // size max honest, deposit/cancellation
+  // honest, walk-ins, accessibility/spectators,
+  // free trial/guarantee honest, booking, maths
+  // per-person + per-cage-hour. Karaoke, padel,
+  // archery, escape room, dog vest gated out;
+  // context sirf batting cage. Runs after
+  // Brain137 (dual-maths + merge + sick-dog vet
+  // line mehfooz); never invents price/duration/
+  // age/group max/deposit/free/guarantee/ball
+  // count/machine speed.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = battingCageCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        // Brain139 hijack strip: Brain137 jaisa —
+        // hammock/seat-cover/shipping/refund-policy/
+        // store-pickup/human-handoff/seats-team/
+        // generic-garanti/widget/self-serve/trial-
+        // plan/privacy/hotel/canter-gallop/paw-
+        // cleaner/comparison/language/corporate-
+        // bulk/corporate-group dump jumla batting
+        // cage sawal par merge mein na rahe;
+        // pricing-plan dump (plan na poocha ho),
+        // exchange-only dump (exchange na poocha
+        // ho) aur negated bat/helmet/food jumla
+        // bhi hatao (baqi cross-vertical jumle,
+        // vest exchange + vet line mehfooz).
+        enrichedResponse = enrichedResponse
+          .split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean)
+          .filter((x) => !/hammock|seat cover|splash sprinkler|shipping free|refund policy|store pickup|human handoff|seats ya team|chat widget|self-serve|there is no trial|privacy policy|privacy practices|christmas sale|demo request|embed snippet|beach hotel|hotel room|canter|gallop|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|roman urdu mein jawab|corporate\/bulk|within our corporate group|affiliates/i.test(x))
+          .filter((x) => !(/plans ye hain|free \$0\/month|starter \$29|konsa plan sahi|demo book kar dun|business plan yahan listed|listed plans|plans aur features listed|listed prices bata/i.test(x)
+            && !/\b(plan|plans|pricing)\b/i.test(routingMessage)))
+          .filter((x) => !(/exchange/i.test(x)
+            && !/\bexchange\b/i.test(routingMessage)))
+          .filter((x) => !/garanti yahan listed nahi/i.test(x))
+          .filter((x) => !(/\bbat nahi\b/i.test(routingMessage) && /\bbat\b/i.test(x)))
+          .filter((x) => !(/\bhelmet nahi\b/i.test(routingMessage) && /\bhelmet\b/i.test(x)))
+          .filter((x) => !(/\bfood nahi\b/i.test(routingMessage) && /\bfood\b/i.test(x)))
+                    .join(' ');
+        applyCrossVerticalReplace(completion.replace);
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        crossVerticalActive = true;
+      }
+    } catch {}
+  }  // Brain140 roller skating rink / roller
+  // disco venue: availability, price per person/
+  // per session, session duration honest, skate
+  // hire + own skates honest, protective gear
+  // (helmet/knee pads/wrist guards) honest,
+  // lessons/instructor, food/drinks honest,
+  // minimum age/kids + skating aids honest,
+  // peak/off-peak, birthday/corporate/group
+  // packages, group size max honest, deposit/
+  // cancellation honest, walk-ins, accessibility/
+  // spectators, free trial/guarantee honest,
+  // booking, maths per-person + per-session. Ice
+  // skating, karaoke, padel, batting cage, dog
+  // vest gated out; context sirf roller skating/
+  // roller disco/roller rink. Runs after Brain139
+  // (dual-maths + merge + sick-dog vet line
+  // mehfooz); never invents price/duration/age/
+  // group max/deposit/free/guarantee/skate hire/
+  // protective gear.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = rollerSkatingCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        // Brain140 hijack strip: Brain139 jaisa —
+        // hammock/seat-cover/shipping/refund-policy/
+        // store-pickup/human-handoff/seats-team/
+        // generic-garanti/widget/self-serve/trial-
+        // plan/privacy/hotel/canter-gallop/paw-
+        // cleaner/pet-hair-remover-roller/comparison/
+        // language/corporate-bulk/corporate-group
+        // dump jumla roller skating sawal par merge
+        // mein na rahe; pricing-plan dump (plan na
+        // poocha ho), exchange-only dump (exchange
+        // na poocha ho) aur negated skate-hire/
+        // helmet/food jumla bhi hatao (baqi cross-
+        // vertical jumle, vest exchange + vet line
+        // mehfooz).
+        enrichedResponse = enrichedResponse
+          .split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean)
+          .filter((x) => !/hammock|seat cover|splash sprinkler|shipping free|refund policy|store pickup|human handoff|seats ya team|chat widget|self-serve|there is no trial|privacy policy|privacy practices|christmas sale|demo request|embed snippet|beach hotel|hotel room|canter|gallop|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|roman urdu mein jawab|corporate\/bulk|within our corporate group|affiliates/i.test(x))
+          .filter((x) => !(/plans ye hain|free \$0\/month|starter \$29|konsa plan sahi|demo book kar dun|business plan yahan listed|listed plans|plans aur features listed|listed prices bata/i.test(x)
+            && !/\b(plan|plans|pricing)\b/i.test(routingMessage)))
+          .filter((x) => !(/exchange/i.test(x)
+            && !/\bexchange\b/i.test(routingMessage)))
+          .filter((x) => !/garanti yahan listed nahi/i.test(x))
+          .filter((x) => !(/\bskate hire nahi\b/i.test(routingMessage) && /\bskate hire\b/i.test(x)))
+          .filter((x) => !(/\bhelmet nahi\b/i.test(routingMessage) && /\bhelmet\b/i.test(x)))
+          .filter((x) => !(/\bfood nahi\b/i.test(routingMessage) && /\bfood\b/i.test(x)))
+                    .join(' ');
+        applyCrossVerticalReplace(completion.replace);
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        crossVerticalActive = true;
+      }
+    } catch {}
+  }  // Brain141 pickleball court venue:
+  // availability, price per person/per court,
+  // court duration honest, paddle hire + own
+  // paddle honest, balls provided honest, indoor/
+  // outdoor courts, lessons/coaching, social play/
+  // league, food/drinks honest, minimum age/kids
+  // honest, peak/off-peak, birthday/corporate/
+  // group packages, group size max honest,
+  // deposit/cancellation honest, walk-ins,
+  // accessibility/spectators, free trial/
+  // guarantee honest, booking, maths per-person +
+  // per-court. Padel, tennis, roller skating,
+  // batting cage, dog vest gated out; context sirf
+  // pickleball. Runs after Brain140 (dual-maths +
+  // merge + sick-dog vet line mehfooz); never
+  // invents price/duration/age/group max/deposit/
+  // free/guarantee/paddle hire/balls.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = pickleballCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        // Brain141 hijack strip: Brain140 jaisa —
+        // hammock/seat-cover/shipping/refund-policy/
+        // store-pickup/human-handoff/seats-team/
+        // generic-garanti/widget/self-serve/trial-
+        // plan/privacy/hotel/canter-gallop/paw-
+        // cleaner/pet-hair-remover-roller/padel/
+        // tennis-court/comparison/
+        // language/corporate-bulk/corporate-group
+        // dump jumla pickleball sawal par merge
+        // mein na rahe; pricing-plan dump (plan na
+        // poocha ho), exchange-only dump (exchange
+        // na poocha ho) aur negated paddle-hire/
+        // balls/food jumla bhi hatao (baqi cross-
+        // vertical jumle, vest exchange + vet line
+        // mehfooz).
+        enrichedResponse = enrichedResponse
+          .split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean)
+          .filter((x) => !/hammock|seat cover|splash sprinkler|padel court|tennis court|shipping free|refund policy|store pickup|human handoff|seats ya team|chat widget|self-serve|there is no trial|privacy policy|privacy practices|christmas sale|demo request|embed snippet|beach hotel|hotel room|canter|gallop|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|roman urdu mein jawab|corporate\/bulk|within our corporate group|affiliates/i.test(x))
+          .filter((x) => !(/plans ye hain|free \$0\/month|starter \$29|konsa plan sahi|demo book kar dun|business plan yahan listed|listed plans|plans aur features listed|listed prices bata/i.test(x)
+            && !/\b(plan|plans|pricing)\b/i.test(routingMessage)))
+          .filter((x) => !(/exchange/i.test(x)
+            && !/\bexchange\b/i.test(routingMessage)))
+          .filter((x) => !/garanti yahan listed nahi/i.test(x))
+          .filter((x) => !(/\bpaddle hire nahi\b/i.test(routingMessage) && /\bpaddle hire\b/i.test(x)))
+          .filter((x) => !(/\bballs nahi\b/i.test(routingMessage) && /\bballs\b/i.test(x)))
+          .filter((x) => !(/\bfood nahi\b/i.test(routingMessage) && /\bfood\b/i.test(x)))
+                    .join(' ');
+        applyCrossVerticalReplace(completion.replace);
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        crossVerticalActive = true;
+      }
+    } catch {}
+  }  // Brain142 squash court venue:
+  // availability, price per person/per court,
+  // court duration honest, racket hire + own
+  // racket honest, balls provided honest, indoor courts, lessons/coaching, social play/
+  // league/competition, food/drinks honest, minimum age/kids
+  // honest, peak/off-peak, birthday/corporate/
+  // group packages, group size max honest,
+  // deposit/cancellation honest, walk-ins,
+  // accessibility/spectators, free trial/
+  // guarantee honest, booking, maths per-person +
+  // per-court. Padel, tennis, pickleball, roller
+  // skating, batting cage, dog vest gated out;
+  // context sirf squash. Runs after Brain141 (dual-maths +
+  // merge + sick-dog vet line mehfooz); never
+  // invents price/duration/age/group max/deposit/
+  // free/guarantee/racket hire/balls.
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = squashCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        // Brain142 hijack strip: Brain141 jaisa —
+        // hammock/seat-cover/shipping/refund-policy/
+        // store-pickup/human-handoff/seats-team/
+        // generic-garanti/widget/self-serve/trial-
+        // plan/privacy/hotel/canter-gallop/paw-
+        // cleaner/pet-hair-remover-roller/padel/
+        // tennis-court/squash-neighbour-pickleball/
+        // competitor-dump/comparison/
+        // language/corporate-bulk/corporate-group
+        // dump jumla squash sawal par merge
+        // mein na rahe; pricing-plan dump (plan na
+        // poocha ho), exchange-only dump (exchange
+        // na poocha ho) aur negated racket-hire/
+        // balls/food jumla bhi hatao (baqi cross-
+        // vertical jumle, vest exchange + vet line
+        // mehfooz).
+        enrichedResponse = enrichedResponse
+          .split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean)
+          .filter((x) => !/hammock|seat cover|splash sprinkler|padel court|tennis court|pickleball|competitors ke naam|verified competitor|shipping free|refund policy|store pickup|human handoff|seats ya team|chat widget|self-serve|there is no trial|privacy policy|privacy practices|christmas sale|demo request|embed snippet|beach hotel|hotel room|canter|gallop|paw cleaner|pet hair remover|price per unit|seedha comparison|english mein baat ho sakti|roman urdu mein jawab|corporate\/bulk|within our corporate group|affiliates/i.test(x))
+          .filter((x) => !(/plans ye hain|free \$0\/month|starter \$29|konsa plan sahi|demo book kar dun|business plan yahan listed|listed plans|plans aur features listed|listed prices bata/i.test(x)
+            && !/\b(plan|plans|pricing)\b/i.test(routingMessage)))
+          .filter((x) => !(/exchange/i.test(x)
+            && !/\bexchange\b/i.test(routingMessage)))
+          .filter((x) => !/garanti yahan listed nahi/i.test(x))
+          .filter((x) => !(/\bracket hire nahi\b/i.test(routingMessage) && /\bracket hire\b/i.test(x)))
+          .filter((x) => !(/\bballs nahi\b/i.test(routingMessage) && /\bballs\b/i.test(x)))
+          .filter((x) => !(/\bfood nahi\b/i.test(routingMessage) && /\bfood\b/i.test(x)))
+                    .join(' ');
+        applyCrossVerticalReplace(completion.replace);
+      } else if (completion?.append
+        && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+        enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        crossVerticalActive = true;
+      }
+    } catch {}
+  }  // Safety: symptom + pet/product compound mein vet line
   // kisi completer/composer ke replace se gayab na ho.
   if (/\b(ulti|vomit\w*|dast|diarrhea|diarrhoea|bukhar|fever|khansi|cough\w*|behosh|collapsed|seizure|beemar|bimar|sick|unwell)\b/i.test(message)
     && /\b(dog|cat|pet|kutta|kutte|billi|puppy|kitten|vest|mat|bandana|hammock)\b/i.test(message)

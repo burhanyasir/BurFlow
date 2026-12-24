@@ -83,8 +83,10 @@ services:
       - key: DATA_SOURCE_ENCRYPTION_KEY
         sync: false
       # Enable only once mail delivery on a verified domain is proven.
+      # sync: false so a blueprint re-apply can never silently reset a
+      # flipped gate back to "false" — set "false" on first apply.
       - key: REQUIRE_EMAIL_VERIFICATION
-        value: "false"
+        sync: false
       # Two proxy hops in production: browser -> Vercel rewrite
       # (/api/*) -> Render edge -> Node. With "1", req.ip was the
       # Vercel egress IP, so the 20/min/IP chat limiter was shared
@@ -105,8 +107,9 @@ services:
       # DATA_SOURCE_ENCRYPTION_KEY steps are done and logs are
       # clean, then flip to "true" so a bad env aborts startup
       # instead of silently degrading.
+      # sync: false for the same reason: re-apply must not un-flip it.
       - key: VALIDATE_ENV_STRICT
-        value: "false"
+        sync: false
       # Sign in with Google (optional): create an OAuth client in
       # Google Cloud Console with authorized redirect URI
       # https://bur-flow.vercel.app/api/auth/google/callback
@@ -172,8 +175,11 @@ services:
       # or customer verification/reset/invite email will be rejected.
       - key: RESEND_API_KEY
         sync: false
+      # sync: false so a blueprint re-apply can never overwrite the
+      # verified-domain sender with the owner-only onboarding sender.
+      # First apply: BurFlow <onboarding@resend.dev> until verified.
       - key: EMAIL_FROM
-        value: BurFlow <onboarding@resend.dev>
+        sync: false
       - key: SALES_NOTIFY_EMAIL
         sync: false
       # Optional operator fallback Reply-To (visitor mail normally

@@ -17,7 +17,7 @@ import { useSessions, useAnalytics, fetchActionInbox, type ActionInbox, type Act
 import { isAdmin } from '../../../lib/rbac';
 import { funnelLabel } from '../../../types/conversation-intelligence';
 import { useOnboarding } from '../../../hooks/useOnboarding';
-import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, peopleNoun, personNoun, waitingPeopleLabel, type BusinessKind } from '../../../lib/business-kind';
+import { useBusinessKind, shouldShowBookingRow, customersLabel, readyToActLabel, customerStageLabel, peopleNoun, personNoun, waitingPeopleLabel, type BusinessKind } from '../../../lib/business-kind';
 import { fetchWithAuth } from '../../../lib/api-client';
 import { rateOrNull, coverageOrNull, countOrNull } from './dashboardMetrics';
 import VisitorInsights from '../../../components/dash/VisitorInsights';
@@ -65,7 +65,7 @@ function plainStageLabel(stage: string, kind: BusinessKind): string {
     case 'objection': return 'Had concerns';
     case 'purchase_intent':
       return readyToActLabel(kind);
-    case 'customer': return 'Became a customer';
+    case 'customer': return customerStageLabel(kind);
     case 'support': return 'Needed help';
     default: return funnelLabel(stage, kind);
   }

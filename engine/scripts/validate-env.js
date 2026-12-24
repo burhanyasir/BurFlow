@@ -24,7 +24,41 @@ const PLACEHOLDER_MARKERS = [
   'replace-me', 'replace_me',
 ];
 
-const EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+const LOCAL_PART_RE = /^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+(?:\.[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+)*$/;
+const DOMAIN_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+const TLD_RE = /^(?:[A-Za-z]{2,}|xn--[A-Za-z0-9-]+)$/i;
+
+/** Mirror of parseMailbox in saas-api services/email.ts exactly:
+ *  one bare address or `Display <address>` mailbox, nothing beside
+ *  it. Keep the two in sync. */
+function parseMailbox(value) {
+  // Surrounding whitespace (incl. a pasted trailing newline) is
+  // trimmed by both mail stacks before sending; CR/LF INSIDE the
+  // trimmed value is header injection / junk and stays malformed.
+  const text = String(value || '').trim();
+  if (/[\r\n]/.test(text)) return undefined;
+  if (!text) return undefined;
+  const strict = (email) => {
+    if (!email || email.length > 254) return false;
+    const at = email.lastIndexOf('@');
+    if (at < 1 || at !== email.indexOf('@')) return false;
+    const local = email.slice(0, at);
+    const labels = email.slice(at + 1).split('.');
+    return local.length <= 64 && LOCAL_PART_RE.test(local)
+      && labels.length >= 2 && labels.every((l) => DOMAIN_LABEL_RE.test(l))
+      && TLD_RE.test(labels[labels.length - 1]);
+  };
+  if (strict(text)) return text;
+  const match = text.match(/^([^<>]*)<([^<>]+)>$/);
+  if (!match) return undefined;
+  const display = match[1].trim();
+  const address = match[2].trim();
+  if (!strict(address)) return undefined;
+  if (!display) return address;
+  if (/^"(?:[^"\\]|\\.)*"$/.test(display)) return address;
+  if (/[,;:"()[\]<>@\\]/.test(display)) return undefined;
+  return address;
+}
 
 /**
  * Mirror of isCustomerDeliverableSender in saas-api services/email.ts:
@@ -32,10 +66,10 @@ const EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
  * Resend only delivers to the account owner. Keep the two in sync.
  */
 function isCustomerDeliverableSender(from) {
-  const value = String(from || '').trim();
-  if (!value || /resend\.dev/i.test(value)) return false;
-  const match = value.match(/<([^<>]+)>/) || value.match(/^(\S+@\S+)$/);
-  return !!match && EMAIL_RE.test(match[1].trim());
+  const address = parseMailbox(from);
+  if (!address) return false;
+  const domain = address.slice(address.lastIndexOf('@') + 1).toLowerCase();
+  return domain !== 'resend.dev' && !domain.endsWith('.resend.dev');
 }
 
 /**
@@ -95,7 +129,13 @@ function validateEnv(env = process.env) {
   const required = [
     ['JWT_SECRET', 'JWT signing (saas-api + pipeline)', strongSecret(32)],
     ['WIDGET_SECRET', 'widget token signing', strongSecret(32)],
-    ['OWNER_EMAIL', 'owner login email (required unconditionally)', (v) => v.includes('@')],
+    // Mirror configuredOwnerEmail (saas-api utils/owner-email.ts):
+    // one strict mailbox, bare or display-name form, surrounding
+    // whitespace trimmed at runtime. The old includes('@') passed
+    // "owner@", "@x.com", "a@b", two addresses and CRLF junk —
+    // every owner gate then silently never matched (owner lockout)
+    // while preflight stayed green.
+    ['OWNER_EMAIL', 'owner login email (required unconditionally; single valid mailbox)', (v) => !!parseMailbox(v)],
     // Must be a bcrypt hash, never the plaintext password.
     ['OWNER_PASSWORD', 'owner login bcrypt HASH (not plaintext)', (v) => /^\$2[aby]\$\d{2}\$/.test(v)],
   ];
@@ -104,7 +144,10 @@ function validateEnv(env = process.env) {
       ['DATABASE_URL', 'PostgreSQL connection (no SQLite fallback in production)',
         (v) => /^postgres(ql)?:\/\//.test(v)],
       ['APP_URL', 'public frontend URL for email links/redirects',
-        (v) => /^https:\/\//.test(v)],
+        // Parseable https URL with a host: the old prefix check let
+        // "https://" (no host) pass while the runtime silently fell
+        // back to the default frontend for every email link.
+        (v) => { try { const u = new URL(v); return u.protocol === 'https:' && !!u.hostname; } catch { return false; } }],
       ['PIPELINE_URL', 'internal pipeline-orchestrator URL', (v) => /^https?:\/\//.test(v)],
       ['INTERNAL_SYNC_KEY', 'saas-api to pipeline sync auth', strongSecret(32)],
     );
@@ -157,6 +200,32 @@ function validateEnv(env = process.env) {
   ];
   for (const [key, purpose] of optional) {
     if (!get(key)) warnings.push(`${key}: not set — ${purpose}`);
+  }
+  // Surrounding whitespace on DATABASE_URL / mail keys: runtime
+  // trims (db select, both mail stacks), preflight already trimmed
+  // for its shape checks, so a pasted trailing newline used to
+  // crash-loop boot (DATABASE_URL shape check) or fail provider
+  // auth per-email while preflight stayed green. Warn to fix the
+  // dashboard value; name + rule only, never the value.
+  for (const key of ['DATABASE_URL', 'RESEND_API_KEY', 'SENDGRID_API_KEY']) {
+    const raw = env[key] || '';
+    if (raw.trim() && raw !== raw.trim()) {
+      warnings.push(`${key}: has surrounding whitespace — the runtime trims it, but fix the dashboard value to the exact value with no leading/trailing whitespace`);
+    }
+  }
+  // Mirror googleConfig (saas-api routes/auth.ts): the pair is
+  // trimmed before Google sees it, and a value with internal
+  // whitespace (wrapped paste) is treated as not configured so
+  // Google sign-in disables instead of failing at Google. Warn so
+  // the dashboard value gets fixed; name + rule only.
+  for (const key of ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET']) {
+    const raw = env[key] || '';
+    if (!raw.trim()) continue;
+    if (/\s/.test(raw.trim())) {
+      warnings.push(`${key}: contains internal whitespace — it is treated as not configured and Google sign-in stays disabled; re-paste the exact value with no spaces or line breaks`);
+    } else if (raw !== raw.trim()) {
+      warnings.push(`${key}: has surrounding whitespace — the runtime trims it, but fix the dashboard value to the exact credential with no leading/trailing whitespace`);
+    }
   }
   // Unset EMAIL_FROM is the same trap as resend.dev: both mail stacks
   // fall back to onboarding@resend.dev (owner-only delivery). Malformed
@@ -282,7 +351,17 @@ function validateEnv(env = process.env) {
     warnings.push('NODE_OPTIONS: contains a breakage flag (--throw-deprecation/--disable-proto/--frozen-intrinsics/--conditions) — children have it stripped because it crashes deprecated-API/polyfill code in dependencies or loads development package builds, but the supervisor honours it; remove it in production');
   }
   for (const key of ['EMAIL_REPLY_TO', 'SALES_NOTIFY_EMAIL']) {
-    if (get(key) && !EMAIL_RE.test(get(key))) {
+    // Mirror firstValidEmail (saas-api services/email.ts): a single
+    // bare or display-name mailbox is honoured as-is; a comma list
+    // uses only the first valid address (the rest are dropped, not
+    // "silently ignored" wholesale as this warning used to claim);
+    // no valid address at all is silently ignored.
+    const value = get(key);
+    if (!value || parseMailbox(value)) continue;
+    const firstValid = value.split(',').map((p) => parseMailbox(p)).find(Boolean);
+    if (firstValid) {
+      warnings.push(`${key}: set but not a single valid email address — only the first valid address is used at runtime, the rest are ignored`);
+    } else {
       warnings.push(`${key}: set but not a single valid email address — it is silently ignored at runtime`);
     }
   }
@@ -378,6 +457,67 @@ function validateEnv(env = process.env) {
       } else if (production && nonCanonical) {
         warnings.push('CORS_ORIGIN: an entry is not in canonical origin form (trailing slash, uppercase host, default port or userinfo) — the runtime normalises it, but fix the dashboard value to the exact scheme://host[:port] form');
       }
+    }
+  }
+
+  // Mirror frontendBaseUrl (saas-api services/frontend-url.ts): the
+  // runtime canonicalises APP_URL to url.origin for email/redirect
+  // links and ignores an .onrender.com API host entirely (fallback
+  // frontend). A near-miss value (path, query, hash, whitespace,
+  // userinfo, uppercase host, default port) previously passed the
+  // "https://" prefix check and silently broke reset/verify/invite
+  // links — userinfo would have leaked into them. Warn in production
+  // so the dashboard value gets fixed; a lone trailing slash is
+  // normal and stays silent. Name + rule only, never the value.
+  if (production && get('APP_URL')) {
+    try {
+      const url = new URL(get('APP_URL'));
+      if (url.protocol === 'https:' && url.hostname) {
+        if (url.hostname.endsWith('.onrender.com')) {
+          warnings.push('APP_URL: points at an .onrender.com API host — the runtime ignores it for email/redirect links and falls back to the default frontend; set it to the public frontend origin');
+        } else if ((env.APP_URL || '') !== get('APP_URL')
+          || (get('APP_URL') !== url.origin && get('APP_URL') !== `${url.origin}/`)) {
+          warnings.push('APP_URL: not in canonical origin form (path, query, hash, whitespace, userinfo, uppercase host or default port) — the runtime normalises it to the origin for email/redirect links, but fix the dashboard value to the exact https://host[:port] form');
+        }
+      }
+    } catch { /* unparseable: the required-check above already errors */ }
+  }
+
+  // Mirror googleConfig (saas-api routes/auth.ts): GOOGLE_REDIRECT_URI
+  // is sent to Google verbatim (trimmed; empty derives from APP_URL)
+  // and Google compares it EXACTLY against the registered URI, while
+  // its origin doubles as the token-handoff/frontend fallback origin.
+  // Near-misses (whitespace, trailing slash, wrong path, query, hash,
+  // userinfo, http, .onrender.com API host, unparseable) previously
+  // passed preflight silently and broke Google sign-in at the Google
+  // consent screen or landed the handoff on the API host. Warn in
+  // production so the dashboard value gets fixed; warning not error
+  // (a proxy could legitimately rewrite the callback path). Also warn
+  // when Google is configured, APP_URL is the API host and no redirect
+  // URI is set: the derived callback then points at the API host,
+  // which is almost never the registered URI. Name + rule only.
+  if (production) {
+    const rawRedirect = env.GOOGLE_REDIRECT_URI || '';
+    if (rawRedirect.trim()) {
+      let ok = rawRedirect === rawRedirect.trim();
+      if (ok) {
+        try {
+          const u = new URL(rawRedirect);
+          ok = u.protocol === 'https:'
+            && !u.hostname.endsWith('.onrender.com')
+            && u.pathname === '/api/auth/google/callback'
+            && !u.search && !u.hash && !u.username && !u.password;
+        } catch { ok = false; }
+      }
+      if (!ok) {
+        warnings.push('GOOGLE_REDIRECT_URI: not in canonical form (expected https://<frontend-host>/api/auth/google/callback with no whitespace, trailing slash, query, hash or userinfo, and not an .onrender.com API host) — Google compares it exactly against the registered URI, so a near-miss breaks Google sign-in; fix the dashboard value (ignore only if a proxy rewrites the callback path)');
+      }
+    } else if (get('GOOGLE_CLIENT_ID') && !/\s/.test(get('GOOGLE_CLIENT_ID')) && get('GOOGLE_CLIENT_SECRET') && !/\s/.test(get('GOOGLE_CLIENT_SECRET')) && get('APP_URL')) {
+      try {
+        if (new URL(get('APP_URL')).hostname.endsWith('.onrender.com')) {
+          warnings.push('GOOGLE_REDIRECT_URI: not set while APP_URL is an .onrender.com API host — the derived Google callback points at the API host, which is almost never the URI registered with Google; set GOOGLE_REDIRECT_URI to the frontend callback URL');
+        }
+      } catch { /* unparseable APP_URL: the required-check already errors */ }
     }
   }
 

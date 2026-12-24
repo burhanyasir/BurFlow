@@ -28,7 +28,13 @@ export interface MailTransport {
 const REPLY_TO_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 export function validReplyTo(value: string | null | undefined): string | undefined {
   const email = String(value || '').trim();
-  return REPLY_TO_RE.test(email) ? email : undefined;
+  if (REPLY_TO_RE.test(email)) return email;
+  // Display-name mailbox ("Support <support@…>", the EMAIL_FROM
+  // form): extract the address instead of silently dropping the
+  // reply path. Anything beside the angle address is malformed.
+  const match = email.match(/^[^<>]*<([^<>]+)>$/);
+  const inner = match ? match[1].trim() : '';
+  return inner && REPLY_TO_RE.test(inner) && !/[\r\n]/.test(email) ? inner : undefined;
 }
 
 export interface SmtpConfig {
@@ -292,7 +298,8 @@ function loadNodemailer(): NodemailerLike {
 }
 
 export function createResendTransport(config: ResendConfig): MailTransport {
-  const from = (config.from || process.env.EMAIL_FROM || '').trim() || 'BurFlow <onboarding@resend.dev>';
+  const from = [config.from, process.env.EMAIL_FROM]
+    .map((v) => (v || '').trim()).find(Boolean) || 'BurFlow <onboarding@resend.dev>';
   return {
     configured: true,
     async sendEmail(message: MailMessage): Promise<void> {
@@ -464,7 +471,10 @@ export class MailerService {
   static fromEnv(env: NodeJS.ProcessEnv = process.env): MailerService {
     // EMAIL_FROM is the documented sender for all transactional mail
     // (engine/.env.example); the MAILER_/RESEND_ names are legacy aliases.
-    const fromEmail = (env.EMAIL_FROM || env.MAILER_FROM_EMAIL || env.RESEND_FROM_EMAIL || '').trim() || 'BurFlow <onboarding@resend.dev>';
+    // First NON-BLANK sender: a whitespace-only EMAIL_FROM used to
+    // shadow the legacy aliases and fall back to resend.dev.
+    const fromEmail = [env.EMAIL_FROM, env.MAILER_FROM_EMAIL, env.RESEND_FROM_EMAIL]
+      .map((v) => (v || '').trim()).find(Boolean) || 'BurFlow <onboarding@resend.dev>';
 
     const smtpHost = env.MAILER_SMTP_HOST;
     const smtpPort = env.MAILER_SMTP_PORT ? parseInt(env.MAILER_SMTP_PORT, 10) : NaN;
@@ -483,7 +493,11 @@ export class MailerService {
       });
     }
 
-    const resendKey = env.RESEND_API_KEY || env.SENDGRID_API_KEY;
+    // First NON-BLANK key, trimmed: a whitespace-only RESEND_API_KEY
+    // used to shadow the SENDGRID alias and send a blank Bearer
+    // token; surrounding whitespace broke provider auth per-email.
+    const resendKey = [env.RESEND_API_KEY, env.SENDGRID_API_KEY]
+      .map((v) => (v || '').trim()).find(Boolean);
     if (resendKey) {
       return new MailerService({
         transport: createResendTransport({ apiKey: resendKey, from: fromEmail }),

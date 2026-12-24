@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { isConfiguredOwnerEmail } from '../utils/owner-email';
 import { TenantRepository } from '@conversation-engine/saas-core';
 import { createLogger } from '@conversation-engine/logger';
 
@@ -28,10 +29,8 @@ export const DEMO_TENANT_IDS = new Set([
  * admin routes.
  */
 function isOwnerPanelUser(user: any): boolean {
-  const ownerEmail = process.env.OWNER_EMAIL;
   return !!user && user.role === 'owner' && user.panel === 'owner'
-    && !!ownerEmail && typeof user.email === 'string'
-    && user.email.toLowerCase() === ownerEmail.toLowerCase();
+    && isConfiguredOwnerEmail(user.email);
 }
 
 // Short-TTL positive cache for the upstream-authenticated (widget token

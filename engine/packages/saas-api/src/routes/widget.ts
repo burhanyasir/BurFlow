@@ -1069,7 +1069,7 @@ export function createWidgetRoutes(
     }
   });
 
-  router.get('/public-token', (req: Request, res: Response) => {
+  router.get('/public-token', async (req: Request, res: Response) => {
     try {
       const tenantId = (req.query.tenantId as string) || '';
       if (!tenantId) {
@@ -1083,7 +1083,15 @@ export function createWidgetRoutes(
       if (!tenantRepo) {
         return res.status(503).json({ error: 'Tenant repository not available' });
       }
-      const tenant = tenantRepo.findById(tenantId) || tenantRepo.findBySlug(tenantId);
+      // Async pool when wired: mint previously ran findById + findBySlug
+      // + config get on the SYNC bridge (Atomics.wait, loop frozen per
+      // op) even though guardPublicWidgetRoutes had just validated the
+      // same tenant through its cache — every widget bootstrap froze
+      // concurrent chats. One async id-or-slug query, no loop block.
+      // Sync fallback keeps local/SQLite wiring identical.
+      const tenant = asyncDb
+        ? await tenantRepo.findByIdOrSlugAsync(asyncDb, tenantId)
+        : tenantRepo.findById(tenantId) || tenantRepo.findBySlug(tenantId);
       if (tenant) {
         resolvedTenantId = tenant.id;
       } else if (!DEMO_TENANT_IDS.has(tenantId) || !isDemoSeedAllowed()) {
@@ -1097,7 +1105,7 @@ export function createWidgetRoutes(
       // match. Plain entries are exact-host only (see
       // originAllowedForDomains) — subdomains need an explicit wildcard.
       if (widgetConfigRepo) {
-        const config = getConfigCached(resolvedTenantId);
+        const config = await getConfigCachedAsync(resolvedTenantId);
         const gate = widgetOriginGate(origin, config);
         if (!gate.ok) {
           return res.status(403).json({

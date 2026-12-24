@@ -5,6 +5,7 @@ import { authMiddleware, isDemoSeedAllowed, allowedDomainsForWebsite, appOriginD
 import { requireJsonObject, validateRequiredString, validationError } from '../middleware/validate';
 import { adminOrOwner } from '../middleware/roles';
 import { normalizeWebsiteUrl } from '../utils/website-url';
+import { isBoundedJsonObject } from '../utils/bounded-json';
 import { canonicalBusinessType } from '@conversation-engine/conversation-orchestrator';
 
 const logger = createLogger('saas-api:onboarding');
@@ -38,25 +39,8 @@ const BUSINESS_TYPES = ['ecommerce', 'saas', 'healthcare', 'finance', 'education
 // tenant row and echoed by GET /progress forever), deeply nested,
 // or carrying __proto__/constructor/prototype keys for a future
 // merge consumer — is rejected, never stored.
-const BUSINESS_PROFILE_MAX_BYTES = 16 * 1024;
-const BUSINESS_PROFILE_MAX_DEPTH = 6;
-const DANGEROUS_PROFILE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export function isValidBusinessProfile(raw: unknown): raw is Record<string, unknown> {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
-  let serialized: string;
-  try { serialized = JSON.stringify(raw); } catch { return false; }
-  if (!serialized || serialized.length > BUSINESS_PROFILE_MAX_BYTES) return false;
-  const walk = (value: unknown, depth: number): boolean => {
-    if (depth > BUSINESS_PROFILE_MAX_DEPTH) return false;
-    if (Array.isArray(value)) return value.every((item) => walk(item, depth + 1));
-    if (typeof value === 'object' && value !== null) {
-      return Object.entries(value).every(
-        ([key, item]) => !DANGEROUS_PROFILE_KEYS.has(key) && walk(item, depth + 1),
-      );
-    }
-    return true;
-  };
-  return walk(raw, 0);
+  return isBoundedJsonObject(raw);
 }
 const SAMPLE_CONVERSATIONS = [
   { sessionId: 'demo-session-1', messages: [{ role: 'user', content: 'How do I reset my password?' }, { role: 'assistant', content: 'To reset your password, go to Settings > Security > Change Password. You will need your current password to set a new one.' }] },

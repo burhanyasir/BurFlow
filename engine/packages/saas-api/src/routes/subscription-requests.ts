@@ -6,6 +6,7 @@ import { randomBytes } from 'crypto';
 import { normalizeBillingPeriod, billingPeriodFromBody, approvalPeriodEnd } from '../utils/billing-period';
 import { isValidEntityId } from '../middleware/validate';
 import { checkTokenVersion } from '../middleware/auth';
+import { isConfiguredOwnerEmail } from '../utils/owner-email';
 
 const logger = createLogger('saas-api:subscription-requests');
 
@@ -158,8 +159,7 @@ export function createSubscriptionRequestRoutes(
       if (payload.role !== 'owner' || payload.panel !== 'owner') return res.status(403).json({ error: 'Owner access required' });
       // Approving a request activates a paid plan, so require the configured
       // platform-owner identity too (mirrors owner-admin.ts); fail closed.
-      const ownerEmail = process.env.OWNER_EMAIL;
-      if (!ownerEmail || typeof payload.email !== 'string' || payload.email.toLowerCase() !== ownerEmail.toLowerCase()) {
+      if (!isConfiguredOwnerEmail(payload.email)) {
         return res.status(403).json({ error: 'Forbidden' });
       }
       const version = checkTokenVersion(payload, userRepo);

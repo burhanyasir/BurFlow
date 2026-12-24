@@ -16,6 +16,7 @@ import { purgeTenantKnowledgePipeline } from '../utils/knowledge-indexing';
 import { getVisitorFunnelSummary } from '../services/visitor-behavior';
 import { initialAllowedDomains, invalidateWidgetAuthCache } from '../middleware/auth';
 import { invalidateTenantCache } from '../middleware/tenant';
+import { configuredOwnerEmail } from '../utils/owner-email';
 
 const logger = createLogger('saas-api:owner-admin');
 
@@ -53,8 +54,11 @@ export function createOwnerAdminRoutes(
   const router = Router();
 
   // No hardcoded fallback identity — see owner-auth.
-  const OWNER_EMAIL = process.env.OWNER_EMAIL;
-  if (!OWNER_EMAIL) {
+  // Normalised single mailbox (whitespace/display-name paste forms
+  // included); whitespace-only is unset and fails closed at boot
+  // like a missing value, malformed shapes never match a token.
+  const OWNER_EMAIL = configuredOwnerEmail();
+  if (!(process.env.OWNER_EMAIL || '').trim()) {
     throw new Error('OWNER_EMAIL environment variable is required for owner authentication');
   }
 
@@ -68,7 +72,7 @@ export function createOwnerAdminRoutes(
       if (payload.role !== 'owner' || payload.panel !== 'owner') {
         return res.status(403).json({ error: 'Owner panel access required' });
       }
-      if (typeof payload.email !== 'string' || payload.email.toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
+      if (!OWNER_EMAIL || typeof payload.email !== 'string' || payload.email.trim().toLowerCase() !== OWNER_EMAIL) {
         return res.status(403).json({ error: 'Forbidden' });
       }
       // Token-version revocation applies to owner-panel tokens too.

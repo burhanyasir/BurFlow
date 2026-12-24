@@ -18,6 +18,17 @@ const logger = createLogger('saas-api:webhooks');
  */
 export function validateWebhookUrl(raw: unknown): string | null {
   if (typeof raw !== 'string' || !raw.trim()) return 'url is required';
+  // Same 2048 cap as every other URL surface (widget slack/custom
+  // webhook, trust DPA, agency branding, tenant website): this was
+  // the last one without it, so a body-limit-sized URL could be
+  // stored per row and echoed by the un-paginated list forever.
+  if (raw.length > 2048) return 'url must be at most 2048 characters';
+  // The URL parser silently strips whitespace/control characters, so
+  // a padded value would be stored raw but validated as a different
+  // string — reject it instead of persisting the unvalidated form.
+  if (raw !== raw.trim() || /[\s\u0000-\u001f\u007f]/.test(raw)) {
+    return 'url must not contain whitespace or control characters';
+  }
   let url: URL;
   try { url = new URL(raw); } catch { return 'url must be a valid URL'; }
   // https only (same rule as Slack/custom notification URLs): payloads
@@ -70,10 +81,14 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
       if (!Array.isArray(events) || events.length === 0) {
         return res.status(400).json({ error: 'At least one event type is required' });
       }
-      for (const e of events) {
-        if (!VALID_WEBHOOK_EVENTS.includes(e)) {
-          return res.status(400).json({ error: `Invalid event type: ${e}` });
-        }
+      // Only VALID_WEBHOOK_EVENTS.length distinct types exist; a
+      // longer array is pure duplicate padding the server would
+      // dedupe after walking it. Reject before the walk, and never
+      // reflect the invalid value back (it was echoed unbounded) —
+      // same generic error the PUT route already returns.
+      if (events.length > VALID_WEBHOOK_EVENTS.length
+        || events.some((e: string) => !VALID_WEBHOOK_EVENTS.includes(e as WebhookEvent))) {
+        return res.status(400).json({ error: 'Invalid event types' });
       }
       const signingSecret = crypto.randomBytes(32).toString('hex');
       const webhook = webhookRepo.create(req.tenantId!, url, [...new Set(events)], signingSecret);
@@ -118,6 +133,7 @@ export function createWebhookRoutes(webhookRepo: WebhookRepository, deliveryRepo
       // disable the webhook while reporting success, and a
       // non-boolean isActive was stored as-is.
       if (events !== undefined && (!Array.isArray(events) || events.length === 0
+        || events.length > VALID_WEBHOOK_EVENTS.length
         || events.some((e: string) => !VALID_WEBHOOK_EVENTS.includes(e as WebhookEvent)))) {
         return res.status(400).json({ error: 'Invalid event types' });
       }

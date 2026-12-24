@@ -57,7 +57,7 @@ export function DashboardKpiSection({ metrics, columns = 4, loading, className, 
         return (
           <CardTag
             key={m.id}
-            {...(m.onClick ? { type: 'button' as const, onClick: m.onClick, 'aria-label': m.label } : {})}
+            {...(m.onClick ? { type: 'button' as const, onClick: m.onClick, 'aria-label': `${m.label}: ${m.value}${m.trend ? `, trend ${m.trend.direction} ${m.trend.value}%` : ''}` } : {})}
             className={cn(
               'w-full rounded-2xl border border-hairline bg-surface p-5 text-left shadow-soft transition duration-200',
               m.onClick && 'cursor-pointer hover:-translate-y-0.5 hover:border-border-strong hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
@@ -69,12 +69,12 @@ export function DashboardKpiSection({ metrics, columns = 4, loading, className, 
               </div>
               {m.trend && (
                 <span className={cn('inline-flex items-center gap-0.5 text-xs font-medium', trendColor)}>
-                  <TrendIcon className="h-3 w-3" /> {m.trend.value}%
+                  <TrendIcon className="h-3 w-3" aria-hidden="true" /> {m.trend.value}%
                 </span>
               )}
             </div>
-            <p className="mt-3 text-2xl font-bold text-foreground tabular-nums">{m.value}</p>
-            <p className="mt-0.5 text-xs text-muted-foreground">{m.label}</p>
+            <span className="mt-3 block text-2xl font-bold text-foreground tabular-nums">{m.value}</span>
+            <span className="mt-0.5 block text-xs text-muted-foreground">{m.label}</span>
           </CardTag>
         );
       })}
