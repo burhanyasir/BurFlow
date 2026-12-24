@@ -5,7 +5,7 @@ export { ContentChunker } from './chunking/chunker';
 export { MockEmbeddingProvider } from './embeddings/mock-embedder';
 export { OpenAIEmbeddingProvider } from './embeddings/openai-embedder';
 export { UnavailableEmbeddingProvider, isMockEmbeddingModel } from './embeddings/unavailable-embedder';
-export { createEmbeddingProviderFromEnv, embeddingRetrievalMode } from './embeddings/provider-from-env';
+export { createEmbeddingProviderFromEnv, embeddingRetrievalMode, isPlaceholderEmbeddingKey, isMalformedEmbeddingKey } from './embeddings/provider-from-env';
 export { SqliteVectorStore } from './storage/vector-store';
 export { SqliteKnowledgeStore, MAX_SNAPSHOTS_PER_TENANT, MAX_SNAPSHOT_BYTES_PER_TENANT, MIN_SNAPSHOTS_KEPT } from './storage/knowledge-store';
 export { KnowledgeRetriever } from './retrieval/retriever';

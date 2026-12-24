@@ -29,6 +29,7 @@ export function startSseHeartbeat(
     try {
       if (!res.writableEnded && !res.destroyed) {
         res.write(': ping\n\n');
+        (res as any).flush?.();
       }
     } catch {
       // Client went away mid-write; the close handler clears us.

@@ -437,7 +437,7 @@ export default function KnowledgeDashboard() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <h2 className="text-lg font-bold tracking-tight">Your documents</h2>
-                <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                <label className="flex min-h-6 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
                   <input
                     type="checkbox"
                     checked={selectedDocs.size === docs.length && docs.length > 0}
@@ -494,13 +494,15 @@ export default function KnowledgeDashboard() {
                   const s = docStatusStyle(doc.status);
                   return (
                     <div key={doc.id} className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-2/60 p-3">
-                      <input
-                        type="checkbox"
-                        checked={selectedDocs.has(doc.id)}
-                        onChange={() => toggleSelectDoc(doc.id)}
-                        className="size-4 shrink-0 rounded border-hairline bg-transparent text-primary focus:ring-primary"
-                        aria-label={`Select ${docTitle(doc)}`}
-                      />
+                      <label className="grid min-h-6 min-w-6 shrink-0 cursor-pointer place-items-center">
+                        <input
+                          type="checkbox"
+                          checked={selectedDocs.has(doc.id)}
+                          onChange={() => toggleSelectDoc(doc.id)}
+                          className="size-4 shrink-0 rounded border-hairline bg-transparent text-primary focus:ring-primary"
+                          aria-label={`Select ${docTitle(doc)}`}
+                        />
+                      </label>
                       <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-ember-soft text-primary">
                         <FileText className="size-4" />
                       </span>

@@ -1361,6 +1361,7 @@ export function createChatRoutes(
         res.setHeader('X-Accel-Buffering', 'no');
         res.flushHeaders?.();
         res.write(': connected\n\n');
+        (res as any).flush?.();
         // Keep bytes flowing while the brain runs: a silent stream
         // under load can exceed a proxy idle timeout on the
         // Vercel -> Render chain and surface as a visitor reset/502.

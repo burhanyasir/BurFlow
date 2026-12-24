@@ -164,7 +164,8 @@ const UNAVAILABLE_PATTERNS: RegExp[] = [
  *  question with a phone word, an essay/homework task mentioning
  *  pricing/fees. A code request is a task unless it is product
  *  integration support (webhook/API/plugin code sample = SaaS
- *  integration gap). "Other/doosri store" is competitor only with
+ *  integration gap) or a code-offering ask (course/tool/book).
+ *  "Other/doosri store" is competitor only with
  *  a compare word; bare, it is the tenant's other branch.
  *  Crypto/competitor are absolute CLASSES with owner-fixable
  *  carve-outs, not bare words (1032 audit): "crypto payment accept
@@ -267,8 +268,29 @@ const OUT_OF_SCOPE_CONTEXTUAL: RegExp[] = [
   /\bhomework\b/i,
   /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i,
 ];
-const CODE_TASK = /\b(write|likho|likh do)\b[^.]{0,30}\bcode\b|\bcode for\b/i;
+/** Code task is an absolute class with integration AND
+ *  service-offering carve-outs (1832, same class as essay/
+ *  homework 1632): webhook/API code sample is SaaS integration
+ *  support, and "write code seekhne ka course, fee?" (education),
+ *  "code for beginners classes", "write code wala tool,
+ *  subscription price?" (SaaS) ask about the tenant's own
+ *  offering, owner-fixable. The task form is symmetric like the
+ *  essay task: reverse "code likh do / python code likho" was
+ *  missing, so a perform-now request polluted the gap list.
+ *  What stays absolute is perform-now: possessive code/app/
+ *  assignment/project, imperative do-form (likh do/dein, kar
+ *  do), "abhi", for-me/mere-liye. A fee/price word alone never
+ *  carves out ("write code for sorting, fee bhi bata do"). */
+const CODE_TASK =
+  /\b(write|likho|likh do|likh dein)\b[^.]{0,30}\bcode\b|\bcode\b[^.]{0,30}\b(write|likho|likh do|likh dein)\b|\bcode for\b/i;
 const INTEGRATION_CONTEXT = /\b(integrat\w*|api|webhook|shopify|wordpress|zapier|plugin|sdk)\b/i;
+const CODE_OFFERING_ASK =
+  /\bcode\b[^.?]{0,30}?\b(?:course|courses|classes|class|service|services|book|books|tool|app|subscription|package|program|programme|workshop|training)\b|\b(?:course|courses|classes|class|service|services|book|books|tool|app|subscription|package|program|programme|workshop|training)\b[^.?]{0,30}?\bcode\b/i;
+const CODE_PERFORM_NOW =
+  /\b(?:mera|meri|mere|my)\b[^.?]{0,20}?\b(?:code|app|assignment|project)\b|\b(?:likh do|likh dein|kar do|kardo)\b|\bcode\b[^.?]{0,20}?\babhi\b|\babhi\b[^.?]{0,20}?\bcode\b|\bfor me\b|\bmere liye\b|\bcode\s+(?:likho|write)\s*[,;]|\b(?:likho|write)\s+code\s*[,;]/i;
+function isCodeOfferingAsk(q: string): boolean {
+  return CODE_OFFERING_ASK.test(q) && !CODE_PERFORM_NOW.test(q);
+}
 const OTHER_STORE = /\b(doosri|dusri) (shop|store|company)|other (store|shop|brand)s?\b/i;
 const COMPARE_WORD = /\b(sasta|sasti|cheap|cheaper|compare|comparison|versus|vs|better|behtar|farq)\b/i;
 
@@ -440,7 +462,7 @@ function isOutOfScope(question: string, topic: string): boolean {
   if (MARKET_LOTTERY.test(q) && !isOfferingAsk(q)) return true;
   if (TASK_REQUEST.some((re) => re.test(q)) && !isTaskOfferingAsk(q)) return true;
   if (OTHER_STORE.test(q) && COMPARE_WORD.test(q)) return true;
-  if (CODE_TASK.test(q) && !INTEGRATION_CONTEXT.test(q)) return true;
+  if (CODE_TASK.test(q) && !INTEGRATION_CONTEXT.test(q) && !isCodeOfferingAsk(q)) return true;
   // Contextual OOS word + a real per-vertical topic = the tenant's
   // own question ("homework classes ki fee"), not an OOS ask.
   if (topic !== 'general') return false;

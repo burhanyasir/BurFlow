@@ -97,7 +97,7 @@ import { createAgencyRoutes } from './routes/agency';
 import { dispatchLeadAlerts, LeadNotificationConfig } from './services/lead-notifier';
 import { assertStrongProductionSecret, parseTrustProxy, parseCorsOrigin, assertNoDangerousProductionFlags, requiresProductionHardening } from './utils/env-config';
 import { countTenantKnowledgeChunks, enqueueReindexIfKnowledgeEmpty } from './utils/knowledge-chunks';
-import { embeddingProviderFromEnv } from './utils/knowledge-indexing';
+import { embeddingProviderFromEnv, configuredEmbeddingApiKey, chosenEmbeddingKeyEnv, isPlaceholderEmbeddingKey, isMalformedEmbeddingKey } from './utils/knowledge-indexing';
 import { KbJobQueue, KbIndexWorker, WebhookDeliveryWorker } from './workers';
 import { knowledgeQualityEnabled } from './services/knowledge-quality/knowledge-quality-store';
 import { createKbWriter } from './services/knowledge-quality/kb-writer';
@@ -180,8 +180,18 @@ for (const { key, purpose } of PRODUCTION_HARDENING ? OPTIONAL_WARN_ENV_VARS : [
     logger.warn({ key, purpose }, `Missing optional environment variable ${key} — ${purpose}`);
   }
 }
-if (PRODUCTION_HARDENING && !process.env.OPENROUTER_API_KEY && !process.env.OPENAI_API_KEY) {
+// First NON-BLANK trimmed key is the one embedding selection uses
+// (knowledge-indexing resolveEmbeddingKey): a whitespace-only
+// OPENROUTER_API_KEY used to shadow a real OPENAI_API_KEY, and a
+// placeholder/quoted paste read as configured here while every
+// embed failed provider auth and retrieval claimed hybrid.
+const embeddingKeyEnvName = chosenEmbeddingKeyEnv();
+const embeddingKeyValue = configuredEmbeddingApiKey();
+if (PRODUCTION_HARDENING && !embeddingKeyEnvName) {
   logger.error('OPENROUTER_API_KEY (or OPENAI_API_KEY fallback) is not set — knowledge embeddings degraded until set. App still starts; NOT sell-ready until this is set.');
+} else if (PRODUCTION_HARDENING && embeddingKeyValue
+  && (isPlaceholderEmbeddingKey(embeddingKeyValue) || isMalformedEmbeddingKey(embeddingKeyValue))) {
+  logger.error(`${embeddingKeyEnvName} is set to a placeholder or unusable value (internal whitespace or quoted paste) — knowledge embeddings will fail provider auth on every embed and retrieval is keyword-only until the real key is set. App still starts; NOT sell-ready until this is fixed.`);
 }
 
 // ─── Email Provider ──────────────────────────────────────────────
@@ -433,7 +443,7 @@ const webhookDeliveryWorker = new WebhookDeliveryWorker({ webhookRepo, deliveryR
 const kbIndexWorker = new KbIndexWorker({
   db,
   knowledgeDb,
-  embeddingApiKey: process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY,
+  embeddingApiKey: configuredEmbeddingApiKey(),
   embeddingDimension: parseInt(process.env.EMBEDDING_DIMENSION || '1536', 10),
 });
 
@@ -517,7 +527,20 @@ app.use('/api/public', publicCors);
 const widgetDistPath = join(__dirname, '..', '..', 'widget', 'dist');
 app.use('/widget', express.static(widgetDistPath, { maxAge: '1h', index: false }));
 app.use(cors({ origin: CORS_ORIGIN === false ? false : (CORS_ORIGIN || false), credentials: true, exposedHeaders: ['X-Request-Id'] }));
-app.use(compression() as any);
+// Never compress SSE: zlib buffers small writes, so the flushed
+// headers, ': connected' and heartbeat pings never reached the widget
+// until the full answer was ready (live probe 2026-12-24: first byte
+// at 8-12s together with every token). The widget saw a silent
+// pending response for the whole turn and its timeout killed slow
+// typed turns first attempt. JSON/HTML keep compression.
+app.use(compression({
+  filter: (req: any, res: any) => {
+    const accept = String(req.headers?.accept || '');
+    const type = String(res.getHeader?.('Content-Type') || '');
+    if (accept.includes('text/event-stream') || type.includes('text/event-stream')) return false;
+    return (compression as any).filter(req, res);
+  },
+} as any) as any);
 // ─── Global Rate Limiting (before body parsing, security9) ─────
 // The global IP limiter previously mounted AFTER every body parser,
 // so an over-limit caller still forced full buffering + JSON parsing
@@ -905,7 +928,7 @@ const knowledgeDeps = {
   db,
   knowledgeDb,
   subRepo,
-  embeddingApiKey: process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY,
+  embeddingApiKey: configuredEmbeddingApiKey(),
     embeddingDimension: parseInt(process.env.EMBEDDING_DIMENSION || '1536', 10),
   unansweredRepo,
   widgetConfigRepo,

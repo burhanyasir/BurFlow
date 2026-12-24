@@ -1002,20 +1002,87 @@ export async function persistCrawledPages(
 }
 
 /**
+ * Placeholder/malformed embedding-key shape checks. Mirror of
+ * isPlaceholderEmbeddingKey / isMalformedEmbeddingKey in
+ * knowledge-pipeline embeddings/provider-from-env.ts (and
+ * scripts/validate-env.js) — keep the markers in sync. A
+ * placeholder (sk-or-xxxx… from .env.example), quoted paste or
+ * internal-whitespace value previously installed a provider and
+ * read 'hybrid' while every embed failed provider auth, and a
+ * whitespace-only OPENROUTER_API_KEY shadowed a real
+ * OPENAI_API_KEY (preflight trims and stayed green).
+ */
+export function isPlaceholderEmbeddingKey(value: string | null | undefined): boolean {
+  const key = String(value || '').trim();
+  if (!key) return false;
+  const lower = key.toLowerCase();
+  return ['changeme', 'change-me', 'change_me', 'placeholder',
+    'your-', 'your_', 'replace-me', 'replace_me', 'example-secret',
+    'do-not-use-in-production'].some((m) => lower.includes(m))
+    || /x{4,}/.test(lower)
+    || /^(.)\1+$/.test(key);
+}
+
+export function isMalformedEmbeddingKey(value: string | null | undefined): boolean {
+  const key = String(value || '').trim();
+  if (!key) return false;
+  return /\s/.test(key) || /^["']/.test(key);
+}
+
+interface ResolvedEmbeddingKey {
+  key: string;
+  openRouter: boolean;
+  usable: boolean;
+}
+
+/** First non-blank trimmed key wins (OpenRouter first); a
+ *  placeholder/malformed chosen key shadows any real fallback
+ *  behind it — same rule as the mail key — so the honest state
+ *  is no provider until the dashboard value is fixed. */
+function resolveEmbeddingKey(explicitKey?: string): ResolvedEmbeddingKey | null {
+  const openRouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
+  const fallbackKey = (explicitKey || '').trim()
+    || (process.env.OPENAI_API_KEY || '').trim();
+  const key = openRouterKey || fallbackKey;
+  if (!key) return null;
+  return {
+    key,
+    openRouter: !!openRouterKey,
+    usable: !isPlaceholderEmbeddingKey(key) && !isMalformedEmbeddingKey(key),
+  };
+}
+
+/** Trimmed first-non-blank embedding key for wiring/deps, or
+ *  undefined when neither env name carries a value. */
+export function configuredEmbeddingApiKey(): string | undefined {
+  return (process.env.OPENROUTER_API_KEY || '').trim()
+    || (process.env.OPENAI_API_KEY || '').trim()
+    || undefined;
+}
+
+/** Which env name the chosen embedding key came from (name only,
+ *  for boot logs — never the value), or null when unset/blank. */
+export function chosenEmbeddingKeyEnv(): 'OPENROUTER_API_KEY' | 'OPENAI_API_KEY' | null {
+  if ((process.env.OPENROUTER_API_KEY || '').trim()) return 'OPENROUTER_API_KEY';
+  if ((process.env.OPENAI_API_KEY || '').trim()) return 'OPENAI_API_KEY';
+  return null;
+}
+
+/**
  * Build an embedTexts function from environment configuration, or null
- * when no real embedding provider is configured.
+ * when no usable embedding provider is configured.
  */
 export function embeddingProviderFromEnv(
   explicitKey?: string,
 ): ((texts: string[]) => Promise<number[][]>) | null {
-  const openRouterKey = process.env.OPENROUTER_API_KEY;
-  const apiKey = openRouterKey || explicitKey || process.env.OPENAI_API_KEY;
-  if (!apiKey) return null;
-  const apiUrl = openRouterKey
+  const resolved = resolveEmbeddingKey(explicitKey);
+  if (!resolved || !resolved.usable) return null;
+  const apiKey = resolved.key;
+  const apiUrl = resolved.openRouter
     ? 'https://openrouter.ai/api/v1/embeddings'
     : 'https://api.openai.com/v1/embeddings';
-  const model = process.env.EMBEDDING_MODEL
-    || (openRouterKey ? 'openai/text-embedding-3-small' : 'text-embedding-3-small');
+  const model = (process.env.EMBEDDING_MODEL || '').trim()
+    || (resolved.openRouter ? 'openai/text-embedding-3-small' : 'text-embedding-3-small');
   return async (texts: string[]) => {
     const results: number[][] = [];
     const BATCH = 64;
@@ -1075,10 +1142,10 @@ export function purgeTenantKnowledgePipeline(
 
 /** Model label for the configured provider, or null when keyword-only. */
 export function embeddingModelLabel(explicitKey?: string): string | null {
-  const openRouterKey = process.env.OPENROUTER_API_KEY;
-  if (!openRouterKey && !explicitKey && !process.env.OPENAI_API_KEY) return null;
-  return process.env.EMBEDDING_MODEL
-    || (openRouterKey ? 'openai/text-embedding-3-small' : 'text-embedding-3-small');
+  const resolved = resolveEmbeddingKey(explicitKey);
+  if (!resolved || !resolved.usable) return null;
+  return (process.env.EMBEDDING_MODEL || '').trim()
+    || (resolved.openRouter ? 'openai/text-embedding-3-small' : 'text-embedding-3-small');
 }
 
 /** Honest retrieval mode for the current configuration. */

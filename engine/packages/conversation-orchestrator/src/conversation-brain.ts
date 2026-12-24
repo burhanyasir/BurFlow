@@ -93,7 +93,7 @@ import {
   buildPackDisambiguationAnswer, buildStatedFactsRecall, extractStatedFacts,
   singleVariantPrice, mergeProductCard, packSizeOfCard, parseNegatedIntent, buildPetHeatReply, parseShippingScope, negatedProductSwitchReply, petAgeSpeciesSafetyReply, medicalClaimReply, haggleReply, originReply, bundlePriceReply, privacyDataReply, sellForMeReply,
   isIntentChangeToPricing, everydayParaphraseReply, verticalTypedReply,
-  compoundTwoQuestionCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion, brain151ResidualCompletion, brain152ResidualCompletion,
+  compoundTwoQuestionCompletion, conditionalConsequenceCompletion, comparisonCompletion, objectionTrustCompletion, verticalDetailCompletion, postPurchaseAccountCompletion, giftBulkCorporateCompletion, suitabilitySafetyCareCompletion, paymentTermsCompletion, multiTurnCorrectionCompletion, verticalOutcomeTermsCompletion, postPurchaseResidualCompletion, privacySecurityCompletion, serviceTermsCompletion, accessibilityInclusionCompletion, environmentSustainabilityCompletion, childcarePetTradesCompletion, realEstateAutoTravelCompletion, educationFitnessSalonCompletion, cleaningRemovalistEventsCompletion, legalAccountingFinanceCompletion, alliedHealthCompletion, tradesSpecificCompletion, homeImprovementCompletion, hireSkipStorageCompletion, funeralPhotoFloristCompletion, homeCareSupportMealsCompletion, smashWindscreenTowDetailingCompletion, insuranceBrokerAdviserCompletion, pharmacyChemistCompletion, drivingSchoolCompletion, swimSchoolCompletion, martialArtsCompletion, musicLessonsCompletion, danceStudioCompletion, gymnasticsCompletion, tennisCompletion, horseRidingCompletion, codingCompletion, childcareResidualCompletion, artClassesCompletion, migrationAgentCompletion, carRentalCompletion, cookingClassesCompletion, chessClassesCompletion, tattooStudioCompletion, escapeRoomCompletion, dryCleaningCompletion, locksmithCompletion, acupunctureCompletion, coworkingCompletion, surfLessonsCompletion, bowlingEntertainmentCompletion, goKartPaintballCompletion, rockClimbingCompletion, axeThrowingCompletion, iceSkatingCompletion, indoorSkydivingCompletion, archeryCompletion, padelCompletion, karaokeCompletion, battingCageCompletion, rollerSkatingCompletion, pickleballCompletion, squashCompletion, trampolineParkCompletion, vrArcadeCompletion, brain151ResidualCompletion, brain152ResidualCompletion, brain156ResidualCompletion,
 } from './advanced-sales';
 import { filterToolPageKnowledge } from './tool-chunks';
 import { FILLER_PATTERNS } from './patterns';
@@ -4737,7 +4737,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
       const windowText = corpus.slice(
         headAt >= 0 && at - headAt < 800 ? headAt : Math.max(0, at - 400),
         at + m[0].length);
-      const head = windowText.split('\n')[0];
+      // First line only: indexOf+slice, not split (latency
+      // 2026-12-24 18:32 — split allocated every window line).
+      const headNl = windowText.indexOf('\n');
+      const head = headNl >= 0 ? windowText.slice(0, headNl) : windowText;
       if (!terms.every((t) => new RegExp(`\\b${t}`, 'i').test(windowText))) continue;
       // Bundle/combo anywhere in the window: its price is not the
       // standalone product's (modal bundle price headlined live).
@@ -4876,12 +4879,15 @@ buyingIntentDetected: memory.buyingIntentDetected,
       const namedHere = namedSinglePriceReply(
         routingMessage, extractProductCards(corpus, 96), visitorLanguage);
       const namedPrice = namedHere?.match(/\d[\d,]*(?:\.\d{2})?/)?.[0];
-      const packLine = kbLines(corpus).find((l) =>
-        /variant:[^\n]{0,60}\b(2|two|3|three)[- ]?pack\b/i.test(l)
-        && terms.length > 0
-        && terms.every((t) => new RegExp(`\\b${t}`, 'i').test(
-          corpus.slice(Math.max(0, corpus.indexOf(l) - 300),
-            corpus.indexOf(l) + l.length))));
+      const packLine = kbLines(corpus).find((l) => {
+        if (!/variant:[^\n]{0,60}\b(2|two|3|three)[- ]?pack\b/i.test(l)
+          || terms.length === 0) return false;
+        // One corpus scan per candidate, not two (latency
+        // 2026-12-24 18:32); first-occurrence window unchanged.
+        const at = corpus.indexOf(l);
+        const window = corpus.slice(Math.max(0, at - 300), at + l.length);
+        return terms.every((t) => new RegExp(`\\b${t}`, 'i').test(window));
+      });
       const packAmount = packLine?.match(
         /((?:A\$|US\$|NZ\$|CA\$|\$|€|£|AUD|USD|EUR|GBP|NZD|CAD|INR|PKR)\s?\d[\d,]*(?:\.\d{2})?)/i)?.[1]
         ?.replace(/^AUD\s?/i, 'A$').replace(/^USD\s?/i, 'US$')
@@ -5079,13 +5085,15 @@ buyingIntentDetected: memory.buyingIntentDetected,
           const windowText = corpus.slice(
             headAt >= 0 && at - headAt < 800 ? headAt : Math.max(0, at - 400),
             at + m[0].length);
-          if (!packBelongs(windowText.split('\n')[0])) continue;
+          const headNl = windowText.indexOf('\n');
+          const head = headNl >= 0 ? windowText.slice(0, headNl) : windowText;
+          if (!packBelongs(head)) continue;
           // A named sibling form ("two vest harnesses") must be in
           // the record — the plain vest pack is not its total.
           if (namedTerms.some((t) => siblingForms.includes(t)
             && !new RegExp(`\\b${t}`, 'i').test(windowText))) continue;
-          if (/\b(bundle|combo)\b/i.test(windowText.split('\n')[0])) continue;
-          const headAndVariant = `${windowText.split('\n')[0]} ${windowText.slice(-160)}`;
+          if (/\b(bundle|combo)\b/i.test(head)) continue;
+          const headAndVariant = `${head} ${windowText.slice(-160)}`;
           if (siblingForms.some((f) => new RegExp(`\\b${f}\\b`, 'i').test(headAndVariant)
             && !new RegExp(`\\b${f}(?:e?s)?\\b`, 'i').test(message))) continue;
           const raw = m[1].replace(/\s+/g, '');
@@ -5896,8 +5904,10 @@ buyingIntentDetected: memory.buyingIntentDetected,
               at + m[0].length);
             if (naming.length && !naming.some((t) =>
               new RegExp(`\\b${t}`, 'i').test(windowText))) continue;
-            if (/\b(bundle|combo)\b/i.test(windowText.split('\n')[0])) continue;
-            const headAndVariant = `${windowText.split('\n')[0]} ${windowText.slice(-160)}`;
+            const headNl = windowText.indexOf('\n');
+            const head = headNl >= 0 ? windowText.slice(0, headNl) : windowText;
+            if (/\b(bundle|combo)\b/i.test(head)) continue;
+            const headAndVariant = `${head} ${windowText.slice(-160)}`;
             if (['harness', 'bandana', 'hammock', 'fountain', 'bottle',
               'cleaner', 'sprinkler', 'mat'].some((f) =>
               new RegExp(`\\b${f}\\b`, 'i').test(headAndVariant)
@@ -8916,6 +8926,33 @@ funnelStage: ciResult.funnelStage,
       }
     } catch {}
   }
+  // Brain156 residual: price half dropped beside privacy/
+  // capability facets, EN invent-capability half, future/
+  // stale rate honesty (listed sale-end quoted, otherwise
+  // no invented date or future-rate promise).
+  if (tenantOwnKnowledge && !fillerReply
+    && !clinicSafetyReply(message, visitorLanguage)) {
+    try {
+      const completion = brain156ResidualCompletion(
+        routingMessage,
+        `${groundingKnowledge}\n${capabilityKnowledge}\n${kbProvider?.getBusinessKnowledge?.(tenantId || 'default') || ''}`,
+        visitorLanguage,
+        enrichedResponse);
+      if (completion?.replace) {
+        enrichedResponse = completion.replace;
+        declineReply = null;
+      } else {
+        if (completion?.prepend
+          && !enrichedResponse.includes(completion.prepend.slice(0, 40))) {
+          enrichedResponse = `${completion.prepend} ${enrichedResponse}`;
+        }
+        if (completion?.append
+          && !enrichedResponse.includes(completion.append.slice(0, 40))) {
+          enrichedResponse = `${enrichedResponse} ${completion.append}`;
+        }
+      }
+    } catch {}
+  }
   // Safety: symptom + pet/product compound mein vet line
   // kisi completer/composer ke replace se gayab na ho.
   if (/\b(ulti|vomit\w*|dast|diarrhea|diarrhoea|bukhar|fever|khansi|cough\w*|behosh|collapsed|seizure|beemar|bimar|sick|unwell)\b/i.test(message)
@@ -9120,6 +9157,7 @@ export function buildTimeoutFallback(input: BrainInput): BrainOutput {
         applyCompletion(privacySecurityCompletion(input.message, kbAll, lang, answer));
         applyCompletion(brain151ResidualCompletion(input.message, kbAll, lang, answer));
         applyCompletion(brain152ResidualCompletion(input.message, kbAll, lang, answer));
+        applyCompletion(brain156ResidualCompletion(input.message, kbAll, lang, answer));
       }
       if (answer && answer.length >= 30
         && answer !== OUT_OF_KNOWLEDGE_REPLY

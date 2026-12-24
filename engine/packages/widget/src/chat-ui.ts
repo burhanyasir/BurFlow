@@ -3346,6 +3346,13 @@ export class ChatWidget {
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
 
+    // Bidi isolate for prices inside RTL text: "$49/month" embedded in
+    // an Arabic sentence rendered reversed (".month/49$") in the
+    // 2026-12-24 visual retest. <bdi> keeps the amount LTR as one unit.
+    if (/[\u0590-\u08FF]/.test(html)) {
+      html = html.replace(/(?:A\$|US\$|\$|€|£)\d[\d,.]*(?:\/(?:month|mo|year|yr))?/g, '<bdi>$&</bdi>');
+    }
+
     // Bold: **text**
     html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
     // Italic: *text*
